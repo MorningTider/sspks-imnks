@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ $# -ne 4 ]]; then
-    echo "Usage: build-spk.sh CHECKOUT COMMIT_SHA IMAGE_AT_SHA256 OUTPUT_SPK" >&2
+    echo "Usage: build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK" >&2
     exit 2
 fi
 
@@ -16,7 +16,8 @@ commit=$2
 image=$3
 destination=$4
 
-if [[ ! $commit =~ ^[0-9a-f]{40}$ || ! $image =~ ^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$ ]]; then
+if [[ ! $commit =~ ^[0-9a-f]{40}$ ]] ||
+    [[ ! $image =~ ^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$ && ! $image =~ ^sha256:[0-9a-f]{64}$ ]]; then
     echo "Use a full Git commit SHA and a digest-pinned image." >&2
     exit 2
 fi

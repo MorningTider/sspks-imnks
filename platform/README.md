@@ -45,6 +45,6 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 
 ### 按固定提交运行本地构建
 
-Linux 构建节点可以用专用非 root Worker 账号运行 `deploy/build-spk.sh CHECKOUT COMMIT_SHA IMAGE_AT_SHA256 OUTPUT_SPK`。管理员预先准备可信的本地 Git checkout 和支持 linux/amd64 的构建镜像，并提供完整提交 SHA 和镜像摘要。该提交内的 `.spk/build.sh` 接收一个输出路径参数，负责将 SPK 写入该路径。构建脚本可以用 `/tmp` 暂存中间文件。
+Linux 构建节点可以用专用非 root Worker 账号运行 `deploy/build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK`。管理员预先准备可信的本地 Git checkout 和支持 linux/amd64 的构建镜像，并提供完整提交 SHA，以及镜像仓库摘要或离线导入后核对的完整镜像 ID。使用无根 Docker 时，容器 UID 0 映射到专用宿主 Worker 的非 root UID，容器仍禁用 capabilities 和提权。该提交内的 `.spk/build.sh` 接收一个输出路径参数，负责将 SPK 写入该路径。构建脚本可以用 `/tmp` 暂存中间文件。
 
 Worker 将指定提交归档后只读挂载到容器。任务关闭网络，限制 CPU、内存和进程数，最长等待 15 分钟。依赖需预置于镜像或源码归档中。构建目录应位于有磁盘配额的独立节点，只执行已审核配方。产物须通过平台的上传校验和发布审核。该命令目前由管理员手动调用，平台任务队列、日志和异常恢复仍待接入。
