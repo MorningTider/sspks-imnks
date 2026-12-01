@@ -75,6 +75,12 @@ def build(task, workspace):
             if probe.returncode == 0:
                 remote = str(mirror.resolve())
                 protocol = "file"
+                git_config = workspace / "mirror.gitconfig"
+                subprocess.run(
+                    ["git", "config", "--file", str(git_config), "safe.directory", remote],
+                    env=environment, check=True,
+                )
+                environment["GIT_CONFIG_GLOBAL"] = str(git_config)
 
     subprocess.run(["git", "init", "--quiet", str(workspace)], env=environment, check=True)
     subprocess.run(
