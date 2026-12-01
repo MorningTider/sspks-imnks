@@ -262,7 +262,7 @@ class DsmPublishingFlowTest {
             );
         upstream
             .expect(requestTo(api + "/releases/latest"))
-            .andRespond(withTooManyRequests());
+            .andRespond(withTooManyRequests().header("Retry-After", "0"));
         upstream
             .expect(requestTo(api + "/releases/latest"))
             .andRespond(

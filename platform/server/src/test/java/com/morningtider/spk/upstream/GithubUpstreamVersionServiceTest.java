@@ -166,6 +166,26 @@ class GithubUpstreamVersionServiceTest {
         upstream.verify();
     }
 
+    @Test
+    void sharesCooldownAcrossRepositories() {
+        upstream
+            .expect(requestTo(API + "/releases/latest"))
+            .andRespond(withTooManyRequests().header("Retry-After", "90"));
+        assertThrows(ServiceException.class, () ->
+            service.preview(REPO, "RELEASE", "", "")
+        );
+        ServiceException error = assertThrows(ServiceException.class, () ->
+            service.preview(
+                "https://github.com/example/another",
+                "BRANCH",
+                "main",
+                ""
+            )
+        );
+        assertEquals("0030003", error.getErrorCode());
+        upstream.verify();
+    }
+
     private String gitObject(String type, String sha) {
         return """
         {"object":{"type":"%s","sha":"%s"}}

@@ -7,11 +7,15 @@ import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.service.UpstreamVersionService;
 import java.net.http.HttpClient;
+import java.time.DateTimeException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -28,6 +32,9 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     );
 
     private final RestClient client = githubClient();
+    private final AtomicReference<Instant> retryAt = new AtomicReference<>(
+        Instant.EPOCH
+    );
 
     // prettier-ignore
     @Override
@@ -245,6 +252,9 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     }
 
     private JsonNode get(String path, Object... variables) {
+        if (Instant.now().isBefore(retryAt.get())) {
+            throw new ServiceException(PlatformErrorCode.UPSTREAM_RATE_LIMITED);
+        }
         try {
             return client
                 .get()
@@ -254,15 +264,16 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                     if (status == 404) {
                         return null;
                     }
+                    HttpHeaders headers = response.getHeaders();
                     if (
                         status == 429 ||
                         (status == 403 &&
-                            "0".equals(
-                                response
-                                    .getHeaders()
-                                    .getFirst("X-RateLimit-Remaining")
-                            ))
+                            ("0".equals(
+                                headers.getFirst("X-RateLimit-Remaining")
+                            ) ||
+                                headers.containsKey(HttpHeaders.RETRY_AFTER)))
                     ) {
+                        rememberRateLimit(headers);
                         throw new ServiceException(
                             PlatformErrorCode.UPSTREAM_RATE_LIMITED
                         );
@@ -286,5 +297,37 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                 exception
             );
         }
+    }
+
+    /**
+     * 共享 GitHub 限流时间，供定时、手动检测和临时预览复用。
+     */
+    private void rememberRateLimit(HttpHeaders headers) {
+        Instant now = Instant.now();
+        Instant next = now.plusSeconds(60);
+        String delay = headers.getFirst(HttpHeaders.RETRY_AFTER);
+        String reset = headers.getFirst("X-RateLimit-Reset");
+        try {
+            if (delay != null) {
+                next = now.plusSeconds(Math.max(0, Long.parseLong(delay)));
+            } else if (
+                reset != null &&
+                "0".equals(headers.getFirst("X-RateLimit-Remaining"))
+            ) {
+                Instant window = Instant.ofEpochSecond(Long.parseLong(reset));
+                if (window.isAfter(now)) {
+                    next = window;
+                }
+            }
+        } catch (
+            NumberFormatException
+            | DateTimeException
+            | ArithmeticException exception
+        ) {
+            // 非法响应头沿用默认退避时间。
+        }
+        retryAt.accumulateAndGet(next, (previous, candidate) ->
+            previous.isAfter(candidate) ? previous : candidate
+        );
     }
 }
