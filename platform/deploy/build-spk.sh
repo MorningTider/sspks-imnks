@@ -28,6 +28,12 @@ fi
 
 git -C "$checkout" cat-file -e "$commit^{commit}"
 docker image inspect "$image" >/dev/null
+container_user="$(id -u):$(id -g)"
+security_options=$(docker info --format '{{json .SecurityOptions}}')
+if [[ "$security_options" == *'"name=rootless"'* ]]; then
+    # 无根 Docker 将容器的 UID 0 映射到宿主 Worker 账号。
+    container_user=0:0
+fi
 
 job=$(mktemp -d /tmp/sspks-job.XXXXXXXX)
 container=
@@ -55,7 +61,7 @@ container=$(docker create \
     --read-only \
     --cap-drop ALL \
     --security-opt no-new-privileges \
-    --user "$(id -u):$(id -g)" \
+    --user "$container_user" \
     --cpus 1 \
     --memory 1g \
     --memory-swap 1g \
