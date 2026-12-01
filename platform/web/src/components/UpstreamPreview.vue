@@ -28,7 +28,20 @@ const candidate = ref<Candidate | null>(null);
 const busy = ref(false);
 const error = ref("");
 
-async function preview() {
+async function fetchCandidate(path: string) {
+    candidate.value = null;
+    error.value = "";
+    busy.value = true;
+    try {
+        candidate.value = await request<Candidate>(path);
+    } catch (failure) {
+        error.value = failure instanceof Error ? failure.message : "查询失败";
+    } finally {
+        busy.value = false;
+    }
+}
+
+function preview() {
     const params = new URLSearchParams({
         repository: repository.value.trim(),
         source: source.value,
@@ -36,19 +49,17 @@ async function preview() {
         fallbackBranch:
             source.value === "FALLBACK" ? fallbackBranch.value.trim() : "",
     });
-    candidate.value = null;
-    error.value = "";
-    busy.value = true;
-    try {
-        candidate.value = await request<Candidate>(
-            "/api/admin/upstream/preview?" + params.toString(),
-        );
-    } catch (failure) {
-        error.value = failure instanceof Error ? failure.message : "查询失败";
-    } finally {
-        busy.value = false;
-    }
+    return fetchCandidate("/api/admin/upstream/preview?" + params.toString());
 }
+
+function checkProject() {
+    return fetchCandidate(
+        "/api/admin/upstream/projects/" +
+            encodeURIComponent(selectedId.value) +
+            "/candidate",
+    );
+}
+
 async function loadProjects() {
     try {
         projects.value =
@@ -179,6 +190,15 @@ onMounted(loadProjects);
                 @click="saveProject"
             >
                 保存配置
+            </button>
+            <button
+                v-if="selectedId"
+                type="button"
+                class="secondary"
+                :disabled="busy"
+                @click="checkProject"
+            >
+                检测已保存配置
             </button>
         </form>
         <p v-if="error" class="error" role="alert">{{ error }}</p>

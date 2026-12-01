@@ -3,6 +3,7 @@ package com.morningtider.spk.upstream.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.common.component.PlatformErrorCode;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
@@ -65,6 +66,25 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             );
         }
         return toDto(project);
+    }
+
+    /**
+     * 按持久化的版本来源检查候选提交。
+     */
+    @Override
+    public UpstreamCandidateDto check(String id) {
+        UpstreamProjectDo project = projects.selectById(id);
+        if (project == null) {
+            throw new ServiceException(
+                PlatformErrorCode.UPSTREAM_PROJECT_NOT_FOUND
+            );
+        }
+        return versions.preview(
+            project.getRepository(),
+            project.getSource(),
+            project.getRefName(),
+            project.getFallbackBranch()
+        );
     }
 
     private String clean(String value) {

@@ -3,6 +3,7 @@ package com.morningtider.spk.upstream.controller;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import com.morningtider.spk.upstream.vo.UpstreamCandidateVo;
 import com.morningtider.spk.upstream.vo.UpstreamProjectVo;
 import jakarta.annotation.Resource;
 import java.util.List;
@@ -63,5 +64,18 @@ public class UpstreamProjectController {
     public Result<UpstreamProjectVo> update(@PathVariable String id
             , @RequestBody UpstreamProjectVo draft) {
         return ResultUtils.success(UpstreamProjectVo.from(projects.save(id, draft.toDraft())));
+    }
+
+    /**
+     * 使用已保存项目配置检查上游版本。
+     *
+     * @param id 项目标识
+     * @return 当前候选及固定提交
+     */
+    @GetMapping("/{id}/candidate")
+    public Result<UpstreamCandidateVo> candidate(@PathVariable String id) {
+        return ResultUtils.success(
+            UpstreamCandidateVo.from(projects.check(id))
+        );
     }
 }

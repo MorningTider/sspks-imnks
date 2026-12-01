@@ -167,6 +167,9 @@ class DsmPublishingFlowTest {
         String path = "/api/admin/upstream/projects";
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
         MockHttpSession session = login();
+        mvc.perform(get(path + "/missing/candidate").session(session))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.errorCode").value("0030006"));
         Cookie token = csrfCookie();
         String original = """
         {"name":"BookOrbit","repository":"https://github.com/MorningTider/bookorbit",
