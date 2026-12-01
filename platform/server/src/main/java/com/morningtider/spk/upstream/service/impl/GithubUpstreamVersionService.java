@@ -1,0 +1,193 @@
+package com.morningtider.spk.upstream.service.impl;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.morningtider.spk.common.component.PlatformErrorCode;
+import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.service.UpstreamVersionService;
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+
+/**
+ * 仅访问 GitHub REST API，解析正式发行版或显式引用。
+ */
+@Service
+public class GithubUpstreamVersionService implements UpstreamVersionService {
+
+    private static final Pattern REPOSITORY = Pattern.compile(
+        "https://github[.]com/([a-zA-Z0-9-]{1,39})/([a-zA-Z0-9_.-]{1,100})/?"
+    );
+
+    private final RestClient client = githubClient();
+
+    @Override
+    public UpstreamCandidateDto preview(
+        String repository,
+        String source,
+        String ref
+    ) {
+        Matcher address = REPOSITORY.matcher(repository.strip());
+        if (!address.matches()) {
+            throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
+        }
+        String repo = address.group(2).replaceFirst("[.]git$", "");
+        if (repo.isEmpty() || ".".equals(repo) || "..".equals(repo)) {
+            throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
+        }
+        String owner = address.group(1);
+        return switch (source) {
+            case "RELEASE" -> release(owner, repo);
+            case "TAG" -> new UpstreamCandidateDto(
+                source,
+                requireRef(ref),
+                resolve(owner, repo, "tags", ref)
+            );
+            case "BRANCH" -> new UpstreamCandidateDto(
+                source,
+                requireRef(ref),
+                resolve(owner, repo, "heads", ref)
+            );
+            default -> throw new ServiceException(
+                PlatformErrorCode.UPSTREAM_INPUT
+            );
+        };
+    }
+
+    private static RestClient githubClient() {
+        HttpClient http = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(
+            http
+        );
+        factory.setReadTimeout(Duration.ofSeconds(10));
+        return RestClient.builder()
+            .requestFactory(factory)
+            .baseUrl("https://api.github.com")
+            .defaultHeader("Accept", "application/vnd.github+json")
+            .defaultHeader("X-GitHub-Api-Version", "2022-11-28")
+            .build();
+    }
+
+    private UpstreamCandidateDto release(String owner, String repo) {
+        JsonNode release = get(
+            "/repos/{owner}/{repo}/releases/latest",
+            owner,
+            repo
+        );
+        if (release == null) {
+            if (get("/repos/{owner}/{repo}", owner, repo) == null) {
+                throw new ServiceException(
+                    PlatformErrorCode.UPSTREAM_NOT_FOUND
+                );
+            }
+            return new UpstreamCandidateDto("RELEASE", null, null);
+        }
+        String tag = release.path("tag_name").asText();
+        if (tag.isBlank()) {
+            throw new ServiceException(PlatformErrorCode.UPSTREAM_UNAVAILABLE);
+        }
+        return new UpstreamCandidateDto(
+            "RELEASE",
+            tag,
+            resolve(owner, repo, "tags", tag)
+        );
+    }
+
+    // prettier-ignore
+    private String resolve(String owner
+            , String repo
+            , String namespace
+            , String ref) {
+        JsonNode response = get("/repos/{owner}/{repo}/git/ref/{namespace}/{ref}", owner, repo, namespace, ref);
+        if (response == null) {
+            throw new ServiceException(PlatformErrorCode.UPSTREAM_NOT_FOUND);
+        }
+        JsonNode target = response.path("object");
+        for (int depth = 0; depth < 8; depth++) {
+            String type = target.path("type").asText();
+            String sha = target.path("sha").asText();
+            if (!sha.matches("[a-f0-9]{40}")) {
+                break;
+            }
+            if ("commit".equals(type)) {
+                return sha;
+            }
+            if (!"tag".equals(type)) {
+                break;
+            }
+            JsonNode tag = get("/repos/{owner}/{repo}/git/tags/{sha}", owner, repo, sha);
+            if (tag == null) {
+                break;
+            }
+            target = tag.path("object");
+        }
+        throw new ServiceException(PlatformErrorCode.UPSTREAM_UNAVAILABLE);
+    }
+
+    private String requireRef(String ref) {
+        if (
+            ref.isBlank() ||
+            ref.length() > 255 ||
+            ref.startsWith("/") ||
+            ref.endsWith("/") ||
+            ref.contains("..") ||
+            ref.contains("//") ||
+            ref.codePoints().anyMatch(Character::isISOControl)
+        ) {
+            throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
+        }
+        return ref;
+    }
+
+    private JsonNode get(String path, Object... variables) {
+        try {
+            return client
+                .get()
+                .uri(path, variables)
+                .exchange((request, response) -> {
+                    int status = response.getStatusCode().value();
+                    if (status == 404) {
+                        return null;
+                    }
+                    if (
+                        status == 429 ||
+                        (status == 403 &&
+                            "0".equals(
+                                response
+                                    .getHeaders()
+                                    .getFirst("X-RateLimit-Remaining")
+                            ))
+                    ) {
+                        throw new ServiceException(
+                            PlatformErrorCode.UPSTREAM_RATE_LIMITED
+                        );
+                    }
+                    if (!response.getStatusCode().is2xxSuccessful()) {
+                        throw new ServiceException(
+                            PlatformErrorCode.UPSTREAM_UNAVAILABLE
+                        );
+                    }
+                    JsonNode payload = response.bodyTo(JsonNode.class);
+                    if (payload == null || !payload.isObject()) {
+                        throw new ServiceException(
+                            PlatformErrorCode.UPSTREAM_UNAVAILABLE
+                        );
+                    }
+                    return payload;
+                });
+        } catch (RestClientException exception) {
+            throw new ServiceException(
+                PlatformErrorCode.UPSTREAM_UNAVAILABLE,
+                exception
+            );
+        }
+    }
+}

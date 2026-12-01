@@ -31,6 +31,26 @@ public enum PlatformErrorCode implements ServiceCode {
         HttpStatus.INTERNAL_SERVER_ERROR,
         "ADMIN_PASSWORD 至少需要 12 个字符"
     ),
+    UPSTREAM_INPUT(
+        "0030001",
+        HttpStatus.BAD_REQUEST,
+        "请检查 GitHub 仓库地址及版本来源"
+    ),
+    UPSTREAM_NOT_FOUND(
+        "0030002",
+        HttpStatus.NOT_FOUND,
+        "未找到可访问的上游仓库或引用"
+    ),
+    UPSTREAM_RATE_LIMITED(
+        "0030003",
+        HttpStatus.TOO_MANY_REQUESTS,
+        "GitHub 请求额度已用尽，请稍后重试"
+    ),
+    UPSTREAM_UNAVAILABLE(
+        "0030004",
+        HttpStatus.BAD_GATEWAY,
+        "GitHub 查询失败或未返回有效的提交"
+    ),
     ACCESS_DENIED("403", HttpStatus.FORBIDDEN, "没有访问权限"),
     INTERNAL_ERROR("500", HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

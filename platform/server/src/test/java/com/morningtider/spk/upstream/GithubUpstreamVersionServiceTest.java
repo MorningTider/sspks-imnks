@@ -1,0 +1,87 @@
+package com.morningtider.spk.upstream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withResourceNotFound;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withTooManyRequests;
+
+import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClient;
+
+class GithubUpstreamVersionServiceTest {
+
+    private static final String REPO = "https://github.com/example/demo";
+    private static final String API =
+        "https://api.github.com/repos/example/demo";
+    private static final String SHA =
+        "0123456789abcdef0123456789abcdef01234567";
+
+    private GithubUpstreamVersionService service;
+    private MockRestServiceServer upstream;
+
+    @BeforeEach
+    void setUp() {
+        RestClient.Builder client = RestClient.builder().baseUrl(
+            "https://api.github.com"
+        );
+        upstream = MockRestServiceServer.bindTo(client).build();
+        service = new GithubUpstreamVersionService();
+        ReflectionTestUtils.setField(service, "client", client.build());
+    }
+
+    @Test
+    void resolvesReleaseTagToAnImmutableCommit() {
+        upstream
+            .expect(requestTo(API + "/releases/latest"))
+            .andRespond(
+                withSuccess(
+                    "{\"tag_name\":\"v1.0.0\"}",
+                    MediaType.APPLICATION_JSON
+                )
+            );
+        upstream
+            .expect(requestTo(API + "/git/ref/tags/v1.0.0"))
+            .andRespond(
+                withSuccess(
+                    "{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                        SHA +
+                        "\"}}",
+                    MediaType.APPLICATION_JSON
+                )
+            );
+        assertEquals(
+            new UpstreamCandidateDto("RELEASE", "v1.0.0", SHA),
+            service.preview(REPO, "RELEASE", "")
+        );
+        upstream.verify();
+    }
+
+    @Test
+    void distinguishesMissingReleaseFromRateLimiting() {
+        upstream
+            .expect(requestTo(API + "/releases/latest"))
+            .andRespond(withResourceNotFound());
+        upstream
+            .expect(requestTo(API))
+            .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(API + "/releases/latest"))
+            .andRespond(withTooManyRequests());
+        assertNull(service.preview(REPO, "RELEASE", "").commitSha());
+        ServiceException error = assertThrows(ServiceException.class, () ->
+            service.preview(REPO, "RELEASE", "")
+        );
+        assertEquals("0030003", error.getErrorCode());
+        upstream.verify();
+    }
+}

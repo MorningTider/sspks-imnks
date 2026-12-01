@@ -1,6 +1,7 @@
 <script setup>
 import { ref, onMounted } from "vue";
 import { request } from "../api/request";
+import UpstreamPreview from "../components/UpstreamPreview.vue";
 
 const user = ref(null),
     username = ref("admin"),
@@ -257,6 +258,7 @@ function stateLabel(state) {
                         </tbody>
                     </table>
                 </section>
+                <UpstreamPreview />
             </template>
         </main>
     </div>
