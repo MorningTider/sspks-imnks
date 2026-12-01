@@ -2,6 +2,8 @@ package com.morningtider.spk.artifact.service.impl;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
+import com.morningtider.spk.artifact.entity.SpkPublicationEventDo;
+import com.morningtider.spk.artifact.mapper.SpkPublicationEventMapper;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkArtifactDoService;
 import com.morningtider.spk.artifact.support.SpkInspector;
@@ -23,6 +25,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
@@ -34,6 +37,9 @@ public class PackageStoreImpl implements PackageStore {
 
     @Resource
     private SpkArtifactDoService artifactService;
+
+    @Resource
+    private SpkPublicationEventMapper publicationEvents;
 
     @Value("${platform.storage}")
     private String storageDirectory;
@@ -155,13 +161,31 @@ public class PackageStoreImpl implements PackageStore {
      * 人工变更发布状态，不代表实机验证已经通过。
      */
     @Override
-    public void state(String id, String state) {
-        find(id, false);
-        artifactService
+    @Transactional
+    public void state(String id, String state, String actor) {
+        SpkArtifactDto artifact = find(id, false);
+        String previous = artifact.getState();
+        if (previous.equals(state)) {
+            return;
+        }
+        boolean updated = artifactService
             .lambdaUpdate()
             .eq(SpkArtifactDo::getId, id)
+            .eq(SpkArtifactDo::getState, previous)
             .set(SpkArtifactDo::getState, state)
             .update();
+        if (!updated) {
+            throw new ServiceException(PlatformErrorCode.SPK_STATE_CONFLICT);
+        }
+
+        SpkPublicationEventDo event = new SpkPublicationEventDo();
+        event.setId(UUID.randomUUID().toString());
+        event.setArtifactId(id);
+        event.setPreviousState(previous);
+        event.setNewState(state);
+        event.setActor(actor);
+        event.setOccurredAt(Instant.now().toString());
+        publicationEvents.insert(event);
     }
 
     /**

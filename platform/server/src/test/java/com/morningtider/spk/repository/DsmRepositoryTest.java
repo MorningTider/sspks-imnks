@@ -1,0 +1,151 @@
+package com.morningtider.spk.repository;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.service.impl.PackageStoreImpl;
+import com.morningtider.spk.repository.component.DsmArtifactIndex;
+import com.morningtider.spk.repository.controller.DsmRepositoryController;
+import com.morningtider.spk.repository.service.impl.DsmRepositoryServiceImpl;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.List;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+class DsmRepositoryTest {
+
+    @TempDir
+    Path directory;
+
+    @Test
+    void returnsLatestCompatibleVersionWithOriginalProtocolFields() throws Exception {
+        SpkArtifactDto old = artifact("old", "1.9-1", "7.0-40000");
+        SpkArtifactDto latest = artifact("latest", "1.10-1", "7.2.1-69057");
+        SpkArtifactDto future = artifact("future", "2.0-1", "7.3-80000");
+        PackageStore store = store(List.of(old, latest, future));
+        String checksum = HexFormat.of().formatHex(
+            MessageDigest.getInstance("MD5").digest(
+                Files.readAllBytes(directory.resolve("latest"))
+            )
+        );
+
+        mvc(store)
+            .perform(
+                get("/repository")
+                    .param("unique", "synology_geminilake_920+")
+                    .param("arch", "geminilake")
+                    .param("major", "7")
+                    .param("minor", "2")
+                    .param("build", "69057")
+            )
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.packages.length()").value(1))
+            .andExpect(jsonPath("$.packages[0].package").value("demo"))
+            .andExpect(jsonPath("$.packages[0].version").value("1.10-1"))
+            .andExpect(jsonPath("$.packages[0].md5").value(checksum))
+            .andExpect(
+                jsonPath("$.packages[0].deppkgs").value("ContainerManager")
+            )
+            .andExpect(
+                jsonPath("$.packages[0].link").value(
+                    "https://spk.example/downloads/latest.spk"
+                )
+            );
+    }
+
+    @Test
+    void returnsEmptyDirectoryForOtherModels() throws Exception {
+        mvc(store(List.of()))
+            .perform(
+                get("/repository")
+                    .param("unique", "synology_geminilake_720+")
+                    .param("arch", "geminilake")
+                    .param("major", "7")
+                    .param("minor", "2")
+                    .param("build", "69057")
+            )
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.packages").isEmpty());
+    }
+
+    private PackageStore store(List<SpkArtifactDto> published) {
+        return new PackageStoreImpl() {
+            @Override
+            public List<SpkArtifactDto> list(boolean publishedOnly) {
+                return publishedOnly ? published : List.of();
+            }
+
+            @Override
+            public Path file(String id) {
+                return directory.resolve(id);
+            }
+        };
+    }
+
+    private MockMvc mvc(PackageStore store) {
+        DsmRepositoryServiceImpl service = new DsmRepositoryServiceImpl();
+        ReflectionTestUtils.setField(service, "packages", store);
+        DsmArtifactIndex index = new DsmArtifactIndex();
+        ReflectionTestUtils.setField(index, "objectMapper", new ObjectMapper());
+        ReflectionTestUtils.setField(service, "artifactIndex", index);
+        DsmRepositoryController controller = new DsmRepositoryController();
+        ReflectionTestUtils.setField(controller, "repositoryService", service);
+        ReflectionTestUtils.setField(
+            controller,
+            "baseUrl",
+            "https://spk.example/"
+        );
+        return MockMvcBuilders.standaloneSetup(controller).build();
+    }
+
+    // prettier-ignore
+    private SpkArtifactDto artifact(String id
+            , String version
+            , String minimum) throws Exception {
+        Path file = directory.resolve(id);
+        String metadata = """
+            package="demo"
+            version="%s"
+            arch="geminilake"
+            os_min_ver="%s"
+            install_dep_packages="ContainerManager"
+            """.formatted(version, minimum);
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(Files.newOutputStream(file))) {
+            writeEntry(tar, "INFO", metadata.getBytes(StandardCharsets.UTF_8));
+            writeEntry(tar, "package.tgz", new byte[] { 0 });
+        }
+        SpkArtifactDto artifact = new SpkArtifactDto();
+        artifact.setId(id);
+        artifact.setPackageId("demo");
+        artifact.setDisplayName("Demo");
+        artifact.setVersion(version);
+        artifact.setSizeBytes(Files.size(file));
+        artifact.setSha256(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file))));
+        return artifact;
+    }
+
+    private void writeEntry(
+        TarArchiveOutputStream tar,
+        String name,
+        byte[] data
+    ) throws Exception {
+        TarArchiveEntry entry = new TarArchiveEntry(name);
+        entry.setSize(data.length);
+        tar.putArchiveEntry(entry);
+        tar.write(data);
+        tar.closeArchiveEntry();
+    }
+}

@@ -11,3 +11,12 @@ CREATE TABLE IF NOT EXISTS spk_artifacts (
     created_at VARCHAR(40) NOT NULL,
     UNIQUE(package_id, version, arch)
 );
+
+CREATE TABLE IF NOT EXISTS spk_publication_events (
+    id VARCHAR(36) PRIMARY KEY,
+    artifact_id VARCHAR(36) NOT NULL,
+    previous_state VARCHAR(32) NOT NULL,
+    new_state VARCHAR(32) NOT NULL,
+    actor VARCHAR(255) NOT NULL,
+    occurred_at VARCHAR(40) NOT NULL
+);

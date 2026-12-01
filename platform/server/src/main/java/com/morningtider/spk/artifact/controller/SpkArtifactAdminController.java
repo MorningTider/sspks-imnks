@@ -5,6 +5,7 @@ import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import jakarta.annotation.Resource;
+import java.security.Principal;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -56,11 +57,12 @@ public class SpkArtifactAdminController {
      * 发布指定安装包。
      *
      * @param id 待发布的安装包记录标识
+     * @param principal 当前登录管理员
      * @return 发布成功的响应
      */
     @PostMapping("/{id}/publish")
-    public Result<Void> publish(@PathVariable String id) {
-        packages.state(id, "PUBLISHED");
+    public Result<Void> publish(@PathVariable String id, Principal principal) {
+        packages.state(id, "PUBLISHED", principal.getName());
         return ResultUtils.success();
     }
 
@@ -68,11 +70,12 @@ public class SpkArtifactAdminController {
      * 撤回指定安装包。
      *
      * @param id 待撤回的安装包记录标识
+     * @param principal 当前登录管理员
      * @return 撤回成功的响应
      */
     @PostMapping("/{id}/withdraw")
-    public Result<Void> withdraw(@PathVariable String id) {
-        packages.state(id, "WITHDRAWN");
+    public Result<Void> withdraw(@PathVariable String id, Principal principal) {
+        packages.state(id, "WITHDRAWN", principal.getName());
         return ResultUtils.success();
     }
 }

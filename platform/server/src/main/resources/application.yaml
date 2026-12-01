@@ -24,6 +24,7 @@ spring:
     deserialization:
       fail-on-unknown-properties: true
 platform:
+  repository-base-url: ${SPK_PUBLIC_BASE_URL:}
   storage: ${SPK_STORAGE:./data/artifacts}
   admin-user: ${ADMIN_USER:admin}
   admin-password: ${ADMIN_PASSWORD:}

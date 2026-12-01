@@ -43,9 +43,10 @@ public interface PackageStore {
      *
      * @param id 安装包记录标识
      * @param state 目标状态，例如 PUBLISHED 或 WITHDRAWN
-     * @throws ServiceException 记录不存在时抛出
+     * @param actor 执行操作的管理员账号
+     * @throws ServiceException 记录不存在或状态已被其他请求修改时抛出
      */
-    void state(String id, String state);
+    void state(String id, String state, String actor);
 
     /**
      * 获取已发布安装包的文件路径。

@@ -21,6 +21,11 @@ public enum PlatformErrorCode implements ServiceCode {
         "同版本同架构存在不同内容，请增加构建修订号"
     ),
     SPK_NOT_FOUND("0010003", HttpStatus.NOT_FOUND, "安装包不存在"),
+    SPK_STATE_CONFLICT(
+        "0010004",
+        HttpStatus.CONFLICT,
+        "安装包状态已变更，请刷新后重试"
+    ),
     INVALID_ADMIN_PASSWORD(
         "0020001",
         HttpStatus.INTERNAL_SERVER_ERROR,

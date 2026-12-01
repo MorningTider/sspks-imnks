@@ -1,0 +1,130 @@
+package com.morningtider.spk.repository.component;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.artifact.support.SpkInspector;
+import jakarta.annotation.Resource;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.Map;
+import org.springframework.stereotype.Component;
+
+/**
+ * 保存 DSM 查询所需的 INFO 字段和 MD5，首次读取已有 SPK 时自动补建索引。
+ */
+@Component
+public class DsmArtifactIndex {
+
+    @Resource
+    private ObjectMapper objectMapper;
+
+    /**
+     * 读取与当前文件匹配的索引。多个请求共享同一次索引构建。
+     *
+     * @param file 已发布 SPK 的本地路径
+     * @param sha256 数据库记录的 SPK 摘要
+     * @return 安装包的 DSM 索引
+     * @throws IOException 安装包已改变、无法读取或无法写入索引时抛出
+     */
+    public synchronized Entry read(
+        Path file,
+        String sha256
+    ) throws IOException {
+        BasicFileAttributes attributes = Files.readAttributes(
+            file,
+            BasicFileAttributes.class
+        );
+        String modifiedAt = attributes.lastModifiedTime().toString();
+        Path index = file.resolveSibling(file.getFileName() + ".dsm-v1.json");
+        if (Files.exists(index)) {
+            try {
+                Entry entry = objectMapper.readValue(
+                    index.toFile(),
+                    Entry.class
+                );
+                if (
+                    entry != null &&
+                    sha256.equals(entry.sha256()) &&
+                    modifiedAt.equals(entry.modifiedAt()) &&
+                    entry.size() == attributes.size() &&
+                    entry.info() != null &&
+                    entry.md5() != null &&
+                    entry.md5().matches("[0-9a-f]{32}")
+                ) {
+                    return entry;
+                }
+            } catch (IOException exception) {
+                // 索引可由原始 SPK 重新生成。
+            }
+        }
+
+        Map<String, String> info = SpkInspector.inspect(file);
+        MessageDigest md5 = digest("MD5");
+        MessageDigest sha = digest("SHA-256");
+        try (
+            DigestInputStream input = new DigestInputStream(
+                new DigestInputStream(Files.newInputStream(file), sha),
+                md5
+            )
+        ) {
+            input.transferTo(OutputStream.nullOutputStream());
+        }
+        if (!sha256.equals(HexFormat.of().formatHex(sha.digest()))) {
+            throw new IOException("SPK 内容与已保存的 SHA-256 不一致");
+        }
+
+        Entry entry = new Entry(
+            sha256,
+            modifiedAt,
+            attributes.size(),
+            HexFormat.of().formatHex(md5.digest()),
+            info
+        );
+        Path temporary = Files.createTempFile(
+            index.getParent(),
+            "dsm-index-",
+            ".tmp"
+        );
+        try {
+            objectMapper.writeValue(temporary.toFile(), entry);
+            Files.move(
+                temporary,
+                index,
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING
+            );
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+        return entry;
+    }
+
+    /**
+     * 获取运行时提供的摘要算法。
+     */
+    private MessageDigest digest(String algorithm) throws IOException {
+        try {
+            return MessageDigest.getInstance(algorithm);
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IOException("无法初始化摘要算法 " + algorithm, exception);
+        }
+    }
+
+    /**
+     * 与指定文件版本绑定的 DSM 元数据。
+     */
+    public record Entry(
+        String sha256,
+        String modifiedAt,
+        long size,
+        String md5,
+        Map<String, String> info
+    ) {}
+}

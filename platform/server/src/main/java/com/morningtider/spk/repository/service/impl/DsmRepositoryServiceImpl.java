@@ -1,0 +1,177 @@
+package com.morningtider.spk.repository.service.impl;
+
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.repository.component.DsmArtifactIndex;
+import com.morningtider.spk.repository.service.DsmRepositoryService;
+import com.morningtider.spk.repository.vo.DsmPackageVo;
+import com.morningtider.spk.repository.vo.DsmRepositoryVo;
+import jakarta.annotation.Resource;
+import java.io.IOException;
+import java.math.BigInteger;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.springframework.stereotype.Service;
+
+/**
+ * 按 DSM 版本筛选已发布套件，从原始 SPK 读取 DSM 兼容范围和依赖字段。
+ */
+@Service
+public class DsmRepositoryServiceImpl implements DsmRepositoryService {
+
+    private static final String MODEL = "synology_geminilake_920+";
+    private static final String DSM_VERSION =
+        "[0-9]+[.][0-9]+(?:[.][0-9]+)?-[0-9]+";
+    private static final String PACKAGE_VERSION = "[0-9]+(?:[._-][0-9]+)+";
+
+    @Resource
+    private PackageStore packages;
+
+    @Resource
+    private DsmArtifactIndex artifactIndex;
+
+    /**
+     * 每个套件仅返回与目标兼容的最高版本。
+     */
+    @Override
+    public DsmRepositoryVo catalog(String firmware, String baseUrl) {
+        Map<String, Candidate> latest = new LinkedHashMap<>();
+        List<BigInteger> target = dsmParts(firmware);
+        for (SpkArtifactDto artifact : packages.list(true)) {
+            try {
+                Path file = packages.file(artifact.getId());
+                DsmArtifactIndex.Entry index = artifactIndex.read(
+                    file,
+                    artifact.getSha256()
+                );
+                Map<String, String> info = index.info();
+                if (
+                    !compatible(info, target) ||
+                    !artifact.getVersion().matches(PACKAGE_VERSION)
+                ) {
+                    continue;
+                }
+                Candidate candidate = new Candidate(artifact, index);
+                latest.merge(
+                    artifact.getPackageId(),
+                    candidate,
+                    this::latestVersion
+                );
+            } catch (ServiceException exception) {
+                if (exception.getStatus().value() != 404) throw exception;
+                // 套件可能已被管理员撤回。
+            } catch (IOException exception) {
+                // 文件无法读取时不向 DSM 提供该条目。
+            }
+        }
+
+        List<DsmPackageVo> result = new ArrayList<>();
+        for (Candidate candidate : latest.values()) {
+            result.add(toPackage(candidate, baseUrl));
+        }
+        return new DsmRepositoryVo(result);
+    }
+
+    private boolean compatible(
+        Map<String, String> info,
+        List<BigInteger> target
+    ) {
+        String min = info.getOrDefault("os_min_ver", "").strip();
+        String max = info.getOrDefault("os_max_ver", "").strip();
+        String models = info.getOrDefault("model", "");
+        String excluded = info.getOrDefault("exclude_model", "");
+        return (
+            !"yes".equalsIgnoreCase(info.get("beta")) &&
+            !"true".equalsIgnoreCase(info.get("beta")) &&
+            !"1".equals(info.get("beta")) &&
+            min.matches(DSM_VERSION) &&
+            compare(dsmParts(min), dsmParts("7.0-40000")) >= 0 &&
+            compare(target, dsmParts(min)) >= 0 &&
+            (max.isBlank() ||
+                (max.matches(DSM_VERSION) &&
+                    compare(target, dsmParts(max)) <= 0)) &&
+            (models.isBlank() || containsModel(models)) &&
+            !containsModel(excluded)
+        );
+    }
+
+    private boolean containsModel(String models) {
+        return Arrays.stream(models.strip().split("\\s+")).anyMatch(
+            MODEL::equalsIgnoreCase
+        );
+    }
+
+    private Candidate latestVersion(Candidate current, Candidate candidate) {
+        int order = compare(
+            packageParts(candidate.artifact().getVersion()),
+            packageParts(current.artifact().getVersion())
+        );
+        return order > 0 ? candidate : current;
+    }
+
+    private List<BigInteger> dsmParts(String version) {
+        String[] parts = version.split("[.-]");
+        return List.of(
+            new BigInteger(parts[0]),
+            new BigInteger(parts[1]),
+            new BigInteger(parts[parts.length - 1])
+        );
+    }
+
+    private List<BigInteger> packageParts(String version) {
+        return Arrays.stream(version.split("[._-]"))
+            .map(BigInteger::new)
+            .toList();
+    }
+
+    private int compare(List<BigInteger> left, List<BigInteger> right) {
+        for (
+            int index = 0;
+            index < Math.max(left.size(), right.size());
+            index++
+        ) {
+            BigInteger leftPart =
+                index < left.size() ? left.get(index) : BigInteger.ZERO;
+            BigInteger rightPart =
+                index < right.size() ? right.get(index) : BigInteger.ZERO;
+            int order = leftPart.compareTo(rightPart);
+            if (order != 0) return order;
+        }
+        return 0;
+    }
+
+    private DsmPackageVo toPackage(Candidate candidate, String baseUrl) {
+        SpkArtifactDto artifact = candidate.artifact();
+        Map<String, String> info = candidate.index().info();
+        return new DsmPackageVo(
+            artifact.getVersion(),
+            artifact.getDisplayName(),
+            info.getOrDefault("description", ""),
+            baseUrl.replaceFirst("/+$", "") +
+                "/downloads/" +
+                artifact.getId() +
+                ".spk",
+            artifact.getSizeBytes(),
+            candidate.index().md5(),
+            info.get("install_dep_packages"),
+            info.get("start_dep_services"),
+            info.get("install_conflict_packages"),
+            List.of(),
+            true,
+            artifact.getPackageId()
+        );
+    }
+
+    /**
+     * 同一套件的兼容版本候选及已校验的索引。
+     */
+    private record Candidate(
+        SpkArtifactDto artifact,
+        DsmArtifactIndex.Entry index
+    ) {}
+}
