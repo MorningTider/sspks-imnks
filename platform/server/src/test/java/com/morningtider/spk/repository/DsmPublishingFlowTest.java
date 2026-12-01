@@ -1,7 +1,5 @@
 package com.morningtider.spk.repository;
 
-import org.springframework.test.web.servlet.MvcResult;
-import com.jayway.jsonpath.JsonPath;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -16,11 +14,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.jayway.jsonpath.JsonPath;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
 import com.morningtider.spk.upstream.mapper.UpstreamImportMapper;
@@ -54,6 +53,7 @@ import org.springframework.test.context.support.DependencyInjectionTestExecution
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.web.client.RestClient;
 
@@ -460,27 +460,39 @@ class DsmPublishingFlowTest {
             String requestBody = """
             {"commitSha":"%s","name":"demo.spk","digest":"%s"}
             """.formatted(commit, digest);
-            MvcResult response = mvc.perform(
-                post(path)
-                    .session(session)
-                    .cookie(token)
-                    .header("X-XSRF-TOKEN", token.getValue())
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content(requestBody)
-            )
+            MvcResult response = mvc
+                .perform(
+                    post(path)
+                        .session(session)
+                        .cookie(token)
+                        .header("X-XSRF-TOKEN", token.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(requestBody)
+                )
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.version").value("2.0-1"))
                 .andExpect(jsonPath("$.data.state").value("DRAFT"))
                 .andReturn();
-            String artifactId = JsonPath.read(response.getResponse().getContentAsString(), "$.data.id");
+            String artifactId = JsonPath.read(
+                response.getResponse().getContentAsString(),
+                "$.data.id"
+            );
             UpstreamImportDo imported = upstreamImportMapper.selectOne(
-                Wrappers.lambdaQuery(UpstreamImportDo.class).eq(UpstreamImportDo::getArtifactId, artifactId)
+                Wrappers.lambdaQuery(UpstreamImportDo.class).eq(
+                    UpstreamImportDo::getArtifactId,
+                    artifactId
+                )
             );
             assertEquals("v2", imported.getReleaseTag());
             assertEquals(commit, imported.getCommitSha());
-            assertEquals(digest.substring("sha256:".length()), imported.getSha256());
-            assertEquals("https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk",
-                imported.getDownloadUrl());
+            assertEquals(
+                digest.substring("sha256:".length()),
+                imported.getSha256()
+            );
+            assertEquals(
+                "https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk",
+                imported.getDownloadUrl()
+            );
             upstream.verify();
         } finally {
             ReflectionTestUtils.setField(github, "client", originalClient);
