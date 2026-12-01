@@ -20,4 +20,18 @@ public interface UpstreamVersionService {
             , String source
             , String ref
             , String fallbackBranch);
+
+    /**
+     * 本地校验项目配置，不访问 GitHub。
+     *
+     * @param repository GitHub 仓库地址
+     * @param source 版本来源
+     * @param ref 指定 Tag 或分支
+     * @param fallbackBranch 回退分支
+     */
+    // prettier-ignore
+    void validate(String repository
+            , String source
+            , String ref
+            , String fallbackBranch);
 }

@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockHttpSession;
@@ -71,20 +73,7 @@ class DsmPublishingFlowTest {
 
     @Test
     void publishesDownloadsAndWithdrawsAnUploadedPackage() throws Exception {
-        Cookie loginToken = csrfCookie();
-        MockHttpSession session = (MockHttpSession) mvc
-            .perform(
-                post("/api/login")
-                    .cookie(loginToken)
-                    .header("X-XSRF-TOKEN", loginToken.getValue())
-                    .param("username", "admin")
-                    .param("password", "local-test-password")
-            )
-            .andExpect(status().isNoContent())
-            .andReturn()
-            .getRequest()
-            .getSession(false);
-        assertNotNull(session);
+        MockHttpSession session = login();
         Cookie writeToken = csrfCookie();
         byte[] spk = spk();
 
@@ -171,6 +160,73 @@ class DsmPublishingFlowTest {
                 id
             )
         );
+    }
+
+    @Test
+    void savesAndUpdatesProjectConfigurationForAuthenticatedAdministrator() throws Exception {
+        String path = "/api/admin/upstream/projects";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String original = """
+        {"name":"BookOrbit","repository":"https://github.com/MorningTider/bookorbit",
+        "source":"FALLBACK","refName":"v1","fallbackBranch":"codex/bookorbit-custom"}
+        """;
+        MockHttpServletResponse created = mvc
+            .perform(
+                post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(original)
+            )
+            .andExpect(status().isOk())
+            .andExpect(
+                jsonPath("$.data.fallbackBranch").value(
+                    "codex/bookorbit-custom"
+                )
+            )
+            .andReturn()
+            .getResponse();
+        String id = objectMapper
+            .readTree(created.getContentAsByteArray())
+            .path("data")
+            .path("id")
+            .asText();
+        String updated = original.replace("FALLBACK", "RELEASE");
+        mvc.perform(
+            put(path + "/" + id)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(updated)
+        )
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.refName").value(""));
+        mvc.perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].id").value(id))
+            .andExpect(jsonPath("$.data[0].source").value("RELEASE"));
+    }
+
+    private MockHttpSession login() throws Exception {
+        Cookie loginToken = csrfCookie();
+        MockHttpSession session = (MockHttpSession) mvc
+            .perform(
+                post("/api/login")
+                    .cookie(loginToken)
+                    .header("X-XSRF-TOKEN", loginToken.getValue())
+                    .param("username", "admin")
+                    .param("password", "local-test-password")
+            )
+            .andExpect(status().isNoContent())
+            .andReturn()
+            .getRequest()
+            .getSession(false);
+        assertNotNull(session);
+        return session;
     }
 
     private Cookie csrfCookie() throws Exception {

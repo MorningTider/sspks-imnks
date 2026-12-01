@@ -1,0 +1,67 @@
+package com.morningtider.spk.upstream.controller;
+
+import com.morningtider.spk.common.util.ResultUtils;
+import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import com.morningtider.spk.upstream.vo.UpstreamProjectVo;
+import jakarta.annotation.Resource;
+import java.util.List;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 管理端上游项目配置接口。
+ */
+@RestController
+@RequestMapping("/api/admin/upstream/projects")
+public class UpstreamProjectController {
+
+    @Resource
+    private UpstreamProjectService projects;
+
+    /**
+     * 查询已保存的版本来源配置。
+     *
+     * @return 项目配置列表
+     */
+    @GetMapping
+    public Result<List<UpstreamProjectVo>> list() {
+        return ResultUtils.success(
+            projects.list().stream().map(UpstreamProjectVo::from).toList()
+        );
+    }
+
+    /**
+     * 保存新项目。
+     *
+     * @param draft 待保存配置
+     * @return 新项目
+     */
+    @PostMapping
+    public Result<UpstreamProjectVo> create(
+        @RequestBody UpstreamProjectVo draft
+    ) {
+        return ResultUtils.success(
+            UpstreamProjectVo.from(projects.save(null, draft.toDraft()))
+        );
+    }
+
+    /**
+     * 修改已有项目。
+     *
+     * @param id 项目标识
+     * @param draft 新版本来源配置
+     * @return 更新后的项目
+     */
+    // prettier-ignore
+    @PutMapping("/{id}")
+    public Result<UpstreamProjectVo> update(@PathVariable String id
+            , @RequestBody UpstreamProjectVo draft) {
+        return ResultUtils.success(UpstreamProjectVo.from(projects.save(id, draft.toDraft())));
+    }
+}

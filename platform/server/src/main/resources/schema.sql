@@ -20,3 +20,12 @@ CREATE TABLE IF NOT EXISTS spk_publication_events (
     actor VARCHAR(255) NOT NULL,
     occurred_at VARCHAR(40) NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS upstream_projects (
+    id VARCHAR(36) PRIMARY KEY,
+    name VARCHAR(120) NOT NULL,
+    repository VARCHAR(255) NOT NULL,
+    source VARCHAR(16) NOT NULL,
+    ref_name VARCHAR(255) NOT NULL,
+    fallback_branch VARCHAR(255) NOT NULL
+);

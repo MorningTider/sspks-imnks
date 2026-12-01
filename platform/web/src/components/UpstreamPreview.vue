@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { onMounted, ref } from "vue";
 import { request } from "../api/request";
 
 interface Candidate {
@@ -8,6 +8,18 @@ interface Candidate {
     commitSha: string | null;
 }
 
+interface Project {
+    id: string;
+    name: string;
+    repository: string;
+    source: string;
+    refName: string;
+    fallbackBranch: string;
+}
+
+const projects = ref<Project[]>([]);
+const selectedId = ref("");
+const name = ref("");
 const repository = ref("");
 const source = ref("RELEASE");
 const gitRef = ref("");
@@ -37,12 +49,92 @@ async function preview() {
         busy.value = false;
     }
 }
+async function loadProjects() {
+    try {
+        projects.value =
+            (await request<Project[]>("/api/admin/upstream/projects")) ?? [];
+    } catch (failure) {
+        error.value =
+            failure instanceof Error ? failure.message : "无法读取保存的项目";
+    }
+}
+
+function selectProject() {
+    const selected = projects.value.find(
+        (project) => project.id === selectedId.value,
+    );
+    name.value = selected?.name ?? "";
+    repository.value = selected?.repository ?? "";
+    source.value = selected?.source ?? "RELEASE";
+    gitRef.value = selected?.refName ?? "";
+    fallbackBranch.value = selected?.fallbackBranch ?? "";
+    candidate.value = null;
+    error.value = "";
+}
+
+async function saveProject() {
+    error.value = "";
+    busy.value = true;
+    try {
+        const id = selectedId.value;
+        const project = await request<Project>(
+            "/api/admin/upstream/projects" +
+                (id ? "/" + encodeURIComponent(id) : ""),
+            {
+                method: id ? "PUT" : "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    name: name.value,
+                    repository: repository.value,
+                    source: source.value,
+                    refName: gitRef.value,
+                    fallbackBranch: fallbackBranch.value,
+                }),
+            },
+        );
+        if (project) {
+            projects.value = [
+                ...projects.value.filter((item) => item.id !== project.id),
+                project,
+            ].sort((left, right) => left.name.localeCompare(right.name));
+            selectedId.value = project.id;
+            selectProject();
+        }
+    } catch (failure) {
+        error.value = failure instanceof Error ? failure.message : "保存失败";
+    } finally {
+        busy.value = false;
+    }
+}
+
+onMounted(loadProjects);
 </script>
 
 <template>
     <section class="card">
         <h2>上游版本预览</h2>
         <form class="preview-form" @submit.prevent="preview">
+            <label>
+                已保存项目
+                <select
+                    v-model="selectedId"
+                    :disabled="busy"
+                    @change="selectProject"
+                >
+                    <option value="">新配置</option>
+                    <option
+                        v-for="project in projects"
+                        :key="project.id"
+                        :value="project.id"
+                    >
+                        {{ project.name }}
+                    </option>
+                </select>
+            </label>
+            <label>
+                项目名称
+                <input v-model="name" maxlength="120" />
+            </label>
             <label>
                 GitHub 仓库
                 <input
@@ -79,6 +171,14 @@ async function preview() {
             </label>
             <button type="submit" :disabled="busy">
                 {{ busy ? "查询中…" : "预览版本" }}
+            </button>
+            <button
+                type="button"
+                class="secondary"
+                :disabled="busy || !name.trim()"
+                @click="saveProject"
+            >
+                保存配置
             </button>
         </form>
         <p v-if="error" class="error" role="alert">{{ error }}</p>

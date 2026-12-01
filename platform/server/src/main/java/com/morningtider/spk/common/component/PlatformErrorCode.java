@@ -51,6 +51,16 @@ public enum PlatformErrorCode implements ServiceCode {
         HttpStatus.BAD_GATEWAY,
         "GitHub 查询失败或未返回有效的提交"
     ),
+    UPSTREAM_PROJECT_NAME(
+        "0030005",
+        HttpStatus.BAD_REQUEST,
+        "项目名称不能为空或超过 120 个字符"
+    ),
+    UPSTREAM_PROJECT_NOT_FOUND(
+        "0030006",
+        HttpStatus.NOT_FOUND,
+        "上游项目不存在"
+    ),
     ACCESS_DENIED("403", HttpStatus.FORBIDDEN, "没有访问权限"),
     INTERNAL_ERROR("500", HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

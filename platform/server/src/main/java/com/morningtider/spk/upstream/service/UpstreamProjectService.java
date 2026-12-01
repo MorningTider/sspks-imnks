@@ -1,0 +1,25 @@
+package com.morningtider.spk.upstream.service;
+
+import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
+import java.util.List;
+
+/**
+ * 保存、读取和修改上游项目配置。
+ */
+public interface UpstreamProjectService {
+    /**
+     * 查询已保存的项目配置。
+     *
+     * @return 按名称排列的项目
+     */
+    List<UpstreamProjectDto> list();
+
+    /**
+     * 保存上游项目配置。
+     *
+     * @param id 已有项目标识，新建时为空
+     * @param draft 待保存的配置
+     * @return 保存后的项目
+     */
+    UpstreamProjectDto save(String id, UpstreamProjectDto draft);
+}

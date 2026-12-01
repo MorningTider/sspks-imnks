@@ -32,6 +32,36 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             , String source
             , String ref
             , String fallbackBranch) {
+        validate(repository, source, ref, fallbackBranch);
+        Matcher address = REPOSITORY.matcher(repository.strip());
+        address.matches();
+        String owner = address.group(1);
+        String repo = address.group(2).replaceFirst("[.]git$", "");
+        return switch (source) {
+            case "RELEASE" -> release(owner, repo);
+            case "TAG" -> new UpstreamCandidateDto(
+                source,
+                ref,
+                resolve(owner, repo, "tags", ref)
+            );
+            case "BRANCH" -> new UpstreamCandidateDto(
+                source,
+                ref,
+                resolve(owner, repo, "heads", ref)
+            );
+            case "FALLBACK" -> fallback(owner, repo, ref, fallbackBranch);
+            default -> throw new ServiceException(
+                PlatformErrorCode.UPSTREAM_INPUT
+            );
+        };
+    }
+
+    // prettier-ignore
+    @Override
+    public void validate(String repository
+            , String source
+            , String ref
+            , String fallbackBranch) {
         Matcher address = REPOSITORY.matcher(repository.strip());
         if (!address.matches()) {
             throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
@@ -40,24 +70,18 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         if (repo.isEmpty() || ".".equals(repo) || "..".equals(repo)) {
             throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
         }
-        String owner = address.group(1);
-        return switch (source) {
-            case "RELEASE" -> release(owner, repo);
-            case "TAG" -> new UpstreamCandidateDto(
-                source,
-                requireRef(ref),
-                resolve(owner, repo, "tags", ref)
-            );
-            case "BRANCH" -> new UpstreamCandidateDto(
-                source,
-                requireRef(ref),
-                resolve(owner, repo, "heads", ref)
-            );
-            case "FALLBACK" -> fallback(owner, repo, ref, fallbackBranch);
-            default -> throw new ServiceException(
-                PlatformErrorCode.UPSTREAM_INPUT
-            );
-        };
+        switch (source) {
+            case "RELEASE" -> { }
+            case "TAG", "BRANCH" -> requireRef(ref);
+            case "FALLBACK" -> {
+                if (ref.isBlank() && fallbackBranch.isBlank()) {
+                    throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
+                }
+                if (!ref.isBlank()) requireRef(ref);
+                if (!fallbackBranch.isBlank()) requireRef(fallbackBranch);
+            }
+            default -> throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
+        }
     }
 
     private static RestClient githubClient() {
@@ -110,11 +134,6 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             , String repo
             , String tag
             , String branch) {
-        if (tag.isBlank() && branch.isBlank()) {
-            throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
-        }
-        if (!tag.isBlank()) requireRef(tag);
-        if (!branch.isBlank()) requireRef(branch);
         UpstreamCandidateDto formalRelease = release(owner, repo);
         if (formalRelease.commitSha() != null) {
             return formalRelease;
@@ -177,7 +196,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         throw new ServiceException(PlatformErrorCode.UPSTREAM_UNAVAILABLE);
     }
 
-    private String requireRef(String ref) {
+    private void requireRef(String ref) {
         if (
             ref.isBlank() ||
             ref.length() > 255 ||
@@ -189,7 +208,6 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         ) {
             throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
         }
-        return ref;
     }
 
     private JsonNode get(String path, Object... variables) {
