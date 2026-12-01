@@ -84,4 +84,76 @@ class GithubUpstreamVersionServiceTest {
         assertEquals("0030003", error.getErrorCode());
         upstream.verify();
     }
+
+    @Test
+    void followsAnnotatedTagToCommit() {
+        String tagObject = "abcdef0123456789abcdef0123456789abcdef01";
+        upstream
+            .expect(requestTo(API + "/git/ref/tags/v2.0"))
+            .andRespond(
+                withSuccess(
+                    gitObject("tag", tagObject),
+                    MediaType.APPLICATION_JSON
+                )
+            );
+        upstream
+            .expect(requestTo(API + "/git/tags/" + tagObject))
+            .andRespond(
+                withSuccess(
+                    gitObject("commit", SHA),
+                    MediaType.APPLICATION_JSON
+                )
+            );
+
+        assertEquals(
+            new UpstreamCandidateDto("TAG", "v2.0", SHA),
+            service.preview(REPO, "TAG", "v2.0")
+        );
+        upstream.verify();
+    }
+
+    @Test
+    void keepsSlashInBranchNameAndResolvesInHeadsNamespace() {
+        upstream
+            .expect(requestTo(API + "/git/ref/heads/release%2Fnext"))
+            .andRespond(
+                withSuccess(
+                    gitObject("commit", SHA),
+                    MediaType.APPLICATION_JSON
+                )
+            );
+
+        assertEquals(
+            new UpstreamCandidateDto("BRANCH", "release/next", SHA),
+            service.preview(REPO, "BRANCH", "release/next")
+        );
+        upstream.verify();
+    }
+
+    @Test
+    void rejectsNonGithubAddressesAndMissingReferences() {
+        ServiceException invalid = assertThrows(ServiceException.class, () ->
+            service.preview(
+                "https://github.com.example.net/user/repo",
+                "RELEASE",
+                ""
+            )
+        );
+        assertEquals("0030001", invalid.getErrorCode());
+
+        upstream
+            .expect(requestTo(API + "/git/ref/heads/missing"))
+            .andRespond(withResourceNotFound());
+        ServiceException missing = assertThrows(ServiceException.class, () ->
+            service.preview(REPO, "BRANCH", "missing")
+        );
+        assertEquals("0030002", missing.getErrorCode());
+        upstream.verify();
+    }
+
+    private String gitObject(String type, String sha) {
+        return """
+        {"object":{"type":"%s","sha":"%s"}}
+        """.formatted(type, sha);
+    }
 }
