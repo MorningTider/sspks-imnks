@@ -97,7 +97,7 @@ def build(task, workspace):
     )
     environment.update(
         (name, os.environ[name])
-        for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR")
+        for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR", "TMPDIR")
         if name in os.environ
     )
     artifact = workspace / "package.spk"
@@ -115,6 +115,12 @@ def main():
     password = credential.read_text().strip()
     if not re.fullmatch(r"[a-f0-9]{64}", password):
         raise ValueError("Invalid worker credential")
+    with tempfile.TemporaryDirectory(prefix="sspks-worker-") as directory:
+        run_task(password, Path(directory))
+
+
+def run_task(password, workspace):
+    """Claim a task only after the filesystem workspace is available."""
     claim = request(password, "/claim")
     if claim is None:
         return
@@ -125,20 +131,19 @@ def main():
         raise ValueError("Invalid build task or lease identifier")
     route = f"/{task['id']}/finish"
     fields = [f"leaseId={lease}"]
-    with tempfile.TemporaryDirectory(prefix="sspks-worker-", dir="/tmp") as directory:
-        try:
-            artifact = build(task, Path(directory))
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            print(f"Build {task['id']} failed: {error}", flush=True)
-            request(password, route, fields)
-            return
-        try:
-            request(password, route, [*fields, f"file=@{artifact}"])
-        except subprocess.CalledProcessError as error:
-            # The upload might have reached the server. The lease makes retries idempotent.
-            print(f"Build {task['id']} upload interrupted: {error.returncode}", flush=True)
-            request(password, route, [*fields, f"file=@{artifact}"])
-        print(f"Build {task['id']} returned its SPK", flush=True)
+    try:
+        artifact = build(task, workspace)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"Build {task['id']} failed: {error}", flush=True)
+        request(password, route, fields)
+        return
+    try:
+        request(password, route, [*fields, f"file=@{artifact}"])
+    except subprocess.CalledProcessError as error:
+        # The upload might have reached the server. The lease makes retries idempotent.
+        print(f"Build {task['id']} upload interrupted: {error.returncode}", flush=True)
+        request(password, route, [*fields, f"file=@{artifact}"])
+    print(f"Build {task['id']} returned its SPK", flush=True)
 
 
 if __name__ == "__main__":

@@ -34,3 +34,4 @@
 - 腾讯云已部署 GitHub Release SPK 附件导入和来源追踪。服务健康检查通过。通过 DS920+ 的 DSM 7.4.1 参数查询公网目录，仍返回验收包 1.0-1，下载文件 SHA-256 与响应 ETag 一致。
 - 使用本机 Docker 和摘要固定的 Alpine linux/amd64 镜像执行手动构建。测试修改了工作区配方，构建仍使用指定提交，并验证了容器以非 root 启动、源码只读、可以生成包含 INFO 与 package.tgz 的文件、拒绝覆盖已有文件。Worker 队列接入、腾讯云构建以及 DSM 安装验证仍待完成。
 - 腾讯云已在专用非登录账号下启用无根 Docker，保留系统级 Docker 服务禁用。Docker Hub 直连超时，使用校验 SHA-256 的离线 amd64 镜像归档。云端从固定 Git 提交构建出测试 SPK，同时验证仅有回环网卡、源码只读、CPU 1 核、内存 1 GiB 和进程数 128 的 cgroup 限额。测试完成后平台服务仍为 active。
+- 腾讯云通过管理接口检测独立验收分支、入队并由定时 Worker 领取。首次执行发现 systemd 临时目录只读，改为专用可写状态目录后，仅重排验收任务 `a91318d7-bc9d-3e50-8c6d-76ff05726644`。Worker 从只读镜像获取固定提交 `80c71e874c184cc324143e893d8af0fa87b2e22e`，无根 Docker 构建后回传。管理接口核对任务为 SUCCEEDED，产物 `SpkWorkerPipelineFixture 1.0-1` 为 DRAFT，SHA-256 为 `70d289d03816f86ae5fd85a7da41f736af28f43c28f6b4f9df7baa25269ef88f`。

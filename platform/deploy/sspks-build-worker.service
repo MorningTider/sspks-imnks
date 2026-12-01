@@ -13,3 +13,6 @@ ExecStart=/usr/bin/python3 /opt/sspks-platform/build-worker.py
 TimeoutStartSec=19min
 NoNewPrivileges=true
 ProtectSystem=strict
+StateDirectory=sspks-build-worker
+StateDirectoryMode=0700
+Environment=TMPDIR=/var/lib/sspks-build-worker

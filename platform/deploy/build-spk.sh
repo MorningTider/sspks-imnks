@@ -36,7 +36,7 @@ if [[ "$security_options" == *'"name=rootless"'* ]]; then
     container_user=0:0
 fi
 
-job=$(mktemp -d /tmp/sspks-job.XXXXXXXX)
+job=$(mktemp -d "${TMPDIR:-/tmp}/sspks-job.XXXXXXXX")
 container=
 cleanup() {
     if [[ -n "$container" ]]; then
