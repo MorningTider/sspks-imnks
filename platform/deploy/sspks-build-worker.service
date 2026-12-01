@@ -1,0 +1,15 @@
+[Unit]
+Description=SPK build worker
+After=sspks-platform.service
+Requires=sspks-platform.service
+
+[Service]
+Type=oneshot
+User=sspks-worker
+Group=sspks-worker
+LoadCredential=worker-password:/etc/sspks-worker-password
+EnvironmentFile=/etc/sspks-worker.env
+ExecStart=/usr/bin/python3 /opt/sspks-platform/build-worker.py
+TimeoutStartSec=19min
+NoNewPrivileges=true
+ProtectSystem=strict

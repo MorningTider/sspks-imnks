@@ -1,0 +1,9 @@
+[Unit]
+Description=Poll for queued SPK builds
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=15s
+
+[Install]
+WantedBy=timers.target

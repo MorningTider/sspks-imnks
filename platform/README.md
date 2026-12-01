@@ -54,3 +54,7 @@ Worker 将指定提交归档后只读挂载到容器。任务关闭网络，限�
 Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配置 `SPK_WORKER_PASSWORD`，值为随机生成的 64 位小写十六进制字符串。账号固定为 `spk-worker`，配置留空时该账号不可用。公开 Nginx 路由仅暴露套件源与下载，Worker API 经本机回环地址访问。
 
 `POST /api/worker/builds/claim` 返回最早排队的任务与 20 分钟租约。 `POST /api/worker/builds/{id}/finish` 接收 `leaseId`，成功时附带 `file`，失败时省略文件。成功产物经过标准 SPK 上传检查并关联到任务。下一次领取会把过期运行任务标为超时。
+
+### 自动执行 Worker
+
+将 `deploy/build-worker.py` 和 `deploy/build-spk.sh` 安装到 `/opt/sspks-platform/`，并安装 `deploy/sspks-build-worker.service` 及同名 timer。使用专用 `sspks-worker` 系统账号运行。把与后端一致的 Worker 密码写入 root 专有的 `/etc/sspks-worker-password`（0600），再在 `/etc/sspks-worker.env` 配置 `DOCKER_HOST=unix:///run/user/<实际 UID>/docker.sock` 和 `XDG_RUNTIME_DIR=/run/user/<实际 UID>`。准备所需固定镜像后启用 timer。Worker 每次运行仅领取一个任务，直接从公开 GitHub 获取固定提交，将生成的 SPK 回传为草稿产物。

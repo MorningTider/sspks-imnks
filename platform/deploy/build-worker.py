@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Claim and execute one SPK build on a dedicated worker account."""
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+API = "http://127.0.0.1:8090/api/worker/builds"
+INSTALL_DIR = Path(__file__).resolve().parent
+REPOSITORY = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+COMMIT = re.compile(r"[a-f0-9]{40}")
+IDENTIFIER = re.compile(r"[a-f0-9-]{36}")
+
+
+def request(password, route, fields=()):
+    """Call the loopback API without exposing the credential in process arguments."""
+    command = [
+        "curl",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--max-time",
+        "90",
+        "--config",
+        "-",
+        "--noproxy",
+        "*",
+        "--request",
+        "POST",
+        API + route,
+    ]
+    for field in fields:
+        command.extend(("--form", field))
+    response = subprocess.run(
+        command,
+        input=f'user = "spk-worker:{password}"\n',
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    result = json.loads(response.stdout)
+    if result["code"] != "0":
+        raise RuntimeError("Worker API returned an unsuccessful result")
+    return result["data"]
+
+
+def build(task, workspace):
+    """Fetch an exact commit from the configured public GitHub repository."""
+    repository = task["repository"]
+    commit = task["commitSha"]
+    if not REPOSITORY.fullmatch(repository) or not COMMIT.fullmatch(commit):
+        raise ValueError("Invalid source snapshot")
+    environment = {
+        "PATH": os.environ["PATH"],
+        "HOME": os.environ["HOME"],
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    subprocess.run(["git", "init", "--quiet", str(workspace)], env=environment, check=True)
+    subprocess.run(
+        [
+            "git", "-C", str(workspace),
+            "-c", "http.followRedirects=false",
+            "-c", "protocol.allow=never",
+            "-c", "protocol.https.allow=always",
+            "fetch", "--no-tags", "--depth=1", repository, commit,
+        ],
+        env=environment,
+        timeout=90,
+        check=True,
+    )
+    environment.update(
+        (name, os.environ[name])
+        for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR")
+        if name in os.environ
+    )
+    artifact = workspace / "package.spk"
+    subprocess.run(
+        [str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, task["image"], str(artifact)],
+        env=environment,
+        check=True,
+    )
+    return artifact
+
+
+def main():
+    """Run one task and report its SPK or failure."""
+    credential = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "worker-password"
+    password = credential.read_text().strip()
+    if not re.fullmatch(r"[a-f0-9]{64}", password):
+        raise ValueError("Invalid worker credential")
+    claim = request(password, "/claim")
+    if claim is None:
+        return
+
+    task = claim["task"]
+    lease = claim["leaseId"]
+    if not IDENTIFIER.fullmatch(task["id"]) or not IDENTIFIER.fullmatch(lease):
+        raise ValueError("Invalid build task or lease identifier")
+    route = f"/{task['id']}/finish"
+    fields = [f"leaseId={lease}"]
+    with tempfile.TemporaryDirectory(prefix="sspks-worker-", dir="/tmp") as directory:
+        try:
+            artifact = build(task, Path(directory))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"Build {task['id']} failed: {error}", flush=True)
+            request(password, route, fields)
+            return
+        try:
+            request(password, route, [*fields, f"file=@{artifact}"])
+        except subprocess.CalledProcessError as error:
+            # The upload might have reached the server. The lease makes retries idempotent.
+            print(f"Build {task['id']} upload interrupted: {error.returncode}", flush=True)
+            request(password, route, [*fields, f"file=@{artifact}"])
+        print(f"Build {task['id']} returned its SPK", flush=True)
+
+
+if __name__ == "__main__":
+    main()
