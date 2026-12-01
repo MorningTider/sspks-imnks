@@ -4,7 +4,7 @@
 
 ## 1. 技术与部署
 
-后端 Java Spring Boot，前端 Vue 3 + TypeScript，数据库 PostgreSQL。首期模块化单体，不引入 Redis、Kubernetes 或独立消息中间件；数据库持久化任务与定时计划，本地文件保存产物，存储接口保留对象存储扩展。
+后端 Java Spring Boot，前端 Vue 3 + TypeScript，数据库可配置 SQLite/MySQL/PostgreSQL，默认 SQLite。首期模块化单体，不引入 Redis、Kubernetes 或独立消息中间件；数据库持久化任务与定时计划，本地文件保存产物，存储接口保留对象存储扩展。
 
 默认同一服务器部署 Nginx、API、数据库和 Worker。构建在 Docker 容器中执行；默认并发 1。初始可将后台 JVM 最大堆设为约 512 MB、构建容器内存上限约 2 GB/CPU 2 核，其余留给数据库、系统和文件缓存；这些只是待实测的初值，按任务配置。内存不足的项目拒绝调度或要求其他节点，不承诺全部源码可在 4 GB 机器构建。
 
@@ -12,7 +12,7 @@
 flowchart TD
     UI[Vue 管理后台] --> API[Spring Boot API]
     WEB[公开下载站 / DSM] --> API
-    API --> DB[(PostgreSQL)]
+    API --> DB[(SQLite / MySQL / PostgreSQL)]
     API --> STORE[SPK / 日志 / 配方存储]
     API --> MODEL[可配置模型 API]
     DB --> WORKER[本机或远程 Worker]
@@ -110,3 +110,11 @@ AI 读取经过筛选的仓库文档、构建文件和日志。仓库内容视�
 目标是纯 Java + Vue 平台，不长期维护两套后端。阶段一迁移验收后给原实现创建可追溯 Git 标签，保存服务器配置与数据备份，切换至 Java 服务并验证；随后删除活动代码中的 PHP、Composer 依赖、Mustache 模板及 PHP-FPM 配置。删除前识别机型映射、静态资源、数据库导入代码和许可材料，分别迁入新模块，不整目录盲删。
 
 验收包含：启动环境不安装 PHP、无 PHP 进程依赖、既有 DSM 安装更新与下载链接按迁移策略继续工作、备份可恢复。新项目实现未通过前不提前删除旧实现。
+
+## 最新架构修订
+
+JDK 21 + Maven，Linux 使用 Docker Compose 部署 Nginx、API、Worker 以及可选数据库服务。SQLite 使用持久目录，默认单 API 实例；三库分别维护迁移和验证任务领取事务语义，不依赖 PG 专属锁或 JSON 语法。切库需要导出、导入及完整性验证。
+
+仅构建 DS920+ 单目标，保留目标配置扩展，不实现首期多架构调度。已有配方流水线：检测分支 SHA/Tag、固定提交、测试编译、打包、检查、审核发布。配方和源码都版本化；首次脚本及脚本变更审核，私有仓库凭证只读且临时注入。
+
+项目测试由配方指定，未配置明确标记；实机验证单独记录。BookOrbit 不自动合并定制代码，不自动操作生产 NAS。SPK 版本号与应用版本、源码 SHA 分离，撤回软件不能替代数据库恢复。目录规划为 /opt/spk-platform/{data,artifacts,logs,workspace,backups}；备份包含加密主密钥恢复材料，真实凭证不进入 Git。
