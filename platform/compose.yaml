@@ -8,6 +8,8 @@ services:
       ADMIN_USER: "${ADMIN_USER:-admin}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}"
       SPK_PUBLIC_BASE_URL: "${SPK_PUBLIC_BASE_URL:?SPK_PUBLIC_BASE_URL is required}"
+      SPK_UPSTREAM_CHECK_CRON: "${SPK_UPSTREAM_CHECK_CRON:--}"
+      SPK_UPSTREAM_CHECK_ZONE: "${SPK_UPSTREAM_CHECK_ZONE:-UTC}"
       JAVA_TOOL_OPTIONS: "${SPK_JAVA_OPTIONS:--Xms128m -Xmx512m}"
     volumes:
       - platform-data:/app/data

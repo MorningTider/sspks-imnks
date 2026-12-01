@@ -28,3 +28,6 @@ platform:
   storage: ${SPK_STORAGE:./data/artifacts}
   admin-user: ${ADMIN_USER:admin}
   admin-password: ${ADMIN_PASSWORD:}
+  upstream:
+    check-cron: "${SPK_UPSTREAM_CHECK_CRON:-}"
+    check-zone: "${SPK_UPSTREAM_CHECK_ZONE:UTC}"

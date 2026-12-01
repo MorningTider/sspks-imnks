@@ -32,3 +32,7 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 如果构建机无法拉取容器基础镜像，可在本地分别运行 Maven `package` 和前端 `npm run build`，将 Spring Boot JAR 和前端 `dist` 放到服务器的 `/opt/sspks-platform/platform.jar` 与 `/opt/sspks-platform/web/`。创建专用系统账号 `sspks-platform`，安装 `deploy/sspks-platform.service`，在权限为 0600 的 `/etc/sspks-platform.env` 配置管理密码和公开地址，再启用 systemd 服务。
 
 `deploy/nginx-public-source.conf` 可包含在 Nginx 的站点配置内，提供 `/spk-platform/repository` 与 `/spk-platform/downloads/` 两条公开路径。此时 `SPK_PUBLIC_BASE_URL` 应包含 `/spk-platform` 前缀。管理端通过 SSH 转发访问本机 8090 端口。运行数据在 `/var/lib/sspks-platform/data`，升级前应备份。
+
+### 上游定时检测
+
+默认关闭。设置 `SPK_UPSTREAM_CHECK_CRON` 为 Spring 六段 cron 表达式即可启用，例如 `0 0 */6 * * *` 每 6 小时检查一次。通过 `SPK_UPSTREAM_CHECK_ZONE` 指定时区，默认为 UTC。检测按顺序处理已保存项目，沿用手动检测的成功记录。GitHub 限流时结束本轮并等待下次调度。定时检测只记录候选与变化。
