@@ -1,6 +1,8 @@
 package com.morningtider.spk.artifact.service.impl;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
 import com.morningtider.spk.artifact.entity.SpkPublicationEventDo;
 import com.morningtider.spk.artifact.mapper.SpkPublicationEventMapper;
@@ -195,5 +197,30 @@ public class PackageStoreImpl implements PackageStore {
     public Path file(String id) {
         find(id, true);
         return storage.resolve(id + ".spk");
+    }
+
+    /**
+     * 按时间从新到旧查询发布审计记录。
+     */
+    @Override
+    public List<SpkPublicationEventDto> publicationHistory(String id) {
+        find(id, false);
+        return publicationEvents
+            .selectList(
+                Wrappers.<SpkPublicationEventDo>lambdaQuery()
+                    .eq(SpkPublicationEventDo::getArtifactId, id)
+                    .orderByDesc(SpkPublicationEventDo::getOccurredAt)
+                    .orderByDesc(SpkPublicationEventDo::getId)
+            )
+            .stream()
+            .map(event ->
+                new SpkPublicationEventDto(
+                    event.getPreviousState(),
+                    event.getNewState(),
+                    event.getActor(),
+                    event.getOccurredAt()
+                )
+            )
+            .toList();
     }
 }

@@ -148,6 +148,13 @@ class DsmPublishingFlowTest {
         ).andExpect(status().isOk());
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
         mvc.perform(get(download)).andExpect(status().isNotFound());
+        String history = "/api/admin/packages/" + id + "/publication-history";
+        mvc.perform(get(history)).andExpect(status().isUnauthorized());
+        mvc.perform(get(history).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(2))
+            .andExpect(jsonPath("$.data[0].newState").value("WITHDRAWN"))
+            .andExpect(jsonPath("$.data[1].actor").value("admin"));
         assertEquals(
             "admin",
             jdbcTemplate.queryForObject(

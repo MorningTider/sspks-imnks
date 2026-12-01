@@ -9,6 +9,28 @@ const user = ref(null),
     error = ref(""),
     busy = ref(false),
     selected = ref(null);
+const history = ref(null);
+
+function showHistory(item) {
+    run(async () => {
+        history.value = null;
+        const events = await request(
+            "/api/admin/packages/" +
+                encodeURIComponent(item.id) +
+                "/publication-history",
+        );
+        history.value = {
+            name: item.display_name || item.package_id,
+            version: item.version,
+            events: events ?? [],
+        };
+    });
+}
+
+function closeHistory() {
+    history.value = null;
+}
+
 async function refresh() {
     items.value = await request("/api/admin/packages");
 }
@@ -54,6 +76,7 @@ function publish(item) {
         await request("/api/admin/packages/" + item.id + "/publish", {
             method: "POST",
         });
+        closeHistory();
         await refresh();
     });
 }
@@ -62,6 +85,7 @@ function withdraw(item) {
         await request("/api/admin/packages/" + item.id + "/withdraw", {
             method: "POST",
         });
+        closeHistory();
         await refresh();
     });
 }
@@ -175,12 +199,71 @@ function stateLabel(state) {
                                         :href="'/downloads/' + item.id + '.spk'"
                                         >下载</a
                                     >
+                                    <button
+                                        type="button"
+                                        class="secondary history-button"
+                                        :disabled="busy"
+                                        @click="showHistory(item)"
+                                    >
+                                        发布记录
+                                    </button>
                                 </td>
                             </tr>
                         </tbody>
                     </table>
-                </section></template
-            >
+                </section>
+                <section
+                    v-if="history"
+                    class="card"
+                    aria-labelledby="history-title"
+                >
+                    <div class="section-head">
+                        <h2 id="history-title">
+                            {{ history.name }} {{ history.version }} 的发布记录
+                        </h2>
+                        <button
+                            type="button"
+                            class="secondary"
+                            @click="closeHistory"
+                        >
+                            关闭
+                        </button>
+                    </div>
+                    <p v-if="!history.events.length">暂无状态变更记录。</p>
+                    <table v-else>
+                        <thead>
+                            <tr>
+                                <th>状态变更</th>
+                                <th>操作人</th>
+                                <th>时间（UTC）</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr
+                                v-for="(event, index) in history.events"
+                                :key="index"
+                            >
+                                <td>
+                                    {{ stateLabel(event.previousState) }} →
+                                    {{ stateLabel(event.newState) }}
+                                </td>
+                                <td>{{ event.actor }}</td>
+                                <td>
+                                    <time :datetime="event.occurredAt">{{
+                                        event.occurredAt
+                                    }}</time>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </section>
+            </template>
         </main>
     </div>
 </template>
+
+<style scoped>
+.history-button {
+    margin-left: 10px;
+}
+</style>

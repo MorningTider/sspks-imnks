@@ -2,6 +2,7 @@ package com.morningtider.spk.artifact.controller;
 
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
+import com.morningtider.spk.artifact.vo.SpkPublicationEventVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import jakarta.annotation.Resource;
@@ -77,5 +78,23 @@ public class SpkArtifactAdminController {
     public Result<Void> withdraw(@PathVariable String id, Principal principal) {
         packages.state(id, "WITHDRAWN", principal.getName());
         return ResultUtils.success();
+    }
+
+    /**
+     * 查看指定安装包的发布和撤回历史。
+     *
+     * @param id 安装包记录标识
+     * @return 按时间从新到旧排列的审计记录
+     */
+    @GetMapping("/{id}/publication-history")
+    public Result<List<SpkPublicationEventVo>> publicationHistory(
+        @PathVariable String id
+    ) {
+        List<SpkPublicationEventVo> events = packages
+            .publicationHistory(id)
+            .stream()
+            .map(SpkPublicationEventVo::from)
+            .toList();
+        return ResultUtils.success(events);
     }
 }
