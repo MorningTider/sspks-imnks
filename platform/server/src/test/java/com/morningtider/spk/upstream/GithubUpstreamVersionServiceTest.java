@@ -9,8 +9,10 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withTooManyRequests;
 
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
@@ -41,14 +43,17 @@ class GithubUpstreamVersionServiceTest {
 
     @Test
     void resolvesReleaseTagToAnImmutableCommit() {
-        upstream
-            .expect(requestTo(API + "/releases/latest"))
-            .andRespond(
-                withSuccess(
-                    "{\"tag_name\":\"v1.0.0\"}",
-                    MediaType.APPLICATION_JSON
-                )
-            );
+        upstream.expect(requestTo(API + "/releases/latest")).andRespond(
+            withSuccess(
+                """
+                {"tag_name":"v1.0.0","assets":[
+                  {"name":"demo.spk","size":1024,"digest":"sha256:demo","browser_download_url":"https://github.com/example/demo/releases/download/v1.0.0/demo.spk"},
+                  {"name":"untrusted.spk","size":1024,"browser_download_url":"https://github.com.example.net/demo.spk"}
+                ]}
+                """,
+                MediaType.APPLICATION_JSON
+            )
+        );
         upstream
             .expect(requestTo(API + "/git/ref/tags/v1.0.0"))
             .andRespond(
@@ -59,9 +64,18 @@ class GithubUpstreamVersionServiceTest {
                     MediaType.APPLICATION_JSON
                 )
             );
+        UpstreamCandidateDto release = service.preview(REPO, "RELEASE", "", "");
+        assertEquals(SHA, release.commitSha());
         assertEquals(
-            new UpstreamCandidateDto("RELEASE", "v1.0.0", SHA),
-            service.preview(REPO, "RELEASE", "", "")
+            List.of(
+                new UpstreamAssetDto(
+                    "demo.spk",
+                    1024,
+                    "sha256:demo",
+                    "https://github.com/example/demo/releases/download/v1.0.0/demo.spk"
+                )
+            ),
+            release.assets()
         );
         upstream.verify();
     }

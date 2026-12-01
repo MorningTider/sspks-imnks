@@ -2,12 +2,20 @@
 import { onMounted, ref } from "vue";
 import { request } from "../api/request";
 
+interface Asset {
+    name: string;
+    size: number;
+    digest: string | null;
+    downloadUrl: string;
+}
+
 interface Candidate {
     source: string;
     ref: string | null;
     commitSha: string | null;
     change: string | null;
     checkedAt: string | null;
+    assets: Asset[];
 }
 
 interface Project {
@@ -236,6 +244,18 @@ onMounted(loadProjects);
                 {{ candidate.checkedAt }}
             </span>
         </p>
+        <ul v-if="candidate?.assets?.length">
+            <li v-for="asset in candidate.assets" :key="asset.downloadUrl">
+                <a
+                    :href="asset.downloadUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    >{{ asset.name }}</a
+                >
+                · {{ asset.size.toLocaleString() }} 字节
+                <code v-if="asset.digest">{{ asset.digest }}</code>
+            </li>
+        </ul>
     </section>
 </template>
 

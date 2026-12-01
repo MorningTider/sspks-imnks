@@ -2,6 +2,7 @@ package com.morningtider.spk.upstream.vo;
 
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import java.util.List;
 
 /**
  * 上游版本预览结果。没有正式发行版时提交和引用为空。
@@ -10,6 +11,7 @@ public record UpstreamCandidateVo(
     String source,
     String ref,
     String commitSha,
+    List<UpstreamAssetVo> assets,
     String change,
     String checkedAt
 ) {
@@ -24,6 +26,7 @@ public record UpstreamCandidateVo(
             candidate.source(),
             candidate.ref(),
             candidate.commitSha(),
+            candidate.assets().stream().map(UpstreamAssetVo::from).toList(),
             null,
             null
         );
@@ -41,6 +44,7 @@ public record UpstreamCandidateVo(
             candidate.source(),
             candidate.ref(),
             candidate.commitSha(),
+            candidate.assets().stream().map(UpstreamAssetVo::from).toList(),
             result.change(),
             result.checkedAt()
         );

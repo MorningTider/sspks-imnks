@@ -3,10 +3,13 @@ package com.morningtider.spk.upstream.service.impl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.common.component.PlatformErrorCode;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.service.UpstreamVersionService;
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -122,8 +125,39 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         return new UpstreamCandidateDto(
             "RELEASE",
             tag,
-            resolve(owner, repo, "tags", tag)
+            resolve(owner, repo, "tags", tag),
+            releaseAssets(release.path("assets"))
         );
+    }
+
+    /**
+     * 提取 GitHub 提供的公开发行附件，保留上游摘要供人工校验。
+     */
+    private List<UpstreamAssetDto> releaseAssets(JsonNode assets) {
+        List<UpstreamAssetDto> result = new ArrayList<>();
+        for (JsonNode asset : assets) {
+            String name = asset.path("name").asText();
+            String url = asset.path("browser_download_url").asText();
+            long size = asset.path("size").asLong(-1);
+            if (
+                name.isBlank() ||
+                size < 0 ||
+                !url.matches(
+                    "https://github[.]com/[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+/releases/download/[^\\s]+"
+                )
+            ) {
+                continue;
+            }
+            result.add(
+                new UpstreamAssetDto(
+                    name,
+                    size,
+                    asset.path("digest").asText(null),
+                    url
+                )
+            );
+        }
+        return List.copyOf(result);
     }
 
     /**
