@@ -1,0 +1,175 @@
+package com.morningtider.spk.artifact.service.impl;
+
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.entity.SpkArtifactDo;
+import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.service.SpkArtifactDoService;
+import com.morningtider.spk.artifact.support.SpkInspector;
+import com.morningtider.spk.common.component.PlatformErrorCode;
+import com.morningtider.spk.common.component.ServiceException;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.Resource;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
+
+/**
+ * 安装包文件与发布状态的业务服务。
+ * 文件先校验再入库，发布文件不得按原版本覆盖。
+ */
+@Service
+public class PackageStoreImpl implements PackageStore {
+
+    @Resource
+    private SpkArtifactDoService artifactService;
+
+    @Value("${platform.storage}")
+    private String storageDirectory;
+
+    private Path storage;
+
+    /**
+     * 启动时确认安装包存储目录可用。
+     *
+     * @throws IOException 无法创建存储目录时抛出
+     */
+    @PostConstruct
+    public void initializeStorage() throws IOException {
+        storage = Path.of(storageDirectory).toAbsolutePath();
+        Files.createDirectories(storage);
+    }
+
+    /**
+     * 查询安装包；公开目录仅返回已发布记录。
+     */
+    @Override
+    public List<SpkArtifactDto> list(boolean publishedOnly) {
+        return artifactService
+            .lambdaQuery()
+            .eq(publishedOnly, SpkArtifactDo::getState, "PUBLISHED")
+            .orderByDesc(SpkArtifactDo::getCreatedAt)
+            .list()
+            .stream()
+            .map(SpkArtifactDto::from)
+            .toList();
+    }
+
+    /**
+     * 校验并暂存上传包，同内容重复上传返回已有记录。
+     */
+    @Override
+    public SpkArtifactDto upload(MultipartFile file) throws Exception {
+        Path temp = Files.createTempFile(storage, "upload-", ".tmp");
+        try {
+            file.transferTo(temp);
+            Map<String, String> info;
+            try {
+                info = SpkInspector.inspect(temp);
+            } catch (IOException exception) {
+                throw new ServiceException(
+                    PlatformErrorCode.SPK_READ_FAILED,
+                    exception
+                );
+            }
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (
+                DigestInputStream input = new DigestInputStream(
+                    Files.newInputStream(temp),
+                    digest
+                )
+            ) {
+                input.transferTo(OutputStream.nullOutputStream());
+            }
+            String sha = HexFormat.of().formatHex(digest.digest());
+            String id = UUID.randomUUID().toString();
+            synchronized (this) {
+                SpkArtifactDo existing = artifactService
+                    .lambdaQuery()
+                    .eq(SpkArtifactDo::getPackageId, info.get("package"))
+                    .eq(SpkArtifactDo::getVersion, info.get("version"))
+                    .eq(SpkArtifactDo::getArch, info.get("arch"))
+                    .one();
+                if (existing != null) {
+                    if (existing.getSha256().equals(sha)) {
+                        return SpkArtifactDto.from(existing);
+                    }
+                    throw new ServiceException(
+                        PlatformErrorCode.SPK_VERSION_CONFLICT
+                    );
+                }
+                Path target = storage.resolve(id + ".spk");
+                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE);
+                try {
+                    SpkArtifactDo artifact = new SpkArtifactDo();
+                    artifact.setId(id);
+                    artifact.setPackageId(info.get("package"));
+                    artifact.setVersion(info.get("version"));
+                    artifact.setArch(info.get("arch"));
+                    artifact.setDisplayName(
+                        info.getOrDefault("displayname", info.get("package"))
+                    );
+                    artifact.setSha256(sha);
+                    artifact.setSizeBytes(Files.size(target));
+                    artifact.setState("DRAFT");
+                    artifact.setCreatedAt(Instant.now().toString());
+                    artifactService.save(artifact);
+                } catch (RuntimeException failure) {
+                    Files.deleteIfExists(target);
+                    throw failure;
+                }
+            }
+            return find(id, false);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    /**
+     * 根据标识查询记录，公开下载必须检查发布状态。
+     */
+    @Override
+    public SpkArtifactDto find(String id, boolean published) {
+        SpkArtifactDo artifact = artifactService.getById(id);
+        if (
+            artifact == null ||
+            (published && !"PUBLISHED".equals(artifact.getState()))
+        ) {
+            throw new ServiceException(PlatformErrorCode.SPK_NOT_FOUND);
+        }
+        return SpkArtifactDto.from(artifact);
+    }
+
+    /**
+     * 人工变更发布状态，不代表实机验证已经通过。
+     */
+    @Override
+    public void state(String id, String state) {
+        find(id, false);
+        artifactService
+            .lambdaUpdate()
+            .eq(SpkArtifactDo::getId, id)
+            .set(SpkArtifactDo::getState, state)
+            .update();
+    }
+
+    /**
+     * 获取允许公开下载的文件路径。
+     */
+    @Override
+    public Path file(String id) {
+        find(id, true);
+        return storage.resolve(id + ".spk");
+    }
+}

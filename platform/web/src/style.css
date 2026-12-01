@@ -1,0 +1,206 @@
+:root {
+    font-family:
+        Inter,
+        -apple-system,
+        BlinkMacSystemFont,
+        "Segoe UI",
+        sans-serif;
+    color: #192b3a;
+    background: #f3f6f8;
+    font-synthesis: none;
+}
+* {
+    box-sizing: border-box;
+}
+body {
+    margin: 0;
+}
+.shell {
+    display: flex;
+    min-height: 100vh;
+}
+aside {
+    width: 232px;
+    background: #102b32;
+    color: #e4f2ee;
+    padding: 36px 24px;
+    position: fixed;
+    height: 100vh;
+}
+.brand {
+    font-size: 27px;
+    font-weight: 800;
+    letter-spacing: 2px;
+}
+.brand span {
+    display: block;
+    font-size: 15px;
+    letter-spacing: 4px;
+    margin-top: 7px;
+}
+aside p {
+    font-size: 12px;
+    color: #9cbab7;
+    margin: 22px 0 42px;
+}
+nav {
+    background: #24484b;
+    border-radius: 8px;
+    padding: 13px;
+}
+aside small {
+    position: absolute;
+    bottom: 32px;
+    color: #a4bfbc;
+    line-height: 2;
+}
+main {
+    margin-left: 232px;
+    padding: 48px;
+    max-width: 1500px;
+    width: calc(100% - 232px);
+}
+header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: 32px;
+}
+header label {
+    font-size: 11px;
+    letter-spacing: 2px;
+    color: #55786f;
+}
+h1 {
+    font-size: 32px;
+    margin: 12px 0;
+}
+p {
+    color: #667784;
+    line-height: 1.7;
+}
+h2 {
+    font-size: 18px;
+    margin: 0 0 12px;
+}
+.badge {
+    font-size: 12px;
+    background: #e1eee8;
+    color: #376650;
+    padding: 7px 12px;
+    border-radius: 20px;
+}
+.card {
+    background: white;
+    border: 1px solid #e0e7eb;
+    border-radius: 14px;
+    padding: 28px;
+    margin-bottom: 24px;
+}
+.uploader {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+}
+.uploader div {
+    flex: 1;
+}
+.uploader p {
+    margin: 0;
+    font-size: 13px;
+}
+button {
+    background: #126757;
+    color: white;
+    border: 0;
+    padding: 11px 17px;
+    border-radius: 7px;
+    cursor: pointer;
+    font: inherit;
+    font-size: 13px;
+}
+button:disabled {
+    opacity: 0.5;
+    cursor: wait;
+}
+.secondary {
+    background: #edf2f4;
+    color: #405965;
+}
+a {
+    color: #126757;
+    margin-left: 14px;
+}
+.section-head {
+    display: flex;
+    justify-content: space-between;
+}
+.section-head span {
+    font-size: 13px;
+    color: #71818b;
+}
+.empty {
+    text-align: center;
+    padding: 60px 10px;
+}
+.login {
+    max-width: 440px;
+}
+.login label {
+    display: block;
+    margin: 16px 0;
+    font-size: 13px;
+}
+.login input {
+    display: block;
+    width: 100%;
+    margin-top: 8px;
+    padding: 12px;
+    border: 1px solid #ccd8df;
+    border-radius: 6px;
+}
+.error {
+    background: #ffe9e5;
+    color: #a42b20;
+    padding: 14px;
+    border-radius: 8px;
+}
+table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 18px;
+}
+th,
+td {
+    text-align: left;
+    padding: 17px 10px;
+    border-bottom: 1px solid #eef1f4;
+    font-size: 13px;
+}
+th {
+    color: #738590;
+    font-weight: 500;
+}
+td small {
+    display: block;
+    color: #778994;
+    margin-top: 7px;
+}
+@media (max-width: 800px) {
+    aside {
+        display: none;
+    }
+    main {
+        margin: 0;
+        width: 100%;
+        padding: 24px;
+    }
+    .uploader {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+    table {
+        display: block;
+        overflow: auto;
+    }
+}

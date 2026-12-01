@@ -1,0 +1,58 @@
+package com.morningtider.spk.artifact.service;
+
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.common.component.ServiceException;
+import java.nio.file.Path;
+import java.util.List;
+import org.springframework.web.multipart.MultipartFile;
+
+/**
+ * 安装包存储与发布服务。
+ */
+public interface PackageStore {
+    /**
+     * 查询安装包，可限制为公开发布的记录。
+     *
+     * @param publishedOnly 是否仅查询已发布的安装包
+     * @return 按创建时间降序排列的安装包
+     */
+    List<SpkArtifactDto> list(boolean publishedOnly);
+
+    /**
+     * 校验并暂存上传的安装包。
+     *
+     * @param file 上传的 SPK 文件
+     * @return 新建的草稿或内容相同的已有记录
+     * @throws Exception 无法保存安装包或计算摘要时抛出
+     * @throws ServiceException 安装包格式无效或同版本同架构的内容冲突时抛出
+     */
+    SpkArtifactDto upload(MultipartFile file) throws Exception;
+
+    /**
+     * 按标识查询安装包，可限制为公开发布的记录。
+     *
+     * @param id 安装包记录标识
+     * @param published 是否要求记录已发布
+     * @return 匹配的安装包记录
+     * @throws ServiceException 记录不存在或未满足发布要求时抛出
+     */
+    SpkArtifactDto find(String id, boolean published);
+
+    /**
+     * 更新安装包发布状态。
+     *
+     * @param id 安装包记录标识
+     * @param state 目标状态，例如 PUBLISHED 或 WITHDRAWN
+     * @throws ServiceException 记录不存在时抛出
+     */
+    void state(String id, String state);
+
+    /**
+     * 获取已发布安装包的文件路径。
+     *
+     * @param id 已发布安装包的记录标识
+     * @return 安装包的存储路径
+     * @throws ServiceException 记录不存在或尚未发布时抛出
+     */
+    Path file(String id);
+}

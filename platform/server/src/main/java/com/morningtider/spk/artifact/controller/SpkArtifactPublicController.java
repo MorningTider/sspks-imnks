@@ -1,0 +1,62 @@
+package com.morningtider.spk.artifact.controller;
+
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.vo.SpkArtifactVo;
+import com.morningtider.spk.common.component.FileDownloadResponse;
+import com.morningtider.spk.common.util.ResultUtils;
+import com.morningtider.spk.common.vo.Result;
+import jakarta.annotation.Resource;
+import java.util.List;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 公开套件目录与安装包下载接口。
+ */
+@RestController
+public class SpkArtifactPublicController {
+
+    @Resource
+    private PackageStore packages;
+
+    @Resource
+    private FileDownloadResponse fileDownloadResponse;
+
+    /**
+     * 查询已发布的安装包。
+     *
+     * @return 已发布的安装包列表
+     */
+    @GetMapping("/api/public/packages")
+    public Result<List<SpkArtifactVo>> catalog() {
+        List<SpkArtifactVo> artifacts = packages
+            .list(true)
+            .stream()
+            .map(SpkArtifactVo::from)
+            .toList();
+        return ResultUtils.success(artifacts);
+    }
+
+    /**
+     * 下载已发布的安装包。
+     *
+     * @param id 已发布安装包的记录标识
+     * @return 带下载文件名和 ETag 的 SPK 文件响应
+     */
+    // prettier-ignore
+    @GetMapping("/downloads/{id}.spk")
+    public ResponseEntity<FileSystemResource> download(@PathVariable String id) {
+        SpkArtifactDto item = packages.find(id, true);
+        String filename =
+            item.getPackageId() + "_" + item.getVersion() + ".spk";
+        return fileDownloadResponse.create(
+            packages.file(id),
+            filename,
+            item.getSha256()
+        );
+    }
+}

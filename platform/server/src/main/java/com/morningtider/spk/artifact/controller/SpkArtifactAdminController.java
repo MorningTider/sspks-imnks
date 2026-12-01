@@ -1,0 +1,78 @@
+package com.morningtider.spk.artifact.controller;
+
+import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.vo.SpkArtifactVo;
+import com.morningtider.spk.common.util.ResultUtils;
+import com.morningtider.spk.common.vo.Result;
+import jakarta.annotation.Resource;
+import java.util.List;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+/**
+ * 后台安装包管理接口。
+ */
+@RestController
+@RequestMapping("/api/admin/packages")
+public class SpkArtifactAdminController {
+
+    @Resource
+    private PackageStore packages;
+
+    /**
+     * 查询后台安装包列表。
+     *
+     * @return 管理端可见的安装包列表
+     */
+    @GetMapping
+    public Result<List<SpkArtifactVo>> list() {
+        List<SpkArtifactVo> artifacts = packages
+            .list(false)
+            .stream()
+            .map(SpkArtifactVo::from)
+            .toList();
+        return ResultUtils.success(artifacts);
+    }
+
+    /**
+     * 上传安装包并保存为草稿。
+     *
+     * @param file 上传的 SPK 文件
+     * @return 校验并保存后的安装包信息
+     * @throws Exception 无法保存安装包或计算摘要时抛出
+     */
+    // prettier-ignore
+    @PostMapping
+    public Result<SpkArtifactVo> upload(@RequestParam MultipartFile file) throws Exception {
+        return ResultUtils.success(SpkArtifactVo.from(packages.upload(file)));
+    }
+
+    /**
+     * 发布指定安装包。
+     *
+     * @param id 待发布的安装包记录标识
+     * @return 发布成功的响应
+     */
+    @PostMapping("/{id}/publish")
+    public Result<Void> publish(@PathVariable String id) {
+        packages.state(id, "PUBLISHED");
+        return ResultUtils.success();
+    }
+
+    /**
+     * 撤回指定安装包。
+     *
+     * @param id 待撤回的安装包记录标识
+     * @return 撤回成功的响应
+     */
+    @PostMapping("/{id}/withdraw")
+    public Result<Void> withdraw(@PathVariable String id) {
+        packages.state(id, "WITHDRAWN");
+        return ResultUtils.success();
+    }
+}

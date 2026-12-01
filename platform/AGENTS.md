@@ -1,0 +1,32 @@
+# 平台工程开发规范
+
+## Java 后端开发规范
+
+- JDK 21、Maven，按业务模块组织，模块内区分 controller、service、service/impl、mapper、vo、dto、entity。
+- Controller 放在对应业务模块的 controller 包，按职责划分。共用路由前缀提取为类级 @RequestMapping，公开接口方法以中文 Javadoc 说明用途。
+- Controller 只处理 HTTP、参数校验和响应映射；业务逻辑属于 Service，普通 CRUD 使用 MyBatis-Plus BaseMapper 与 IService/ServiceImpl；复杂 SQL 才放 Mapper。
+- 禁止 Map<String,Object> 作为公共接口契约，Controller 对外响应使用 VO，Service 内部传递使用 DTO，Mapper 使用持久层 DO。
+- 平台 Controller 的 JSON 响应统一使用 `Result<T>`，包含字符串 `code`、`msg`、`errorCode` 和泛型 `data`。通过 `ResultUtils` 创建响应，成功码为 `"0"`，失败码为 `"1"`，无数据操作使用 `Result<Void>`。异常响应保留对应的 HTTP 状态码，文件下载和外部协议按各自的响应格式返回。
+- Spring 组件依赖使用 @Resource 字段注入，配置项通过字段或专用配置对象注入，组件依赖不使用构造器注入。业务 Service 提供接口和 service/impl 实现类，下载响应组装、统一异常处理等通用 HTTP 组件放在 common/component。
+- 公共业务类、接口及对外方法显式 public；Java 四空格缩进，参照 biz-chat-server 的中文 Javadoc、Lombok 和数据服务分层。
+- Java 类型使用显式 import，避免通配符和在方法体中书写全限定类名。
+- Java 局部变量和 try-with-resources 资源均使用显式类型声明，禁止使用 `var`。此规则也适用于测试代码。
+- 类和方法使用常规多行格式，禁止为了缩短文件压缩代码。方法或构造器的参数声明需要换行时，首个参数紧跟左括号，后续参数各占一行，续行缩进 8 个空格并以逗号开头，右括号跟在最后一个参数后。
+- 数据库通过版本化迁移管理，禁止 Service 构造函数创建表。
+- Controller 异常由 common/component 中的 GlobalExceptionHandler 统一转为 Result。业务层通过 ServiceException 提供稳定错误码和可公开提示。保留 Spring MVC 的 HTTP 状态和响应头，未知异常统一返回 HTTP 500，日志不包含凭证和原始敏感输入。
+- 业务代码主动报告可预期失败时，通过 `ServiceException(ServiceCode)` 使用枚举定义的错误码和提示。业务错误码为七位数字字符串，前三位标识模块，后四位为模块内序号。通用 HTTP 错误使用状态码字符串。启动配置错误也使用 `ServiceException(ServiceCode)`，底层校验可以使用专项异常。框架及 I/O 异常在需要转换时保留原始 cause。
+- 类、接口、构造器和对外方法使用多行中文 Javadoc，参照 AbstractPermissionMapperProcessor。类说明职责与必要的约束，方法说明行为，有参数、返回值或异常契约时使用相应的 @param、@return、@throws 标签，并在描述与标签之间留一个空行。实现类继承接口契约，补充实现独有的行为。
+- 关键行为必须验证，不能将未执行检查记为通过。
+
+## Vue
+
+- Vue 3 单文件组件、TypeScript、script setup。
+- 页面、组件、API、类型、组合式函数分开，不在 main 中写页面和网络逻辑。
+- 事件处理使用命名函数，避免把业务流程写进模板。
+- 统一格式化和静态检查；用户可见错误与加载状态必须完整。
+
+## 交付
+
+- 不提交 IDE 文件、真实密钥、数据库、产物、依赖目录。
+- 不以演示代码替代完整功能；未完成的能力在实施记录明确标注。
+- 保留旧 PHP 站，迁移验收后再删除，禁止未经验证切换生产。

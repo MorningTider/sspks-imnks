@@ -1,0 +1,13 @@
+-- 初始普通 SPK 记录表；后续结构变化须使用版本化迁移。
+CREATE TABLE IF NOT EXISTS spk_artifacts (
+    id VARCHAR(36) PRIMARY KEY,
+    package_id VARCHAR(128) NOT NULL,
+    version VARCHAR(255) NOT NULL,
+    arch VARCHAR(255) NOT NULL,
+    display_name VARCHAR(255) NOT NULL,
+    sha256 VARCHAR(64) NOT NULL,
+    size_bytes BIGINT NOT NULL,
+    state VARCHAR(32) NOT NULL,
+    created_at VARCHAR(40) NOT NULL,
+    UNIQUE(package_id, version, arch)
+);
