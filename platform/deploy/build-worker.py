@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Claim and execute one SPK build on a dedicated worker account."""
 
+import hashlib
 import json
 import os
 import re
@@ -60,14 +61,29 @@ def build(task, workspace):
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_TERMINAL_PROMPT": "0",
     }
+    remote = repository
+    protocol = "https"
+    mirror_directory = os.environ.get("SPK_WORKER_MIRROR_DIRECTORY")
+    if mirror_directory:
+        key = hashlib.sha256(repository.encode()).hexdigest()
+        mirror = Path(mirror_directory) / f"{key}.git"
+        if mirror.is_dir():
+            probe = subprocess.run(
+                ["git", "--git-dir", str(mirror), "cat-file", "-e", f"{commit}^{{commit}}"],
+                env=environment, capture_output=True, timeout=10,
+            )
+            if probe.returncode == 0:
+                remote = str(mirror.resolve())
+                protocol = "file"
+
     subprocess.run(["git", "init", "--quiet", str(workspace)], env=environment, check=True)
     subprocess.run(
         [
             "git", "-C", str(workspace),
             "-c", "http.followRedirects=false",
             "-c", "protocol.allow=never",
-            "-c", "protocol.https.allow=always",
-            "fetch", "--no-tags", "--depth=1", repository, commit,
+            "-c", f"protocol.{protocol}.allow=always",
+            "fetch", "--no-tags", "--depth=1", remote, commit,
         ],
         env=environment,
         timeout=90,
