@@ -55,6 +55,7 @@ public class DsmArtifactIndex {
                     modifiedAt.equals(entry.modifiedAt()) &&
                     entry.size() == attributes.size() &&
                     entry.info() != null &&
+                    entry.iconAvailable() != null &&
                     entry.md5() != null &&
                     entry.md5().matches("[0-9a-f]{32}")
                 ) {
@@ -85,7 +86,8 @@ public class DsmArtifactIndex {
             modifiedAt,
             attributes.size(),
             HexFormat.of().formatHex(md5.digest()),
-            info
+            info,
+            SpkInspector.readIcon(file) != null
         );
         Path temporary = Files.createTempFile(
             index.getParent(),
@@ -125,6 +127,7 @@ public class DsmArtifactIndex {
         String modifiedAt,
         long size,
         String md5,
-        Map<String, String> info
+        Map<String, String> info,
+        Boolean iconAvailable
     ) {}
 }

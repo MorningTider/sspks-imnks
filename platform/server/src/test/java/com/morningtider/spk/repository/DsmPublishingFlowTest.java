@@ -16,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.Cookie;
@@ -133,10 +134,25 @@ class DsmPublishingFlowTest {
                 "https://spk.example" + download
             )
         );
+        mvc.perform(dsmQuery()).andExpect(
+            jsonPath("$.packages[0].thumbnail[0]").value(
+                "https://spk.example/downloads/" + id + "/icon.png"
+            )
+        );
         Path index = directory
             .resolve("artifacts")
             .resolve(id + ".spk.dsm-v1.json");
         assertTrue(Files.isRegularFile(index));
+        ObjectNode oldIndex = (ObjectNode) objectMapper.readTree(
+            index.toFile()
+        );
+        oldIndex.remove("iconAvailable");
+        objectMapper.writeValue(index.toFile(), oldIndex);
+        mvc.perform(dsmQuery()).andExpect(
+            jsonPath("$.packages[0].thumbnail[0]").value(
+                "https://spk.example/downloads/" + id + "/icon.png"
+            )
+        );
         mvc.perform(dsmQuery()).andExpect(
             jsonPath("$.packages[0].package").value("demo")
         );

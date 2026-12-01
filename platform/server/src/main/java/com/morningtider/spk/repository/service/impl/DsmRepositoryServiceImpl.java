@@ -148,20 +148,21 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     private DsmPackageVo toPackage(Candidate candidate, String baseUrl) {
         SpkArtifactDto artifact = candidate.artifact();
         Map<String, String> info = candidate.index().info();
+        String downloadBase =
+            baseUrl.replaceFirst("/+$", "") + "/downloads/" + artifact.getId();
         return new DsmPackageVo(
             artifact.getVersion(),
             artifact.getDisplayName(),
             info.getOrDefault("description", ""),
-            baseUrl.replaceFirst("/+$", "") +
-                "/downloads/" +
-                artifact.getId() +
-                ".spk",
+            downloadBase + ".spk",
             artifact.getSizeBytes(),
             candidate.index().md5(),
             info.get("install_dep_packages"),
             info.get("start_dep_services"),
             info.get("install_conflict_packages"),
-            List.of(),
+            Boolean.TRUE.equals(candidate.index().iconAvailable())
+                ? List.of(downloadBase + "/icon.png")
+                : List.of(),
             true,
             artifact.getPackageId()
         );
