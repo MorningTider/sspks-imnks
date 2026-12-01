@@ -189,8 +189,9 @@ class DsmPublishingFlowTest {
             .param("unique", "synology_geminilake_920+")
             .param("arch", "geminilake")
             .param("major", "7")
-            .param("minor", "2")
-            .param("build", "69057");
+            .param("minor", "4")
+            .param("build", "90080")
+            .param("package_update_channel", "beta");
     }
 
     private byte[] spk() throws IOException {

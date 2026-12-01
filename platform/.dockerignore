@@ -1,0 +1,5 @@
+.env
+server/data
+server/target
+web/dist
+web/node_modules

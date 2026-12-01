@@ -77,6 +77,7 @@ public class SecurityConfiguration {
                         "/repository",
                         "/downloads/**",
                         "/",
+                        "/index.html",
                         "/assets/**",
                         "/favicon.ico"
                     )

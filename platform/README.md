@@ -15,8 +15,20 @@ JDK 21、Maven，Spring Boot 3.5.16；Vue 3 + Vite。现有 PHP 站继续保留�
 
 ## DSM 7 套件源预览
 
-设置 `SPK_PUBLIC_BASE_URL` 为 NAS 可以访问的平台地址，例如 `https://spk.example`。DSM 源路径为 `/repository`。接口当前面向 DS920+（geminilake）和稳定渠道，按 SPK 的 `os_min_ver`、`os_max_ver` 与机型范围筛选，每个套件返回最高兼容版本。缺少有效最低 DSM 声明的安装包仍可通过网页下载。
+设置 `SPK_PUBLIC_BASE_URL` 为 NAS 可以访问的平台地址，例如 `https://spk.example`。DSM 源路径为 `/repository`。接口当前面向 DS920+（geminilake），对稳定和 Beta 查询均提供稳定版套件，按 SPK 的 `os_min_ver`、`os_max_ver` 与机型范围筛选，每个套件返回最高兼容版本。缺少有效最低 DSM 声明的安装包仍可通过网页下载。
 
 首次查询时，为已发布的 SPK 读取 INFO、计算 MD5 并验证 SHA-256。索引作为可重建的 JSON 文件保存在 SPK 旁边，后续请求直接复用。图标、本地化字段和 DS920+ 实机安装与更新验证仍待完成。
 
 发布与撤回会在同一数据库事务中记录管理账号、前后状态和时间。重复提交同一状态不增加审计记录。管理员可在安装包列表点击「发布记录」查看。
+
+## Docker Compose 部署
+
+在 `platform` 目录创建权限为 0600 的 `.env`，设置 `ADMIN_PASSWORD` 和 `SPK_PUBLIC_BASE_URL`。运行 `docker compose up -d --build`，用 `docker compose ps` 检查状态。容器内置前端和 API，默认仅绑定宿主机的 `127.0.0.1:8090`。对 NAS 提供服务时，在 HTTPS 反向代理中将独立站点转发到该端口，套件源为公开站点的 `/repository`。
+
+SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷备份时先停止平台容器，再备份该卷。升级前保留当前镜像和数据卷备份，回退时恢复对应版本。
+
+## Java 21 与 systemd 部署
+
+如果构建机无法拉取容器基础镜像，可在本地分别运行 Maven `package` 和前端 `npm run build`，将 Spring Boot JAR 和前端 `dist` 放到服务器的 `/opt/sspks-platform/platform.jar` 与 `/opt/sspks-platform/web/`。创建专用系统账号 `sspks-platform`，安装 `deploy/sspks-platform.service`，在权限为 0600 的 `/etc/sspks-platform.env` 配置管理密码和公开地址，再启用 systemd 服务。
+
+`deploy/nginx-public-source.conf` 可包含在 Nginx 的站点配置内，提供 `/spk-platform/repository` 与 `/spk-platform/downloads/` 两条公开路径。此时 `SPK_PUBLIC_BASE_URL` 应包含 `/spk-platform` 前缀。管理端通过 SSH 转发访问本机 8090 端口。运行数据在 `/var/lib/sspks-platform/data`，升级前应备份。

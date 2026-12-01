@@ -1,0 +1,21 @@
+FROM node:22-bookworm-slim AS web
+WORKDIR /build
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+FROM maven:3.9-eclipse-temurin-21 AS server
+WORKDIR /build
+COPY server/pom.xml ./
+COPY server/src ./src
+COPY --from=web /build/dist ./src/main/resources/static
+RUN mvn --batch-mode -DskipTests package
+
+FROM eclipse-temurin:21-jre
+WORKDIR /app
+RUN mkdir -p /app/data && chown 10001:10001 /app/data
+COPY --from=server /build/target/spk-platform-0.1.0-SNAPSHOT.jar /app/platform.jar
+USER 10001:10001
+EXPOSE 8090
+ENTRYPOINT ["java", "-jar", "/app/platform.jar"]

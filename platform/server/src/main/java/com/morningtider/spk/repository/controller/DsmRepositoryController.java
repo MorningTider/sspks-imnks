@@ -41,7 +41,7 @@ public class DsmRepositoryController {
             , @RequestParam(defaultValue = "") String build
             , @RequestParam(name = "package_update_channel", defaultValue = "stable") String channel) {
         String model = unique.replace(' ', '+');
-        if (!"stable".equals(channel) || baseUrl.isBlank() || !"synology_geminilake_920+".equalsIgnoreCase(model)
+        if (!List.of("stable", "beta").contains(channel) || baseUrl.isBlank() || !"synology_geminilake_920+".equalsIgnoreCase(model)
                 || !"geminilake".equalsIgnoreCase(arch)
                 || !"7".equals(major) || !minor.matches("[0-9]{1,3}")
                 || !build.matches("[0-9]{1,10}")) {
