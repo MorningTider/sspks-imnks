@@ -2,6 +2,7 @@ package com.morningtider.spk.upstream.controller;
 
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.vo.UpstreamCandidateVo;
 import com.morningtider.spk.upstream.vo.UpstreamProjectVo;
@@ -72,7 +73,7 @@ public class UpstreamProjectController {
      * @param id 项目标识
      * @return 当前候选及固定提交
      */
-    @GetMapping("/{id}/candidate")
+    @PostMapping("/{id}/candidate")
     public Result<UpstreamCandidateVo> candidate(@PathVariable String id) {
         return ResultUtils.success(
             UpstreamCandidateVo.from(projects.check(id))

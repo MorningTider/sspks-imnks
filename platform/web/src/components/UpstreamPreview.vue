@@ -6,6 +6,8 @@ interface Candidate {
     source: string;
     ref: string | null;
     commitSha: string | null;
+    change: string | null;
+    checkedAt: string | null;
 }
 
 interface Project {
@@ -16,6 +18,14 @@ interface Project {
     refName: string;
     fallbackBranch: string;
 }
+
+const changeLabels: Record<string, string> = {
+    FIRST_SEEN: "首次发现",
+    UNCHANGED: "提交未变",
+    REFERENCE_CHANGED: "来源或引用已变",
+    COMMIT_CHANGED: "提交已变",
+    NO_CANDIDATE: "未发现候选",
+};
 
 const projects = ref<Project[]>([]);
 const selectedId = ref("");
@@ -28,12 +38,12 @@ const candidate = ref<Candidate | null>(null);
 const busy = ref(false);
 const error = ref("");
 
-async function fetchCandidate(path: string) {
+async function fetchCandidate(path: string, options?: RequestInit) {
     candidate.value = null;
     error.value = "";
     busy.value = true;
     try {
-        candidate.value = await request<Candidate>(path);
+        candidate.value = await request<Candidate>(path, options);
     } catch (failure) {
         error.value = failure instanceof Error ? failure.message : "查询失败";
     } finally {
@@ -57,6 +67,7 @@ function checkProject() {
         "/api/admin/upstream/projects/" +
             encodeURIComponent(selectedId.value) +
             "/candidate",
+        { method: "POST" },
     );
 }
 
@@ -207,6 +218,10 @@ onMounted(loadProjects);
                 {{ candidate.ref }} · <code>{{ candidate.commitSha }}</code>
             </template>
             <template v-else>所选来源暂无匹配版本。</template>
+            <span v-if="candidate.change">
+                · {{ changeLabels[candidate.change] ?? candidate.change }} ·
+                {{ candidate.checkedAt }}
+            </span>
         </p>
     </section>
 </template>

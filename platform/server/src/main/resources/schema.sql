@@ -29,3 +29,12 @@ CREATE TABLE IF NOT EXISTS upstream_projects (
     ref_name VARCHAR(255) NOT NULL,
     fallback_branch VARCHAR(255) NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS upstream_observations (
+    id VARCHAR(36) PRIMARY KEY,
+    configuration VARCHAR(1024) NOT NULL,
+    source VARCHAR(16) NOT NULL,
+    ref_name VARCHAR(255) NOT NULL,
+    commit_sha VARCHAR(64) NOT NULL,
+    checked_at VARCHAR(40) NOT NULL
+);

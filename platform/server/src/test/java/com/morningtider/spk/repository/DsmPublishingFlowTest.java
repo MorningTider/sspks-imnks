@@ -177,10 +177,15 @@ class DsmPublishingFlowTest {
         String path = "/api/admin/upstream/projects";
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
         MockHttpSession session = login();
-        mvc.perform(get(path + "/missing/candidate").session(session))
+        Cookie token = csrfCookie();
+        mvc.perform(
+            post(path + "/missing/candidate")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+        )
             .andExpect(status().isNotFound())
             .andExpect(jsonPath("$.errorCode").value("0030006"));
-        Cookie token = csrfCookie();
         String original = """
         {"name":"BookOrbit","repository":"https://github.com/MorningTider/bookorbit",
         "source":"FALLBACK","refName":"v1","fallbackBranch":"codex/bookorbit-custom"}
@@ -255,18 +260,58 @@ class DsmPublishingFlowTest {
         upstream
             .expect(requestTo(api + "/releases/latest"))
             .andRespond(withTooManyRequests());
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(
+                withSuccess("{\"tag_name\":\"v2\"}", MediaType.APPLICATION_JSON)
+            );
+        upstream
+            .expect(requestTo(api + "/git/ref/tags/v2"))
+            .andRespond(
+                withSuccess(
+                    "{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                        sha +
+                        "\"}}",
+                    MediaType.APPLICATION_JSON
+                )
+            );
 
+        Cookie token = csrfCookie();
         Object original = ReflectionTestUtils.getField(github, "client");
         ReflectionTestUtils.setField(github, "client", builder.build());
         try {
-            mvc.perform(get(path)).andExpect(status().isUnauthorized());
-            mvc.perform(get(path).session(session).param("source", "BRANCH"))
+            mvc.perform(
+                post(path)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+            ).andExpect(status().isUnauthorized());
+            mvc.perform(
+                post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .param("source", "BRANCH")
+            )
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.source").value("RELEASE"))
-                .andExpect(jsonPath("$.data.commitSha").value(sha));
-            mvc.perform(get(path).session(session))
+                .andExpect(jsonPath("$.data.commitSha").value(sha))
+                .andExpect(jsonPath("$.data.change").value("FIRST_SEEN"));
+            mvc.perform(
+                post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+            )
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.errorCode").value("0030003"));
+            mvc.perform(
+                post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+            )
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.change").value("UNCHANGED"));
             upstream.verify();
         } finally {
             ReflectionTestUtils.setField(github, "client", original);

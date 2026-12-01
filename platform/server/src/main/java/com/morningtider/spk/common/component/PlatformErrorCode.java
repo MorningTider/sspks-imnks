@@ -61,6 +61,11 @@ public enum PlatformErrorCode implements ServiceCode {
         HttpStatus.NOT_FOUND,
         "上游项目不存在"
     ),
+    UPSTREAM_PROJECT_CHANGED(
+        "0030007",
+        HttpStatus.CONFLICT,
+        "检测期间配置已修改，请重新检测"
+    ),
     ACCESS_DENIED("403", HttpStatus.FORBIDDEN, "没有访问权限"),
     INTERNAL_ERROR("500", HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

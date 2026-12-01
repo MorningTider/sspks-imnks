@@ -1,6 +1,6 @@
 package com.morningtider.spk.upstream.service;
 
-import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import java.util.List;
 
@@ -30,5 +30,5 @@ public interface UpstreamProjectService {
      * @param id 项目标识
      * @return 当前候选及固定提交
      */
-    UpstreamCandidateDto check(String id);
+    UpstreamCheckDto check(String id);
 }

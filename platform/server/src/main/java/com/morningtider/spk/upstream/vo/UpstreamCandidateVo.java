@@ -1,11 +1,18 @@
 package com.morningtider.spk.upstream.vo;
 
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 
 /**
  * 上游版本预览结果。没有正式发行版时提交和引用为空。
  */
-public record UpstreamCandidateVo(String source, String ref, String commitSha) {
+public record UpstreamCandidateVo(
+    String source,
+    String ref,
+    String commitSha,
+    String change,
+    String checkedAt
+) {
     /**
      * 转换版本候选。
      *
@@ -16,7 +23,26 @@ public record UpstreamCandidateVo(String source, String ref, String commitSha) {
         return new UpstreamCandidateVo(
             candidate.source(),
             candidate.ref(),
-            candidate.commitSha()
+            candidate.commitSha(),
+            null,
+            null
+        );
+    }
+
+    /**
+     * 转换含检测时间和变化状态的候选。
+     *
+     * @param result 已保存项目的检测结果
+     * @return 管理端检测结果
+     */
+    public static UpstreamCandidateVo from(UpstreamCheckDto result) {
+        UpstreamCandidateDto candidate = result.candidate();
+        return new UpstreamCandidateVo(
+            candidate.source(),
+            candidate.ref(),
+            candidate.commitSha(),
+            result.change(),
+            result.checkedAt()
         );
     }
 }
