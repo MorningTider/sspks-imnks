@@ -24,3 +24,4 @@
 - 已核对 BookOrbit 正式 Release `synology-v3.11.0-r10091` 的公开附件及其 SHA-256。仅附源码发布清单，清单声明 `binaryAttached=false`、`publicSpkDistributionReady=false`、`automatedBuildRecipeReady=false`。继续使用独立验收包验证 DSM。BookOrbit 发布需先取得经确认的成品，或待上游配方和分发条件就绪。
 - 已部署发行附件预览和 GitHub 请求限流退避，并为云端启用每 6 小时一次的自动检查。首次调度在 2026-12-01 23:17:48（北京时间）触发，BookOrbit 的正式发行版检测记录于 23:17:53 写入。部署后管理端新版静态资源和 DSM 验收包 1.0-1 目录查询均通过。
 - 腾讯云完成数据备份与隔离恢复演练。在线使用 SQLite Backup API 获取一致快照，复制快照引用的两份不可变 SPK，逐份核对 SHA-256。解压后通过 SQLite 完整性检查，保留 BookOrbit 配置、1.0-1 发布态和 1.0-2 草稿态。用恢复数据启动仅监听本机的临时实例，实际查询 DSM 目录并下载 1.0-1，校验字节相符。归档保存在服务器的 `/var/backups/sspks-platform/`，未执行旧 PHP 站迁移或生产切换。
+- 腾讯云旧 PHP 站迁移盘点已完成。`/var/www/spk/runtime/sspks.sqlite3` 的 `wd_spk` 表为 0 行，`/var/www/spk/packages` 为 0 个 SPK，旧站 8080 返回 HTTP 200。当前部署没有可复制的旧套件。后续需用有数据的备份验证导入，再决定路由切换。
