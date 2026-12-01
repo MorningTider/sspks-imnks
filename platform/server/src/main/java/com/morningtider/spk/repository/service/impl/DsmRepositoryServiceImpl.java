@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.springframework.stereotype.Service;
 
@@ -39,7 +40,11 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
      * 每个套件仅返回与目标兼容的最高版本。
      */
     @Override
-    public DsmRepositoryVo catalog(String firmware, String baseUrl) {
+    public DsmRepositoryVo catalog(
+        String firmware,
+        String baseUrl,
+        String language
+    ) {
         Map<String, Candidate> latest = new LinkedHashMap<>();
         List<BigInteger> target = dsmParts(firmware);
         for (SpkArtifactDto artifact : packages.list(true)) {
@@ -72,7 +77,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
 
         List<DsmPackageVo> result = new ArrayList<>();
         for (Candidate candidate : latest.values()) {
-            result.add(toPackage(candidate, baseUrl));
+            result.add(toPackage(candidate, baseUrl, language));
         }
         return new DsmRepositoryVo(result);
     }
@@ -145,15 +150,24 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         return 0;
     }
 
-    private DsmPackageVo toPackage(Candidate candidate, String baseUrl) {
+    private DsmPackageVo toPackage(
+        Candidate candidate,
+        String baseUrl,
+        String language
+    ) {
         SpkArtifactDto artifact = candidate.artifact();
         Map<String, String> info = candidate.index().info();
         String downloadBase =
             baseUrl.replaceFirst("/+$", "") + "/downloads/" + artifact.getId();
         return new DsmPackageVo(
             artifact.getVersion(),
-            artifact.getDisplayName(),
-            info.getOrDefault("description", ""),
+            localized(info, "displayname", language, artifact.getDisplayName()),
+            localized(
+                info,
+                "description",
+                language,
+                info.getOrDefault("description", "")
+            ),
             downloadBase + ".spk",
             artifact.getSizeBytes(),
             candidate.index().md5(),
@@ -166,6 +180,21 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
             true,
             artifact.getPackageId()
         );
+    }
+
+    /**
+     * 只查找 DSM 三字母语言对应的元数据，空译文使用默认值。
+     */
+    // prettier-ignore
+    private String localized(Map<String, String> info
+            , String field
+            , String language
+            , String fallback) {
+        if (!language.matches("[a-zA-Z]{3}")) {
+            return fallback;
+        }
+        String translated = info.get(field + "_" + language.toLowerCase(Locale.ROOT));
+        return translated == null || translated.isBlank() ? fallback : translated;
     }
 
     /**

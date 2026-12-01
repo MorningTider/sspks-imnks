@@ -30,6 +30,7 @@ public class DsmRepositoryController {
      * @param minor 次版本
      * @param build 构建号
      * @param channel 套件更新渠道
+     * @param language DSM 三字母界面语言
      * @return DSM 原生套件列表
      */
     // prettier-ignore
@@ -39,7 +40,8 @@ public class DsmRepositoryController {
             , @RequestParam(defaultValue = "") String major
             , @RequestParam(defaultValue = "") String minor
             , @RequestParam(defaultValue = "") String build
-            , @RequestParam(name = "package_update_channel", defaultValue = "stable") String channel) {
+            , @RequestParam(name = "package_update_channel", defaultValue = "stable") String channel
+            , @RequestParam(defaultValue = "") String language) {
         String model = unique.replace(' ', '+');
         if (!List.of("stable", "beta").contains(channel) || baseUrl.isBlank() || !"synology_geminilake_920+".equalsIgnoreCase(model)
                 || !"geminilake".equalsIgnoreCase(arch)
@@ -47,6 +49,6 @@ public class DsmRepositoryController {
                 || !build.matches("[0-9]{1,10}")) {
             return new DsmRepositoryVo(List.of());
         }
-        return repositoryService.catalog(major + "." + minor + "-" + build, baseUrl);
+        return repositoryService.catalog(major + "." + minor + "-" + build, baseUrl, language);
     }
 }

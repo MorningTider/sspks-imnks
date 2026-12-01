@@ -139,6 +139,14 @@ class DsmPublishingFlowTest {
                 "https://spk.example/downloads/" + id + "/icon.png"
             )
         );
+        mvc.perform(dsmQuery().param("language", "CHS"))
+            .andExpect(jsonPath("$.packages[0].dname").value("验收套件"))
+            .andExpect(jsonPath("$.packages[0].desc").value("用于群晖验收"));
+        mvc.perform(dsmQuery().param("language", "jpn"))
+            .andExpect(jsonPath("$.packages[0].dname").value("Acceptance"))
+            .andExpect(
+                jsonPath("$.packages[0].desc").value("Install verification")
+            );
         Path index = directory
             .resolve("artifacts")
             .resolve(id + ".spk.dsm-v1.json");
@@ -410,6 +418,10 @@ class DsmPublishingFlowTest {
             version="1.0-1"
             arch="geminilake"
             os_min_ver="7.0-40000"
+            displayname="Acceptance"
+            displayname_chs="验收套件"
+            description="Install verification"
+            description_chs="用于群晖验收"
             """.getBytes(StandardCharsets.UTF_8);
             entry(tar, "INFO", info);
             entry(tar, "PACKAGE_ICON.PNG", ICON);
