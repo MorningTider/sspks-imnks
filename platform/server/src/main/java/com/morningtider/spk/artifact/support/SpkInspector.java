@@ -1,6 +1,7 @@
 package com.morningtider.spk.artifact.support;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,6 +23,68 @@ public final class SpkInspector {
     private static final Pattern FIELD = Pattern.compile(
         "^([A-Za-z][A-Za-z0-9_]*)\\s*=\\s*([\"'])(.*?)\\2\\s*$"
     );
+
+    private static final long PNG_SIGNATURE = 0x89504e470d0a1a0aL;
+    private static final int PNG_IHDR = 0x49484452;
+    private static final int MAX_ICON_BYTES = 256 * 1024;
+
+    /**
+     * 从 SPK 读取有限大小的根目录 PNG 图标。
+     *
+     * @param file 已通过格式校验的安装包
+     * @return 合规图标字节，无图标时返回空
+     * @throws IOException 读取归档失败时抛出
+     */
+    public static byte[] readIcon(Path file) throws IOException {
+        byte[] fallback = null;
+        try (
+            TarArchiveInputStream tar = new TarArchiveInputStream(
+                Files.newInputStream(file)
+            )
+        ) {
+            TarArchiveEntry entry;
+            for (
+                int count = 0;
+                count < 10000 && (entry = tar.getNextEntry()) != null;
+                count++
+            ) {
+                String name = entry.getName().replaceFirst("^([.]/)+", "");
+                boolean large = name.equals("PACKAGE_ICON_256.PNG");
+                if (
+                    (!large && !name.equals("PACKAGE_ICON.PNG")) ||
+                    !entry.isFile() ||
+                    entry.isLink() ||
+                    entry.isSymbolicLink() ||
+                    entry.getSize() < 33 ||
+                    entry.getSize() > MAX_ICON_BYTES
+                ) {
+                    continue;
+                }
+                byte[] bytes = tar.readNBytes((int) entry.getSize());
+                if (bytes.length == entry.getSize() && isPackagePng(bytes)) {
+                    if (large) {
+                        return bytes;
+                    }
+                    fallback = bytes;
+                }
+            }
+        }
+        return fallback;
+    }
+
+    private static boolean isPackagePng(byte[] bytes) {
+        ByteBuffer header = ByteBuffer.wrap(bytes);
+        if (
+            header.getLong() != PNG_SIGNATURE ||
+            header.getInt() != 13 ||
+            header.getInt() != PNG_IHDR
+        ) {
+            return false;
+        }
+        int width = header.getInt();
+        int height = header.getInt();
+        return width > 0 && width <= 512 && height > 0 && height <= 512;
+    }
 
     /**
      * 读取安装包声明并拒绝路径逃逸及不兼容架构。

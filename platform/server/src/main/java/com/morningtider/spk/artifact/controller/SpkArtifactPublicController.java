@@ -2,13 +2,17 @@ package com.morningtider.spk.artifact.controller;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.common.component.FileDownloadResponse;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import jakarta.annotation.Resource;
+import java.io.IOException;
 import java.util.List;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.http.CacheControl;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -58,5 +62,26 @@ public class SpkArtifactPublicController {
             filename,
             item.getSha256()
         );
+    }
+
+    /**
+     * 读取已发布 SPK 的包内图标。
+     *
+     * @param id 安装包记录标识
+     * @return PNG 图像，无图标时返回 404
+     * @throws IOException 安装包读取失败时抛出
+     */
+    @GetMapping("/downloads/{id}/icon.png")
+    public ResponseEntity<byte[]> icon(
+        @PathVariable String id
+    ) throws IOException {
+        byte[] icon = SpkInspector.readIcon(packages.file(id));
+        if (icon == null) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noCache())
+            .contentType(MediaType.IMAGE_PNG)
+            .body(icon);
     }
 }

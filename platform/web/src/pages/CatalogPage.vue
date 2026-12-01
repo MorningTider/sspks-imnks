@@ -14,6 +14,11 @@ const artifacts = ref<CatalogArtifact[]>([]);
 const query = ref("");
 const loading = ref(true);
 const error = ref("");
+const missingIcons = ref(new Set<string>());
+
+function iconUnavailable(id: string) {
+    missingIcons.value.add(id);
+}
 
 const packages = computed(() => {
     const search = query.value.trim().toLowerCase();
@@ -82,7 +87,22 @@ onMounted(loadCatalog);
             :key="packageId"
             class="card"
         >
-            <h2>{{ versions[0].display_name || packageId }}</h2>
+            <div class="package-heading">
+                <img
+                    v-if="!missingIcons.has(versions[0].id)"
+                    width="40"
+                    height="40"
+                    alt=""
+                    loading="lazy"
+                    :src="
+                        '/downloads/' +
+                        encodeURIComponent(versions[0].id) +
+                        '/icon.png'
+                    "
+                    @error="iconUnavailable(versions[0].id)"
+                />
+                <h2>{{ versions[0].display_name || packageId }}</h2>
+            </div>
             <p>{{ packageId }}</p>
             <table>
                 <thead>
@@ -114,6 +134,18 @@ onMounted(loadCatalog);
 </template>
 
 <style scoped>
+.package-heading {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.package-heading h2 {
+    margin: 0;
+}
+.package-heading img {
+    object-fit: contain;
+}
+
 .catalog {
     width: min(100%, 960px);
     margin-inline: auto;

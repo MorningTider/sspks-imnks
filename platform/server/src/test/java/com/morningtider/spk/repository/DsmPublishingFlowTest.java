@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.Test;
@@ -54,6 +55,10 @@ import org.springframework.web.client.RestClient;
 @AutoConfigureMockMvc
 @TestExecutionListeners(DependencyInjectionTestExecutionListener.class)
 class DsmPublishingFlowTest {
+
+    private static final byte[] ICON = Base64.getDecoder().decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAmUlEQVR4nO3QMREAIBDAsNeAOSTgXwHIyECH7L3OOvv+bHSA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AHaAwJx8aUlCh4YAAAAAElFTkSuQmCC"
+    );
 
     @TempDir
     static Path directory;
@@ -113,6 +118,9 @@ class DsmPublishingFlowTest {
         String download = "/downloads/" + id + ".spk";
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
         mvc.perform(get(download)).andExpect(status().isNotFound());
+        mvc.perform(get("/downloads/" + id + "/icon.png")).andExpect(
+            status().isNotFound()
+        );
 
         mvc.perform(
             post("/api/admin/packages/" + id + "/publish")
@@ -135,6 +143,10 @@ class DsmPublishingFlowTest {
         mvc.perform(get(download))
             .andExpect(status().isOk())
             .andExpect(content().bytes(spk));
+        mvc.perform(get("/downloads/" + id + "/icon.png"))
+            .andExpect(status().isOk())
+            .andExpect(content().contentType(MediaType.IMAGE_PNG))
+            .andExpect(content().bytes(ICON));
         mvc.perform(get(download).header("Range", "bytes=0-15")).andExpect(
             status().isPartialContent()
         );
@@ -147,6 +159,9 @@ class DsmPublishingFlowTest {
         ).andExpect(status().isOk());
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
         mvc.perform(get(download)).andExpect(status().isNotFound());
+        mvc.perform(get("/downloads/" + id + "/icon.png")).andExpect(
+            status().isNotFound()
+        );
         String history = "/api/admin/packages/" + id + "/publication-history";
         mvc.perform(get(history)).andExpect(status().isUnauthorized());
         mvc.perform(get(history).session(session))
@@ -381,6 +396,7 @@ class DsmPublishingFlowTest {
             os_min_ver="7.0-40000"
             """.getBytes(StandardCharsets.UTF_8);
             entry(tar, "INFO", info);
+            entry(tar, "PACKAGE_ICON.PNG", ICON);
             entry(tar, "package.tgz", new byte[] { 0 });
         }
         return output.toByteArray();
