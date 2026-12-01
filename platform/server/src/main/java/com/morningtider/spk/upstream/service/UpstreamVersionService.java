@@ -10,9 +10,14 @@ public interface UpstreamVersionService {
      * 预览指定来源当前对应的固定提交。
      *
      * @param repository GitHub 仓库地址
-     * @param source RELEASE、TAG 或 BRANCH
+     * @param source RELEASE、TAG、BRANCH 或 FALLBACK
      * @param ref 显式指定的 Tag 或分支名
+     * @param fallbackBranch FALLBACK 模式最后尝试的分支
      * @return 候选引用和提交 SHA
      */
-    UpstreamCandidateDto preview(String repository, String source, String ref);
+    // prettier-ignore
+    UpstreamCandidateDto preview(String repository
+            , String source
+            , String ref
+            , String fallbackBranch);
 }

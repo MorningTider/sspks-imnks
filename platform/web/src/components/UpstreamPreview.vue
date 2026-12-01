@@ -11,6 +11,7 @@ interface Candidate {
 const repository = ref("");
 const source = ref("RELEASE");
 const gitRef = ref("");
+const fallbackBranch = ref("");
 const candidate = ref<Candidate | null>(null);
 const busy = ref(false);
 const error = ref("");
@@ -20,6 +21,8 @@ async function preview() {
         repository: repository.value.trim(),
         source: source.value,
         ref: source.value === "RELEASE" ? "" : gitRef.value.trim(),
+        fallbackBranch:
+            source.value === "FALLBACK" ? fallbackBranch.value.trim() : "",
     });
     candidate.value = null;
     error.value = "";
@@ -55,11 +58,24 @@ async function preview() {
                     <option value="RELEASE">正式 Release</option>
                     <option value="TAG">指定 Tag</option>
                     <option value="BRANCH">指定分支</option>
+                    <option value="FALLBACK">Release → Tag → 分支</option>
                 </select>
             </label>
             <label v-if="source !== 'RELEASE'">
-                {{ source === "TAG" ? "Tag 名称" : "分支名称" }}
-                <input v-model="gitRef" required maxlength="255" />
+                {{ source === "BRANCH" ? "分支名称" : "Tag 名称" }}
+                <input
+                    v-model="gitRef"
+                    :required="source !== 'FALLBACK' || !fallbackBranch.trim()"
+                    maxlength="255"
+                />
+            </label>
+            <label v-if="source === 'FALLBACK'">
+                回退分支
+                <input
+                    v-model="fallbackBranch"
+                    :required="!gitRef.trim()"
+                    maxlength="255"
+                />
             </label>
             <button type="submit" :disabled="busy">
                 {{ busy ? "查询中…" : "预览版本" }}
@@ -70,7 +86,7 @@ async function preview() {
             <template v-if="candidate.commitSha">
                 {{ candidate.ref }} · <code>{{ candidate.commitSha }}</code>
             </template>
-            <template v-else>仓库暂无正式 Release。</template>
+            <template v-else>所选来源暂无匹配版本。</template>
         </p>
     </section>
 </template>

@@ -61,7 +61,7 @@ class GithubUpstreamVersionServiceTest {
             );
         assertEquals(
             new UpstreamCandidateDto("RELEASE", "v1.0.0", SHA),
-            service.preview(REPO, "RELEASE", "")
+            service.preview(REPO, "RELEASE", "", "")
         );
         upstream.verify();
     }
@@ -77,9 +77,9 @@ class GithubUpstreamVersionServiceTest {
         upstream
             .expect(requestTo(API + "/releases/latest"))
             .andRespond(withTooManyRequests());
-        assertNull(service.preview(REPO, "RELEASE", "").commitSha());
+        assertNull(service.preview(REPO, "RELEASE", "", "").commitSha());
         ServiceException error = assertThrows(ServiceException.class, () ->
-            service.preview(REPO, "RELEASE", "")
+            service.preview(REPO, "RELEASE", "", "")
         );
         assertEquals("0030003", error.getErrorCode());
         upstream.verify();
@@ -107,7 +107,7 @@ class GithubUpstreamVersionServiceTest {
 
         assertEquals(
             new UpstreamCandidateDto("TAG", "v2.0", SHA),
-            service.preview(REPO, "TAG", "v2.0")
+            service.preview(REPO, "TAG", "v2.0", "")
         );
         upstream.verify();
     }
@@ -125,7 +125,7 @@ class GithubUpstreamVersionServiceTest {
 
         assertEquals(
             new UpstreamCandidateDto("BRANCH", "release/next", SHA),
-            service.preview(REPO, "BRANCH", "release/next")
+            service.preview(REPO, "BRANCH", "release/next", "")
         );
         upstream.verify();
     }
@@ -136,6 +136,7 @@ class GithubUpstreamVersionServiceTest {
             service.preview(
                 "https://github.com.example.net/user/repo",
                 "RELEASE",
+                "",
                 ""
             )
         );
@@ -145,7 +146,7 @@ class GithubUpstreamVersionServiceTest {
             .expect(requestTo(API + "/git/ref/heads/missing"))
             .andRespond(withResourceNotFound());
         ServiceException missing = assertThrows(ServiceException.class, () ->
-            service.preview(REPO, "BRANCH", "missing")
+            service.preview(REPO, "BRANCH", "missing", "")
         );
         assertEquals("0030002", missing.getErrorCode());
         upstream.verify();
@@ -155,5 +156,45 @@ class GithubUpstreamVersionServiceTest {
         return """
         {"object":{"type":"%s","sha":"%s"}}
         """.formatted(type, sha);
+    }
+
+    @Test
+    void fallsBackToExplicitBranchOnlyWhenReleaseAndTagAreMissing() {
+        upstream
+            .expect(requestTo(API + "/releases/latest"))
+            .andRespond(withResourceNotFound());
+        upstream
+            .expect(requestTo(API))
+            .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(API + "/git/ref/tags/v3"))
+            .andRespond(withResourceNotFound());
+        upstream
+            .expect(requestTo(API + "/git/ref/heads/main"))
+            .andRespond(
+                withSuccess(
+                    gitObject("commit", SHA),
+                    MediaType.APPLICATION_JSON
+                )
+            );
+
+        assertEquals(
+            new UpstreamCandidateDto("BRANCH", "main", SHA),
+            service.preview(REPO, "FALLBACK", "v3", "main")
+        );
+        upstream.verify();
+    }
+
+    @Test
+    void doesNotTryFallbackOnRateLimit() {
+        upstream
+            .expect(requestTo(API + "/releases/latest"))
+            .andRespond(withTooManyRequests());
+
+        ServiceException error = assertThrows(ServiceException.class, () ->
+            service.preview(REPO, "FALLBACK", "v3", "main")
+        );
+        assertEquals("0030003", error.getErrorCode());
+        upstream.verify();
     }
 }

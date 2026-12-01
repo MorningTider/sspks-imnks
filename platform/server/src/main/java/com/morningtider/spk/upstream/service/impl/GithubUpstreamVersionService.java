@@ -26,12 +26,12 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
 
     private final RestClient client = githubClient();
 
+    // prettier-ignore
     @Override
-    public UpstreamCandidateDto preview(
-        String repository,
-        String source,
-        String ref
-    ) {
+    public UpstreamCandidateDto preview(String repository
+            , String source
+            , String ref
+            , String fallbackBranch) {
         Matcher address = REPOSITORY.matcher(repository.strip());
         if (!address.matches()) {
             throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
@@ -53,6 +53,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                 requireRef(ref),
                 resolve(owner, repo, "heads", ref)
             );
+            case "FALLBACK" -> fallback(owner, repo, ref, fallbackBranch);
             default -> throw new ServiceException(
                 PlatformErrorCode.UPSTREAM_INPUT
             );
@@ -101,14 +102,58 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         );
     }
 
+    /**
+     * 只在前一来源没有结果时继续查询指定引用。
+     */
+    // prettier-ignore
+    private UpstreamCandidateDto fallback(String owner
+            , String repo
+            , String tag
+            , String branch) {
+        if (tag.isBlank() && branch.isBlank()) {
+            throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
+        }
+        if (!tag.isBlank()) requireRef(tag);
+        if (!branch.isBlank()) requireRef(branch);
+        UpstreamCandidateDto formalRelease = release(owner, repo);
+        if (formalRelease.commitSha() != null) {
+            return formalRelease;
+        }
+        if (!tag.isBlank()) {
+            String sha = resolveIfPresent(owner, repo, "tags", tag);
+            if (sha != null) {
+                return new UpstreamCandidateDto("TAG", tag, sha);
+            }
+        }
+        if (!branch.isBlank()) {
+            String sha = resolveIfPresent(owner, repo, "heads", branch);
+            if (sha != null) {
+                return new UpstreamCandidateDto("BRANCH", branch, sha);
+            }
+        }
+        return new UpstreamCandidateDto("FALLBACK", null, null);
+    }
+
     // prettier-ignore
     private String resolve(String owner
             , String repo
             , String namespace
             , String ref) {
+        String sha = resolveIfPresent(owner, repo, namespace, ref);
+        if (sha == null) {
+            throw new ServiceException(PlatformErrorCode.UPSTREAM_NOT_FOUND);
+        }
+        return sha;
+    }
+
+    // prettier-ignore
+    private String resolveIfPresent(String owner
+            , String repo
+            , String namespace
+            , String ref) {
         JsonNode response = get("/repos/{owner}/{repo}/git/ref/{namespace}/{ref}", owner, repo, namespace, ref);
         if (response == null) {
-            throw new ServiceException(PlatformErrorCode.UPSTREAM_NOT_FOUND);
+            return null;
         }
         JsonNode target = response.path("object");
         for (int depth = 0; depth < 8; depth++) {

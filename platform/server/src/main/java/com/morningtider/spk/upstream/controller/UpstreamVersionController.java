@@ -26,13 +26,15 @@ public class UpstreamVersionController {
      * @param repository GitHub 仓库地址
      * @param source 版本来源，默认为 RELEASE
      * @param ref 指定 Tag 或分支名
+     * @param fallbackBranch 顺序回退最后尝试的分支
      * @return 上游版本候选
      */
     // prettier-ignore
     @GetMapping("/preview")
     public Result<UpstreamCandidateVo> preview(@RequestParam String repository
             , @RequestParam(defaultValue = "RELEASE") String source
-            , @RequestParam(defaultValue = "") String ref) {
-        return ResultUtils.success(UpstreamCandidateVo.from(versions.preview(repository, source, ref)));
+            , @RequestParam(defaultValue = "") String ref
+            , @RequestParam(defaultValue = "") String fallbackBranch) {
+        return ResultUtils.success(UpstreamCandidateVo.from(versions.preview(repository, source, ref, fallbackBranch)));
     }
 }
