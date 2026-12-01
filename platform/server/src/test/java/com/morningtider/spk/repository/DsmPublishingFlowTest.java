@@ -147,6 +147,18 @@ class DsmPublishingFlowTest {
             .andExpect(
                 jsonPath("$.packages[0].desc").value("Install verification")
             );
+        mvc.perform(dsmQuery())
+            .andExpect(
+                jsonPath("$.packages[0].maintainer").value("SPK Platform")
+            )
+            .andExpect(
+                jsonPath("$.packages[0].changelog").value(
+                    "Updated &lt;metadata&gt;"
+                )
+            )
+            .andExpect(jsonPath("$.packages[0].qinst").value(true))
+            .andExpect(jsonPath("$.packages[0].start").value(false))
+            .andExpect(jsonPath("$.packages[0].silent_upgrade").value(false));
         Path index = directory
             .resolve("artifacts")
             .resolve(id + ".spk.dsm-v1.json");
@@ -422,6 +434,10 @@ class DsmPublishingFlowTest {
             displayname_chs="验收套件"
             description="Install verification"
             description_chs="用于群晖验收"
+            maintainer="SPK Platform"
+            changelog="Updated <metadata>"
+            qinst="yes"
+            startable="no"
             """.getBytes(StandardCharsets.UTF_8);
             entry(tar, "INFO", info);
             entry(tar, "PACKAGE_ICON.PNG", ICON);

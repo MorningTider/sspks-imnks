@@ -18,5 +18,15 @@ public record DsmPackageVo(
     String conflictpkgs,
     List<String> thumbnail,
     boolean thirdparty,
+    String maintainer,
+    String changelog,
+    boolean qinst,
+    boolean qstart,
+    boolean qupgrade,
+    boolean start,
+    @JsonProperty("silent_install") boolean silentInstall,
+    @JsonProperty("silent_uninstall") boolean silentUninstall,
+    @JsonProperty("silent_upgrade") boolean silentUpgrade,
+    @JsonProperty("auto_upgrade_from") String autoUpgradeFrom,
     @JsonProperty("package") String packageId
 ) {}

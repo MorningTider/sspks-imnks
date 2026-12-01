@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import org.springframework.stereotype.Service;
+import org.springframework.web.util.HtmlUtils;
 
 /**
  * 按 DSM 版本筛选已发布套件，从原始 SPK 读取 DSM 兼容范围和依赖字段。
@@ -178,8 +179,29 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
                 ? List.of(downloadBase + "/icon.png")
                 : List.of(),
             true,
+            info.getOrDefault("maintainer", ""),
+            HtmlUtils.htmlEscape(info.getOrDefault("changelog", "")),
+            enabled(info, "qinst"),
+            enabled(info, "qstart"),
+            enabled(info, "qupgrade"),
+            !info.containsKey("startable") || enabled(info, "startable"),
+            enabled(info, "silent_install"),
+            enabled(info, "silent_uninstall"),
+            enabled(info, "silent_upgrade"),
+            info.get("auto_upgrade_from"),
             artifact.getPackageId()
         );
+    }
+
+    /**
+     * 识别 SPK INFO 中的布尔值。
+     */
+    private boolean enabled(Map<String, String> info, String key) {
+        String value = info
+            .getOrDefault(key, "")
+            .strip()
+            .toLowerCase(Locale.ROOT);
+        return "yes".equals(value) || "true".equals(value) || "1".equals(value);
     }
 
     /**
