@@ -46,3 +46,15 @@ CREATE TABLE IF NOT EXISTS upstream_check_failures (
     message VARCHAR(255) NOT NULL,
     occurred_at BIGINT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS upstream_imports (
+    id VARCHAR(36) PRIMARY KEY,
+    project_id VARCHAR(36) NOT NULL,
+    artifact_id VARCHAR(36) NOT NULL,
+    release_tag VARCHAR(255) NOT NULL,
+    commit_sha VARCHAR(64) NOT NULL,
+    asset_name VARCHAR(255) NOT NULL,
+    download_url VARCHAR(2048) NOT NULL,
+    sha256 VARCHAR(64) NOT NULL,
+    imported_at VARCHAR(40) NOT NULL
+);

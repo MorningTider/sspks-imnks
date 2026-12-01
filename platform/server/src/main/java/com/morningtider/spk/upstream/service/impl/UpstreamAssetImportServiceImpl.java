@@ -7,13 +7,19 @@ import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.entity.UpstreamImportDo;
+import com.morningtider.spk.upstream.mapper.UpstreamImportMapper;
 import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import jakarta.annotation.Resource;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.Locale;
+import java.util.UUID;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
 /**
@@ -32,6 +38,9 @@ public class UpstreamAssetImportServiceImpl
 
     @Resource
     private PackageStore packages;
+
+    @Resource
+    private UpstreamImportMapper upstreamImportMapper;
 
     // prettier-ignore
     @Override
@@ -59,9 +68,35 @@ public class UpstreamAssetImportServiceImpl
             } catch (IOException | IllegalArgumentException exception) {
                 throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_UNAVAILABLE, exception);
             }
-            return packages.importFile(temporary, digest.substring("sha256:".length()));
+            SpkArtifactDto artifact = packages.importFile(temporary, digest.substring("sha256:".length()));
+            recordImport(projectId, candidate, asset, artifact);
+            return artifact;
         } finally {
             Files.deleteIfExists(temporary);
+        }
+    }
+
+    // prettier-ignore
+    private void recordImport(String projectId
+            , UpstreamCandidateDto candidate
+            , UpstreamAssetDto asset
+            , SpkArtifactDto artifact) {
+        String identity = String.join("\n", projectId, artifact.getId(), candidate.ref(),
+            candidate.commitSha(), asset.downloadUrl());
+        UpstreamImportDo imported = new UpstreamImportDo();
+        imported.setId(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
+        imported.setProjectId(projectId);
+        imported.setArtifactId(artifact.getId());
+        imported.setReleaseTag(candidate.ref());
+        imported.setCommitSha(candidate.commitSha());
+        imported.setAssetName(asset.name());
+        imported.setDownloadUrl(asset.downloadUrl());
+        imported.setSha256(artifact.getSha256());
+        imported.setImportedAt(Instant.now().toString());
+        try {
+            upstreamImportMapper.insert(imported);
+        } catch (DuplicateKeyException exception) {
+            // 重试或并发导入同一附件时保留首次来源记录。
         }
     }
 }

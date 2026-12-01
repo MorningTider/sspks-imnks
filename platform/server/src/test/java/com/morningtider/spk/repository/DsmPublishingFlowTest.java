@@ -1,5 +1,7 @@
 package com.morningtider.spk.repository;
 
+import org.springframework.test.web.servlet.MvcResult;
+import com.jayway.jsonpath.JsonPath;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -18,7 +20,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
+import com.morningtider.spk.upstream.entity.UpstreamImportDo;
+import com.morningtider.spk.upstream.mapper.UpstreamImportMapper;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
 import com.morningtider.spk.upstream.service.impl.UpstreamAssetImportServiceImpl;
 import jakarta.annotation.Resource;
@@ -83,6 +88,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private UpstreamAssetImportServiceImpl assetImports;
+
+    @Resource
+    private UpstreamImportMapper upstreamImportMapper;
 
     @DynamicPropertySource
     static void configureStorage(DynamicPropertyRegistry registry) {
@@ -452,7 +460,7 @@ class DsmPublishingFlowTest {
             String requestBody = """
             {"commitSha":"%s","name":"demo.spk","digest":"%s"}
             """.formatted(commit, digest);
-            mvc.perform(
+            MvcResult response = mvc.perform(
                 post(path)
                     .session(session)
                     .cookie(token)
@@ -462,7 +470,17 @@ class DsmPublishingFlowTest {
             )
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.version").value("2.0-1"))
-                .andExpect(jsonPath("$.data.state").value("DRAFT"));
+                .andExpect(jsonPath("$.data.state").value("DRAFT"))
+                .andReturn();
+            String artifactId = JsonPath.read(response.getResponse().getContentAsString(), "$.data.id");
+            UpstreamImportDo imported = upstreamImportMapper.selectOne(
+                Wrappers.lambdaQuery(UpstreamImportDo.class).eq(UpstreamImportDo::getArtifactId, artifactId)
+            );
+            assertEquals("v2", imported.getReleaseTag());
+            assertEquals(commit, imported.getCommitSha());
+            assertEquals(digest.substring("sha256:".length()), imported.getSha256());
+            assertEquals("https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk",
+                imported.getDownloadUrl());
             upstream.verify();
         } finally {
             ReflectionTestUtils.setField(github, "client", originalClient);
