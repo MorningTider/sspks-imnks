@@ -82,66 +82,92 @@ public class PackageStoreImpl implements PackageStore {
         Path temp = Files.createTempFile(storage, "upload-", ".tmp");
         try {
             file.transferTo(temp);
-            Map<String, String> info;
-            try {
-                info = SpkInspector.inspect(temp);
-            } catch (IOException exception) {
-                throw new ServiceException(
-                    PlatformErrorCode.SPK_READ_FAILED,
-                    exception
-                );
-            }
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            try (
-                DigestInputStream input = new DigestInputStream(
-                    Files.newInputStream(temp),
-                    digest
-                )
-            ) {
-                input.transferTo(OutputStream.nullOutputStream());
-            }
-            String sha = HexFormat.of().formatHex(digest.digest());
-            String id = UUID.randomUUID().toString();
-            synchronized (this) {
-                SpkArtifactDo existing = artifactService
-                    .lambdaQuery()
-                    .eq(SpkArtifactDo::getPackageId, info.get("package"))
-                    .eq(SpkArtifactDo::getVersion, info.get("version"))
-                    .eq(SpkArtifactDo::getArch, info.get("arch"))
-                    .one();
-                if (existing != null) {
-                    if (existing.getSha256().equals(sha)) {
-                        return SpkArtifactDto.from(existing);
-                    }
-                    throw new ServiceException(
-                        PlatformErrorCode.SPK_VERSION_CONFLICT
-                    );
-                }
-                Path target = storage.resolve(id + ".spk");
-                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE);
-                try {
-                    SpkArtifactDo artifact = new SpkArtifactDo();
-                    artifact.setId(id);
-                    artifact.setPackageId(info.get("package"));
-                    artifact.setVersion(info.get("version"));
-                    artifact.setArch(info.get("arch"));
-                    artifact.setDisplayName(
-                        info.getOrDefault("displayname", info.get("package"))
-                    );
-                    artifact.setSha256(sha);
-                    artifact.setSizeBytes(Files.size(target));
-                    artifact.setState("DRAFT");
-                    artifact.setCreatedAt(Instant.now().toString());
-                    artifactService.save(artifact);
-                } catch (RuntimeException failure) {
-                    Files.deleteIfExists(target);
-                    throw failure;
-                }
-            }
-            return find(id, false);
+            return store(temp, null);
         } finally {
             Files.deleteIfExists(temp);
         }
+    }
+
+    @Override
+    public SpkArtifactDto importFile(
+        Path file,
+        String expectedSha256
+    ) throws Exception {
+        Path temp = Files.createTempFile(storage, "import-", ".tmp");
+        try {
+            Files.copy(file, temp, StandardCopyOption.REPLACE_EXISTING);
+            return store(temp, expectedSha256);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    private SpkArtifactDto store(
+        Path temp,
+        String expectedSha256
+    ) throws Exception {
+        Map<String, String> info;
+        try {
+            info = SpkInspector.inspect(temp);
+        } catch (IOException exception) {
+            throw new ServiceException(
+                PlatformErrorCode.SPK_READ_FAILED,
+                exception
+            );
+        }
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (
+            DigestInputStream input = new DigestInputStream(
+                Files.newInputStream(temp),
+                digest
+            )
+        ) {
+            input.transferTo(OutputStream.nullOutputStream());
+        }
+        String sha = HexFormat.of().formatHex(digest.digest());
+        if (expectedSha256 != null && !expectedSha256.equalsIgnoreCase(sha)) {
+            throw new ServiceException(
+                PlatformErrorCode.UPSTREAM_ASSET_INTEGRITY
+            );
+        }
+        String id = UUID.randomUUID().toString();
+        synchronized (this) {
+            SpkArtifactDo existing = artifactService
+                .lambdaQuery()
+                .eq(SpkArtifactDo::getPackageId, info.get("package"))
+                .eq(SpkArtifactDo::getVersion, info.get("version"))
+                .eq(SpkArtifactDo::getArch, info.get("arch"))
+                .one();
+            if (existing != null) {
+                if (existing.getSha256().equals(sha)) {
+                    return SpkArtifactDto.from(existing);
+                }
+                throw new ServiceException(
+                    PlatformErrorCode.SPK_VERSION_CONFLICT
+                );
+            }
+            Path target = storage.resolve(id + ".spk");
+            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE);
+            try {
+                SpkArtifactDo artifact = new SpkArtifactDo();
+                artifact.setId(id);
+                artifact.setPackageId(info.get("package"));
+                artifact.setVersion(info.get("version"));
+                artifact.setArch(info.get("arch"));
+                artifact.setDisplayName(
+                    info.getOrDefault("displayname", info.get("package"))
+                );
+                artifact.setSha256(sha);
+                artifact.setSizeBytes(Files.size(target));
+                artifact.setState("DRAFT");
+                artifact.setCreatedAt(Instant.now().toString());
+                artifactService.save(artifact);
+            } catch (RuntimeException failure) {
+                Files.deleteIfExists(target);
+                throw failure;
+            }
+        }
+        return find(id, false);
     }
 
     /**

@@ -17,7 +17,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.upstream.component.GithubAssetDownloader;
+import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
+import com.morningtider.spk.upstream.service.impl.UpstreamAssetImportServiceImpl;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.Cookie;
 import java.io.ByteArrayOutputStream;
@@ -25,7 +28,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.Base64;
+import java.util.HexFormat;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.Test;
@@ -76,6 +81,9 @@ class DsmPublishingFlowTest {
     @Resource
     private GithubUpstreamVersionService github;
 
+    @Resource
+    private UpstreamAssetImportServiceImpl assetImports;
+
     @DynamicPropertySource
     static void configureStorage(DynamicPropertyRegistry registry) {
         registry.add(
@@ -91,7 +99,7 @@ class DsmPublishingFlowTest {
     void publishesDownloadsAndWithdrawsAnUploadedPackage() throws Exception {
         MockHttpSession session = login();
         Cookie writeToken = csrfCookie();
-        byte[] spk = spk();
+        byte[] spk = spk("1.0-1");
 
         MockHttpServletResponse uploaded = mvc
             .perform(
@@ -282,6 +290,7 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].id").value(id))
             .andExpect(jsonPath("$.data[0].source").value("RELEASE"));
+        importSavedAsset(path + "/" + id + "/import", session);
     }
 
     private void checkSavedCandidate(
@@ -383,6 +392,88 @@ class DsmPublishingFlowTest {
         }
     }
 
+    private void importSavedAsset(
+        String path,
+        MockHttpSession session
+    ) throws Exception {
+        byte[] bytes = spk("2.0-1");
+        String digest =
+            "sha256:" +
+            HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256").digest(bytes)
+            );
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        String api = "https://api.github.com/repos/MorningTider/bookorbit";
+        String release = """
+        {"tag_name":"v2","assets":[{"name":"demo.spk","size":%d,"digest":"%s",
+        "browser_download_url":"https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk"}]}
+        """.formatted(bytes.length, digest);
+        RestClient.Builder builder = RestClient.builder().baseUrl(
+            "https://api.github.com"
+        );
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(
+            builder
+        ).build();
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess(release, MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(api + "/git/ref/tags/v2"))
+            .andRespond(
+                withSuccess(
+                    "{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                        commit +
+                        "\"}}",
+                    MediaType.APPLICATION_JSON
+                )
+            );
+
+        Object originalClient = ReflectionTestUtils.getField(github, "client");
+        Object originalDownloader = ReflectionTestUtils.getField(
+            assetImports,
+            "downloader"
+        );
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        ReflectionTestUtils.setField(
+            assetImports,
+            "downloader",
+            new GithubAssetDownloader() {
+                @Override
+                public void download(
+                    UpstreamAssetDto asset,
+                    Path target
+                ) throws IOException {
+                    Files.write(target, bytes);
+                }
+            }
+        );
+        try {
+            Cookie token = csrfCookie();
+            String requestBody = """
+            {"commitSha":"%s","name":"demo.spk","digest":"%s"}
+            """.formatted(commit, digest);
+            mvc.perform(
+                post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(requestBody)
+            )
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value("2.0-1"))
+                .andExpect(jsonPath("$.data.state").value("DRAFT"));
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", originalClient);
+            ReflectionTestUtils.setField(
+                assetImports,
+                "downloader",
+                originalDownloader
+            );
+        }
+    }
+
     private MockHttpSession login() throws Exception {
         Cookie loginToken = csrfCookie();
         MockHttpSession session = (MockHttpSession) mvc
@@ -422,12 +513,12 @@ class DsmPublishingFlowTest {
             .param("package_update_channel", "beta");
     }
 
-    private byte[] spk() throws IOException {
+    private byte[] spk(String version) throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(output)) {
             byte[] info = """
             package="demo"
-            version="1.0-1"
+            version="%s"
             arch="geminilake"
             os_min_ver="7.0-40000"
             displayname="Acceptance"
@@ -438,7 +529,9 @@ class DsmPublishingFlowTest {
             changelog="Updated <metadata>"
             qinst="yes"
             startable="no"
-            """.getBytes(StandardCharsets.UTF_8);
+            """
+                .formatted(version)
+                .getBytes(StandardCharsets.UTF_8);
             entry(tar, "INFO", info);
             entry(tar, "PACKAGE_ICON.PNG", ICON);
             entry(tar, "package.tgz", new byte[] { 0 });

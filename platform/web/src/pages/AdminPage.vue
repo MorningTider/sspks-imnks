@@ -322,7 +322,7 @@ function stateLabel(state) {
                         </tbody>
                     </table>
                 </section>
-                <UpstreamPreview />
+                <UpstreamPreview @imported="run(refresh)" />
             </template>
         </main>
     </div>

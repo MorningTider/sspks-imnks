@@ -1,9 +1,12 @@
 package com.morningtider.spk.upstream.controller;
 
+import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import com.morningtider.spk.upstream.vo.UpstreamAssetImportRequest;
 import com.morningtider.spk.upstream.vo.UpstreamCandidateVo;
 import com.morningtider.spk.upstream.vo.UpstreamFailureVo;
 import com.morningtider.spk.upstream.vo.UpstreamProjectVo;
@@ -26,6 +29,9 @@ public class UpstreamProjectController {
 
     @Resource
     private UpstreamProjectService projects;
+
+    @Resource
+    private UpstreamAssetImportService imports;
 
     /**
      * 查询已保存的版本来源配置。
@@ -112,5 +118,20 @@ public class UpstreamProjectController {
                 .map(UpstreamFailureVo::from)
                 .toList()
         );
+    }
+
+    /**
+     * 导入已确认的正式发行版附件。
+     *
+     * @param id 项目标识
+     * @param asset 已预览的候选和附件
+     * @return 草稿或重复上传的已有安装包
+     * @throws Exception 下载和写入失败时抛出
+     */
+    // prettier-ignore
+    @PostMapping("/{id}/import")
+    public Result<SpkArtifactVo> importAsset(@PathVariable String id
+            , @RequestBody UpstreamAssetImportRequest asset) throws Exception {
+        return ResultUtils.success(SpkArtifactVo.from(imports.importAsset(id, asset.commitSha(), asset.name(), asset.digest())));
     }
 }

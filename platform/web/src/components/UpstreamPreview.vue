@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from "vue";
 import { request } from "../api/request";
 
+const emit = defineEmits<{ imported: [] }>();
+
 interface Asset {
     name: string;
     size: number;
@@ -53,6 +55,8 @@ const source = ref("RELEASE");
 const gitRef = ref("");
 const fallbackBranch = ref("");
 const candidate = ref<Candidate | null>(null);
+const detectedProjectId = ref("");
+const importResult = ref("");
 const busy = ref(false);
 const error = ref("");
 
@@ -70,6 +74,8 @@ const releaseWithoutSpk = computed(() => {
 
 async function fetchCandidate(path: string, options?: RequestInit) {
     candidate.value = null;
+    detectedProjectId.value = "";
+    importResult.value = "";
     error.value = "";
     busy.value = true;
     try {
@@ -98,7 +104,54 @@ async function checkProject() {
         "/api/admin/upstream/projects/" + encodeURIComponent(id) + "/candidate",
         { method: "POST" },
     );
+    if (candidate.value?.source === "RELEASE" && selectedId.value === id) {
+        detectedProjectId.value = id;
+    }
     await loadFailures(id);
+}
+
+function canImport(asset: Asset) {
+    return (
+        detectedProjectId.value === selectedId.value &&
+        !!selectedId.value &&
+        asset.name.toLowerCase().endsWith(".spk") &&
+        /^sha256:[a-f0-9]{64}$/i.test(asset.digest ?? "")
+    );
+}
+
+async function importAsset(asset: Asset) {
+    if (!canImport(asset) || !candidate.value?.commitSha) return;
+
+    busy.value = true;
+    error.value = "";
+    importResult.value = "";
+    try {
+        const record = await request<{ version: string; state: string }>(
+            "/api/admin/upstream/projects/" +
+                encodeURIComponent(selectedId.value) +
+                "/import",
+            {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    commitSha: candidate.value.commitSha,
+                    name: asset.name,
+                    digest: asset.digest,
+                }),
+            },
+        );
+        if (record) {
+            importResult.value =
+                record.state === "DRAFT"
+                    ? `${asset.name} 可在安装包列表中审核发布。`
+                    : `${asset.name} 已存在，版本 ${record.version}。`;
+            emit("imported");
+        }
+    } catch (failure) {
+        error.value = failure instanceof Error ? failure.message : "导入失败";
+    } finally {
+        busy.value = false;
+    }
 }
 
 async function loadFailures(id: string) {
@@ -300,8 +353,18 @@ onMounted(loadProjects);
                 >
                 · {{ asset.size.toLocaleString() }} 字节
                 <code v-if="asset.digest">{{ asset.digest }}</code>
+                <button
+                    v-if="canImport(asset)"
+                    type="button"
+                    class="secondary"
+                    :disabled="busy"
+                    @click="importAsset(asset)"
+                >
+                    导入为草稿
+                </button>
             </li>
         </ul>
+        <p v-if="importResult" role="status">{{ importResult }}</p>
         <details v-if="selectedId && (failures.length || failureHistoryError)">
             <summary>检测失败历史</summary>
             <p v-if="failureHistoryError" role="alert">

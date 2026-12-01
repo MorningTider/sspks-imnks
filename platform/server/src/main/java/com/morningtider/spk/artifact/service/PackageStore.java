@@ -30,6 +30,19 @@ public interface PackageStore {
     SpkArtifactDto upload(MultipartFile file) throws Exception;
 
     /**
+     * 将已暂存的 SPK 文件写入草稿仓库。
+     *
+     * @param file 由平台创建的暂存文件
+     * @param expectedSha256 声明的 SHA-256 摘要
+     * @return 已创建或已存在的安装包记录
+     * @throws Exception 暂存、验证或写入失败时抛出
+     */
+    SpkArtifactDto importFile(
+        Path file,
+        String expectedSha256
+    ) throws Exception;
+
+    /**
      * 按标识查询安装包，可限制为公开发布的记录。
      *
      * @param id 安装包记录标识

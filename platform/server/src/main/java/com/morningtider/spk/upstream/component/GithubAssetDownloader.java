@@ -1,0 +1,102 @@
+package com.morningtider.spk.upstream.component;
+
+import com.morningtider.spk.common.component.PlatformErrorCode;
+import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Set;
+import org.springframework.stereotype.Component;
+
+/**
+ * 仅下载由 GitHub 正式发行版指向的受限大小 SPK 附件。
+ */
+@Component
+public class GithubAssetDownloader {
+
+    private static final Set<String> HOSTS = Set.of(
+        "github.com",
+        "release-assets.githubusercontent.com",
+        "objects.githubusercontent.com"
+    );
+    private static final long MAX_BYTES = 1024L * 1024 * 1024;
+
+    /**
+     * 跟随经逐跳校验的 HTTPS 重定向，把附件流式写入暂存文件。
+     *
+     * @param asset GitHub 发行附件
+     * @param target 平台创建的暂存文件
+     * @throws IOException 连接或读写失败时抛出
+     */
+    // prettier-ignore
+    public void download(UpstreamAssetDto asset, Path target) throws IOException {
+        if (asset.size() <= 0 || asset.size() > MAX_BYTES) {
+            throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
+        }
+        URI uri = URI.create(asset.downloadUrl());
+        long started = System.nanoTime();
+        for (int redirects = 0; redirects <= 4; redirects++) {
+            if (!"https".equals(uri.getScheme()) || uri.getHost() == null || !HOSTS.contains(uri.getHost())
+                    || uri.getUserInfo() != null || (uri.getPort() != -1 && uri.getPort() != 443)) {
+                throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
+            }
+            HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(15000);
+            try {
+                int status = connection.getResponseCode();
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    String location = connection.getHeaderField("Location");
+                    if (location == null) break;
+                    uri = uri.resolve(location);
+                    continue;
+                }
+                if (status == 200) {
+                    writeBody(connection, target, asset.size(), started);
+                    return;
+                }
+                break;
+            } finally {
+                connection.disconnect();
+            }
+        }
+        throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
+    }
+
+    // prettier-ignore
+    private void writeBody(HttpURLConnection connection
+            , Path target
+            , long size
+            , long started) throws IOException {
+        long contentLength = connection.getContentLengthLong();
+        if (contentLength >= 0 && contentLength != size) {
+            throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_INTEGRITY);
+        }
+        try (InputStream input = connection.getInputStream();
+                OutputStream output = Files.newOutputStream(target)) {
+            long written = 0;
+            byte[] buffer = new byte[65536];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                if (System.nanoTime() - started > Duration.ofMinutes(10).toNanos()) {
+                    throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
+                }
+                written += count;
+                if (written > size) {
+                    throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_INTEGRITY);
+                }
+                output.write(buffer, 0, count);
+            }
+            if (written != size) {
+                throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_INTEGRITY);
+            }
+        }
+    }
+}
