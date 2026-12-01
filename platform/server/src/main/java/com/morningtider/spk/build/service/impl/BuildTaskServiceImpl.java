@@ -1,6 +1,9 @@
 package com.morningtider.spk.build.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
@@ -12,12 +15,14 @@ import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import jakarta.annotation.Resource;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
 
 /**
  * 为已检测的候选保存可重复读取的构建输入。
@@ -32,6 +37,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private BuildTaskMapper buildTaskMapper;
+
+    @Resource
+    private PackageStore packageStore;
 
     @Resource
     private UpstreamProjectService upstreamProjectService;
@@ -106,5 +114,91 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             .stream()
             .map(BuildTaskDto::from)
             .toList();
+    }
+
+    @Override
+    public BuildClaimDto claim() {
+        long now = Instant.now().toEpochMilli();
+        buildTaskMapper.update(
+            Wrappers.lambdaUpdate(BuildTaskDo.class)
+                .eq(BuildTaskDo::getState, "RUNNING")
+                .le(BuildTaskDo::getLeaseUntil, now)
+                .set(BuildTaskDo::getState, "TIMED_OUT")
+        );
+        BuildTaskDo task = buildTaskMapper.selectOne(
+            Wrappers.lambdaQuery(BuildTaskDo.class)
+                .eq(BuildTaskDo::getState, "QUEUED")
+                .orderByAsc(BuildTaskDo::getQueuedAt, BuildTaskDo::getId)
+                .last("LIMIT 1")
+        );
+        if (task == null) {
+            return null;
+        }
+
+        String lease = UUID.randomUUID().toString();
+        long until = now + Duration.ofMinutes(20).toMillis();
+        int claimed = buildTaskMapper.update(
+            Wrappers.lambdaUpdate(BuildTaskDo.class)
+                .eq(BuildTaskDo::getId, task.getId())
+                .eq(BuildTaskDo::getState, "QUEUED")
+                .set(BuildTaskDo::getState, "RUNNING")
+                .set(BuildTaskDo::getLeaseId, lease)
+                .set(BuildTaskDo::getLeaseUntil, until)
+        );
+        if (claimed == 0) {
+            return null;
+        }
+        task.setState("RUNNING");
+        return new BuildClaimDto(BuildTaskDto.from(task), lease, until);
+    }
+
+    @Override
+    public BuildTaskDto finish(
+        String id,
+        String leaseId,
+        MultipartFile file
+    ) throws Exception {
+        BuildTaskDo task = buildTaskMapper.selectById(id);
+        if (
+            leaseId == null ||
+            task == null ||
+            !leaseId.equals(task.getLeaseId())
+        ) {
+            throw new ServiceException(PlatformErrorCode.BUILD_LEASE_LOST);
+        }
+        if (
+            "SUCCEEDED".equals(task.getState()) ||
+            "FAILED".equals(task.getState())
+        ) {
+            return BuildTaskDto.from(task);
+        }
+        if (
+            !"RUNNING".equals(task.getState()) ||
+            task.getLeaseUntil() <= Instant.now().toEpochMilli()
+        ) {
+            throw new ServiceException(PlatformErrorCode.BUILD_LEASE_LOST);
+        }
+
+        SpkArtifactDto artifact =
+            file == null ? null : packageStore.upload(file);
+        String state = artifact == null ? "FAILED" : "SUCCEEDED";
+        String artifactId = artifact == null ? null : artifact.getId();
+        buildTaskMapper.update(
+            Wrappers.lambdaUpdate(BuildTaskDo.class)
+                .eq(BuildTaskDo::getId, id)
+                .eq(BuildTaskDo::getState, "RUNNING")
+                .eq(BuildTaskDo::getLeaseId, leaseId)
+                .gt(BuildTaskDo::getLeaseUntil, Instant.now().toEpochMilli())
+                .set(BuildTaskDo::getState, state)
+                .set(BuildTaskDo::getArtifactId, artifactId)
+        );
+        BuildTaskDo updated = buildTaskMapper.selectById(id);
+        if (
+            !"SUCCEEDED".equals(updated.getState()) &&
+            !"FAILED".equals(updated.getState())
+        ) {
+            throw new ServiceException(PlatformErrorCode.BUILD_LEASE_LOST);
+        }
+        return BuildTaskDto.from(updated);
     }
 }

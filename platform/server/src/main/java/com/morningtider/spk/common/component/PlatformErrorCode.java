@@ -91,6 +91,7 @@ public enum PlatformErrorCode implements ServiceCode {
         HttpStatus.CONFLICT,
         "项目候选已变化或尚未检测"
     ),
+    BUILD_LEASE_LOST("0040003", HttpStatus.CONFLICT, "构建任务租约已失效"),
     ACCESS_DENIED("403", HttpStatus.FORBIDDEN, "没有访问权限"),
     INTERNAL_ERROR("500", HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

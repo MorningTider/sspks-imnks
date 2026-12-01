@@ -1,7 +1,9 @@
 package com.morningtider.spk.build.service;
 
+import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import java.util.List;
+import org.springframework.web.multipart.MultipartFile;
 
 /**
  * 管理平台构建队列。
@@ -23,4 +25,26 @@ public interface BuildTaskService {
      * @return 按入队时间倒序排列的任务
      */
     List<BuildTaskDto> recent();
+
+    /**
+     * 领取最早的排队任务，回收已过期的运行租约。
+     *
+     * @return 构建任务及租约，队列为空时返回空
+     */
+    BuildClaimDto claim();
+
+    /**
+     * 结束指定租约并保存成功产物或失败状态。
+     *
+     * @param id 任务标识
+     * @param leaseId 本次领取的租约标识
+     * @param file 成功构建的 SPK，失败时为空
+     * @return 已结束的任务
+     * @throws Exception 产物无法校验或保存时抛出
+     */
+    BuildTaskDto finish(
+        String id,
+        String leaseId,
+        MultipartFile file
+    ) throws Exception;
 }

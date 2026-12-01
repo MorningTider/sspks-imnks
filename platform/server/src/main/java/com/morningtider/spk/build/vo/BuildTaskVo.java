@@ -14,7 +14,8 @@ public record BuildTaskVo(
     String commitSha,
     String image,
     String state,
-    String queuedAt
+    String queuedAt,
+    String artifactId
 ) {
     /**
      * 转换构建任务快照。
@@ -32,7 +33,8 @@ public record BuildTaskVo(
             task.commitSha(),
             task.image(),
             task.state(),
-            task.queuedAt()
+            task.queuedAt(),
+            task.artifactId()
         );
     }
 }

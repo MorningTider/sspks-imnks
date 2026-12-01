@@ -14,7 +14,8 @@ public record BuildTaskDto(
     String commitSha,
     String image,
     String state,
-    String queuedAt
+    String queuedAt,
+    String artifactId
 ) {
     /**
      * 读取任务持久化字段。
@@ -32,7 +33,8 @@ public record BuildTaskDto(
             task.getCommitSha(),
             task.getImage(),
             task.getState(),
-            task.getQueuedAt()
+            task.getQueuedAt(),
+            task.getArtifactId()
         );
     }
 }

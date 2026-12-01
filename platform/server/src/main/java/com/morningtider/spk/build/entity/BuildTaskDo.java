@@ -22,4 +22,7 @@ public class BuildTaskDo {
     private String image;
     private String state;
     private String queuedAt;
+    private Long leaseUntil;
+    private String leaseId;
+    private String artifactId;
 }

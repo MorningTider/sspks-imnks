@@ -50,3 +50,5 @@ Linux 构建节点可以用专用非 root Worker 账号运行 `deploy/build-spk.
 Worker 将指定提交归档后只读挂载到容器。任务关闭网络，限制 CPU、内存和进程数，最长等待 15 分钟。依赖需预置于镜像或源码归档中。构建目录应位于有磁盘配额的独立节点，只执行已审核配方。产物须通过平台的上传校验和发布审核。该命令目前由管理员手动调用，平台任务队列、日志和异常恢复仍待接入。
 
 登录后可用 `GET /api/admin/builds` 查看最近 50 条构建任务。向同一路径提交 `projectId`、`commitSha` 和 `image` 可将项目最近检测到的固定提交加入队列。相同构建输入复用同一任务。当前 API 持久化任务为 `QUEUED`，后续由 Worker 领取执行。
+
+当前领取与回传接口也使用管理员会话和 CSRF 校验。 `POST /api/admin/builds/claim` 返回最早排队的任务与 20 分钟租约。 `POST /api/admin/builds/{id}/finish` 接收 `leaseId`，成功时附带 `file`，失败时省略文件。成功产物经过标准 SPK 上传检查并关联到任务。下一次领取会把过期运行任务标为超时。专用 Worker 鉴权和自动领取仍待接入。

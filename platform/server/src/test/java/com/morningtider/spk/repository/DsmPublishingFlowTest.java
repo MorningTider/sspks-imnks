@@ -357,6 +357,57 @@ class DsmPublishingFlowTest {
         )
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0040002"));
+        MvcResult claimed = mvc
+            .perform(
+                post(path + "/claim")
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+            )
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.id").value(firstId))
+            .andExpect(jsonPath("$.data.task.state").value("RUNNING"))
+            .andReturn();
+        String leaseId = JsonPath.read(
+            claimed.getResponse().getContentAsString(),
+            "$.data.leaseId"
+        );
+        mvc.perform(
+            post(path + "/claim")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+        )
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isEmpty());
+        String finish = path + "/" + firstId + "/finish";
+        mvc.perform(
+            post(finish)
+                .param("leaseId", "invalid")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+        )
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040003"));
+        mvc.perform(
+            multipart(finish)
+                .file(
+                    new MockMultipartFile(
+                        "file",
+                        "build.spk",
+                        "application/octet-stream",
+                        spk("9.0-1")
+                    )
+                )
+                .param("leaseId", leaseId)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+        )
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("SUCCEEDED"))
+            .andExpect(jsonPath("$.data.artifactId").isNotEmpty());
     }
 
     private void checkSavedCandidate(

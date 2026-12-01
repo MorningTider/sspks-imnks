@@ -68,5 +68,8 @@ CREATE TABLE IF NOT EXISTS spk_build_tasks (
     commit_sha VARCHAR(40) NOT NULL,
     image VARCHAR(512) NOT NULL,
     state VARCHAR(32) NOT NULL,
-    queued_at VARCHAR(40) NOT NULL
+    queued_at VARCHAR(40) NOT NULL,
+    lease_id VARCHAR(36),
+    lease_until BIGINT,
+    artifact_id VARCHAR(36)
 );
