@@ -18,3 +18,4 @@
 - DSM 在「社群」显示了 `SpkPlatformAcceptance` 1.0-1。通过带 `catalog=1` 的源地址刷新了旧目录缓存。套件中心下载已到 100%，公网下载的 SHA-256 与上传文件相符。
 - 安装前的第三方责任确认由 NAS 管理员处理。1.0-2 在腾讯云仍为草稿，待观察到 1.0-1 已安装后再发布以验证升级。
 - 腾讯云已更新至包含上游预览和顺序回退的版本。服务重启后健康检查、管理端静态资源、管理员登录和 DSM 目录均通过。云端对 BookOrbit 的实际查询确认，正式发行版 `synology-v3.11.0-r10091` 指向 `382d16139212bb41167a2d6163c9ee1a8b105f50`，定制分支 `codex/bookorbit-custom` 当时指向 `e616e9efa8eb81c3afb00c4580ad1a7db799d28a`。
+- 已部署项目配置版本。在腾讯云以管理员会话保存并重新读取 BookOrbit 项目。配置采用正式 Release 优先、缺少 Release 时回退至 `codex/bookorbit-custom`。复用配置查得 Release `synology-v3.11.0-r10091`，重启后 DSM 目录仍可查询验收包 `1.0-1`。
