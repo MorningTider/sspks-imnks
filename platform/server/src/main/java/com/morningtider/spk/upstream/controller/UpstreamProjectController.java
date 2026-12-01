@@ -79,4 +79,20 @@ public class UpstreamProjectController {
             UpstreamCandidateVo.from(projects.check(id))
         );
     }
+
+    /**
+     * 返回最近一次成功检测，不访问上游。
+     *
+     * @param id 项目标识
+     * @return 已保存结果，暂无记录时数据为空
+     */
+    @GetMapping("/{id}/candidate")
+    public Result<UpstreamCandidateVo> latestCandidate(
+        @PathVariable String id
+    ) {
+        UpstreamCheckDto result = projects.latestCheck(id);
+        return ResultUtils.success(
+            result == null ? null : UpstreamCandidateVo.from(result)
+        );
+    }
 }

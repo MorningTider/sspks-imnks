@@ -83,12 +83,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
      */
     @Override
     public UpstreamCheckDto check(String id) {
-        UpstreamProjectDo project = projects.selectById(id);
-        if (project == null) {
-            throw new ServiceException(
-                PlatformErrorCode.UPSTREAM_PROJECT_NOT_FOUND
-            );
-        }
+        UpstreamProjectDo project = findProject(id);
         UpstreamCandidateDto candidate = versions.preview(
             project.getRepository(),
             project.getSource(),
@@ -96,6 +91,45 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             project.getFallbackBranch()
         );
         return observe(project, candidate);
+    }
+
+    /**
+     * 读取与当前查询参数相匹配的成功检测结果。
+     */
+    @Override
+    public synchronized UpstreamCheckDto latestCheck(String id) {
+        UpstreamProjectDo project = findProject(id);
+        UpstreamObservationDo observation = observations.selectById(id);
+        if (
+            observation == null ||
+            !configurationOf(project).equals(observation.getConfiguration())
+        ) {
+            return null;
+        }
+        UpstreamCandidateDto candidate = new UpstreamCandidateDto(
+            observation.getSource(),
+            observation.getRefName().isEmpty()
+                ? null
+                : observation.getRefName(),
+            observation.getCommitSha().isEmpty()
+                ? null
+                : observation.getCommitSha()
+        );
+        return new UpstreamCheckDto(
+            candidate,
+            null,
+            observation.getCheckedAt()
+        );
+    }
+
+    private UpstreamProjectDo findProject(String id) {
+        UpstreamProjectDo project = projects.selectById(id);
+        if (project == null) {
+            throw new ServiceException(
+                PlatformErrorCode.UPSTREAM_PROJECT_NOT_FOUND
+            );
+        }
+        return project;
     }
 
     /**
@@ -110,13 +144,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 PlatformErrorCode.UPSTREAM_PROJECT_CHANGED
             );
         }
-        String configuration = String.join(
-            "\n",
-            project.getRepository(),
-            project.getSource(),
-            project.getRefName(),
-            project.getFallbackBranch()
-        );
+        String configuration = configurationOf(project);
         UpstreamObservationDo previous = observations.selectById(
             project.getId()
         );
@@ -151,6 +179,16 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         if (!candidate.source().equals(previous.getSource())
                 || !candidate.ref().equals(previous.getRefName())) return "REFERENCE_CHANGED";
         return candidate.commitSha().equals(previous.getCommitSha()) ? "UNCHANGED" : "COMMIT_CHANGED";
+    }
+
+    private String configurationOf(UpstreamProjectDo project) {
+        return String.join(
+            "\n",
+            project.getRepository(),
+            project.getSource(),
+            project.getRefName(),
+            project.getFallbackBranch()
+        );
     }
 
     private String clean(String value) {

@@ -224,6 +224,9 @@ class DsmPublishingFlowTest {
         )
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.refName").value(""));
+        mvc.perform(get(path + "/" + id + "/candidate").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isEmpty());
         mvc.perform(get(path).session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].id").value(id))
@@ -312,6 +315,10 @@ class DsmPublishingFlowTest {
             )
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.change").value("UNCHANGED"));
+            mvc.perform(get(path).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.commitSha").value(sha))
+                .andExpect(jsonPath("$.data.checkedAt").isNotEmpty());
             upstream.verify();
         } finally {
             ReflectionTestUtils.setField(github, "client", original);

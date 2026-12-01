@@ -31,4 +31,12 @@ public interface UpstreamProjectService {
      * @return 当前候选及固定提交
      */
     UpstreamCheckDto check(String id);
+
+    /**
+     * 读取当前配置最近一次成功检测。
+     *
+     * @param id 项目标识
+     * @return 最近检测结果，无匹配记录时返回空
+     */
+    UpstreamCheckDto latestCheck(String id);
 }

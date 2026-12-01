@@ -81,7 +81,7 @@ async function loadProjects() {
     }
 }
 
-function selectProject() {
+async function selectProject() {
     const selected = projects.value.find(
         (project) => project.id === selectedId.value,
     );
@@ -92,6 +92,13 @@ function selectProject() {
     fallbackBranch.value = selected?.fallbackBranch ?? "";
     candidate.value = null;
     error.value = "";
+    if (selected) {
+        await fetchCandidate(
+            "/api/admin/upstream/projects/" +
+                encodeURIComponent(selected.id) +
+                "/candidate",
+        );
+    }
 }
 
 async function saveProject() {
@@ -120,7 +127,7 @@ async function saveProject() {
                 project,
             ].sort((left, right) => left.name.localeCompare(right.name));
             selectedId.value = project.id;
-            selectProject();
+            await selectProject();
         }
     } catch (failure) {
         error.value = failure instanceof Error ? failure.message : "保存失败";
@@ -213,13 +220,19 @@ onMounted(loadProjects);
             </button>
         </form>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <p v-else-if="candidate" role="status">
+        <p v-if="candidate" role="status">
             <template v-if="candidate.commitSha">
                 {{ candidate.ref }} · <code>{{ candidate.commitSha }}</code>
             </template>
             <template v-else>所选来源暂无匹配版本。</template>
-            <span v-if="candidate.change">
-                · {{ changeLabels[candidate.change] ?? candidate.change }} ·
+            <span v-if="candidate.checkedAt">
+                ·
+                {{
+                    candidate.change
+                        ? (changeLabels[candidate.change] ?? candidate.change)
+                        : "上次检测"
+                }}
+                ·
                 {{ candidate.checkedAt }}
             </span>
         </p>
