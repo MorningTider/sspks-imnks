@@ -3,6 +3,9 @@ package com.morningtider.spk.repository;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withTooManyRequests;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -13,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.Cookie;
 import java.io.ByteArrayOutputStream;
@@ -35,8 +39,11 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestExecutionListeners;
 import org.springframework.test.context.support.DependencyInjectionTestExecutionListener;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.web.client.RestClient;
 
 @SpringBootTest(
     properties = {
@@ -59,6 +66,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private JdbcTemplate jdbcTemplate;
+
+    @Resource
+    private GithubUpstreamVersionService github;
 
     @DynamicPropertySource
     static void configureStorage(DynamicPropertyRegistry registry) {
@@ -197,6 +207,7 @@ class DsmPublishingFlowTest {
             .path("data")
             .path("id")
             .asText();
+        checkSavedCandidate(path + "/" + id + "/candidate", session);
         String updated = original.replace("FALLBACK", "RELEASE");
         mvc.perform(
             put(path + "/" + id)
@@ -212,6 +223,54 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].id").value(id))
             .andExpect(jsonPath("$.data[0].source").value("RELEASE"));
+    }
+
+    private void checkSavedCandidate(
+        String path,
+        MockHttpSession session
+    ) throws Exception {
+        String api = "https://api.github.com/repos/MorningTider/bookorbit";
+        String sha = "0123456789abcdef0123456789abcdef01234567";
+        RestClient.Builder builder = RestClient.builder().baseUrl(
+            "https://api.github.com"
+        );
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(
+            builder
+        ).build();
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(
+                withSuccess("{\"tag_name\":\"v2\"}", MediaType.APPLICATION_JSON)
+            );
+        upstream
+            .expect(requestTo(api + "/git/ref/tags/v2"))
+            .andRespond(
+                withSuccess(
+                    "{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                        sha +
+                        "\"}}",
+                    MediaType.APPLICATION_JSON
+                )
+            );
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withTooManyRequests());
+
+        Object original = ReflectionTestUtils.getField(github, "client");
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        try {
+            mvc.perform(get(path)).andExpect(status().isUnauthorized());
+            mvc.perform(get(path).session(session).param("source", "BRANCH"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.source").value("RELEASE"))
+                .andExpect(jsonPath("$.data.commitSha").value(sha));
+            mvc.perform(get(path).session(session))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.errorCode").value("0030003"));
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", original);
+        }
     }
 
     private MockHttpSession login() throws Exception {
