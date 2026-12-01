@@ -21,3 +21,4 @@
 - 已部署项目配置版本。在腾讯云以管理员会话保存并重新读取 BookOrbit 项目。配置采用正式 Release 优先、缺少 Release 时回退至 `codex/bookorbit-custom`。复用配置查得 Release `synology-v3.11.0-r10091`，重启后 DSM 目录仍可查询验收包 `1.0-1`。
 - 已部署按项目 ID 检测候选的版本。腾讯云验证未登录返回 401，登录后可通过已保存的 BookOrbit 项目直接获得正式发行版和固定提交。DSM 目录继续返回验收包 1.0-1。
 - 腾讯云已部署最近成功检测记录。使用 BookOrbit 验证首次检测、读取持久化的提交和时间、重复检测返回未变。新版本重启后 DSM 套件源继续提供验收包 1.0-1。
+- 已核对 BookOrbit 正式 Release `synology-v3.11.0-r10091` 的公开附件及其 SHA-256。仅附源码发布清单，清单声明 `binaryAttached=false`、`publicSpkDistributionReady=false`、`automatedBuildRecipeReady=false`。继续使用独立验收包验证 DSM。BookOrbit 发布需先取得经确认的成品，或待上游配方和分发条件就绪。

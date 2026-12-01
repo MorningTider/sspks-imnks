@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { request } from "../api/request";
 
 interface Asset {
@@ -45,6 +45,18 @@ const fallbackBranch = ref("");
 const candidate = ref<Candidate | null>(null);
 const busy = ref(false);
 const error = ref("");
+
+const releaseWithoutSpk = computed(() => {
+    const result = candidate.value;
+    return (
+        result?.source === "RELEASE" &&
+        result.commitSha &&
+        (!result.checkedAt || result.change) &&
+        !result.assets?.some((asset) =>
+            asset.name.toLowerCase().endsWith(".spk"),
+        )
+    );
+});
 
 async function fetchCandidate(path: string, options?: RequestInit) {
     candidate.value = null;
@@ -243,6 +255,9 @@ onMounted(loadProjects);
                 ·
                 {{ candidate.checkedAt }}
             </span>
+        </p>
+        <p v-if="releaseWithoutSpk">
+            此正式 Release 未提供可直接下载的 SPK 附件。
         </p>
         <ul v-if="candidate?.assets?.length">
             <li v-for="asset in candidate.assets" :key="asset.downloadUrl">
