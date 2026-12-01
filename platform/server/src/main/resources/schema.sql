@@ -38,3 +38,11 @@ CREATE TABLE IF NOT EXISTS upstream_observations (
     commit_sha VARCHAR(64) NOT NULL,
     checked_at VARCHAR(40) NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS upstream_check_failures (
+    id VARCHAR(36) PRIMARY KEY,
+    project_id VARCHAR(36) NOT NULL,
+    error_code VARCHAR(16) NOT NULL,
+    message VARCHAR(255) NOT NULL,
+    occurred_at BIGINT NOT NULL
+);

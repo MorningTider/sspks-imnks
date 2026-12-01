@@ -27,6 +27,16 @@ interface Project {
     fallbackBranch: string;
 }
 
+interface CheckFailure {
+    id: string;
+    errorCode: string;
+    message: string;
+    occurredAt: string;
+}
+
+const failures = ref<CheckFailure[]>([]);
+const failureHistoryError = ref("");
+
 const changeLabels: Record<string, string> = {
     FIRST_SEEN: "首次发现",
     UNCHANGED: "提交未变",
@@ -82,13 +92,31 @@ function preview() {
     return fetchCandidate("/api/admin/upstream/preview?" + params.toString());
 }
 
-function checkProject() {
-    return fetchCandidate(
-        "/api/admin/upstream/projects/" +
-            encodeURIComponent(selectedId.value) +
-            "/candidate",
+async function checkProject() {
+    const id = selectedId.value;
+    await fetchCandidate(
+        "/api/admin/upstream/projects/" + encodeURIComponent(id) + "/candidate",
         { method: "POST" },
     );
+    await loadFailures(id);
+}
+
+async function loadFailures(id: string) {
+    try {
+        const records =
+            (await request<CheckFailure[]>(
+                "/api/admin/upstream/projects/" +
+                    encodeURIComponent(id) +
+                    "/failures",
+            )) ?? [];
+        if (id === selectedId.value) {
+            failures.value = records;
+            failureHistoryError.value = "";
+        }
+    } catch (failure) {
+        if (id === selectedId.value)
+            failureHistoryError.value = "无法读取检测失败历史";
+    }
 }
 
 async function loadProjects() {
@@ -112,12 +140,15 @@ async function selectProject() {
     fallbackBranch.value = selected?.fallbackBranch ?? "";
     candidate.value = null;
     error.value = "";
+    failures.value = [];
+    failureHistoryError.value = "";
     if (selected) {
         await fetchCandidate(
             "/api/admin/upstream/projects/" +
                 encodeURIComponent(selected.id) +
                 "/candidate",
         );
+        await loadFailures(selected.id);
     }
 }
 
@@ -271,6 +302,20 @@ onMounted(loadProjects);
                 <code v-if="asset.digest">{{ asset.digest }}</code>
             </li>
         </ul>
+        <details v-if="selectedId && (failures.length || failureHistoryError)">
+            <summary>检测失败历史</summary>
+            <p v-if="failureHistoryError" role="alert">
+                {{ failureHistoryError }}
+            </p>
+            <ul>
+                <li v-for="failure in failures" :key="failure.id">
+                    <time :datetime="failure.occurredAt">{{
+                        failure.occurredAt
+                    }}</time>
+                    · {{ failure.message }}（{{ failure.errorCode }}）
+                </li>
+            </ul>
+        </details>
     </section>
 </template>
 

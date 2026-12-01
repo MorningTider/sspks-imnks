@@ -6,6 +6,7 @@ import com.morningtider.spk.common.component.PlatformErrorCode;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamFailureDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.scheduling.UpstreamCheckScheduler;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
@@ -61,6 +62,11 @@ class UpstreamCheckSchedulerTest {
                 UpstreamProjectDto draft
             ) {
                 throw new AssertionError("调度不得修改项目配置");
+            }
+
+            @Override
+            public List<UpstreamFailureDto> recentFailures(String id) {
+                throw new AssertionError("调度不需要读取历史");
             }
 
             @Override

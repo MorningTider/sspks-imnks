@@ -5,6 +5,7 @@ import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.vo.UpstreamCandidateVo;
+import com.morningtider.spk.upstream.vo.UpstreamFailureVo;
 import com.morningtider.spk.upstream.vo.UpstreamProjectVo;
 import jakarta.annotation.Resource;
 import java.util.List;
@@ -93,6 +94,23 @@ public class UpstreamProjectController {
         UpstreamCheckDto result = projects.latestCheck(id);
         return ResultUtils.success(
             result == null ? null : UpstreamCandidateVo.from(result)
+        );
+    }
+
+    /**
+     * 查询项目近期检测失败记录。
+     *
+     * @param id 项目标识
+     * @return 失败历史
+     */
+    @GetMapping("/{id}/failures")
+    public Result<List<UpstreamFailureVo>> failures(@PathVariable String id) {
+        return ResultUtils.success(
+            projects
+                .recentFailures(id)
+                .stream()
+                .map(UpstreamFailureVo::from)
+                .toList()
         );
     }
 }

@@ -319,6 +319,13 @@ class DsmPublishingFlowTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.commitSha").value(sha))
                 .andExpect(jsonPath("$.data.checkedAt").isNotEmpty());
+            String failuresPath = path.replaceFirst("/candidate$", "/failures");
+            mvc.perform(get(failuresPath)).andExpect(status().isUnauthorized());
+            mvc.perform(get(failuresPath).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].errorCode").value("0030003"))
+                .andExpect(jsonPath("$.data[0].occurredAt").isNotEmpty());
             upstream.verify();
         } finally {
             ReflectionTestUtils.setField(github, "client", original);

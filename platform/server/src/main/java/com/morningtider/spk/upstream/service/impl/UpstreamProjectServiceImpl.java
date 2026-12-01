@@ -5,9 +5,12 @@ import com.morningtider.spk.common.component.PlatformErrorCode;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamFailureDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
+import com.morningtider.spk.upstream.entity.UpstreamFailureDo;
 import com.morningtider.spk.upstream.entity.UpstreamObservationDo;
 import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
+import com.morningtider.spk.upstream.mapper.UpstreamFailureMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamObservationMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
@@ -32,6 +35,9 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
 
     @Resource
     private UpstreamObservationMapper observations;
+
+    @Resource
+    private UpstreamFailureMapper failures;
 
     @Override
     public List<UpstreamProjectDto> list() {
@@ -84,12 +90,18 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     @Override
     public UpstreamCheckDto check(String id) {
         UpstreamProjectDo project = findProject(id);
-        UpstreamCandidateDto candidate = versions.preview(
-            project.getRepository(),
-            project.getSource(),
-            project.getRefName(),
-            project.getFallbackBranch()
-        );
+        UpstreamCandidateDto candidate;
+        try {
+            candidate = versions.preview(
+                project.getRepository(),
+                project.getSource(),
+                project.getRefName(),
+                project.getFallbackBranch()
+            );
+        } catch (ServiceException exception) {
+            recordFailure(id, exception);
+            throw exception;
+        }
         return observe(project, candidate);
     }
 
@@ -120,6 +132,44 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             null,
             observation.getCheckedAt()
         );
+    }
+
+    /**
+     * 查询最近 20 条检测失败记录。
+     */
+    @Override
+    public List<UpstreamFailureDto> recentFailures(String id) {
+        findProject(id);
+        return failures
+            .selectList(
+                Wrappers.<UpstreamFailureDo>lambdaQuery()
+                    .eq(UpstreamFailureDo::getProjectId, id)
+                    .orderByDesc(
+                        UpstreamFailureDo::getOccurredAt,
+                        UpstreamFailureDo::getId
+                    )
+                    .last("LIMIT 20")
+            )
+            .stream()
+            .map(failure ->
+                new UpstreamFailureDto(
+                    failure.getId(),
+                    failure.getErrorCode(),
+                    failure.getMessage(),
+                    Instant.ofEpochMilli(failure.getOccurredAt()).toString()
+                )
+            )
+            .toList();
+    }
+
+    private void recordFailure(String id, ServiceException exception) {
+        UpstreamFailureDo failure = new UpstreamFailureDo();
+        failure.setId(UUID.randomUUID().toString());
+        failure.setProjectId(id);
+        failure.setErrorCode(exception.getErrorCode());
+        failure.setMessage(exception.getMessage());
+        failure.setOccurredAt(Instant.now().toEpochMilli());
+        failures.insert(failure);
     }
 
     private UpstreamProjectDo findProject(String id) {

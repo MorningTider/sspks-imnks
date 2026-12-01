@@ -1,6 +1,7 @@
 package com.morningtider.spk.upstream.service;
 
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamFailureDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import java.util.List;
 
@@ -39,4 +40,12 @@ public interface UpstreamProjectService {
      * @return 最近检测结果，无匹配记录时返回空
      */
     UpstreamCheckDto latestCheck(String id);
+
+    /**
+     * 查询项目最近的失败记录。
+     *
+     * @param id 项目标识
+     * @return 按时间倒序排列的最近失败
+     */
+    List<UpstreamFailureDto> recentFailures(String id);
 }
