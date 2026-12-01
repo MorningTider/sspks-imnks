@@ -1,0 +1,38 @@
+package com.morningtider.spk.build.vo;
+
+import com.morningtider.spk.build.dto.BuildTaskDto;
+
+/**
+ * 管理端展示的构建任务及当前状态。
+ */
+public record BuildTaskVo(
+    String id,
+    String projectId,
+    String repository,
+    String source,
+    String refName,
+    String commitSha,
+    String image,
+    String state,
+    String queuedAt
+) {
+    /**
+     * 转换构建任务快照。
+     *
+     * @param task 当前任务快照
+     * @return 管理端响应
+     */
+    public static BuildTaskVo from(BuildTaskDto task) {
+        return new BuildTaskVo(
+            task.id(),
+            task.projectId(),
+            task.repository(),
+            task.source(),
+            task.refName(),
+            task.commitSha(),
+            task.image(),
+            task.state(),
+            task.queuedAt()
+        );
+    }
+}

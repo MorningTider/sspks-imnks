@@ -1,0 +1,56 @@
+package com.morningtider.spk.build.controller;
+
+import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.build.vo.BuildTaskRequest;
+import com.morningtider.spk.build.vo.BuildTaskVo;
+import com.morningtider.spk.common.util.ResultUtils;
+import com.morningtider.spk.common.vo.Result;
+import jakarta.annotation.Resource;
+import java.util.List;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 管理端构建队列接口。
+ */
+@RestController
+@RequestMapping("/api/admin/builds")
+public class BuildTaskController {
+
+    @Resource
+    private BuildTaskService buildTaskService;
+
+    /**
+     * 提交一个已检测版本的构建任务。
+     *
+     * @param request 项目、提交及镜像
+     * @return 队列中的构建任务
+     */
+    @PostMapping
+    public Result<BuildTaskVo> enqueue(@RequestBody BuildTaskRequest request) {
+        return ResultUtils.success(
+            BuildTaskVo.from(
+                buildTaskService.enqueue(
+                    request.projectId(),
+                    request.commitSha(),
+                    request.image()
+                )
+            )
+        );
+    }
+
+    /**
+     * 查询最近的构建任务。
+     *
+     * @return 最近任务及当前状态
+     */
+    @GetMapping
+    public Result<List<BuildTaskVo>> recent() {
+        return ResultUtils.success(
+            buildTaskService.recent().stream().map(BuildTaskVo::from).toList()
+        );
+    }
+}

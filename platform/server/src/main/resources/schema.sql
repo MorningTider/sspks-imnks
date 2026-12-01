@@ -58,3 +58,15 @@ CREATE TABLE IF NOT EXISTS upstream_imports (
     sha256 VARCHAR(64) NOT NULL,
     imported_at VARCHAR(40) NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS spk_build_tasks (
+    id VARCHAR(36) PRIMARY KEY,
+    project_id VARCHAR(36) NOT NULL,
+    repository VARCHAR(255) NOT NULL,
+    source VARCHAR(16) NOT NULL,
+    ref_name VARCHAR(255) NOT NULL,
+    commit_sha VARCHAR(40) NOT NULL,
+    image VARCHAR(512) NOT NULL,
+    state VARCHAR(32) NOT NULL,
+    queued_at VARCHAR(40) NOT NULL
+);

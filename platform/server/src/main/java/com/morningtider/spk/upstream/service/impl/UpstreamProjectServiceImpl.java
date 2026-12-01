@@ -130,7 +130,8 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         return new UpstreamCheckDto(
             candidate,
             null,
-            observation.getCheckedAt()
+            observation.getCheckedAt(),
+            project.getRepository()
         );
     }
 

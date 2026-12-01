@@ -1,0 +1,25 @@
+package com.morningtider.spk.build.entity;
+
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import lombok.Data;
+
+/**
+ * 构建任务的当前状态及提交时固定的输入。
+ */
+@Data
+@TableName("spk_build_tasks")
+public class BuildTaskDo {
+
+    @TableId
+    private String id;
+
+    private String projectId;
+    private String repository;
+    private String source;
+    private String refName;
+    private String commitSha;
+    private String image;
+    private String state;
+    private String queuedAt;
+}

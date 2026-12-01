@@ -280,6 +280,7 @@ class DsmPublishingFlowTest {
             .path("id")
             .asText();
         checkSavedCandidate(path + "/" + id + "/candidate", session);
+        enqueueBuild(id, session, token);
         String updated = original.replace("FALLBACK", "RELEASE");
         mvc.perform(
             put(path + "/" + id)
@@ -299,6 +300,63 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data[0].id").value(id))
             .andExpect(jsonPath("$.data[0].source").value("RELEASE"));
         importSavedAsset(path + "/" + id + "/import", session);
+    }
+
+    private void enqueueBuild(
+        String projectId,
+        MockHttpSession session,
+        Cookie token
+    ) throws Exception {
+        String path = "/api/admin/builds";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        String image = "sha256:" + "a".repeat(64);
+        String request = """
+        {"projectId":"%s","commitSha":"%s","image":"%s"}
+        """.formatted(projectId, commit, image);
+        String firstId = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            MvcResult result = mvc
+                .perform(
+                    post(path)
+                        .session(session)
+                        .cookie(token)
+                        .header("X-XSRF-TOKEN", token.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(request)
+                )
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.commitSha").value(commit))
+                .andExpect(
+                    jsonPath("$.data.repository").value(
+                        "https://github.com/MorningTider/bookorbit"
+                    )
+                )
+                .andExpect(jsonPath("$.data.state").value("QUEUED"))
+                .andReturn();
+            String id = JsonPath.read(
+                result.getResponse().getContentAsString(),
+                "$.data.id"
+            );
+            if (firstId == null) {
+                firstId = id;
+            } else {
+                assertEquals(firstId, id);
+            }
+        }
+        mvc.perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(1));
+        mvc.perform(
+            post(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(request.replace(commit, "b".repeat(40)))
+        )
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040002"));
     }
 
     private void checkSavedCandidate(

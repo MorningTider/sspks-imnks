@@ -81,6 +81,16 @@ public enum PlatformErrorCode implements ServiceCode {
         HttpStatus.BAD_GATEWAY,
         "发行附件大小或 SHA-256 与上游声明不符"
     ),
+    BUILD_INPUT(
+        "0040001",
+        HttpStatus.BAD_REQUEST,
+        "请提供已保存的项目、完整提交和固定镜像摘要"
+    ),
+    BUILD_CANDIDATE_CHANGED(
+        "0040002",
+        HttpStatus.CONFLICT,
+        "项目候选已变化或尚未检测"
+    ),
     ACCESS_DENIED("403", HttpStatus.FORBIDDEN, "没有访问权限"),
     INTERNAL_ERROR("500", HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
