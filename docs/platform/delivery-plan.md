@@ -22,3 +22,4 @@
 - 已部署按项目 ID 检测候选的版本。腾讯云验证未登录返回 401，登录后可通过已保存的 BookOrbit 项目直接获得正式发行版和固定提交。DSM 目录继续返回验收包 1.0-1。
 - 腾讯云已部署最近成功检测记录。使用 BookOrbit 验证首次检测、读取持久化的提交和时间、重复检测返回未变。新版本重启后 DSM 套件源继续提供验收包 1.0-1。
 - 已核对 BookOrbit 正式 Release `synology-v3.11.0-r10091` 的公开附件及其 SHA-256。仅附源码发布清单，清单声明 `binaryAttached=false`、`publicSpkDistributionReady=false`、`automatedBuildRecipeReady=false`。继续使用独立验收包验证 DSM。BookOrbit 发布需先取得经确认的成品，或待上游配方和分发条件就绪。
+- 已部署发行附件预览和 GitHub 请求限流退避，并为云端启用每 6 小时一次的自动检查。首次调度在 2026-12-01 23:17:48（北京时间）触发，BookOrbit 的正式发行版检测记录于 23:17:53 写入。部署后管理端新版静态资源和 DSM 验收包 1.0-1 目录查询均通过。
