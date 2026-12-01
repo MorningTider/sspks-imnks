@@ -92,9 +92,14 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         String models = info.getOrDefault("model", "");
         String excluded = info.getOrDefault("exclude_model", "");
         return (
-            !"yes".equalsIgnoreCase(info.get("beta")) &&
-            !"true".equalsIgnoreCase(info.get("beta")) &&
-            !"1".equals(info.get("beta")) &&
+            !enabled(info, "beta") &&
+            Arrays.stream(
+                info.getOrDefault("exclude_arch", "").strip().split("\\s+")
+            ).noneMatch(
+                arch ->
+                    "geminilake".equalsIgnoreCase(arch) ||
+                    "x86_64".equalsIgnoreCase(arch)
+            ) &&
             min.matches(DSM_VERSION) &&
             compare(dsmParts(min), dsmParts("7.0-40000")) >= 0 &&
             compare(target, dsmParts(min)) >= 0 &&
@@ -117,7 +122,24 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
             packageParts(candidate.artifact().getVersion()),
             packageParts(current.artifact().getVersion())
         );
+        if (order == 0) {
+            order = Integer.compare(
+                architecturePriority(candidate.index().info()),
+                architecturePriority(current.index().info())
+            );
+        }
         return order > 0 ? candidate : current;
+    }
+
+    /**
+     * 同版本优先使用目标芯片专用包，其次选通用 x86-64 包。
+     */
+    private int architecturePriority(Map<String, String> info) {
+        List<String> architectures = Arrays.asList(
+            info.getOrDefault("arch", "").split("\\s+")
+        );
+        if (architectures.contains("geminilake")) return 2;
+        return architectures.contains("x86_64") ? 1 : 0;
     }
 
     private List<BigInteger> dsmParts(String version) {

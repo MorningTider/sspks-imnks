@@ -81,6 +81,61 @@ class DsmRepositoryTest {
             .andExpect(jsonPath("$.packages").isEmpty());
     }
 
+    @Test
+    void rejectsExcludedPackagesAndPrefersDeviceSpecificBuildAtSameVersion() throws Exception {
+        SpkArtifactDto generic = artifact(
+            "generic",
+            "2.0-1",
+            "7.0-40000",
+            "noarch",
+            ""
+        );
+        SpkArtifactDto specific = artifact(
+            "specific",
+            "2.0-1",
+            "7.0-40000",
+            "geminilake",
+            ""
+        );
+        SpkArtifactDto excluded = artifact(
+            "excluded",
+            "3.0-1",
+            "7.0-40000",
+            "noarch",
+            "exclude_arch=\"armv8 x86_64\""
+        );
+        SpkArtifactDto expired = artifact(
+            "expired",
+            "4.0-1",
+            "7.0-40000",
+            "geminilake",
+            "os_max_ver=\"7.2-68000\""
+        );
+        SpkArtifactDto beta = artifact(
+            "beta",
+            "5.0-1",
+            "7.0-40000",
+            "geminilake",
+            "beta=\" YES \""
+        );
+        mvc(store(List.of(generic, specific, excluded, expired, beta)))
+            .perform(
+                get("/repository")
+                    .param("unique", "synology_geminilake_920+")
+                    .param("arch", "geminilake")
+                    .param("major", "7")
+                    .param("minor", "2")
+                    .param("build", "69057")
+            )
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.packages.length()").value(1))
+            .andExpect(
+                jsonPath("$.packages[0].link").value(
+                    "https://spk.example/downloads/specific.spk"
+                )
+            );
+    }
+
     private PackageStore store(List<SpkArtifactDto> published) {
         return new PackageStoreImpl() {
             @Override
@@ -115,14 +170,24 @@ class DsmRepositoryTest {
     private SpkArtifactDto artifact(String id
             , String version
             , String minimum) throws Exception {
+        return artifact(id, version, minimum, "geminilake", "");
+    }
+
+    // prettier-ignore
+    private SpkArtifactDto artifact(String id
+            , String version
+            , String minimum
+            , String architecture
+            , String additionalInfo) throws Exception {
         Path file = directory.resolve(id);
         String metadata = """
             package="demo"
             version="%s"
-            arch="geminilake"
+            arch="%s"
             os_min_ver="%s"
             install_dep_packages="ContainerManager"
-            """.formatted(version, minimum);
+            %s
+            """.formatted(version, architecture, minimum, additionalInfo);
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(Files.newOutputStream(file))) {
             writeEntry(tar, "INFO", metadata.getBytes(StandardCharsets.UTF_8));
             writeEntry(tar, "package.tgz", new byte[] { 0 });
