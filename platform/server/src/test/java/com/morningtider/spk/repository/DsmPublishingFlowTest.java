@@ -3,6 +3,7 @@ package com.morningtider.spk.repository;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withTooManyRequests;
@@ -61,6 +62,8 @@ import org.springframework.web.client.RestClient;
     properties = {
         "platform.admin-password=local-test-password",
         "platform.repository-base-url=https://spk.example",
+        "SPK_WORKER_PASSWORD=" +
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     }
 )
 @AutoConfigureMockMvc
@@ -357,12 +360,24 @@ class DsmPublishingFlowTest {
         )
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0040002"));
+        String workerPath = "/api/worker/builds";
+        String workerPassword = "0123456789abcdef".repeat(4);
+        mvc.perform(post(workerPath + "/claim").session(session)).andExpect(
+            status().isUnauthorized()
+        );
+        mvc.perform(
+            post(workerPath + "/claim").with(
+                httpBasic("admin", "local-test-password")
+            )
+        ).andExpect(status().isUnauthorized());
+        mvc.perform(
+            get(path).with(httpBasic("spk-worker", workerPassword))
+        ).andExpect(status().isUnauthorized());
         MvcResult claimed = mvc
             .perform(
-                post(path + "/claim")
-                    .session(session)
-                    .cookie(token)
-                    .header("X-XSRF-TOKEN", token.getValue())
+                post(workerPath + "/claim").with(
+                    httpBasic("spk-worker", workerPassword)
+                )
             )
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.task.id").value(firstId))
@@ -373,20 +388,17 @@ class DsmPublishingFlowTest {
             "$.data.leaseId"
         );
         mvc.perform(
-            post(path + "/claim")
-                .session(session)
-                .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue())
+            post(workerPath + "/claim").with(
+                httpBasic("spk-worker", workerPassword)
+            )
         )
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data").isEmpty());
-        String finish = path + "/" + firstId + "/finish";
+        String finish = workerPath + "/" + firstId + "/finish";
         mvc.perform(
             post(finish)
                 .param("leaseId", "invalid")
-                .session(session)
-                .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue())
+                .with(httpBasic("spk-worker", workerPassword))
         )
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0040003"));
@@ -401,9 +413,7 @@ class DsmPublishingFlowTest {
                     )
                 )
                 .param("leaseId", leaseId)
-                .session(session)
-                .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue())
+                .with(httpBasic("spk-worker", workerPassword))
         )
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("SUCCEEDED"))

@@ -31,6 +31,11 @@ public enum PlatformErrorCode implements ServiceCode {
         HttpStatus.INTERNAL_SERVER_ERROR,
         "ADMIN_PASSWORD 至少需要 12 个字符"
     ),
+    INVALID_WORKER_PASSWORD(
+        "0020002",
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        "SPK_WORKER_PASSWORD 必须为 64 位小写十六进制字符串"
+    ),
     UPSTREAM_INPUT(
         "0030001",
         HttpStatus.BAD_REQUEST,

@@ -5,10 +5,18 @@ import com.morningtider.spk.common.component.ServiceException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.authentication.ProviderManager;
+import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
@@ -25,6 +33,65 @@ public class SecurityConfiguration {
 
     @Value("${platform.admin-password}")
     private String password;
+
+    @Value("${SPK_WORKER_PASSWORD:}")
+    private String workerPassword;
+
+    /**
+     * 限定独立 Worker 凭证只用于无状态的任务领取与回传。
+     *
+     * @param http Spring Security 的 HTTP 配置对象
+     * @return Worker 接口过滤器链
+     * @throws Exception 安全配置构建失败时抛出
+     */
+    @Bean
+    @Order(1)
+    public SecurityFilterChain workerSecurity(
+        HttpSecurity http
+    ) throws Exception {
+        http.securityMatcher("/api/worker/**")
+            .csrf(AbstractHttpConfigurer::disable)
+            .sessionManagement(session ->
+                session.sessionCreationPolicy(SessionCreationPolicy.STATELESS)
+            )
+            .requestCache(AbstractHttpConfigurer::disable)
+            .httpBasic(Customizer.withDefaults());
+
+        InMemoryUserDetailsManager workers = new InMemoryUserDetailsManager();
+        PasswordEncoder encoder =
+            PasswordEncoderFactories.createDelegatingPasswordEncoder();
+        if (!workerPassword.isEmpty()) {
+            if (!workerPassword.matches("[0-9a-f]{64}")) {
+                throw new ServiceException(
+                    PlatformErrorCode.INVALID_WORKER_PASSWORD
+                );
+            }
+            workers.createUser(
+                User.withUsername("spk-worker")
+                    .password(encoder.encode(workerPassword))
+                    .roles("WORKER")
+                    .build()
+            );
+        }
+        DaoAuthenticationProvider provider = new DaoAuthenticationProvider(
+            workers
+        );
+        provider.setPasswordEncoder(encoder);
+        return http
+            .authenticationManager(new ProviderManager(provider))
+            .authorizeHttpRequests(auth ->
+                auth
+                    .requestMatchers(
+                        HttpMethod.POST,
+                        "/api/worker/builds/claim",
+                        "/api/worker/builds/*/finish"
+                    )
+                    .hasRole("WORKER")
+                    .anyRequest()
+                    .denyAll()
+            )
+            .build();
+    }
 
     /**
      * 从部署配置初始化管理员账号。
@@ -83,7 +150,7 @@ public class SecurityConfiguration {
                     )
                     .permitAll()
                     .anyRequest()
-                    .authenticated()
+                    .hasRole("ADMIN")
             )
             .formLogin(form ->
                 form

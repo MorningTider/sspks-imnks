@@ -51,4 +51,6 @@ Worker 将指定提交归档后只读挂载到容器。任务关闭网络，限�
 
 登录后可用 `GET /api/admin/builds` 查看最近 50 条构建任务。向同一路径提交 `projectId`、`commitSha` 和 `image` 可将项目最近检测到的固定提交加入队列。相同构建输入复用同一任务。当前 API 持久化任务为 `QUEUED`，后续由 Worker 领取执行。
 
-当前领取与回传接口也使用管理员会话和 CSRF 校验。 `POST /api/admin/builds/claim` 返回最早排队的任务与 20 分钟租约。 `POST /api/admin/builds/{id}/finish` 接收 `leaseId`，成功时附带 `file`，失败时省略文件。成功产物经过标准 SPK 上传检查并关联到任务。下一次领取会把过期运行任务标为超时。专用 Worker 鉴权和自动领取仍待接入。
+Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配置 `SPK_WORKER_PASSWORD`，值为随机生成的 64 位小写十六进制字符串。账号固定为 `spk-worker`，配置留空时该账号不可用。公开 Nginx 路由仅暴露套件源与下载，Worker API 经本机回环地址访问。
+
+`POST /api/worker/builds/claim` 返回最早排队的任务与 20 分钟租约。 `POST /api/worker/builds/{id}/finish` 接收 `leaseId`，成功时附带 `file`，失败时省略文件。成功产物经过标准 SPK 上传检查并关联到任务。下一次领取会把过期运行任务标为超时。
