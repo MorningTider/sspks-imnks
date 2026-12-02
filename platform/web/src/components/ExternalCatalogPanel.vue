@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import {
+    fetchExternalCatalog,
     importExternalPackage,
     previewExternalCatalog,
     type ExternalPackage,
 } from "../api/externalSources";
 
 const file = ref<File>();
+const sourceUrl = ref("");
+const firmware = ref("");
 const items = ref<ExternalPackage[] | null>(null);
 const selectedIndex = ref<number>();
 const packageFile = ref<File>();
@@ -19,6 +22,10 @@ const maxCatalogBytes = 2 * 1024 * 1024;
 function selectFile(event: Event) {
     const input = event.target as HTMLInputElement;
     file.value = input.files?.[0];
+    resetPreview();
+}
+
+function resetPreview() {
     items.value = null;
     selectedIndex.value = undefined;
     packageFile.value = undefined;
@@ -26,14 +33,38 @@ function selectFile(event: Event) {
     error.value = "";
 }
 
+async function fetchCatalog() {
+    if (busy.value || importing.value) return;
+    resetPreview();
+    busy.value = true;
+    try {
+        const snapshot = await fetchExternalCatalog(
+            sourceUrl.value,
+            firmware.value,
+        );
+        if (!snapshot) throw new Error("远程套件目录为空。");
+        const bytes = Uint8Array.from(atob(snapshot), (character) =>
+            character.charCodeAt(0),
+        );
+        const catalog = new File([bytes], "remote-catalog.json", {
+            type: "application/json",
+        });
+        items.value = (await previewExternalCatalog(catalog)) ?? [];
+        file.value = catalog;
+    } catch (failure) {
+        error.value =
+            failure instanceof Error
+                ? failure.message
+                : "无法读取远程套件目录。";
+    } finally {
+        busy.value = false;
+    }
+}
+
 async function preview() {
     const catalog = file.value;
-    if (!catalog || busy.value) return;
-    items.value = null;
-    selectedIndex.value = undefined;
-    packageFile.value = undefined;
-    notice.value = "";
-    error.value = "";
+    if (!catalog || busy.value || importing.value) return;
+    resetPreview();
     if (catalog.size > maxCatalogBytes) {
         error.value = "目录文件不能超过 2 MiB。";
         return;
@@ -74,6 +105,32 @@ async function importPackage() {
 </script>
 
 <template>
+    <form class="card" @submit.prevent="fetchCatalog">
+        <h2>读取远程 DSM 套件源</h2>
+        <label class="catalog-picker">
+            套件源 HTTPS 地址
+            <input
+                v-model.trim="sourceUrl"
+                type="url"
+                maxlength="2048"
+                required
+                :disabled="busy || importing"
+            />
+        </label>
+        <label class="catalog-picker">
+            DS920+ 的 DSM 版本
+            <input
+                v-model.trim="firmware"
+                pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
+                placeholder="如 7.2-72806"
+                required
+                :disabled="busy || importing"
+            />
+        </label>
+        <button type="submit" :disabled="busy || importing">
+            读取远程目录
+        </button>
+    </form>
     <form class="card" @submit.prevent="preview">
         <h2>预览第三方套件目录</h2>
         <p>上传套件源返回的 DSM 目录 JSON，核对包名、版本和校验值。</p>
@@ -90,8 +147,8 @@ async function importPackage() {
         <button type="submit" :disabled="!file || busy || importing">
             {{ busy ? "正在读取…" : "预览目录" }}
         </button>
-        <p v-if="error" class="error" role="alert">{{ error }}</p>
     </form>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
     <section v-if="items" class="card">
         <div class="section-head">
             <h2>预览结果</h2>

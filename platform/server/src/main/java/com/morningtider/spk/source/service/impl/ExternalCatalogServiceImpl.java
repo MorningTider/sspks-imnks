@@ -3,17 +3,20 @@ package com.morningtider.spk.source.service.impl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.source.component.ExternalCatalogClient;
 import com.morningtider.spk.source.dto.ExternalPackageDto;
 import com.morningtider.spk.source.exception.ExternalSourceErrorCode;
 import com.morningtider.spk.source.exception.ExternalSourceException;
 import com.morningtider.spk.source.service.ExternalCatalogService;
 import jakarta.annotation.Resource;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.stereotype.Service;
+import org.springframework.web.util.UriComponentsBuilder;
 
 /**
  * 解析第三方 DSM 目录快照，保留下载与完整性校验所需的声明。
@@ -26,6 +29,35 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
 
     @Resource
     private ObjectMapper objectMapper;
+
+    @Resource
+    private ExternalCatalogClient externalCatalogClient;
+
+    @Override
+    public byte[] fetchSnapshot(String sourceUrl, String firmware) {
+        if (sourceUrl.length() > 2048 ||
+            !firmware.matches("7[.][0-9]{1,3}-[0-9]{1,10}")) {
+            throw invalid();
+        }
+        String[] version = firmware.split("[.-]");
+        URI uri;
+        try {
+            uri = UriComponentsBuilder.fromUri(URI.create(sourceUrl))
+                .replaceQueryParam("unique", "synology_geminilake_920%2B")
+                .replaceQueryParam("arch", "geminilake")
+                .replaceQueryParam("major", version[0])
+                .replaceQueryParam("minor", version[1])
+                .replaceQueryParam("build", version[2])
+                .replaceQueryParam("package_update_channel", "stable")
+                .build(true)
+                .toUri();
+        } catch (IllegalArgumentException exception) {
+            throw invalid();
+        }
+        byte[] body = externalCatalogClient.fetch(uri);
+        preview(new ByteArrayInputStream(body));
+        return body;
+    }
 
     @Override
     public List<ExternalPackageDto> preview(InputStream input) {

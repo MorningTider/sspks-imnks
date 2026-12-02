@@ -19,7 +19,13 @@ public enum ExternalSourceErrorCode implements ServiceCode {
         "目录条目缺少 MD5 校验值"),
     EXTERNAL_PACKAGE_MISMATCH("0060003",
         HttpStatus.BAD_REQUEST,
-        "SPK 内容与目录声明不一致");
+        "SPK 内容与目录声明不一致"),
+    EXTERNAL_HOST_NOT_ALLOWED("0060004",
+        HttpStatus.BAD_REQUEST,
+        "套件源主机不在允许范围内"),
+    EXTERNAL_CATALOG_UNAVAILABLE("0060005",
+        HttpStatus.BAD_GATEWAY,
+        "无法读取远程套件目录");
 
     private final String code;
     private final HttpStatus status;

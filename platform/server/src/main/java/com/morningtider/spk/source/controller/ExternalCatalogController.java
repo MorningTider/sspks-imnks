@@ -51,6 +51,19 @@ public class ExternalCatalogController {
     }
 
     /**
+     * 获取指定 DSM 版本的远程 DS920+ 目录快照。
+     *
+     * @param url 已配置允许访问的 HTTPS 套件源地址
+     * @param firmware DSM 版本和构建号
+     * @return 经校验的目录快照，JSON 响应中以 Base64 表示
+     */
+    @PostMapping("/fetch")
+    public Result<byte[]> fetch(@RequestParam String url,
+        @RequestParam String firmware) {
+        return ResultUtils.success(externalCatalogService.fetchSnapshot(url, firmware));
+    }
+
+    /**
      * 将上传的 SPK 与来源目录条目核对后导入。
      *
      * @param catalog DSM 目录文件

@@ -15,4 +15,13 @@ public interface ExternalCatalogService {
      * @return 套件声明列表
      */
     List<ExternalPackageDto> preview(InputStream input);
+
+    /**
+     * 请求指定 DSM 版本和 DS920+ 机型的远程目录。
+     *
+     * @param sourceUrl 套件源 HTTPS 地址
+     * @param firmware DSM 版本及构建号
+     * @return 已校验的目录快照
+     */
+    byte[] fetchSnapshot(String sourceUrl, String firmware);
 }

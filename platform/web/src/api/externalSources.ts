@@ -45,3 +45,10 @@ export function getExternalImportSources(artifactId: string) {
         "/api/admin/sources/artifacts/" + encodeURIComponent(artifactId),
     );
 }
+
+export function fetchExternalCatalog(url: string, firmware: string) {
+    return request<string>("/api/admin/sources/fetch", {
+        method: "POST",
+        body: new URLSearchParams({ url, firmware }),
+    });
+}
