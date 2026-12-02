@@ -418,6 +418,19 @@ class DsmPublishingFlowTest {
                 .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isOk());
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
         mvc.perform(get(download)).andExpect(status().isNotFound());
+        try {
+            Files.delete(reviewFile);
+            mvc.perform(post(adminArtifact + "/publish")
+                    .session(session)
+                    .cookie(writeToken)
+                    .header("X-XSRF-TOKEN", writeToken.getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0010014"));
+            mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
+            mvc.perform(get(download)).andExpect(status().isNotFound());
+        } finally {
+            Files.write(reviewFile, spk);
+        }
         mvc.perform(post(adminArtifact + "/publish")
                 .session(session)
                 .cookie(writeToken)
