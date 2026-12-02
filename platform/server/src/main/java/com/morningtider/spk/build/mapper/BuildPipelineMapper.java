@@ -38,6 +38,14 @@ public interface BuildPipelineMapper {
             , @Param("id") String id);
 
     /**
+     * 读取任务锁定的流水线修订。
+     *
+     * @param taskId 构建任务标识
+     * @return 固定修订，旧任务返回空
+     */
+    BuildPipelineVo findTaskRevision(@Param("taskId") String taskId);
+
+    /**
      * 记录首次审批。
      *
      * @param projectId 项目标识

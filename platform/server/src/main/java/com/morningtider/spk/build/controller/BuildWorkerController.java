@@ -27,16 +27,18 @@ public class BuildWorkerController {
     /**
      * 领取一个排队的构建任务。
      *
+     * @param platformPipeline Worker 是否支持平台管理的流水线
      * @return 任务与租约，队列为空时返回空数据
      */
     @PostMapping("/claim")
-    public Result<BuildClaimVo> claim() {
-        BuildClaimDto claim = buildTaskService.claim();
+    public Result<BuildClaimVo> claim(@RequestParam(defaultValue = "false") boolean platformPipeline) {
+        BuildClaimDto claim = buildTaskService.claim(platformPipeline);
         return ResultUtils.success(claim == null
                 ? null
                 : new BuildClaimVo(BuildTaskVo.from(claim.task()),
                       claim.leaseId(),
-                      claim.leaseUntil()));
+                      claim.leaseUntil(),
+                      claim.pipeline()));
     }
 
     /**

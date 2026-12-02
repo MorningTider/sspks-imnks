@@ -72,7 +72,7 @@ def request(password, route, fields=()):
     return result["data"]
 
 
-def build(task, workspace, log_stage):
+def build(task, workspace, log_stage, pipeline=None):
     """Fetch the exact source snapshot and produce the SPK."""
     log_stage("fetch-source")
     repository = task["repository"]
@@ -128,11 +128,28 @@ def build(task, workspace, log_stage):
     log_stage("build-spk")
     artifact = workspace / "package.spk"
     recipe_digest = workspace / "recipe.sha256"
-    subprocess.run(
-        [str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, task["image"], str(artifact), str(recipe_digest)],
-        env=environment,
-        check=True,
-    )
+    command = [
+        str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, task["image"], str(artifact),
+    ]
+    if pipeline is not None:
+        if pipeline["id"] != task["pipelineRevisionId"] or pipeline["image"] != task["image"]:
+            raise ValueError("Pipeline revision does not match the claimed task")
+        metadata = workspace / "dsm-metadata"
+        scripts = metadata / "scripts"
+        scripts.mkdir(parents=True)
+        (metadata / "INFO").write_text(pipeline["packageInfo"], encoding="utf-8")
+        service = scripts / "start-stop-status"
+        service.write_text(pipeline["serviceScript"], encoding="utf-8")
+        service.chmod(0o755)
+        command.extend(("", pipeline["template"], pipeline["workDirectory"],
+                        pipeline["artifactPath"], str(metadata)))
+    else:
+        if task.get("pipelineRevisionId"):
+            raise ValueError("Missing pipeline revision for the claimed task")
+        command.append(str(recipe_digest))
+    subprocess.run(command, env=environment, check=True)
+    if pipeline is not None:
+        return artifact, None
     log_stage("read-recipe-digest")
     return artifact, recipe_digest.read_text().strip()
 
@@ -167,7 +184,9 @@ def main():
 
 def run_task(password, workspace):
     """Claim a task only after the filesystem workspace is available."""
-    claim = request(password, "/claim")
+    supports_pipeline = all((INSTALL_DIR / name).is_file()
+                            for name in ("build-application.sh", "package-spk.py"))
+    claim = request(password, "/claim", ("platformPipeline=true",) if supports_pipeline else ())
     if claim is None:
         return
 
@@ -186,13 +205,15 @@ def run_task(password, workspace):
 
     log_stage(stage)
     try:
-        artifact, recipe_sha256 = build(task, workspace, log_stage)
+        artifact, recipe_sha256 = build(task, workspace, log_stage, claim.get("pipeline"))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Build {task['id']} stage={stage} failed ({type(error).__name__})", flush=True)
         request(password, route, [*fields, f"failureStage={stage}"])
         return
     log_stage("upload-spk")
-    upload = [*fields, f"recipeSha256={recipe_sha256}", f"file=@{artifact}"]
+    upload = [*fields, f"file=@{artifact}"]
+    if recipe_sha256 is not None:
+        upload.append(f"recipeSha256={recipe_sha256}")
     try:
         try:
             result = request(password, route, upload)

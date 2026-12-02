@@ -41,9 +41,10 @@ public interface BuildTaskService {
     /**
      * 领取最早的排队任务，回收已过期的运行租约。
      *
+     * @param platformPipeline Worker 是否支持平台管理的流水线
      * @return 构建任务及租约，队列为空时返回空
      */
-    BuildClaimDto claim();
+    BuildClaimDto claim(boolean platformPipeline);
 
     /**
      * 结束指定租约并保存成功产物或失败状态。

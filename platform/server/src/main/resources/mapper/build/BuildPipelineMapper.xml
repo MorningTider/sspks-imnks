@@ -24,6 +24,13 @@
         FROM spk_build_pipeline_revisions
         WHERE project_id = #{projectId} AND id = #{id}
     </select>
+    <select id="findTaskRevision" resultType="com.morningtider.spk.build.vo.BuildPipelineVo">
+        SELECT <include refid="revisionColumns"/>
+        FROM spk_build_pipeline_revisions
+        WHERE id = (
+            SELECT pipeline_revision_id FROM spk_build_task_pipelines WHERE task_id = #{taskId}
+        )
+    </select>
     <update id="approve">
         UPDATE spk_build_pipeline_revisions
         SET approved_by = #{actor}

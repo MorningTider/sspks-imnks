@@ -136,7 +136,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     }
 
     @Override
-    public BuildClaimDto claim() {
+    public BuildClaimDto claim(boolean platformPipeline) {
         long now = Instant.now().toEpochMilli();
         buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getState, "RUNNING")
@@ -144,13 +144,17 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 .set(BuildTaskDo::getState, "TIMED_OUT"));
         BuildTaskDo task = buildTaskMapper.selectOne(Wrappers.lambdaQuery(BuildTaskDo.class)
                 .eq(BuildTaskDo::getState, "QUEUED")
-                .notExists("SELECT 1 FROM spk_build_task_pipelines WHERE task_id = spk_build_tasks.id")
+                .notExists(!platformPipeline,
+                    "SELECT 1 FROM spk_build_task_pipelines WHERE task_id = spk_build_tasks.id")
                 .orderByAsc(BuildTaskDo::getQueuedAt, BuildTaskDo::getId)
                 .last("LIMIT 1"));
         if (task == null) {
             return null;
         }
 
+        BuildPipelineVo pipeline = platformPipeline
+            ? pipelineMapper.findTaskRevision(task.getId())
+            : null;
         String lease = UUID.randomUUID().toString();
         long until = now + Duration.ofMinutes(20).toMillis();
         int claimed = buildTaskMapper.claimQueued(task.getId(),
@@ -161,7 +165,13 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             return null;
         }
         task.setState("RUNNING");
-        return new BuildClaimDto(BuildTaskDto.from(task), lease, until);
+        if (pipeline != null) {
+            task.setPipelineRevisionId(pipeline.id());
+        }
+        return new BuildClaimDto(BuildTaskDto.from(task),
+            lease,
+            until,
+            pipeline);
     }
 
     @Override
