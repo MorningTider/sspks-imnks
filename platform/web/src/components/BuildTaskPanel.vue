@@ -119,6 +119,8 @@ function copyRevision() {
         artifactPath,
         packageInfo,
         serviceScript,
+        preUpgrade,
+        postUpgrade,
     } = revision.value;
     draft.value = {
         template,
@@ -127,12 +129,18 @@ function copyRevision() {
         artifactPath,
         packageInfo,
         serviceScript,
+        preUpgrade,
+        postUpgrade,
     };
 }
 
 function saveRevision() {
     return run(async () => {
-        const created = await createPipeline(selected.value, draft.value);
+        const created = await createPipeline(selected.value, {
+            ...draft.value,
+            preUpgrade: draft.value.preUpgrade || null,
+            postUpgrade: draft.value.postUpgrade || null,
+        });
         revisions.value = (await listPipelines(selected.value)) ?? [];
         revisionId.value = created?.id ?? "";
         notice.value = "草稿已保存，请核对修订内容后审批。";
@@ -260,6 +268,14 @@ onMounted(refreshView);
                 <summary>套件 INFO 与启停脚本</summary>
                 <pre>{{ revision.packageInfo }}</pre>
                 <pre>{{ revision.serviceScript }}</pre>
+                <template v-if="revision.preUpgrade">
+                    <p>升级前脚本</p>
+                    <pre>{{ revision.preUpgrade }}</pre>
+                </template>
+                <template v-if="revision.postUpgrade">
+                    <p>升级后脚本</p>
+                    <pre>{{ revision.postUpgrade }}</pre>
+                </template>
             </details>
             <button
                 v-if="!revision.approvedBy"
@@ -324,6 +340,22 @@ onMounted(refreshView);
                         required
                         maxlength="16384"
                         rows="5"
+                    ></textarea>
+                </label>
+                <label
+                    >升级前脚本（可选）
+                    <textarea
+                        v-model="draft.preUpgrade"
+                        maxlength="16384"
+                        rows="4"
+                    ></textarea>
+                </label>
+                <label
+                    >升级后脚本（可选）
+                    <textarea
+                        v-model="draft.postUpgrade"
+                        maxlength="16384"
+                        rows="4"
                     ></textarea>
                 </label>
                 <button type="submit">保存新草稿</button>

@@ -11,4 +11,6 @@ public record BuildPipelineDo(String id,
     String artifactPath,
     String packageInfo,
     String serviceScript,
-    String approvedBy) {}
+    String approvedBy,
+    String preUpgrade,
+    String postUpgrade) {}

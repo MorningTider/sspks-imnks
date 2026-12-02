@@ -39,7 +39,7 @@ public class BuildPipelineController {
             , @RequestBody BuildPipelineRequest request) {
         BuildPipelineDto draft = new BuildPipelineDto(null,
             projectId, request.template(), request.image(), request.workDirectory(),
-            request.artifactPath(), request.packageInfo(), request.serviceScript(), null);
+            request.artifactPath(), request.packageInfo(), request.serviceScript(), null, request.preUpgrade(), request.postUpgrade());
         return ResultUtils.success(BuildPipelineVo.from(pipelineService.create(projectId, draft)));
     }
 

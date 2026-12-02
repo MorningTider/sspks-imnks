@@ -31,6 +31,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     @Resource
     private BuildPipelineMapper mapper;
 
+    @Transactional
     @Override
     public BuildPipelineDto create(String projectId, BuildPipelineDto request) {
         if (request.template() == null ||
@@ -47,6 +48,8 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
         validateMetadata(request.packageInfo(), request.serviceScript());
+        validateUpgradeScript(request.preUpgrade());
+        validateUpgradeScript(request.postUpgrade());
         BuildPipelineDo revision = new BuildPipelineDo(UUID.randomUUID().toString(),
             projectId,
             request.template(),
@@ -55,9 +58,14 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             request.artifactPath(),
             request.packageInfo(),
             request.serviceScript(),
-            null);
+            null,
+            request.preUpgrade(),
+            request.postUpgrade());
         if (mapper.insertRevision(revision) != 1) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
+        }
+        if (revision.preUpgrade() != null || revision.postUpgrade() != null) {
+            mapper.insertUpgradeHooks(revision);
         }
         return BuildPipelineDto.from(revision);
     }
@@ -79,6 +87,8 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
         }
         validateMetadata(revision.packageInfo(), revision.serviceScript());
+        validateUpgradeScript(revision.preUpgrade());
+        validateUpgradeScript(revision.postUpgrade());
         mapper.approve(projectId, id, actor);
         return BuildPipelineDto.from(mapper.findRevision(projectId, id));
     }
@@ -97,6 +107,15 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             throw new BuildException(BuildErrorCode.BUILD_DSM_INFO_REQUIRED);
         }
         if (!serviceScript.startsWith("#!/") || serviceScript.indexOf('\r') >= 0) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+        }
+    }
+
+    private void validateUpgradeScript(String script) {
+        if (script != null &&
+            (!validText(script) ||
+                !script.startsWith("#!/") ||
+                script.indexOf('\r') >= 0)) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
     }

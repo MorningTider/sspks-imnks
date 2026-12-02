@@ -149,6 +149,11 @@ def build(task, workspace, log_stage, pipeline=None, package_version=None):
         service = scripts / "start-stop-status"
         service.write_text(pipeline["serviceScript"], encoding="utf-8")
         service.chmod(0o755)
+        for field, filename in (("preUpgrade", "preupgrade"), ("postUpgrade", "postupgrade")):
+            if pipeline.get(field):
+                hook = scripts / filename
+                hook.write_text(pipeline[field], encoding="utf-8")
+                hook.chmod(0o755)
         command.extend(("", pipeline["template"], pipeline["workDirectory"],
                         pipeline["artifactPath"], str(metadata)))
     else:
@@ -201,7 +206,7 @@ def run_task(password, workspace):
     """Claim a task only after the filesystem workspace is available."""
     supports_pipeline = all((INSTALL_DIR / name).is_file()
                             for name in ("build-application.sh", "package-spk.py"))
-    capabilities = ("platformPipeline=true", "spkVersionOverride=true") if supports_pipeline else ()
+    capabilities = ("platformPipeline=true", "spkVersionOverride=true", "upgradeHooks=true") if supports_pipeline else ()
     claim = request(password, "/claim", capabilities)
     if claim is None:
         return

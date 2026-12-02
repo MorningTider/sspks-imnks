@@ -13,7 +13,9 @@ public record BuildPipelineDto(String id,
     String artifactPath,
     String packageInfo,
     String serviceScript,
-    String approvedBy) {
+    String approvedBy,
+    String preUpgrade,
+    String postUpgrade) {
     /**
      * 转换流水线修订。
      *
@@ -29,6 +31,8 @@ public record BuildPipelineDto(String id,
             revision.artifactPath(),
             revision.packageInfo(),
             revision.serviceScript(),
-            revision.approvedBy());
+            revision.approvedBy(),
+            revision.preUpgrade(),
+            revision.postUpgrade());
     }
 }

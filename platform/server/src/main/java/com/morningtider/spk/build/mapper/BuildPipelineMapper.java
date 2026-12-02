@@ -11,6 +11,13 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface BuildPipelineMapper {
     /**
+     * 保存新修订的自定义升级脚本。
+     *
+     * @param revision 新流水线修订
+     */
+    void insertUpgradeHooks(BuildPipelineDo revision);
+
+    /**
      * 保存新的流水线草稿。
      *
      * @param revision 新修订

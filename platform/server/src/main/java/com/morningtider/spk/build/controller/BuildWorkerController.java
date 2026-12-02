@@ -30,13 +30,15 @@ public class BuildWorkerController {
      *
      * @param platformPipeline Worker 是否支持平台管理的流水线
      * @param spkVersionOverride Worker 是否支持任务指定的 SPK 版本
+     * @param upgradeHooks Worker 是否支持自定义升级脚本
      * @return 任务与租约，队列为空时返回空数据
      */
     // prettier-ignore
     @PostMapping("/claim")
     public Result<BuildClaimVo> claim(@RequestParam(defaultValue = "false") boolean platformPipeline
-            , @RequestParam(defaultValue = "false") boolean spkVersionOverride) {
-        BuildClaimDto claim = buildTaskService.claim(platformPipeline, spkVersionOverride);
+            , @RequestParam(defaultValue = "false") boolean spkVersionOverride
+            , @RequestParam(defaultValue = "false") boolean upgradeHooks) {
+        BuildClaimDto claim = buildTaskService.claim(platformPipeline, spkVersionOverride, upgradeHooks);
         return ResultUtils.success(claim == null
                 ? null
                 : new BuildClaimVo(BuildTaskVo.from(claim.task()),

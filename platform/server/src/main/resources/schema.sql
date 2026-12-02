@@ -163,3 +163,9 @@ CREATE TABLE IF NOT EXISTS spk_build_task_package_versions (
     task_id TEXT PRIMARY KEY,
     package_version TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS spk_build_pipeline_upgrade_hooks (
+    revision_id TEXT PRIMARY KEY,
+    pre_upgrade TEXT,
+    post_upgrade TEXT
+);

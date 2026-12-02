@@ -542,7 +542,7 @@ class DsmPublishingFlowTest {
         String path = "/api/admin/builds/projects/" + projectId + "/pipelines";
         String request = """
         {"template":"python","image":"sha256:%s","workDirectory":".",
-         "artifactPath":"dist","packageInfo":"package=\\\"demo\\\"\\nversion=\\\"1.0-1\\\"\\narch=\\\"geminilake\\\"\\nos_min_ver=\\\"7.0-40000\\\"\\ndescription=\\\"Fixture\\\"\\nmaintainer=\\\"Acceptance\\\"","serviceScript":"#!/bin/sh"}
+         "artifactPath":"dist","packageInfo":"package=\\\"demo\\\"\\nversion=\\\"1.0-1\\\"\\narch=\\\"geminilake\\\"\\nos_min_ver=\\\"7.0-40000\\\"\\ndescription=\\\"Fixture\\\"\\nmaintainer=\\\"Acceptance\\\"","serviceScript":"#!/bin/sh","preUpgrade":"#!/bin/sh\\nexit 0"}
         """.formatted("a".repeat(64));
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
         mvc.perform(post(path)
@@ -621,15 +621,23 @@ class DsmPublishingFlowTest {
                 .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(post("/api/worker/builds/claim")
+                .param("platformPipeline", "true")
+                .param("spkVersionOverride", "true")
+                .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isEmpty());
         MvcResult claimed = mvc
             .perform(post("/api/worker/builds/claim")
                     .param("platformPipeline", "true")
                     .param("spkVersionOverride", "true")
+                    .param("upgradeHooks", "true")
                     .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.task.pipelineRevisionId").value(revision))
             .andExpect(jsonPath("$.data.pipeline.id").value(revision))
             .andExpect(jsonPath("$.data.pipeline.artifactPath").value("dist"))
+            .andExpect(jsonPath("$.data.pipeline.preUpgrade").value("#!/bin/sh\nexit 0"))
             .andExpect(jsonPath("$.data.packageVersion").value("1.0-2"))
             .andExpect(jsonPath("$.data.pipeline.approvedBy").value("admin"))
             .andReturn();

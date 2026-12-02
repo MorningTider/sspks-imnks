@@ -8,4 +8,6 @@ public record BuildPipelineRequest(String template,
     String workDirectory,
     String artifactPath,
     String packageInfo,
-    String serviceScript) {}
+    String serviceScript,
+    String preUpgrade,
+    String postUpgrade) {}

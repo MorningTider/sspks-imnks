@@ -31,6 +31,8 @@ export interface PipelineDraft {
     artifactPath: string;
     packageInfo: string;
     serviceScript: string;
+    preUpgrade?: string | null;
+    postUpgrade?: string | null;
 }
 
 export interface PipelineRevision extends PipelineDraft {
