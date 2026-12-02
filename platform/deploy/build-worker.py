@@ -194,7 +194,8 @@ def run_task(password, workspace):
     """Claim a task only after the filesystem workspace is available."""
     supports_pipeline = all((INSTALL_DIR / name).is_file()
                             for name in ("build-application.sh", "package-spk.py"))
-    claim = request(password, "/claim", ("platformPipeline=true",) if supports_pipeline else ())
+    capabilities = ("platformPipeline=true", "spkVersionOverride=true") if supports_pipeline else ()
+    claim = request(password, "/claim", capabilities)
     if claim is None:
         return
 

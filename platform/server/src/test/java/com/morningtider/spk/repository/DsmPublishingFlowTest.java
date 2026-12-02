@@ -595,9 +595,15 @@ class DsmPublishingFlowTest {
         mvc.perform(post("/api/worker/builds/claim").with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(post("/api/worker/builds/claim")
+                .param("platformPipeline", "true")
+                .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isEmpty());
         MvcResult claimed = mvc
             .perform(post("/api/worker/builds/claim")
                     .param("platformPipeline", "true")
+                    .param("spkVersionOverride", "true")
                     .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.task.pipelineRevisionId").value(revision))

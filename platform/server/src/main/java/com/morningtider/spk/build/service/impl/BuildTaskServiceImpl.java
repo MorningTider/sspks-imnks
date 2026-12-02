@@ -151,7 +151,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     }
 
     @Override
-    public BuildClaimDto claim(boolean platformPipeline) {
+    public BuildClaimDto claim(boolean platformPipeline,
+        boolean spkVersionOverride) {
         long now = Instant.now().toEpochMilli();
         buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getState, "RUNNING")
@@ -161,6 +162,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 .eq(BuildTaskDo::getState, "QUEUED")
                 .notExists(!platformPipeline,
                     "SELECT 1 FROM spk_build_task_pipelines WHERE task_id = spk_build_tasks.id")
+                .notExists(!spkVersionOverride,
+                    "SELECT 1 FROM spk_build_task_package_versions WHERE task_id = spk_build_tasks.id")
                 .orderByAsc(BuildTaskDo::getQueuedAt, BuildTaskDo::getId)
                 .last("LIMIT 1"));
         if (task == null) {
