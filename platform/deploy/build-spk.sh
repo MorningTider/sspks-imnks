@@ -29,7 +29,12 @@ if [[ -e "$destination" || -L "$destination" ]]; then
 fi
 
 git -C "$checkout" cat-file -e "$commit^{commit}"
-docker image inspect "$image" >/dev/null
+target_platform=linux/amd64
+image_platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")
+if [[ "$image_platform" != "$target_platform" && "$image_platform" != / ]]; then
+    echo "The selected image is $image_platform; this build requires $target_platform." >&2
+    exit 2
+fi
 container_user="$(id -u):$(id -g)"
 security_options=$(docker info --format '{{json .SecurityOptions}}')
 if [[ "$security_options" == *'"name=rootless"'* ]]; then
@@ -87,7 +92,7 @@ fi
 
 container=$(docker create \
     --pull never \
-    --platform linux/amd64 \
+    --platform "$target_platform" \
     --network none \
     --read-only \
     --cap-drop ALL \
