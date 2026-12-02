@@ -642,6 +642,12 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.errorCode").value("0010001"));
         mvc.perform(post(failedFinish)
                 .param("leaseId", failedLease)
+                .param("failureStage", "unexpected-stage")
+                .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040008"));
+        mvc.perform(post(failedFinish)
+                .param("leaseId", failedLease)
                 .param("failureStage", "upload-spk")
                 .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
@@ -665,6 +671,30 @@ class DsmPublishingFlowTest {
         mvc.perform(post(failedFinish)
                 .param("leaseId", failedLease)
                 .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isConflict());
+        MvcResult claimedRetry = mvc
+            .perform(post(workerPath + "/claim").with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.id").value(failedId))
+            .andReturn();
+        String retryLease = JsonPath.read(claimedRetry.getResponse().getContentAsString(),
+            "$.data.leaseId");
+        mvc.perform(post(failedFinish)
+                .param("leaseId", retryLease)
+                .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("FAILED"));
+        MvcResult legacyWorkerTasks = mvc
+            .perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andReturn();
+        List<String> stageAfterRetry = JsonPath.read(legacyWorkerTasks.getResponse().getContentAsString(),
+            failureStagePath);
+        assertEquals(1, stageAfterRetry.size());
+        assertEquals(null, stageAfterRetry.getFirst());
+        mvc.perform(post(path + "/" + failedId + "/retry")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())).andExpect(status().isOk());
         mvc.perform(post(path + "/" + failedId + "/cancel")
                 .session(session)
                 .cookie(token)
