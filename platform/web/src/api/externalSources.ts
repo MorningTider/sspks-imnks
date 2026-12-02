@@ -52,3 +52,14 @@ export function fetchExternalCatalog(url: string, firmware: string) {
         body: new URLSearchParams({ url, firmware }),
     });
 }
+
+export function importRemoteExternalPackage(catalog: File, index: number) {
+    const form = new FormData();
+    form.append("catalog", catalog);
+    form.append("index", String(index));
+    form.append("redistributionConfirmed", "true");
+    return request("/api/admin/sources/import-remote", {
+        method: "POST",
+        body: form,
+    });
+}

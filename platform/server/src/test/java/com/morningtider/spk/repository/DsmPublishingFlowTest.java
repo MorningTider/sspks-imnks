@@ -28,6 +28,8 @@ import com.morningtider.spk.ai.service.impl.AiProviderServiceImpl;
 import com.morningtider.spk.auth.entity.AdminAccountDo;
 import com.morningtider.spk.auth.mapper.AdminAccountMapper;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.source.component.ExternalCatalogClient;
+import com.morningtider.spk.source.service.ExternalImportService;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
@@ -38,6 +40,8 @@ import jakarta.annotation.Resource;
 import jakarta.servlet.http.Cookie;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -87,6 +91,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private MockMvc mvc;
+
+    @Resource
+    private ExternalImportService externalImportService;
 
     @Resource
     private ObjectMapper objectMapper;
@@ -644,6 +651,73 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data[0].sourceUrl").value("https://packages.example/demo.spk"))
             .andExpect(jsonPath("$.data[0].md5").value(digest))
             .andExpect(jsonPath("$.data[0].sha256").value(artifact.path("sha256").asText()));
+    }
+
+    @Test
+    void importsRemotePackageAfterRedistributionConfirmation() throws Exception {
+        byte[] contents = spk("13.0-1");
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(contents));
+        byte[] manifest = """
+        {"packages":[{"package":"demo","version":"13.0-1","size":%d,
+         "link":"https://assets.example/demo.spk","md5":"%s"}]}
+        """
+            .formatted(contents.length, digest)
+            .getBytes(StandardCharsets.UTF_8);
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String path = "/api/admin/sources/import-remote";
+        MockMultipartFile catalog = new MockMultipartFile("catalog", manifest);
+        mvc.perform(multipart(path)
+                .file(catalog)
+                .param("index", "0")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0060007"));
+        mvc.perform(multipart(path)
+                .file(catalog)
+                .param("index", "0")
+                .param("redistributionConfirmed", "true")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0060004"));
+
+        Object original = ReflectionTestUtils.getField(externalImportService,
+            "externalCatalogClient");
+        ReflectionTestUtils.setField(externalImportService,
+            "externalCatalogClient",
+            new ExternalCatalogClient() {
+                @Override
+                public void download(URI uri, Path target, Long expectedSize) {
+                    assertEquals("https://assets.example/demo.spk",
+                        uri.toString());
+                    assertEquals(contents.length, expectedSize.longValue());
+                    try {
+                        Files.write(target, contents);
+                    } catch (IOException exception) {
+                        throw new UncheckedIOException(exception);
+                    }
+                }
+            });
+        try {
+            mvc.perform(multipart(path)
+                    .file(catalog)
+                    .param("index", "0")
+                    .param("redistributionConfirmed", "true")
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value("13.0-1"))
+                .andExpect(jsonPath("$.data.state").value("DRAFT"));
+        } finally {
+            ReflectionTestUtils.setField(externalImportService,
+                "externalCatalogClient",
+                original);
+        }
     }
 
     private void checkSavedCandidate(String path,

@@ -3,6 +3,7 @@ package com.morningtider.spk.source.service.impl;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.SpkInspector;
+import com.morningtider.spk.source.component.ExternalCatalogClient;
 import com.morningtider.spk.source.dto.ExternalImportDto;
 import com.morningtider.spk.source.dto.ExternalPackageDto;
 import com.morningtider.spk.source.entity.ExternalImportDo;
@@ -15,9 +16,11 @@ import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -39,6 +42,9 @@ public class ExternalImportServiceImpl implements ExternalImportService {
     private ExternalCatalogService externalCatalogService;
 
     @Resource
+    private ExternalCatalogClient externalCatalogClient;
+
+    @Resource
     private PackageStore packageStore;
 
     @Resource
@@ -48,6 +54,36 @@ public class ExternalImportServiceImpl implements ExternalImportService {
     public SpkArtifactDto importPackage(InputStream catalog,
         int index,
         InputStream spk) throws Exception {
+        ExternalPackageDto selected = select(catalog, index);
+        Path temporary = Files.createTempFile("external-spk-", ".tmp");
+        try {
+            Files.copy(spk, temporary, StandardCopyOption.REPLACE_EXISTING);
+            return verifyAndStore(temporary, selected);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    @Override
+    public SpkArtifactDto importRemote(InputStream catalog,
+        int index,
+        boolean redistributionConfirmed) throws Exception {
+        if (!redistributionConfirmed) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_REDISTRIBUTION_REQUIRED);
+        }
+        ExternalPackageDto selected = select(catalog, index);
+        Path temporary = Files.createTempFile("external-spk-", ".tmp");
+        try {
+            externalCatalogClient.download(URI.create(selected.downloadUrl()),
+                temporary,
+                selected.size());
+            return verifyAndStore(temporary, selected);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    private ExternalPackageDto select(InputStream catalog, int index) {
         List<ExternalPackageDto> entries = externalCatalogService.preview(catalog);
         if (index < 0 || index >= entries.size()) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_INVALID);
@@ -56,24 +92,17 @@ public class ExternalImportServiceImpl implements ExternalImportService {
         if (selected.md5() == null) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_MD5_REQUIRED);
         }
-        Path temporary = Files.createTempFile("external-spk-", ".tmp");
-        try {
-            return verifyAndStore(temporary, selected, spk);
-        } finally {
-            Files.deleteIfExists(temporary);
-        }
+        return selected;
     }
 
     private SpkArtifactDto verifyAndStore(Path temporary,
-        ExternalPackageDto selected,
-        InputStream spk) throws Exception {
+        ExternalPackageDto selected) throws Exception {
         MessageDigest md5 = MessageDigest.getInstance("MD5");
         MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
         long size;
-        try (DigestInputStream source = new DigestInputStream(new DigestInputStream(spk, md5),
-                sha256);
-            OutputStream target = Files.newOutputStream(temporary)) {
-            size = source.transferTo(target);
+        try (DigestInputStream source = new DigestInputStream(new DigestInputStream(Files.newInputStream(temporary), md5),
+                sha256)) {
+            size = source.transferTo(OutputStream.nullOutputStream());
         }
         if ((selected.size() != null && selected.size() != size) ||
             !selected

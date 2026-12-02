@@ -84,6 +84,26 @@ public class ExternalCatalogController {
     }
 
     /**
+     * 下载并导入已获再分发授权的第三方套件。
+     *
+     * @param catalog DSM 目录文件
+     * @param index 目录条目序号，从零开始
+     * @param redistributionConfirmed 用户确认拥有再分发权限
+     * @return 已校验的安装包记录
+     * @throws Exception 下载、校验或存储失败时抛出
+     */
+    // prettier-ignore
+    @PostMapping("/import-remote")
+    public Result<SpkArtifactVo> importRemote(@RequestParam MultipartFile catalog
+            , @RequestParam int index
+            , @RequestParam(defaultValue = "false") boolean redistributionConfirmed) throws Exception {
+        try (InputStream catalogInput = catalog.getInputStream()) {
+            return ResultUtils.success(SpkArtifactVo.from(externalImportService.importRemote(catalogInput,
+                index, redistributionConfirmed)));
+        }
+    }
+
+    /**
      * 查询指定安装包的第三方来源及校验信息。
      *
      * @param artifactId 安装包标识

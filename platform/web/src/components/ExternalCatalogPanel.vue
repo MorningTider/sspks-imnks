@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import {
     fetchExternalCatalog,
     importExternalPackage,
+    importRemoteExternalPackage,
     previewExternalCatalog,
     type ExternalPackage,
 } from "../api/externalSources";
@@ -13,6 +14,10 @@ const firmware = ref("");
 const items = ref<ExternalPackage[] | null>(null);
 const selectedIndex = ref<number>();
 const packageFile = ref<File>();
+const redistributionConfirmed = ref(false);
+watch(selectedIndex, () => {
+    redistributionConfirmed.value = false;
+});
 const notice = ref("");
 const importing = ref(false);
 const busy = ref(false);
@@ -84,16 +89,21 @@ function selectPackageFile(event: Event) {
     packageFile.value = (event.target as HTMLInputElement).files?.[0];
 }
 
-async function importPackage() {
+async function importPackage(remote: boolean) {
     const catalog = file.value;
     const index = selectedIndex.value;
     const spk = packageFile.value;
-    if (!catalog || index === undefined || !spk || importing.value) return;
+    if (!catalog || index === undefined || importing.value) return;
+    if (remote ? !redistributionConfirmed.value : !spk) return;
     importing.value = true;
     error.value = "";
     notice.value = "";
     try {
-        await importExternalPackage(catalog, index, spk);
+        if (remote) {
+            await importRemoteExternalPackage(catalog, index);
+        } else if (spk) {
+            await importExternalPackage(catalog, index, spk);
+        }
         notice.value = "套件已通过校验并导入，可在安装包管理中查看。";
     } catch (failure) {
         error.value =
@@ -196,7 +206,7 @@ async function importPackage() {
         </div>
         <form
             v-if="selectedIndex !== undefined"
-            @submit.prevent="importPackage"
+            @submit.prevent="importPackage(false)"
         >
             <label class="catalog-picker">
                 本地 SPK 文件
@@ -210,6 +220,26 @@ async function importPackage() {
             </label>
             <button type="submit" :disabled="!packageFile || importing">
                 {{ importing ? "正在核对并导入…" : "导入安装包" }}
+            </button>
+        </form>
+        <form
+            v-if="selectedIndex !== undefined"
+            @submit.prevent="importPackage(true)"
+        >
+            <label>
+                <input
+                    v-model="redistributionConfirmed"
+                    type="checkbox"
+                    required
+                    :disabled="importing"
+                />
+                我确认拥有此套件的再分发权限
+            </label>
+            <button
+                type="submit"
+                :disabled="importing || !redistributionConfirmed"
+            >
+                下载并导入草稿
             </button>
         </form>
         <p v-if="notice" role="status">{{ notice }}</p>

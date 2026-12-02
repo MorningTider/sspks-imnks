@@ -5,8 +5,11 @@ import com.morningtider.spk.source.exception.ExternalSourceException;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Locale;
@@ -16,16 +19,21 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * 从部署明确允许的 HTTPS 主机读取 DSM 目录。
+ * 从部署明确允许的 HTTPS 主机读取 DSM 目录和安装包。
  */
 @Component
 public class ExternalCatalogClient {
 
     private static final int MAX_BYTES = 2 * 1024 * 1024;
+    private static final long MAX_PACKAGE_BYTES = 1024L * 1024 * 1024;
+    private static final Duration PACKAGE_DEADLINE = Duration.ofMinutes(10);
     private static final Duration DEADLINE = Duration.ofSeconds(15);
 
     @Value("${SPK_EXTERNAL_CATALOG_HOSTS:}")
     private String configuredHosts;
+
+    @Value("${SPK_EXTERNAL_PACKAGE_HOSTS:}")
+    private String packageHosts;
 
     /**
      * 获取目录快照，限制响应大小、读取时间和访问主机。
@@ -35,7 +43,41 @@ public class ExternalCatalogClient {
      * @throws ExternalSourceException 地址不允许或来源无法读取时抛出
      */
     public byte[] fetch(URI uri) {
-        Set<String> allowedHosts = Arrays.stream(configuredHosts.split(","))
+        validateHost(uri, configuredHosts);
+        try {
+            return read(uri);
+        } catch (IOException exception) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_UNAVAILABLE,
+                exception);
+        }
+    }
+
+    /**
+     * 将允许来源的 SPK 流式下载至暂存文件。
+     *
+     * @param uri 目录声明的 HTTPS 文件地址
+     * @param target 平台创建的暂存文件
+     * @param expectedSize 目录声明的文件大小，可为空
+     * @throws ExternalSourceException 地址不受信任或下载失败时抛出
+     */
+    // prettier-ignore
+    public void download(URI uri
+            , Path target
+            , Long expectedSize) {
+        validateHost(uri, packageHosts);
+        long limit = expectedSize == null ? MAX_PACKAGE_BYTES : expectedSize;
+        if (limit <= 0 || limit > MAX_PACKAGE_BYTES) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_MISMATCH);
+        }
+        try {
+            downloadBody(uri, target, limit);
+        } catch (IOException exception) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_UNAVAILABLE, exception);
+        }
+    }
+
+    private void validateHost(URI uri, String hosts) {
+        Set<String> allowedHosts = Arrays.stream(hosts.split(","))
             .map(host -> host.strip().toLowerCase(Locale.ROOT))
             .filter(host -> !host.isEmpty())
             .collect(Collectors.toUnmodifiableSet());
@@ -47,22 +89,51 @@ public class ExternalCatalogClient {
             (uri.getPort() != -1 && uri.getPort() != 443)) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_HOST_NOT_ALLOWED);
         }
-        try {
-            return read(uri);
-        } catch (IOException exception) {
-            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_UNAVAILABLE,
-                exception);
-        }
     }
 
-    private byte[] read(URI uri) throws IOException {
+    private HttpURLConnection connect(URI uri,
+        String mediaType) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) uri
             .toURL()
             .openConnection();
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(4000);
         connection.setReadTimeout(4000);
-        connection.setRequestProperty("Accept", "application/json");
+        connection.setRequestProperty("Accept", mediaType);
+        return connection;
+    }
+
+    // prettier-ignore
+    private void downloadBody(URI uri
+            , Path target
+            , long limit) throws IOException {
+        HttpURLConnection connection = connect(uri, "application/octet-stream");
+        long started = System.nanoTime();
+        try {
+            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK ||
+                connection.getContentLengthLong() > limit) {
+                throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_UNAVAILABLE);
+            }
+            try (InputStream body = connection.getInputStream();
+                    OutputStream file = Files.newOutputStream(target)) {
+                byte[] buffer = new byte[65536];
+                long received = 0L;
+                int read;
+                while ((read = body.read(buffer)) != -1) {
+                    received += read;
+                    if (received > limit || System.nanoTime() - started > PACKAGE_DEADLINE.toNanos()) {
+                        throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_UNAVAILABLE);
+                    }
+                    file.write(buffer, 0, read);
+                }
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private byte[] read(URI uri) throws IOException {
+        HttpURLConnection connection = connect(uri, "application/json");
         long started = System.nanoTime();
         try {
             if (connection.getResponseCode() != HttpURLConnection.HTTP_OK ||

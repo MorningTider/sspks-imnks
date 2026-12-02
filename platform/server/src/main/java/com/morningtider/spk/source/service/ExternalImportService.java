@@ -23,6 +23,20 @@ public interface ExternalImportService {
         InputStream spk) throws Exception;
 
     /**
+     * 从目录声明的文件地址下载并校验 SPK。
+     *
+     * @param catalog DSM 目录快照
+     * @param index 待导入条目的序号
+     * @param redistributionConfirmed 是否确认具备再分发权限
+     * @return 校验通过的安装包记录
+     * @throws Exception 下载、校验或存储失败时抛出
+     */
+    // prettier-ignore
+    SpkArtifactDto importRemote(InputStream catalog
+            , int index
+            , boolean redistributionConfirmed) throws Exception;
+
+    /**
      * 查询指定安装包的第三方来源记录。
      *
      * @param artifactId 安装包记录标识

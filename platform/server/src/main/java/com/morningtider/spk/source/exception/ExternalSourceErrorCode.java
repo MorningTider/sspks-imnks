@@ -25,7 +25,13 @@ public enum ExternalSourceErrorCode implements ServiceCode {
         "套件源主机不在允许范围内"),
     EXTERNAL_CATALOG_UNAVAILABLE("0060005",
         HttpStatus.BAD_GATEWAY,
-        "无法读取远程套件目录");
+        "无法读取远程套件目录"),
+    EXTERNAL_PACKAGE_UNAVAILABLE("0060006",
+        HttpStatus.BAD_GATEWAY,
+        "无法从远程来源下载 SPK"),
+    EXTERNAL_REDISTRIBUTION_REQUIRED("0060007",
+        HttpStatus.BAD_REQUEST,
+        "请确认拥有套件再分发权限");
 
     private final String code;
     private final HttpStatus status;
