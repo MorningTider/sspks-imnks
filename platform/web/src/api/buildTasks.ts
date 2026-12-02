@@ -15,11 +15,26 @@ export interface BuildTask {
     artifactId: string | null;
     recipeSha256: string | null;
     failureStage: string | null;
+    pipelineRevisionId: string | null;
 }
 
 export interface BuildProject {
     id: string;
     name: string;
+}
+
+export interface PipelineDraft {
+    template: "maven" | "npm" | "pnpm" | "python";
+    image: string;
+    workDirectory: string;
+    artifactPath: string;
+    packageInfo: string;
+    serviceScript: string;
+}
+
+export interface PipelineRevision extends PipelineDraft {
+    id: string;
+    approvedBy: string | null;
 }
 
 interface Candidate {
@@ -53,11 +68,17 @@ export function enqueueBuild(
     projectId: string,
     commitSha: string,
     image: string,
+    pipelineRevisionId?: string,
 ) {
     return request<BuildTask>(buildsPath, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, commitSha, image }),
+        body: JSON.stringify({
+            projectId,
+            commitSha,
+            image,
+            pipelineRevisionId,
+        }),
     });
 }
 
@@ -67,5 +88,33 @@ export function updateBuildTask(id: string, operation: "cancel" | "retry") {
         {
             method: "POST",
         },
+    );
+}
+
+function pipelinePath(projectId: string) {
+    return (
+        buildsPath + "/projects/" + encodeURIComponent(projectId) + "/pipelines"
+    );
+}
+
+export function listPipelines(projectId: string) {
+    return request<PipelineRevision[]>(pipelinePath(projectId));
+}
+
+export function createPipeline(projectId: string, draft: PipelineDraft) {
+    return request<PipelineRevision>(pipelinePath(projectId), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(draft),
+    });
+}
+
+export function approvePipeline(projectId: string, revisionId: string) {
+    return request<PipelineRevision>(
+        pipelinePath(projectId) +
+            "/" +
+            encodeURIComponent(revisionId) +
+            "/approve",
+        { method: "POST" },
     );
 }

@@ -1,14 +1,19 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import {
+    approvePipeline,
+    createPipeline,
     enqueueBuild,
     latestBuildCandidate,
     listBuildProjects,
     listBuildTasks,
+    listPipelines,
     updateBuildTask,
     type BuildProject,
     type BuildState,
     type BuildTask,
+    type PipelineDraft,
+    type PipelineRevision,
 } from "../api/buildTasks";
 
 const failureStages: Record<string, string> = {
@@ -32,6 +37,25 @@ const projects = ref<BuildProject[]>([]);
 const selected = ref("");
 const commit = ref("");
 const image = ref("");
+const legacy = ref(false);
+const revisions = ref<PipelineRevision[]>([]);
+const revisionId = ref("");
+const revision = computed(() =>
+    revisions.value.find((item) => item.id === revisionId.value),
+);
+
+function emptyDraft(): PipelineDraft {
+    return {
+        template: "maven",
+        image: "",
+        workDirectory: ".",
+        artifactPath: "",
+        packageInfo: "",
+        serviceScript: "",
+    };
+}
+
+const draft = ref<PipelineDraft>(emptyDraft());
 const busy = ref(false);
 const error = ref("");
 const notice = ref("");
@@ -66,9 +90,14 @@ function refreshView() {
 
 function loadCandidate() {
     commit.value = "";
+    revisions.value = [];
+    revisionId.value = "";
+    draft.value = emptyDraft();
     const id = selected.value;
     if (!id) return;
     return run(async () => {
+        revisions.value = (await listPipelines(id)) ?? [];
+        revisionId.value = revisions.value[0]?.id ?? "";
         const candidate = await latestBuildCandidate(id);
         if (!candidate?.commitSha) {
             throw new Error("请先在套件管理中检测所选项目的上游版本。");
@@ -77,9 +106,51 @@ function loadCandidate() {
     });
 }
 
+function copyRevision() {
+    if (!revision.value) return;
+    const {
+        template,
+        image,
+        workDirectory,
+        artifactPath,
+        packageInfo,
+        serviceScript,
+    } = revision.value;
+    draft.value = {
+        template,
+        image,
+        workDirectory,
+        artifactPath,
+        packageInfo,
+        serviceScript,
+    };
+}
+
+function saveRevision() {
+    return run(async () => {
+        const created = await createPipeline(selected.value, draft.value);
+        revisions.value = (await listPipelines(selected.value)) ?? [];
+        revisionId.value = created?.id ?? "";
+        notice.value = "草稿已保存，请核对修订内容后审批。";
+    });
+}
+
+function approveRevision() {
+    return run(async () => {
+        await approvePipeline(selected.value, revisionId.value);
+        revisions.value = (await listPipelines(selected.value)) ?? [];
+        notice.value = "流水线修订已审批。";
+    });
+}
+
 function enqueue() {
     return run(async () => {
-        await enqueueBuild(selected.value, commit.value, image.value.trim());
+        await enqueueBuild(
+            selected.value,
+            commit.value,
+            legacy.value ? image.value.trim() : "",
+            legacy.value ? undefined : revisionId.value,
+        );
         await refresh();
         notice.value = "任务已提交，可在下方查看状态。";
     });
@@ -123,6 +194,27 @@ onMounted(refreshView);
             </label>
             <label>已检测的提交 <input :value="commit" readonly /></label>
             <label
+                >执行方式
+                <select v-model="legacy">
+                    <option :value="false">平台流水线</option>
+                    <option :value="true">仓库自带 .spk/build.sh</option>
+                </select>
+            </label>
+            <label v-if="!legacy"
+                >流水线修订
+                <select v-model="revisionId">
+                    <option value="" disabled>选择修订</option>
+                    <option
+                        v-for="item in revisions"
+                        :key="item.id"
+                        :value="item.id"
+                    >
+                        {{ item.template }} · {{ item.id }} ·
+                        {{ item.approvedBy ? "已审批" : "草稿" }}
+                    </option>
+                </select>
+            </label>
+            <label v-else
                 >固定镜像
                 <input
                     v-model.trim="image"
@@ -130,7 +222,10 @@ onMounted(refreshView);
                     maxlength="512"
                     placeholder="镜像@sha256:… 或 sha256:…"
             /></label>
-            <button type="submit" :disabled="!commit || !image">
+            <button
+                type="submit"
+                :disabled="!commit || (legacy ? !image : !revision?.approvedBy)"
+            >
                 加入构建队列
             </button>
         </fieldset>
@@ -138,6 +233,89 @@ onMounted(refreshView);
         <p v-if="notice" role="status">{{ notice }}</p>
         <p v-if="busy" role="status">正在处理…</p>
     </form>
+    <section v-if="selected && !legacy" class="card">
+        <h2>项目流水线</h2>
+        <div v-if="revision">
+            <p>
+                {{ revision.template }} · {{ revision.workDirectory }} ·
+                {{ revision.artifactPath }}
+            </p>
+            <p>
+                <code>{{ revision.image }}</code>
+            </p>
+            <details open>
+                <summary>套件 INFO 与启停脚本</summary>
+                <pre>{{ revision.packageInfo }}</pre>
+                <pre>{{ revision.serviceScript }}</pre>
+            </details>
+            <button
+                v-if="!revision.approvedBy"
+                type="button"
+                :disabled="busy"
+                @click="approveRevision"
+            >
+                审批所选修订
+            </button>
+            <button
+                type="button"
+                class="secondary"
+                :disabled="busy"
+                @click="copyRevision"
+            >
+                复制到新草稿
+            </button>
+        </div>
+        <form @submit.prevent="saveRevision">
+            <fieldset class="build-fields" :disabled="busy">
+                <label
+                    >构建模板
+                    <select v-model="draft.template">
+                        <option value="maven">Java · Maven</option>
+                        <option value="npm">Node.js · npm</option>
+                        <option value="pnpm">Node.js · pnpm</option>
+                        <option value="python">Python · wheel</option>
+                    </select>
+                </label>
+                <label
+                    >固定镜像
+                    <input v-model.trim="draft.image" required maxlength="512"
+                /></label>
+                <label
+                    >工作目录
+                    <input
+                        v-model.trim="draft.workDirectory"
+                        required
+                        maxlength="512"
+                /></label>
+                <label
+                    >产物路径
+                    <input
+                        v-model.trim="draft.artifactPath"
+                        required
+                        maxlength="512"
+                /></label>
+                <label
+                    >套件 INFO
+                    <textarea
+                        v-model="draft.packageInfo"
+                        required
+                        maxlength="16384"
+                        rows="5"
+                    ></textarea>
+                </label>
+                <label
+                    >DSM 启停脚本
+                    <textarea
+                        v-model="draft.serviceScript"
+                        required
+                        maxlength="16384"
+                        rows="5"
+                    ></textarea>
+                </label>
+                <button type="submit">保存新草稿</button>
+            </fieldset>
+        </form>
+    </section>
     <section class="card">
         <div class="section-head">
             <h2>最近的构建</h2>
@@ -172,6 +350,12 @@ onMounted(refreshView);
                             <code :title="task.commitSha">{{
                                 task.commitSha.slice(0, 12)
                             }}</code>
+                            <small
+                                v-if="task.pipelineRevisionId"
+                                :title="task.pipelineRevisionId"
+                            >
+                                流水线 {{ task.pipelineRevisionId.slice(0, 8) }}
+                            </small>
                         </td>
                         <td>
                             {{ states[task.state]
@@ -232,6 +416,10 @@ onMounted(refreshView);
 }
 .build-fields button {
     justify-self: start;
+}
+pre {
+    overflow-x: auto;
+    max-height: 16rem;
 }
 .build-table {
     overflow-x: auto;
