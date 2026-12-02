@@ -250,6 +250,15 @@ def remove_interrupted_work(state, scope):
             shutil.rmtree(workspace)
 
 
+def check_workspace_capacity(state):
+    """Keep queued work available when the worker disk is too full."""
+    configured = os.environ.get("SPK_WORKER_MIN_FREE_BYTES", str(2 * 1024**3))
+    if not re.fullmatch(r"[0-9]{1,19}", configured) or int(configured) < 1:
+        raise ValueError("SPK_WORKER_MIN_FREE_BYTES must be a positive byte count")
+    if shutil.disk_usage(state).free < int(configured):
+        raise RuntimeError("Insufficient free space in the worker workspace; no build task was claimed")
+
+
 def main():
     """Run one task and report its SPK or failure."""
     credential = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "worker-password"
@@ -265,6 +274,7 @@ def main():
             return
         check_build_environment()
         remove_interrupted_work(state, scope)
+        check_workspace_capacity(state)
         with tempfile.TemporaryDirectory(prefix="attempt-", dir=state) as directory:
             run_task(password, Path(directory), handle.fileno())
 
