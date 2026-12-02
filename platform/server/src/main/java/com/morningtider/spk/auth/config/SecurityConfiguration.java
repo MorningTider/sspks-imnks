@@ -14,7 +14,6 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.User;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.provisioning.InMemoryUserDetailsManager;
@@ -27,12 +26,6 @@ import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
  */
 @Configuration
 public class SecurityConfiguration {
-
-    @Value("${platform.admin-user}")
-    private String username;
-
-    @Value("${platform.admin-password}")
-    private String password;
 
     @Value("${SPK_WORKER_PASSWORD:}")
     private String workerPassword;
@@ -91,31 +84,6 @@ public class SecurityConfiguration {
                     .denyAll()
             )
             .build();
-    }
-
-    /**
-     * 从部署配置初始化管理员账号。
-     *
-     * @return 供 Spring Security 使用的管理员账号存储
-     * @throws ServiceException 管理员密码长度不符合要求时抛出
-     */
-    @Bean
-    public InMemoryUserDetailsManager users() {
-        if (password.length() < 12) {
-            throw new ServiceException(
-                PlatformErrorCode.INVALID_ADMIN_PASSWORD
-            );
-        }
-
-        UserDetails administrator = User.withUsername(username)
-            .password(
-                PasswordEncoderFactories.createDelegatingPasswordEncoder().encode(
-                    password
-                )
-            )
-            .roles("ADMIN")
-            .build();
-        return new InMemoryUserDetailsManager(administrator);
     }
 
     /**

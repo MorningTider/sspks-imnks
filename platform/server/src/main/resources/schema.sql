@@ -73,3 +73,8 @@ CREATE TABLE IF NOT EXISTS spk_build_tasks (
     lease_until BIGINT,
     artifact_id VARCHAR(36)
 );
+
+CREATE TABLE IF NOT EXISTS spk_admin_accounts (
+    username VARCHAR(255) PRIMARY KEY,
+    password_hash VARCHAR(255) NOT NULL
+);
