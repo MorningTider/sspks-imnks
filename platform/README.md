@@ -65,7 +65,7 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 
 Linux 构建节点可以用专用非 root Worker 账号运行 `deploy/build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK`。管理员预先准备可信的本地 Git checkout 和支持 linux/amd64 的构建镜像，并提供完整提交 SHA，以及镜像仓库摘要或离线导入后核对的完整镜像 ID。使用无根 Docker 时，容器 UID 0 映射到专用宿主 Worker 的非 root UID，容器仍禁用 capabilities 和提权。该提交内的 `.spk/build.sh` 接收一个输出路径参数，负责将 SPK 写入该路径。构建脚本可以用 `/tmp` 暂存中间文件。
 
-Worker 将指定提交归档后只读挂载到容器。任务关闭网络，限制 CPU、内存和进程数，最长等待 15 分钟。依赖需预置于镜像或源码归档中。构建目录应位于有磁盘配额的独立节点，只执行已审核配方。产物须通过平台的上传校验和发布审核。该命令目前由管理员手动调用，平台任务队列、日志和异常恢复仍待接入。
+Worker 将指定提交归档后只读挂载到容器。任务关闭网络，限制 CPU、内存和进程数，最长等待 15 分钟。依赖需预置于镜像或源码归档中。构建目录应位于有磁盘配额的独立节点，只执行已审核配方。产物须通过平台的上传校验和发布审核。该命令可由管理员手动运行，也由下文的自动 Worker 调用。
 
 登录后可用 `GET /api/admin/builds` 查看最近 50 条构建任务。向同一路径提交 `projectId`、`commitSha` 和 `image` 可将项目最近检测到的固定提交加入队列。相同构建输入复用同一任务。当前 API 持久化任务为 `QUEUED`，后续由 Worker 领取执行。
 
@@ -75,7 +75,7 @@ Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配�
 
 ### 自动执行 Worker
 
-将 `deploy/build-worker.py` 和 `deploy/build-spk.sh` 安装到 `/opt/sspks-platform/`，并安装 `deploy/sspks-build-worker.service` 及同名 timer。使用专用 `sspks-worker` 系统账号运行。把与后端一致的 Worker 密码写入 root 专有的 `/etc/sspks-worker-password`（0600），再在 `/etc/sspks-worker.env` 配置 `DOCKER_HOST=unix:///run/user/<实际 UID>/docker.sock` 和 `XDG_RUNTIME_DIR=/run/user/<实际 UID>`。准备所需固定镜像后启用 timer。Worker 每次运行仅领取一个任务，直接从公开 GitHub 获取固定提交，将生成的 SPK 回传为草稿产物。
+将 `deploy/build-worker.py` 和 `deploy/build-spk.sh` 安装到 `/opt/sspks-platform/`，并安装 `deploy/sspks-build-worker.service` 及同名 timer。使用专用 `sspks-worker` 系统账号运行。把与后端一致的 Worker 密码写入 root 专有的 `/etc/sspks-worker-password`（0600），再在 `/etc/sspks-worker.env` 配置 `DOCKER_HOST=unix:///run/user/<实际 UID>/docker.sock` 和 `XDG_RUNTIME_DIR=/run/user/<实际 UID>`。准备所需固定镜像后启用 timer。Worker 在领取前检查运行账号、构建脚本和 Docker 服务，Docker 不可用时任务继续排队。每次运行仅领取一个任务，直接从公开 GitHub 获取固定提交，将生成的 SPK 回传为草稿产物。
 
 腾讯云无法稳定连接 GitHub Git 服务时，可以在 Worker 环境中配置 `SPK_WORKER_MIRROR_DIRECTORY`。管理员将可信仓库的 bare 镜像保存为 `<仓库 URL 的 SHA-256>.git`，并向 Worker 提供只读权限。镜像包含任务固定提交时优先从本地获取，否则继续使用 GitHub HTTPS。上游版本检测仍使用项目配置的 GitHub API。
 

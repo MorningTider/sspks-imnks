@@ -137,6 +137,23 @@ def build(task, workspace, log_stage):
     return artifact, recipe_digest.read_text().strip()
 
 
+def check_build_environment():
+    """Keep tasks queued when the worker cannot start a build."""
+    if os.geteuid() == 0:
+        raise RuntimeError("Run the build worker under its dedicated non-root account")
+    if not os.access(INSTALL_DIR / "build-spk.sh", os.X_OK):
+        raise RuntimeError("The build script is missing or not executable")
+    try:
+        subprocess.run(
+            ["docker", "version", "--format", "{{.Server.Version}}"],
+            stdout=subprocess.DEVNULL,
+            timeout=10,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError("Docker is unavailable; no build task was claimed") from error
+
+
 def main():
     """Run one task and report its SPK or failure."""
     credential = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "worker-password"
@@ -144,6 +161,7 @@ def main():
     if not re.fullmatch(r"[a-f0-9]{64}", password):
         raise ValueError("Invalid worker credential")
     with tempfile.TemporaryDirectory(prefix="sspks-worker-") as directory:
+        check_build_environment()
         run_task(password, Path(directory))
 
 
