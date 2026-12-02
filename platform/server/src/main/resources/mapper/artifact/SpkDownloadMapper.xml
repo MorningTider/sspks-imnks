@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.artifact.mapper.SpkDownloadMapper">
+    <select id="countDownloads" resultType="long">
+        SELECT COUNT(*)
+        FROM spk_downloads
+        WHERE artifact_id = #{artifactId}
+    </select>
+</mapper>

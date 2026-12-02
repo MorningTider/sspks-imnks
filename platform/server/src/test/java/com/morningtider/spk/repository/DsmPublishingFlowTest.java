@@ -9,6 +9,7 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withTooManyRequests;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -180,6 +181,13 @@ class DsmPublishingFlowTest {
             .andExpect(content().contentType(MediaType.IMAGE_PNG))
             .andExpect(content().bytes(ICON));
         mvc.perform(get(download).header("Range", "bytes=0-15")).andExpect(status().isPartialContent());
+        mvc.perform(get(download).header("Range", "bytes=16-31")).andExpect(status().isPartialContent());
+        mvc.perform(get(download).header("Range", "bytes=" + spk.length + "-")).andExpect(status().isRequestedRangeNotSatisfiable());
+        mvc.perform(head(download)).andExpect(status().isOk());
+        String statistics =
+            "/api/admin/packages/" + id + "/download-statistics";
+        mvc.perform(get(statistics)).andExpect(status().isUnauthorized());
+        mvc.perform(get(statistics).session(session)).andExpect(jsonPath("$.data.count").value(2));
 
         mvc.perform(post("/api/admin/packages/" + id + "/withdraw")
                 .session(session)

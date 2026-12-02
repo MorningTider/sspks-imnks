@@ -99,19 +99,25 @@ function logout() {
 function showHistory(item) {
     run(async () => {
         history.value = null;
-        const [events, sources] = await Promise.all([
+        const [events, sources, downloads] = await Promise.all([
             request(
                 "/api/admin/packages/" +
                     encodeURIComponent(item.id) +
                     "/publication-history",
             ),
             getExternalImportSources(item.id),
+            request(
+                "/api/admin/packages/" +
+                    encodeURIComponent(item.id) +
+                    "/download-statistics",
+            ),
         ]);
         history.value = {
             name: item.display_name || item.package_id,
             version: item.version,
             events: events ?? [],
             sources: sources ?? [],
+            downloadCount: downloads.count,
         };
     });
 }
@@ -478,6 +484,7 @@ function stateLabel(state) {
                             关闭
                         </button>
                     </div>
+                    <p>下载请求 {{ history.downloadCount }} 次</p>
                     <p v-if="!history.events.length">暂无状态变更记录。</p>
                     <table v-else>
                         <thead>

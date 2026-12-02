@@ -1,7 +1,9 @@
 package com.morningtider.spk.artifact.controller;
 
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.service.SpkDownloadService;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
+import com.morningtider.spk.artifact.vo.SpkDownloadStatisticsVo;
 import com.morningtider.spk.artifact.vo.SpkPublicationEventVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
@@ -25,6 +27,21 @@ public class SpkArtifactAdminController {
 
     @Resource
     private PackageStore packages;
+
+    @Resource
+    private SpkDownloadService spkDownloadService;
+
+    /**
+     * 查询指定安装包的下载统计。
+     *
+     * @param id 安装包标识
+     * @return 累计下载请求数
+     */
+    @GetMapping("/{id}/download-statistics")
+    public Result<SpkDownloadStatisticsVo> downloadStatistics(@PathVariable String id) {
+        packages.find(id, false);
+        return ResultUtils.success(new SpkDownloadStatisticsVo(spkDownloadService.countDownloads(id)));
+    }
 
     /**
      * 查询后台安装包列表。

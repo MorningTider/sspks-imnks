@@ -112,3 +112,10 @@ CREATE TABLE IF NOT EXISTS spk_external_imports (
     sha256 VARCHAR(64) NOT NULL,
     imported_at BIGINT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS spk_downloads (
+    artifact_id VARCHAR(36) NOT NULL,
+    id VARCHAR(36) NOT NULL,
+    requested_at BIGINT NOT NULL,
+    PRIMARY KEY (artifact_id, id)
+);
