@@ -24,6 +24,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.logout.SecurityContextLogoutHandler;
 import org.springframework.security.web.authentication.session.SessionAuthenticationStrategy;
 import org.springframework.security.web.context.SecurityContextRepository;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfLogoutHandler;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -50,6 +52,9 @@ public class AuthController {
 
     @Resource
     private SecurityContextRepository accountSecurityContextRepository;
+
+    @Resource
+    private CookieCsrfTokenRepository accountCsrfTokenRepository;
 
     /**
      * 校验用户账号与密码并建立登录会话。
@@ -79,6 +84,33 @@ public class AuthController {
         SecurityContextHolder.setContext(context);
         accountSecurityContextRepository.saveContext(context, request, response);
         return ResultUtils.success(null);
+    }
+
+    /**
+     * 结束登录会话并清除 CSRF 令牌。
+     *
+     * @param authentication 当前登录身份，未登录时为空
+     * @param request 当前请求
+     * @param response 当前响应
+     * @return 登出结果
+     */
+    // prettier-ignore
+    @PostMapping("/logout")
+    public Result<Void> logout(Authentication authentication
+            , HttpServletRequest request
+            , HttpServletResponse response) {
+        clearSession(authentication, request, response);
+        return ResultUtils.success(null);
+    }
+
+    // prettier-ignore
+    private void clearSession(Authentication authentication
+            , HttpServletRequest request
+            , HttpServletResponse response) {
+        SecurityContextLogoutHandler handler = new SecurityContextLogoutHandler();
+        handler.setSecurityContextRepository(accountSecurityContextRepository);
+        handler.logout(request, response, authentication);
+        new CsrfLogoutHandler(accountCsrfTokenRepository).logout(request, response, authentication);
     }
 
     /**
@@ -136,7 +168,7 @@ public class AuthController {
             , HttpServletResponse response) {
         adminAccountService.changePassword(authentication.getName(), passwords.currentPassword(),
             passwords.newPassword());
-        new SecurityContextLogoutHandler().logout(request, response, authentication);
+        clearSession(authentication, request, response);
         return ResultUtils.success(null);
     }
 

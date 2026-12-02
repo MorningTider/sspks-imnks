@@ -146,7 +146,9 @@ public class SecurityConfiguration {
                     .csrfTokenRequestHandler(handler))
             .authorizeHttpRequests(auth ->
                 auth
-                    .requestMatchers(HttpMethod.POST, "/api/login")
+                    .requestMatchers(HttpMethod.POST,
+                        "/api/login",
+                        "/api/logout")
                     .permitAll()
                     .requestMatchers("/api/health",
                         "/api/public/**",
@@ -164,11 +166,7 @@ public class SecurityConfiguration {
             .exceptionHandling(errors ->
                 errors.authenticationEntryPoint((req, res, error) ->
                     res.sendError(401)))
-            .logout(logout ->
-                logout
-                    .logoutUrl("/api/logout")
-                    .logoutSuccessHandler((req, res, auth) ->
-                        res.setStatus(204)));
+            .logout(AbstractHttpConfigurer::disable);
         return http.build();
     }
 }

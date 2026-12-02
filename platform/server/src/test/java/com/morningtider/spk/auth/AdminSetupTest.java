@@ -1,8 +1,10 @@
 package com.morningtider.spk.auth;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -81,5 +83,16 @@ class AdminSetupTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.administrator").value(false));
         mvc.perform(get("/api/admin/me").session(ordinary)).andExpect(status().isForbidden());
+        String logoutPath = "/api/logout";
+        mvc.perform(post(logoutPath).session(ordinary)).andExpect(status().isForbidden());
+        mvc.perform(post(logoutPath)
+                .session(ordinary)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.code").value("0"))
+            .andExpect(cookie().maxAge("XSRF-TOKEN", 0));
+        assertTrue(ordinary.isInvalid());
+        mvc.perform(get("/api/account/me").session(ordinary)).andExpect(status().isUnauthorized());
     }
 }

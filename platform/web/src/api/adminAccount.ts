@@ -28,3 +28,7 @@ export function registerAccount(
         body: JSON.stringify({ username, password, token }),
     });
 }
+
+export function logoutAccount() {
+    return request<void>("/api/logout", { method: "POST" });
+}

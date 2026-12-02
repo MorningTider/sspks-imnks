@@ -1,7 +1,7 @@
 <script setup>
 import { ref, onMounted } from "vue";
 import { request } from "../api/request";
-import { getAdminSetup } from "../api/adminAccount";
+import { getAdminSetup, logoutAccount } from "../api/adminAccount";
 import AccountRegistrationForm from "../components/AccountRegistrationForm.vue";
 import AdminPasswordForm from "../components/AdminPasswordForm.vue";
 import AiProviderSettings from "../components/AiProviderSettings.vue";
@@ -66,7 +66,7 @@ function onRegistered(registeredUsername) {
     loginNotice.value = "账号已注册，请登录。";
 }
 
-function onPasswordChanged() {
+function resetSessionView(notice) {
     user.value = null;
     password.value = "";
     section.value = "packages";
@@ -75,7 +75,18 @@ function onPasswordChanged() {
     uploadResults.value = [];
     closeHistory();
     error.value = "";
-    loginNotice.value = "密码已修改，请使用新密码登录。";
+    loginNotice.value = notice;
+}
+
+function onPasswordChanged() {
+    resetSessionView("密码已修改，请使用新密码登录。");
+}
+
+function logout() {
+    return run(async () => {
+        await logoutAccount();
+        resetSessionView("已退出登录。");
+    });
 }
 
 function showHistory(item) {
@@ -210,6 +221,15 @@ function stateLabel(state) {
         <aside>
             <div class="brand">SPK<span>工作台</span></div>
             <p>构建 · 管理 · 分发</p>
+            <button
+                v-if="user"
+                type="button"
+                class="secondary"
+                :disabled="busy"
+                @click="logout"
+            >
+                退出登录
+            </button>
             <nav v-if="user?.administrator" aria-label="管理功能">
                 <button
                     type="button"
