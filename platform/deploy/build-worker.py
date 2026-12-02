@@ -171,7 +171,7 @@ def run_task(password, workspace):
         artifact, recipe_sha256 = build(task, workspace, log_stage)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Build {task['id']} stage={stage} failed ({type(error).__name__})", flush=True)
-        request(password, route, fields)
+        request(password, route, [*fields, f"failureStage={stage}"])
         return
     log_stage("upload-spk")
     upload = [*fields, f"recipeSha256={recipe_sha256}", f"file=@{artifact}"]
@@ -186,7 +186,7 @@ def run_task(password, workspace):
         if not error.rejects_artifact():
             raise
         print(f"Build {task['id']} artifact rejected: {error}", flush=True)
-        request(password, route, fields)
+        request(password, route, [*fields, f"failureStage={stage}"])
         return
     if result["state"] != "SUCCEEDED":
         raise RuntimeError(f"Build {task['id']} finished as {result['state']}")

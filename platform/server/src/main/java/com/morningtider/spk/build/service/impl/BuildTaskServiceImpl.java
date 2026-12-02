@@ -96,9 +96,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     @Override
     public List<BuildTaskDto> recent() {
         return buildTaskMapper
-            .selectList(Wrappers.lambdaQuery(BuildTaskDo.class)
-                    .orderByDesc(BuildTaskDo::getQueuedAt, BuildTaskDo::getId)
-                    .last("LIMIT 50"))
+            .selectRecent()
             .stream()
             .map(BuildTaskDto::from)
             .toList();
@@ -147,6 +145,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     public BuildTaskDto finish(String id,
         String leaseId,
         String recipeSha256,
+        String failureStage,
         MultipartFile file) throws Exception {
         BuildTaskDo task = buildTaskMapper.selectById(id);
         if (leaseId == null ||
@@ -167,6 +166,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             (file == null || !recipeSha256.matches("[a-f0-9]{64}"))) {
             throw new BuildException(BuildErrorCode.BUILD_RECIPE_DIGEST_INVALID);
         }
+        if (failureStage != null &&
+            (file != null ||
+                !failureStage.matches("fetch-source|build-spk|read-recipe-digest|upload-spk"))) {
+            throw new BuildException(BuildErrorCode.BUILD_FAILURE_STAGE_INVALID);
+        }
         SpkArtifactDto artifact =
             file == null ? null : packageStore.upload(file);
         String state = artifact == null ? "FAILED" : "SUCCEEDED";
@@ -182,6 +186,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                     .set(BuildTaskDo::getArtifactId, artifactId));
             if (changed == 1 && recipeSha256 != null) {
                 buildTaskMapper.saveRecipeDigest(id, recipeSha256);
+            }
+            if (changed == 1 && failureStage != null) {
+                buildTaskMapper.saveFailureStage(id, leaseId, failureStage);
             }
             BuildTaskDo updated = buildTaskMapper.selectById(id);
             if (updated == null ||

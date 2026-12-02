@@ -14,6 +14,7 @@ export interface BuildTask {
     queuedAt: string;
     artifactId: string | null;
     recipeSha256: string | null;
+    failureStage: string | null;
 }
 
 export interface BuildProject {

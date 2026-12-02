@@ -29,4 +29,7 @@ public class BuildTaskDo {
 
     @TableField(exist = false)
     private String recipeSha256;
+
+    @TableField(exist = false)
+    private String failureStage;
 }

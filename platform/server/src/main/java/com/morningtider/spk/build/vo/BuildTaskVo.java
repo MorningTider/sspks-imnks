@@ -15,7 +15,8 @@ public record BuildTaskVo(String id,
     String state,
     String queuedAt,
     String artifactId,
-    String recipeSha256) {
+    String recipeSha256,
+    String failureStage) {
     /**
      * 转换构建任务快照。
      *
@@ -33,6 +34,7 @@ public record BuildTaskVo(String id,
             task.state(),
             task.queuedAt(),
             task.artifactId(),
-            task.recipeSha256());
+            task.recipeSha256(),
+            task.failureStage());
     }
 }

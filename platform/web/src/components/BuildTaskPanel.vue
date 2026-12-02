@@ -11,6 +11,13 @@ import {
     type BuildTask,
 } from "../api/buildTasks";
 
+const failureStages: Record<string, string> = {
+    "fetch-source": "拉取源码",
+    "build-spk": "构建套件",
+    "read-recipe-digest": "读取配方摘要",
+    "upload-spk": "上传套件",
+};
+
 const states: Record<BuildState, string> = {
     QUEUED: "排队中",
     RUNNING: "构建中",
@@ -169,6 +176,14 @@ onMounted(refreshView);
                         <td>
                             {{ states[task.state]
                             }}<small v-if="task.artifactId">已入库</small>
+                            <small
+                                v-if="
+                                    task.failureStage &&
+                                    failureStages[task.failureStage]
+                                "
+                            >
+                                {{ failureStages[task.failureStage] }}失败
+                            </small>
                         </td>
                         <td>
                             <time :datetime="task.queuedAt">{{

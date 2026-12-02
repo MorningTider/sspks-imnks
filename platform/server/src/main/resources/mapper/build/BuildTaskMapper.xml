@@ -2,6 +2,20 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.build.mapper.BuildTaskMapper">
+    <select id="selectRecent" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
+        SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
+               t.image, t.state, t.queued_at, t.artifact_id, f.failure_stage
+        FROM spk_build_tasks t
+        LEFT JOIN spk_build_failures f ON f.task_id = t.id AND f.lease_id = t.lease_id
+        ORDER BY t.queued_at DESC, t.id DESC
+        LIMIT 50
+    </select>
+    <insert id="saveFailureStage">
+        INSERT INTO spk_build_failures (task_id, lease_id, failure_stage)
+        VALUES (#{id}, #{leaseId}, #{failureStage})
+        ON CONFLICT(task_id) DO UPDATE
+        SET lease_id = excluded.lease_id, failure_stage = excluded.failure_stage
+    </insert>
     <select id="findByArtifact" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
                t.image, t.state, t.queued_at, t.artifact_id, r.recipe_sha256

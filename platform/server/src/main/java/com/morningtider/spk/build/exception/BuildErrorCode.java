@@ -27,7 +27,10 @@ public enum BuildErrorCode implements ServiceCode {
         "只能取消尚未领取的构建任务"),
     BUILD_RECIPE_DIGEST_INVALID("0040007",
         HttpStatus.BAD_REQUEST,
-        "构建配方摘要格式无效");
+        "构建配方摘要格式无效"),
+    BUILD_FAILURE_STAGE_INVALID("0040008",
+        HttpStatus.BAD_REQUEST,
+        "构建失败阶段无效");
 
     private final String code;
     private final HttpStatus status;

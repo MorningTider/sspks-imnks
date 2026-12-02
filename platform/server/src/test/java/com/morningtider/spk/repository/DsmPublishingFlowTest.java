@@ -642,9 +642,19 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.errorCode").value("0010001"));
         mvc.perform(post(failedFinish)
                 .param("leaseId", failedLease)
+                .param("failureStage", "upload-spk")
                 .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("FAILED"));
+        String failureStagePath =
+            "$.data[?(@.id == '" + failedId + "')].failureStage";
+        MvcResult failedTasks = mvc
+            .perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andReturn();
+        assertEquals(List.of("upload-spk"),
+            JsonPath.read(failedTasks.getResponse().getContentAsString(),
+                failureStagePath));
         mvc.perform(post(path + "/" + failedId + "/retry")
                 .session(session)
                 .cookie(token)

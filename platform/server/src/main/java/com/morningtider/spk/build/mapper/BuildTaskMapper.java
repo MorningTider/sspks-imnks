@@ -12,6 +12,25 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
     /**
+     * 查询最近的构建任务及其当前尝试的失败阶段。
+     *
+     * @return 最近 50 条构建任务
+     */
+    List<BuildTaskDo> selectRecent();
+
+    /**
+     * 保存本次构建尝试的失败阶段。
+     *
+     * @param id 任务标识
+     * @param leaseId 尝试对应的租约标识
+     * @param failureStage 失败阶段
+     */
+    // prettier-ignore
+    void saveFailureStage(@Param("id") String id
+            , @Param("leaseId") String leaseId
+            , @Param("failureStage") String failureStage);
+
+    /**
      * 查询产出指定安装包的成功任务。
      *
      * @param artifactId 安装包标识

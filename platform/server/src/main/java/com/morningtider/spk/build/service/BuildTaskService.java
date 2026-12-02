@@ -46,6 +46,7 @@ public interface BuildTaskService {
      *
      * @param id 任务标识
      * @param leaseId 本次领取的租约标识
+     * @param failureStage 失败阶段，旧 Worker 可省略
      * @param recipeSha256 实际执行的配方摘要，旧 Worker 可省略
      * @param file 成功构建的 SPK，失败时为空
      * @return 已结束的任务
@@ -54,6 +55,7 @@ public interface BuildTaskService {
     BuildTaskDto finish(String id,
         String leaseId,
         String recipeSha256,
+        String failureStage,
         MultipartFile file) throws Exception;
 
     /**

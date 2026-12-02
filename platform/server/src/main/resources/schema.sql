@@ -135,3 +135,9 @@ CREATE TABLE IF NOT EXISTS spk_build_recipe_digests (
     task_id VARCHAR(36) PRIMARY KEY,
     recipe_sha256 VARCHAR(64) NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS spk_build_failures (
+    task_id TEXT PRIMARY KEY,
+    lease_id TEXT NOT NULL,
+    failure_stage TEXT NOT NULL
+);
