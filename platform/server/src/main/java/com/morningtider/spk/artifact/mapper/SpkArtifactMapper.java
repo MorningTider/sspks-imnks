@@ -29,4 +29,26 @@ public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
     // prettier-ignore
     int archiveCandidate(@Param("id") String id
             , @Param("before") String before);
+
+    /**
+     * 判断归档操作是否仍在恢复期。
+     *
+     * @param id 安装包标识
+     * @param cutoff 恢复期起点
+     * @return 符合条件的记录数
+     */
+    // prettier-ignore
+    int recoverable(@Param("id") String id
+            , @Param("cutoff") String cutoff);
+
+    /**
+     * 领取已超过恢复期且无引用的归档清理。
+     *
+     * @param id 安装包标识
+     * @param cutoff 恢复期起点
+     * @return 更新的记录数
+     */
+    // prettier-ignore
+    int claimPurge(@Param("id") String id
+            , @Param("cutoff") String cutoff);
 }

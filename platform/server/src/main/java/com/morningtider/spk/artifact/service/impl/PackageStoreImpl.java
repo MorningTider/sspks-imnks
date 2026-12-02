@@ -36,6 +36,7 @@ import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
@@ -57,6 +58,12 @@ public class PackageStoreImpl implements PackageStore {
     @Resource
     private SpkArtifactMapper artifactMapper;
 
+    @Resource
+    private TransactionTemplate transactionTemplate;
+
+    @Value("${platform.archive-recovery-days}")
+    private int archiveRecoveryDays;
+
     @Value("${platform.storage}")
     private String storageDirectory;
 
@@ -69,6 +76,9 @@ public class PackageStoreImpl implements PackageStore {
      */
     @PostConstruct
     public void initializeStorage() throws IOException {
+        if (archiveRecoveryDays < 1 || archiveRecoveryDays > 3650) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_RECOVERY_WINDOW_INVALID);
+        }
         storage = Path.of(storageDirectory).toAbsolutePath();
         Files.createDirectories(storage);
     }
@@ -150,6 +160,10 @@ public class PackageStoreImpl implements PackageStore {
                 .eq(SpkArtifactDo::getArch, info.get("arch"))
                 .one();
             if (existing != null) {
+                if ("PURGING".equals(existing.getState()) ||
+                    "PURGED".equals(existing.getState())) {
+                    throw new ArtifactException(ArtifactErrorCode.SPK_VERSION_CONFLICT);
+                }
                 if (existing.getSha256().equals(sha)) {
                     if ("ARCHIVED".equals(existing.getState())) {
                         throw new ArtifactException(ArtifactErrorCode.SPK_ARCHIVED);
@@ -212,6 +226,52 @@ public class PackageStoreImpl implements PackageStore {
         recordStateChange(id, "DRAFT", "ARCHIVED", actor);
     }
 
+    @Override
+    public void purgeArchived(String id, String actor) {
+        boolean cleanupRequired = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
+                String current = find(id, false).getState();
+                if ("PURGED".equals(current)) {
+                    return false;
+                }
+                if (!"PURGING".equals(current)) {
+                    if (artifactMapper.claimPurge(id,
+                            archiveRecoveryCutoff()) != 1) {
+                        throw new ArtifactException(ArtifactErrorCode.SPK_PURGE_INELIGIBLE);
+                    }
+                    recordStateChange(id, "ARCHIVED", "PURGING", actor);
+                }
+                return true;
+            }));
+        if (!cleanupRequired) {
+            return;
+        }
+        Path artifactFile = storage.resolve(id + ".spk");
+        try {
+            Files.deleteIfExists(artifactFile);
+            Files.deleteIfExists(artifactFile.resolveSibling(artifactFile.getFileName() + ".dsm-v1.json"));
+        } catch (IOException exception) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_PURGE_FAILED,
+                exception);
+        }
+        transactionTemplate.executeWithoutResult(status -> {
+            boolean updated = artifactService
+                .lambdaUpdate()
+                .eq(SpkArtifactDo::getId, id)
+                .eq(SpkArtifactDo::getState, "PURGING")
+                .set(SpkArtifactDo::getState, "PURGED")
+                .update();
+            if (updated) {
+                recordStateChange(id, "PURGING", "PURGED", actor);
+            }
+        });
+    }
+
+    private String archiveRecoveryCutoff() {
+        return Instant.now()
+            .minus(archiveRecoveryDays, ChronoUnit.DAYS)
+            .toString();
+    }
+
     private String retentionCutoff(int minimumAgeDays) {
         if (minimumAgeDays < 1 || minimumAgeDays > 3650) {
             throw new ArtifactException(ArtifactErrorCode.SPK_RETENTION_INVALID);
@@ -232,8 +292,14 @@ public class PackageStoreImpl implements PackageStore {
         }
         boolean archived = "ARCHIVED".equals(previous);
         boolean restoring = "DRAFT".equals(state);
-        if (archived != restoring) {
+        if (archived != restoring ||
+            "PURGING".equals(previous) ||
+            "PURGED".equals(previous)) {
             throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
+        }
+        if (restoring &&
+            artifactMapper.recoverable(id, archiveRecoveryCutoff()) != 1) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_RESTORE_EXPIRED);
         }
         boolean updated = artifactService
             .lambdaUpdate()

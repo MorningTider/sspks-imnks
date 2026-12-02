@@ -5,11 +5,19 @@
     <sql id="eligibleForRetention">
         a.state = 'DRAFT'
           AND julianday(a.created_at) &lt; julianday(#{before})
-          AND NOT EXISTS (SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
+          AND <include refid="unreferencedArtifact"/>
+    </sql>
+    <sql id="unreferencedArtifact">
+          NOT EXISTS (SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
               AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED'))
           AND NOT EXISTS (SELECT 1 FROM spk_build_tasks t WHERE t.artifact_id = a.id)
           AND NOT EXISTS (SELECT 1 FROM upstream_imports u WHERE u.artifact_id = a.id)
           AND NOT EXISTS (SELECT 1 FROM spk_external_imports s WHERE s.artifact_id = a.id)
+    </sql>
+    <sql id="latestArchiveTime">
+        (SELECT MAX(julianday(e.occurred_at))
+         FROM spk_publication_events e
+         WHERE e.artifact_id = a.id AND e.new_state = 'ARCHIVED')
     </sql>
     <select id="retentionCandidates" resultType="com.morningtider.spk.artifact.entity.SpkArtifactDo">
         SELECT a.*
@@ -22,5 +30,17 @@
         UPDATE spk_artifacts AS a
         SET state = 'ARCHIVED'
         WHERE a.id = #{id} AND <include refid="eligibleForRetention"/>
+    </update>
+    <select id="recoverable" resultType="int">
+        SELECT COUNT(*) FROM spk_artifacts a
+        WHERE a.id = #{id} AND a.state = 'ARCHIVED'
+          AND <include refid="latestArchiveTime"/> &gt; julianday(#{cutoff})
+    </select>
+    <update id="claimPurge">
+        UPDATE spk_artifacts AS a
+        SET state = 'PURGING'
+        WHERE a.id = #{id} AND a.state = 'ARCHIVED'
+          AND <include refid="latestArchiveTime"/> &lt;= julianday(#{cutoff})
+          AND <include refid="unreferencedArtifact"/>
     </update>
 </mapper>

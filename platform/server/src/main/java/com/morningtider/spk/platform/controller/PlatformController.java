@@ -32,7 +32,8 @@ public class PlatformController {
         return ResultUtils.success(new PlatformSettingsVo(settings.publicBaseUrl(),
                 settings.storageDirectory(),
                 settings.maxFileBytes(),
-                settings.maxRequestBytes()));
+                settings.maxRequestBytes(),
+                settings.archiveRecoveryDays()));
     }
 
     /**

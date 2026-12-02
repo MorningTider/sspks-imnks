@@ -242,6 +242,22 @@ function restoreDraft(item) {
     });
 }
 
+function purgeArchived(item) {
+    if (
+        !window.confirm(
+            `永久清理 ${item.display_name} ${item.version} 的安装包文件？仅超过恢复期的归档可以清理。`,
+        )
+    )
+        return;
+    return run(async () => {
+        await request(
+            "/api/admin/packages/" + encodeURIComponent(item.id) + "/purge",
+            { method: "POST" },
+        );
+        await refresh();
+    });
+}
+
 function publish(item) {
     run(async () => {
         await request("/api/admin/packages/" + item.id + "/publish", {
@@ -279,6 +295,8 @@ function stateLabel(state) {
             PUBLISHED: "已发布",
             WITHDRAWN: "已撤回",
             ARCHIVED: "已归档",
+            PURGING: "待清理重试",
+            PURGED: "文件已清理",
         }[state] || state
     );
 }
@@ -509,13 +527,16 @@ function stateLabel(state) {
                                         恢复草稿
                                     </button>
                                     <button
-                                        v-else-if="item.state !== 'PUBLISHED'"
+                                        v-else-if="
+                                            item.state === 'DRAFT' ||
+                                            item.state === 'WITHDRAWN'
+                                        "
                                         @click="publish(item)"
                                         :disabled="busy"
                                     >
                                         发布</button
                                     ><button
-                                        v-else
+                                        v-else-if="item.state === 'PUBLISHED'"
                                         @click="withdraw(item)"
                                         :disabled="busy"
                                         class="secondary"
@@ -526,6 +547,18 @@ function stateLabel(state) {
                                         :href="'/downloads/' + item.id + '.spk'"
                                         >下载</a
                                     >
+                                    <button
+                                        v-if="
+                                            item.state === 'ARCHIVED' ||
+                                            item.state === 'PURGING'
+                                        "
+                                        type="button"
+                                        class="secondary"
+                                        :disabled="busy"
+                                        @click="purgeArchived(item)"
+                                    >
+                                        清理文件
+                                    </button>
                                     <button
                                         type="button"
                                         class="secondary history-button"

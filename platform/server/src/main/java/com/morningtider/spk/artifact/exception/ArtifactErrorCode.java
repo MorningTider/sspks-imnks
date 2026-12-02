@@ -32,7 +32,17 @@ public enum ArtifactErrorCode implements ServiceCode {
         "草稿保留天数须在 1 至 3650 之间"),
     SPK_ARCHIVED("0010008",
         HttpStatus.CONFLICT,
-        "相同安装包已归档，请先恢复草稿");
+        "相同安装包已归档，请先恢复草稿"),
+    SPK_RESTORE_EXPIRED("0010009", HttpStatus.CONFLICT, "草稿恢复期已结束"),
+    SPK_PURGE_INELIGIBLE("0010010",
+        HttpStatus.CONFLICT,
+        "套件仍在恢复期内、已被引用或无法清理"),
+    SPK_PURGE_FAILED("0010011",
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        "清理安装包文件失败，可重试"),
+    SPK_RECOVERY_WINDOW_INVALID("0010012",
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        "归档恢复天数须在 1 至 3650 之间");
 
     private final String code;
     private final HttpStatus status;

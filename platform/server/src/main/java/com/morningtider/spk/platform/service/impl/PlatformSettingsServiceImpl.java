@@ -20,6 +20,9 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
     @Value("${platform.storage}")
     private String storageDirectory;
 
+    @Value("${platform.archive-recovery-days}")
+    private int archiveRecoveryDays;
+
     @Resource
     private MultipartProperties multipartProperties;
 
@@ -28,6 +31,7 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
         return new PlatformSettingsDto(publicBaseUrl,
             Path.of(storageDirectory).toAbsolutePath().toString(),
             multipartProperties.getMaxFileSize().toBytes(),
-            multipartProperties.getMaxRequestSize().toBytes());
+            multipartProperties.getMaxRequestSize().toBytes(),
+            archiveRecoveryDays);
     }
 }

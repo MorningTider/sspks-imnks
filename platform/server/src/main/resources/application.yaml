@@ -26,6 +26,7 @@ spring:
 platform:
   repository-base-url: ${SPK_PUBLIC_BASE_URL:}
   storage: ${SPK_STORAGE:./data/artifacts}
+  archive-recovery-days: ${SPK_ARCHIVE_RECOVERY_DAYS:30}
   admin-user: ${ADMIN_USER:admin}
   admin-password: ${ADMIN_PASSWORD:}
   upstream:

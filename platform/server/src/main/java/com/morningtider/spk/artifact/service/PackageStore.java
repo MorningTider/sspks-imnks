@@ -72,6 +72,14 @@ public interface PackageStore {
             , String actor);
 
     /**
+     * 清理过了恢复期且无引用的归档文件，保留记录和审计。
+     *
+     * @param id 安装包标识
+     * @param actor 当前管理员账号
+     */
+    void purgeArchived(String id, String actor);
+
+    /**
      * 更新安装包发布状态。
      *
      * @param id 安装包记录标识

@@ -165,6 +165,10 @@ class DsmPublishingFlowTest {
                 (id, artifact_id, previous_state, new_state, actor, occurred_at)
             VALUES ('retention-reference', 'referenced-draft', 'PUBLISHED', 'DRAFT', 'admin', '2000-01-01T00:00:00Z')
             """);
+        Path archivedFile = directory.resolve("artifacts/expired-draft.spk");
+        Path indexFile = archivedFile.resolveSibling("expired-draft.spk.dsm-v1.json");
+        Files.writeString(archivedFile, "fixture");
+        Files.writeString(indexFile, "{}");
         try {
             mvc.perform(get(path).param("minimumAgeDays", "90")).andExpect(status().isUnauthorized());
             mvc.perform(get(path).session(session).param("minimumAgeDays", "0")).andExpect(status().isBadRequest());
@@ -198,7 +202,39 @@ class DsmPublishingFlowTest {
                     .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isOk());
             mvc.perform(get(packagesPath + "expired-draft/publication-history").session(session)).andExpect(jsonPath("$.data.length()").value(2));
             mvc.perform(get(path).session(session).param("minimumAgeDays", "90")).andExpect(jsonPath("$.data[0].id").value("expired-draft"));
+            String artifactPath = packagesPath + "expired-draft";
+            mvc.perform(post(artifactPath + "/archive")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .param("minimumAgeDays", "90")).andExpect(status().isOk());
+            mvc.perform(post(artifactPath + "/purge")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isConflict());
+            assertTrue(Files.exists(archivedFile));
+            jdbcTemplate.update("UPDATE spk_publication_events SET occurred_at = '2000-01-01T00:00:00Z' WHERE artifact_id = 'expired-draft'");
+            mvc.perform(post(artifactPath + "/restore")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0010009"));
+            for (int attempt = 0; attempt < 2; attempt++) {
+                mvc.perform(post(artifactPath + "/purge")
+                        .session(session)
+                        .cookie(csrf)
+                        .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isOk());
+            }
+            assertFalse(Files.exists(archivedFile));
+            assertFalse(Files.exists(indexFile));
+            assertEquals("PURGED",
+                jdbcTemplate.queryForObject("SELECT state FROM spk_artifacts WHERE id = 'expired-draft'",
+                    String.class));
+            mvc.perform(get(artifactPath + "/publication-history").session(session)).andExpect(jsonPath("$.data.length()").value(5));
         } finally {
+            Files.deleteIfExists(archivedFile);
+            Files.deleteIfExists(indexFile);
             jdbcTemplate.update("DELETE FROM spk_publication_events WHERE artifact_id IN ('referenced-draft','expired-draft')");
             jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id IN ('expired-draft','recent-draft','released-artifact','referenced-draft')");
         }

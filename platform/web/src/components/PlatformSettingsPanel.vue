@@ -7,6 +7,7 @@ interface PlatformSettings {
     storageDirectory: string;
     maxFileBytes: number;
     maxRequestBytes: number;
+    archiveRecoveryDays: number;
 }
 
 interface RetentionCandidate {
@@ -126,6 +127,8 @@ onMounted(load);
             <dd>{{ formatLimit(settings.maxFileBytes) }}</dd>
             <dt>单次上传请求上限</dt>
             <dd>{{ formatLimit(settings.maxRequestBytes) }}</dd>
+            <dt>归档恢复期限</dt>
+            <dd>{{ settings.archiveRecoveryDays }} 天</dd>
         </dl>
         <p>修改部署配置后重启服务生效。</p>
     </section>

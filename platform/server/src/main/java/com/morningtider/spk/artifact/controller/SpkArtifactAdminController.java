@@ -82,6 +82,21 @@ public class SpkArtifactAdminController {
     }
 
     /**
+     * 清理已过恢复期的归档安装包文件。
+     *
+     * @param id 安装包标识
+     * @param principal 当前管理员
+     * @return 清理结果
+     */
+    // prettier-ignore
+    @PostMapping("/{id}/purge")
+    public Result<Void> purge(@PathVariable String id
+            , Principal principal) {
+        packages.purgeArchived(id, principal.getName());
+        return ResultUtils.success();
+    }
+
+    /**
      * 查询指定安装包的下载统计。
      *
      * @param id 安装包标识

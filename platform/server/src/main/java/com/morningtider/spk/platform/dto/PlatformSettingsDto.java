@@ -7,8 +7,10 @@ package com.morningtider.spk.platform.dto;
  * @param storageDirectory 安装包存储目录
  * @param maxFileBytes 单文件上传字节上限
  * @param maxRequestBytes 完整上传请求的字节上限
+ * @param archiveRecoveryDays 归档恢复天数
  */
 public record PlatformSettingsDto(String publicBaseUrl,
     String storageDirectory,
     long maxFileBytes,
-    long maxRequestBytes) {}
+    long maxRequestBytes,
+    int archiveRecoveryDays) {}
