@@ -83,13 +83,13 @@ onMounted(loadCatalog);
         </label>
 
         <form class="device-filter" @submit.prevent="loadCatalog">
-            <label>
-                群晖机型
-                <select v-model="model" :disabled="loading">
+            <div class="device-field">
+                <label for="catalog-model">群晖机型</label>
+                <select id="catalog-model" v-model="model" :disabled="loading">
                     <option value="">全部</option>
                     <option value="ds920-plus">DS920+</option>
                 </select>
-            </label>
+            </div>
             <label v-if="model">
                 DSM 版本（可选）
                 <input
@@ -198,7 +198,8 @@ onMounted(loadCatalog);
     gap: 12px;
     margin-bottom: 24px;
 }
-.device-filter label {
+.device-filter label,
+.device-field {
     display: grid;
     gap: 8px;
 }

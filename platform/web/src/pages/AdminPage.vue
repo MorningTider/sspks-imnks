@@ -333,7 +333,7 @@ function stateLabel(state) {
                 @registered="onRegistered"
             />
             <form v-else-if="!user" @submit.prevent="login" class="card login">
-                <h2>管理员登录</h2>
+                <h2>账号登录</h2>
                 <p v-if="loginNotice" role="status">{{ loginNotice }}</p>
                 <label
                     >账号<input
