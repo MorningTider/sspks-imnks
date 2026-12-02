@@ -53,6 +53,8 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 
 在服务器上运行 `journalctl -u sspks-build-worker.service`，可按构建任务 ID 查找领取、拉取源码、执行构建、读取配方摘要和上传阶段。Worker 在构建失败时记录阶段及异常类型。
 
+Worker 在领任务之前会清理上次异常退出遗留的构建容器和临时目录。清理按同一安装目录、运行账号和状态目录确定范围。同一范围只允许一个 Worker 进程持有工作锁。被中断的任务仍按平台租约超时，管理员可在任务历史中重试。
+
 ### 平台事件 Webhook
 
 默认关闭。设置 `SPK_WEBHOOK_URL` 为受信 HTTPS 接收地址，并用 `SPK_WEBHOOK_CATEGORIES` 指定逗号分隔的 `UPSTREAM`、`EXTERNAL` 或 `PACKAGE`。可在部署环境中设置 `SPK_WEBHOOK_TOKEN` 作为 Bearer 令牌。启用后，新事件以 JSON POST 投递，字段为事件 ID、分类、对象 ID、结果、业务错误码及毫秒时间戳。请求携带 `Idempotency-Key`，接收方可据此去重。临时错误最多尝试三次，投递状态保存在 SQLite。

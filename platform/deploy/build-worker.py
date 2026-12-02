@@ -2,10 +2,13 @@
 """Claim and execute one SPK build on a dedicated worker account."""
 
 import base64
+import fcntl
 import hashlib
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -17,6 +20,7 @@ INSTALL_DIR = Path(__file__).resolve().parent
 REPOSITORY_PATH = re.compile(r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?")
 COMMIT = re.compile(r"[a-f0-9]{40}")
 IDENTIFIER = re.compile(r"[a-f0-9-]{36}")
+CONTAINER_SCOPE_LABEL = "com.morningtider.sspks.worker"
 
 
 class WorkerApiError(RuntimeError):
@@ -80,7 +84,7 @@ def request(password, route, fields=(), timeout=90):
     return result["data"]
 
 
-def build(task, workspace, log_stage, pipeline=None, package_version=None, access=None):
+def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=None, access=None):
     """Fetch the exact source snapshot and produce the SPK."""
     repository = task["repository"]
     commit = task["commitSha"]
@@ -145,9 +149,11 @@ def build(task, workspace, log_stage, pipeline=None, package_version=None, acces
     )
     environment.update(
         (name, os.environ[name])
-        for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR", "TMPDIR")
+        for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR")
         if name in os.environ
     )
+    environment["TMPDIR"] = str(workspace)
+    environment["SPK_WORKER_CONTAINER_SCOPE"] = workspace.parent.name.removeprefix("sspks-worker-")
     log_stage("build-spk")
     artifact = workspace / "package.spk"
     recipe_digest = workspace / "recipe.sha256"
@@ -183,7 +189,7 @@ def build(task, workspace, log_stage, pipeline=None, package_version=None, acces
             raise ValueError("Missing pipeline revision for the claimed task")
         command.append(str(recipe_digest))
     try:
-        subprocess.run(command, env=environment, check=True)
+        subprocess.run(command, env=environment, check=True, pass_fds=(lock_fd,))
     except subprocess.CalledProcessError as error:
         if error.returncode == 43:
             log_stage("check-image")
@@ -213,18 +219,57 @@ def check_build_environment():
         raise RuntimeError("Docker is unavailable; no build task was claimed") from error
 
 
+def worker_state():
+    """Use a private state directory and stable ownership label for this worker."""
+    base = Path(tempfile.gettempdir()).resolve()
+    identity = f"{os.uname().nodename}\n{os.getuid()}\n{INSTALL_DIR}\n{base}"
+    scope = hashlib.sha256(identity.encode()).hexdigest()[:24]
+    state = base / f"sspks-worker-{scope}"
+    state.mkdir(mode=0o700, exist_ok=True)
+    metadata = state.lstat()
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+        raise RuntimeError("Worker state must be a private directory owned by the worker")
+    return state, scope
+
+
+def remove_interrupted_work(state, scope):
+    """Remove containers and workspaces left by an earlier process in this scope."""
+    found = subprocess.run(
+        ["docker", "ps", "--all", "--quiet", "--no-trunc",
+         "--filter", f"label={CONTAINER_SCOPE_LABEL}={scope}"],
+        capture_output=True, text=True, timeout=10, check=True,
+    )
+    containers = found.stdout.split()
+    if any(not re.fullmatch(r"[0-9a-f]{64}", item) for item in containers):
+        raise RuntimeError("Docker returned an invalid container identifier")
+    for container in containers:
+        subprocess.run(["docker", "rm", "-f", container],
+                       stdout=subprocess.DEVNULL, timeout=15, check=True)
+    for workspace in state.glob("attempt-*"):
+        if workspace.is_dir() and not workspace.is_symlink():
+            shutil.rmtree(workspace)
+
+
 def main():
     """Run one task and report its SPK or failure."""
     credential = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "worker-password"
     password = credential.read_text().strip()
     if not re.fullmatch(r"[a-f0-9]{64}", password):
         raise ValueError("Invalid worker credential")
-    with tempfile.TemporaryDirectory(prefix="sspks-worker-") as directory:
+    state, scope = worker_state()
+    lock = os.open(state / "worker.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(lock, "r+b") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
         check_build_environment()
-        run_task(password, Path(directory))
+        remove_interrupted_work(state, scope)
+        with tempfile.TemporaryDirectory(prefix="attempt-", dir=state) as directory:
+            run_task(password, Path(directory), handle.fileno())
 
 
-def run_task(password, workspace):
+def run_task(password, workspace, lock_fd):
     """Claim a task only after the filesystem workspace is available."""
     supports_pipeline = all((INSTALL_DIR / name).is_file()
                             for name in ("build-application.sh", "package-spk.py"))
@@ -248,7 +293,7 @@ def run_task(password, workspace):
         )
         heartbeat.start()
     try:
-        run_claimed_task(password, workspace, claim, task, lease)
+        run_claimed_task(password, workspace, claim, task, lease, lock_fd)
     finally:
         if heartbeat is not None:
             shutdown.set()
@@ -268,7 +313,7 @@ def send_heartbeats(password, task_id, lease, shutdown):
             print(f"Build {task_id} heartbeat transport failed", flush=True)
 
 
-def run_claimed_task(password, workspace, claim, task, lease):
+def run_claimed_task(password, workspace, claim, task, lease, lock_fd):
     """Build from the claimed inputs and report the outcome."""
     route = f"/{task['id']}/finish"
     fields = [f"leaseId={lease}"]
@@ -287,7 +332,7 @@ def run_claimed_task(password, workspace, claim, task, lease):
         log_stage("fetch-source")
         access = request(password, f"/{task['id']}/git-access", fields)
         artifact, recipe_sha256 = build(
-            task, workspace, log_stage, claim.get("pipeline"), claim.get("packageVersion"), access,
+            task, workspace, log_stage, lock_fd, claim.get("pipeline"), claim.get("packageVersion"), access,
         )
     except (OSError, ValueError, subprocess.SubprocessError, WorkerApiError) as error:
         print(f"Build {task['id']} stage={stage} failed ({type(error).__name__})", flush=True)

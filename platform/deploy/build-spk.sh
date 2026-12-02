@@ -93,7 +93,17 @@ else
     fi
 fi
 
+worker_labels=()
+if [[ -n ${SPK_WORKER_CONTAINER_SCOPE:-} ]]; then
+    if [[ ! $SPK_WORKER_CONTAINER_SCOPE =~ ^[0-9a-f]{24}$ ]]; then
+        echo "Invalid worker container ownership label." >&2
+        exit 2
+    fi
+    worker_labels=(--label "com.morningtider.sspks.worker=$SPK_WORKER_CONTAINER_SCOPE")
+fi
+
 container=$(docker create \
+    ${worker_labels[@]+"${worker_labels[@]}"} \
     --pull never \
     --platform "$target_platform" \
     --network none \
