@@ -72,8 +72,9 @@ def request(password, route, fields=()):
     return result["data"]
 
 
-def build(task, workspace):
-    """Fetch an exact commit from the configured public GitHub repository."""
+def build(task, workspace, log_stage):
+    """Fetch the exact source snapshot and produce the SPK."""
+    log_stage("fetch-source")
     repository = task["repository"]
     commit = task["commitSha"]
     if not REPOSITORY.fullmatch(repository) or not COMMIT.fullmatch(commit):
@@ -124,6 +125,7 @@ def build(task, workspace):
         for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR", "TMPDIR")
         if name in os.environ
     )
+    log_stage("build-spk")
     artifact = workspace / "package.spk"
     recipe_digest = workspace / "recipe.sha256"
     subprocess.run(
@@ -131,6 +133,7 @@ def build(task, workspace):
         env=environment,
         check=True,
     )
+    log_stage("read-recipe-digest")
     return artifact, recipe_digest.read_text().strip()
 
 
@@ -156,12 +159,21 @@ def run_task(password, workspace):
         raise ValueError("Invalid build task or lease identifier")
     route = f"/{task['id']}/finish"
     fields = [f"leaseId={lease}"]
+    stage = "claimed"
+
+    def log_stage(next_stage):
+        nonlocal stage
+        stage = next_stage
+        print(f"Build {task['id']} stage={stage}", flush=True)
+
+    log_stage(stage)
     try:
-        artifact, recipe_sha256 = build(task, workspace)
+        artifact, recipe_sha256 = build(task, workspace, log_stage)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        print(f"Build {task['id']} failed: {error}", flush=True)
+        print(f"Build {task['id']} stage={stage} failed ({type(error).__name__})", flush=True)
         request(password, route, fields)
         return
+    log_stage("upload-spk")
     upload = [*fields, f"recipeSha256={recipe_sha256}", f"file=@{artifact}"]
     try:
         try:
