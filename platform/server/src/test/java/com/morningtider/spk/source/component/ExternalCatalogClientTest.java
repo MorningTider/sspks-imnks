@@ -97,6 +97,23 @@ class ExternalCatalogClientTest {
         assertNull(denied.getRequestProperty("Authorization"));
     }
 
+    @Test
+    void distinguishesRateLimitedCatalogsAndDoesNotRetryLimitedDownloads() throws IOException {
+        DownloadResponse limited = new DownloadResponse(429, 0, null, "");
+        assertEquals("0060017",
+            assertThrows(ExternalSourceException.class, () ->
+                client(limited).fetch(PACKAGE)).getErrorCode());
+
+        DownloadResponse first = new DownloadResponse(200, 6, null, "abc");
+        DownloadResponse limitedResume = new DownloadResponse(429, 0, null, "");
+        Path target = Files.createFile(directory.resolve("rate-limited.spk"));
+        assertEquals("0060017",
+            assertThrows(ExternalSourceException.class, () ->
+                client(first, limitedResume).download(PACKAGE, target, 6L)).getErrorCode());
+        assertEquals("bytes=3-", limitedResume.getRequestProperty("Range"));
+        assertEquals("abc", Files.readString(target));
+    }
+
     private ExternalCatalogClient client(DownloadResponse... responses) {
         Queue<DownloadResponse> pending = new ArrayDeque<>(List.of(responses));
         ExternalCatalogClient client = new ExternalCatalogClient() {

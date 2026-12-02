@@ -58,7 +58,10 @@ public enum ExternalSourceErrorCode implements ServiceCode {
         "安装包地址与套件源不同源，无法使用目录令牌下载"),
     EXTERNAL_PACKAGE_TOKEN_MISSING("0060016",
         HttpStatus.BAD_REQUEST,
-        "请先为套件源保存目录令牌");
+        "请先为套件源保存目录令牌"),
+    EXTERNAL_SOURCE_RATE_LIMITED("0060017",
+        HttpStatus.TOO_MANY_REQUESTS,
+        "第三方套件源请求过于频繁，请稍后重试");
 
     private final String code;
     private final HttpStatus status;

@@ -18,6 +18,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
 /**
@@ -172,7 +173,7 @@ public class ExternalCatalogClient {
             connection.setRequestProperty("Range", "bytes=" + offset + "-");
         }
         try {
-            int status = connection.getResponseCode();
+            int status = readStatus(connection);
             if (status == HttpURLConnection.HTTP_UNAUTHORIZED || status == HttpURLConnection.HTTP_FORBIDDEN) {
                 throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_AUTH_REJECTED);
             }
@@ -210,6 +211,14 @@ public class ExternalCatalogClient {
         }
     }
 
+    private int readStatus(HttpURLConnection connection) throws IOException {
+        int status = connection.getResponseCode();
+        if (status == HttpStatus.TOO_MANY_REQUESTS.value()) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_SOURCE_RATE_LIMITED);
+        }
+        return status;
+    }
+
     private byte[] read(URI uri, String token) throws IOException {
         HttpURLConnection connection = connect(uri, "application/json");
         long started = System.nanoTime();
@@ -218,7 +227,7 @@ public class ExternalCatalogClient {
                 connection.setRequestProperty("Authorization",
                     "Bearer " + token);
             }
-            int status = connection.getResponseCode();
+            int status = readStatus(connection);
             if (status == HttpURLConnection.HTTP_UNAUTHORIZED ||
                 status == HttpURLConnection.HTTP_FORBIDDEN) {
                 throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_AUTH_REJECTED);
