@@ -25,9 +25,17 @@ def verify(repository, package_id, version, dsm_minor, dsm_build):
         versions = ", ".join(package["version"] for package in matches) or "none"
         raise ValueError(f"Expected {package_id} {version}, catalog returned {versions}")
     package = matches[0]
+    with urlopen(Request(package["link"], method="HEAD"), timeout=15) as response:
+        if response.status != 200 or response.headers.get("Content-Length") != str(package["size"]):
+            raise ValueError("HEAD response does not match the catalog size")
+        etag = response.headers.get("ETag")
+        if not etag or etag.startswith("W/"):
+            raise ValueError("Download is missing a strong ETag")
     digest = hashlib.md5(usedforsecurity=False)
     size = 0
     with urlopen(package["link"], timeout=30) as response:
+        if response.headers.get("ETag") != etag:
+            raise ValueError("Full download ETag differs from HEAD")
         prefix = response.read(128)
         digest.update(prefix)
         size += len(prefix)
@@ -38,13 +46,14 @@ def verify(repository, package_id, version, dsm_minor, dsm_build):
         raise ValueError("Full download does not match the catalog size and MD5")
 
     end = len(prefix) - 1
-    request = Request(package["link"], headers={"Range": f"bytes=0-{end}"})
+    request = Request(package["link"], headers={"Range": f"bytes=0-{end}", "If-Range": etag})
     with urlopen(request, timeout=15) as response:
         if (response.status != 206
+                or response.headers.get("ETag") != etag
                 or response.headers.get("Content-Range") != f"bytes 0-{end}/{size}"
                 or response.read(len(prefix) + 1) != prefix):
             raise ValueError("Range response does not match the complete download")
-    print(f"{package_id} {version}: catalog, {size} bytes, MD5 and HTTP 206 verified")
+    print(f"{package_id} {version}: catalog, {size} bytes, MD5, ETag and HTTP 206 verified")
 
 
 def main():
