@@ -2,6 +2,7 @@ package com.morningtider.spk.artifact.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
 import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
 import com.morningtider.spk.artifact.entity.SpkPublicationEventDo;
@@ -207,6 +208,24 @@ public class PackageStoreImpl implements PackageStore {
     public Path file(String id) {
         find(id, true);
         return storage.resolve(id + ".spk");
+    }
+
+    @Override
+    public SpkCompatibilityDto compatibility(String id) {
+        find(id, false);
+        try {
+            Map<String, String> info = SpkInspector.inspect(storage.resolve(id + ".spk"));
+            return new SpkCompatibilityDto(info.get("os_min_ver"),
+                info.get("os_max_ver"),
+                info.get("model"),
+                info.get("exclude_model"),
+                info.get("exclude_arch"),
+                info.get("maintainer"),
+                info.getOrDefault("description_chs", info.get("description")));
+        } catch (IOException exception) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_METADATA_UNAVAILABLE,
+                exception);
+        }
     }
 
     /**

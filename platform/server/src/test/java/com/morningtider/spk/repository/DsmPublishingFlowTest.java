@@ -153,6 +153,13 @@ class DsmPublishingFlowTest {
             .getResponse();
         JsonNode result = objectMapper.readTree(uploaded.getContentAsByteArray());
         String id = result.path("data").path("id").asText();
+        String compatibility = "/api/admin/packages/" + id + "/compatibility";
+        mvc.perform(get(compatibility)).andExpect(status().isUnauthorized());
+        mvc.perform(get(compatibility).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.minimumDsm").value("7.0-40000"))
+            .andExpect(jsonPath("$.data.maintainer").value("SPK Platform"))
+            .andExpect(jsonPath("$.data.description").value("用于群晖验收"));
         String download = "/downloads/" + id + ".spk";
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
         mvc.perform(get(download)).andExpect(status().isNotFound());

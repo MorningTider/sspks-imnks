@@ -20,7 +20,10 @@ public enum ArtifactErrorCode implements ServiceCode {
     SPK_NOT_FOUND("0010003", HttpStatus.NOT_FOUND, "安装包不存在"),
     SPK_STATE_CONFLICT("0010004",
         HttpStatus.CONFLICT,
-        "安装包状态已变更，请刷新后重试");
+        "安装包状态已变更，请刷新后重试"),
+    SPK_METADATA_UNAVAILABLE("0010005",
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        "无法读取安装包兼容信息");
 
     private final String code;
     private final HttpStatus status;

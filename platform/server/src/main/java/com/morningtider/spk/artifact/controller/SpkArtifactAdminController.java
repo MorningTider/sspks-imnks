@@ -1,8 +1,10 @@
 package com.morningtider.spk.artifact.controller;
 
+import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkDownloadService;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
+import com.morningtider.spk.artifact.vo.SpkCompatibilityVo;
 import com.morningtider.spk.artifact.vo.SpkDownloadStatisticsVo;
 import com.morningtider.spk.artifact.vo.SpkPublicationEventVo;
 import com.morningtider.spk.common.util.ResultUtils;
@@ -41,6 +43,24 @@ public class SpkArtifactAdminController {
     public Result<SpkDownloadStatisticsVo> downloadStatistics(@PathVariable String id) {
         packages.find(id, false);
         return ResultUtils.success(new SpkDownloadStatisticsVo(spkDownloadService.countDownloads(id)));
+    }
+
+    /**
+     * 查询安装包声明的兼容范围和说明。
+     *
+     * @param id 安装包标识
+     * @return SPK 中声明的兼容信息
+     */
+    @GetMapping("/{id}/compatibility")
+    public Result<SpkCompatibilityVo> compatibility(@PathVariable String id) {
+        SpkCompatibilityDto info = packages.compatibility(id);
+        return ResultUtils.success(new SpkCompatibilityVo(info.minimumDsm(),
+                info.maximumDsm(),
+                info.models(),
+                info.excludedModels(),
+                info.excludedArchitectures(),
+                info.maintainer(),
+                info.description()));
     }
 
     /**

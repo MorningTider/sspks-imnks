@@ -99,7 +99,7 @@ function logout() {
 function showHistory(item) {
     run(async () => {
         history.value = null;
-        const [events, sources, downloads] = await Promise.all([
+        const [events, sources, downloads, compatibility] = await Promise.all([
             request(
                 "/api/admin/packages/" +
                     encodeURIComponent(item.id) +
@@ -111,6 +111,11 @@ function showHistory(item) {
                     encodeURIComponent(item.id) +
                     "/download-statistics",
             ),
+            request(
+                "/api/admin/packages/" +
+                    encodeURIComponent(item.id) +
+                    "/compatibility",
+            ).catch(() => null),
         ]);
         history.value = {
             name: item.display_name || item.package_id,
@@ -118,6 +123,7 @@ function showHistory(item) {
             events: events ?? [],
             sources: sources ?? [],
             downloadCount: downloads.count,
+            compatibility,
         };
     });
 }
@@ -484,6 +490,64 @@ function stateLabel(state) {
                             关闭
                         </button>
                     </div>
+                    <template v-if="history.compatibility">
+                        <h3>DSM 兼容声明</h3>
+                        <dl>
+                            <dt>最低 DSM 版本</dt>
+                            <dd>
+                                {{
+                                    history.compatibility.minimumDsm || "未声明"
+                                }}
+                            </dd>
+                            <dt>最高 DSM 版本</dt>
+                            <dd>
+                                {{
+                                    history.compatibility.maximumDsm || "未声明"
+                                }}
+                            </dd>
+                            <dt v-if="history.compatibility.models">
+                                指定机型
+                            </dt>
+                            <dd v-if="history.compatibility.models">
+                                {{ history.compatibility.models }}
+                            </dd>
+                            <dt v-if="history.compatibility.excludedModels">
+                                排除机型
+                            </dt>
+                            <dd v-if="history.compatibility.excludedModels">
+                                {{ history.compatibility.excludedModels }}
+                            </dd>
+                            <dt
+                                v-if="
+                                    history.compatibility.excludedArchitectures
+                                "
+                            >
+                                排除架构
+                            </dt>
+                            <dd
+                                v-if="
+                                    history.compatibility.excludedArchitectures
+                                "
+                            >
+                                {{
+                                    history.compatibility.excludedArchitectures
+                                }}
+                            </dd>
+                            <dt v-if="history.compatibility.maintainer">
+                                维护者
+                            </dt>
+                            <dd v-if="history.compatibility.maintainer">
+                                {{ history.compatibility.maintainer }}
+                            </dd>
+                            <dt v-if="history.compatibility.description">
+                                套件说明
+                            </dt>
+                            <dd v-if="history.compatibility.description">
+                                {{ history.compatibility.description }}
+                            </dd>
+                        </dl>
+                    </template>
+                    <p v-else>无法读取 DSM 兼容声明。</p>
                     <p>下载请求 {{ history.downloadCount }} 次</p>
                     <p v-if="!history.events.length">暂无状态变更记录。</p>
                     <table v-else>

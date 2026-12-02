@@ -1,6 +1,7 @@
 package com.morningtider.spk.artifact.service;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
 import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.common.component.ServiceException;
 import java.nio.file.Path;
@@ -68,6 +69,14 @@ public interface PackageStore {
      * @throws ServiceException 记录不存在或尚未发布时抛出
      */
     Path file(String id);
+
+    /**
+     * 读取安装包在 INFO 中声明的兼容范围及说明，包括尚未发布的包。
+     *
+     * @param id 安装包记录标识
+     * @return 套件兼容信息
+     */
+    SpkCompatibilityDto compatibility(String id);
 
     /**
      * 查询一次安装包发布与撤回的状态变更历史。
