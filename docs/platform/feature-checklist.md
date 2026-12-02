@@ -56,6 +56,7 @@
 - [ ] 平台流水线与套件配置的版本历史、编辑、校验、审批。
 - [x] 单阶段流水线支持保存草稿、按项目审批修订和用已审批修订入队。旧 Worker 跳过此类任务。
 - [x] 本地真实 Spring Boot、SQLite 和 Worker 端到端验证：从 SQLite 测试数据建立已审批 Node.js 流水线任务，Worker 经 HTTP 领取任务，从本地 Git 镜像拉取固定提交，在无网络 amd64 容器构建，回传 SPK 草稿并核对包内产物。
+- [x] Maven 模板用普通 `pom.xml` 项目、预置 Maven 依赖的固定 amd64 镜像，在无网络容器生成 JAR，SPK 内含目标 JAR。
 - [x] Python 模板用普通 `pyproject.toml` 项目在无网络 amd64 容器生成 wheel，SPK 内含目标 wheel。构建镜像需预装项目声明的构建后端。
 - [ ] Java（Maven）、Node.js（npm／pnpm）、Python 三种应用构建模板与统一 SPK 打包。
 - [ ] 三种模板直接使用原始上游地址出包，通过 DS920+ 验收源完成首装、启动、停止、升级和数据保留验证。
