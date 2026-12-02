@@ -552,9 +552,9 @@ function stateLabel(state) {
                                     <th scope="col">作者 / 维护者</th>
                                     <th scope="col">描述</th>
                                     <th scope="col">入库时间</th>
-                                    <th>架构</th>
-                                    <th>状态</th>
-                                    <th>操作</th>
+                                    <th scope="col">架构</th>
+                                    <th scope="col">状态</th>
+                                    <th scope="col">操作</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -568,10 +568,17 @@ function stateLabel(state) {
                                                     item.display_name ||
                                                 item.category
                                             "
-                                            >{{ item.package_id
-                                            }}<template v-if="item.category">
-                                                · {{ item.category }}</template
-                                            ></small
+                                            >{{
+                                                [
+                                                    item.package_id !==
+                                                    item.display_name
+                                                        ? item.package_id
+                                                        : "",
+                                                    item.category,
+                                                ]
+                                                    .filter(Boolean)
+                                                    .join(" · ")
+                                            }}</small
                                         >
                                     </td>
                                     <td data-label="版本">
@@ -709,233 +716,264 @@ function stateLabel(state) {
                         <button
                             type="button"
                             class="secondary"
+                            autofocus
                             @click="closeHistory"
                         >
                             关闭
                         </button>
                     </div>
-                    <label class="version-picker">
-                        历史版本
-                        <select
-                            :value="history.id"
-                            :disabled="busy"
-                            @change="selectPackageVersion"
-                        >
-                            <option
-                                v-for="version in packageVersions"
-                                :key="version.id"
-                                :value="version.id"
-                            >
-                                {{ version.version }} · {{ version.arch }} ·
-                                {{ stateLabel(version.state) }}
-                            </option>
-                        </select>
-                    </label>
-                    <details class="version-publication">
-                        <summary>套件源版本操作</summary>
-                        <p>
-                            先选择并发布旧版，再切换到新版将它下架。套件源提供仍在发布的最高兼容版本。已安装的
-                            NAS 套件需要单独处理降级。
-                        </p>
-                        <button
-                            v-if="
-                                history.state === 'APPROVED' ||
-                                history.state === 'UNLISTED'
-                            "
-                            type="button"
-                            :disabled="busy"
-                            @click="publishHistory"
-                        >
-                            发布此版本
-                        </button>
-                        <button
-                            v-if="history.state === 'PUBLISHED'"
-                            type="button"
-                            class="secondary"
-                            :disabled="busy"
-                            @click="unlistHistory"
-                        >
-                            下架此版本
-                        </button>
-                    </details>
-                    <p v-if="error" class="error" role="alert">{{ error }}</p>
-                    <form
-                        class="version-category"
-                        @submit.prevent="saveCategory"
-                    >
-                        <label
-                            >套件分类<input
-                                v-model="categoryInput"
-                                maxlength="40"
-                                :disabled="busy"
-                        /></label>
-                        <button
-                            type="submit"
-                            class="secondary"
-                            :disabled="busy"
-                        >
-                            保存分类
-                        </button>
-                    </form>
-                    <template v-if="history.compatibility">
-                        <h3>DSM 兼容声明</h3>
-                        <dl class="version-facts">
-                            <dt>最低 DSM 版本</dt>
-                            <dd>
-                                {{
-                                    history.compatibility.minimumDsm || "未声明"
-                                }}
-                            </dd>
-                            <dt>最高 DSM 版本</dt>
-                            <dd>
-                                {{
-                                    history.compatibility.maximumDsm || "未声明"
-                                }}
-                            </dd>
-                            <dt v-if="history.compatibility.models">
-                                指定机型
-                            </dt>
-                            <dd v-if="history.compatibility.models">
-                                {{ history.compatibility.models }}
-                            </dd>
-                            <dt v-if="history.compatibility.excludedModels">
-                                排除机型
-                            </dt>
-                            <dd v-if="history.compatibility.excludedModels">
-                                {{ history.compatibility.excludedModels }}
-                            </dd>
-                            <dt
-                                v-if="
-                                    history.compatibility.excludedArchitectures
-                                "
-                            >
-                                排除架构
-                            </dt>
-                            <dd
-                                v-if="
-                                    history.compatibility.excludedArchitectures
-                                "
-                            >
-                                {{
-                                    history.compatibility.excludedArchitectures
-                                }}
-                            </dd>
-                            <dt v-if="history.compatibility.maintainer">
-                                维护者
-                            </dt>
-                            <dd v-if="history.compatibility.maintainer">
-                                {{ history.compatibility.maintainer }}
-                            </dd>
-                            <dt v-if="history.compatibility.description">
-                                套件说明
-                            </dt>
-                            <dd v-if="history.compatibility.description">
-                                {{ history.compatibility.description }}
-                            </dd>
-                        </dl>
-                    </template>
-                    <p v-else>无法读取 DSM 兼容声明。</p>
-                    <button
-                        v-if="
-                            history.state === 'DRAFT' ||
-                            history.state === 'WITHDRAWN'
-                        "
-                        type="button"
-                        :disabled="busy"
-                        @click="approveHistory"
-                    >
-                        审核通过
-                    </button>
-                    <p>下载请求 {{ history.downloadCount }} 次</p>
-                    <p v-if="!history.events.length">暂无状态变更记录。</p>
-                    <table v-else>
-                        <thead>
-                            <tr>
-                                <th>状态变更</th>
-                                <th>操作人</th>
-                                <th>时间（UTC）</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            <tr
-                                v-for="(event, index) in history.events"
-                                :key="index"
-                            >
-                                <td>
-                                    {{ stateLabel(event.previousState) }} →
-                                    {{ stateLabel(event.newState) }}
-                                </td>
-                                <td>{{ event.actor }}</td>
-                                <td>
-                                    <time :datetime="event.occurredAt">{{
-                                        event.occurredAt
-                                    }}</time>
-                                </td>
-                            </tr>
-                        </tbody>
-                    </table>
-                    <template v-if="history.builds.length">
-                        <h3>构建来源</h3>
-                        <ul>
-                            <li v-for="build in history.builds" :key="build.id">
-                                <p class="source-value">
-                                    {{ build.repository }} · {{ build.source }}
-                                    {{ build.refName }}
-                                </p>
-                                <p class="source-value">
-                                    提交 <code>{{ build.commitSha }}</code>
-                                </p>
-                                <p class="source-value">
-                                    构建镜像 <code>{{ build.image }}</code>
-                                </p>
-                                <p class="source-value">
-                                    构建任务 <code>{{ build.id }}</code>
-                                </p>
-                                <div v-if="build.pipelineRevisionId">
-                                    流水线修订
-                                    <code>{{ build.pipelineRevisionId }}</code>
-                                </div>
-                                <div v-if="build.packageVersion">
-                                    锁定的 SPK 版本
-                                    <code>{{ build.packageVersion }}</code>
-                                </div>
-                                <p
-                                    v-if="build.recipeSha256"
-                                    class="source-value"
+                    <div class="version-dialog-body">
+                        <div class="version-controls">
+                            <label class="version-picker">
+                                历史版本
+                                <select
+                                    :value="history.id"
+                                    :disabled="busy"
+                                    @change="selectPackageVersion"
                                 >
-                                    配方 SHA-256
-                                    <code>{{ build.recipeSha256 }}</code>
-                                </p>
-                            </li>
-                        </ul>
-                    </template>
-                    <template v-if="history.sources.length">
-                        <h3>第三方来源</h3>
-                        <ul>
-                            <li
-                                v-for="source in history.sources"
-                                :key="source.sourceUrl"
-                            >
-                                <p class="source-value">
-                                    {{ source.sourceUrl }}
-                                </p>
+                                    <option
+                                        v-for="version in packageVersions"
+                                        :key="version.id"
+                                        :value="version.id"
+                                    >
+                                        {{ version.version }} ·
+                                        {{ version.arch }} ·
+                                        {{ stateLabel(version.state) }}
+                                    </option>
+                                </select>
+                            </label>
+                            <details class="version-publication">
+                                <summary>套件源版本操作</summary>
                                 <p>
-                                    首次导入
+                                    发布目标旧版，再下架较新的版本。套件源提供仍在发布的最高兼容版本，已安装的
+                                    NAS 套件需单独降级。
+                                </p>
+                                <button
+                                    v-if="
+                                        history.state === 'APPROVED' ||
+                                        history.state === 'UNLISTED'
+                                    "
+                                    type="button"
+                                    :disabled="busy"
+                                    @click="publishHistory"
+                                >
+                                    发布此版本
+                                </button>
+                                <button
+                                    v-if="history.state === 'PUBLISHED'"
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="busy"
+                                    @click="unlistHistory"
+                                >
+                                    下架此版本
+                                </button>
+                            </details>
+                        </div>
+                        <p v-if="error" class="error" role="alert">
+                            {{ error }}
+                        </p>
+                        <form
+                            class="version-category"
+                            @submit.prevent="saveCategory"
+                        >
+                            <label
+                                >套件分类<input
+                                    v-model="categoryInput"
+                                    maxlength="40"
+                                    :disabled="busy"
+                            /></label>
+                            <button
+                                type="submit"
+                                class="secondary"
+                                :disabled="busy"
+                            >
+                                保存分类
+                            </button>
+                        </form>
+                        <section
+                            class="version-section"
+                            v-if="history.compatibility"
+                        >
+                            <h3>DSM 兼容声明</h3>
+                            <dl class="version-facts">
+                                <dt>最低 DSM 版本</dt>
+                                <dd>
                                     {{
-                                        new Date(
-                                            source.importedAt,
-                                        ).toLocaleString("zh-CN")
+                                        history.compatibility.minimumDsm ||
+                                        "未声明"
                                     }}
-                                </p>
-                                <p class="source-value">
-                                    MD5 <code>{{ source.md5 }}</code>
-                                </p>
-                                <p class="source-value">
-                                    SHA-256 <code>{{ source.sha256 }}</code>
-                                </p>
-                            </li>
-                        </ul>
-                    </template>
+                                </dd>
+                                <dt>最高 DSM 版本</dt>
+                                <dd>
+                                    {{
+                                        history.compatibility.maximumDsm ||
+                                        "未声明"
+                                    }}
+                                </dd>
+                                <dt v-if="history.compatibility.models">
+                                    指定机型
+                                </dt>
+                                <dd v-if="history.compatibility.models">
+                                    {{ history.compatibility.models }}
+                                </dd>
+                                <dt v-if="history.compatibility.excludedModels">
+                                    排除机型
+                                </dt>
+                                <dd v-if="history.compatibility.excludedModels">
+                                    {{ history.compatibility.excludedModels }}
+                                </dd>
+                                <dt
+                                    v-if="
+                                        history.compatibility
+                                            .excludedArchitectures
+                                    "
+                                >
+                                    排除架构
+                                </dt>
+                                <dd
+                                    v-if="
+                                        history.compatibility
+                                            .excludedArchitectures
+                                    "
+                                >
+                                    {{
+                                        history.compatibility
+                                            .excludedArchitectures
+                                    }}
+                                </dd>
+                                <dt v-if="history.compatibility.maintainer">
+                                    维护者
+                                </dt>
+                                <dd v-if="history.compatibility.maintainer">
+                                    {{ history.compatibility.maintainer }}
+                                </dd>
+                                <dt v-if="history.compatibility.description">
+                                    套件说明
+                                </dt>
+                                <dd v-if="history.compatibility.description">
+                                    {{ history.compatibility.description }}
+                                </dd>
+                            </dl>
+                        </section>
+                        <p v-else>无法读取 DSM 兼容声明。</p>
+                        <div class="version-activity">
+                            <h3>状态变更</h3>
+                            <span>下载请求 {{ history.downloadCount }} 次</span>
+                        </div>
+                        <p v-if="!history.events.length" class="version-empty">
+                            暂无状态变更记录。
+                        </p>
+                        <table v-else class="version-events">
+                            <thead>
+                                <tr>
+                                    <th>状态变更</th>
+                                    <th>操作人</th>
+                                    <th>时间（UTC）</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr
+                                    v-for="(event, index) in history.events"
+                                    :key="index"
+                                >
+                                    <td>
+                                        {{ stateLabel(event.previousState) }} →
+                                        {{ stateLabel(event.newState) }}
+                                    </td>
+                                    <td>{{ event.actor }}</td>
+                                    <td>
+                                        <time :datetime="event.occurredAt">{{
+                                            event.occurredAt
+                                        }}</time>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                        <div
+                            class="version-review"
+                            v-if="
+                                history.state === 'DRAFT' ||
+                                history.state === 'WITHDRAWN'
+                            "
+                        >
+                            <button
+                                type="button"
+                                :disabled="busy"
+                                @click="approveHistory"
+                            >
+                                审核通过
+                            </button>
+                        </div>
+                        <template v-if="history.builds.length">
+                            <h3>构建来源</h3>
+                            <ul>
+                                <li
+                                    v-for="build in history.builds"
+                                    :key="build.id"
+                                >
+                                    <p class="source-value">
+                                        {{ build.repository }} ·
+                                        {{ build.source }}
+                                        {{ build.refName }}
+                                    </p>
+                                    <p class="source-value">
+                                        提交 <code>{{ build.commitSha }}</code>
+                                    </p>
+                                    <p class="source-value">
+                                        构建镜像 <code>{{ build.image }}</code>
+                                    </p>
+                                    <p class="source-value">
+                                        构建任务 <code>{{ build.id }}</code>
+                                    </p>
+                                    <div v-if="build.pipelineRevisionId">
+                                        流水线修订
+                                        <code>{{
+                                            build.pipelineRevisionId
+                                        }}</code>
+                                    </div>
+                                    <div v-if="build.packageVersion">
+                                        锁定的 SPK 版本
+                                        <code>{{ build.packageVersion }}</code>
+                                    </div>
+                                    <p
+                                        v-if="build.recipeSha256"
+                                        class="source-value"
+                                    >
+                                        配方 SHA-256
+                                        <code>{{ build.recipeSha256 }}</code>
+                                    </p>
+                                </li>
+                            </ul>
+                        </template>
+                        <template v-if="history.sources.length">
+                            <h3>第三方来源</h3>
+                            <ul>
+                                <li
+                                    v-for="source in history.sources"
+                                    :key="source.sourceUrl"
+                                >
+                                    <p class="source-value">
+                                        {{ source.sourceUrl }}
+                                    </p>
+                                    <p>
+                                        首次导入
+                                        {{
+                                            new Date(
+                                                source.importedAt,
+                                            ).toLocaleString("zh-CN")
+                                        }}
+                                    </p>
+                                    <p class="source-value">
+                                        MD5 <code>{{ source.md5 }}</code>
+                                    </p>
+                                    <p class="source-value">
+                                        SHA-256 <code>{{ source.sha256 }}</code>
+                                    </p>
+                                </li>
+                            </ul>
+                        </template>
+                    </div>
                 </dialog>
             </template>
         </main>

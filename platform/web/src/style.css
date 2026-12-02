@@ -506,8 +506,7 @@ td small {
 .version-picker {
     display: grid;
     gap: 0.5rem;
-    max-width: 24rem;
-    margin-bottom: 1.25rem;
+    min-width: 0;
 }
 
 .package-table-container {
@@ -526,7 +525,7 @@ td small {
 }
 
 .package-table th:first-child {
-    width: 16%;
+    width: 15%;
 }
 
 .package-table th:nth-child(2) {
@@ -534,7 +533,7 @@ td small {
 }
 
 .package-table th:nth-child(5) {
-    width: 17%;
+    width: 15%;
 }
 
 .package-table th:nth-child(6) {
@@ -542,7 +541,7 @@ td small {
 }
 
 .package-table th:last-child {
-    width: 17%;
+    width: 19%;
 }
 
 .package-table .row-actions {
@@ -559,7 +558,7 @@ td small {
     white-space: pre-line;
 }
 
-@container (max-width: 880px) {
+@container (max-width: 980px) {
     .package-table,
     .package-table tbody {
         display: block;
@@ -607,12 +606,15 @@ td small {
     position: fixed;
     inset: 0;
     margin: auto;
+    padding: 0;
     width: min(44rem, calc(100% - 2rem));
     max-width: calc(100% - 2rem);
     max-height: calc(100dvh - 2rem);
     overflow: auto;
     overflow-wrap: anywhere;
     color: inherit;
+    background: #fff;
+    box-shadow: 0 20px 60px rgb(9 30 37 / 22%);
 }
 
 .version-dialog::backdrop {
@@ -620,13 +622,30 @@ td small {
 }
 
 .version-dialog .section-head {
-    align-items: start;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    align-items: center;
     gap: 12px;
+    margin: 0;
+    padding: 14px clamp(16px, 3vw, 24px);
+    background: #fff;
+    border-bottom: 1px solid var(--admin-border);
 }
 
 .version-dialog .section-head h2 {
     margin: 0;
-    font-size: 1.2rem;
+    font-size: 1.125rem;
+}
+
+.version-dialog-body {
+    padding: 18px clamp(16px, 3vw, 24px) 24px;
+    font-size: 14px;
+}
+
+.version-controls {
+    display: grid;
+    gap: 12px;
 }
 
 .version-category {
@@ -634,20 +653,38 @@ td small {
     flex-wrap: wrap;
     align-items: end;
     gap: 10px;
+    margin-block: 18px;
 }
 
 .version-category label {
-    flex: 1 1 16rem;
-    max-width: 24rem;
+    display: grid;
+    gap: 6px;
+    flex: 1 1 12rem;
+    max-width: 22rem;
+    min-width: 0;
+}
+
+.version-section {
+    padding: 16px;
+    border: 1px solid var(--admin-border);
+    border-radius: 8px;
+}
+
+.version-dialog-body h3 {
+    margin: 0 0 10px;
+    font-size: 15px;
 }
 
 .version-facts {
     display: grid;
-    grid-template-columns: minmax(7rem, 11rem) minmax(0, 1fr);
-    gap: 8px 14px;
+    grid-template-columns: minmax(6.5rem, 10rem) minmax(0, 1fr);
+    gap: 9px 12px;
+    margin: 0;
 }
 
-.version-facts dt {
+.version-facts dt,
+.version-activity span,
+.version-empty {
     color: #546d76;
 }
 
@@ -656,13 +693,44 @@ td small {
 }
 
 .version-publication {
-    margin: 1rem 0;
-    padding: 0.75rem;
+    padding: 10px 12px;
     background: #f3f8f8;
-    border-radius: 0.5rem;
+    border-radius: 8px;
 }
 
 .version-publication summary {
     cursor: pointer;
     font-weight: 650;
+}
+
+.version-activity {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin-top: 18px;
+}
+
+.version-activity h3,
+.version-empty,
+.version-events {
+    margin: 0;
+}
+
+.version-events {
+    display: table;
+    table-layout: fixed;
+}
+
+.version-events :is(th, td) {
+    padding: 8px;
+}
+
+.version-review {
+    display: flex;
+    justify-content: flex-end;
+    border-top: 1px solid var(--admin-border);
+    margin-top: 18px;
+    padding-top: 14px;
 }
