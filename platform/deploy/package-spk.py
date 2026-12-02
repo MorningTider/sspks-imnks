@@ -3,10 +3,13 @@
 
 import argparse
 import gzip
+import io
 import shutil
 import tarfile
 import tempfile
 from pathlib import Path
+
+DEFAULT_PRIVILEGE = b'{"defaults":{"run-as":"package"}}\n'
 
 PACKAGE_ENTRIES = ("INFO", "scripts", "conf", "PACKAGE_ICON.PNG", "PACKAGE_ICON_256.PNG")
 
@@ -62,6 +65,10 @@ def package_spk(payload, metadata, destination):
                 entry = metadata / name
                 if entry.exists():
                     package.add(entry, arcname=name, filter=normalize_entry)
+            if not (metadata / "conf" / "privilege").exists():
+                privilege = tarfile.TarInfo("conf/privilege")
+                privilege.size = len(DEFAULT_PRIVILEGE)
+                package.addfile(normalize_entry(privilege), io.BytesIO(DEFAULT_PRIVILEGE))
 
         with destination.open("xb") as output, spk.open("rb") as source:
             shutil.copyfileobj(source, output)
