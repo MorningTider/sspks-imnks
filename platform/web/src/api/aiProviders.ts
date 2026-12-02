@@ -1,0 +1,41 @@
+import { request } from "./request";
+
+export interface AiProvider {
+    name: string;
+    baseUrl: string;
+    model: string;
+    timeoutSeconds: number;
+    enabled: boolean;
+    credentialConfigured: boolean;
+}
+
+export type AiProviderSettings = Pick<
+    AiProvider,
+    "baseUrl" | "model" | "timeoutSeconds" | "enabled"
+> & { apiKey?: string };
+
+interface ModelAvailability {
+    model: string;
+    available: boolean;
+}
+
+const path = "/api/admin/ai/providers";
+
+export function listAiProviders() {
+    return request<AiProvider[]>(path);
+}
+
+export function saveAiProvider(name: string, settings: AiProviderSettings) {
+    return request<AiProvider>(path + "/" + encodeURIComponent(name), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(settings),
+    });
+}
+
+export function checkAiProvider(name: string) {
+    return request<ModelAvailability>(
+        path + "/" + encodeURIComponent(name) + "/check",
+        { method: "POST" },
+    );
+}

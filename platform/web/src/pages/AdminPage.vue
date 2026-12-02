@@ -1,6 +1,7 @@
 <script setup>
 import { ref, onMounted } from "vue";
 import { request } from "../api/request";
+import AiProviderSettings from "../components/AiProviderSettings.vue";
 import UpstreamPreview from "../components/UpstreamPreview.vue";
 
 const user = ref(null),
@@ -13,6 +14,15 @@ const user = ref(null),
 const fileInput = ref(null);
 const uploadResults = ref([]);
 const history = ref(null);
+const section = ref("packages");
+
+function showPackages() {
+    section.value = "packages";
+}
+
+function showAiSettings() {
+    section.value = "ai";
+}
 
 function showHistory(item) {
     run(async () => {
@@ -143,15 +153,34 @@ function stateLabel(state) {
         <aside>
             <div class="brand">SPK<span>工作台</span></div>
             <p>构建 · 管理 · 分发</p>
-            <nav>套件管理</nav>
+            <nav v-if="user" aria-label="管理功能">
+                <button
+                    type="button"
+                    class="secondary"
+                    :aria-current="section === 'packages' ? 'page' : undefined"
+                    @click="showPackages"
+                >
+                    套件管理
+                </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    :aria-current="section === 'ai' ? 'page' : undefined"
+                    @click="showAiSettings"
+                >
+                    AI 配置
+                </button>
+            </nav>
             <small>目标机型 DS920+<br />DSM 版本待配置</small>
         </aside>
         <main>
             <header>
                 <div>
                     <label>PACKAGE REGISTRY</label>
-                    <h1>套件管理</h1>
-                    <p>将验证过的应用发布到你的私人套件源。</p>
+                    <h1>{{ section === "ai" ? "AI 配置" : "套件管理" }}</h1>
+                    <p v-if="section === 'packages'">
+                        将验证过的应用发布到你的私人套件源。
+                    </p>
                 </div>
                 <a href="#">返回套件目录</a>
             </header>
@@ -169,6 +198,7 @@ function stateLabel(state) {
                         autocomplete="current-password" /></label
                 ><button :disabled="busy">登录工作台</button>
             </form>
+            <AiProviderSettings v-else-if="section === 'ai'" />
             <template v-else
                 ><section class="card uploader">
                     <div>

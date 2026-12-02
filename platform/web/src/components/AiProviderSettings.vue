@@ -1,0 +1,251 @@
+<script setup lang="ts">
+import { onMounted, ref } from "vue";
+import {
+    checkAiProvider,
+    listAiProviders,
+    saveAiProvider,
+    type AiProvider,
+    type AiProviderSettings,
+} from "../api/aiProviders";
+
+interface ProviderForm extends AiProviderSettings {
+    name: string;
+    apiKey: string;
+}
+
+const providers = ref<AiProvider[]>([]);
+const form = ref<ProviderForm>(newForm());
+const editing = ref(false);
+const busy = ref(false);
+const error = ref("");
+const notice = ref("");
+
+function newForm(): ProviderForm {
+    return {
+        name: "",
+        baseUrl: "",
+        model: "",
+        timeoutSeconds: 10,
+        enabled: true,
+        apiKey: "",
+    };
+}
+
+function resetForm() {
+    editing.value = false;
+    form.value = newForm();
+}
+
+function edit(provider: AiProvider) {
+    editing.value = true;
+    form.value = {
+        name: provider.name,
+        baseUrl: provider.baseUrl,
+        model: provider.model,
+        timeoutSeconds: provider.timeoutSeconds,
+        enabled: provider.enabled,
+        apiKey: "",
+    };
+    error.value = "";
+    notice.value = "";
+}
+
+async function run(operation: () => Promise<void>) {
+    if (busy.value) return;
+    busy.value = true;
+    error.value = "";
+    notice.value = "";
+    try {
+        await operation();
+    } catch (failure) {
+        error.value = failure instanceof Error ? failure.message : "操作失败";
+    } finally {
+        busy.value = false;
+    }
+}
+
+async function refresh() {
+    providers.value = (await listAiProviders()) ?? [];
+}
+
+function save() {
+    return run(async () => {
+        const { name, baseUrl, model, timeoutSeconds, enabled, apiKey } =
+            form.value;
+        if (
+            !editing.value &&
+            providers.value.some((provider) => provider.name === name)
+        ) {
+            throw new Error("服务名称已存在，请从列表编辑该服务。");
+        }
+        const saved = await saveAiProvider(name, {
+            baseUrl,
+            model,
+            timeoutSeconds,
+            enabled,
+            apiKey: apiKey || undefined,
+        });
+        form.value.apiKey = "";
+        if (saved) edit(saved);
+        await refresh();
+        notice.value = "配置已保存。";
+    });
+}
+
+function check(provider: AiProvider) {
+    return run(async () => {
+        const result = await checkAiProvider(provider.name);
+        if (!result) throw new Error("未收到模型检查结果。");
+        notice.value = result.available
+            ? `${provider.name} 可用，已找到模型 ${result.model}。`
+            : `${provider.name} 已连接，列表中未找到模型 ${result.model}。`;
+    });
+}
+
+onMounted(() => run(refresh));
+</script>
+
+<template>
+    <section class="card">
+        <div class="section-head">
+            <h2>AI 服务</h2>
+            <button
+                type="button"
+                class="secondary"
+                :disabled="busy"
+                @click="resetForm"
+            >
+                新增服务
+            </button>
+        </div>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
+        <p v-if="notice" role="status">{{ notice }}</p>
+        <p v-if="busy" role="status">正在处理…</p>
+        <p v-if="!providers.length && !busy" class="empty">暂无 AI 服务。</p>
+        <div v-if="providers.length" class="provider-list">
+            <table>
+                <thead>
+                    <tr>
+                        <th>名称</th>
+                        <th>模型</th>
+                        <th>状态</th>
+                        <th>操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="provider in providers" :key="provider.name">
+                        <td>{{ provider.name }}</td>
+                        <td>{{ provider.model }}</td>
+                        <td>
+                            {{ provider.enabled ? "已启用" : "已停用" }} ·
+                            {{
+                                provider.credentialConfigured
+                                    ? "已配置凭证"
+                                    : "无凭证"
+                            }}
+                        </td>
+                        <td class="provider-actions">
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="busy"
+                                @click="edit(provider)"
+                            >
+                                编辑
+                            </button>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="
+                                    busy ||
+                                    !provider.enabled ||
+                                    !provider.credentialConfigured
+                                "
+                                @click="check(provider)"
+                            >
+                                检查连接
+                            </button>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+    <form class="card provider-form" @submit.prevent="save">
+        <h2>{{ editing ? "编辑服务" : "新增服务" }}</h2>
+        <fieldset :disabled="busy">
+            <label
+                >服务名称<input
+                    v-model.trim="form.name"
+                    required
+                    maxlength="80"
+                    :readonly="editing"
+            /></label>
+            <label
+                >HTTPS 服务地址<input
+                    v-model.trim="form.baseUrl"
+                    type="url"
+                    required
+                    maxlength="512"
+                    placeholder="https://api.deepseek.com"
+            /></label>
+            <label
+                >模型 ID<input
+                    v-model.trim="form.model"
+                    required
+                    maxlength="160"
+            /></label>
+            <label
+                >超时（秒）<input
+                    v-model.number="form.timeoutSeconds"
+                    type="number"
+                    required
+                    min="1"
+                    max="30"
+            /></label>
+            <label
+                >API Key<input
+                    v-model="form.apiKey"
+                    type="password"
+                    autocomplete="new-password"
+                    maxlength="1024"
+                    :placeholder="editing ? '留空保留现有凭证' : ''"
+            /></label>
+            <label class="enabled"
+                ><input
+                    v-model="form.enabled"
+                    type="checkbox"
+                />启用此服务</label
+            >
+            <button type="submit">保存配置</button>
+        </fieldset>
+    </form>
+</template>
+
+<style scoped>
+.provider-list {
+    overflow-x: auto;
+}
+.provider-actions button {
+    margin: 2px 6px 2px 0;
+}
+.provider-form fieldset {
+    display: grid;
+    gap: 12px;
+    max-width: 38rem;
+    border: 0;
+    padding: 0;
+    margin: 0;
+}
+.provider-form label {
+    display: grid;
+    gap: 5px;
+}
+.provider-form .enabled {
+    display: flex;
+    align-items: center;
+}
+.provider-form button {
+    justify-self: start;
+}
+</style>
