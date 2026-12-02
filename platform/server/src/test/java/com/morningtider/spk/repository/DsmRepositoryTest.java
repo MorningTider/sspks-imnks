@@ -55,6 +55,36 @@ class DsmRepositoryTest {
     }
 
     @Test
+    void offersOlderCompatiblePackageUntilMinimumDsmBuildIsReached() throws Exception {
+        SpkArtifactDto previous = artifact("previous", "1.0-1", "7.0-40000");
+        SpkArtifactDto update = artifact("update", "1.0-2", "7.2.1-69057");
+        MockMvc catalog = mvc(store(List.of(update, previous)));
+
+        catalog
+            .perform(get("/repository")
+                    .param("unique", "synology_geminilake_920+")
+                    .param("arch", "geminilake")
+                    .param("major", "7")
+                    .param("minor", "2")
+                    .param("build", "69056"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.packages.length()").value(1))
+            .andExpect(jsonPath("$.packages[0].version").value("1.0-1"))
+            .andExpect(jsonPath("$.packages[0].link").value("https://spk.example/downloads/previous.spk"));
+        catalog
+            .perform(get("/repository")
+                    .param("unique", "synology_geminilake_920+")
+                    .param("arch", "geminilake")
+                    .param("major", "7")
+                    .param("minor", "2")
+                    .param("build", "69057"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.packages.length()").value(1))
+            .andExpect(jsonPath("$.packages[0].version").value("1.0-2"))
+            .andExpect(jsonPath("$.packages[0].link").value("https://spk.example/downloads/update.spk"));
+    }
+
+    @Test
     void returnsEmptyDirectoryForOtherModels() throws Exception {
         mvc(store(List.of()))
             .perform(get("/repository")
