@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.source.mapper.ExternalImportMapper">
+    <select id="listByArtifact" resultType="com.morningtider.spk.source.entity.ExternalImportDo">
+        SELECT source_url AS sourceUrl, md5, sha256, imported_at AS importedAt
+        FROM spk_external_imports
+        WHERE artifact_id = #{artifactId}
+        ORDER BY imported_at DESC, id DESC
+        LIMIT 100
+    </select>
+</mapper>

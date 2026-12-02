@@ -3,22 +3,30 @@ package com.morningtider.spk.source.service.impl;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.SpkInspector;
+import com.morningtider.spk.source.dto.ExternalImportDto;
 import com.morningtider.spk.source.dto.ExternalPackageDto;
+import com.morningtider.spk.source.entity.ExternalImportDo;
 import com.morningtider.spk.source.exception.ExternalSourceErrorCode;
 import com.morningtider.spk.source.exception.ExternalSourceException;
+import com.morningtider.spk.source.mapper.ExternalImportMapper;
 import com.morningtider.spk.source.service.ExternalCatalogService;
 import com.morningtider.spk.source.service.ExternalImportService;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
 /**
@@ -32,6 +40,9 @@ public class ExternalImportServiceImpl implements ExternalImportService {
 
     @Resource
     private PackageStore packageStore;
+
+    @Resource
+    private ExternalImportMapper externalImportMapper;
 
     @Override
     public SpkArtifactDto importPackage(InputStream catalog,
@@ -81,7 +92,42 @@ public class ExternalImportServiceImpl implements ExternalImportService {
             !selected.version().equals(metadata.get("version"))) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_MISMATCH);
         }
-        return packageStore.importFile(temporary,
+        SpkArtifactDto artifact = packageStore.importFile(temporary,
             HexFormat.of().formatHex(sha256.digest()));
+        recordSource(selected, artifact);
+        return artifact;
+    }
+
+    @Override
+    public List<ExternalImportDto> listSources(String artifactId) {
+        return externalImportMapper
+            .listByArtifact(artifactId)
+            .stream()
+            .map(source ->
+                new ExternalImportDto(source.getSourceUrl(),
+                    source.getMd5(),
+                    source.getSha256(),
+                    source.getImportedAt()))
+            .toList();
+    }
+
+    private void recordSource(ExternalPackageDto selected,
+        SpkArtifactDto artifact) {
+        String sourceUrl = selected.downloadUrl().split("[?]", 2)[0];
+        String identity = artifact.getId() + "\n" + sourceUrl;
+        ExternalImportDo source = new ExternalImportDo();
+        source.setId(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
+        source.setArtifactId(artifact.getId());
+        source.setSourceUrl(sourceUrl);
+        source.setMd5(selected.md5().toLowerCase(Locale.ROOT));
+        source.setSha256(artifact.getSha256());
+        source.setImportedAt(Instant.now().toEpochMilli());
+        try {
+            externalImportMapper.insert(source);
+        } catch (DataAccessException exception) {
+            if (externalImportMapper.selectById(source.getId()) == null) {
+                throw exception;
+            }
+        }
     }
 }

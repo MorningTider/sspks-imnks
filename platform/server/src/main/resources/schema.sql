@@ -103,3 +103,12 @@ CREATE TABLE IF NOT EXISTS spk_account_audit (
     action VARCHAR(24) NOT NULL,
     occurred_at BIGINT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS spk_external_imports (
+    id VARCHAR(36) PRIMARY KEY,
+    artifact_id VARCHAR(36) NOT NULL,
+    source_url VARCHAR(2048) NOT NULL,
+    md5 VARCHAR(32) NOT NULL,
+    sha256 VARCHAR(64) NOT NULL,
+    imported_at BIGINT NOT NULL
+);

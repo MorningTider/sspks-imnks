@@ -32,3 +32,16 @@ export function importExternalPackage(
         body: form,
     });
 }
+
+interface ExternalImport {
+    sourceUrl: string;
+    md5: string;
+    sha256: string;
+    importedAt: number;
+}
+
+export function getExternalImportSources(artifactId: string) {
+    return request<ExternalImport[]>(
+        "/api/admin/sources/artifacts/" + encodeURIComponent(artifactId),
+    );
+}

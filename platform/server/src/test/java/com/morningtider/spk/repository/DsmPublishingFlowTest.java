@@ -581,7 +581,7 @@ class DsmPublishingFlowTest {
         String digest = HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(bytes));
         String catalog = """
         {"packages":[{"package":"demo","version":"12.0-1","size":%d,
-         "link":"https://packages.example/demo.spk","md5":"%s"}]}
+         "link":"https://packages.example/demo.spk?signature=fixture","md5":"%s"}]}
         """.formatted(bytes.length, digest);
         MockHttpSession session = login();
         Cookie token = csrfCookie();
@@ -604,17 +604,33 @@ class DsmPublishingFlowTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("0060003"));
         }
-        mvc.perform(multipart("/api/admin/sources/import")
-                .file(file)
-                .file(new MockMultipartFile("catalog",
-                        catalog.getBytes(StandardCharsets.UTF_8)))
-                .param("index", "0")
-                .session(session)
-                .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue()))
+        MockHttpServletRequestBuilder upload = multipart("/api/admin/sources/import")
+            .file(file)
+            .file(new MockMultipartFile("catalog",
+                    catalog.getBytes(StandardCharsets.UTF_8)))
+            .param("index", "0")
+            .session(session)
+            .cookie(token)
+            .header("X-XSRF-TOKEN", token.getValue());
+        MvcResult imported = mvc
+            .perform(upload)
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.version").value("12.0-1"))
-            .andExpect(jsonPath("$.data.state").value("DRAFT"));
+            .andExpect(jsonPath("$.data.state").value("DRAFT"))
+            .andReturn();
+        JsonNode artifact = objectMapper
+            .readTree(imported.getResponse().getContentAsString())
+            .path("data");
+        mvc.perform(upload).andExpect(jsonPath("$.data.id").value(artifact.path("id").asText()));
+        String sourcesPath =
+            "/api/admin/sources/artifacts/" + artifact.path("id").asText();
+        mvc.perform(get(sourcesPath)).andExpect(status().isUnauthorized());
+        mvc.perform(get(sourcesPath).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(1))
+            .andExpect(jsonPath("$.data[0].sourceUrl").value("https://packages.example/demo.spk"))
+            .andExpect(jsonPath("$.data[0].md5").value(digest))
+            .andExpect(jsonPath("$.data[0].sha256").value(artifact.path("sha256").asText()));
     }
 
     private void checkSavedCandidate(String path,

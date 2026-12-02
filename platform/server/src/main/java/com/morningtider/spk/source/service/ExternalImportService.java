@@ -1,7 +1,9 @@
 package com.morningtider.spk.source.service;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.source.dto.ExternalImportDto;
 import java.io.InputStream;
+import java.util.List;
 
 /**
  * 按第三方目录声明验证并保存安装包。
@@ -19,4 +21,12 @@ public interface ExternalImportService {
     SpkArtifactDto importPackage(InputStream catalog,
         int index,
         InputStream spk) throws Exception;
+
+    /**
+     * 查询指定安装包的第三方来源记录。
+     *
+     * @param artifactId 安装包记录标识
+     * @return 最近的来源记录
+     */
+    List<ExternalImportDto> listSources(String artifactId);
 }

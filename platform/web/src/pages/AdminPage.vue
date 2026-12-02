@@ -2,6 +2,7 @@
 import { ref, onMounted } from "vue";
 import { request } from "../api/request";
 import { getAdminSetup, logoutAccount } from "../api/adminAccount";
+import { getExternalImportSources } from "../api/externalSources";
 import AccountAuditPanel from "../components/AccountAuditPanel.vue";
 import AccountRegistrationForm from "../components/AccountRegistrationForm.vue";
 import AdminPasswordForm from "../components/AdminPasswordForm.vue";
@@ -98,15 +99,19 @@ function logout() {
 function showHistory(item) {
     run(async () => {
         history.value = null;
-        const events = await request(
-            "/api/admin/packages/" +
-                encodeURIComponent(item.id) +
-                "/publication-history",
-        );
+        const [events, sources] = await Promise.all([
+            request(
+                "/api/admin/packages/" +
+                    encodeURIComponent(item.id) +
+                    "/publication-history",
+            ),
+            getExternalImportSources(item.id),
+        ]);
         history.value = {
             name: item.display_name || item.package_id,
             version: item.version,
             events: events ?? [],
+            sources: sources ?? [],
         };
     });
 }
@@ -449,7 +454,7 @@ function stateLabel(state) {
                                         :disabled="busy"
                                         @click="showHistory(item)"
                                     >
-                                        发布记录
+                                        套件记录
                                     </button>
                                 </td>
                             </tr>
@@ -463,7 +468,7 @@ function stateLabel(state) {
                 >
                     <div class="section-head">
                         <h2 id="history-title">
-                            {{ history.name }} {{ history.version }} 的发布记录
+                            {{ history.name }} {{ history.version }} 的套件记录
                         </h2>
                         <button
                             type="button"
@@ -500,6 +505,33 @@ function stateLabel(state) {
                             </tr>
                         </tbody>
                     </table>
+                    <template v-if="history.sources.length">
+                        <h3>第三方来源</h3>
+                        <ul>
+                            <li
+                                v-for="source in history.sources"
+                                :key="source.sourceUrl"
+                            >
+                                <p class="source-value">
+                                    {{ source.sourceUrl }}
+                                </p>
+                                <p>
+                                    首次导入
+                                    {{
+                                        new Date(
+                                            source.importedAt,
+                                        ).toLocaleString("zh-CN")
+                                    }}
+                                </p>
+                                <p class="source-value">
+                                    MD5 <code>{{ source.md5 }}</code>
+                                </p>
+                                <p class="source-value">
+                                    SHA-256 <code>{{ source.sha256 }}</code>
+                                </p>
+                            </li>
+                        </ul>
+                    </template>
                 </section>
                 <UpstreamPreview @imported="run(refresh)" />
             </template>
@@ -508,6 +540,9 @@ function stateLabel(state) {
 </template>
 
 <style scoped>
+.source-value {
+    overflow-wrap: anywhere;
+}
 .history-button {
     margin-left: 10px;
 }
