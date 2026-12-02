@@ -27,6 +27,14 @@ public interface BuildTaskService {
     List<BuildTaskDto> recent();
 
     /**
+     * 查询指定安装包的构建来源。
+     *
+     * @param artifactId 安装包标识
+     * @return 产出该安装包的成功构建任务
+     */
+    List<BuildTaskDto> findByArtifact(String artifactId);
+
+    /**
      * 领取最早的排队任务，回收已过期的运行租约。
      *
      * @return 构建任务及租约，队列为空时返回空

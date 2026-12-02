@@ -101,6 +101,15 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     }
 
     @Override
+    public List<BuildTaskDto> findByArtifact(String artifactId) {
+        return buildTaskMapper
+            .findByArtifact(artifactId)
+            .stream()
+            .map(BuildTaskDto::from)
+            .toList();
+    }
+
+    @Override
     public BuildClaimDto claim() {
         long now = Instant.now().toEpochMilli();
         buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)

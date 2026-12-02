@@ -575,16 +575,28 @@ class DsmPublishingFlowTest {
                 .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0040003"));
-        mvc.perform(multipart(finish)
-                .file(new MockMultipartFile("file",
-                        "build.spk",
-                        "application/octet-stream",
-                        spk("9.0-1")))
-                .param("leaseId", leaseId)
-                .with(httpBasic("spk-worker", workerPassword)))
+        MvcResult finished = mvc
+            .perform(multipart(finish)
+                    .file(new MockMultipartFile("file",
+                            "build.spk",
+                            "application/octet-stream",
+                            spk("9.0-1")))
+                    .param("leaseId", leaseId)
+                    .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("SUCCEEDED"))
-            .andExpect(jsonPath("$.data.artifactId").isNotEmpty());
+            .andExpect(jsonPath("$.data.artifactId").isNotEmpty())
+            .andReturn();
+        String artifactId = JsonPath.read(finished.getResponse().getContentAsString(),
+            "$.data.artifactId");
+        String origins = path + "/artifacts/" + artifactId;
+        mvc.perform(get(origins)).andExpect(status().isUnauthorized());
+        mvc.perform(get(origins).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(1))
+            .andExpect(jsonPath("$.data[0].id").value(firstId))
+            .andExpect(jsonPath("$.data[0].commitSha").value(commit))
+            .andExpect(jsonPath("$.data[0].image").value(image));
         mvc.perform(post(path + "/" + firstId + "/retry")
                 .session(session)
                 .cookie(token)

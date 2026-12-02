@@ -2,6 +2,7 @@
 import { ref, onMounted } from "vue";
 import { request } from "../api/request";
 import { getAdminSetup, logoutAccount } from "../api/adminAccount";
+import { listArtifactBuilds } from "../api/buildTasks";
 import { getExternalImportSources } from "../api/externalSources";
 import AccountAuditPanel from "../components/AccountAuditPanel.vue";
 import AccountRegistrationForm from "../components/AccountRegistrationForm.vue";
@@ -107,24 +108,26 @@ function logout() {
 function showHistory(item) {
     run(async () => {
         history.value = null;
-        const [events, sources, downloads, compatibility] = await Promise.all([
-            request(
-                "/api/admin/packages/" +
-                    encodeURIComponent(item.id) +
-                    "/publication-history",
-            ),
-            getExternalImportSources(item.id),
-            request(
-                "/api/admin/packages/" +
-                    encodeURIComponent(item.id) +
-                    "/download-statistics",
-            ),
-            request(
-                "/api/admin/packages/" +
-                    encodeURIComponent(item.id) +
-                    "/compatibility",
-            ).catch(() => null),
-        ]);
+        const [events, sources, downloads, compatibility, builds] =
+            await Promise.all([
+                request(
+                    "/api/admin/packages/" +
+                        encodeURIComponent(item.id) +
+                        "/publication-history",
+                ),
+                getExternalImportSources(item.id),
+                request(
+                    "/api/admin/packages/" +
+                        encodeURIComponent(item.id) +
+                        "/download-statistics",
+                ),
+                request(
+                    "/api/admin/packages/" +
+                        encodeURIComponent(item.id) +
+                        "/compatibility",
+                ).catch(() => null),
+                listArtifactBuilds(item.id),
+            ]);
         categoryInput.value = item.category ?? "";
         history.value = {
             id: item.id,
@@ -136,6 +139,7 @@ function showHistory(item) {
             sources: sources ?? [],
             downloadCount: downloads.count,
             compatibility,
+            builds: builds ?? [],
         };
     });
 }
@@ -723,6 +727,26 @@ function stateLabel(state) {
                             </tr>
                         </tbody>
                     </table>
+                    <template v-if="history.builds.length">
+                        <h3>构建来源</h3>
+                        <ul>
+                            <li v-for="build in history.builds" :key="build.id">
+                                <p class="source-value">
+                                    {{ build.repository }} · {{ build.source }}
+                                    {{ build.refName }}
+                                </p>
+                                <p class="source-value">
+                                    提交 <code>{{ build.commitSha }}</code>
+                                </p>
+                                <p class="source-value">
+                                    构建镜像 <code>{{ build.image }}</code>
+                                </p>
+                                <p class="source-value">
+                                    构建任务 <code>{{ build.id }}</code>
+                                </p>
+                            </li>
+                        </ul>
+                    </template>
                     <template v-if="history.sources.length">
                         <h3>第三方来源</h3>
                         <ul>

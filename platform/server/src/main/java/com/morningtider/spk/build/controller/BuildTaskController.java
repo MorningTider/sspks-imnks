@@ -48,6 +48,21 @@ public class BuildTaskController {
     }
 
     /**
+     * 查询产出指定安装包的任务来源。
+     *
+     * @param artifactId 安装包标识
+     * @return 成功构建的固定输入快照
+     */
+    @GetMapping("/artifacts/{artifactId}")
+    public Result<List<BuildTaskVo>> artifactBuilds(@PathVariable String artifactId) {
+        return ResultUtils.success(buildTaskService
+                .findByArtifact(artifactId)
+                .stream()
+                .map(BuildTaskVo::from)
+                .toList());
+    }
+
+    /**
      * 重新排队一个失败、超时或已取消的任务。
      *
      * @param id 构建任务标识

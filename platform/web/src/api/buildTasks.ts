@@ -6,6 +6,7 @@ export type BuildState =
 export interface BuildTask {
     id: string;
     repository: string;
+    source: string;
     refName: string;
     commitSha: string;
     image: string;
@@ -28,6 +29,12 @@ const projectsPath = "/api/admin/upstream/projects";
 
 export function listBuildTasks() {
     return request<BuildTask[]>(buildsPath);
+}
+
+export function listArtifactBuilds(artifactId: string) {
+    return request<BuildTask[]>(
+        buildsPath + "/artifacts/" + encodeURIComponent(artifactId),
+    );
 }
 
 export function listBuildProjects() {
