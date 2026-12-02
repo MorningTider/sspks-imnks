@@ -19,7 +19,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.UUID;
-import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
 /**
@@ -95,8 +95,11 @@ public class UpstreamAssetImportServiceImpl
         imported.setImportedAt(Instant.now().toString());
         try {
             upstreamImportMapper.insert(imported);
-        } catch (DuplicateKeyException exception) {
-            // 重试或并发导入同一附件时保留首次来源记录。
+        } catch (DataAccessException exception) {
+            // SQLite 的唯一键冲突也可能被归类为未分类 SQL 异常。
+            if (upstreamImportMapper.selectById(imported.getId()) == null) {
+                throw exception;
+            }
         }
     }
 }

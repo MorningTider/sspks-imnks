@@ -52,6 +52,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestExecutionListeners;
 import org.springframework.test.context.support.DependencyInjectionTestExecutionListener;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -538,14 +539,14 @@ class DsmPublishingFlowTest {
         RestClient.Builder builder = RestClient.builder().baseUrl(
             "https://api.github.com"
         );
-        MockRestServiceServer upstream = MockRestServiceServer.bindTo(
-            builder
-        ).build();
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder)
+            .ignoreExpectOrder(true)
+            .build();
         upstream
-            .expect(requestTo(api + "/releases/latest"))
+            .expect(ExpectedCount.twice(), requestTo(api + "/releases/latest"))
             .andRespond(withSuccess(release, MediaType.APPLICATION_JSON));
         upstream
-            .expect(requestTo(api + "/git/ref/tags/v2"))
+            .expect(ExpectedCount.twice(), requestTo(api + "/git/ref/tags/v2"))
             .andRespond(
                 withSuccess(
                     "{\"object\":{\"type\":\"commit\",\"sha\":\"" +
@@ -596,6 +597,16 @@ class DsmPublishingFlowTest {
                 response.getResponse().getContentAsString(),
                 "$.data.id"
             );
+            mvc.perform(
+                post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(requestBody)
+            )
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(artifactId));
             UpstreamImportDo imported = upstreamImportMapper.selectOne(
                 Wrappers.lambdaQuery(UpstreamImportDo.class).eq(
                     UpstreamImportDo::getArtifactId,
