@@ -225,6 +225,14 @@ onMounted(refreshView);
                     maxlength="512"
                     placeholder="镜像@sha256:… 或 sha256:…"
             /></label>
+            <label v-if="!legacy"
+                >套件版本
+                <input
+                    v-model.trim="packageVersion"
+                    maxlength="64"
+                    placeholder="留空使用 INFO 中的版本"
+                />
+            </label>
             <button
                 type="submit"
                 :disabled="!commit || (legacy ? !image : !revision?.approvedBy)"
@@ -314,14 +322,6 @@ onMounted(refreshView);
                         maxlength="16384"
                         rows="5"
                     ></textarea>
-                </label>
-                <label v-if="!legacy"
-                    >套件版本
-                    <input
-                        v-model.trim="packageVersion"
-                        maxlength="64"
-                        placeholder="留空使用 INFO 中的版本"
-                    />
                 </label>
                 <button type="submit">保存新草稿</button>
             </fieldset>
