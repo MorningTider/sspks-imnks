@@ -2,6 +2,7 @@ package com.morningtider.spk.repository;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
@@ -20,7 +21,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.jayway.jsonpath.JsonPath;
+import com.morningtider.spk.ai.entity.AiProviderDo;
 import com.morningtider.spk.ai.mapper.AiProviderMapper;
+import com.morningtider.spk.ai.service.impl.AiProviderServiceImpl;
+import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
@@ -100,6 +104,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private AiProviderMapper aiProviderMapper;
+
+    @Resource
+    private AiProviderServiceImpl aiProviderService;
 
     @DynamicPropertySource
     static void configureStorage(DynamicPropertyRegistry registry) {
@@ -607,6 +614,38 @@ class DsmPublishingFlowTest {
         )
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0050006"));
+    }
+
+    @Test
+    void rejectsStaleAiProviderUpdatesAfterAnotherSave() {
+        AiProviderDo previous = new AiProviderDo();
+        previous.setName("Z Concurrency Fixture");
+        previous.setBaseUrl("https://models.example");
+        previous.setModel("initial");
+        previous.setTimeoutSeconds(10);
+        previous.setEnabled(true);
+        aiProviderMapper.insert(previous);
+
+        AiProviderDo attempted = aiProviderMapper.selectById(
+            previous.getName()
+        );
+        attempted.setBaseUrl("https://other.example");
+        AiProviderDo updated = aiProviderMapper.selectById(previous.getName());
+        updated.setEncryptedKey("ciphertext-fixture");
+        aiProviderMapper.updateById(updated);
+
+        ServiceException conflict = assertThrows(ServiceException.class, () ->
+            ReflectionTestUtils.invokeMethod(
+                aiProviderService,
+                "updateProvider",
+                previous,
+                attempted
+            )
+        );
+        assertEquals("0050008", conflict.getErrorCode());
+        AiProviderDo stored = aiProviderMapper.selectById(previous.getName());
+        assertEquals("https://models.example", stored.getBaseUrl());
+        assertEquals("ciphertext-fixture", stored.getEncryptedKey());
     }
 
     private void checkSavedCandidate(
