@@ -27,7 +27,7 @@ JDK 21、Maven，Spring Boot 3.5.16；Vue 3 + Vite。现有 PHP 站继续保留�
 
 在 `platform` 目录创建权限为 0600 的 `.env`，设置 `SPK_ADMIN_SETUP_TOKEN` 和 `SPK_PUBLIC_BASE_URL`。运行 `docker compose up -d --build`，用 `docker compose ps` 检查状态。容器内置前端和 API，默认仅绑定宿主机的 `127.0.0.1:8090`。对 NAS 提供服务时，在 HTTPS 反向代理中将独立站点转发到该端口，套件源为公开站点的 `/repository`。
 
-SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷备份时先停止平台容器，再备份该卷。升级前保留当前镜像和数据卷备份，回退时恢复对应版本。
+SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷备份时先停止平台容器，再备份该卷。升级前保留当前镜像和数据卷备份。恢复时先解包到独立空卷，使用原镜像启动，再核对账号、发布记录、DSM 目录和下载文件摘要，最后切换。
 
 ## Java 21 与 systemd 部署
 
