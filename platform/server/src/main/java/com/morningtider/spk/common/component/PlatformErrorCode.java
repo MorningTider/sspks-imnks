@@ -131,6 +131,11 @@ public enum PlatformErrorCode implements ServiceCode {
         HttpStatus.BAD_REQUEST,
         "修改服务地址时，请同时填写新地址的 API Key"
     ),
+    AI_CONFIG_CONFLICT(
+        "0050008",
+        HttpStatus.CONFLICT,
+        "AI 服务配置已变化，请刷新后重试"
+    ),
     ACCESS_DENIED("403", HttpStatus.FORBIDDEN, "没有访问权限"),
     INTERNAL_ERROR("500", HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

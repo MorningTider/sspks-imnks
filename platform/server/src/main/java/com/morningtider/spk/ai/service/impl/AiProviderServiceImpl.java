@@ -1,5 +1,6 @@
 package com.morningtider.spk.ai.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -21,6 +22,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.stream.StreamSupport;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.security.crypto.encrypt.Encryptors;
 import org.springframework.security.crypto.encrypt.TextEncryptor;
 import org.springframework.stereotype.Service;
@@ -149,31 +151,72 @@ public class AiProviderServiceImpl implements AiProviderService {
             throw new ServiceException(PlatformErrorCode.AI_PROVIDER_CONFIG);
         }
         String url = base.toASCIIString().replaceAll("/+$", "");
-        AiProviderDo provider = aiProviderMapper.selectById(name);
-        boolean existing = provider != null;
-        if (!existing) {
-            provider = new AiProviderDo();
-            provider.setName(name);
-        } else if (
-            provider.getEncryptedKey() != null &&
+        AiProviderDo previous = aiProviderMapper.selectById(name);
+        if (
+            previous != null &&
+            previous.getEncryptedKey() != null &&
             key == null &&
-            !url.equals(provider.getBaseUrl())
+            !url.equals(previous.getBaseUrl())
         ) {
             throw new ServiceException(PlatformErrorCode.AI_ENDPOINT_CHANGED);
         }
+        AiProviderDo provider = new AiProviderDo();
+        provider.setName(name);
         provider.setBaseUrl(url);
         provider.setModel(model);
         provider.setTimeoutSeconds(timeout);
         provider.setEnabled(settings.enabled());
-        if (key != null) {
-            provider.setEncryptedKey(encryptor().encrypt(key));
-        }
-        if (existing) {
-            aiProviderMapper.updateById(provider);
+        provider.setEncryptedKey(
+            key == null
+                ? previous == null
+                    ? null
+                    : previous.getEncryptedKey()
+                : encryptor().encrypt(key)
+        );
+        if (previous == null) {
+            insertProvider(provider);
         } else {
-            aiProviderMapper.insert(provider);
+            updateProvider(previous, provider);
         }
         return toDto(provider);
+    }
+
+    private void insertProvider(AiProviderDo provider) {
+        try {
+            aiProviderMapper.insert(provider);
+        } catch (DataAccessException exception) {
+            if (aiProviderMapper.selectById(provider.getName()) == null) {
+                throw exception;
+            }
+            throw new ServiceException(PlatformErrorCode.AI_CONFIG_CONFLICT);
+        }
+    }
+
+    private void updateProvider(AiProviderDo previous, AiProviderDo provider) {
+        LambdaUpdateWrapper<AiProviderDo> update = Wrappers.lambdaUpdate(
+            AiProviderDo.class
+        )
+            .eq(AiProviderDo::getName, previous.getName())
+            .eq(AiProviderDo::getBaseUrl, previous.getBaseUrl())
+            .eq(AiProviderDo::getModel, previous.getModel())
+            .eq(AiProviderDo::getTimeoutSeconds, previous.getTimeoutSeconds())
+            .eq(AiProviderDo::getEnabled, previous.getEnabled())
+            .set(AiProviderDo::getBaseUrl, provider.getBaseUrl())
+            .set(AiProviderDo::getModel, provider.getModel())
+            .set(AiProviderDo::getTimeoutSeconds, provider.getTimeoutSeconds())
+            .set(AiProviderDo::getEnabled, provider.getEnabled())
+            .set(AiProviderDo::getEncryptedKey, provider.getEncryptedKey());
+        if (previous.getEncryptedKey() == null) {
+            update.isNull(AiProviderDo::getEncryptedKey);
+        } else {
+            update.eq(
+                AiProviderDo::getEncryptedKey,
+                previous.getEncryptedKey()
+            );
+        }
+        if (aiProviderMapper.update(update) == 0) {
+            throw new ServiceException(PlatformErrorCode.AI_CONFIG_CONFLICT);
+        }
     }
 
     private URI parseBaseUrl(String value) {
