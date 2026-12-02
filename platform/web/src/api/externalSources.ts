@@ -63,3 +63,30 @@ export function importRemoteExternalPackage(catalog: File, index: number) {
         body: form,
     });
 }
+
+export interface ExternalSourceConfiguration {
+    id: string;
+    name: string;
+    url: string;
+    firmware: string;
+}
+
+const configurationsPath = "/api/admin/sources/configurations";
+
+export function listExternalSourceConfigurations() {
+    return request<ExternalSourceConfiguration[]>(configurationsPath);
+}
+
+export function saveExternalSourceConfiguration(
+    id: string,
+    configuration: Omit<ExternalSourceConfiguration, "id">,
+) {
+    return request<ExternalSourceConfiguration>(
+        configurationsPath + (id ? "/" + encodeURIComponent(id) : ""),
+        {
+            method: id ? "PUT" : "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(configuration),
+        },
+    );
+}

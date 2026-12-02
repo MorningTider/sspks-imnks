@@ -31,7 +31,13 @@ public enum ExternalSourceErrorCode implements ServiceCode {
         "无法从远程来源下载 SPK"),
     EXTERNAL_REDISTRIBUTION_REQUIRED("0060007",
         HttpStatus.BAD_REQUEST,
-        "请确认拥有套件再分发权限");
+        "请确认拥有套件再分发权限"),
+    EXTERNAL_CONFIG_INVALID("0060008",
+        HttpStatus.BAD_REQUEST,
+        "套件源名称无效"),
+    EXTERNAL_CONFIG_MISSING("0060009",
+        HttpStatus.NOT_FOUND,
+        "套件源配置不存在");
 
     private final String code;
     private final HttpStatus status;

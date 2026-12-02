@@ -1,15 +1,23 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { onMounted, ref, watch } from "vue";
 import {
     fetchExternalCatalog,
     importExternalPackage,
     importRemoteExternalPackage,
+    listExternalSourceConfigurations,
+    saveExternalSourceConfiguration,
     previewExternalCatalog,
     type ExternalPackage,
+    type ExternalSourceConfiguration,
 } from "../api/externalSources";
 
 const file = ref<File>();
 const sourceUrl = ref("");
+const sourceName = ref("");
+const selectedConfiguration = ref("");
+const configurations = ref<ExternalSourceConfiguration[]>([]);
+const configurationError = ref("");
+const configurationNotice = ref("");
 const firmware = ref("");
 const items = ref<ExternalPackage[] | null>(null);
 const selectedIndex = ref<number>();
@@ -23,6 +31,57 @@ const importing = ref(false);
 const busy = ref(false);
 const error = ref("");
 const maxCatalogBytes = 2 * 1024 * 1024;
+
+function loadSelectedConfiguration() {
+    const configuration = configurations.value.find(
+        (item) => item.id === selectedConfiguration.value,
+    );
+    sourceName.value = configuration?.name ?? "";
+    sourceUrl.value = configuration?.url ?? "";
+    firmware.value = configuration?.firmware ?? "";
+    configurationNotice.value = "";
+    resetPreview();
+}
+
+async function saveConfiguration() {
+    configurationError.value = "";
+    configurationNotice.value = "";
+    busy.value = true;
+    try {
+        const saved = await saveExternalSourceConfiguration(
+            selectedConfiguration.value,
+            {
+                name: sourceName.value,
+                url: sourceUrl.value,
+                firmware: firmware.value,
+            },
+        );
+        if (saved) {
+            configurations.value = [
+                ...configurations.value.filter((item) => item.id !== saved.id),
+                saved,
+            ].sort((left, right) => left.name.localeCompare(right.name));
+            selectedConfiguration.value = saved.id;
+            configurationNotice.value = "套件源已保存";
+        }
+    } catch (failure) {
+        configurationError.value =
+            failure instanceof Error ? failure.message : "无法保存套件源";
+    } finally {
+        busy.value = false;
+    }
+}
+
+onMounted(async () => {
+    try {
+        configurations.value = (await listExternalSourceConfigurations()) ?? [];
+    } catch (failure) {
+        configurationError.value =
+            failure instanceof Error
+                ? failure.message
+                : "无法读取已保存的套件源";
+    }
+});
 
 function selectFile(event: Event) {
     const input = event.target as HTMLInputElement;
@@ -118,6 +177,32 @@ async function importPackage(remote: boolean) {
     <form class="card" @submit.prevent="fetchCatalog">
         <h2>读取远程 DSM 套件源</h2>
         <label class="catalog-picker">
+            已保存的套件源
+            <select
+                v-model="selectedConfiguration"
+                :disabled="busy || importing"
+                @change="loadSelectedConfiguration"
+            >
+                <option value="">新建或临时读取</option>
+                <option
+                    v-for="item in configurations"
+                    :key="item.id"
+                    :value="item.id"
+                >
+                    {{ item.name }}
+                </option>
+            </select>
+        </label>
+        <label class="catalog-picker">
+            套件源名称
+            <input
+                v-model.trim="sourceName"
+                maxlength="120"
+                placeholder="保存时填写"
+                :disabled="busy || importing"
+            />
+        </label>
+        <label class="catalog-picker">
             套件源 HTTPS 地址
             <input
                 v-model.trim="sourceUrl"
@@ -140,6 +225,22 @@ async function importPackage(remote: boolean) {
         <button type="submit" :disabled="busy || importing">
             读取远程目录
         </button>
+        <button
+            type="button"
+            class="secondary"
+            :disabled="
+                busy || importing || !sourceName || !sourceUrl || !firmware
+            "
+            @click="saveConfiguration"
+        >
+            保存套件源
+        </button>
+        <p v-if="configurationError" class="error" role="alert">
+            {{ configurationError }}
+        </p>
+        <p v-if="configurationNotice" role="status">
+            {{ configurationNotice }}
+        </p>
     </form>
     <form class="card" @submit.prevent="preview">
         <h2>预览第三方套件目录</h2>

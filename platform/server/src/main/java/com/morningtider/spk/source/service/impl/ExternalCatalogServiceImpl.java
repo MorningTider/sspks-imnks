@@ -35,28 +35,39 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
 
     @Override
     public byte[] fetchSnapshot(String sourceUrl, String firmware) {
-        if (sourceUrl.length() > 2048 ||
+        byte[] body = externalCatalogClient.fetch(catalogUri(sourceUrl, firmware));
+        preview(new ByteArrayInputStream(body));
+        return body;
+    }
+
+    @Override
+    public void validateSource(String sourceUrl, String firmware) {
+        externalCatalogClient.validateCatalogUri(catalogUri(sourceUrl, firmware));
+    }
+
+    private URI catalogUri(String sourceUrl, String firmware) {
+        if (sourceUrl == null ||
+            firmware == null ||
+            sourceUrl.length() > 2048 ||
             !firmware.matches("7[.][0-9]{1,3}-[0-9]{1,10}")) {
             throw invalid();
         }
         String[] version = firmware.split("[.-]");
-        URI uri;
         try {
-            uri = UriComponentsBuilder.fromUri(URI.create(sourceUrl))
+            UriComponentsBuilder query = UriComponentsBuilder.fromUri(URI.create(sourceUrl))
                 .replaceQueryParam("unique", "synology_geminilake_920%2B")
                 .replaceQueryParam("arch", "geminilake")
                 .replaceQueryParam("major", version[0])
                 .replaceQueryParam("minor", version[1])
                 .replaceQueryParam("build", version[2])
-                .replaceQueryParam("package_update_channel", "stable")
-                .build(true)
-                .toUri();
+                .replaceQueryParam("package_update_channel", "stable");
+            if (!query.build(true).getQueryParams().containsKey("language")) {
+                query.queryParam("language", "chs");
+            }
+            return query.build(true).toUri();
         } catch (IllegalArgumentException exception) {
             throw invalid();
         }
-        byte[] body = externalCatalogClient.fetch(uri);
-        preview(new ByteArrayInputStream(body));
-        return body;
     }
 
     @Override

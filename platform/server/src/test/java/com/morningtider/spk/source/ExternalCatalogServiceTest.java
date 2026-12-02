@@ -19,7 +19,7 @@ class ExternalCatalogServiceTest {
     void requestsDs920FirmwareWithoutReencodingTheExistingQuery() {
         URI requested = URI.create("https://packages.example/dsm?channel=public%2Btest" +
                 "&unique=synology_geminilake_920%2B&arch=geminilake&major=7&minor=2" +
-                "&build=72806&package_update_channel=stable");
+                "&build=72806&package_update_channel=stable&language=chs");
         byte[] catalog = "{\"packages\":[]}".getBytes(StandardCharsets.UTF_8);
         ExternalCatalogClient client = new ExternalCatalogClient() {
             @Override

@@ -82,6 +82,7 @@ import org.springframework.web.client.RestClient;
         "platform.admin-password=local-test-password",
         "SPK_AI_MASTER_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "platform.repository-base-url=https://spk.example",
+        "SPK_EXTERNAL_CATALOG_HOSTS=saved-catalog.example",
         "SPK_GIT_CREDENTIAL_MASTER_KEY=" +
             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "SPK_WORKER_PASSWORD=" +
@@ -401,6 +402,44 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.secret").doesNotExist());
         assertEquals(encrypted,
             jdbcTemplate.queryForObject(query, String.class, id));
+    }
+
+    @Test
+    void savesThirdPartySourceForReuseWithoutFetchingIt() throws Exception {
+        String path = "/api/admin/sources/configurations";
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String draft = """
+        {"name":"DS920+ fixture","url":"https://saved-catalog.example/repository","firmware":"7.4-90080"}
+        """;
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.replace("saved-catalog.example",
+                        "denied-catalog.example")))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0060004"));
+        MvcResult saved = mvc
+            .perform(authenticatedPost(path, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.firmware").value("7.4-90080"))
+            .andReturn();
+        String id = JsonPath.read(saved.getResponse().getContentAsString(),
+            "$.data.id");
+        mvc.perform(put(path + "/" + id)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.replace("7.4-90080", "7.2-72806")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.id").value(id));
+        mvc.perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].url").value("https://saved-catalog.example/repository"))
+            .andExpect(jsonPath("$.data[0].firmware").value("7.2-72806"));
     }
 
     @Test

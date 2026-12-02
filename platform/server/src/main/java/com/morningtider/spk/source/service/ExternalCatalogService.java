@@ -24,4 +24,12 @@ public interface ExternalCatalogService {
      * @return 已校验的目录快照
      */
     byte[] fetchSnapshot(String sourceUrl, String firmware);
+
+    /**
+     * 校验套件源地址和目标 DSM 版本，无需访问远端。
+     *
+     * @param sourceUrl 套件源 HTTPS 地址
+     * @param firmware DSM 版本及构建号
+     */
+    void validateSource(String sourceUrl, String firmware);
 }

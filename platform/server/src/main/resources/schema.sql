@@ -192,3 +192,10 @@ CREATE TABLE IF NOT EXISTS spk_build_task_git_sources (
     task_id VARCHAR(36) PRIMARY KEY REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
     credential_id VARCHAR(36) REFERENCES upstream_git_credentials(id)
 );
+
+CREATE TABLE IF NOT EXISTS spk_external_sources (
+    id VARCHAR(36) PRIMARY KEY,
+    name VARCHAR(120) NOT NULL,
+    url VARCHAR(2048) NOT NULL,
+    firmware VARCHAR(32) NOT NULL
+);

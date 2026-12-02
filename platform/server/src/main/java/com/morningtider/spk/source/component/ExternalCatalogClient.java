@@ -46,7 +46,7 @@ public class ExternalCatalogClient {
      * @throws ExternalSourceException 地址不允许或来源无法读取时抛出
      */
     public byte[] fetch(URI uri) {
-        validateHost(uri, configuredHosts);
+        validateCatalogUri(uri);
         try {
             return read(uri);
         } catch (IOException exception) {
@@ -84,6 +84,15 @@ public class ExternalCatalogClient {
                 }
             }
         }
+    }
+
+    /**
+     * 校验地址是否属于可访问的远程目录来源。
+     *
+     * @param uri 目录地址
+     */
+    public void validateCatalogUri(URI uri) {
+        validateHost(uri, configuredHosts);
     }
 
     private void validateHost(URI uri, String hosts) {
