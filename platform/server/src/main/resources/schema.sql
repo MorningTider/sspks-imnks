@@ -130,3 +130,8 @@ CREATE TABLE IF NOT EXISTS spk_package_categories (
     package_id VARCHAR(128) PRIMARY KEY,
     category VARCHAR(40) NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS spk_build_recipe_digests (
+    task_id VARCHAR(36) PRIMARY KEY,
+    recipe_sha256 VARCHAR(64) NOT NULL
+);

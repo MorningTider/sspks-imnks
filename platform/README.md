@@ -77,6 +77,8 @@ Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配�
 
 管理员可以向 `POST /api/admin/builds/{id}/retry` 提交重试。接口保留原仓库、提交和镜像，将失败或超时且无关联产物的任务重新排队。旧租约随重试失效。
 
+构建来源详情显示升级后 Worker 回传的 `.spk/build.sh` SHA-256。部署 Worker 时一起更新 `build-worker.py` 与 `build-spk.sh`。旧 Worker 仍可回传 SPK，历史任务没有配方摘要时只展示已有的来源字段。
+
 ### AI 服务部署配置
 
 登录管理工作台后，选择侧栏的「AI 配置」管理服务及测试连接。管理员也可使用 `GET /api/admin/ai/providers` 查看配置，使用 `PUT /api/admin/ai/providers/{name}` 保存服务地址、模型、超时和启用状态。部署时通过 `SPK_AI_MASTER_KEY` 提供 64 位小写十六进制随机主密钥。API Key 仅随保存请求写入，密文保存在数据库。已有密钥的服务修改地址时须同时提供用于新地址的密钥。用 `POST /api/admin/ai/providers/{name}/check` 检查所选模型，接口仅查询服务的 `/models`。

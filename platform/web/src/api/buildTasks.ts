@@ -13,6 +13,7 @@ export interface BuildTask {
     state: BuildState;
     queuedAt: string;
     artifactId: string | null;
+    recipeSha256: string | null;
 }
 
 export interface BuildProject {

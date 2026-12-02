@@ -744,6 +744,13 @@ function stateLabel(state) {
                                 <p class="source-value">
                                     构建任务 <code>{{ build.id }}</code>
                                 </p>
+                                <p
+                                    v-if="build.recipeSha256"
+                                    class="source-value"
+                                >
+                                    配方 SHA-256
+                                    <code>{{ build.recipeSha256 }}</code>
+                                </p>
                             </li>
                         </ul>
                     </template>

@@ -24,7 +24,10 @@ public enum BuildErrorCode implements ServiceCode {
         "只有失败、超时或已取消的构建任务可以重试"),
     BUILD_CANCEL_CONFLICT("0040006",
         HttpStatus.CONFLICT,
-        "只能取消尚未领取的构建任务");
+        "只能取消尚未领取的构建任务"),
+    BUILD_RECIPE_DIGEST_INVALID("0040007",
+        HttpStatus.BAD_REQUEST,
+        "构建配方摘要格式无效");
 
     private final String code;
     private final HttpStatus status;

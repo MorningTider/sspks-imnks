@@ -22,6 +22,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
@@ -35,6 +36,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private BuildTaskMapper buildTaskMapper;
+
+    @Resource
+    private TransactionTemplate transactionTemplate;
 
     @Resource
     private PackageStore packageStore;
@@ -142,6 +146,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     @Override
     public BuildTaskDto finish(String id,
         String leaseId,
+        String recipeSha256,
         MultipartFile file) throws Exception {
         BuildTaskDo task = buildTaskMapper.selectById(id);
         if (leaseId == null ||
@@ -158,23 +163,35 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
         }
 
+        if (recipeSha256 != null &&
+            (file == null || !recipeSha256.matches("[a-f0-9]{64}"))) {
+            throw new BuildException(BuildErrorCode.BUILD_RECIPE_DIGEST_INVALID);
+        }
         SpkArtifactDto artifact =
             file == null ? null : packageStore.upload(file);
         String state = artifact == null ? "FAILED" : "SUCCEEDED";
         String artifactId = artifact == null ? null : artifact.getId();
-        buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
-                .eq(BuildTaskDo::getId, id)
-                .eq(BuildTaskDo::getState, "RUNNING")
-                .eq(BuildTaskDo::getLeaseId, leaseId)
-                .gt(BuildTaskDo::getLeaseUntil, Instant.now().toEpochMilli())
-                .set(BuildTaskDo::getState, state)
-                .set(BuildTaskDo::getArtifactId, artifactId));
-        BuildTaskDo updated = buildTaskMapper.selectById(id);
-        if (!"SUCCEEDED".equals(updated.getState()) &&
-            !"FAILED".equals(updated.getState())) {
-            throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
-        }
-        return BuildTaskDto.from(updated);
+        return transactionTemplate.execute(status -> {
+            int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
+                    .eq(BuildTaskDo::getId, id)
+                    .eq(BuildTaskDo::getState, "RUNNING")
+                    .eq(BuildTaskDo::getLeaseId, leaseId)
+                    .gt(BuildTaskDo::getLeaseUntil,
+                        Instant.now().toEpochMilli())
+                    .set(BuildTaskDo::getState, state)
+                    .set(BuildTaskDo::getArtifactId, artifactId));
+            if (changed == 1 && recipeSha256 != null) {
+                buildTaskMapper.saveRecipeDigest(id, recipeSha256);
+            }
+            BuildTaskDo updated = buildTaskMapper.selectById(id);
+            if (updated == null ||
+                !leaseId.equals(updated.getLeaseId()) ||
+                (!"SUCCEEDED".equals(updated.getState()) &&
+                    !"FAILED".equals(updated.getState()))) {
+                throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
+            }
+            return BuildTaskDto.from(updated);
+        });
     }
 
     @Override

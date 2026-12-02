@@ -18,4 +18,14 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
      * @return 最近 50 条成功构建记录
      */
     List<BuildTaskDo> findByArtifact(@Param("artifactId") String artifactId);
+
+    /**
+     * 保存成功任务实际执行的配方摘要。
+     *
+     * @param id 任务标识
+     * @param recipeSha256 配方 SHA-256
+     */
+    // prettier-ignore
+    void saveRecipeDigest(@Param("id") String id
+            , @Param("recipeSha256") String recipeSha256);
 }

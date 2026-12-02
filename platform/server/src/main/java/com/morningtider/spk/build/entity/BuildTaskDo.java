@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.entity;
 
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -25,4 +26,7 @@ public class BuildTaskDo {
     private Long leaseUntil;
     private String leaseId;
     private String artifactId;
+
+    @TableField(exist = false)
+    private String recipeSha256;
 }

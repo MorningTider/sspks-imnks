@@ -44,6 +44,7 @@ public class BuildWorkerController {
      *
      * @param id 任务标识
      * @param leaseId 领取时返回的标识
+     * @param recipeSha256 配方摘要，旧 Worker 可省略
      * @param file 成功时上传的 SPK，失败时省略
      * @return 已结束的任务
      * @throws Exception 产物校验或存储失败
@@ -52,7 +53,8 @@ public class BuildWorkerController {
     @PostMapping("/{id}/finish")
     public Result<BuildTaskVo> finish(@PathVariable String id
             , @RequestParam String leaseId
+            , @RequestParam(required = false) String recipeSha256
             , @RequestParam(required = false) MultipartFile file) throws Exception {
-        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, leaseId, file)));
+        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, leaseId, recipeSha256, file)));
     }
 }

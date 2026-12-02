@@ -3,11 +3,16 @@
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.build.mapper.BuildTaskMapper">
     <select id="findByArtifact" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
-        SELECT id, project_id, repository, source, ref_name, commit_sha, image, state,
-               queued_at, artifact_id
-        FROM spk_build_tasks
-        WHERE artifact_id = #{artifactId} AND state = 'SUCCEEDED'
-        ORDER BY queued_at DESC, id DESC
+        SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
+               t.image, t.state, t.queued_at, t.artifact_id, r.recipe_sha256
+        FROM spk_build_tasks t
+        LEFT JOIN spk_build_recipe_digests r ON r.task_id = t.id
+        WHERE t.artifact_id = #{artifactId} AND t.state = 'SUCCEEDED'
+        ORDER BY t.queued_at DESC, t.id DESC
         LIMIT 50
     </select>
+    <insert id="saveRecipeDigest">
+        INSERT INTO spk_build_recipe_digests (task_id, recipe_sha256)
+        VALUES (#{id}, #{recipeSha256})
+    </insert>
 </mapper>

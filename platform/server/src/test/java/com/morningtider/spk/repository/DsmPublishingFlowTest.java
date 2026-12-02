@@ -575,6 +575,13 @@ class DsmPublishingFlowTest {
                 .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0040003"));
+        mvc.perform(post(finish)
+                .param("leaseId", leaseId)
+                .param("recipeSha256", "invalid")
+                .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040007"));
+        String recipeDigest = "b".repeat(64);
         MvcResult finished = mvc
             .perform(multipart(finish)
                     .file(new MockMultipartFile("file",
@@ -582,6 +589,7 @@ class DsmPublishingFlowTest {
                             "application/octet-stream",
                             spk("9.0-1")))
                     .param("leaseId", leaseId)
+                    .param("recipeSha256", recipeDigest)
                     .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("SUCCEEDED"))
@@ -596,7 +604,8 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.length()").value(1))
             .andExpect(jsonPath("$.data[0].id").value(firstId))
             .andExpect(jsonPath("$.data[0].commitSha").value(commit))
-            .andExpect(jsonPath("$.data[0].image").value(image));
+            .andExpect(jsonPath("$.data[0].image").value(image))
+            .andExpect(jsonPath("$.data[0].recipeSha256").value(recipeDigest));
         mvc.perform(post(path + "/" + firstId + "/retry")
                 .session(session)
                 .cookie(token)

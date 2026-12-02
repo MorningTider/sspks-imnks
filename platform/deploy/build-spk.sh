@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 4 ]]; then
-    echo "Usage: build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK" >&2
+if [[ $# -lt 4 || $# -gt 5 ]]; then
+    echo "Usage: build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK [RECIPE_DIGEST_FILE]" >&2
     exit 2
 fi
 
@@ -15,6 +15,7 @@ checkout=$1
 commit=$2
 image=$3
 destination=$4
+recipe_digest_file=${5:-}
 
 if [[ ! $commit =~ ^[0-9a-f]{40}$ ]] ||
     [[ ! $image =~ ^[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}$ && ! $image =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -53,6 +54,10 @@ git -C "$checkout" archive --format=tar "$commit" | tar -xf - -C "$job/source"
 if [[ ! -f "$job/source/.spk/build.sh" || -L "$job/source/.spk" || -L "$job/source/.spk/build.sh" ]]; then
     echo "The selected commit must provide .spk/build.sh." >&2
     exit 2
+fi
+
+if [[ -n "$recipe_digest_file" ]]; then
+    recipe_checksum=$(sha256sum "$job/source/.spk/build.sh")
 fi
 
 container=$(docker create \
@@ -102,3 +107,7 @@ pending=$(mktemp "${destination}.part.XXXXXXXX")
 trap 'rm -f -- "$pending"; cleanup' EXIT
 cat "$artifact" > "$pending"
 ln -- "$pending" "$destination"
+
+if [[ -n "$recipe_digest_file" ]]; then
+    printf '%s\n' "${recipe_checksum%% *}" >"$recipe_digest_file"
+fi

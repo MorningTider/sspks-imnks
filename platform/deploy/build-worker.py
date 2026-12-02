@@ -125,12 +125,13 @@ def build(task, workspace):
         if name in os.environ
     )
     artifact = workspace / "package.spk"
+    recipe_digest = workspace / "recipe.sha256"
     subprocess.run(
-        [str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, task["image"], str(artifact)],
+        [str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, task["image"], str(artifact), str(recipe_digest)],
         env=environment,
         check=True,
     )
-    return artifact
+    return artifact, recipe_digest.read_text().strip()
 
 
 def main():
@@ -156,12 +157,12 @@ def run_task(password, workspace):
     route = f"/{task['id']}/finish"
     fields = [f"leaseId={lease}"]
     try:
-        artifact = build(task, workspace)
+        artifact, recipe_sha256 = build(task, workspace)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Build {task['id']} failed: {error}", flush=True)
         request(password, route, fields)
         return
-    upload = [*fields, f"file=@{artifact}"]
+    upload = [*fields, f"recipeSha256={recipe_sha256}", f"file=@{artifact}"]
     try:
         try:
             result = request(password, route, upload)

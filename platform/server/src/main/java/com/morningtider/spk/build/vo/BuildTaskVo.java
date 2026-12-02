@@ -14,7 +14,8 @@ public record BuildTaskVo(String id,
     String image,
     String state,
     String queuedAt,
-    String artifactId) {
+    String artifactId,
+    String recipeSha256) {
     /**
      * 转换构建任务快照。
      *
@@ -31,6 +32,7 @@ public record BuildTaskVo(String id,
             task.image(),
             task.state(),
             task.queuedAt(),
-            task.artifactId());
+            task.artifactId(),
+            task.recipeSha256());
     }
 }
