@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.ai.config.AiProviderProperties;
 import com.morningtider.spk.ai.config.AiProviderProperties.Provider;
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
+import com.morningtider.spk.ai.dto.AiProviderDto;
 import com.morningtider.spk.ai.service.AiProviderService;
 import com.morningtider.spk.common.component.PlatformErrorCode;
 import com.morningtider.spk.common.component.ServiceException;
@@ -15,13 +16,16 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 import java.util.stream.StreamSupport;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.stereotype.Service;
 
 /**
  * 通过 OpenAI 兼容的模型列表接口验证服务。
  */
 @Service
+@EnableConfigurationProperties(AiProviderProperties.class)
 public class AiProviderServiceImpl implements AiProviderService {
 
     private final HttpClient client = HttpClient.newBuilder()
@@ -66,11 +70,7 @@ public class AiProviderServiceImpl implements AiProviderService {
         ) {
             throw new ServiceException(PlatformErrorCode.AI_PROVIDER_CONFIG);
         }
-        String keyEnv = provider.apiKeyEnv();
-        String key =
-            keyEnv != null && keyEnv.matches("[A-Z][A-Z0-9_]*")
-                ? System.getenv(keyEnv)
-                : null;
+        String key = resolveCredential(provider.apiKeyEnv());
         if (key == null || key.isBlank()) {
             throw new ServiceException(PlatformErrorCode.AI_CREDENTIAL_MISSING);
         }
@@ -126,5 +126,27 @@ public class AiProviderServiceImpl implements AiProviderService {
             false
         ).anyMatch(item -> model.equals(item.path("id").asText()));
         return new AiConnectivityDto(model, available);
+    }
+
+    @Override
+    public List<AiProviderDto> list() {
+        return properties
+            .providers()
+            .stream()
+            .map(provider -> {
+                String credential = resolveCredential(provider.apiKeyEnv());
+                return new AiProviderDto(
+                    provider.name(),
+                    provider.model(),
+                    credential != null && !credential.isBlank()
+                );
+            })
+            .toList();
+    }
+
+    private String resolveCredential(String name) {
+        return name != null && name.matches("[A-Z][A-Z0-9_]*")
+            ? System.getenv(name)
+            : null;
     }
 }

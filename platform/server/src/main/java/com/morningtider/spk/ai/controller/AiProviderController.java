@@ -1,6 +1,5 @@
 package com.morningtider.spk.ai.controller;
 
-import com.morningtider.spk.ai.config.AiProviderProperties;
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
 import com.morningtider.spk.ai.service.AiProviderService;
 import com.morningtider.spk.ai.vo.AiConnectivityVo;
@@ -9,7 +8,6 @@ import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import jakarta.annotation.Resource;
 import java.util.List;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -21,11 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RequestMapping("/api/admin/ai/providers")
-@EnableConfigurationProperties(AiProviderProperties.class)
 public class AiProviderController {
-
-    @Resource
-    private AiProviderProperties properties;
 
     @Resource
     private AiProviderService aiProviderService;
@@ -52,25 +46,7 @@ public class AiProviderController {
     @GetMapping
     public Result<List<AiProviderVo>> list() {
         return ResultUtils.success(
-            properties
-                .providers()
-                .stream()
-                .map(provider ->
-                    new AiProviderVo(
-                        provider.name(),
-                        provider.model(),
-                        hasCredential(provider.apiKeyEnv())
-                    )
-                )
-                .toList()
+            aiProviderService.list().stream().map(AiProviderVo::from).toList()
         );
-    }
-
-    private boolean hasCredential(String name) {
-        if (name == null || !name.matches("[A-Z][A-Z0-9_]*")) {
-            return false;
-        }
-        String key = System.getenv(name);
-        return key != null && !key.isBlank();
     }
 }
