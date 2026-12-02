@@ -11,8 +11,7 @@ import org.springframework.http.HttpStatus;
 @Getter
 @AllArgsConstructor
 public enum ExternalSourceErrorCode implements ServiceCode {
-    EXTERNAL_CATALOG_INVALID(
-        "0060001",
+    EXTERNAL_CATALOG_INVALID("0060001",
         HttpStatus.BAD_REQUEST,
         "第三方套件目录格式无效或超出预览限制");
 

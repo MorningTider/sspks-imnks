@@ -26,8 +26,7 @@ class UpstreamCheckSchedulerTest {
                 return List.of("offline", "working", "limited", "later")
                     .stream()
                     .map(id ->
-                        new UpstreamProjectDto(
-                            id,
+                        new UpstreamProjectDto(id,
                             id,
                             "https://github.com/example/demo",
                             "RELEASE",
@@ -40,20 +39,16 @@ class UpstreamCheckSchedulerTest {
             public UpstreamCheckDto check(String id) {
                 checked.add(id);
                 return switch (id) {
-                    case "offline" -> throw new UpstreamException(
-                        UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
-                    case "limited" -> throw new UpstreamException(
-                        UpstreamErrorCode.UPSTREAM_RATE_LIMITED);
-                    default -> new UpstreamCheckDto(
-                        new UpstreamCandidateDto("RELEASE", null, null),
+                    case "offline" -> throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+                    case "limited" -> throw new UpstreamException(UpstreamErrorCode.UPSTREAM_RATE_LIMITED);
+                    default -> new UpstreamCheckDto(new UpstreamCandidateDto("RELEASE", null, null),
                         "NO_CANDIDATE",
                         null);
                 };
             }
 
             @Override
-            public UpstreamProjectDto save(
-                String id,
+            public UpstreamProjectDto save(String id,
                 UpstreamProjectDto draft) {
                 throw new AssertionError("调度不得修改项目配置");
             }

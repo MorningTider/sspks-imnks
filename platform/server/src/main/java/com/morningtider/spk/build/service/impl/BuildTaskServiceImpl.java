@@ -31,8 +31,7 @@ import org.springframework.web.multipart.MultipartFile;
 public class BuildTaskServiceImpl implements BuildTaskService {
 
     private static final Pattern COMMIT = Pattern.compile("[0-9a-f]{40}");
-    private static final Pattern IMAGE = Pattern.compile(
-        "([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}");
+    private static final Pattern IMAGE = Pattern.compile("([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}");
 
     @Resource
     private BuildTaskMapper buildTaskMapper;
@@ -44,12 +43,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     private UpstreamProjectService upstreamProjectService;
 
     @Override
-    public BuildTaskDto enqueue(
-        String projectId,
+    public BuildTaskDto enqueue(String projectId,
         String commitSha,
         String image) {
-        if (
-            projectId == null ||
+        if (projectId == null ||
             projectId.isBlank() ||
             commitSha == null ||
             !COMMIT.matcher(commitSha).matches() ||
@@ -63,8 +60,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             throw new BuildException(BuildErrorCode.BUILD_CANDIDATE_CHANGED);
         }
         UpstreamCandidateDto candidate = check.candidate();
-        String identity = String.join(
-            "\n",
+        String identity = String.join("\n",
             projectId,
             check.repository(),
             candidate.source(),
@@ -72,9 +68,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             commitSha,
             image);
         BuildTaskDo task = new BuildTaskDo();
-        task.setId(
-            UUID.nameUUIDFromBytes(
-                identity.getBytes(StandardCharsets.UTF_8)).toString());
+        task.setId(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
         task.setProjectId(projectId);
         task.setRepository(check.repository());
         task.setSource(candidate.source());
@@ -98,8 +92,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     @Override
     public List<BuildTaskDto> recent() {
         return buildTaskMapper
-            .selectList(
-                Wrappers.lambdaQuery(BuildTaskDo.class)
+            .selectList(Wrappers.lambdaQuery(BuildTaskDo.class)
                     .orderByDesc(BuildTaskDo::getQueuedAt, BuildTaskDo::getId)
                     .last("LIMIT 50"))
             .stream()
@@ -110,13 +103,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     @Override
     public BuildClaimDto claim() {
         long now = Instant.now().toEpochMilli();
-        buildTaskMapper.update(
-            Wrappers.lambdaUpdate(BuildTaskDo.class)
+        buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getState, "RUNNING")
                 .le(BuildTaskDo::getLeaseUntil, now)
                 .set(BuildTaskDo::getState, "TIMED_OUT"));
-        BuildTaskDo task = buildTaskMapper.selectOne(
-            Wrappers.lambdaQuery(BuildTaskDo.class)
+        BuildTaskDo task = buildTaskMapper.selectOne(Wrappers.lambdaQuery(BuildTaskDo.class)
                 .eq(BuildTaskDo::getState, "QUEUED")
                 .orderByAsc(BuildTaskDo::getQueuedAt, BuildTaskDo::getId)
                 .last("LIMIT 1"));
@@ -126,8 +117,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
         String lease = UUID.randomUUID().toString();
         long until = now + Duration.ofMinutes(20).toMillis();
-        int claimed = buildTaskMapper.update(
-            Wrappers.lambdaUpdate(BuildTaskDo.class)
+        int claimed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getId, task.getId())
                 .eq(BuildTaskDo::getState, "QUEUED")
                 .set(BuildTaskDo::getState, "RUNNING")
@@ -141,24 +131,20 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     }
 
     @Override
-    public BuildTaskDto finish(
-        String id,
+    public BuildTaskDto finish(String id,
         String leaseId,
         MultipartFile file) throws Exception {
         BuildTaskDo task = buildTaskMapper.selectById(id);
-        if (
-            leaseId == null ||
+        if (leaseId == null ||
             task == null ||
             !leaseId.equals(task.getLeaseId())) {
             throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
         }
-        if (
-            "SUCCEEDED".equals(task.getState()) ||
+        if ("SUCCEEDED".equals(task.getState()) ||
             "FAILED".equals(task.getState())) {
             return BuildTaskDto.from(task);
         }
-        if (
-            !"RUNNING".equals(task.getState()) ||
+        if (!"RUNNING".equals(task.getState()) ||
             task.getLeaseUntil() <= Instant.now().toEpochMilli()) {
             throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
         }
@@ -167,8 +153,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             file == null ? null : packageStore.upload(file);
         String state = artifact == null ? "FAILED" : "SUCCEEDED";
         String artifactId = artifact == null ? null : artifact.getId();
-        buildTaskMapper.update(
-            Wrappers.lambdaUpdate(BuildTaskDo.class)
+        buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getId, id)
                 .eq(BuildTaskDo::getState, "RUNNING")
                 .eq(BuildTaskDo::getLeaseId, leaseId)
@@ -176,8 +161,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 .set(BuildTaskDo::getState, state)
                 .set(BuildTaskDo::getArtifactId, artifactId));
         BuildTaskDo updated = buildTaskMapper.selectById(id);
-        if (
-            !"SUCCEEDED".equals(updated.getState()) &&
+        if (!"SUCCEEDED".equals(updated.getState()) &&
             !"FAILED".equals(updated.getState())) {
             throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
         }
@@ -186,8 +170,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Override
     public BuildTaskDto retry(String id) {
-        int changed = buildTaskMapper.update(
-            Wrappers.lambdaUpdate(BuildTaskDo.class)
+        int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getId, id)
                 .in(BuildTaskDo::getState, "FAILED", "TIMED_OUT", "CANCELLED")
                 .isNull(BuildTaskDo::getArtifactId)
@@ -207,8 +190,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Override
     public BuildTaskDto cancel(String id) {
-        int changed = buildTaskMapper.update(
-            Wrappers.lambdaUpdate(BuildTaskDo.class)
+        int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getId, id)
                 .eq(BuildTaskDo::getState, "QUEUED")
                 .set(BuildTaskDo::getState, "CANCELLED"));

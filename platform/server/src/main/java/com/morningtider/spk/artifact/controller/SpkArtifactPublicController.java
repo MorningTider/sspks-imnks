@@ -57,8 +57,7 @@ public class SpkArtifactPublicController {
         SpkArtifactDto item = packages.find(id, true);
         String filename =
             item.getPackageId() + "_" + item.getVersion() + ".spk";
-        return fileDownloadResponse.create(
-            packages.file(id),
+        return fileDownloadResponse.create(packages.file(id),
             filename,
             item.getSha256());
     }
@@ -71,8 +70,7 @@ public class SpkArtifactPublicController {
      * @throws IOException 安装包读取失败时抛出
      */
     @GetMapping("/downloads/{id}/icon.png")
-    public ResponseEntity<byte[]> icon(
-        @PathVariable String id) throws IOException {
+    public ResponseEntity<byte[]> icon(@PathVariable String id) throws IOException {
         byte[] icon = SpkInspector.readIcon(packages.file(id));
         if (icon == null) {
             return ResponseEntity.notFound().build();

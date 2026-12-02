@@ -5,8 +5,7 @@ import com.morningtider.spk.ai.dto.AiProviderDto;
 /**
  * 管理端可见的模型服务摘要。
  */
-public record AiProviderVo(
-    String name,
+public record AiProviderVo(String name,
     String model,
     String baseUrl,
     int timeoutSeconds,
@@ -19,8 +18,7 @@ public record AiProviderVo(
      * @return 服务名称、模型与凭证配置状态
      */
     public static AiProviderVo from(AiProviderDto provider) {
-        return new AiProviderVo(
-            provider.name(),
+        return new AiProviderVo(provider.name(),
             provider.model(),
             provider.baseUrl(),
             provider.timeoutSeconds(),

@@ -43,9 +43,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     @Override
     public List<UpstreamProjectDto> list() {
         return projects
-            .selectList(
-                Wrappers.<UpstreamProjectDo>lambdaQuery().orderByAsc(
-                    UpstreamProjectDo::getName,
+            .selectList(Wrappers.<UpstreamProjectDo>lambdaQuery().orderByAsc(UpstreamProjectDo::getName,
                     UpstreamProjectDo::getId))
             .stream()
             .map(this::toDto)
@@ -53,8 +51,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     }
 
     @Override
-    public synchronized UpstreamProjectDto save(
-        String id,
+    public synchronized UpstreamProjectDto save(String id,
         UpstreamProjectDto draft) {
         String name = clean(draft.name());
         String repository = clean(draft.repository());
@@ -62,8 +59,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         String ref = clean(draft.refName());
         String branch = clean(draft.fallbackBranch());
         if (name.isEmpty() || name.length() > 120) {
-            throw new UpstreamException(
-                UpstreamErrorCode.UPSTREAM_PROJECT_NAME);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_NAME);
         }
         versions.validate(repository, source, ref, branch);
         UpstreamProjectDo project = new UpstreamProjectDo();
@@ -76,8 +72,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         if (id == null) {
             projects.insert(project);
         } else if (projects.updateById(project) != 1) {
-            throw new UpstreamException(
-                UpstreamErrorCode.UPSTREAM_PROJECT_NOT_FOUND);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_NOT_FOUND);
         }
         return toDto(project);
     }
@@ -90,8 +85,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         UpstreamProjectDo project = findProject(id);
         UpstreamCandidateDto candidate;
         try {
-            candidate = versions.preview(
-                project.getRepository(),
+            candidate = versions.preview(project.getRepository(),
                 project.getSource(),
                 project.getRefName(),
                 project.getFallbackBranch());
@@ -109,21 +103,18 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     public synchronized UpstreamCheckDto latestCheck(String id) {
         UpstreamProjectDo project = findProject(id);
         UpstreamObservationDo observation = observations.selectById(id);
-        if (
-            observation == null ||
+        if (observation == null ||
             !configurationOf(project).equals(observation.getConfiguration())) {
             return null;
         }
-        UpstreamCandidateDto candidate = new UpstreamCandidateDto(
-            observation.getSource(),
+        UpstreamCandidateDto candidate = new UpstreamCandidateDto(observation.getSource(),
             observation.getRefName().isEmpty()
                 ? null
                 : observation.getRefName(),
             observation.getCommitSha().isEmpty()
                 ? null
                 : observation.getCommitSha());
-        return new UpstreamCheckDto(
-            candidate,
+        return new UpstreamCheckDto(candidate,
             null,
             observation.getCheckedAt(),
             project.getRepository());
@@ -136,17 +127,14 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     public List<UpstreamFailureDto> recentFailures(String id) {
         findProject(id);
         return failures
-            .selectList(
-                Wrappers.<UpstreamFailureDo>lambdaQuery()
+            .selectList(Wrappers.<UpstreamFailureDo>lambdaQuery()
                     .eq(UpstreamFailureDo::getProjectId, id)
-                    .orderByDesc(
-                        UpstreamFailureDo::getOccurredAt,
+                    .orderByDesc(UpstreamFailureDo::getOccurredAt,
                         UpstreamFailureDo::getId)
                     .last("LIMIT 20"))
             .stream()
             .map(failure ->
-                new UpstreamFailureDto(
-                    failure.getId(),
+                new UpstreamFailureDto(failure.getId(),
                     failure.getErrorCode(),
                     failure.getMessage(),
                     Instant.ofEpochMilli(failure.getOccurredAt()).toString()))
@@ -166,8 +154,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     private UpstreamProjectDo findProject(String id) {
         UpstreamProjectDo project = projects.selectById(id);
         if (project == null) {
-            throw new UpstreamException(
-                UpstreamErrorCode.UPSTREAM_PROJECT_NOT_FOUND);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_NOT_FOUND);
         }
         return project;
     }
@@ -175,24 +162,20 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     /**
      * 串行写入成功结果，失败查询由调用方处理并保留此前结果。
      */
-    private synchronized UpstreamCheckDto observe(
-        UpstreamProjectDo project,
+    private synchronized UpstreamCheckDto observe(UpstreamProjectDo project,
         UpstreamCandidateDto candidate) {
         if (!project.equals(projects.selectById(project.getId()))) {
-            throw new UpstreamException(
-                UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
         }
         String configuration = configurationOf(project);
-        UpstreamObservationDo previous = observations.selectById(
-            project.getId());
+        UpstreamObservationDo previous = observations.selectById(project.getId());
         String change = classify(candidate, previous, configuration);
         UpstreamObservationDo next = new UpstreamObservationDo();
         next.setId(project.getId());
         next.setConfiguration(configuration);
         next.setSource(candidate.source());
         next.setRefName(candidate.ref() == null ? "" : candidate.ref());
-        next.setCommitSha(
-            candidate.commitSha() == null ? "" : candidate.commitSha());
+        next.setCommitSha(candidate.commitSha() == null ? "" : candidate.commitSha());
         next.setCheckedAt(Instant.now().toString());
         if (previous == null) {
             observations.insert(next);
@@ -218,8 +201,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     }
 
     private String configurationOf(UpstreamProjectDo project) {
-        return String.join(
-            "\n",
+        return String.join("\n",
             project.getRepository(),
             project.getSource(),
             project.getRefName(),
@@ -231,8 +213,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     }
 
     private UpstreamProjectDto toDto(UpstreamProjectDo project) {
-        return new UpstreamProjectDto(
-            project.getId(),
+        return new UpstreamProjectDto(project.getId(),
             project.getName(),
             project.getRepository(),
             project.getSource(),

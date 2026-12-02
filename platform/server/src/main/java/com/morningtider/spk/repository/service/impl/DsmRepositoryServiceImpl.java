@@ -41,8 +41,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
      * 每个套件仅返回与目标兼容的最高版本。
      */
     @Override
-    public DsmRepositoryVo catalog(
-        String firmware,
+    public DsmRepositoryVo catalog(String firmware,
         String baseUrl,
         String language) {
         Map<String, Candidate> latest = new LinkedHashMap<>();
@@ -50,18 +49,15 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         for (SpkArtifactDto artifact : packages.list(true)) {
             try {
                 Path file = packages.file(artifact.getId());
-                DsmArtifactIndex.Entry index = artifactIndex.read(
-                    file,
+                DsmArtifactIndex.Entry index = artifactIndex.read(file,
                     artifact.getSha256());
                 Map<String, String> info = index.info();
-                if (
-                    !compatible(info, target) ||
+                if (!compatible(info, target) ||
                     !artifact.getVersion().matches(PACKAGE_VERSION)) {
                     continue;
                 }
                 Candidate candidate = new Candidate(artifact, index);
-                latest.merge(
-                    artifact.getPackageId(),
+                latest.merge(artifact.getPackageId(),
                     candidate,
                     this::latestVersion);
             } catch (ServiceException exception) {
@@ -79,18 +75,14 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         return new DsmRepositoryVo(result);
     }
 
-    private boolean compatible(
-        Map<String, String> info,
+    private boolean compatible(Map<String, String> info,
         List<BigInteger> target) {
         String min = info.getOrDefault("os_min_ver", "").strip();
         String max = info.getOrDefault("os_max_ver", "").strip();
         String models = info.getOrDefault("model", "");
         String excluded = info.getOrDefault("exclude_model", "");
-        return (
-            !enabled(info, "beta") &&
-            Arrays.stream(
-                info.getOrDefault("exclude_arch", "").strip().split("\\s+")).noneMatch(
-                arch ->
+        return (!enabled(info, "beta") &&
+            Arrays.stream(info.getOrDefault("exclude_arch", "").strip().split("\\s+")).noneMatch(arch ->
                     "geminilake".equalsIgnoreCase(arch) ||
                     "x86_64".equalsIgnoreCase(arch)) &&
             min.matches(DSM_VERSION) &&
@@ -104,17 +96,14 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     }
 
     private boolean containsModel(String models) {
-        return Arrays.stream(models.strip().split("\\s+")).anyMatch(
-            MODEL::equalsIgnoreCase);
+        return Arrays.stream(models.strip().split("\\s+")).anyMatch(MODEL::equalsIgnoreCase);
     }
 
     private Candidate latestVersion(Candidate current, Candidate candidate) {
-        int order = compare(
-            packageParts(candidate.artifact().getVersion()),
+        int order = compare(packageParts(candidate.artifact().getVersion()),
             packageParts(current.artifact().getVersion()));
         if (order == 0) {
-            order = Integer.compare(
-                architecturePriority(candidate.index().info()),
+            order = Integer.compare(architecturePriority(candidate.index().info()),
                 architecturePriority(current.index().info()));
         }
         return order > 0 ? candidate : current;
@@ -124,16 +113,14 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
      * 同版本优先使用目标芯片专用包，其次选通用 x86-64 包。
      */
     private int architecturePriority(Map<String, String> info) {
-        List<String> architectures = Arrays.asList(
-            info.getOrDefault("arch", "").split("\\s+"));
+        List<String> architectures = Arrays.asList(info.getOrDefault("arch", "").split("\\s+"));
         if (architectures.contains("geminilake")) return 2;
         return architectures.contains("x86_64") ? 1 : 0;
     }
 
     private List<BigInteger> dsmParts(String version) {
         String[] parts = version.split("[.-]");
-        return List.of(
-            new BigInteger(parts[0]),
+        return List.of(new BigInteger(parts[0]),
             new BigInteger(parts[1]),
             new BigInteger(parts[parts.length - 1]));
     }
@@ -145,8 +132,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     }
 
     private int compare(List<BigInteger> left, List<BigInteger> right) {
-        for (
-            int index = 0;
+        for (int index = 0;
             index < Math.max(left.size(), right.size());
             index++) {
             BigInteger leftPart =
@@ -159,19 +145,16 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         return 0;
     }
 
-    private DsmPackageVo toPackage(
-        Candidate candidate,
+    private DsmPackageVo toPackage(Candidate candidate,
         String baseUrl,
         String language) {
         SpkArtifactDto artifact = candidate.artifact();
         Map<String, String> info = candidate.index().info();
         String downloadBase =
             baseUrl.replaceFirst("/+$", "") + "/downloads/" + artifact.getId();
-        return new DsmPackageVo(
-            artifact.getVersion(),
+        return new DsmPackageVo(artifact.getVersion(),
             localized(info, "displayname", language, artifact.getDisplayName()),
-            localized(
-                info,
+            localized(info,
                 "description",
                 language,
                 info.getOrDefault("description", "")),
@@ -227,7 +210,6 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     /**
      * 同一套件的兼容版本候选及已校验的索引。
      */
-    private record Candidate(
-        SpkArtifactDto artifact,
+    private record Candidate(SpkArtifactDto artifact,
         DsmArtifactIndex.Entry index) {}
 }

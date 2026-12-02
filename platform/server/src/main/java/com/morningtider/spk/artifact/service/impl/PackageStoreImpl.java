@@ -91,8 +91,7 @@ public class PackageStoreImpl implements PackageStore {
     }
 
     @Override
-    public SpkArtifactDto importFile(
-        Path file,
+    public SpkArtifactDto importFile(Path file,
         String expectedSha256) throws Exception {
         Path temp = Files.createTempFile(storage, "import-", ".tmp");
         try {
@@ -103,28 +102,23 @@ public class PackageStoreImpl implements PackageStore {
         }
     }
 
-    private SpkArtifactDto store(
-        Path temp,
+    private SpkArtifactDto store(Path temp,
         String expectedSha256) throws Exception {
         Map<String, String> info;
         try {
             info = SpkInspector.inspect(temp);
         } catch (IOException exception) {
-            throw new ArtifactException(
-                ArtifactErrorCode.SPK_READ_FAILED,
+            throw new ArtifactException(ArtifactErrorCode.SPK_READ_FAILED,
                 exception);
         }
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        try (
-            DigestInputStream input = new DigestInputStream(
-                Files.newInputStream(temp),
+        try (DigestInputStream input = new DigestInputStream(Files.newInputStream(temp),
                 digest)) {
             input.transferTo(OutputStream.nullOutputStream());
         }
         String sha = HexFormat.of().formatHex(digest.digest());
         if (expectedSha256 != null && !expectedSha256.equalsIgnoreCase(sha)) {
-            throw new UpstreamException(
-                UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
         }
         String id = UUID.randomUUID().toString();
         synchronized (this) {
@@ -138,8 +132,7 @@ public class PackageStoreImpl implements PackageStore {
                 if (existing.getSha256().equals(sha)) {
                     return SpkArtifactDto.from(existing);
                 }
-                throw new ArtifactException(
-                    ArtifactErrorCode.SPK_VERSION_CONFLICT);
+                throw new ArtifactException(ArtifactErrorCode.SPK_VERSION_CONFLICT);
             }
             Path target = storage.resolve(id + ".spk");
             Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE);
@@ -149,8 +142,7 @@ public class PackageStoreImpl implements PackageStore {
                 artifact.setPackageId(info.get("package"));
                 artifact.setVersion(info.get("version"));
                 artifact.setArch(info.get("arch"));
-                artifact.setDisplayName(
-                    info.getOrDefault("displayname", info.get("package")));
+                artifact.setDisplayName(info.getOrDefault("displayname", info.get("package")));
                 artifact.setSha256(sha);
                 artifact.setSizeBytes(Files.size(target));
                 artifact.setState("DRAFT");
@@ -170,8 +162,7 @@ public class PackageStoreImpl implements PackageStore {
     @Override
     public SpkArtifactDto find(String id, boolean published) {
         SpkArtifactDo artifact = artifactService.getById(id);
-        if (
-            artifact == null ||
+        if (artifact == null ||
             (published && !"PUBLISHED".equals(artifact.getState()))) {
             throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
         }
@@ -225,15 +216,13 @@ public class PackageStoreImpl implements PackageStore {
     public List<SpkPublicationEventDto> publicationHistory(String id) {
         find(id, false);
         return publicationEvents
-            .selectList(
-                Wrappers.<SpkPublicationEventDo>lambdaQuery()
+            .selectList(Wrappers.<SpkPublicationEventDo>lambdaQuery()
                     .eq(SpkPublicationEventDo::getArtifactId, id)
                     .orderByDesc(SpkPublicationEventDo::getOccurredAt)
                     .orderByDesc(SpkPublicationEventDo::getId))
             .stream()
             .map(event ->
-                new SpkPublicationEventDto(
-                    event.getPreviousState(),
+                new SpkPublicationEventDto(event.getPreviousState(),
                     event.getNewState(),
                     event.getActor(),
                     event.getOccurredAt()))

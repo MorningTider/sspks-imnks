@@ -5,8 +5,7 @@ import com.morningtider.spk.build.dto.BuildTaskDto;
 /**
  * 管理端展示的构建任务及当前状态。
  */
-public record BuildTaskVo(
-    String id,
+public record BuildTaskVo(String id,
     String projectId,
     String repository,
     String source,
@@ -23,8 +22,7 @@ public record BuildTaskVo(
      * @return 管理端响应
      */
     public static BuildTaskVo from(BuildTaskDto task) {
-        return new BuildTaskVo(
-            task.id(),
+        return new BuildTaskVo(task.id(),
             task.projectId(),
             task.repository(),
             task.source(),

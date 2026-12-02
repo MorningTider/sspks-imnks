@@ -13,8 +13,7 @@ public interface AdminAccountService extends UserDetailsService {
      * @param currentPassword 当前密码
      * @param newPassword 新密码
      */
-    void changePassword(
-        String username,
+    void changePassword(String username,
         String currentPassword,
         String newPassword);
 

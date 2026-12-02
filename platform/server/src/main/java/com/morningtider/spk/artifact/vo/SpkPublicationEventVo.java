@@ -5,8 +5,7 @@ import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 /**
  * 管理端展示的发布状态变更记录。
  */
-public record SpkPublicationEventVo(
-    String previousState,
+public record SpkPublicationEventVo(String previousState,
     String newState,
     String actor,
     String occurredAt) {
@@ -17,8 +16,7 @@ public record SpkPublicationEventVo(
      * @return 管理端响应对象
      */
     public static SpkPublicationEventVo from(SpkPublicationEventDto event) {
-        return new SpkPublicationEventVo(
-            event.previousState(),
+        return new SpkPublicationEventVo(event.previousState(),
             event.newState(),
             event.actor(),
             event.occurredAt());

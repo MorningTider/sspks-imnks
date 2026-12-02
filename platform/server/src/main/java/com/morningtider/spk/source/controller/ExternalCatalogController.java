@@ -32,11 +32,9 @@ public class ExternalCatalogController {
      * @throws IOException 无法打开上传内容时抛出
      */
     @PostMapping("/preview")
-    public Result<List<ExternalPackageVo>> preview(
-        @RequestParam MultipartFile catalog) throws IOException {
+    public Result<List<ExternalPackageVo>> preview(@RequestParam MultipartFile catalog) throws IOException {
         try (InputStream input = catalog.getInputStream()) {
-            return ResultUtils.success(
-                externalCatalogService
+            return ResultUtils.success(externalCatalogService
                     .preview(input)
                     .stream()
                     .map(ExternalPackageVo::from)

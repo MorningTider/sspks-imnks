@@ -20,8 +20,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class GithubAssetDownloader {
 
-    private static final Set<String> HOSTS = Set.of(
-        "github.com",
+    private static final Set<String> HOSTS = Set.of("github.com",
         "release-assets.githubusercontent.com",
         "objects.githubusercontent.com");
     private static final long MAX_BYTES = 1024L * 1024 * 1024;

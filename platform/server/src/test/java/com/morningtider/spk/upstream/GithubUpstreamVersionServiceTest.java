@@ -33,8 +33,7 @@ class GithubUpstreamVersionServiceTest {
 
     @BeforeEach
     void setUp() {
-        RestClient.Builder client = RestClient.builder().baseUrl(
-            "https://api.github.com");
+        RestClient.Builder client = RestClient.builder().baseUrl("https://api.github.com");
         upstream = MockRestServiceServer.bindTo(client).build();
         service = new GithubUpstreamVersionService();
         ReflectionTestUtils.setField(service, "client", client.build());
@@ -42,9 +41,7 @@ class GithubUpstreamVersionServiceTest {
 
     @Test
     void resolvesReleaseTagToAnImmutableCommit() {
-        upstream.expect(requestTo(API + "/releases/latest")).andRespond(
-            withSuccess(
-                """
+        upstream.expect(requestTo(API + "/releases/latest")).andRespond(withSuccess("""
                 {"tag_name":"v1.0.0","assets":[
                   {"name":"demo.spk","size":1024,"digest":"sha256:demo","browser_download_url":"https://github.com/example/demo/releases/download/v1.0.0/demo.spk"},
                   {"name":"untrusted.spk","size":1024,"browser_download_url":"https://github.com.example.net/demo.spk"}
@@ -53,18 +50,13 @@ class GithubUpstreamVersionServiceTest {
                 MediaType.APPLICATION_JSON));
         upstream
             .expect(requestTo(API + "/git/ref/tags/v1.0.0"))
-            .andRespond(
-                withSuccess(
-                    "{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+            .andRespond(withSuccess("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
                         SHA +
                         "\"}}",
                     MediaType.APPLICATION_JSON));
         UpstreamCandidateDto release = service.preview(REPO, "RELEASE", "", "");
         assertEquals(SHA, release.commitSha());
-        assertEquals(
-            List.of(
-                new UpstreamAssetDto(
-                    "demo.spk",
+        assertEquals(List.of(new UpstreamAssetDto("demo.spk",
                     1024,
                     "sha256:demo",
                     "https://github.com/example/demo/releases/download/v1.0.0/demo.spk")),
@@ -95,19 +87,14 @@ class GithubUpstreamVersionServiceTest {
         String tagObject = "abcdef0123456789abcdef0123456789abcdef01";
         upstream
             .expect(requestTo(API + "/git/ref/tags/v2.0"))
-            .andRespond(
-                withSuccess(
-                    gitObject("tag", tagObject),
+            .andRespond(withSuccess(gitObject("tag", tagObject),
                     MediaType.APPLICATION_JSON));
         upstream
             .expect(requestTo(API + "/git/tags/" + tagObject))
-            .andRespond(
-                withSuccess(
-                    gitObject("commit", SHA),
+            .andRespond(withSuccess(gitObject("commit", SHA),
                     MediaType.APPLICATION_JSON));
 
-        assertEquals(
-            new UpstreamCandidateDto("TAG", "v2.0", SHA),
+        assertEquals(new UpstreamCandidateDto("TAG", "v2.0", SHA),
             service.preview(REPO, "TAG", "v2.0", ""));
         upstream.verify();
     }
@@ -116,13 +103,10 @@ class GithubUpstreamVersionServiceTest {
     void keepsSlashInBranchNameAndResolvesInHeadsNamespace() {
         upstream
             .expect(requestTo(API + "/git/ref/heads/release%2Fnext"))
-            .andRespond(
-                withSuccess(
-                    gitObject("commit", SHA),
+            .andRespond(withSuccess(gitObject("commit", SHA),
                     MediaType.APPLICATION_JSON));
 
-        assertEquals(
-            new UpstreamCandidateDto("BRANCH", "release/next", SHA),
+        assertEquals(new UpstreamCandidateDto("BRANCH", "release/next", SHA),
             service.preview(REPO, "BRANCH", "release/next", ""));
         upstream.verify();
     }
@@ -130,8 +114,7 @@ class GithubUpstreamVersionServiceTest {
     @Test
     void rejectsNonGithubAddressesAndMissingReferences() {
         ServiceException invalid = assertThrows(ServiceException.class, () ->
-            service.preview(
-                "https://github.com.example.net/user/repo",
+            service.preview("https://github.com.example.net/user/repo",
                 "RELEASE",
                 "",
                 ""));
@@ -154,8 +137,7 @@ class GithubUpstreamVersionServiceTest {
         assertThrows(ServiceException.class, () ->
             service.preview(REPO, "RELEASE", "", ""));
         ServiceException error = assertThrows(ServiceException.class, () ->
-            service.preview(
-                "https://github.com/example/another",
+            service.preview("https://github.com/example/another",
                 "BRANCH",
                 "main",
                 ""));
@@ -182,13 +164,10 @@ class GithubUpstreamVersionServiceTest {
             .andRespond(withResourceNotFound());
         upstream
             .expect(requestTo(API + "/git/ref/heads/main"))
-            .andRespond(
-                withSuccess(
-                    gitObject("commit", SHA),
+            .andRespond(withSuccess(gitObject("commit", SHA),
                     MediaType.APPLICATION_JSON));
 
-        assertEquals(
-            new UpstreamCandidateDto("BRANCH", "main", SHA),
+        assertEquals(new UpstreamCandidateDto("BRANCH", "main", SHA),
             service.preview(REPO, "FALLBACK", "v3", "main"));
         upstream.verify();
     }

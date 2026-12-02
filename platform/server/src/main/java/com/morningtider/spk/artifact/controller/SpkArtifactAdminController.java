@@ -87,8 +87,7 @@ public class SpkArtifactAdminController {
      * @return 按时间从新到旧排列的审计记录
      */
     @GetMapping("/{id}/publication-history")
-    public Result<List<SpkPublicationEventVo>> publicationHistory(
-        @PathVariable String id) {
+    public Result<List<SpkPublicationEventVo>> publicationHistory(@PathVariable String id) {
         List<SpkPublicationEventVo> events = packages
             .publicationHistory(id)
             .stream()

@@ -36,13 +36,10 @@ class DsmRepositoryTest {
         SpkArtifactDto latest = artifact("latest", "1.10-1", "7.2.1-69057");
         SpkArtifactDto future = artifact("future", "2.0-1", "7.3-80000");
         PackageStore store = store(List.of(old, latest, future));
-        String checksum = HexFormat.of().formatHex(
-            MessageDigest.getInstance("MD5").digest(
-                Files.readAllBytes(directory.resolve("latest"))));
+        String checksum = HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(Files.readAllBytes(directory.resolve("latest"))));
 
         mvc(store)
-            .perform(
-                get("/repository")
+            .perform(get("/repository")
                     .param("unique", "synology_geminilake_920+")
                     .param("arch", "geminilake")
                     .param("major", "7")
@@ -53,18 +50,14 @@ class DsmRepositoryTest {
             .andExpect(jsonPath("$.packages[0].package").value("demo"))
             .andExpect(jsonPath("$.packages[0].version").value("1.10-1"))
             .andExpect(jsonPath("$.packages[0].md5").value(checksum))
-            .andExpect(
-                jsonPath("$.packages[0].deppkgs").value("ContainerManager"))
-            .andExpect(
-                jsonPath("$.packages[0].link").value(
-                    "https://spk.example/downloads/latest.spk"));
+            .andExpect(jsonPath("$.packages[0].deppkgs").value("ContainerManager"))
+            .andExpect(jsonPath("$.packages[0].link").value("https://spk.example/downloads/latest.spk"));
     }
 
     @Test
     void returnsEmptyDirectoryForOtherModels() throws Exception {
         mvc(store(List.of()))
-            .perform(
-                get("/repository")
+            .perform(get("/repository")
                     .param("unique", "synology_geminilake_720+")
                     .param("arch", "geminilake")
                     .param("major", "7")
@@ -76,39 +69,33 @@ class DsmRepositoryTest {
 
     @Test
     void rejectsExcludedPackagesAndPrefersDeviceSpecificBuildAtSameVersion() throws Exception {
-        SpkArtifactDto generic = artifact(
-            "generic",
+        SpkArtifactDto generic = artifact("generic",
             "2.0-1",
             "7.0-40000",
             "noarch",
             "");
-        SpkArtifactDto specific = artifact(
-            "specific",
+        SpkArtifactDto specific = artifact("specific",
             "2.0-1",
             "7.0-40000",
             "geminilake",
             "");
-        SpkArtifactDto excluded = artifact(
-            "excluded",
+        SpkArtifactDto excluded = artifact("excluded",
             "3.0-1",
             "7.0-40000",
             "noarch",
             "exclude_arch=\"armv8 x86_64\"");
-        SpkArtifactDto expired = artifact(
-            "expired",
+        SpkArtifactDto expired = artifact("expired",
             "4.0-1",
             "7.0-40000",
             "geminilake",
             "os_max_ver=\"7.2-68000\"");
-        SpkArtifactDto beta = artifact(
-            "beta",
+        SpkArtifactDto beta = artifact("beta",
             "5.0-1",
             "7.0-40000",
             "geminilake",
             "beta=\" YES \"");
         mvc(store(List.of(generic, specific, excluded, expired, beta)))
-            .perform(
-                get("/repository")
+            .perform(get("/repository")
                     .param("unique", "synology_geminilake_920+")
                     .param("arch", "geminilake")
                     .param("major", "7")
@@ -116,9 +103,7 @@ class DsmRepositoryTest {
                     .param("build", "69057"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.packages.length()").value(1))
-            .andExpect(
-                jsonPath("$.packages[0].link").value(
-                    "https://spk.example/downloads/specific.spk"));
+            .andExpect(jsonPath("$.packages[0].link").value("https://spk.example/downloads/specific.spk"));
     }
 
     private PackageStore store(List<SpkArtifactDto> published) {
@@ -143,8 +128,7 @@ class DsmRepositoryTest {
         ReflectionTestUtils.setField(service, "artifactIndex", index);
         DsmRepositoryController controller = new DsmRepositoryController();
         ReflectionTestUtils.setField(controller, "repositoryService", service);
-        ReflectionTestUtils.setField(
-            controller,
+        ReflectionTestUtils.setField(controller,
             "baseUrl",
             "https://spk.example/");
         return MockMvcBuilders.standaloneSetup(controller).build();
@@ -186,8 +170,7 @@ class DsmRepositoryTest {
         return artifact;
     }
 
-    private void writeEntry(
-        TarArchiveOutputStream tar,
+    private void writeEntry(TarArchiveOutputStream tar,
         String name,
         byte[] data) throws Exception {
         TarArchiveEntry entry = new TarArchiveEntry(name);

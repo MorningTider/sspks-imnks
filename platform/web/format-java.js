@@ -6,20 +6,26 @@ import java from "prettier-plugin-java";
 const check = process.argv.includes("--check");
 const root = "../server/src";
 
-function moveClosingParentheses(source) {
+function keepParenthesesWithContent(source) {
     const output = [];
     let insideTextBlock = false;
     let insideBlockComment = false;
     for (const line of source.split("\n")) {
         const previous = output.at(-1);
+        const content = line.trimStart();
+        const followsOpeningParenthesis =
+            previous?.trimEnd().endsWith("(") &&
+            content !== "" &&
+            !content.startsWith("//") &&
+            !content.startsWith("/*");
         if (
             !insideTextBlock &&
             !insideBlockComment &&
-            /^\s*\)/.test(line) &&
+            (followsOpeningParenthesis || content.startsWith(")")) &&
             previous?.trim() &&
             !/\/\//.test(previous.replace(/"(?:\\.|[^"\\])*"/g, ""))
         ) {
-            output[output.length - 1] = previous.trimEnd() + line.trimStart();
+            output[output.length - 1] = previous.trimEnd() + content;
         } else {
             output.push(line);
         }
@@ -49,7 +55,7 @@ for (const entry of entries) {
         plugins: [java],
         tabWidth: 4,
     });
-    const adjusted = moveClosingParentheses(formatted);
+    const adjusted = keepParenthesesWithContent(formatted);
     if (original === adjusted) continue;
     if (check) {
         process.exitCode = 1;

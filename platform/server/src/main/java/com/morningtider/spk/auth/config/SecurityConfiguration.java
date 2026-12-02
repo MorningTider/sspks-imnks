@@ -39,8 +39,7 @@ public class SecurityConfiguration {
      */
     @Bean
     @Order(1)
-    public SecurityFilterChain workerSecurity(
-        HttpSecurity http) throws Exception {
+    public SecurityFilterChain workerSecurity(HttpSecurity http) throws Exception {
         http.securityMatcher("/api/worker/**")
             .csrf(AbstractHttpConfigurer::disable)
             .sessionManagement(session ->
@@ -55,21 +54,18 @@ public class SecurityConfiguration {
             if (!workerPassword.matches("[0-9a-f]{64}")) {
                 throw new AuthException(AuthErrorCode.INVALID_WORKER_PASSWORD);
             }
-            workers.createUser(
-                User.withUsername("spk-worker")
+            workers.createUser(User.withUsername("spk-worker")
                     .password(encoder.encode(workerPassword))
                     .roles("WORKER")
                     .build());
         }
-        DaoAuthenticationProvider provider = new DaoAuthenticationProvider(
-            workers);
+        DaoAuthenticationProvider provider = new DaoAuthenticationProvider(workers);
         provider.setPasswordEncoder(encoder);
         return http
             .authenticationManager(new ProviderManager(provider))
             .authorizeHttpRequests(auth ->
                 auth
-                    .requestMatchers(
-                        HttpMethod.POST,
+                    .requestMatchers(HttpMethod.POST,
                         "/api/worker/builds/claim",
                         "/api/worker/builds/*/finish")
                     .hasRole("WORKER")
@@ -91,13 +87,11 @@ public class SecurityConfiguration {
             new CsrfTokenRequestAttributeHandler();
         http.csrf(csrf ->
             csrf
-                .csrfTokenRepository(
-                    CookieCsrfTokenRepository.withHttpOnlyFalse())
+                .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
                 .csrfTokenRequestHandler(handler))
             .authorizeHttpRequests(auth ->
                 auth
-                    .requestMatchers(
-                        "/api/health",
+                    .requestMatchers("/api/health",
                         "/api/public/**",
                         "/repository",
                         "/downloads/**",

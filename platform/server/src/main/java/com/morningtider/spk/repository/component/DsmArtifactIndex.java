@@ -33,21 +33,17 @@ public class DsmArtifactIndex {
      * @return 安装包的 DSM 索引
      * @throws IOException 安装包已改变、无法读取或无法写入索引时抛出
      */
-    public synchronized Entry read(
-        Path file,
+    public synchronized Entry read(Path file,
         String sha256) throws IOException {
-        BasicFileAttributes attributes = Files.readAttributes(
-            file,
+        BasicFileAttributes attributes = Files.readAttributes(file,
             BasicFileAttributes.class);
         String modifiedAt = attributes.lastModifiedTime().toString();
         Path index = file.resolveSibling(file.getFileName() + ".dsm-v1.json");
         if (Files.exists(index)) {
             try {
-                Entry entry = objectMapper.readValue(
-                    index.toFile(),
+                Entry entry = objectMapper.readValue(index.toFile(),
                     Entry.class);
-                if (
-                    entry != null &&
+                if (entry != null &&
                     sha256.equals(entry.sha256()) &&
                     modifiedAt.equals(entry.modifiedAt()) &&
                     entry.size() == attributes.size() &&
@@ -65,9 +61,7 @@ public class DsmArtifactIndex {
         Map<String, String> info = SpkInspector.inspect(file);
         MessageDigest md5 = digest("MD5");
         MessageDigest sha = digest("SHA-256");
-        try (
-            DigestInputStream input = new DigestInputStream(
-                new DigestInputStream(Files.newInputStream(file), sha),
+        try (DigestInputStream input = new DigestInputStream(new DigestInputStream(Files.newInputStream(file), sha),
                 md5)) {
             input.transferTo(OutputStream.nullOutputStream());
         }
@@ -75,21 +69,18 @@ public class DsmArtifactIndex {
             throw new IOException("SPK 内容与已保存的 SHA-256 不一致");
         }
 
-        Entry entry = new Entry(
-            sha256,
+        Entry entry = new Entry(sha256,
             modifiedAt,
             attributes.size(),
             HexFormat.of().formatHex(md5.digest()),
             info,
             SpkInspector.readIcon(file) != null);
-        Path temporary = Files.createTempFile(
-            index.getParent(),
+        Path temporary = Files.createTempFile(index.getParent(),
             "dsm-index-",
             ".tmp");
         try {
             objectMapper.writeValue(temporary.toFile(), entry);
-            Files.move(
-                temporary,
+            Files.move(temporary,
                 index,
                 StandardCopyOption.ATOMIC_MOVE,
                 StandardCopyOption.REPLACE_EXISTING);
@@ -113,8 +104,7 @@ public class DsmArtifactIndex {
     /**
      * 与指定文件版本绑定的 DSM 元数据。
      */
-    public record Entry(
-        String sha256,
+    public record Entry(String sha256,
         String modifiedAt,
         long size,
         String md5,

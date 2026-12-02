@@ -5,8 +5,7 @@ import com.morningtider.spk.build.entity.BuildTaskDo;
 /**
  * 服务层传递的构建任务快照。
  */
-public record BuildTaskDto(
-    String id,
+public record BuildTaskDto(String id,
     String projectId,
     String repository,
     String source,
@@ -23,8 +22,7 @@ public record BuildTaskDto(
      * @return 构建任务快照
      */
     public static BuildTaskDto from(BuildTaskDo task) {
-        return new BuildTaskDto(
-            task.getId(),
+        return new BuildTaskDto(task.getId(),
             task.getProjectId(),
             task.getRepository(),
             task.getSource(),

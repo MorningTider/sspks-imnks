@@ -6,8 +6,7 @@ import java.util.List;
 /**
  * DSM 套件中心使用的套件条目。
  */
-public record DsmPackageVo(
-    String version,
+public record DsmPackageVo(String version,
     String dname,
     String desc,
     String link,

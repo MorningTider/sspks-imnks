@@ -40,8 +40,7 @@ public class UpstreamProjectController {
      */
     @GetMapping
     public Result<List<UpstreamProjectVo>> list() {
-        return ResultUtils.success(
-            projects.list().stream().map(UpstreamProjectVo::from).toList());
+        return ResultUtils.success(projects.list().stream().map(UpstreamProjectVo::from).toList());
     }
 
     /**
@@ -51,10 +50,8 @@ public class UpstreamProjectController {
      * @return 新项目
      */
     @PostMapping
-    public Result<UpstreamProjectVo> create(
-        @RequestBody UpstreamProjectVo draft) {
-        return ResultUtils.success(
-            UpstreamProjectVo.from(projects.save(null, draft.toDraft())));
+    public Result<UpstreamProjectVo> create(@RequestBody UpstreamProjectVo draft) {
+        return ResultUtils.success(UpstreamProjectVo.from(projects.save(null, draft.toDraft())));
     }
 
     /**
@@ -79,8 +76,7 @@ public class UpstreamProjectController {
      */
     @PostMapping("/{id}/candidate")
     public Result<UpstreamCandidateVo> candidate(@PathVariable String id) {
-        return ResultUtils.success(
-            UpstreamCandidateVo.from(projects.check(id)));
+        return ResultUtils.success(UpstreamCandidateVo.from(projects.check(id)));
     }
 
     /**
@@ -90,11 +86,9 @@ public class UpstreamProjectController {
      * @return 已保存结果，暂无记录时数据为空
      */
     @GetMapping("/{id}/candidate")
-    public Result<UpstreamCandidateVo> latestCandidate(
-        @PathVariable String id) {
+    public Result<UpstreamCandidateVo> latestCandidate(@PathVariable String id) {
         UpstreamCheckDto result = projects.latestCheck(id);
-        return ResultUtils.success(
-            result == null ? null : UpstreamCandidateVo.from(result));
+        return ResultUtils.success(result == null ? null : UpstreamCandidateVo.from(result));
     }
 
     /**
@@ -105,8 +99,7 @@ public class UpstreamProjectController {
      */
     @GetMapping("/{id}/failures")
     public Result<List<UpstreamFailureVo>> failures(@PathVariable String id) {
-        return ResultUtils.success(
-            projects
+        return ResultUtils.success(projects
                 .recentFailures(id)
                 .stream()
                 .map(UpstreamFailureVo::from)

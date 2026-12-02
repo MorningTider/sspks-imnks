@@ -42,8 +42,7 @@ public interface BuildTaskService {
      * @return 已结束的任务
      * @throws Exception 产物无法校验或保存时抛出
      */
-    BuildTaskDto finish(
-        String id,
+    BuildTaskDto finish(String id,
         String leaseId,
         MultipartFile file) throws Exception;
 

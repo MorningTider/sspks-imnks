@@ -5,8 +5,7 @@ import com.morningtider.spk.source.dto.ExternalPackageDto;
 /**
  * 管理端预览的第三方套件条目。
  */
-public record ExternalPackageVo(
-    String packageId,
+public record ExternalPackageVo(String packageId,
     String version,
     String displayName,
     String downloadUrl,
@@ -19,8 +18,7 @@ public record ExternalPackageVo(
      * @return 管理端预览条目
      */
     public static ExternalPackageVo from(ExternalPackageDto item) {
-        return new ExternalPackageVo(
-            item.packageId(),
+        return new ExternalPackageVo(item.packageId(),
             item.version(),
             item.displayName(),
             item.downloadUrl(),

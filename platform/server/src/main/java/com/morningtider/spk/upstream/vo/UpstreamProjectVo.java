@@ -5,8 +5,7 @@ import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 /**
  * 管理员可保存并复用的上游项目配置。
  */
-public record UpstreamProjectVo(
-    String id,
+public record UpstreamProjectVo(String id,
     String name,
     String repository,
     String source,
@@ -19,8 +18,7 @@ public record UpstreamProjectVo(
      * @return 管理端响应
      */
     public static UpstreamProjectVo from(UpstreamProjectDto project) {
-        return new UpstreamProjectVo(
-            project.id(),
+        return new UpstreamProjectVo(project.id(),
             project.name(),
             project.repository(),
             project.source(),
@@ -34,8 +32,7 @@ public record UpstreamProjectVo(
      * @return 待保存配置
      */
     public UpstreamProjectDto toDraft() {
-        return new UpstreamProjectDto(
-            null,
+        return new UpstreamProjectDto(null,
             name,
             repository,
             source,

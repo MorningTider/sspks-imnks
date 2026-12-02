@@ -83,8 +83,7 @@ public class DatabaseAdminDetailsService implements AdminAccountService {
     public UserDetails loadUserByUsername(String username) {
         AdminAccountDo account = adminAccountMapper.selectById(username);
         if (account == null) {
-            throw new UsernameNotFoundException(
-                "Administrator account not found");
+            throw new UsernameNotFoundException("Administrator account not found");
         }
         String role = adminAccountMapper.findRole(username);
         return User.withUsername(account.getUsername())
@@ -126,18 +125,15 @@ public class DatabaseAdminDetailsService implements AdminAccountService {
     @Transactional
     public void register(String username, String password, String token) {
         boolean first = adminAccountMapper.selectCount(null) == 0;
-        if (
-            first &&
+        if (first &&
             (!validSetupToken() ||
                 token == null ||
                 token.length() != 64 ||
-                !MessageDigest.isEqual(
-                    setupToken.getBytes(StandardCharsets.UTF_8),
+                !MessageDigest.isEqual(setupToken.getBytes(StandardCharsets.UTF_8),
                     token.getBytes(StandardCharsets.UTF_8)))) {
             throw new AuthException(AuthErrorCode.ADMIN_SETUP_DENIED);
         }
-        if (
-            username == null ||
+        if (username == null ||
             !username.matches("[a-zA-Z0-9_.-]{3,64}") ||
             password == null ||
             password.isBlank() ||

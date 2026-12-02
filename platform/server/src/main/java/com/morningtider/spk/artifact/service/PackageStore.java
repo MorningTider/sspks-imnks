@@ -37,8 +37,7 @@ public interface PackageStore {
      * @return 已创建或已存在的安装包记录
      * @throws Exception 暂存、验证或写入失败时抛出
      */
-    SpkArtifactDto importFile(
-        Path file,
+    SpkArtifactDto importFile(Path file,
         String expectedSha256) throws Exception;
 
     /**

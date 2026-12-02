@@ -30,9 +30,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     // prettier-ignore
     @ExceptionHandler(ServiceException.class)
     public ResponseEntity<Result<Void>> handleServiceException(ServiceException exception) {
-        return ResponseEntity.status(exception.getStatus()).body(
-            ResultUtils.failure(
-                exception.getErrorCode(),
+        return ResponseEntity.status(exception.getStatus()).body(ResultUtils.failure(exception.getErrorCode(),
                 exception.getMessage()));
     }
 
@@ -43,9 +41,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
      */
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<Result<Void>> handleAccessDenied() {
-        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(
-            ResultUtils.failure(
-                CommonErrorCode.ACCESS_DENIED.getCode(),
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(ResultUtils.failure(CommonErrorCode.ACCESS_DENIED.getCode(),
                 CommonErrorCode.ACCESS_DENIED.getMessage()));
     }
 
@@ -72,8 +68,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             : knownStatus == null
               ? "请求失败"
               : knownStatus.getReasonPhrase();
-        return super.handleExceptionInternal(
-            exception,
+        return super.handleExceptionInternal(exception,
             ResultUtils.failure(Integer.toString(status.value()), message),
             headers,
             status,
@@ -91,12 +86,10 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Result<Void>> handleUnexpectedException(Exception exception
             , HttpServletRequest request) {
-        log.error(
-            "处理 {} 请求失败，异常类型 {}，堆栈 {}",
+        log.error("处理 {} 请求失败，异常类型 {}，堆栈 {}",
             request.getMethod(),
             exception.getClass().getName(),
             exception.getStackTrace());
-        return ResponseEntity.internalServerError().body(
-            ResultUtils.failure(CommonErrorCode.INTERNAL_ERROR.getCode(), CommonErrorCode.INTERNAL_ERROR.getMessage()));
+        return ResponseEntity.internalServerError().body(ResultUtils.failure(CommonErrorCode.INTERNAL_ERROR.getCode(), CommonErrorCode.INTERNAL_ERROR.getMessage()));
     }
 }

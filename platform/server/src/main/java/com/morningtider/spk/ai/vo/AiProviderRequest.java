@@ -5,8 +5,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 /**
  * 管理员提交的 AI 服务配置。
  */
-public record AiProviderRequest(
-    String baseUrl,
+public record AiProviderRequest(String baseUrl,
     String model,
     Integer timeoutSeconds,
     Boolean enabled,

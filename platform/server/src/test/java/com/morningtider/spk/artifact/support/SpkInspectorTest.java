@@ -19,9 +19,7 @@ class SpkInspectorTest {
 
     Path archive(String name, String info) throws Exception {
         Path p = dir.resolve("test.spk");
-        try (
-            TarArchiveOutputStream tar = new TarArchiveOutputStream(
-                Files.newOutputStream(p))) {
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(Files.newOutputStream(p))) {
             byte[] bytes = info.getBytes(StandardCharsets.UTF_8);
             TarArchiveEntry entry = new TarArchiveEntry(name);
             entry.setSize(bytes.length);
@@ -39,11 +37,8 @@ class SpkInspectorTest {
 
     @Test
     void acceptsCompatibleMetadata() throws Exception {
-        assertEquals(
-            "demo",
-            SpkInspector.inspect(
-                archive(
-                    "INFO",
+        assertEquals("demo",
+            SpkInspector.inspect(archive("INFO",
                     "package=\"demo\"\nversion=\"1.0-1\"\narch=\"x86_64\"\n")).get("package"));
     }
 
@@ -56,9 +51,7 @@ class SpkInspectorTest {
     @Test
     void rejectsArmPackage() throws Exception {
         assertThrows(IOException.class, () ->
-            SpkInspector.inspect(
-                archive(
-                    "INFO",
+            SpkInspector.inspect(archive("INFO",
                     "package=\"demo\"\nversion=\"1\"\narch=\"armv8\"")));
     }
 }

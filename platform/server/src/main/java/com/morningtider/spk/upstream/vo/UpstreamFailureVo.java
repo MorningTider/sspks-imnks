@@ -5,8 +5,7 @@ import com.morningtider.spk.upstream.dto.UpstreamFailureDto;
 /**
  * 管理端的检测失败记录。
  */
-public record UpstreamFailureVo(
-    String id,
+public record UpstreamFailureVo(String id,
     String errorCode,
     String message,
     String occurredAt) {
@@ -17,8 +16,7 @@ public record UpstreamFailureVo(
      * @return 管理端响应
      */
     public static UpstreamFailureVo from(UpstreamFailureDto failure) {
-        return new UpstreamFailureVo(
-            failure.id(),
+        return new UpstreamFailureVo(failure.id(),
             failure.errorCode(),
             failure.message(),
             failure.occurredAt());

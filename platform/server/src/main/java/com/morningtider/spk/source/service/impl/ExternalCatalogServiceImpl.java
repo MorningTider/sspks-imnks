@@ -36,8 +36,7 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
             }
             JsonNode root = objectMapper.readTree(bytes);
             JsonNode packages = root == null ? null : root.path("packages");
-            if (
-                packages == null ||
+            if (packages == null ||
                 !packages.isArray() ||
                 packages.size() > MAX_PACKAGES) {
                 throw invalid();
@@ -66,8 +65,7 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
             sizeNode.longValue() >= 0
                 ? sizeNode.longValue()
                 : null;
-        if (
-            packageId == null ||
+        if (packageId == null ||
             version == null ||
             link == null ||
             (entry.hasNonNull("size") && size == null) ||
@@ -76,16 +74,14 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
             throw invalid();
         }
         URI url = URI.create(link);
-        if (
-            url.getHost() == null ||
+        if (url.getHost() == null ||
             url.getUserInfo() != null ||
             url.getFragment() != null ||
             (!"https".equalsIgnoreCase(url.getScheme()) &&
                 !"http".equalsIgnoreCase(url.getScheme()))) {
             throw invalid();
         }
-        return new ExternalPackageDto(
-            packageId,
+        return new ExternalPackageDto(packageId,
             version,
             displayName == null ? packageId : displayName,
             url.toASCIIString(),
@@ -103,7 +99,6 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
     }
 
     private ServiceException invalid() {
-        return new ExternalSourceException(
-            ExternalSourceErrorCode.EXTERNAL_CATALOG_INVALID);
+        return new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_INVALID);
     }
 }

@@ -37,8 +37,7 @@ public class AiProviderController {
     @PostMapping("/{name}/check")
     public Result<AiConnectivityVo> check(@PathVariable String name) {
         AiConnectivityDto result = aiProviderService.check(name);
-        return ResultUtils.success(
-            new AiConnectivityVo(result.model(), result.available()));
+        return ResultUtils.success(new AiConnectivityVo(result.model(), result.available()));
     }
 
     /**
@@ -48,8 +47,7 @@ public class AiProviderController {
      */
     @GetMapping
     public Result<List<AiProviderVo>> list() {
-        return ResultUtils.success(
-            aiProviderService.list().stream().map(AiProviderVo::from).toList());
+        return ResultUtils.success(aiProviderService.list().stream().map(AiProviderVo::from).toList());
     }
 
     /**

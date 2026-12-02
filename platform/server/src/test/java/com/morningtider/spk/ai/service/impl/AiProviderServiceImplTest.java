@@ -25,13 +25,11 @@ class AiProviderServiceImplTest {
         "200, '{}', error",
         "302, '{}', error",
     })
-    void checksModelListWithoutMakingExternalRequests(
-        int status,
+    void checksModelListWithoutMakingExternalRequests(int status,
         String responseBody,
         String expected) throws Exception {
         AiProviderServiceImpl service = new AiProviderServiceImpl();
-        ReflectionTestUtils.setField(
-            service,
+        ReflectionTestUtils.setField(service,
             "objectMapper",
             new ObjectMapper());
         byte[] payload = responseBody.getBytes(StandardCharsets.UTF_8);
@@ -39,9 +37,7 @@ class AiProviderServiceImplTest {
             assertThrows(ServiceException.class, () ->
                 service.parseModelList(status, payload, "fixture-model"));
         } else {
-            assertEquals(
-                new AiConnectivityDto(
-                    "fixture-model",
+            assertEquals(new AiConnectivityDto("fixture-model",
                     Boolean.parseBoolean(expected)),
                 service.parseModelList(status, payload, "fixture-model"));
         }

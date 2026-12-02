@@ -25,28 +25,23 @@ public class UpstreamCheckScheduler {
     /**
      * 顺序检查上游项目，遇到共享 GitHub 请求额度用尽时结束本轮。
      */
-    @Scheduled(
-        cron = "${platform.upstream.check-cron}",
+    @Scheduled(cron = "${platform.upstream.check-cron}",
         zone = "${platform.upstream.check-zone}")
     public void checkProjects() {
         for (UpstreamProjectDto project : projects.list()) {
             try {
                 UpstreamCheckDto result = projects.check(project.id());
                 if (!"UNCHANGED".equals(result.change())) {
-                    log.info(
-                        "上游项目 {} 检测状态 {}",
+                    log.info("上游项目 {} 检测状态 {}",
                         project.id(),
                         result.change());
                 }
             } catch (ServiceException exception) {
                 String code = exception.getErrorCode();
-                log.warn(
-                    "上游项目 {} 定时检测失败，错误码 {}",
+                log.warn("上游项目 {} 定时检测失败，错误码 {}",
                     project.id(),
                     code);
-                if (
-                    UpstreamErrorCode.UPSTREAM_RATE_LIMITED.getCode().equals(
-                        code)) {
+                if (UpstreamErrorCode.UPSTREAM_RATE_LIMITED.getCode().equals(code)) {
                     break;
                 }
             }

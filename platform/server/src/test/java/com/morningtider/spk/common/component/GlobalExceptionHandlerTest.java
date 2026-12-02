@@ -18,8 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 class GlobalExceptionHandlerTest {
 
-    private final MockMvc mvc = MockMvcBuilders.standaloneSetup(
-        new ErrorController())
+    private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new ErrorController())
         .setControllerAdvice(new GlobalExceptionHandler())
         .build();
 

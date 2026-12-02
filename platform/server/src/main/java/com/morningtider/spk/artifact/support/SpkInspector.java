@@ -20,8 +20,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
  */
 public final class SpkInspector {
 
-    private static final Pattern FIELD = Pattern.compile(
-        "^([A-Za-z][A-Za-z0-9_]*)\\s*=\\s*([\"'])(.*?)\\2\\s*$");
+    private static final Pattern FIELD = Pattern.compile("^([A-Za-z][A-Za-z0-9_]*)\\s*=\\s*([\"'])(.*?)\\2\\s*$");
 
     private static final long PNG_SIGNATURE = 0x89504e470d0a1a0aL;
     private static final int PNG_IHDR = 0x49484452;
@@ -36,18 +35,14 @@ public final class SpkInspector {
      */
     public static byte[] readIcon(Path file) throws IOException {
         byte[] fallback = null;
-        try (
-            TarArchiveInputStream tar = new TarArchiveInputStream(
-                Files.newInputStream(file))) {
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(Files.newInputStream(file))) {
             TarArchiveEntry entry;
-            for (
-                int count = 0;
+            for (int count = 0;
                 count < 10000 && (entry = tar.getNextEntry()) != null;
                 count++) {
                 String name = entry.getName().replaceFirst("^([.]/)+", "");
                 boolean large = name.equals("PACKAGE_ICON_256.PNG");
-                if (
-                    (!large && !name.equals("PACKAGE_ICON.PNG")) ||
+                if ((!large && !name.equals("PACKAGE_ICON.PNG")) ||
                     !entry.isFile() ||
                     entry.isLink() ||
                     entry.isSymbolicLink() ||
@@ -69,8 +64,7 @@ public final class SpkInspector {
 
     private static boolean isPackagePng(byte[] bytes) {
         ByteBuffer header = ByteBuffer.wrap(bytes);
-        if (
-            header.getLong() != PNG_SIGNATURE ||
+        if (header.getLong() != PNG_SIGNATURE ||
             header.getInt() != 13 ||
             header.getInt() != PNG_IHDR) {
             return false;
@@ -92,49 +86,37 @@ public final class SpkInspector {
         Map<String, String> info = new LinkedHashMap<>();
         boolean payload = false;
         int entries = 0;
-        try (
-            TarArchiveInputStream tar = new TarArchiveInputStream(
-                Files.newInputStream(file))) {
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(Files.newInputStream(file))) {
             TarArchiveEntry entry;
             while ((entry = tar.getNextEntry()) != null) {
-                if (++entries > 10000) throw new InvalidSpkException(
-                    "归档条目过多");
+                if (++entries > 10000) throw new InvalidSpkException("归档条目过多");
                 String name = entry.getName();
                 Path path = Path.of(name).normalize();
-                if (
-                    path.isAbsolute() ||
+                if (path.isAbsolute() ||
                     path.startsWith("..") ||
                     entry.isSymbolicLink() ||
                     entry.isLink()) throw new InvalidSpkException("归档包含不安全路径或链接");
-                if (
-                    path.toString().equals("package.tgz") &&
+                if (path.toString().equals("package.tgz") &&
                     entry.isFile() &&
                     entry.getSize() > 0) payload = true;
                 if (path.toString().equals("INFO")) {
-                    if (
-                        !info.isEmpty() ||
+                    if (!info.isEmpty() ||
                         !entry.isFile() ||
                         entry.getSize() > 65536) throw new InvalidSpkException("INFO 无效");
-                    String content = new String(
-                        tar.readNBytes((int) entry.getSize()),
+                    String content = new String(tar.readNBytes((int) entry.getSize()),
                         StandardCharsets.UTF_8);
                     for (String line : content.split("\\R")) {
                         Matcher matcher = FIELD.matcher(line.strip());
-                        if (matcher.matches()) info.put(
-                            matcher.group(1),
+                        if (matcher.matches()) info.put(matcher.group(1),
                             matcher.group(3));
                     }
                 }
             }
         }
         for (String key : List.of("package", "version", "arch"))
-            if (
-                info.getOrDefault(key, "").isBlank()) throw new InvalidSpkException("缺少 SPK 字段: " + key);
-        if (
-            !info.get("package").matches("[A-Za-z0-9_.-]{1,128}")) throw new InvalidSpkException("包标识无效");
-        if (
-            !Arrays.stream(info.get("arch").split("\\s+")).anyMatch(
-                Set.of("noarch", "x86_64", "geminilake")::contains)) throw new InvalidSpkException("当前仅接受 DS920+ 兼容架构");
+            if (info.getOrDefault(key, "").isBlank()) throw new InvalidSpkException("缺少 SPK 字段: " + key);
+        if (!info.get("package").matches("[A-Za-z0-9_.-]{1,128}")) throw new InvalidSpkException("包标识无效");
+        if (!Arrays.stream(info.get("arch").split("\\s+")).anyMatch(Set.of("noarch", "x86_64", "geminilake")::contains)) throw new InvalidSpkException("当前仅接受 DS920+ 兼容架构");
         if (!payload) throw new InvalidSpkException("缺少 package.tgz");
         return info;
     }

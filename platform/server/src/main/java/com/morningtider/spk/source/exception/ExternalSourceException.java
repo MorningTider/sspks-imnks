@@ -26,8 +26,7 @@ public class ExternalSourceException extends ServiceException {
      * @param code 模块错误码
      * @param cause 原始异常
      */
-    public ExternalSourceException(
-        ExternalSourceErrorCode code,
+    public ExternalSourceException(ExternalSourceErrorCode code,
         Throwable cause) {
         super(code, cause);
     }

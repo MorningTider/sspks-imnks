@@ -5,8 +5,7 @@ import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 /**
  * 管理端显示的正式发行版附件。
  */
-public record UpstreamAssetVo(
-    String name,
+public record UpstreamAssetVo(String name,
     long size,
     String digest,
     String downloadUrl) {
@@ -17,8 +16,7 @@ public record UpstreamAssetVo(
      * @return 管理端附件
      */
     public static UpstreamAssetVo from(UpstreamAssetDto asset) {
-        return new UpstreamAssetVo(
-            asset.name(),
+        return new UpstreamAssetVo(asset.name(),
             asset.size(),
             asset.digest(),
             asset.downloadUrl());

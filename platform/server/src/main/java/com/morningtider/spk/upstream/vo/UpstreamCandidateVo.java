@@ -7,8 +7,7 @@ import java.util.List;
 /**
  * 上游版本预览结果。没有正式发行版时提交和引用为空。
  */
-public record UpstreamCandidateVo(
-    String source,
+public record UpstreamCandidateVo(String source,
     String ref,
     String commitSha,
     List<UpstreamAssetVo> assets,
@@ -21,8 +20,7 @@ public record UpstreamCandidateVo(
      * @return 管理端预览结果
      */
     public static UpstreamCandidateVo from(UpstreamCandidateDto candidate) {
-        return new UpstreamCandidateVo(
-            candidate.source(),
+        return new UpstreamCandidateVo(candidate.source(),
             candidate.ref(),
             candidate.commitSha(),
             candidate.assets().stream().map(UpstreamAssetVo::from).toList(),
@@ -38,8 +36,7 @@ public record UpstreamCandidateVo(
      */
     public static UpstreamCandidateVo from(UpstreamCheckDto result) {
         UpstreamCandidateDto candidate = result.candidate();
-        return new UpstreamCandidateVo(
-            candidate.source(),
+        return new UpstreamCandidateVo(candidate.source(),
             candidate.ref(),
             candidate.commitSha(),
             candidate.assets().stream().map(UpstreamAssetVo::from).toList(),

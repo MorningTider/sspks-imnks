@@ -32,11 +32,9 @@ public class BuildWorkerController {
     @PostMapping("/claim")
     public Result<BuildClaimVo> claim() {
         BuildClaimDto claim = buildTaskService.claim();
-        return ResultUtils.success(
-            claim == null
+        return ResultUtils.success(claim == null
                 ? null
-                : new BuildClaimVo(
-                      BuildTaskVo.from(claim.task()),
+                : new BuildClaimVo(BuildTaskVo.from(claim.task()),
                       claim.leaseId(),
                       claim.leaseUntil()));
     }

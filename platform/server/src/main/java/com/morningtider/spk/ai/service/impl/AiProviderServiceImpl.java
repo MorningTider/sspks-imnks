@@ -69,20 +69,17 @@ public class AiProviderServiceImpl implements AiProviderService {
             throw new AiException(AiErrorCode.AI_CREDENTIAL_MISSING);
         }
         String key = decrypt(provider.getEncryptedKey());
-        HttpRequest request = HttpRequest.newBuilder(
-            URI.create(base.toASCIIString().replaceAll("/+$", "") + "/models"))
+        HttpRequest request = HttpRequest.newBuilder(URI.create(base.toASCIIString().replaceAll("/+$", "") + "/models"))
             .timeout(timeout)
             .header("Authorization", "Bearer " + key)
             .header("Accept", "application/json")
             .GET()
             .build();
-        CompletableFuture<HttpResponse<byte[]>> exchange = client.sendAsync(
-            request,
+        CompletableFuture<HttpResponse<byte[]>> exchange = client.sendAsync(request,
             responseInfo -> new ModelListBodySubscriber());
         try {
             HttpResponse<byte[]> response = awaitResponse(exchange, timeout);
-            return parseModelList(
-                response.statusCode(),
+            return parseModelList(response.statusCode(),
                 response.body(),
                 model);
         } catch (IOException exception) {
@@ -90,8 +87,7 @@ public class AiProviderServiceImpl implements AiProviderService {
         }
     }
 
-    static HttpResponse<byte[]> awaitResponse(
-        CompletableFuture<HttpResponse<byte[]>> exchange,
+    static HttpResponse<byte[]> awaitResponse(CompletableFuture<HttpResponse<byte[]>> exchange,
         Duration timeout) {
         try {
             return exchange.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
@@ -110,12 +106,10 @@ public class AiProviderServiceImpl implements AiProviderService {
         }
     }
 
-    AiConnectivityDto parseModelList(
-        int status,
+    AiConnectivityDto parseModelList(int status,
         byte[] payload,
         String model) throws IOException {
-        if (
-            status != 200 || payload.length > ModelListBodySubscriber.MAX_BYTES) {
+        if (status != 200 || payload.length > ModelListBodySubscriber.MAX_BYTES) {
             throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
         }
         JsonNode body = objectMapper.readTree(payload);
@@ -123,8 +117,7 @@ public class AiProviderServiceImpl implements AiProviderService {
         if (models == null || !models.isArray()) {
             throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
         }
-        boolean available = StreamSupport.stream(
-            models.spliterator(),
+        boolean available = StreamSupport.stream(models.spliterator(),
             false).anyMatch(item -> model.equals(item.path("id").asText()));
         return new AiConnectivityDto(model, available);
     }
@@ -132,9 +125,7 @@ public class AiProviderServiceImpl implements AiProviderService {
     @Override
     public List<AiProviderDto> list() {
         return aiProviderMapper
-            .selectList(
-                Wrappers.lambdaQuery(AiProviderDo.class).orderByAsc(
-                    AiProviderDo::getName))
+            .selectList(Wrappers.lambdaQuery(AiProviderDo.class).orderByAsc(AiProviderDo::getName))
             .stream()
             .map(this::toDto)
             .toList();
@@ -146,8 +137,7 @@ public class AiProviderServiceImpl implements AiProviderService {
         String model = settings.model();
         Integer timeout = settings.timeoutSeconds();
         String key = settings.apiKey();
-        if (
-            name.isBlank() ||
+        if (name.isBlank() ||
             name.length() > 80 ||
             model == null ||
             model.isBlank() ||
@@ -161,8 +151,7 @@ public class AiProviderServiceImpl implements AiProviderService {
         }
         String url = base.toASCIIString().replaceAll("/+$", "");
         AiProviderDo previous = aiProviderMapper.selectById(name);
-        if (
-            previous != null &&
+        if (previous != null &&
             previous.getEncryptedKey() != null &&
             key == null &&
             !url.equals(previous.getBaseUrl())) {
@@ -174,8 +163,7 @@ public class AiProviderServiceImpl implements AiProviderService {
         provider.setModel(model);
         provider.setTimeoutSeconds(timeout);
         provider.setEnabled(settings.enabled());
-        provider.setEncryptedKey(
-            key == null
+        provider.setEncryptedKey(key == null
                 ? previous == null
                     ? null
                     : previous.getEncryptedKey()
@@ -200,8 +188,7 @@ public class AiProviderServiceImpl implements AiProviderService {
     }
 
     private void updateProvider(AiProviderDo previous, AiProviderDo provider) {
-        LambdaUpdateWrapper<AiProviderDo> update = Wrappers.lambdaUpdate(
-            AiProviderDo.class)
+        LambdaUpdateWrapper<AiProviderDo> update = Wrappers.lambdaUpdate(AiProviderDo.class)
             .eq(AiProviderDo::getName, previous.getName())
             .eq(AiProviderDo::getBaseUrl, previous.getBaseUrl())
             .eq(AiProviderDo::getModel, previous.getModel())
@@ -215,8 +202,7 @@ public class AiProviderServiceImpl implements AiProviderService {
         if (previous.getEncryptedKey() == null) {
             update.isNull(AiProviderDo::getEncryptedKey);
         } else {
-            update.eq(
-                AiProviderDo::getEncryptedKey,
+            update.eq(AiProviderDo::getEncryptedKey,
                 previous.getEncryptedKey());
         }
         if (aiProviderMapper.update(update) == 0) {
@@ -227,8 +213,7 @@ public class AiProviderServiceImpl implements AiProviderService {
     private URI parseBaseUrl(String value) {
         try {
             URI uri = URI.create(value == null ? "" : value);
-            if (
-                value != null &&
+            if (value != null &&
                 value.length() <= 512 &&
                 "https".equalsIgnoreCase(uri.getScheme()) &&
                 uri.getHost() != null &&
@@ -244,8 +229,7 @@ public class AiProviderServiceImpl implements AiProviderService {
     }
 
     private AiProviderDto toDto(AiProviderDo provider) {
-        return new AiProviderDto(
-            provider.getName(),
+        return new AiProviderDto(provider.getName(),
             provider.getModel(),
             provider.getBaseUrl(),
             provider.getTimeoutSeconds(),
