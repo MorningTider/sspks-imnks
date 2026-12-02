@@ -2,5 +2,10 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.auth.mapper.AccountAuditMapper">
-    <!-- 基础 CRUD 由 MyBatis-Plus BaseMapper 提供。 -->
+    <select id="listRecent" resultType="com.morningtider.spk.auth.entity.AccountAuditDo">
+        SELECT id, username, action, occurred_at AS occurredAt
+        FROM spk_account_audit
+        ORDER BY occurred_at DESC, id DESC
+        LIMIT 100
+    </select>
 </mapper>

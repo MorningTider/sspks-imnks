@@ -2,6 +2,7 @@
 import { ref, onMounted } from "vue";
 import { request } from "../api/request";
 import { getAdminSetup, logoutAccount } from "../api/adminAccount";
+import AccountAuditPanel from "../components/AccountAuditPanel.vue";
 import AccountRegistrationForm from "../components/AccountRegistrationForm.vue";
 import AdminPasswordForm from "../components/AdminPasswordForm.vue";
 import AiProviderSettings from "../components/AiProviderSettings.vue";
@@ -28,6 +29,7 @@ const sectionTitles = {
     builds: "构建任务",
     ai: "AI 配置",
     account: "账号设置",
+    audit: "账号审计",
     sources: "第三方套件源",
 };
 
@@ -49,6 +51,10 @@ function showExternalSources() {
 
 function showAccountSettings() {
     section.value = "account";
+}
+
+function showAccountAudit() {
+    section.value = "audit";
 }
 
 function openRegistration() {
@@ -271,6 +277,14 @@ function stateLabel(state) {
                 >
                     账号设置
                 </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    :aria-current="section === 'audit' ? 'page' : undefined"
+                    @click="showAccountAudit"
+                >
+                    账号审计
+                </button>
             </nav>
             <small>目标机型 DS920+<br />DSM 版本待配置</small>
         </aside>
@@ -330,6 +344,7 @@ function stateLabel(state) {
                 v-else-if="section === 'account'"
                 @changed="onPasswordChanged"
             />
+            <AccountAuditPanel v-else-if="section === 'audit'" />
             <ExternalCatalogPanel v-else-if="section === 'sources'" />
             <AiProviderSettings v-else-if="section === 'ai'" />
             <BuildTaskPanel v-else-if="section === 'builds'" />

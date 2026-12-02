@@ -70,11 +70,16 @@ class AdminSetupTest {
                 .content("""
                     {"username":"second-owner","password":"local-setup-password"}
                     """)).andExpect(status().isOk());
-        mvc.perform(post("/api/login")
-                .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue())
-                .param("username", "first-owner")
-                .param("password", "local-setup-password")).andExpect(status().isOk());
+        MockHttpSession administrator = (MockHttpSession) mvc
+            .perform(post("/api/login")
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .param("username", "first-owner")
+                    .param("password", "local-setup-password"))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getRequest()
+            .getSession(false);
         mvc.perform(post("/api/login")
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue())
@@ -95,6 +100,9 @@ class AdminSetupTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.administrator").value(false));
         mvc.perform(get("/api/admin/me").session(ordinary)).andExpect(status().isForbidden());
+        String auditPath = "/api/admin/account/audit";
+        mvc.perform(get(auditPath)).andExpect(status().isUnauthorized());
+        mvc.perform(get(auditPath).session(ordinary)).andExpect(status().isForbidden());
         String logoutPath = "/api/logout";
         mvc.perform(post(logoutPath).session(ordinary)).andExpect(status().isForbidden());
         mvc.perform(post(logoutPath)
@@ -106,6 +114,10 @@ class AdminSetupTest {
             .andExpect(cookie().maxAge("XSRF-TOKEN", 0));
         assertTrue(ordinary.isInvalid());
         mvc.perform(get("/api/account/me").session(ordinary)).andExpect(status().isUnauthorized());
+        mvc.perform(get(auditPath).session(administrator))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(4))
+            .andExpect(jsonPath("$.data[0].occurredAt").isNumber());
         for (String action : new String[] {
             "LOGIN_FAILED",
             "LOGIN_SUCCEEDED",

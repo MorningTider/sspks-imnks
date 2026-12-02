@@ -32,3 +32,14 @@ export function registerAccount(
 export function logoutAccount() {
     return request<void>("/api/logout", { method: "POST" });
 }
+
+export interface AccountAuditEvent {
+    id: string;
+    username: string | null;
+    action: string;
+    occurredAt: number;
+}
+
+export function getAccountAudit() {
+    return request<AccountAuditEvent[]>("/api/admin/account/audit");
+}

@@ -5,6 +5,7 @@ import com.morningtider.spk.auth.exception.AuthErrorCode;
 import com.morningtider.spk.auth.exception.AuthException;
 import com.morningtider.spk.auth.service.AccountAuditService;
 import com.morningtider.spk.auth.service.AdminAccountService;
+import com.morningtider.spk.auth.vo.AccountAuditVo;
 import com.morningtider.spk.auth.vo.AccountRegistrationRequest;
 import com.morningtider.spk.auth.vo.AccountSessionVo;
 import com.morningtider.spk.auth.vo.AdminPasswordRequest;
@@ -17,6 +18,7 @@ import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.security.Principal;
+import java.util.List;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -134,6 +136,25 @@ public class AuthController {
     @GetMapping("/public/csrf")
     public Result<CsrfTokenVo> csrf(CsrfToken token) {
         return ResultUtils.success(new CsrfTokenVo(token.getToken(), token.getHeaderName()));
+    }
+
+    /**
+     * 查询管理员可见的最近账号审计记录。
+     *
+     * @return 最多 100 条最近的账号操作
+     */
+    @GetMapping("/admin/account/audit")
+    public Result<List<AccountAuditVo>> accountAudit() {
+        List<AccountAuditVo> events = accountAuditService
+            .listRecent()
+            .stream()
+            .map(event ->
+                new AccountAuditVo(event.id(),
+                    event.username(),
+                    event.action(),
+                    event.occurredAt()))
+            .toList();
+        return ResultUtils.success(events);
     }
 
     /**
