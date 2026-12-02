@@ -42,7 +42,10 @@ public enum ArtifactErrorCode implements ServiceCode {
         "清理安装包文件失败，可重试"),
     SPK_RECOVERY_WINDOW_INVALID("0010012",
         HttpStatus.INTERNAL_SERVER_ERROR,
-        "归档恢复天数须在 1 至 3650 之间");
+        "归档恢复天数须在 1 至 3650 之间"),
+    SPK_REVIEW_REQUIRED("0010013",
+        HttpStatus.CONFLICT,
+        "草稿须先通过审核才能发布");
 
     private final String code;
     private final HttpStatus status;

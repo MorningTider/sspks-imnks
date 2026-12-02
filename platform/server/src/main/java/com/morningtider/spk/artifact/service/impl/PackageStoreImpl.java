@@ -290,14 +290,14 @@ public class PackageStoreImpl implements PackageStore {
         if (previous.equals(state)) {
             return;
         }
-        boolean archived = "ARCHIVED".equals(previous);
-        boolean restoring = "DRAFT".equals(state);
-        if (archived != restoring ||
-            "PURGING".equals(previous) ||
-            "PURGED".equals(previous)) {
-            throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
+        if (!canTransition(previous, state)) {
+            ArtifactErrorCode error =
+                "PUBLISHED".equals(state) && "DRAFT".equals(previous)
+                    ? ArtifactErrorCode.SPK_REVIEW_REQUIRED
+                    : ArtifactErrorCode.SPK_STATE_CONFLICT;
+            throw new ArtifactException(error);
         }
-        if (restoring &&
+        if ("ARCHIVED".equals(previous) &&
             artifactMapper.recoverable(id, archiveRecoveryCutoff()) != 1) {
             throw new ArtifactException(ArtifactErrorCode.SPK_RESTORE_EXPIRED);
         }
@@ -312,6 +312,17 @@ public class PackageStoreImpl implements PackageStore {
         }
 
         recordStateChange(id, previous, state, actor);
+    }
+
+    private boolean canTransition(String previous, String next) {
+        return switch (previous) {
+            case "DRAFT", "WITHDRAWN" -> "APPROVED".equals(next);
+            case "APPROVED", "UNLISTED" -> "PUBLISHED".equals(next);
+            case "PUBLISHED" -> "UNLISTED".equals(next) ||
+                "WITHDRAWN".equals(next);
+            case "ARCHIVED" -> "DRAFT".equals(next);
+            default -> false;
+        };
     }
 
     // prettier-ignore

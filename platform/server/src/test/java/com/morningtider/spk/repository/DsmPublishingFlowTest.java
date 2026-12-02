@@ -292,6 +292,18 @@ class DsmPublishingFlowTest {
         mvc.perform(get(download)).andExpect(status().isNotFound());
         mvc.perform(get("/downloads/" + id + "/icon.png")).andExpect(status().isNotFound());
 
+        String adminArtifact = "/api/admin/packages/" + id;
+        mvc.perform(post(adminArtifact + "/publish")
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue()))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010013"));
+        mvc.perform(post(adminArtifact + "/approve")
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isOk());
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
         mvc.perform(post("/api/admin/packages/" + id + "/publish")
                 .session(session)
                 .cookie(writeToken)
@@ -349,6 +361,16 @@ class DsmPublishingFlowTest {
         mvc.perform(get(statistics)).andExpect(status().isUnauthorized());
         mvc.perform(get(statistics).session(session)).andExpect(jsonPath("$.data.count").value(2));
 
+        mvc.perform(post(adminArtifact + "/unlist")
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isOk());
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
+        mvc.perform(get(download)).andExpect(status().isNotFound());
+        mvc.perform(post(adminArtifact + "/publish")
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isOk());
         mvc.perform(post("/api/admin/packages/" + id + "/withdraw")
                 .session(session)
                 .cookie(writeToken)
@@ -360,11 +382,11 @@ class DsmPublishingFlowTest {
         mvc.perform(get(history)).andExpect(status().isUnauthorized());
         mvc.perform(get(history).session(session))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.length()").value(2))
+            .andExpect(jsonPath("$.data.length()").value(5))
             .andExpect(jsonPath("$.data[0].newState").value("WITHDRAWN"))
             .andExpect(jsonPath("$.data[1].actor").value("admin"));
         assertEquals("admin",
-            jdbcTemplate.queryForObject("SELECT actor FROM spk_publication_events WHERE artifact_id = ? AND previous_state = 'DRAFT' AND new_state = 'PUBLISHED'",
+            jdbcTemplate.queryForObject("SELECT actor FROM spk_publication_events WHERE artifact_id = ? AND previous_state = 'APPROVED' AND new_state = 'PUBLISHED'",
                 String.class,
                 id));
         assertEquals(1,

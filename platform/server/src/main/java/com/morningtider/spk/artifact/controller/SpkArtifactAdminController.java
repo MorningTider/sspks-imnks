@@ -170,6 +170,32 @@ public class SpkArtifactAdminController {
     }
 
     /**
+     * 审核通过指定草稿或已撤回安装包。
+     *
+     * @param id 安装包记录标识
+     * @param principal 当前登录管理员
+     * @return 审核结果
+     */
+    @PostMapping("/{id}/approve")
+    public Result<Void> approve(@PathVariable String id, Principal principal) {
+        packages.state(id, "APPROVED", principal.getName());
+        return ResultUtils.success();
+    }
+
+    /**
+     * 暂时下架已发布的安装包，保留再次发布的资格。
+     *
+     * @param id 安装包记录标识
+     * @param principal 当前登录管理员
+     * @return 下架结果
+     */
+    @PostMapping("/{id}/unlist")
+    public Result<Void> unlist(@PathVariable String id, Principal principal) {
+        packages.state(id, "UNLISTED", principal.getName());
+        return ResultUtils.success();
+    }
+
+    /**
      * 发布指定安装包。
      *
      * @param id 待发布的安装包记录标识

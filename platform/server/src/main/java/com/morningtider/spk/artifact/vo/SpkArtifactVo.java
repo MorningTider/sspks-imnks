@@ -55,7 +55,7 @@ public class SpkArtifactVo {
     private Long sizeBytes;
 
     /**
-     * 发布状态：DRAFT、PUBLISHED、WITHDRAWN、ARCHIVED。
+     * 安装包的审核、发布或归档状态。
      */
     private String state;
 

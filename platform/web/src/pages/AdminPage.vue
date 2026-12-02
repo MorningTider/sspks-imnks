@@ -129,6 +129,7 @@ function showHistory(item) {
         history.value = {
             id: item.id,
             packageId: item.package_id,
+            state: item.state,
             name: item.display_name || item.package_id,
             version: item.version,
             events: events ?? [],
@@ -258,23 +259,33 @@ function purgeArchived(item) {
     });
 }
 
-function publish(item) {
-    run(async () => {
-        await request("/api/admin/packages/" + item.id + "/publish", {
-            method: "POST",
-        });
+function changePublication(id, action) {
+    return run(async () => {
+        await request(
+            "/api/admin/packages/" + encodeURIComponent(id) + "/" + action,
+            {
+                method: "POST",
+            },
+        );
         closeHistory();
         await refresh();
     });
 }
+
+function publish(item) {
+    return changePublication(item.id, "publish");
+}
+
 function withdraw(item) {
-    run(async () => {
-        await request("/api/admin/packages/" + item.id + "/withdraw", {
-            method: "POST",
-        });
-        closeHistory();
-        await refresh();
-    });
+    return changePublication(item.id, "withdraw");
+}
+
+function unlist(item) {
+    return changePublication(item.id, "unlist");
+}
+
+function approveHistory() {
+    return changePublication(history.value.id, "approve");
 }
 onMounted(() =>
     run(async () => {
@@ -292,7 +303,9 @@ function stateLabel(state) {
     return (
         {
             DRAFT: "草稿",
+            APPROVED: "已审核",
             PUBLISHED: "已发布",
+            UNLISTED: "已下架",
             WITHDRAWN: "已撤回",
             ARCHIVED: "已归档",
             PURGING: "待清理重试",
@@ -528,8 +541,8 @@ function stateLabel(state) {
                                     </button>
                                     <button
                                         v-else-if="
-                                            item.state === 'DRAFT' ||
-                                            item.state === 'WITHDRAWN'
+                                            item.state === 'APPROVED' ||
+                                            item.state === 'UNLISTED'
                                         "
                                         @click="publish(item)"
                                         :disabled="busy"
@@ -547,6 +560,15 @@ function stateLabel(state) {
                                         :href="'/downloads/' + item.id + '.spk'"
                                         >下载</a
                                     >
+                                    <button
+                                        v-if="item.state === 'PUBLISHED'"
+                                        type="button"
+                                        class="secondary"
+                                        :disabled="busy"
+                                        @click="unlist(item)"
+                                    >
+                                        下架
+                                    </button>
                                     <button
                                         v-if="
                                             item.state === 'ARCHIVED' ||
@@ -662,6 +684,17 @@ function stateLabel(state) {
                         </dl>
                     </template>
                     <p v-else>无法读取 DSM 兼容声明。</p>
+                    <button
+                        v-if="
+                            history.state === 'DRAFT' ||
+                            history.state === 'WITHDRAWN'
+                        "
+                        type="button"
+                        :disabled="busy"
+                        @click="approveHistory"
+                    >
+                        审核通过
+                    </button>
                     <p>下载请求 {{ history.downloadCount }} 次</p>
                     <p v-if="!history.events.length">暂无状态变更记录。</p>
                     <table v-else>
