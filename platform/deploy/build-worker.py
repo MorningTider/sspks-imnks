@@ -9,7 +9,6 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-API = "http://127.0.0.1:8090/api/worker/builds"
 INSTALL_DIR = Path(__file__).resolve().parent
 REPOSITORY = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 COMMIT = re.compile(r"[a-f0-9]{40}")
@@ -35,6 +34,9 @@ class WorkerApiError(RuntimeError):
 
 def request(password, route, fields=()):
     """Call the loopback API without exposing the credential in process arguments."""
+    port = os.environ.get("SPK_WORKER_API_PORT", "8090")
+    if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+        raise ValueError("SPK_WORKER_API_PORT must be a TCP port from 1 to 65535")
     command = [
         "curl",
         "--write-out",
@@ -49,7 +51,7 @@ def request(password, route, fields=()):
         "*",
         "--request",
         "POST",
-        API + route,
+        f"http://127.0.0.1:{int(port)}/api/worker/builds{route}",
     ]
     for field in fields:
         command.extend(("--form", field))
