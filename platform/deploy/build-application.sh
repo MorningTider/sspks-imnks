@@ -30,7 +30,7 @@ case "$template" in
         pnpm run build
         ;;
     python)
-        python3 -m pip wheel --wheel-dir "$artifact" .
+        python3 -m pip wheel --no-build-isolation --wheel-dir "$artifact" .
         ;;
     *)
         echo "Unknown application build template: $template" >&2
