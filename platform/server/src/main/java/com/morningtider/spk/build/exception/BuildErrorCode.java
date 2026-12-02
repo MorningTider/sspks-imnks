@@ -42,7 +42,10 @@ public enum BuildErrorCode implements ServiceCode {
         "请选择该项目已审批的流水线修订"),
     BUILD_PACKAGE_VERSION_INVALID("0040012",
         HttpStatus.BAD_REQUEST,
-        "SPK 版本格式无效");
+        "SPK 版本格式无效"),
+    BUILD_DSM_INFO_REQUIRED("0040013",
+        HttpStatus.BAD_REQUEST,
+        "套件 INFO 需填写 description、maintainer 和不低于 7.0-40000 的 os_min_ver");
 
     private final String code;
     private final HttpStatus status;

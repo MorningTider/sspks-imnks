@@ -311,6 +311,7 @@ onMounted(refreshView);
                     >套件 INFO
                     <textarea
                         v-model="draft.packageInfo"
+                        placeholder="必填：package、version、arch、os_min_ver、description、maintainer"
                         required
                         maxlength="16384"
                         rows="5"

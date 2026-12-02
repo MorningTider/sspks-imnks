@@ -11,6 +11,7 @@ import com.morningtider.spk.build.service.BuildPipelineService;
 import jakarta.annotation.Resource;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -83,15 +84,32 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     }
 
     private void validateMetadata(String packageInfo, String serviceScript) {
+        Map<String, String> info;
         try {
-            SpkInspector.inspectInfo(packageInfo);
+            info = SpkInspector.inspectInfo(packageInfo);
         } catch (InvalidSpkException exception) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID,
                 exception);
         }
+        if (info.getOrDefault("description", "").isBlank() ||
+            info.getOrDefault("maintainer", "").isBlank() ||
+            !isDsmSevenOrNewer(info.getOrDefault("os_min_ver", ""))) {
+            throw new BuildException(BuildErrorCode.BUILD_DSM_INFO_REQUIRED);
+        }
         if (!serviceScript.startsWith("#!/") || serviceScript.indexOf('\r') >= 0) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
+    }
+
+    private boolean isDsmSevenOrNewer(String version) {
+        if (!version.matches("[0-9]{1,3}[.][0-9]{1,3}(?:[.][0-9]{1,3})?-[0-9]{1,10}")) {
+            return false;
+        }
+        String[] parts = version.split("[.-]");
+        int major = Integer.parseInt(parts[0]);
+        int minor = Integer.parseInt(parts[1]);
+        long build = Long.parseLong(parts[parts.length - 1]);
+        return major > 7 || (major == 7 && (minor > 0 || build >= 40000));
     }
 
     private boolean validPath(String path) {

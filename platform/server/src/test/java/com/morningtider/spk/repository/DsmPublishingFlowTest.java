@@ -542,7 +542,7 @@ class DsmPublishingFlowTest {
         String path = "/api/admin/builds/projects/" + projectId + "/pipelines";
         String request = """
         {"template":"python","image":"sha256:%s","workDirectory":".",
-         "artifactPath":"dist","packageInfo":"package=\\\"demo\\\"\\nversion=\\\"1.0-1\\\"\\narch=\\\"geminilake\\\"","serviceScript":"#!/bin/sh"}
+         "artifactPath":"dist","packageInfo":"package=\\\"demo\\\"\\nversion=\\\"1.0-1\\\"\\narch=\\\"geminilake\\\"\\nos_min_ver=\\\"7.0-40000\\\"\\ndescription=\\\"Fixture\\\"\\nmaintainer=\\\"Acceptance\\\"","serviceScript":"#!/bin/sh"}
         """.formatted("a".repeat(64));
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
         mvc.perform(post(path)
@@ -553,6 +553,14 @@ class DsmPublishingFlowTest {
                 .content(request.replace("geminilake", "armv8")))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.errorCode").value("0040009"));
+        mvc.perform(post(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(request.replace("7.0-40000", "7.0-39999")))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040013"));
         MvcResult created = mvc
             .perform(post(path)
                     .session(session)
