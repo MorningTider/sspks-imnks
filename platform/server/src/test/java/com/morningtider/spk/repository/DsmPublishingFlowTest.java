@@ -43,6 +43,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.Test;
@@ -568,6 +569,48 @@ class DsmPublishingFlowTest {
                 .header("X-XSRF-TOKEN", token.getValue()))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.errorCode").value("0060001"));
+    }
+
+    @Test
+    void importsOnlyExternalPackagesMatchingTheSelectedCatalogEntry() throws Exception {
+        byte[] bytes = spk("12.0-1");
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(bytes));
+        String catalog = """
+        {"packages":[{"package":"demo","version":"12.0-1","size":%d,
+         "link":"https://packages.example/demo.spk","md5":"%s"}]}
+        """.formatted(bytes.length, digest);
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        MockMultipartFile file = new MockMultipartFile("file",
+            "demo.spk",
+            "application/octet-stream",
+            bytes);
+        for (String mismatch : List.of(catalog.replace(digest, "0123456789abcdef0123456789abcdef"),
+            catalog.replace("12.0-1", "12.0-2"),
+            catalog.replace("\"size\":" + bytes.length,
+                "\"size\":" + (bytes.length + 1)))) {
+            mvc.perform(multipart("/api/admin/sources/import")
+                    .file(file)
+                    .file(new MockMultipartFile("catalog",
+                            mismatch.getBytes(StandardCharsets.UTF_8)))
+                    .param("index", "0")
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0060003"));
+        }
+        mvc.perform(multipart("/api/admin/sources/import")
+                .file(file)
+                .file(new MockMultipartFile("catalog",
+                        catalog.getBytes(StandardCharsets.UTF_8)))
+                .param("index", "0")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.version").value("12.0-1"))
+            .andExpect(jsonPath("$.data.state").value("DRAFT"));
     }
 
     private void checkSavedCandidate(String path,

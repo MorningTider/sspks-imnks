@@ -13,7 +13,13 @@ import org.springframework.http.HttpStatus;
 public enum ExternalSourceErrorCode implements ServiceCode {
     EXTERNAL_CATALOG_INVALID("0060001",
         HttpStatus.BAD_REQUEST,
-        "第三方套件目录格式无效或超出预览限制");
+        "第三方套件目录格式无效或超出预览限制"),
+    EXTERNAL_PACKAGE_MD5_REQUIRED("0060002",
+        HttpStatus.BAD_REQUEST,
+        "目录条目缺少 MD5 校验值"),
+    EXTERNAL_PACKAGE_MISMATCH("0060003",
+        HttpStatus.BAD_REQUEST,
+        "SPK 内容与目录声明不一致");
 
     private final String code;
     private final HttpStatus status;

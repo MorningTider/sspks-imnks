@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import {
+    importExternalPackage,
     previewExternalCatalog,
     type ExternalPackage,
 } from "../api/externalSources";
 
 const file = ref<File>();
 const items = ref<ExternalPackage[] | null>(null);
+const selectedIndex = ref<number>();
+const packageFile = ref<File>();
+const notice = ref("");
+const importing = ref(false);
 const busy = ref(false);
 const error = ref("");
 const maxCatalogBytes = 2 * 1024 * 1024;
@@ -15,6 +20,9 @@ function selectFile(event: Event) {
     const input = event.target as HTMLInputElement;
     file.value = input.files?.[0];
     items.value = null;
+    selectedIndex.value = undefined;
+    packageFile.value = undefined;
+    notice.value = "";
     error.value = "";
 }
 
@@ -22,6 +30,9 @@ async function preview() {
     const catalog = file.value;
     if (!catalog || busy.value) return;
     items.value = null;
+    selectedIndex.value = undefined;
+    packageFile.value = undefined;
+    notice.value = "";
     error.value = "";
     if (catalog.size > maxCatalogBytes) {
         error.value = "目录文件不能超过 2 MiB。";
@@ -37,6 +48,29 @@ async function preview() {
         busy.value = false;
     }
 }
+
+function selectPackageFile(event: Event) {
+    packageFile.value = (event.target as HTMLInputElement).files?.[0];
+}
+
+async function importPackage() {
+    const catalog = file.value;
+    const index = selectedIndex.value;
+    const spk = packageFile.value;
+    if (!catalog || index === undefined || !spk || importing.value) return;
+    importing.value = true;
+    error.value = "";
+    notice.value = "";
+    try {
+        await importExternalPackage(catalog, index, spk);
+        notice.value = "套件已通过校验并导入，可在安装包管理中查看。";
+    } catch (failure) {
+        error.value =
+            failure instanceof Error ? failure.message : "无法导入套件。";
+    } finally {
+        importing.value = false;
+    }
+}
 </script>
 
 <template>
@@ -49,11 +83,11 @@ async function preview() {
                 type="file"
                 accept=".json,application/json"
                 required
-                :disabled="busy"
+                :disabled="busy || importing"
                 @change="selectFile"
             />
         </label>
-        <button type="submit" :disabled="!file || busy">
+        <button type="submit" :disabled="!file || busy || importing">
             {{ busy ? "正在读取…" : "预览目录" }}
         </button>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -68,6 +102,7 @@ async function preview() {
             <table>
                 <thead>
                     <tr>
+                        <th>选择</th>
                         <th>套件</th>
                         <th>版本</th>
                         <th>大小（字节）</th>
@@ -77,6 +112,16 @@ async function preview() {
                 </thead>
                 <tbody>
                     <tr v-for="(item, index) in items" :key="index">
+                        <td>
+                            <input
+                                v-model="selectedIndex"
+                                type="radio"
+                                name="external-package"
+                                :value="index"
+                                :aria-label="`选择 ${item.displayName} ${item.version}`"
+                                :disabled="!item.md5 || importing"
+                            />
+                        </td>
                         <td>
                             <strong>{{ item.displayName }}</strong><small>{{
                                 item.packageId
@@ -92,6 +137,25 @@ async function preview() {
                 </tbody>
             </table>
         </div>
+        <form
+            v-if="selectedIndex !== undefined"
+            @submit.prevent="importPackage"
+        >
+            <label class="catalog-picker">
+                本地 SPK 文件
+                <input
+                    type="file"
+                    accept=".spk"
+                    required
+                    :disabled="importing"
+                    @change="selectPackageFile"
+                />
+            </label>
+            <button type="submit" :disabled="!packageFile || importing">
+                {{ importing ? "正在核对并导入…" : "导入安装包" }}
+            </button>
+        </form>
+        <p v-if="notice" role="status">{{ notice }}</p>
     </section>
 </template>
 

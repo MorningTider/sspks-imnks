@@ -1,8 +1,10 @@
 package com.morningtider.spk.source.controller;
 
+import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.source.service.ExternalCatalogService;
+import com.morningtider.spk.source.service.ExternalImportService;
 import com.morningtider.spk.source.vo.ExternalPackageVo;
 import jakarta.annotation.Resource;
 import java.io.IOException;
@@ -24,6 +26,9 @@ public class ExternalCatalogController {
     @Resource
     private ExternalCatalogService externalCatalogService;
 
+    @Resource
+    private ExternalImportService externalImportService;
+
     /**
      * 预览上传的 DSM 目录快照。
      *
@@ -39,6 +44,26 @@ public class ExternalCatalogController {
                     .stream()
                     .map(ExternalPackageVo::from)
                     .toList());
+        }
+    }
+
+    /**
+     * 将上传的 SPK 与来源目录条目核对后导入。
+     *
+     * @param catalog DSM 目录文件
+     * @param index 目录条目序号，从零开始
+     * @param file 要导入的 SPK
+     * @return 已校验的安装包记录
+     * @throws Exception 校验或存储失败
+     */
+    // prettier-ignore
+    @PostMapping("/import")
+    public Result<SpkArtifactVo> importPackage(@RequestParam MultipartFile catalog
+            , @RequestParam int index
+            , @RequestParam MultipartFile file) throws Exception {
+        try (InputStream catalogInput = catalog.getInputStream();
+                InputStream packageInput = file.getInputStream()) {
+            return ResultUtils.success(SpkArtifactVo.from(externalImportService.importPackage(catalogInput, index, packageInput)));
         }
     }
 }

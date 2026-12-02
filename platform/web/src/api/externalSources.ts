@@ -17,3 +17,18 @@ export function previewExternalCatalog(catalog: File) {
         body: form,
     });
 }
+
+export function importExternalPackage(
+    catalog: File,
+    index: number,
+    file: File,
+) {
+    const form = new FormData();
+    form.append("catalog", catalog);
+    form.append("index", String(index));
+    form.append("file", file);
+    return request("/api/admin/sources/import", {
+        method: "POST",
+        body: form,
+    });
+}
