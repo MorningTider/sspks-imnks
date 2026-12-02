@@ -207,7 +207,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         int changed = buildTaskMapper.update(
             Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getId, id)
-                .in(BuildTaskDo::getState, "FAILED", "TIMED_OUT")
+                .in(BuildTaskDo::getState, "FAILED", "TIMED_OUT", "CANCELLED")
                 .isNull(BuildTaskDo::getArtifactId)
                 .set(BuildTaskDo::getState, "QUEUED")
                 .set(BuildTaskDo::getQueuedAt, Instant.now().toString())
@@ -220,6 +220,24 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         if (changed == 0) {
             throw new ServiceException(PlatformErrorCode.BUILD_RETRY_CONFLICT);
+        }
+        return BuildTaskDto.from(task);
+    }
+
+    @Override
+    public BuildTaskDto cancel(String id) {
+        int changed = buildTaskMapper.update(
+            Wrappers.lambdaUpdate(BuildTaskDo.class)
+                .eq(BuildTaskDo::getId, id)
+                .eq(BuildTaskDo::getState, "QUEUED")
+                .set(BuildTaskDo::getState, "CANCELLED")
+        );
+        BuildTaskDo task = buildTaskMapper.selectById(id);
+        if (task == null) {
+            throw new ServiceException(PlatformErrorCode.BUILD_TASK_NOT_FOUND);
+        }
+        if (changed == 0 && !"CANCELLED".equals(task.getState())) {
+            throw new ServiceException(PlatformErrorCode.BUILD_CANCEL_CONFLICT);
         }
         return BuildTaskDto.from(task);
     }

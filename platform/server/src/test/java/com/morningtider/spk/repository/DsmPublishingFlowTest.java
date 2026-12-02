@@ -449,6 +449,14 @@ class DsmPublishingFlowTest {
             failedClaim.getResponse().getContentAsString(),
             "$.data.leaseId"
         );
+        mvc.perform(
+            post(path + "/" + failedId + "/cancel")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+        )
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040006"));
         String failedFinish = workerPath + "/" + failedId + "/finish";
         mvc.perform(
             multipart(failedFinish)
@@ -486,6 +494,21 @@ class DsmPublishingFlowTest {
                 .param("leaseId", failedLease)
                 .with(httpBasic("spk-worker", workerPassword))
         ).andExpect(status().isConflict());
+        mvc.perform(
+            post(path + "/" + failedId + "/cancel")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+        )
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("CANCELLED"));
+        mvc.perform(
+            post(workerPath + "/claim").with(
+                httpBasic("spk-worker", workerPassword)
+            )
+        )
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isEmpty());
     }
 
     private void checkSavedCandidate(

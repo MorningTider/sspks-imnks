@@ -56,7 +56,7 @@ public class BuildTaskController {
     }
 
     /**
-     * 重新排队一个失败或超时的任务。
+     * 重新排队一个失败、超时或已取消的任务。
      *
      * @param id 构建任务标识
      * @return 更新后的任务
@@ -65,6 +65,19 @@ public class BuildTaskController {
     public Result<BuildTaskVo> retry(@PathVariable String id) {
         return ResultUtils.success(
             BuildTaskVo.from(buildTaskService.retry(id))
+        );
+    }
+
+    /**
+     * 从构建队列取消尚未领取的任务。
+     *
+     * @param id 构建任务标识
+     * @return 已取消的任务
+     */
+    @PostMapping("/{id}/cancel")
+    public Result<BuildTaskVo> cancel(@PathVariable String id) {
+        return ResultUtils.success(
+            BuildTaskVo.from(buildTaskService.cancel(id))
         );
     }
 }

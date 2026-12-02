@@ -101,7 +101,12 @@ public enum PlatformErrorCode implements ServiceCode {
     BUILD_RETRY_CONFLICT(
         "0040005",
         HttpStatus.CONFLICT,
-        "只有失败或超时的构建任务可以重试"
+        "只有失败、超时或已取消的构建任务可以重试"
+    ),
+    BUILD_CANCEL_CONFLICT(
+        "0040006",
+        HttpStatus.CONFLICT,
+        "只能取消尚未领取的构建任务"
     ),
     ACCESS_DENIED("403", HttpStatus.FORBIDDEN, "没有访问权限"),
     INTERNAL_ERROR("500", HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");

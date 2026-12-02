@@ -49,10 +49,18 @@ public interface BuildTaskService {
     ) throws Exception;
 
     /**
-     * 将失败或超时的构建按原有输入重新排队。
+     * 将失败、超时或已取消的构建按原有输入重新排队。
      *
      * @param id 构建任务标识
      * @return 重新入队的任务
      */
     BuildTaskDto retry(String id);
+
+    /**
+     * 取消仍在排队的任务。
+     *
+     * @param id 构建任务标识
+     * @return 已取消的任务
+     */
+    BuildTaskDto cancel(String id);
 }
