@@ -60,6 +60,7 @@
 - [x] Python 模板用普通 `pyproject.toml` 项目在无网络 amd64 容器生成 wheel，SPK 内含目标 wheel。构建镜像需预装项目声明的构建后端。
 - [x] Maven 和 Python 同样经真实 Worker API 领取固定修订、在无网络 amd64 Docker 容器构建、回传并由 SQLite 保存成功任务及 SPK 草稿。核对平台落盘的 JAR 和 wheel。
 - [ ] Java（Maven）、Node.js（npm／pnpm）、Python 三种应用构建模板与统一 SPK 打包。
+- [x] 自定义升级前后脚本随审批修订下发。用真实 Worker 构建 1.0-2，解包核对脚本、权限和版本，在临时数据目录执行示例钩子，确认原设置保留并写入迁移标记。
 - [ ] 三种模板直接使用原始上游地址出包，通过 DS920+ 验收源完成首装、启动、停止、升级和数据保留验证。
 - [ ] 本机 Docker Worker、任务队列、资源限制与环境预检。
 - [ ] 构建镜像、镜像摘要、依赖源、代理、凭证引用。
