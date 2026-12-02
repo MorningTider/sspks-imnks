@@ -15,4 +15,12 @@
     <delete id="deleteToken">
         DELETE FROM spk_external_source_tokens WHERE source_id = #{id}
     </delete>
+    <select id="findMatrix" resultType="string">
+        SELECT targets_json FROM spk_external_source_matrices WHERE source_id = #{id}
+    </select>
+    <insert id="saveMatrix">
+        INSERT INTO spk_external_source_matrices (source_id, targets_json)
+        VALUES (#{id}, #{targetsJson})
+        ON CONFLICT (source_id) DO UPDATE SET targets_json = excluded.targets_json
+    </insert>
 </mapper>

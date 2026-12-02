@@ -38,4 +38,21 @@ public interface ExternalSourceConfigMapper
      * @param id 套件源标识
      */
     void deleteToken(@Param("id") String id);
+
+    /**
+     * 读取该套件源的目标矩阵。
+     *
+     * @param id 套件源标识
+     * @return 目标矩阵 JSON，可为空
+     */
+    String findMatrix(@Param("id") String id);
+
+    /**
+     * 持久化该套件源的目标矩阵。
+     *
+     * @param id 套件源标识
+     * @param targetsJson 通过校验的目标矩阵 JSON
+     */
+    void saveMatrix(@Param("id") String id,
+        @Param("targetsJson") String targetsJson);
 }

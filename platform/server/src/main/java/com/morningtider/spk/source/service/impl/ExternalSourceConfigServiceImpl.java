@@ -1,6 +1,9 @@
 package com.morningtider.spk.source.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
@@ -40,6 +43,9 @@ public class ExternalSourceConfigServiceImpl
 
     @Resource
     private ExternalImportService imports;
+
+    @Resource
+    private ObjectMapper objectMapper;
 
     @Value("${SPK_EXTERNAL_SOURCE_MASTER_KEY:}")
     private String masterKey;
@@ -129,6 +135,40 @@ public class ExternalSourceConfigServiceImpl
         return catalogs.queryMatrix(source.getUrl(),
             targets,
             readToken(source));
+    }
+
+    @Override
+    public List<ExternalCatalogTargetDto> loadMatrix(String id) {
+        ExternalSourceConfigDo source = find(id);
+        String stored = mapper.findMatrix(id);
+        if (stored == null) {
+            return List.of(new ExternalCatalogTargetDto("synology_geminilake_920+",
+                    "geminilake",
+                    source.getFirmware()));
+        }
+        try {
+            return objectMapper.readValue(stored,
+                new TypeReference<List<ExternalCatalogTargetDto>>() {});
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("无法读取已保存的第三方套件源目标矩阵",
+                exception);
+        }
+    }
+
+    @Override
+    @Transactional
+    public List<ExternalCatalogTargetDto> saveMatrix(String id,
+        List<ExternalCatalogTargetDto> targets) {
+        ExternalSourceConfigDo source = find(id);
+        List<ExternalCatalogTargetDto> valid = catalogs.validateMatrix(source.getUrl(),
+            targets);
+        try {
+            mapper.saveMatrix(id, objectMapper.writeValueAsString(valid));
+            return valid;
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("无法保存第三方套件源目标矩阵",
+                exception);
+        }
     }
 
     private String readToken(ExternalSourceConfigDo source) {

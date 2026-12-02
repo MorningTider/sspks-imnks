@@ -49,6 +49,24 @@ public interface ExternalSourceConfigService {
         List<ExternalCatalogTargetDto> targets);
 
     /**
+     * 读取已保存的目标矩阵，旧记录沿用原 DS920+ 版本。
+     *
+     * @param id 套件源标识
+     * @return DSM 查询目标
+     */
+    List<ExternalCatalogTargetDto> loadMatrix(String id);
+
+    /**
+     * 校验并保存已配置套件源的目标矩阵。
+     *
+     * @param id 套件源标识
+     * @param targets 待保存的 DSM 查询目标
+     * @return 保存后的目标
+     */
+    List<ExternalCatalogTargetDto> saveMatrix(String id,
+        List<ExternalCatalogTargetDto> targets);
+
+    /**
      * 重新读取已保存目录，并下载已确认可再分发的同源套件。
      *
      * @param id 套件源标识

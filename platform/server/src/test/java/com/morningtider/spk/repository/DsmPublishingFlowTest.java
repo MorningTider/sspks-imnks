@@ -439,6 +439,32 @@ class DsmPublishingFlowTest {
             .andReturn();
         String id = JsonPath.read(saved.getResponse().getContentAsString(),
             "$.data.id");
+        String matrix = path + "/" + id + "/matrix";
+        mvc.perform(get(matrix).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].firmware").value("7.4-90080"));
+        String targets = """
+        [{"unique":"synology_geminilake_920+","arch":"geminilake","firmware":"7.3-81180"},
+         {"unique":"synology_geminilake_920+","arch":"geminilake","firmware":"7.2-72806"}]
+        """;
+        mvc.perform(put(matrix)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(targets))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(2));
+        mvc.perform(put(matrix)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(targets.replace("7.2-72806", "6.2-72806"))).andExpect(status().isBadRequest());
+        mvc.perform(get(matrix).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].firmware").value("7.3-81180"))
+            .andExpect(jsonPath("$.data[1].firmware").value("7.2-72806"));
         String query =
             "SELECT ciphertext FROM spk_external_source_tokens WHERE source_id = ?";
         String ciphertext = jdbcTemplate.queryForObject(query,

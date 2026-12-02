@@ -9,6 +9,8 @@ import {
     fetchSavedExternalCatalog,
     importSavedExternalPackage,
     queryExternalCatalogMatrix,
+    loadExternalCatalogMatrix,
+    saveExternalCatalogMatrix,
     type CatalogTarget,
     type CatalogMatch,
     previewExternalCatalog,
@@ -43,6 +45,23 @@ const error = ref("");
 const matrixTargets = ref<CatalogTarget[]>([]);
 const matrixMatches = ref<CatalogMatch[]>();
 const matrixError = ref("");
+const matrixNotice = ref("");
+
+async function restoreMatrix() {
+    resetMatrix();
+    const id = selectedConfiguration.value;
+    if (!id) return;
+    busy.value = true;
+    try {
+        const saved = await loadExternalCatalogMatrix(id);
+        if (saved) matrixTargets.value = saved;
+    } catch (failure) {
+        matrixError.value =
+            failure instanceof Error ? failure.message : "无法读取目标矩阵。";
+    } finally {
+        busy.value = false;
+    }
+}
 
 function resetMatrix() {
     matrixTargets.value = firmware.value
@@ -56,6 +75,7 @@ function resetMatrix() {
         : [];
     matrixMatches.value = undefined;
     matrixError.value = "";
+    matrixNotice.value = "";
 }
 
 function addMatrixTarget() {
@@ -73,11 +93,20 @@ function removeMatrixTarget(index: number) {
 }
 
 async function queryMatrix() {
+    await submitMatrix(false);
+}
+
+async function saveMatrix() {
+    await submitMatrix(true);
+}
+
+async function submitMatrix(save: boolean) {
     const id = selectedConfiguration.value;
     const saved = configurations.value.find((item) => item.id === id);
     if (busy.value || importing.value || !saved) return;
     matrixMatches.value = undefined;
     matrixError.value = "";
+    matrixNotice.value = "";
     if (
         saved.url !== sourceUrl.value ||
         saved.firmware !== firmware.value ||
@@ -89,11 +118,21 @@ async function queryMatrix() {
     }
     busy.value = true;
     try {
-        matrixMatches.value =
-            (await queryExternalCatalogMatrix(id, matrixTargets.value)) ?? [];
+        if (save) {
+            const targets = await saveExternalCatalogMatrix(
+                id,
+                matrixTargets.value,
+            );
+            if (targets) matrixTargets.value = targets;
+            matrixNotice.value = "目标矩阵已保存。";
+        } else {
+            matrixMatches.value =
+                (await queryExternalCatalogMatrix(id, matrixTargets.value)) ??
+                [];
+        }
     } catch (failure) {
         matrixError.value =
-            failure instanceof Error ? failure.message : "无法查询目标矩阵。";
+            failure instanceof Error ? failure.message : "无法处理目标矩阵。";
     } finally {
         busy.value = false;
     }
@@ -101,7 +140,7 @@ async function queryMatrix() {
 
 const maxCatalogBytes = 2 * 1024 * 1024;
 
-function loadSelectedConfiguration() {
+async function loadSelectedConfiguration() {
     const configuration = configurations.value.find(
         (item) => item.id === selectedConfiguration.value,
     );
@@ -112,7 +151,7 @@ function loadSelectedConfiguration() {
     clearToken.value = false;
     configurationNotice.value = "";
     resetPreview();
-    resetMatrix();
+    await restoreMatrix();
 }
 
 async function saveConfiguration() {
@@ -138,7 +177,7 @@ async function saveConfiguration() {
             sourceToken.value = "";
             clearToken.value = false;
             resetPreview();
-            resetMatrix();
+            await restoreMatrix();
             configurationNotice.value = "套件源已保存";
         }
     } catch (failure) {
@@ -413,8 +452,17 @@ async function importPackage(remote: boolean) {
                 >
                     查询并合并目录
                 </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="!matrixTargets.length || busy || importing"
+                    @click="saveMatrix"
+                >
+                    保存目标矩阵
+                </button>
             </div>
         </form>
+        <p v-if="matrixNotice" role="status">{{ matrixNotice }}</p>
         <p v-if="matrixError" class="error" role="alert">{{ matrixError }}</p>
         <p v-if="matrixMatches" role="status">
             {{ matrixMatches.length }} 个套件变体

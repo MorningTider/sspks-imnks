@@ -106,17 +106,8 @@ public class ExternalSourceConfigController {
     @PostMapping("/{id}/matrix")
     public Result<List<ExternalCatalogMatrixVo>> queryMatrix(@PathVariable String id,
         @RequestBody List<ExternalCatalogMatrixVo.Target> targets) {
-        List<ExternalCatalogTargetDto> requested = targets
-            .stream()
-            .map(target ->
-                target == null
-                    ? null
-                    : new ExternalCatalogTargetDto(target.unique(),
-                          target.arch(),
-                          target.firmware()))
-            .toList();
         List<ExternalCatalogMatchDto> matches = configs.queryMatrix(id,
-            requested);
+            toTargets(targets));
         return ResultUtils.success(matches
                 .stream()
                 .map(match ->
@@ -131,6 +122,52 @@ public class ExternalSourceConfigController {
                                     target.firmware()))
                             .toList()))
                 .toList());
+    }
+
+    /**
+     * 加载套件源保存的查询目标。
+     *
+     * @param id 套件源标识
+     * @return 查询目标
+     */
+    @GetMapping("/{id}/matrix")
+    public Result<List<ExternalCatalogMatrixVo.Target>> loadMatrix(@PathVariable String id) {
+        return ResultUtils.success(configs.loadMatrix(id).stream().map(this::toTarget).toList());
+    }
+
+    /**
+     * 保存套件源查询目标。
+     *
+     * @param id 套件源标识
+     * @param targets DSM 查询目标
+     * @return 保存后的目标
+     */
+    @PutMapping("/{id}/matrix")
+    public Result<List<ExternalCatalogMatrixVo.Target>> saveMatrix(@PathVariable String id,
+        @RequestBody List<ExternalCatalogMatrixVo.Target> targets) {
+        return ResultUtils.success(configs
+                .saveMatrix(id, toTargets(targets))
+                .stream()
+                .map(this::toTarget)
+                .toList());
+    }
+
+    private List<ExternalCatalogTargetDto> toTargets(List<ExternalCatalogMatrixVo.Target> targets) {
+        return targets
+            .stream()
+            .map(target ->
+                target == null
+                    ? null
+                    : new ExternalCatalogTargetDto(target.unique(),
+                          target.arch(),
+                          target.firmware()))
+            .toList();
+    }
+
+    private ExternalCatalogMatrixVo.Target toTarget(ExternalCatalogTargetDto target) {
+        return new ExternalCatalogMatrixVo.Target(target.unique(),
+            target.arch(),
+            target.firmware());
     }
 
     private Result<ExternalSourceConfigVo> save(String id,

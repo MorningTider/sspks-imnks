@@ -205,3 +205,8 @@ CREATE TABLE IF NOT EXISTS spk_external_source_tokens (
     source_url TEXT NOT NULL,
     ciphertext TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS spk_external_source_matrices (
+    source_id TEXT PRIMARY KEY REFERENCES spk_external_sources(id) ON DELETE CASCADE,
+    targets_json TEXT NOT NULL
+);

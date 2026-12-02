@@ -61,22 +61,8 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
     public List<ExternalCatalogMatchDto> queryMatrix(String sourceUrl,
         List<ExternalCatalogTargetDto> targets,
         String token) {
-        if (targets == null || targets.isEmpty() || targets.size() > MAX_TARGETS) {
-            throw invalid();
-        }
-        Map<ExternalCatalogTargetDto, URI> queries = new LinkedHashMap<>();
-        for (ExternalCatalogTargetDto target : targets) {
-            if (target == null ||
-                target.arch() == null ||
-                !target.arch().matches("[a-z0-9]{1,32}") ||
-                target.unique() == null ||
-                !target
-                    .unique()
-                    .matches("synology_" + target.arch() + "_[a-zA-Z0-9+-]{1,40}")) {
-                throw invalid();
-            }
-            queries.put(target, catalogUri(sourceUrl, target));
-        }
+        Map<ExternalCatalogTargetDto, URI> queries = matrixQueries(sourceUrl,
+            targets);
         Map<Variant, ExternalPackageDto> entries = new LinkedHashMap<>();
         Map<Variant, Set<ExternalCatalogTargetDto>> matches =
             new LinkedHashMap<>();
@@ -110,6 +96,33 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
                     row.getKey().arch(),
                     List.copyOf(matches.get(row.getKey()))))
             .toList();
+    }
+
+    @Override
+    public List<ExternalCatalogTargetDto> validateMatrix(String sourceUrl,
+        List<ExternalCatalogTargetDto> targets) {
+        return List.copyOf(matrixQueries(sourceUrl, targets).keySet());
+    }
+
+    private Map<ExternalCatalogTargetDto, URI> matrixQueries(String sourceUrl,
+        List<ExternalCatalogTargetDto> targets) {
+        if (targets == null || targets.isEmpty() || targets.size() > MAX_TARGETS) {
+            throw invalid();
+        }
+        Map<ExternalCatalogTargetDto, URI> queries = new LinkedHashMap<>();
+        for (ExternalCatalogTargetDto target : targets) {
+            if (target == null ||
+                target.arch() == null ||
+                !target.arch().matches("[a-z0-9]{1,32}") ||
+                target.unique() == null ||
+                !target
+                    .unique()
+                    .matches("synology_" + target.arch() + "_[a-zA-Z0-9+-]{1,40}")) {
+                throw invalid();
+            }
+            queries.put(target, catalogUri(sourceUrl, target));
+        }
+        return queries;
     }
 
     private record Variant(String packageId,

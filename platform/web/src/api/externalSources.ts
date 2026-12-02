@@ -141,3 +141,23 @@ export function queryExternalCatalogMatrix(
         },
     );
 }
+
+export function loadExternalCatalogMatrix(id: string) {
+    return request<CatalogTarget[]>(
+        configurationsPath + "/" + encodeURIComponent(id) + "/matrix",
+    );
+}
+
+export function saveExternalCatalogMatrix(
+    id: string,
+    targets: CatalogTarget[],
+) {
+    return request<CatalogTarget[]>(
+        configurationsPath + "/" + encodeURIComponent(id) + "/matrix",
+        {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(targets),
+        },
+    );
+}

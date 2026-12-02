@@ -52,6 +52,16 @@ public interface ExternalCatalogService {
         String token);
 
     /**
+     * 校验并去重目标矩阵，无需发起远程请求。
+     *
+     * @param sourceUrl 套件源地址
+     * @param targets DSM 查询目标
+     * @return 保留输入顺序的目标
+     */
+    List<ExternalCatalogTargetDto> validateMatrix(String sourceUrl,
+        List<ExternalCatalogTargetDto> targets);
+
+    /**
      * 校验套件源地址和目标 DSM 版本，无需访问远端。
      *
      * @param sourceUrl 套件源 HTTPS 地址
