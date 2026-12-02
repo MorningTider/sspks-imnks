@@ -14,6 +14,9 @@ DEFAULT_PRIVILEGE = b'{"defaults":{"run-as":"package"}}\n'
 DEFAULT_ICONS = {"PACKAGE_ICON.PNG": "default-package-icon-64.png",
                  "PACKAGE_ICON_256.PNG": "default-package-icon-256.png"}
 
+LIFECYCLE_HOOKS = ("preinst", "postinst", "preuninst", "postuninst", "preupgrade", "postupgrade")
+NOOP_HOOK = b"#!/bin/sh\nexit 0\n"
+
 PACKAGE_ENTRIES = ("INFO", "scripts", "conf", "PACKAGE_ICON.PNG", "PACKAGE_ICON_256.PNG")
 
 
@@ -36,18 +39,30 @@ def normalize_entry(entry):
     return entry
 
 
+def validate_script(path):
+    """Require an executable file with an interpreter declaration."""
+    if path.is_symlink() or not path.is_file() or not (path.stat().st_mode & 0o111):
+        raise ValueError(f"DSM {path.name} must be a regular executable script")
+    with path.open("rb") as script:
+        if not script.readline(256).startswith(b"#!/"):
+            raise ValueError(f"DSM {path.name} must declare its interpreter")
+
+
 def package_spk(payload, metadata, destination):
     """Create the DSM package archive without running application or lifecycle code."""
     if not payload.is_dir() or not any(payload.iterdir()):
         raise ValueError("The application payload must be a nonempty directory")
     if not (metadata / "INFO").is_file() or not (metadata / "scripts").is_dir():
         raise ValueError("The DSM configuration must provide INFO and scripts")
-    service = metadata / "scripts" / "start-stop-status"
-    if service.is_symlink() or not service.is_file() or not (service.stat().st_mode & 0o111):
-        raise ValueError("DSM start-stop-status must be a regular executable script")
-    with service.open("rb") as script:
-        if not script.readline(256).startswith(b"#!/"):
-            raise ValueError("DSM start-stop-status must declare its interpreter")
+    scripts = metadata / "scripts"
+    validate_script(scripts / "start-stop-status")
+    missing_hooks = []
+    for name in LIFECYCLE_HOOKS:
+        hook = scripts / name
+        if hook.exists() or hook.is_symlink():
+            validate_script(hook)
+        else:
+            missing_hooks.append(name)
     if destination.is_relative_to(payload) or destination.is_relative_to(metadata):
         raise ValueError("The destination must be outside the input directories")
 
@@ -70,6 +85,11 @@ def package_spk(payload, metadata, destination):
                     entry = Path(__file__).resolve().with_name(DEFAULT_ICONS[name])
                 if entry.exists() or name in DEFAULT_ICONS:
                     package.add(entry, arcname=name, filter=normalize_entry)
+            for name in missing_hooks:
+                hook = tarfile.TarInfo(f"scripts/{name}")
+                hook.size = len(NOOP_HOOK)
+                hook.mode = 0o755
+                package.addfile(normalize_entry(hook), io.BytesIO(NOOP_HOOK))
             if not (metadata / "conf" / "privilege").exists():
                 privilege = tarfile.TarInfo("conf/privilege")
                 privilege.size = len(DEFAULT_PRIVILEGE)
