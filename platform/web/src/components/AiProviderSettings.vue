@@ -156,9 +156,11 @@ onMounted(() => run(refresh));
                 </thead>
                 <tbody>
                     <tr v-for="provider in providers" :key="provider.name">
-                        <td>{{ provider.name }}</td>
-                        <td>{{ provider.model }}</td>
-                        <td>
+                        <td data-label="名称">
+                            <strong>{{ provider.name }}</strong>
+                        </td>
+                        <td data-label="模型">{{ provider.model }}</td>
+                        <td data-label="状态">
                             {{ provider.enabled ? "已启用" : "已停用" }} ·
                             {{
                                 provider.credentialConfigured
@@ -166,53 +168,55 @@ onMounted(() => run(refresh));
                                     : "无凭证"
                             }}
                         </td>
-                        <td class="provider-actions">
-                            <button
-                                type="button"
-                                class="secondary"
-                                :disabled="busy"
-                                @click="edit(provider)"
-                            >
-                                编辑
-                            </button>
-                            <button
-                                type="button"
-                                class="secondary"
-                                :disabled="
-                                    busy ||
-                                    !provider.enabled ||
-                                    !provider.credentialConfigured
-                                "
-                                @click="check(provider)"
-                            >
-                                检查连接
-                            </button>
-                            <button
-                                type="button"
-                                class="secondary"
-                                :disabled="
-                                    busy ||
-                                    !provider.enabled ||
-                                    !provider.credentialConfigured
-                                "
-                                title="会发送一次简短的生成请求"
-                                @click="checkJson(provider)"
-                            >
-                                检查 JSON 输出
-                            </button>
-                            <button
-                                type="button"
-                                class="secondary"
-                                :disabled="
-                                    busy ||
-                                    !provider.enabled ||
-                                    !provider.credentialConfigured
-                                "
-                                title="会发送一次简短的生成请求"
-                                @click="checkTools(provider)"
-                            >
-                                检查工具调用
-                            </button>
+                        <td data-label="操作">
+                            <div class="provider-actions">
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="busy"
+                                    @click="edit(provider)"
+                                >
+                                    编辑
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="
+                                        busy ||
+                                        !provider.enabled ||
+                                        !provider.credentialConfigured
+                                    "
+                                    @click="check(provider)"
+                                >
+                                    检查连接
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="
+                                        busy ||
+                                        !provider.enabled ||
+                                        !provider.credentialConfigured
+                                    "
+                                    title="会发送一次简短的生成请求"
+                                    @click="checkJson(provider)"
+                                >
+                                    检查 JSON 输出
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="
+                                        busy ||
+                                        !provider.enabled ||
+                                        !provider.credentialConfigured
+                                    "
+                                    title="会发送一次简短的生成请求"
+                                    @click="checkTools(provider)"
+                                >
+                                    检查工具调用
+                                </button>
+                            </div>
                         </td>
                     </tr>
                 </tbody>
@@ -272,10 +276,60 @@ onMounted(() => run(refresh));
 
 <style scoped>
 .provider-list {
-    overflow-x: auto;
+    container-type: inline-size;
 }
-.provider-actions button {
-    margin: 2px 6px 2px 0;
+
+.provider-list td {
+    overflow-wrap: anywhere;
+}
+
+.provider-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+@container (max-width: 700px) {
+    .provider-list table,
+    .provider-list tbody {
+        display: block;
+    }
+
+    .provider-list thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        clip-path: inset(50%);
+        overflow: hidden;
+    }
+
+    .provider-list tr {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+        gap: 10px 12px;
+        padding: 12px;
+        margin-bottom: 10px;
+        border: 1px solid var(--admin-border);
+        border-radius: 8px;
+    }
+
+    .provider-list td {
+        min-width: 0;
+        padding: 0;
+        border: 0;
+    }
+
+    .provider-list td::before {
+        content: attr(data-label);
+        display: block;
+        margin-bottom: 4px;
+        color: #546d76;
+        font-size: 12px;
+    }
+
+    .provider-list td:last-child {
+        grid-column: 1 / -1;
+    }
 }
 .provider-form fieldset {
     display: grid;
