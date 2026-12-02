@@ -1,7 +1,9 @@
 package com.morningtider.spk.auth.controller;
 
+import com.morningtider.spk.auth.entity.AccountAuditAction;
 import com.morningtider.spk.auth.exception.AuthErrorCode;
 import com.morningtider.spk.auth.exception.AuthException;
+import com.morningtider.spk.auth.service.AccountAuditService;
 import com.morningtider.spk.auth.service.AdminAccountService;
 import com.morningtider.spk.auth.vo.AccountRegistrationRequest;
 import com.morningtider.spk.auth.vo.AccountSessionVo;
@@ -45,6 +47,9 @@ public class AuthController {
     private AdminAccountService adminAccountService;
 
     @Resource
+    private AccountAuditService accountAuditService;
+
+    @Resource
     private AuthenticationManager accountAuthenticationManager;
 
     @Resource
@@ -72,12 +77,16 @@ public class AuthController {
             , @RequestParam String password
             , HttpServletRequest request
             , HttpServletResponse response) {
+        String loginName = username.trim();
         Authentication identity;
         try {
-            identity = accountAuthenticationManager.authenticate(UsernamePasswordAuthenticationToken.unauthenticated(username.trim(), password));
+            identity = accountAuthenticationManager.authenticate(UsernamePasswordAuthenticationToken.unauthenticated(loginName, password));
         } catch (BadCredentialsException exception) {
+            String auditableName = loginName.matches("[a-zA-Z0-9_.-]{3,64}") ? loginName : null;
+            accountAuditService.record(auditableName, AccountAuditAction.LOGIN_FAILED);
             throw new AuthException(AuthErrorCode.ACCOUNT_LOGIN_FAILED, exception);
         }
+        accountAuditService.record(identity.getName(), AccountAuditAction.LOGIN_SUCCEEDED);
         accountSessionAuthenticationStrategy.onAuthentication(identity, request, response);
         SecurityContext context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(identity);
@@ -100,6 +109,9 @@ public class AuthController {
             , HttpServletRequest request
             , HttpServletResponse response) {
         clearSession(authentication, request, response);
+        if (authentication != null) {
+            accountAuditService.record(authentication.getName(), AccountAuditAction.LOGOUT);
+        }
         return ResultUtils.success(null);
     }
 
@@ -169,6 +181,7 @@ public class AuthController {
         adminAccountService.changePassword(authentication.getName(), passwords.currentPassword(),
             passwords.newPassword());
         clearSession(authentication, request, response);
+        accountAuditService.record(authentication.getName(), AccountAuditAction.PASSWORD_CHANGED);
         return ResultUtils.success(null);
     }
 

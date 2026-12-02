@@ -1,5 +1,6 @@
 package com.morningtider.spk.auth;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -8,6 +9,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.morningtider.spk.auth.entity.AccountAuditDo;
+import com.morningtider.spk.auth.mapper.AccountAuditMapper;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
@@ -30,6 +34,9 @@ class AdminSetupTest {
 
     @Resource
     private MockMvc mvc;
+
+    @Resource
+    private AccountAuditMapper accountAuditMapper;
 
     @Test
     void firstRegisteredAccountBecomesAdministrator() throws Exception {
@@ -68,6 +75,11 @@ class AdminSetupTest {
                 .header("X-XSRF-TOKEN", token.getValue())
                 .param("username", "first-owner")
                 .param("password", "local-setup-password")).andExpect(status().isOk());
+        mvc.perform(post("/api/login")
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .param("username", "second-owner")
+                .param("password", "wrong-test-password")).andExpect(status().isUnauthorized());
         MockHttpSession ordinary = (MockHttpSession) mvc
             .perform(post("/api/login")
                     .cookie(token)
@@ -94,5 +106,15 @@ class AdminSetupTest {
             .andExpect(cookie().maxAge("XSRF-TOKEN", 0));
         assertTrue(ordinary.isInvalid());
         mvc.perform(get("/api/account/me").session(ordinary)).andExpect(status().isUnauthorized());
+        for (String action : new String[] {
+            "LOGIN_FAILED",
+            "LOGIN_SUCCEEDED",
+            "LOGOUT",
+        }) {
+            assertEquals(1L,
+                accountAuditMapper.selectCount(Wrappers.lambdaQuery(AccountAuditDo.class)
+                        .eq(AccountAuditDo::getUsername, "second-owner")
+                        .eq(AccountAuditDo::getAction, action)));
+        }
     }
 }

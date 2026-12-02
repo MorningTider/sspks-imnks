@@ -96,3 +96,10 @@ CREATE TABLE IF NOT EXISTS spk_account_roles (
     username VARCHAR(255) PRIMARY KEY,
     account_role VARCHAR(16) NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS spk_account_audit (
+    id VARCHAR(36) PRIMARY KEY,
+    username VARCHAR(255),
+    action VARCHAR(24) NOT NULL,
+    occurred_at BIGINT NOT NULL
+);
