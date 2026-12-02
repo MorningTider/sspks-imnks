@@ -4,8 +4,11 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
 import com.morningtider.spk.platform.dto.PlatformWebhookStatusDto;
+import com.morningtider.spk.platform.entity.PlatformWebhookChannelDo;
 import com.morningtider.spk.platform.entity.PlatformWebhookDeliveryDo;
+import com.morningtider.spk.platform.exception.PlatformWebhookException;
 import com.morningtider.spk.platform.mapper.PlatformWebhookMapper;
+import com.morningtider.spk.platform.service.PlatformWebhookChannelService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
@@ -44,6 +47,9 @@ public class PlatformWebhookServiceImpl implements PlatformWebhookService {
 
     @Resource
     private ObjectMapper json;
+
+    @Resource
+    private PlatformWebhookChannelService channels;
 
     @Value("${SPK_WEBHOOK_URL:}")
     private String url;
@@ -88,40 +94,61 @@ public class PlatformWebhookServiceImpl implements PlatformWebhookService {
         if (categories.isEmpty() || !SUPPORTED.containsAll(categories)) {
             throw new IllegalStateException("Webhook 订阅类别无效");
         }
-        try {
-            destinationHash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(url.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException("无法计算 Webhook 目标摘要",
-                exception);
-        }
+        destinationHash = hash(url);
     }
 
     @Override
     public void enqueue(PlatformWebhookEventDto event) {
         if (destination != null && categories.contains(event.category())) {
-            try {
-                deliveries.enqueue(event.id(),
-                    destinationHash,
-                    event.category(),
-                    json.writeValueAsString(event),
-                    event.occurredAt());
-            } catch (JsonProcessingException exception) {
-                throw new IllegalStateException("无法生成平台通知", exception);
+            enqueue(event, event.id(), destinationHash);
+        }
+        for (PlatformWebhookChannelDo channel : channels.enabled()) {
+            if (channelCategories(channel).contains(event.category())) {
+                enqueue(event,
+                    channel.getId() + ":" + event.id(),
+                    channelHash(channel));
             }
+        }
+    }
+
+    private void enqueue(PlatformWebhookEventDto event,
+        String deliveryId,
+        String targetHash) {
+        try {
+            deliveries.enqueue(deliveryId,
+                targetHash,
+                event.category(),
+                json.writeValueAsString(event),
+                event.occurredAt());
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("无法生成平台通知", exception);
         }
     }
 
     @Override
     public PlatformWebhookStatusDto status() {
-        if (destination == null) {
-            return new PlatformWebhookStatusDto(false, List.of(), List.of());
-        }
+        return destination == null
+            ? new PlatformWebhookStatusDto(false, List.of(), List.of())
+            : status(true, destinationHash, categories);
+    }
+
+    @Override
+    public PlatformWebhookStatusDto status(String id) {
+        PlatformWebhookChannelDo channel = channels.find(id);
+        return status(channel.isEnabled(),
+            channelHash(channel),
+            channelCategories(channel));
+    }
+
+    private PlatformWebhookStatusDto status(boolean enabled,
+        String targetHash,
+        Set<String> subscribed) {
         List<PlatformWebhookStatusDto.Delivery> recent = deliveries
-            .recent(destinationHash)
+            .recent(targetHash)
             .stream()
             .map(row ->
                 "PENDING".equals(row.state()) &&
-                !categories.contains(row.category())
+                (!enabled || !subscribed.contains(row.category()))
                     ? new PlatformWebhookStatusDto.Delivery(row.eventId(),
                           row.category(),
                           "PAUSED",
@@ -131,9 +158,26 @@ public class PlatformWebhookServiceImpl implements PlatformWebhookService {
                           row.occurredAt())
                     : row)
             .toList();
-        return new PlatformWebhookStatusDto(true,
-            categories.stream().sorted().toList(),
+        return new PlatformWebhookStatusDto(enabled,
+            subscribed.stream().sorted().toList(),
             recent);
+    }
+
+    private Set<String> channelCategories(PlatformWebhookChannelDo channel) {
+        return Set.of(channel.getCategories().split(","));
+    }
+
+    private String channelHash(PlatformWebhookChannelDo channel) {
+        return hash(channel.getId() + "\n" + channel.getUrl());
+    }
+
+    private String hash(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("无法计算 Webhook 目标摘要",
+                exception);
+        }
     }
 
     /**
@@ -141,18 +185,43 @@ public class PlatformWebhookServiceImpl implements PlatformWebhookService {
      */
     @Scheduled(fixedDelayString = "${SPK_WEBHOOK_POLL_MS:30000}")
     public void deliverPending() {
-        if (destination == null) {
-            return;
+        if (destination != null) {
+            deliver(destination,
+                token,
+                deliveries.due(destinationHash,
+                    Instant.now().toEpochMilli(),
+                    categories));
         }
-        for (PlatformWebhookDeliveryDo pending : deliveries.due(destinationHash,
-            Instant.now().toEpochMilli(),
-            categories)) {
+        for (PlatformWebhookChannelDo channel : channels.enabled()) {
+            try {
+                String targetHash = channelHash(channel);
+                Set<String> subscribed = channelCategories(channel);
+                List<PlatformWebhookDeliveryDo> pending = deliveries.due(targetHash,
+                    Instant.now().toEpochMilli(),
+                    subscribed);
+                if (!pending.isEmpty()) {
+                    deliver(channels.requireDestination(channel.getUrl()),
+                        channels.token(channel),
+                        pending);
+                }
+            } catch (PlatformWebhookException exception) {
+                log.warn("Webhook 通道 {} 暂停投递，错误码 {}",
+                    channel.getId(),
+                    exception.getErrorCode());
+            }
+        }
+    }
+
+    private void deliver(URI uri,
+        String authorization,
+        List<PlatformWebhookDeliveryDo> batch) {
+        for (PlatformWebhookDeliveryDo pending : batch) {
             String claim = UUID.randomUUID().toString();
             long now = Instant.now().toEpochMilli();
             if (deliveries.claim(pending.getEventId(), claim, now) != 1) {
                 continue;
             }
-            int status = send(pending);
+            int status = send(uri, authorization, pending);
             boolean delivered = status >= 200 && status < 300;
             boolean retry =
                 !delivered &&
@@ -176,9 +245,11 @@ public class PlatformWebhookServiceImpl implements PlatformWebhookService {
         }
     }
 
-    private int send(PlatformWebhookDeliveryDo pending) {
+    private int send(URI uri,
+        String authorization,
+        PlatformWebhookDeliveryDo pending) {
         try {
-            HttpURLConnection connection = (HttpURLConnection) destination
+            HttpURLConnection connection = (HttpURLConnection) uri
                 .toURL()
                 .openConnection();
             try {
@@ -189,10 +260,10 @@ public class PlatformWebhookServiceImpl implements PlatformWebhookService {
                 connection.setRequestProperty("Content-Type",
                     "application/json");
                 connection.setRequestProperty("Idempotency-Key",
-                    pending.getEventId());
-                if (!token.isBlank()) {
+                    pending.getSourceEventId());
+                if (!authorization.isBlank()) {
                     connection.setRequestProperty("Authorization",
-                        "Bearer " + token);
+                        "Bearer " + authorization);
                 }
                 byte[] payload = pending
                     .getPayload()

@@ -9,6 +9,7 @@ import lombok.Data;
 public class PlatformWebhookDeliveryDo {
 
     private String eventId;
+    private String sourceEventId;
     private String payload;
     private int attempts;
 }

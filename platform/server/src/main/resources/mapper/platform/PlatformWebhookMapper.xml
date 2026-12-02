@@ -8,7 +8,7 @@
         ON CONFLICT (event_id) DO NOTHING
     </insert>
     <select id="due" resultType="com.morningtider.spk.platform.entity.PlatformWebhookDeliveryDo">
-        SELECT event_id, payload, attempts
+        SELECT event_id, payload, attempts, json_extract(payload, '$.id') AS source_event_id
         FROM spk_webhook_deliveries
         WHERE destination_hash = #{destination} AND state = 'PENDING' AND next_attempt &lt;= #{now}
         AND category IN
@@ -17,7 +17,7 @@
         LIMIT 10
     </select>
     <select id="recent" resultType="com.morningtider.spk.platform.dto.PlatformWebhookStatusDto$Delivery">
-        SELECT event_id, category, state, attempts, last_status,
+        SELECT json_extract(payload, '$.id') AS event_id, category, state, attempts, last_status,
                CASE WHEN state = 'PENDING' THEN next_attempt ELSE NULL END AS next_attempt,
                CAST(json_extract(payload, '$.occurredAt') AS INTEGER) AS occurred_at
         FROM spk_webhook_deliveries

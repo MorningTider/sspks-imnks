@@ -43,6 +43,36 @@ export interface WebhookStatus {
     }[];
 }
 
-export function getWebhookStatus() {
-    return request<WebhookStatus>("/api/admin/platform/webhook");
+const webhookPath = "/api/admin/platform/webhook";
+
+export function getWebhookStatus(channel = "") {
+    const query = channel ? "?" + new URLSearchParams({ channel }) : "";
+    return request<WebhookStatus>(webhookPath + query);
+}
+
+export interface WebhookChannel {
+    id: string;
+    name: string;
+    url: string;
+    categories: string[];
+    enabled: boolean;
+    hasToken: boolean;
+}
+
+export function listWebhookChannels() {
+    return request<WebhookChannel[]>(webhookPath + "/channels");
+}
+
+export function saveWebhookChannel(
+    id: string,
+    draft: Omit<WebhookChannel, "id" | "hasToken"> & { token?: string },
+) {
+    return request<WebhookChannel>(
+        webhookPath + "/channels" + (id ? "/" + encodeURIComponent(id) : ""),
+        {
+            method: id ? "PUT" : "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(draft),
+        },
+    );
 }

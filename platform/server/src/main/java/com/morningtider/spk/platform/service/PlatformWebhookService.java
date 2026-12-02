@@ -20,4 +20,12 @@ public interface PlatformWebhookService {
      * @return 通知渠道状态
      */
     PlatformWebhookStatusDto status();
+
+    /**
+     * 查询管理台配置的通道。
+     *
+     * @param id 通道标识
+     * @return 通道状态
+     */
+    PlatformWebhookStatusDto status(String id);
 }

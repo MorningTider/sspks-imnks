@@ -286,3 +286,12 @@ CREATE TABLE IF NOT EXISTS spk_webhook_deliveries (
 );
 CREATE INDEX IF NOT EXISTS spk_webhook_deliveries_due
     ON spk_webhook_deliveries(destination_hash, state, next_attempt);
+
+CREATE TABLE IF NOT EXISTS spk_webhook_channels (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    categories TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    encrypted_token TEXT
+);
