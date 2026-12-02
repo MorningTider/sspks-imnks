@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.build.mapper.BuildPipelineMapper">
+    <insert id="insertRevision">
+        INSERT INTO spk_build_pipeline_revisions (
+            id, project_id, template, image, work_directory, artifact_path, package_info, service_script
+        )
+        SELECT #{id}, #{projectId}, #{template}, #{image}, #{workDirectory}, #{artifactPath}, #{packageInfo}, #{serviceScript}
+        WHERE EXISTS (SELECT 1 FROM upstream_projects WHERE id = #{projectId})
+    </insert>
+    <sql id="revisionColumns">
+        id, project_id, template, image, work_directory, artifact_path, package_info, service_script, approved_by
+    </sql>
+    <select id="findRevisions" resultType="com.morningtider.spk.build.vo.BuildPipelineVo">
+        SELECT <include refid="revisionColumns"/>
+        FROM spk_build_pipeline_revisions
+        WHERE project_id = #{projectId}
+        ORDER BY rowid DESC
+        LIMIT 50
+    </select>
+    <select id="findRevision" resultType="com.morningtider.spk.build.vo.BuildPipelineVo">
+        SELECT <include refid="revisionColumns"/>
+        FROM spk_build_pipeline_revisions
+        WHERE project_id = #{projectId} AND id = #{id}
+    </select>
+    <update id="approve">
+        UPDATE spk_build_pipeline_revisions
+        SET approved_by = #{actor}
+        WHERE project_id = #{projectId} AND id = #{id} AND approved_by IS NULL
+    </update>
+</mapper>

@@ -1,0 +1,51 @@
+package com.morningtider.spk.build.mapper;
+
+import com.morningtider.spk.build.vo.BuildPipelineVo;
+import java.util.List;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+
+/**
+ * 读写项目的不可变流水线修订和单独记录的审批人。
+ */
+@Mapper
+public interface BuildPipelineMapper {
+    /**
+     * 保存新的流水线草稿。
+     *
+     * @param revision 新修订
+     * @return 插入的修订数
+     */
+    int insertRevision(BuildPipelineVo revision);
+
+    /**
+     * 查询项目近期的流水线修订。
+     *
+     * @param projectId 项目标识
+     * @return 最近 50 个修订
+     */
+    List<BuildPipelineVo> findRevisions(@Param("projectId") String projectId);
+
+    /**
+     * 查询指定项目的一份修订。
+     *
+     * @param projectId 项目标识
+     * @param id 修订标识
+     * @return 匹配的修订
+     */
+    // prettier-ignore
+    BuildPipelineVo findRevision(@Param("projectId") String projectId
+            , @Param("id") String id);
+
+    /**
+     * 记录首次审批。
+     *
+     * @param projectId 项目标识
+     * @param id 修订标识
+     * @param actor 审批人
+     */
+    // prettier-ignore
+    void approve(@Param("projectId") String projectId
+            , @Param("id") String id
+            , @Param("actor") String actor);
+}

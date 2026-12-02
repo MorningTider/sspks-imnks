@@ -141,3 +141,15 @@ CREATE TABLE IF NOT EXISTS spk_build_failures (
     lease_id TEXT NOT NULL,
     failure_stage TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS spk_build_pipeline_revisions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    template TEXT NOT NULL,
+    image TEXT NOT NULL,
+    work_directory TEXT NOT NULL,
+    artifact_path TEXT NOT NULL,
+    package_info TEXT NOT NULL,
+    service_script TEXT NOT NULL,
+    approved_by TEXT
+);

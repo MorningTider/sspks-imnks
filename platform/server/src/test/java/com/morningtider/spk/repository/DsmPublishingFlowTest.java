@@ -515,6 +515,7 @@ class DsmPublishingFlowTest {
                 .param("intervalMinutes", "0")).andExpect(jsonPath("$.data.intervalMinutes").value(0));
         assertTrue(upstreamScheduleService.claim(id, 1801000));
         checkSavedCandidate(path + "/" + id + "/candidate", session);
+        saveAndApprovePipeline(id, session, token);
         enqueueBuild(id, session, token);
         String updated = original.replace("FALLBACK", "RELEASE");
         mvc.perform(put(path + "/" + id)
@@ -533,6 +534,40 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data[0].id").value(id))
             .andExpect(jsonPath("$.data[0].source").value("RELEASE"));
         importSavedAsset(path + "/" + id + "/import", session);
+    }
+
+    private void saveAndApprovePipeline(String projectId,
+        MockHttpSession session,
+        Cookie token) throws Exception {
+        String path = "/api/admin/builds/projects/" + projectId + "/pipelines";
+        String request = """
+        {"template":"python","image":"sha256:%s","workDirectory":".",
+         "artifactPath":"dist","packageInfo":"package=demo","serviceScript":"#!/bin/sh"}
+        """.formatted("a".repeat(64));
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        MvcResult created = mvc
+            .perform(post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(request))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.approvedBy").isEmpty())
+            .andReturn();
+        String revision = JsonPath.read(created.getResponse().getContentAsString(),
+            "$.data.id");
+        mvc.perform(post(path + "/" + revision + "/approve")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.approvedBy").value("admin"));
+        mvc.perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].id").value(revision))
+            .andExpect(jsonPath("$.data[0].template").value("python"))
+            .andExpect(jsonPath("$.data[0].approvedBy").value("admin"));
     }
 
     private void enqueueBuild(String projectId,

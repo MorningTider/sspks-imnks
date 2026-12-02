@@ -30,7 +30,13 @@ public enum BuildErrorCode implements ServiceCode {
         "构建配方摘要格式无效"),
     BUILD_FAILURE_STAGE_INVALID("0040008",
         HttpStatus.BAD_REQUEST,
-        "构建失败阶段无效");
+        "构建失败阶段无效"),
+    BUILD_PIPELINE_INVALID("0040009",
+        HttpStatus.BAD_REQUEST,
+        "构建流水线配置无效"),
+    BUILD_PIPELINE_NOT_FOUND("0040010",
+        HttpStatus.NOT_FOUND,
+        "项目或流水线修订不存在");
 
     private final String code;
     private final HttpStatus status;
