@@ -137,6 +137,18 @@ function logout() {
     });
 }
 
+async function openBuildArtifact(id) {
+    section.value = "packages";
+    await run(refresh);
+    if (error.value) return;
+    const item = items.value.find((artifact) => artifact.id === id);
+    if (item) {
+        showHistory(item);
+    } else {
+        error.value = "找不到此构建关联的套件。";
+    }
+}
+
 function showHistory(item, event) {
     if (event) versionTrigger = event.currentTarget;
     run(async () => {
@@ -489,6 +501,7 @@ function stateLabel(state) {
             <BuildTaskPanel
                 v-else-if="section === 'builds' || section === 'build-history'"
                 :mode="section === 'builds' ? 'submit' : 'history'"
+                @open-artifact="openBuildArtifact"
             />
             <template v-else-if="section === 'upload'">
                 <section class="card uploader">

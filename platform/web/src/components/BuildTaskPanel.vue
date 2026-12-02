@@ -19,6 +19,7 @@ import {
 } from "../api/buildTasks";
 
 defineProps<{ mode: "submit" | "history" }>();
+const emit = defineEmits<{ openArtifact: [id: string] }>();
 
 const failureStages: Record<string, string> = {
     claimed: "领取任务",
@@ -463,8 +464,8 @@ onMounted(refreshView);
                                     new Date(
                                         task.heartbeatAt,
                                     ).toLocaleTimeString()
-                                }} </small
-                            ><small v-if="task.artifactId">已入库</small>
+                                }}
+                            </small>
                             <small
                                 v-if="
                                     task.failureStage &&
@@ -487,6 +488,14 @@ onMounted(refreshView);
                                 @click="showPhases(task)"
                             >
                                 阶段时间线
+                            </button>
+                            <button
+                                v-if="task.artifactId"
+                                class="secondary"
+                                type="button"
+                                @click="emit('openArtifact', task.artifactId)"
+                            >
+                                查看入库套件
                             </button>
                             <button
                                 v-if="task.state === 'QUEUED'"
@@ -524,11 +533,27 @@ onMounted(refreshView);
                     关闭
                 </button>
             </div>
-            <p>
-                {{ selectedTrace.repository }} ·
-                <code>{{ selectedTrace.commitSha.slice(0, 12) }}</code>
-            </p>
             <dl class="build-image">
+                <dt>源码仓库</dt>
+                <dd>{{ selectedTrace.repository }}</dd>
+                <dt>源码引用</dt>
+                <dd>{{ selectedTrace.refName }}</dd>
+                <dt>固定提交</dt>
+                <dd>
+                    <code>{{ selectedTrace.commitSha }}</code>
+                </dd>
+                <dt v-if="selectedTrace.pipelineRevisionId">流水线修订</dt>
+                <dd v-if="selectedTrace.pipelineRevisionId">
+                    <code>{{ selectedTrace.pipelineRevisionId }}</code>
+                </dd>
+                <dt v-if="selectedTrace.recipeSha256">配方 SHA-256</dt>
+                <dd v-if="selectedTrace.recipeSha256">
+                    <code>{{ selectedTrace.recipeSha256 }}</code>
+                </dd>
+                <dt v-if="selectedTrace.packageVersion">SPK 版本</dt>
+                <dd v-if="selectedTrace.packageVersion">
+                    {{ selectedTrace.packageVersion }}
+                </dd>
                 <dt>配置镜像</dt>
                 <dd>
                     <code>{{ selectedTrace.image }}</code>
@@ -537,8 +562,7 @@ onMounted(refreshView);
                 <dd>
                     <code v-if="selectedTrace.actualImageId">{{
                         selectedTrace.actualImageId
-                    }}</code
-                    ><span v-else>未记录</span>
+                    }}</code><span v-else>未记录</span>
                 </dd>
                 <dt>实际平台</dt>
                 <dd>{{ selectedTrace.actualImagePlatform ?? "未记录" }}</dd>
