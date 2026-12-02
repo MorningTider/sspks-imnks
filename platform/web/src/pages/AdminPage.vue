@@ -8,6 +8,7 @@ import AccountRegistrationForm from "../components/AccountRegistrationForm.vue";
 import AdminPasswordForm from "../components/AdminPasswordForm.vue";
 import AiProviderSettings from "../components/AiProviderSettings.vue";
 import BuildTaskPanel from "../components/BuildTaskPanel.vue";
+import PlatformSettingsPanel from "../components/PlatformSettingsPanel.vue";
 import ExternalCatalogPanel from "../components/ExternalCatalogPanel.vue";
 import UpstreamPreview from "../components/UpstreamPreview.vue";
 
@@ -32,6 +33,7 @@ const sectionTitles = {
     ai: "AI 配置",
     account: "账号设置",
     audit: "账号审计",
+    settings: "系统设置",
     sources: "第三方套件源",
 };
 
@@ -57,6 +59,10 @@ function showAccountSettings() {
 
 function showAccountAudit() {
     section.value = "audit";
+}
+
+function showPlatformSettings() {
+    section.value = "settings";
 }
 
 function openRegistration() {
@@ -326,6 +332,14 @@ function stateLabel(state) {
                 >
                     账号审计
                 </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    :aria-current="section === 'settings' ? 'page' : undefined"
+                    @click="showPlatformSettings"
+                >
+                    系统设置
+                </button>
             </nav>
             <small>目标机型 DS920+<br />DSM 版本待配置</small>
         </aside>
@@ -386,6 +400,7 @@ function stateLabel(state) {
                 @changed="onPasswordChanged"
             />
             <AccountAuditPanel v-else-if="section === 'audit'" />
+            <PlatformSettingsPanel v-else-if="section === 'settings'" />
             <ExternalCatalogPanel v-else-if="section === 'sources'" />
             <AiProviderSettings v-else-if="section === 'ai'" />
             <BuildTaskPanel v-else-if="section === 'builds'" />

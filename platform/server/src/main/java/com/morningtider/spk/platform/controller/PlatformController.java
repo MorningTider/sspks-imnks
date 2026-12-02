@@ -2,17 +2,38 @@ package com.morningtider.spk.platform.controller;
 
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.platform.dto.PlatformSettingsDto;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.platform.vo.PlatformHealthVo;
+import com.morningtider.spk.platform.vo.PlatformSettingsVo;
+import jakarta.annotation.Resource;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 平台状态接口。
+ * 平台健康状态与管理员部署设置接口。
  */
 @RestController
 @RequestMapping("/api")
 public class PlatformController {
+
+    @Resource
+    private PlatformSettingsService platformSettingsService;
+
+    /**
+     * 获取管理员可见的当前部署设置。
+     *
+     * @return 生效的公开源地址、存储目录和上传限制
+     */
+    @GetMapping("/admin/platform/settings")
+    public Result<PlatformSettingsVo> settings() {
+        PlatformSettingsDto settings = platformSettingsService.settings();
+        return ResultUtils.success(new PlatformSettingsVo(settings.publicBaseUrl(),
+                settings.storageDirectory(),
+                settings.maxFileBytes(),
+                settings.maxRequestBytes()));
+    }
 
     /**
      * 查询平台健康状态。

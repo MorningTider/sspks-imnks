@@ -133,6 +133,18 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    void reportsEffectiveDeploymentSettingsOnlyToAdministrators() throws Exception {
+        String path = "/api/admin/platform/settings";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).session(login()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.publicBaseUrl").value("https://spk.example"))
+            .andExpect(jsonPath("$.data.storageDirectory").value(directory.resolve("artifacts").toString()))
+            .andExpect(jsonPath("$.data.maxFileBytes").value(1073741824))
+            .andExpect(jsonPath("$.data.maxRequestBytes").value(1073741824));
+    }
+
+    @Test
     void publishesDownloadsAndWithdrawsAnUploadedPackage() throws Exception {
         MockHttpSession session = login();
         Cookie writeToken = csrfCookie();

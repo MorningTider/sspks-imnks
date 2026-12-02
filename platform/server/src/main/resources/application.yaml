@@ -18,8 +18,8 @@ spring:
       maximum-pool-size: 1
   servlet:
     multipart:
-      max-file-size: 1GB
-      max-request-size: 1GB
+      max-file-size: ${SPK_MAX_UPLOAD_FILE_SIZE:1GB}
+      max-request-size: ${SPK_MAX_UPLOAD_REQUEST_SIZE:1GB}
   jackson:
     deserialization:
       fail-on-unknown-properties: true
