@@ -503,6 +503,56 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    void verifiesDraftBytesPrivatelyAndRecordsAnOperatorAttestation() throws Exception {
+        byte[] spk = spk("14.83-1");
+        MockHttpSession session = login();
+        Cookie csrf = csrfCookie();
+        MvcResult uploaded = mvc
+            .perform(multipart("/api/admin/packages")
+                    .file(new MockMultipartFile("file",
+                            "private-spk.spk",
+                            "application/octet-stream",
+                            spk))
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue()))
+            .andExpect(status().isOk())
+            .andReturn();
+        JsonNode artifact = objectMapper
+            .readTree(uploaded.getResponse().getContentAsByteArray())
+            .path("data");
+        String id = artifact.path("id").asText();
+        String path = "/api/admin/packages/" + id + "/runtime-checks";
+        mvc.perform(get(path + "/file")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/downloads/" + id + ".spk")).andExpect(status().isNotFound());
+        MvcResult file = mvc
+            .perform(get(path + "/file").session(session))
+            .andExpect(status().isOk())
+            .andExpect(content().bytes(spk))
+            .andReturn();
+        assertEquals("no-store", file.getResponse().getHeader("Cache-Control"));
+        mvc.perform(get(path).session(session)).andExpect(jsonPath("$.data.length()").value(0));
+        String body = """
+        {"sha256":"%s","firmware":"7.4-90080","result":"FAILED","notes":"隔离验收测试记录"}
+        """;
+        mvc.perform(authenticatedPost(path, session, csrf)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body.formatted("0".repeat(64))))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010017"));
+        mvc.perform(authenticatedPost(path, session, csrf)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body.formatted(artifact.path("sha256").asText())))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.result").value("FAILED"))
+            .andExpect(jsonPath("$.data.actor").value("admin"));
+        mvc.perform(get(path).session(session))
+            .andExpect(jsonPath("$.data.length()").value(1))
+            .andExpect(jsonPath("$.data[0].sha256").value(artifact.path("sha256").asText()));
+        mvc.perform(get("/downloads/" + id + ".spk")).andExpect(status().isNotFound());
+    }
+
+    @Test
     void publishesDownloadsAndWithdrawsAnUploadedPackage() throws Exception {
         MockHttpSession session = login();
         Cookie writeToken = csrfCookie();

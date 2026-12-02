@@ -417,6 +417,16 @@ public class PackageStoreImpl implements PackageStore {
     }
 
     @Override
+    public Path verificationFile(String id) {
+        SpkArtifactDto artifact = find(id, false);
+        if (List.of("ARCHIVED", "PURGING", "PURGED").contains(artifact.getState())) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
+        }
+        verifyArtifactFile(artifact);
+        return storage.resolve(id + ".spk");
+    }
+
+    @Override
     public SpkCompatibilityDto compatibility(String id) {
         find(id, false);
         try {

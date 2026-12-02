@@ -235,3 +235,17 @@ CREATE TABLE IF NOT EXISTS spk_external_source_draft_rules (
     last_md5 TEXT,
     UNIQUE (source_id, package_id, arch)
 );
+
+CREATE TABLE IF NOT EXISTS spk_runtime_checks (
+    id TEXT PRIMARY KEY,
+    artifact_id TEXT NOT NULL REFERENCES spk_artifacts(id),
+    sha256 TEXT NOT NULL,
+    firmware TEXT NOT NULL,
+    result TEXT NOT NULL,
+    notes TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    checked_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS spk_runtime_checks_artifact
+    ON spk_runtime_checks (artifact_id, checked_at DESC);

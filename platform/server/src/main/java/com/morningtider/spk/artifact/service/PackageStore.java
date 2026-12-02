@@ -117,6 +117,14 @@ public interface PackageStore {
     Path file(String id);
 
     /**
+     * 校验并返回可供管理员进行实机测试的文件路径。
+     *
+     * @param id 安装包记录标识
+     * @return 已核对 SHA-256 的 SPK 路径
+     */
+    Path verificationFile(String id);
+
+    /**
      * 读取安装包在 INFO 中声明的兼容范围及说明，包括尚未发布的包。
      *
      * @param id 安装包记录标识

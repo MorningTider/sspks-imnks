@@ -51,7 +51,13 @@ public enum ArtifactErrorCode implements ServiceCode {
         "安装包文件缺失或与上传时的摘要不一致"),
     SPK_BUILD_VERSION_MISMATCH("0010015",
         HttpStatus.CONFLICT,
-        "安装包版本与构建任务不一致");
+        "安装包版本与构建任务不一致"),
+    SPK_RUNTIME_CHECK_INVALID("0010016",
+        HttpStatus.BAD_REQUEST,
+        "请填写有效的 DSM 构建号、验证结果和实机记录"),
+    SPK_RUNTIME_CHECK_DIGEST_CHANGED("0010017",
+        HttpStatus.CONFLICT,
+        "验证记录的 SHA-256 与安装包不一致");
 
     private final String code;
     private final HttpStatus status;

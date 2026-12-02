@@ -4,6 +4,7 @@ import { request } from "../api/request";
 import { getAdminSetup, logoutAccount } from "../api/adminAccount";
 import { listArtifactBuilds } from "../api/buildTasks";
 import { getExternalImportSources } from "../api/externalSources";
+import RuntimeChecksPanel from "../components/RuntimeChecksPanel.vue";
 import AccountAuditPanel from "../components/AccountAuditPanel.vue";
 import AccountRegistrationForm from "../components/AccountRegistrationForm.vue";
 import AdminPasswordForm from "../components/AdminPasswordForm.vue";
@@ -164,6 +165,7 @@ function showHistory(item, event) {
             state: item.state,
             name: item.display_name || item.package_id,
             version: item.version,
+            sha256: item.sha256,
             events: events ?? [],
             sources: sources ?? [],
             downloadCount: downloads.count,
@@ -857,6 +859,12 @@ function stateLabel(state) {
                             </dl>
                         </section>
                         <p v-else>无法读取 DSM 兼容声明。</p>
+                        <RuntimeChecksPanel
+                            :key="history.id"
+                            :artifact-id="history.id"
+                            :sha256="history.sha256"
+                            :state="history.state"
+                        />
                         <div class="version-activity">
                             <h3>状态变更</h3>
                             <span>下载请求 {{ history.downloadCount }} 次</span>
