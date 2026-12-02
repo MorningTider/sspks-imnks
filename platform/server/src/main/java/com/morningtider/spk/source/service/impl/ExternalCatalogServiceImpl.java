@@ -34,8 +34,11 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
     private ExternalCatalogClient externalCatalogClient;
 
     @Override
-    public byte[] fetchSnapshot(String sourceUrl, String firmware) {
-        byte[] body = externalCatalogClient.fetch(catalogUri(sourceUrl, firmware));
+    public byte[] fetchSnapshot(String sourceUrl,
+        String firmware,
+        String token) {
+        byte[] body = externalCatalogClient.fetch(catalogUri(sourceUrl, firmware),
+            token);
         preview(new ByteArrayInputStream(body));
         return body;
     }

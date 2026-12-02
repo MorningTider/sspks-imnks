@@ -83,6 +83,8 @@ import org.springframework.web.client.RestClient;
         "SPK_AI_MASTER_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "platform.repository-base-url=https://spk.example",
         "SPK_EXTERNAL_CATALOG_HOSTS=saved-catalog.example",
+        "SPK_EXTERNAL_SOURCE_MASTER_KEY=" +
+            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
         "SPK_GIT_CREDENTIAL_MASTER_KEY=" +
             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "SPK_WORKER_PASSWORD=" +
@@ -422,12 +424,23 @@ class DsmPublishingFlowTest {
         MvcResult saved = mvc
             .perform(authenticatedPost(path, session, token)
                     .contentType(MediaType.APPLICATION_JSON)
-                    .content(draft))
+                    .content(draft
+                            .strip()
+                            .replace("}",
+                                ",\"token\":\"fixture-catalog-token\"}")))
             .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.token").doesNotExist())
             .andExpect(jsonPath("$.data.firmware").value("7.4-90080"))
             .andReturn();
         String id = JsonPath.read(saved.getResponse().getContentAsString(),
             "$.data.id");
+        String query =
+            "SELECT ciphertext FROM spk_external_source_tokens WHERE source_id = ?";
+        String ciphertext = jdbcTemplate.queryForObject(query,
+            String.class,
+            id);
+        assertNotNull(ciphertext);
+        assertFalse(ciphertext.contains("fixture-catalog-token"));
         mvc.perform(put(path + "/" + id)
                 .session(session)
                 .cookie(token)
@@ -439,7 +452,23 @@ class DsmPublishingFlowTest {
         mvc.perform(get(path).session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].url").value("https://saved-catalog.example/repository"))
-            .andExpect(jsonPath("$.data[0].firmware").value("7.2-72806"));
+            .andExpect(jsonPath("$.data[0].firmware").value("7.2-72806"))
+            .andExpect(jsonPath("$.data[0].token").doesNotExist());
+        assertEquals(ciphertext,
+            jdbcTemplate.queryForObject(query, String.class, id));
+        mvc.perform(put(path + "/" + id)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.replace("/repository", "/different"))).andExpect(status().isOk());
+        assertEquals(0,
+            jdbcTemplate.queryForObject("SELECT count(*) FROM spk_external_source_tokens WHERE source_id = ?",
+                Integer.class,
+                id));
+        mvc.perform(authenticatedPost(path + "/missing/fetch", session, token))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.errorCode").value("0060009"));
     }
 
     @Test

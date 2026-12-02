@@ -23,8 +23,9 @@ class ExternalCatalogServiceTest {
         byte[] catalog = "{\"packages\":[]}".getBytes(StandardCharsets.UTF_8);
         ExternalCatalogClient client = new ExternalCatalogClient() {
             @Override
-            public byte[] fetch(URI uri) {
+            public byte[] fetch(URI uri, String token) {
                 assertEquals(requested, uri);
+                assertEquals("fixture-token", token);
                 return catalog;
             }
         };
@@ -36,7 +37,8 @@ class ExternalCatalogServiceTest {
 
         assertArrayEquals(catalog,
             service.fetchSnapshot("https://packages.example/dsm?channel=public%2Btest",
-                "7.2-72806"));
+                "7.2-72806",
+                "fixture-token"));
     }
 
     @Test

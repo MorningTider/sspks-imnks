@@ -4,6 +4,7 @@ import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.source.dto.ExternalSourceConfigDto;
 import com.morningtider.spk.source.service.ExternalSourceConfigService;
+import com.morningtider.spk.source.vo.ExternalSourceConfigRequest;
 import com.morningtider.spk.source.vo.ExternalSourceConfigVo;
 import jakarta.annotation.Resource;
 import java.util.List;
@@ -42,7 +43,7 @@ public class ExternalSourceConfigController {
      * @return 保存后的配置
      */
     @PostMapping
-    public Result<ExternalSourceConfigVo> create(@RequestBody ExternalSourceConfigVo request) {
+    public Result<ExternalSourceConfigVo> create(@RequestBody ExternalSourceConfigRequest request) {
         return save(null, request);
     }
 
@@ -55,17 +56,28 @@ public class ExternalSourceConfigController {
      */
     @PutMapping("/{id}")
     public Result<ExternalSourceConfigVo> update(@PathVariable String id,
-        @RequestBody ExternalSourceConfigVo request) {
+        @RequestBody ExternalSourceConfigRequest request) {
         return save(id, request);
     }
 
+    /**
+     * 使用已保存配置读取目录快照。
+     *
+     * @param id 套件源标识
+     * @return 经校验的目录快照
+     */
+    @PostMapping("/{id}/fetch")
+    public Result<byte[]> fetch(@PathVariable String id) {
+        return ResultUtils.success(configs.fetchSnapshot(id));
+    }
+
     private Result<ExternalSourceConfigVo> save(String id,
-        ExternalSourceConfigVo request) {
+        ExternalSourceConfigRequest request) {
         ExternalSourceConfigDto draft = new ExternalSourceConfigDto(id,
-            request.name(),
-            request.url(),
-            request.firmware());
-        return ResultUtils.success(toVo(configs.save(id, draft)));
+            request.getName(),
+            request.getUrl(),
+            request.getFirmware());
+        return ResultUtils.success(toVo(configs.save(id, draft, request.getToken())));
     }
 
     private ExternalSourceConfigVo toVo(ExternalSourceConfigDto dto) {

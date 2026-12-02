@@ -23,7 +23,19 @@ public interface ExternalCatalogService {
      * @param firmware DSM 版本及构建号
      * @return 已校验的目录快照
      */
-    byte[] fetchSnapshot(String sourceUrl, String firmware);
+    default byte[] fetchSnapshot(String sourceUrl, String firmware) {
+        return fetchSnapshot(sourceUrl, firmware, null);
+    }
+
+    /**
+     * 读取套件目录，可附带绑定到来源地址的 Bearer 令牌。
+     *
+     * @param sourceUrl 已保存的 HTTPS 地址
+     * @param firmware DSM 版本及构建号
+     * @param token 目录令牌，可为空
+     * @return 已校验的目录快照
+     */
+    byte[] fetchSnapshot(String sourceUrl, String firmware, String token);
 
     /**
      * 校验套件源地址和目标 DSM 版本，无需访问远端。

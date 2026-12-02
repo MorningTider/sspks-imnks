@@ -37,7 +37,16 @@ public enum ExternalSourceErrorCode implements ServiceCode {
         "套件源名称无效"),
     EXTERNAL_CONFIG_MISSING("0060009",
         HttpStatus.NOT_FOUND,
-        "套件源配置不存在");
+        "套件源配置不存在"),
+    EXTERNAL_TOKEN_INVALID("0060010",
+        HttpStatus.BAD_REQUEST,
+        "目录 Bearer Token 格式无效"),
+    EXTERNAL_TOKEN_KEY_UNAVAILABLE("0060011",
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "第三方套件源凭证密钥不可用"),
+    EXTERNAL_CATALOG_AUTH_REJECTED("0060012",
+        HttpStatus.BAD_GATEWAY,
+        "第三方目录拒绝访问，请检查目录凭证");
 
     private final String code;
     private final HttpStatus status;

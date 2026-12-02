@@ -74,6 +74,22 @@ class ExternalCatalogClientTest {
         assertEquals("abc", Files.readString(target));
     }
 
+    @Test
+    void sendsDirectoryTokenAndReportsAuthenticationRejection() throws IOException {
+        DownloadResponse allowed = new DownloadResponse(200, 2, null, "{}");
+        DownloadResponse denied = new DownloadResponse(401, 0, null, "");
+        ExternalCatalogClient client = client(allowed, denied);
+        assertEquals("{}",
+            new String(client.fetch(PACKAGE, "fixture-token"),
+                StandardCharsets.UTF_8));
+        assertEquals("Bearer fixture-token",
+            allowed.getRequestProperty("Authorization"));
+        assertEquals("0060012",
+            assertThrows(ExternalSourceException.class, () ->
+                client.fetch(PACKAGE)).getErrorCode());
+        assertNull(denied.getRequestProperty("Authorization"));
+    }
+
     private ExternalCatalogClient client(DownloadResponse... responses) {
         Queue<DownloadResponse> pending = new ArrayDeque<>(List.of(responses));
         ExternalCatalogClient client = new ExternalCatalogClient() {
@@ -85,6 +101,9 @@ class ExternalCatalogClientTest {
         };
         ReflectionTestUtils.setField(client,
             "packageHosts",
+            "packages.example");
+        ReflectionTestUtils.setField(client,
+            "configuredHosts",
             "packages.example");
         return client;
     }

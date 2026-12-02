@@ -199,3 +199,9 @@ CREATE TABLE IF NOT EXISTS spk_external_sources (
     url VARCHAR(2048) NOT NULL,
     firmware VARCHAR(32) NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS spk_external_source_tokens (
+    source_id TEXT PRIMARY KEY REFERENCES spk_external_sources(id) ON DELETE CASCADE,
+    source_url TEXT NOT NULL,
+    ciphertext TEXT NOT NULL
+);

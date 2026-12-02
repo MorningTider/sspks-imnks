@@ -6,6 +6,7 @@ import {
     importRemoteExternalPackage,
     listExternalSourceConfigurations,
     saveExternalSourceConfiguration,
+    fetchSavedExternalCatalog,
     previewExternalCatalog,
     type ExternalPackage,
     type ExternalSourceConfiguration,
@@ -19,6 +20,8 @@ const configurations = ref<ExternalSourceConfiguration[]>([]);
 const configurationError = ref("");
 const configurationNotice = ref("");
 const firmware = ref("");
+const sourceToken = ref("");
+const clearToken = ref(false);
 const items = ref<ExternalPackage[] | null>(null);
 const selectedIndex = ref<number>();
 const packageFile = ref<File>();
@@ -39,6 +42,8 @@ function loadSelectedConfiguration() {
     sourceName.value = configuration?.name ?? "";
     sourceUrl.value = configuration?.url ?? "";
     firmware.value = configuration?.firmware ?? "";
+    sourceToken.value = "";
+    clearToken.value = false;
     configurationNotice.value = "";
     resetPreview();
 }
@@ -54,6 +59,7 @@ async function saveConfiguration() {
                 name: sourceName.value,
                 url: sourceUrl.value,
                 firmware: firmware.value,
+                token: clearToken.value ? "" : sourceToken.value || undefined,
             },
         );
         if (saved) {
@@ -62,6 +68,9 @@ async function saveConfiguration() {
                 saved,
             ].sort((left, right) => left.name.localeCompare(right.name));
             selectedConfiguration.value = saved.id;
+            sourceToken.value = "";
+            clearToken.value = false;
+            resetPreview();
             configurationNotice.value = "套件源已保存";
         }
     } catch (failure) {
@@ -102,10 +111,21 @@ async function fetchCatalog() {
     resetPreview();
     busy.value = true;
     try {
-        const snapshot = await fetchExternalCatalog(
-            sourceUrl.value,
-            firmware.value,
+        const saved = configurations.value.find(
+            (item) => item.id === selectedConfiguration.value,
         );
+        if (
+            sourceToken.value ||
+            clearToken.value ||
+            (saved &&
+                (saved.url !== sourceUrl.value ||
+                    saved.firmware !== firmware.value))
+        ) {
+            throw new Error("请先保存套件源修改，再读取目录。");
+        }
+        const snapshot = saved
+            ? await fetchSavedExternalCatalog(saved.id)
+            : await fetchExternalCatalog(sourceUrl.value, firmware.value);
         if (!snapshot) throw new Error("远程套件目录为空。");
         const bytes = Uint8Array.from(atob(snapshot), (character) =>
             character.charCodeAt(0),
@@ -221,6 +241,25 @@ async function importPackage(remote: boolean) {
                 required
                 :disabled="busy || importing"
             />
+        </label>
+        <label class="catalog-picker">
+            目录 Bearer Token（可选）
+            <input
+                v-model.trim="sourceToken"
+                type="password"
+                autocomplete="new-password"
+                maxlength="4096"
+                placeholder="留空保留，修改地址时需重新填写"
+                :disabled="busy || importing || clearToken"
+            />
+        </label>
+        <label v-if="selectedConfiguration">
+            <input
+                v-model="clearToken"
+                type="checkbox"
+                :disabled="busy || importing"
+            />
+            保存时清除目录令牌
         </label>
         <button type="submit" :disabled="busy || importing">
             读取远程目录

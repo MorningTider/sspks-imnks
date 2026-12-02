@@ -46,9 +46,20 @@ public class ExternalCatalogClient {
      * @throws ExternalSourceException 地址不允许或来源无法读取时抛出
      */
     public byte[] fetch(URI uri) {
+        return fetch(uri, null);
+    }
+
+    /**
+     * 获取 HTTPS 目录快照，必要时发送目录令牌。
+     *
+     * @param uri 带机型参数的目录地址
+     * @param token 目录 Bearer 令牌，可为空
+     * @return 原始目录 JSON
+     */
+    public byte[] fetch(URI uri, String token) {
         validateCatalogUri(uri);
         try {
-            return read(uri);
+            return read(uri, token);
         } catch (IOException exception) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_UNAVAILABLE,
                 exception);
@@ -169,11 +180,20 @@ public class ExternalCatalogClient {
         }
     }
 
-    private byte[] read(URI uri) throws IOException {
+    private byte[] read(URI uri, String token) throws IOException {
         HttpURLConnection connection = connect(uri, "application/json");
         long started = System.nanoTime();
         try {
-            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK ||
+            if (token != null) {
+                connection.setRequestProperty("Authorization",
+                    "Bearer " + token);
+            }
+            int status = connection.getResponseCode();
+            if (status == HttpURLConnection.HTTP_UNAUTHORIZED ||
+                status == HttpURLConnection.HTTP_FORBIDDEN) {
+                throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_AUTH_REJECTED);
+            }
+            if (status != HttpURLConnection.HTTP_OK ||
                 connection.getContentLengthLong() > MAX_BYTES) {
                 throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_UNAVAILABLE);
             }

@@ -11,7 +11,11 @@ import com.morningtider.spk.source.service.ExternalSourceConfigService;
 import jakarta.annotation.Resource;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.crypto.encrypt.Encryptors;
+import org.springframework.security.crypto.encrypt.TextEncryptor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 持久化允许访问的第三方套件源。
@@ -27,6 +31,9 @@ public class ExternalSourceConfigServiceImpl
     @Resource
     private ExternalCatalogService catalogs;
 
+    @Value("${SPK_EXTERNAL_SOURCE_MASTER_KEY:}")
+    private String masterKey;
+
     @Override
     public List<ExternalSourceConfigDto> list() {
         return mapper
@@ -38,8 +45,10 @@ public class ExternalSourceConfigServiceImpl
     }
 
     @Override
+    @Transactional
     public ExternalSourceConfigDto save(String id,
-        ExternalSourceConfigDto config) {
+        ExternalSourceConfigDto config,
+        String token) {
         if (config.name() == null ||
             config.name().isBlank() ||
             config.name().length() > 120 ||
@@ -47,6 +56,12 @@ public class ExternalSourceConfigServiceImpl
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CONFIG_INVALID);
         }
         catalogs.validateSource(config.url(), config.firmware());
+        if (token != null &&
+            !token.isEmpty() &&
+            (token.length() > 4096 || !token.matches("[A-Za-z0-9._~+/-]+=*"))) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_TOKEN_INVALID);
+        }
+        ExternalSourceConfigDo previous = id == null ? null : find(id);
         ExternalSourceConfigDo record = new ExternalSourceConfigDo();
         record.setId(id == null ? UUID.randomUUID().toString() : id);
         record.setName(config.name().strip());
@@ -57,7 +72,48 @@ public class ExternalSourceConfigServiceImpl
         } else if (mapper.updateById(record) == 0) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CONFIG_MISSING);
         }
+        if (token != null && !token.isEmpty()) {
+            mapper.saveToken(record.getId(),
+                record.getUrl(),
+                encryptor().encrypt(token));
+        } else if (previous != null &&
+            (token != null || !previous.getUrl().equals(record.getUrl()))) {
+            mapper.deleteToken(record.getId());
+        }
         return toDto(record);
+    }
+
+    @Override
+    public byte[] fetchSnapshot(String id) {
+        ExternalSourceConfigDo source = find(id);
+        String ciphertext = mapper.findToken(id, source.getUrl());
+        String token = ciphertext == null ? null : decrypt(ciphertext);
+        return catalogs.fetchSnapshot(source.getUrl(),
+            source.getFirmware(),
+            token);
+    }
+
+    private ExternalSourceConfigDo find(String id) {
+        ExternalSourceConfigDo source = mapper.selectById(id);
+        if (source == null) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CONFIG_MISSING);
+        }
+        return source;
+    }
+
+    private String decrypt(String ciphertext) {
+        try {
+            return encryptor().decrypt(ciphertext);
+        } catch (IllegalArgumentException | IllegalStateException exception) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_TOKEN_KEY_UNAVAILABLE);
+        }
+    }
+
+    private TextEncryptor encryptor() {
+        if (!masterKey.matches("[0-9a-f]{64}")) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_TOKEN_KEY_UNAVAILABLE);
+        }
+        return Encryptors.delux(masterKey, "49bf9a63db4855b8");
     }
 
     private ExternalSourceConfigDto toDto(ExternalSourceConfigDo record) {

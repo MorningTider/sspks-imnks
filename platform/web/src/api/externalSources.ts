@@ -73,13 +73,20 @@ export interface ExternalSourceConfiguration {
 
 const configurationsPath = "/api/admin/sources/configurations";
 
+export function fetchSavedExternalCatalog(id: string) {
+    return request<string>(
+        configurationsPath + "/" + encodeURIComponent(id) + "/fetch",
+        { method: "POST" },
+    );
+}
+
 export function listExternalSourceConfigurations() {
     return request<ExternalSourceConfiguration[]>(configurationsPath);
 }
 
 export function saveExternalSourceConfiguration(
     id: string,
-    configuration: Omit<ExternalSourceConfiguration, "id">,
+    configuration: Omit<ExternalSourceConfiguration, "id"> & { token?: string },
 ) {
     return request<ExternalSourceConfiguration>(
         configurationsPath + (id ? "/" + encodeURIComponent(id) : ""),

@@ -19,7 +19,18 @@ public interface ExternalSourceConfigService {
      *
      * @param id 已保存的套件源标识，新建时为空
      * @param config 待保存的配置
+     * @param token 新的目录令牌，空字符串表示清除，null 表示保留
      * @return 保存后的套件源配置
      */
-    ExternalSourceConfigDto save(String id, ExternalSourceConfigDto config);
+    ExternalSourceConfigDto save(String id,
+        ExternalSourceConfigDto config,
+        String token);
+
+    /**
+     * 使用已保存的地址和凭证读取目录。
+     *
+     * @param id 套件源标识
+     * @return 经校验的目录快照
+     */
+    byte[] fetchSnapshot(String id);
 }
