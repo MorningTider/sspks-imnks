@@ -10,6 +10,10 @@ import {
     importSavedExternalPackage,
     importExternalMatrixPackage,
     externalSourceSync,
+    listExternalDraftRules,
+    saveExternalDraftRule,
+    deleteExternalDraftRule,
+    type ExternalDraftRule,
     type ExternalSourceSync,
     queryExternalCatalogMatrix,
     loadExternalCatalogMatrix,
@@ -151,7 +155,66 @@ async function refreshSync() {
     if (busy.value || importing.value) return;
     busy.value = true;
     try {
-        await loadSync();
+        await Promise.all([loadSync(), loadRules()]);
+    } finally {
+        busy.value = false;
+    }
+}
+
+const draftRules = ref<ExternalDraftRule[]>([]);
+const rulePackage = ref("");
+const ruleArch = ref("");
+const ruleToken = ref(false);
+const ruleConsent = ref(false);
+const ruleMessage = ref("");
+const ruleError = ref("");
+
+async function loadRules() {
+    const id = selectedConfiguration.value;
+    if (!id) return;
+    try {
+        draftRules.value = (await listExternalDraftRules(id)) ?? [];
+    } catch (failure) {
+        ruleError.value =
+            failure instanceof Error ? failure.message : "无法读取规则。";
+    }
+}
+
+async function saveDraftRule() {
+    if (!ruleConsent.value || busy.value || importing.value) return;
+    await changeDraftRules(async (id) => {
+        await saveExternalDraftRule(id, {
+            packageId: rulePackage.value,
+            arch: ruleArch.value,
+            useDownloadToken: ruleToken.value,
+        });
+        rulePackage.value = "";
+        ruleArch.value = "";
+        ruleToken.value = false;
+        ruleConsent.value = false;
+        ruleMessage.value = "下载待审规则已保存。";
+    });
+}
+
+async function removeDraftRule(rule: ExternalDraftRule) {
+    await changeDraftRules(async (id) => {
+        await deleteExternalDraftRule(id, rule.id);
+        ruleMessage.value = "规则已移除。";
+    });
+}
+
+async function changeDraftRules(operation: (id: string) => Promise<void>) {
+    const id = selectedConfiguration.value;
+    if (!id || busy.value || importing.value) return;
+    busy.value = true;
+    ruleError.value = "";
+    ruleMessage.value = "";
+    try {
+        await operation(id);
+        await loadRules();
+    } catch (failure) {
+        ruleError.value =
+            failure instanceof Error ? failure.message : "无法保存规则。";
     } finally {
         busy.value = false;
     }
@@ -160,6 +223,13 @@ async function refreshSync() {
 async function restoreMatrix() {
     resetMatrix();
     syncState.value = undefined;
+    draftRules.value = [];
+    rulePackage.value = "";
+    ruleArch.value = "";
+    ruleToken.value = false;
+    ruleConsent.value = false;
+    ruleMessage.value = "";
+    ruleError.value = "";
     syncInterval.value = 0;
     syncNotice.value = "";
     syncError.value = "";
@@ -170,6 +240,7 @@ async function restoreMatrix() {
         const [saved] = await Promise.all([
             loadExternalCatalogMatrix(id),
             loadSync(),
+            loadRules(),
         ]);
         if (saved) matrixTargets.value = saved;
     } catch (failure) {
@@ -531,7 +602,10 @@ async function importPackage(remote: boolean) {
                     :disabled="busy || importing"
                 />
             </label>
-            <p>填 0 停用，启用时至少 5 分钟。定时发现只检查目录变化。</p>
+            <p>
+                填 0 停用，启用时至少 5
+                分钟。已确认的下载待审规则也按此间隔执行。
+            </p>
             <div class="row-actions">
                 <button type="submit" :disabled="busy || importing">
                     保存发现计划
@@ -564,6 +638,72 @@ async function importPackage(remote: boolean) {
         <p v-if="syncState?.checkedAt">
             上次检查 {{ new Date(syncState.checkedAt).toLocaleString() }}
         </p>
+    </details>
+    <details v-if="selectedConfiguration" class="card">
+        <summary>自动下载待审</summary>
+        <form class="sync-plan" @submit.prevent="saveDraftRule">
+            <label class="catalog-picker"
+                >套件标识
+                <input
+                    v-model.trim="rulePackage"
+                    required
+                    maxlength="128"
+                    :disabled="busy || importing"
+                />
+            </label>
+            <label class="catalog-picker"
+                >矩阵目标架构
+                <input
+                    v-model.trim="ruleArch"
+                    required
+                    maxlength="32"
+                    placeholder="geminilake"
+                    :disabled="busy || importing"
+                />
+            </label>
+            <label class="download-credential">
+                <input
+                    v-model="ruleToken"
+                    type="checkbox"
+                    :disabled="busy || importing"
+                />
+                同源文件下载使用套件源令牌
+            </label>
+            <label class="download-credential">
+                <input
+                    v-model="ruleConsent"
+                    type="checkbox"
+                    required
+                    :disabled="busy || importing"
+                />
+                我确认有权再分发该套件的后续版本
+            </label>
+            <button type="submit" :disabled="busy || importing || !ruleConsent">
+                保存下载待审规则
+            </button>
+        </form>
+        <p v-if="ruleMessage" role="status">{{ ruleMessage }}</p>
+        <p v-if="ruleError" class="error" role="alert">{{ ruleError }}</p>
+        <ul v-if="draftRules.length">
+            <li v-for="rule in draftRules" :key="rule.id" class="row-actions">
+                <span
+                    >{{ rule.packageId }} · {{ rule.arch }} ·
+                    {{
+                        rule.active
+                            ? (rule.lastVersion ?? "等待首次导入")
+                            : "源地址已变更，请重新确认"
+                    }}
+                </span>
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="busy || importing"
+                    @click="removeDraftRule(rule)"
+                >
+                    移除规则
+                </button>
+            </li>
+        </ul>
     </details>
     <details v-if="selectedConfiguration" class="card">
         <summary>按 DSM 目标矩阵预览</summary>

@@ -5,13 +5,17 @@ import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
+import com.morningtider.spk.source.dto.ExternalDraftRuleDto;
 import com.morningtider.spk.source.dto.ExternalMatrixSelectionDto;
 import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import com.morningtider.spk.source.dto.ExternalSourceConfigDto;
 import com.morningtider.spk.source.dto.ExternalSourceSyncDto;
+import com.morningtider.spk.source.service.ExternalDraftRuleService;
 import com.morningtider.spk.source.service.ExternalSourceConfigService;
 import com.morningtider.spk.source.service.ExternalSourceSyncService;
 import com.morningtider.spk.source.vo.ExternalCatalogMatrixVo;
+import com.morningtider.spk.source.vo.ExternalDraftRuleRequest;
+import com.morningtider.spk.source.vo.ExternalDraftRuleVo;
 import com.morningtider.spk.source.vo.ExternalMatrixImportRequest;
 import com.morningtider.spk.source.vo.ExternalPackageVo;
 import com.morningtider.spk.source.vo.ExternalSourceConfigRequest;
@@ -20,6 +24,7 @@ import com.morningtider.spk.source.vo.ExternalSourceSyncRequest;
 import com.morningtider.spk.source.vo.ExternalSourceSyncVo;
 import jakarta.annotation.Resource;
 import java.util.List;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -41,6 +46,9 @@ public class ExternalSourceConfigController {
 
     @Resource
     private ExternalSourceSyncService sync;
+
+    @Resource
+    private ExternalDraftRuleService drafts;
 
     /**
      * 查询已保存的套件源配置。
@@ -212,6 +220,59 @@ public class ExternalSourceConfigController {
     public Result<ExternalSourceSyncVo> configureSync(@PathVariable String id,
         @RequestBody ExternalSourceSyncRequest request) {
         return ResultUtils.success(toSyncVo(sync.configure(id, request.intervalMinutes())));
+    }
+
+    /**
+     * 列出第三方套件的自动草稿规则。
+     *
+     * @param id 套件源标识
+     * @return 已保存的规则
+     */
+    @GetMapping("/{id}/draft-rules")
+    public Result<List<ExternalDraftRuleVo>> draftRules(@PathVariable String id) {
+        return ResultUtils.success(drafts.list(id).stream().map(this::toDraftRule).toList());
+    }
+
+    /**
+     * 保存管理员确认的自动草稿规则。
+     *
+     * @param id 套件源标识
+     * @param request 套件、架构及再分发确认
+     * @return 已保存规则
+     */
+    @PostMapping("/{id}/draft-rules")
+    public Result<ExternalDraftRuleVo> saveDraftRule(@PathVariable String id,
+        @RequestBody ExternalDraftRuleRequest request) {
+        ExternalDraftRuleDto draft = new ExternalDraftRuleDto(null,
+            request.packageId(),
+            request.arch(),
+            request.useDownloadToken(),
+            null,
+            true);
+        return ResultUtils.success(toDraftRule(drafts.save(id, draft, request.redistributionConfirmed())));
+    }
+
+    /**
+     * 停止此规则的后续自动下载。
+     *
+     * @param id 套件源标识
+     * @param ruleId 规则标识
+     * @return 操作结果
+     */
+    @DeleteMapping("/{id}/draft-rules/{ruleId}")
+    public Result<Void> removeDraftRule(@PathVariable String id,
+        @PathVariable String ruleId) {
+        drafts.remove(id, ruleId);
+        return ResultUtils.success(null);
+    }
+
+    private ExternalDraftRuleVo toDraftRule(ExternalDraftRuleDto rule) {
+        return new ExternalDraftRuleVo(rule.id(),
+            rule.packageId(),
+            rule.arch(),
+            rule.useDownloadToken(),
+            rule.lastVersion(),
+            rule.active());
     }
 
     private ExternalSourceSyncVo toSyncVo(ExternalSourceSyncDto dto) {

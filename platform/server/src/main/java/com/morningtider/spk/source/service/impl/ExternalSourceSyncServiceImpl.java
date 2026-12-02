@@ -11,6 +11,7 @@ import com.morningtider.spk.source.exception.ExternalSourceErrorCode;
 import com.morningtider.spk.source.exception.ExternalSourceException;
 import com.morningtider.spk.source.mapper.ExternalSourceConfigMapper;
 import com.morningtider.spk.source.mapper.ExternalSourceSyncMapper;
+import com.morningtider.spk.source.service.ExternalDraftRuleService;
 import com.morningtider.spk.source.service.ExternalSourceConfigService;
 import com.morningtider.spk.source.service.ExternalSourceSyncService;
 import jakarta.annotation.Resource;
@@ -41,6 +42,9 @@ public class ExternalSourceSyncServiceImpl
 
     @Resource
     private ExternalSourceConfigService configs;
+
+    @Resource
+    private ExternalDraftRuleService drafts;
 
     @Resource
     private ExternalSourceSyncMapper schedules;
@@ -84,8 +88,10 @@ public class ExternalSourceSyncServiceImpl
             }
             ExternalSourceSyncDo state = schedules.find(id);
             try {
-                update(state,
-                    fingerprints(configs.queryMatrix(id, configs.loadMatrix(id))));
+                List<ExternalCatalogMatchDto> matches = configs.queryMatrix(id,
+                    configs.loadMatrix(id));
+                update(state, fingerprints(matches));
+                drafts.stage(id, matches);
             } catch (ServiceException exception) {
                 state.setOutcome("FAILED");
                 state.setErrorCode(exception.getErrorCode());

@@ -223,3 +223,15 @@ CREATE TABLE IF NOT EXISTS spk_external_source_sync (
     removed_count INTEGER NOT NULL DEFAULT 0,
     fingerprints TEXT
 );
+
+CREATE TABLE IF NOT EXISTS spk_external_source_draft_rules (
+    id TEXT PRIMARY KEY,
+    source_id TEXT NOT NULL REFERENCES spk_external_sources(id) ON DELETE CASCADE,
+    source_url TEXT NOT NULL,
+    package_id TEXT NOT NULL,
+    arch TEXT NOT NULL,
+    use_download_token BOOLEAN NOT NULL,
+    last_version TEXT,
+    last_md5 TEXT,
+    UNIQUE (source_id, package_id, arch)
+);

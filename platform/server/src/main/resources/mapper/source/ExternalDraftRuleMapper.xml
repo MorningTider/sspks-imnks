@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.source.mapper.ExternalDraftRuleMapper">
+    <insert id="save">
+        INSERT INTO spk_external_source_draft_rules (id, source_id, source_url, package_id, arch, use_download_token)
+        VALUES (#{rule.id}, #{rule.sourceId}, #{rule.sourceUrl}, #{rule.packageId}, #{rule.arch}, #{rule.useDownloadToken})
+        ON CONFLICT (source_id, package_id, arch) DO UPDATE SET
+            last_version = CASE WHEN source_url = excluded.source_url THEN last_version ELSE NULL END,
+            last_md5 = CASE WHEN source_url = excluded.source_url THEN last_md5 ELSE NULL END,
+            source_url = excluded.source_url, use_download_token = excluded.use_download_token
+    </insert>
+</mapper>

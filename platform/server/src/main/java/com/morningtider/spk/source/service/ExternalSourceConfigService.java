@@ -81,6 +81,19 @@ public interface ExternalSourceConfigService {
         boolean redistributionConfirmed) throws Exception;
 
     /**
+     * 按已确认的来源地址重新查询，并导入定时发现的套件草稿。
+     *
+     * @param id 套件源标识
+     * @param sourceUrl 规则确认的地址
+     * @param selection 要导入的变体
+     * @return 已入库的草稿
+     * @throws Exception 下载或校验失败
+     */
+    SpkArtifactDto importScheduledDraft(String id,
+        String sourceUrl,
+        ExternalMatrixSelectionDto selection) throws Exception;
+
+    /**
      * 重新读取已保存目录，并下载已确认可再分发的同源套件。
      *
      * @param id 套件源标识

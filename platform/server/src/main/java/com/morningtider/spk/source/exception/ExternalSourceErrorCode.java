@@ -64,7 +64,16 @@ public enum ExternalSourceErrorCode implements ServiceCode {
         "第三方套件源请求过于频繁，请稍后重试"),
     EXTERNAL_SYNC_INTERVAL_INVALID("0060018",
         HttpStatus.BAD_REQUEST,
-        "发现间隔须为 0 或 5 至 10080 分钟");
+        "发现间隔须为 0 或 5 至 10080 分钟"),
+    EXTERNAL_DRAFT_RULE_INVALID("0060019",
+        HttpStatus.BAD_REQUEST,
+        "自动草稿规则的套件或架构无效"),
+    EXTERNAL_DRAFT_VARIANT_CONFLICT("0060020",
+        HttpStatus.CONFLICT,
+        "源中有相同版本但校验信息不同的安装包，请人工处理"),
+    EXTERNAL_DRAFT_FAILED("0060021",
+        HttpStatus.BAD_GATEWAY,
+        "自动下载草稿失败");
 
     private final String code;
     private final HttpStatus status;

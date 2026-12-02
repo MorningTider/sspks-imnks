@@ -209,3 +209,37 @@ export function externalSourceSync(id: string, intervalMinutes?: number) {
               },
     );
 }
+
+export interface ExternalDraftRule {
+    id: string;
+    packageId: string;
+    arch: string;
+    useDownloadToken: boolean;
+    lastVersion: string | null;
+    active: boolean;
+}
+
+function draftRulesPath(id: string) {
+    return configurationsPath + "/" + encodeURIComponent(id) + "/draft-rules";
+}
+
+export function listExternalDraftRules(id: string) {
+    return request<ExternalDraftRule[]>(draftRulesPath(id));
+}
+
+export function saveExternalDraftRule(
+    id: string,
+    rule: Pick<ExternalDraftRule, "packageId" | "arch" | "useDownloadToken">,
+) {
+    return request<ExternalDraftRule>(draftRulesPath(id), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...rule, redistributionConfirmed: true }),
+    });
+}
+
+export function deleteExternalDraftRule(id: string, ruleId: string) {
+    return request(draftRulesPath(id) + "/" + encodeURIComponent(ruleId), {
+        method: "DELETE",
+    });
+}
