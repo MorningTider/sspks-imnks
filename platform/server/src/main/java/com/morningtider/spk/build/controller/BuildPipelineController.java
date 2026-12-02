@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.controller;
 
+import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.vo.BuildPipelineRequest;
 import com.morningtider.spk.build.vo.BuildPipelineVo;
@@ -36,7 +37,10 @@ public class BuildPipelineController {
     @PostMapping
     public Result<BuildPipelineVo> create(@PathVariable String projectId
             , @RequestBody BuildPipelineRequest request) {
-        return ResultUtils.success(pipelineService.create(projectId, request));
+        BuildPipelineDto draft = new BuildPipelineDto(null,
+            projectId, request.template(), request.image(), request.workDirectory(),
+            request.artifactPath(), request.packageInfo(), request.serviceScript(), null);
+        return ResultUtils.success(BuildPipelineVo.from(pipelineService.create(projectId, draft)));
     }
 
     /**
@@ -47,7 +51,11 @@ public class BuildPipelineController {
      */
     @GetMapping
     public Result<List<BuildPipelineVo>> list(@PathVariable String projectId) {
-        return ResultUtils.success(pipelineService.list(projectId));
+        return ResultUtils.success(pipelineService
+                .list(projectId)
+                .stream()
+                .map(BuildPipelineVo::from)
+                .toList());
     }
 
     /**
@@ -63,6 +71,6 @@ public class BuildPipelineController {
     public Result<BuildPipelineVo> approve(@PathVariable String projectId
             , @PathVariable String id
             , Principal principal) {
-        return ResultUtils.success(pipelineService.approve(projectId, id, principal.getName()));
+        return ResultUtils.success(BuildPipelineVo.from(pipelineService.approve(projectId, id, principal.getName())));
     }
 }

@@ -12,19 +12,19 @@
     <sql id="revisionColumns">
         id, project_id, template, image, work_directory, artifact_path, package_info, service_script, approved_by
     </sql>
-    <select id="findRevisions" resultType="com.morningtider.spk.build.vo.BuildPipelineVo">
+    <select id="findRevisions" resultType="com.morningtider.spk.build.entity.BuildPipelineDo">
         SELECT <include refid="revisionColumns"/>
         FROM spk_build_pipeline_revisions
         WHERE project_id = #{projectId}
         ORDER BY rowid DESC
         LIMIT 50
     </select>
-    <select id="findRevision" resultType="com.morningtider.spk.build.vo.BuildPipelineVo">
+    <select id="findRevision" resultType="com.morningtider.spk.build.entity.BuildPipelineDo">
         SELECT <include refid="revisionColumns"/>
         FROM spk_build_pipeline_revisions
         WHERE project_id = #{projectId} AND id = #{id}
     </select>
-    <select id="findTaskRevision" resultType="com.morningtider.spk.build.vo.BuildPipelineVo">
+    <select id="findTaskRevision" resultType="com.morningtider.spk.build.entity.BuildPipelineDo">
         SELECT <include refid="revisionColumns"/>
         FROM spk_build_pipeline_revisions
         WHERE id = (

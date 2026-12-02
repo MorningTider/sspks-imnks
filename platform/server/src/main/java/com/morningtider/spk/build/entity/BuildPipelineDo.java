@@ -1,0 +1,14 @@
+package com.morningtider.spk.build.entity;
+
+/**
+ * 持久化的流水线修订及审批记录。
+ */
+public record BuildPipelineDo(String id,
+    String projectId,
+    String template,
+    String image,
+    String workDirectory,
+    String artifactPath,
+    String packageInfo,
+    String serviceScript,
+    String approvedBy) {}

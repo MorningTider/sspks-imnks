@@ -4,14 +4,15 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
+import com.morningtider.spk.build.entity.BuildPipelineDo;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
 import com.morningtider.spk.build.service.BuildTaskService;
-import com.morningtider.spk.build.vo.BuildPipelineVo;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
@@ -59,7 +60,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String image,
         String pipelineRevisionId) {
         if (pipelineRevisionId != null) {
-            BuildPipelineVo revision = pipelineMapper.findRevision(projectId,
+            BuildPipelineDo revision = pipelineMapper.findRevision(projectId,
                 pipelineRevisionId);
             if (revision == null || revision.approvedBy() == null) {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
@@ -152,7 +153,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             return null;
         }
 
-        BuildPipelineVo pipeline = platformPipeline
+        BuildPipelineDo pipeline = platformPipeline
             ? pipelineMapper.findTaskRevision(task.getId())
             : null;
         String lease = UUID.randomUUID().toString();
@@ -171,7 +172,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         return new BuildClaimDto(BuildTaskDto.from(task),
             lease,
             until,
-            pipeline);
+            pipeline == null ? null : BuildPipelineDto.from(pipeline));
     }
 
     @Override

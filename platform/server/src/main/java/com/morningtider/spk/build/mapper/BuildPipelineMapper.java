@@ -1,6 +1,6 @@
 package com.morningtider.spk.build.mapper;
 
-import com.morningtider.spk.build.vo.BuildPipelineVo;
+import com.morningtider.spk.build.entity.BuildPipelineDo;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -16,7 +16,7 @@ public interface BuildPipelineMapper {
      * @param revision 新修订
      * @return 插入的修订数
      */
-    int insertRevision(BuildPipelineVo revision);
+    int insertRevision(BuildPipelineDo revision);
 
     /**
      * 查询项目近期的流水线修订。
@@ -24,7 +24,7 @@ public interface BuildPipelineMapper {
      * @param projectId 项目标识
      * @return 最近 50 个修订
      */
-    List<BuildPipelineVo> findRevisions(@Param("projectId") String projectId);
+    List<BuildPipelineDo> findRevisions(@Param("projectId") String projectId);
 
     /**
      * 查询指定项目的一份修订。
@@ -34,7 +34,7 @@ public interface BuildPipelineMapper {
      * @return 匹配的修订
      */
     // prettier-ignore
-    BuildPipelineVo findRevision(@Param("projectId") String projectId
+    BuildPipelineDo findRevision(@Param("projectId") String projectId
             , @Param("id") String id);
 
     /**
@@ -43,7 +43,7 @@ public interface BuildPipelineMapper {
      * @param taskId 构建任务标识
      * @return 固定修订，旧任务返回空
      */
-    BuildPipelineVo findTaskRevision(@Param("taskId") String taskId);
+    BuildPipelineDo findTaskRevision(@Param("taskId") String taskId);
 
     /**
      * 记录首次审批。

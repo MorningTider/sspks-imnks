@@ -3,6 +3,7 @@ package com.morningtider.spk.build.controller;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.vo.BuildClaimVo;
+import com.morningtider.spk.build.vo.BuildPipelineVo;
 import com.morningtider.spk.build.vo.BuildTaskVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
@@ -38,7 +39,9 @@ public class BuildWorkerController {
                 : new BuildClaimVo(BuildTaskVo.from(claim.task()),
                       claim.leaseId(),
                       claim.leaseUntil(),
-                      claim.pipeline()));
+                      claim.pipeline() == null
+                          ? null
+                          : BuildPipelineVo.from(claim.pipeline())));
     }
 
     /**
