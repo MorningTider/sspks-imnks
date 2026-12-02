@@ -20,9 +20,12 @@ public interface BuildAutomationService {
      *
      * @param project 项目标识
      * @param input 固定的流水线与版本分配参数
+     * @param redistributionConfirmed 是否确认自动发布所需的再分发权限
      * @return 更新后的策略
      */
-    BuildAutomationDto save(String project, BuildAutomationDto input);
+    BuildAutomationDto save(String project,
+        BuildAutomationDto input,
+        boolean redistributionConfirmed);
 
     /**
      * 处理本轮候选，避免对同一提交重复入队。

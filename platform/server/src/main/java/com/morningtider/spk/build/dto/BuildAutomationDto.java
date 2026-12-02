@@ -6,4 +6,5 @@ package com.morningtider.spk.build.dto;
 public record BuildAutomationDto(boolean enabled,
     String pipelineRevisionId,
     String versionBase,
-    long nextRevision) {}
+    long nextRevision,
+    String publishFirmware) {}

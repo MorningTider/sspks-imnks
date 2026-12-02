@@ -34,4 +34,37 @@ public interface BuildAutomationMapper extends BaseMapper<BuildAutomationDo> {
         @Param("pipeline") String pipeline,
         @Param("commit") String commit,
         @Param("task") String task);
+    /**
+     * 读取采用当前流水线的最近一次自动入队任务。
+     *
+     * @param project 项目标识
+     * @param pipeline 流水线修订标识
+     * @return 最近的构建任务标识
+     */
+    String latestRun(@Param("project") String project,
+        @Param("pipeline") String pipeline);
+
+    /**
+     * 查询自动发布要求的 DS920+ 构建号。
+     *
+     * @param project 项目标识
+     * @return 要求验证的版本，未启用时为空
+     */
+    String publishFirmware(@Param("project") String project);
+
+    /**
+     * 启用指定 DSM 构建号的自动发布。
+     *
+     * @param project 项目标识
+     * @param firmware 验证目标版本
+     */
+    void enablePublish(@Param("project") String project,
+        @Param("firmware") String firmware);
+
+    /**
+     * 关闭项目的自动发布。
+     *
+     * @param project 项目标识
+     */
+    void disablePublish(@Param("project") String project);
 }

@@ -5,6 +5,7 @@ export interface BuildAutomation {
     pipelineRevisionId: string | null;
     versionBase: string | null;
     nextRevision: number;
+    publishFirmware: string | null;
 }
 
 function automationPath(project: string) {
@@ -21,7 +22,7 @@ export function readBuildAutomation(project: string) {
 
 export function saveBuildAutomation(
     project: string,
-    settings: BuildAutomation,
+    settings: BuildAutomation & { redistributionConfirmed: boolean },
 ) {
     return request<BuildAutomation>(automationPath(project), {
         method: "PUT",

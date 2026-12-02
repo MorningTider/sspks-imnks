@@ -338,3 +338,8 @@ CREATE TABLE IF NOT EXISTS spk_build_automation_runs (
     task_id TEXT NOT NULL,
     PRIMARY KEY (project_id, pipeline_revision_id, commit_sha)
 );
+
+CREATE TABLE IF NOT EXISTS spk_build_automation_release (
+    project_id TEXT PRIMARY KEY,
+    firmware TEXT NOT NULL
+);

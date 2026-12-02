@@ -8,7 +8,9 @@ import {
 
 const props = defineProps<{ projectId: string }>();
 const revisions = ref<PipelineRevision[]>([]);
-const enabled = ref(false);
+const mode = ref<"DISCOVER" | "DRAFT" | "PUBLISH">("DISCOVER");
+const publishFirmware = ref("");
+const redistributionConfirmed = ref(false);
 const pipeline = ref("");
 const versionBase = ref("");
 const nextRevision = ref<number | "">(1);
@@ -26,7 +28,12 @@ onMounted(async () => {
         ]);
         revisions.value = (options ?? []).filter((item) => item.approvedBy);
         if (settings) {
-            enabled.value = settings.enabled;
+            mode.value = settings.enabled
+                ? settings.publishFirmware
+                    ? "PUBLISH"
+                    : "DRAFT"
+                : "DISCOVER";
+            publishFirmware.value = settings.publishFirmware ?? "";
             pipeline.value = settings.pipelineRevisionId ?? "";
             versionBase.value = settings.versionBase ?? "";
             nextRevision.value = settings.nextRevision;
@@ -44,7 +51,7 @@ async function save() {
     if (
         busy.value ||
         !loaded.value ||
-        (enabled.value && nextRevision.value === "")
+        (mode.value !== "DISCOVER" && nextRevision.value === "")
     )
         return;
     busy.value = true;
@@ -52,13 +59,18 @@ async function save() {
     notice.value = "";
     try {
         const saved = await saveBuildAutomation(props.projectId, {
-            enabled: enabled.value,
+            enabled: mode.value !== "DISCOVER",
+            publishFirmware:
+                mode.value === "PUBLISH" ? publishFirmware.value : null,
+            redistributionConfirmed:
+                mode.value === "PUBLISH" && redistributionConfirmed.value,
             pipelineRevisionId: pipeline.value || null,
             versionBase: versionBase.value || null,
             nextRevision: nextRevision.value || 0,
         });
         if (saved) {
             nextRevision.value = saved.nextRevision;
+            redistributionConfirmed.value = false;
             notice.value = "构建策略已保存。";
         }
     } catch (failure) {
@@ -77,12 +89,13 @@ async function save() {
         <form @submit.prevent="save">
             <label>
                 发现新候选时
-                <select v-model="enabled" :disabled="busy || !loaded">
-                    <option :value="false">仅记录事件</option>
-                    <option :value="true">构建并保存为待审草稿</option>
+                <select v-model="mode" :disabled="busy || !loaded">
+                    <option value="DISCOVER">仅记录事件</option>
+                    <option value="DRAFT">构建并保存为待审草稿</option>
+                    <option value="PUBLISH">通过 DS920+ 实机验证后发布</option>
                 </select>
             </label>
-            <template v-if="enabled">
+            <template v-if="mode !== 'DISCOVER'">
                 <label>
                     已审批流水线
                     <select v-model="pipeline" required :disabled="busy">
@@ -121,6 +134,27 @@ async function save() {
                     启用后，下次定时检测会处理当前候选。修改仓库、版本来源或关联凭证会暂停自动构建。
                 </p>
             </template>
+            <template v-if="mode === 'PUBLISH'">
+                <label>
+                    必须通过验证的 DSM 构建号
+                    <input
+                        v-model.trim="publishFirmware"
+                        placeholder="7.4-90080"
+                        required
+                        pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
+                        :disabled="busy"
+                    />
+                </label>
+                <label class="redistribution-confirmation">
+                    <input
+                        v-model="redistributionConfirmed"
+                        type="checkbox"
+                        required
+                        :disabled="busy"
+                    />
+                    我确认拥有该项目构建产物的再分发权限
+                </label>
+            </template>
             <button type="submit" class="secondary" :disabled="busy || !loaded">
                 保存处理策略
             </button>
@@ -142,6 +176,10 @@ async function save() {
     display: grid;
     gap: 8px;
     max-width: 28rem;
+}
+.build-automation .redistribution-confirmation {
+    display: flex;
+    align-items: center;
 }
 .build-automation button {
     justify-self: start;

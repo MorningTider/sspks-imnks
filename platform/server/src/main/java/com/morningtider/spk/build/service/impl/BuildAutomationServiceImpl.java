@@ -1,18 +1,22 @@
 package com.morningtider.spk.build.service.impl;
 
+import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.build.dto.BuildAutomationDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.entity.BuildAutomationDo;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
+import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildAutomationMapper;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
+import com.morningtider.spk.build.mapper.BuildTaskMapper;
 import com.morningtider.spk.build.service.BuildAutomationService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
+import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,18 +42,29 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
     @Resource
     private PlatformEventService events;
 
+    @Resource
+    private PackageStore packages;
+
+    @Resource
+    private BuildTaskMapper taskRecords;
+
+    @Resource
+    private UpstreamProjectService upstream;
+
     @Override
     public BuildAutomationDto settings(String project) {
         requireProject(project);
         BuildAutomationDo row = automation.selectById(project);
         return row == null
-            ? new BuildAutomationDto(false, null, null, 1)
+            ? new BuildAutomationDto(false, null, null, 1, null)
             : toDto(row);
     }
 
     @Override
     @Transactional
-    public BuildAutomationDto save(String project, BuildAutomationDto input) {
+    public BuildAutomationDto save(String project,
+        BuildAutomationDto input,
+        boolean redistributionConfirmed) {
         BuildAutomationDto current = settings(project);
         BuildAutomationDo row = automation.selectById(project);
         if (!input.enabled()) {
@@ -57,10 +72,12 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
                 row.setEnabled(false);
                 automation.updateById(row);
             }
+            automation.disablePublish(project);
             return new BuildAutomationDto(false,
                 current.pipelineRevisionId(),
                 current.versionBase(),
-                current.nextRevision());
+                current.nextRevision(),
+                null);
         }
         if (input.pipelineRevisionId() == null ||
             input.versionBase() == null ||
@@ -78,6 +95,11 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         if (pipeline == null || pipeline.approvedBy() == null) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
         }
+        if (input.publishFirmware() != null &&
+            (!redistributionConfirmed ||
+                !input.publishFirmware().matches("7[.][0-9]{1,3}-[0-9]{1,10}"))) {
+            throw new BuildException(BuildErrorCode.BUILD_AUTOMATION_PUBLISH_INVALID);
+        }
         boolean creating = row == null;
         if (creating) {
             row = new BuildAutomationDo();
@@ -92,6 +114,11 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         } else {
             automation.updateById(row);
         }
+        if (input.publishFirmware() == null) {
+            automation.disablePublish(project);
+        } else {
+            automation.enablePublish(project, input.publishFirmware());
+        }
         return toDto(row);
     }
 
@@ -103,10 +130,16 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             return;
         }
         BuildAutomationDo row = automation.selectById(project);
-        if (row == null ||
-            !row.isEnabled() ||
-            automation.findRun(project, row.getPipelineRevisionId(), commit) !=
-                null) {
+        if (row == null || !row.isEnabled()) {
+            return;
+        }
+        String run = automation.findRun(project,
+            row.getPipelineRevisionId(),
+            commit);
+        if (run != null) {
+            if (run.equals(automation.latestRun(project, row.getPipelineRevisionId()))) {
+                tryPublish(project, checked, run);
+            }
             return;
         }
         if (row.getNextRevision() > 999999999) {
@@ -127,6 +160,36 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         events.record("UPSTREAM", project, "AUTO_BUILD_QUEUED", null);
     }
 
+    private void tryPublish(String project,
+        UpstreamCheckDto checked,
+        String taskId) {
+        String firmware = automation.publishFirmware(project);
+        if (firmware == null) {
+            return;
+        }
+        BuildTaskDo task = taskRecords.findSnapshot(taskId);
+        if (task == null ||
+            !"SUCCEEDED".equals(task.getState()) ||
+            task.getArtifactId() == null) {
+            return;
+        }
+        UpstreamCheckDto latest = upstream.latestCheck(project);
+        if (latest == null ||
+            !checked
+                .candidate()
+                .commitSha()
+                .equals(latest.candidate().commitSha()) ||
+            !checked.candidate().source().equals(latest.candidate().source()) ||
+            !checked.candidate().ref().equals(latest.candidate().ref())) {
+            return;
+        }
+        if (packages.publishVerified(task.getArtifactId(),
+                firmware,
+                "upstream-build-sync")) {
+            events.record("UPSTREAM", project, "AUTO_BUILD_PUBLISHED", null);
+        }
+    }
+
     private void requireProject(String project) {
         if (projects.selectById(project) == null) {
             throw new BuildException(BuildErrorCode.BUILD_INPUT);
@@ -137,6 +200,9 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         return new BuildAutomationDto(row.isEnabled(),
             row.getPipelineRevisionId(),
             row.getVersionBase(),
-            row.getNextRevision());
+            row.getNextRevision(),
+            row.isEnabled()
+                ? automation.publishFirmware(row.getProjectId())
+                : null);
     }
 }

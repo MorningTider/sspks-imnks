@@ -57,7 +57,10 @@ public enum BuildErrorCode implements ServiceCode {
         "实际镜像 ID 或平台信息无效"),
     BUILD_AUTOMATION_INVALID("0040017",
         HttpStatus.BAD_REQUEST,
-        "自动构建版本或修订号无效");
+        "自动构建版本或修订号无效"),
+    BUILD_AUTOMATION_PUBLISH_INVALID("0040018",
+        HttpStatus.BAD_REQUEST,
+        "自动发布需要有效的 DSM 构建号和再分发授权");
 
     private final String code;
     private final HttpStatus status;

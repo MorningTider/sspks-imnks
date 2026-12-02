@@ -2,6 +2,7 @@ package com.morningtider.spk.build.controller;
 
 import com.morningtider.spk.build.dto.BuildAutomationDto;
 import com.morningtider.spk.build.service.BuildAutomationService;
+import com.morningtider.spk.build.vo.BuildAutomationRequest;
 import com.morningtider.spk.build.vo.BuildAutomationVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
@@ -43,18 +44,22 @@ public class BuildAutomationController {
      */
     @PutMapping
     public Result<BuildAutomationVo> save(@PathVariable String project,
-        @RequestBody BuildAutomationVo request) {
+        @RequestBody BuildAutomationRequest request) {
         BuildAutomationDto input = new BuildAutomationDto(request.enabled(),
             request.pipelineRevisionId(),
             request.versionBase(),
-            request.nextRevision());
-        return ResultUtils.success(toVo(automation.save(project, input)));
+            request.nextRevision(),
+            request.publishFirmware());
+        return ResultUtils.success(toVo(automation.save(project,
+                    input,
+                    request.redistributionConfirmed())));
     }
 
     private BuildAutomationVo toVo(BuildAutomationDto dto) {
         return new BuildAutomationVo(dto.enabled(),
             dto.pipelineRevisionId(),
             dto.versionBase(),
-            dto.nextRevision());
+            dto.nextRevision(),
+            dto.publishFirmware());
     }
 }

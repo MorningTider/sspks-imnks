@@ -6,4 +6,5 @@ package com.morningtider.spk.build.vo;
 public record BuildAutomationVo(boolean enabled,
     String pipelineRevisionId,
     String versionBase,
-    long nextRevision) {}
+    long nextRevision,
+    String publishFirmware) {}
