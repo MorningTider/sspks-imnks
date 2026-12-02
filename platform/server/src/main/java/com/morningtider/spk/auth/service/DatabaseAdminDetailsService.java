@@ -1,19 +1,21 @@
 package com.morningtider.spk.auth.service;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.auth.entity.AdminAccountDo;
 import com.morningtider.spk.auth.mapper.AdminAccountMapper;
 import com.morningtider.spk.common.component.PlatformErrorCode;
 import com.morningtider.spk.common.component.ServiceException;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
+import java.nio.charset.StandardCharsets;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.dao.DataAccessException;
 import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetails;
-import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 /**
@@ -21,7 +23,10 @@ import org.springframework.stereotype.Service;
  */
 @Service
 @DependsOnDatabaseInitialization
-public class DatabaseAdminDetailsService implements UserDetailsService {
+public class DatabaseAdminDetailsService implements AdminAccountService {
+
+    private final PasswordEncoder passwordEncoder =
+        PasswordEncoderFactories.createDelegatingPasswordEncoder();
 
     @Resource
     private AdminAccountMapper adminAccountMapper;
@@ -48,11 +53,7 @@ public class DatabaseAdminDetailsService implements UserDetailsService {
             }
             AdminAccountDo account = new AdminAccountDo();
             account.setUsername(bootstrapUsername);
-            account.setPasswordHash(
-                PasswordEncoderFactories.createDelegatingPasswordEncoder().encode(
-                    bootstrapPassword
-                )
-            );
+            account.setPasswordHash(passwordEncoder.encode(bootstrapPassword));
             try {
                 adminAccountMapper.insert(account);
             } catch (DataAccessException exception) {
@@ -84,5 +85,29 @@ public class DatabaseAdminDetailsService implements UserDetailsService {
             .password(account.getPasswordHash())
             .roles("ADMIN")
             .build();
+    }
+
+    // prettier-ignore
+    @Override
+    public void changePassword(String username
+            , String currentPassword
+            , String newPassword) {
+        if (newPassword == null || newPassword.length() < 12
+                || newPassword.isBlank() || newPassword.getBytes(StandardCharsets.UTF_8).length > 72
+                || newPassword.equals(currentPassword)) {
+            throw new ServiceException(PlatformErrorCode.ADMIN_NEW_PASSWORD_INVALID);
+        }
+        AdminAccountDo account = adminAccountMapper.selectById(username);
+        if (currentPassword == null || currentPassword.getBytes(StandardCharsets.UTF_8).length > 72
+                || account == null || !passwordEncoder.matches(currentPassword, account.getPasswordHash())) {
+            throw new ServiceException(PlatformErrorCode.ADMIN_CURRENT_PASSWORD_INVALID);
+        }
+        int changed = adminAccountMapper.update(Wrappers.lambdaUpdate(AdminAccountDo.class)
+            .eq(AdminAccountDo::getUsername, username)
+            .eq(AdminAccountDo::getPasswordHash, account.getPasswordHash())
+            .set(AdminAccountDo::getPasswordHash, passwordEncoder.encode(newPassword)));
+        if (changed != 1) {
+            throw new ServiceException(PlatformErrorCode.ADMIN_PASSWORD_CHANGED);
+        }
     }
 }

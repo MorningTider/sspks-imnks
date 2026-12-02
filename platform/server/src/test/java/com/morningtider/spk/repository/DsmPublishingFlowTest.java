@@ -24,6 +24,8 @@ import com.jayway.jsonpath.JsonPath;
 import com.morningtider.spk.ai.entity.AiProviderDo;
 import com.morningtider.spk.ai.mapper.AiProviderMapper;
 import com.morningtider.spk.ai.service.impl.AiProviderServiceImpl;
+import com.morningtider.spk.auth.entity.AdminAccountDo;
+import com.morningtider.spk.auth.mapper.AdminAccountMapper;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
@@ -52,6 +54,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestExecutionListeners;
@@ -104,6 +107,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private AiProviderMapper aiProviderMapper;
+
+    @Resource
+    private AdminAccountMapper adminAccountMapper;
 
     @Resource
     private AiProviderServiceImpl aiProviderService;
@@ -646,6 +652,60 @@ class DsmPublishingFlowTest {
         AiProviderDo stored = aiProviderMapper.selectById(previous.getName());
         assertEquals("https://models.example", stored.getBaseUrl());
         assertEquals("ciphertext-fixture", stored.getEncryptedKey());
+    }
+
+    @Test
+    void changesPersistedAdminPasswordAndEndsCurrentSession() throws Exception {
+        String username = "password-fixture";
+        String previousPassword = "previous-test-password";
+        String newPassword = "replacement-test-password";
+        AdminAccountDo account = new AdminAccountDo();
+        account.setUsername(username);
+        account.setPasswordHash(
+            PasswordEncoderFactories.createDelegatingPasswordEncoder().encode(
+                previousPassword
+            )
+        );
+        adminAccountMapper.insert(account);
+        MockHttpSession session = (MockHttpSession) mvc
+            .perform(adminLogin(username, previousPassword))
+            .andExpect(status().isNoContent())
+            .andReturn()
+            .getRequest()
+            .getSession(false);
+        assertNotNull(session);
+        Cookie token = csrfCookie();
+        mvc.perform(
+            post("/api/admin/password")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {"currentPassword":"previous-test-password","newPassword":"replacement-test-password"}
+                    """
+                )
+        ).andExpect(status().isOk());
+        assertEquals(true, session.isInvalid());
+        mvc.perform(adminLogin(username, previousPassword)).andExpect(
+            status().isUnauthorized()
+        );
+        mvc.perform(adminLogin(username, newPassword)).andExpect(
+            status().isNoContent()
+        );
+    }
+
+    private MockHttpServletRequestBuilder adminLogin(
+        String username,
+        String password
+    ) throws Exception {
+        Cookie token = csrfCookie();
+        return post("/api/login")
+            .cookie(token)
+            .header("X-XSRF-TOKEN", token.getValue())
+            .param("username", username)
+            .param("password", password);
     }
 
     private void checkSavedCandidate(

@@ -36,6 +36,21 @@ public enum PlatformErrorCode implements ServiceCode {
         HttpStatus.INTERNAL_SERVER_ERROR,
         "SPK_WORKER_PASSWORD 必须为 64 位小写十六进制字符串"
     ),
+    ADMIN_NEW_PASSWORD_INVALID(
+        "0020003",
+        HttpStatus.BAD_REQUEST,
+        "新密码应与当前密码不同，至少 12 个字符且不超过 72 字节"
+    ),
+    ADMIN_CURRENT_PASSWORD_INVALID(
+        "0020004",
+        HttpStatus.BAD_REQUEST,
+        "当前密码不正确"
+    ),
+    ADMIN_PASSWORD_CHANGED(
+        "0020005",
+        HttpStatus.CONFLICT,
+        "密码已变更，请重新登录"
+    ),
     UPSTREAM_INPUT(
         "0030001",
         HttpStatus.BAD_REQUEST,
