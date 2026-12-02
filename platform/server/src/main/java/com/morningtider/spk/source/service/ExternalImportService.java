@@ -2,7 +2,9 @@ package com.morningtider.spk.source.service;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.source.dto.ExternalImportDto;
+import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import java.io.InputStream;
+import java.net.URI;
 import java.util.List;
 
 /**
@@ -35,6 +37,21 @@ public interface ExternalImportService {
     SpkArtifactDto importRemote(InputStream catalog
             , int index
             , boolean redistributionConfirmed) throws Exception;
+
+    /**
+     * 从服务器读取的目录中核对已选版本，并使用同源令牌导入。
+     *
+     * @param catalog 服务端获取的目录
+     * @param selection 已预览条目
+     * @param source 套件源地址
+     * @param token 目录令牌
+     * @return 导入的草稿
+     * @throws Exception 下载、校验或存储失败
+     */
+    SpkArtifactDto importAuthenticated(InputStream catalog,
+        ExternalPackageSelectionDto selection,
+        URI source,
+        String token) throws Exception;
 
     /**
      * 查询指定安装包的第三方来源记录。

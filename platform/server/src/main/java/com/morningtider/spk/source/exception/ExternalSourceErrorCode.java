@@ -46,7 +46,19 @@ public enum ExternalSourceErrorCode implements ServiceCode {
         "第三方套件源凭证密钥不可用"),
     EXTERNAL_CATALOG_AUTH_REJECTED("0060012",
         HttpStatus.BAD_GATEWAY,
-        "第三方目录拒绝访问，请检查目录凭证");
+        "第三方目录拒绝访问，请检查目录凭证"),
+    EXTERNAL_PACKAGE_AUTH_REJECTED("0060013",
+        HttpStatus.BAD_GATEWAY,
+        "第三方文件服务拒绝访问"),
+    EXTERNAL_CATALOG_CHANGED("0060014",
+        HttpStatus.CONFLICT,
+        "套件目录已变更，请重新读取后再导入"),
+    EXTERNAL_PACKAGE_TOKEN_SCOPE("0060015",
+        HttpStatus.BAD_REQUEST,
+        "安装包地址与套件源不同源，无法使用目录令牌下载"),
+    EXTERNAL_PACKAGE_TOKEN_MISSING("0060016",
+        HttpStatus.BAD_REQUEST,
+        "请先为套件源保存目录令牌");
 
     private final String code;
     private final HttpStatus status;

@@ -1,5 +1,7 @@
 package com.morningtider.spk.source.service;
 
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import com.morningtider.spk.source.dto.ExternalSourceConfigDto;
 import java.util.List;
 
@@ -33,4 +35,17 @@ public interface ExternalSourceConfigService {
      * @return 经校验的目录快照
      */
     byte[] fetchSnapshot(String id);
+
+    /**
+     * 重新读取已保存目录，并下载已确认可再分发的同源套件。
+     *
+     * @param id 套件源标识
+     * @param selection 已预览条目
+     * @param redistributionConfirmed 是否确认再分发权限
+     * @return 导入的草稿
+     * @throws Exception 下载、校验或存储失败
+     */
+    SpkArtifactDto importAuthenticated(String id,
+        ExternalPackageSelectionDto selection,
+        boolean redistributionConfirmed) throws Exception;
 }

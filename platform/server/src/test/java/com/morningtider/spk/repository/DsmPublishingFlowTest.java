@@ -4,6 +4,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
@@ -31,6 +32,7 @@ import com.morningtider.spk.auth.entity.AdminAccountDo;
 import com.morningtider.spk.auth.mapper.AdminAccountMapper;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
+import com.morningtider.spk.source.service.ExternalCatalogService;
 import com.morningtider.spk.source.service.ExternalImportService;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
@@ -107,6 +109,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private ExternalImportService externalImportService;
+
+    @Resource
+    private ExternalCatalogService externalCatalogService;
 
     @Resource
     private ObjectMapper objectMapper;
@@ -1433,7 +1438,11 @@ class DsmPublishingFlowTest {
             "externalCatalogClient",
             new ExternalCatalogClient() {
                 @Override
-                public void download(URI uri, Path target, Long expectedSize) {
+                public void download(URI uri,
+                    Path target,
+                    Long expectedSize,
+                    String bearer) {
+                    assertNull(bearer);
                     assertEquals("https://assets.example/demo.spk",
                         uri.toString());
                     assertEquals(contents.length, expectedSize.longValue());
@@ -1459,6 +1468,108 @@ class DsmPublishingFlowTest {
             ReflectionTestUtils.setField(externalImportService,
                 "externalCatalogClient",
                 original);
+        }
+    }
+
+    @Test
+    void importsPrivateSameOriginPackageAfterRecheckingCatalog() throws Exception {
+        byte[] contents = spk("13.0-2");
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(contents));
+        MockHttpSession session = login();
+        Cookie csrf = csrfCookie();
+        String path = "/api/admin/sources/configurations";
+        MvcResult saved = mvc
+            .perform(authenticatedPost(path, session, csrf)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"name":"Z private suite","url":"https://saved-catalog.example/private",
+                        "firmware":"7.4-90080","token":"fixture-private-token"}
+                        """))
+            .andExpect(status().isOk())
+            .andReturn();
+        String id = JsonPath.read(saved.getResponse().getContentAsString(),
+            "$.data.id");
+        String endpoint = path + "/" + id + "/import-authenticated";
+        String selection = """
+        {"index":0,"packageId":"demo","version":"13.0-2","md5":"%s"}
+        """.formatted(digest);
+        String[] assetHost = { "assets.example" };
+        int[] downloads = { 0 };
+        ExternalCatalogClient fakeOrigin = new ExternalCatalogClient() {
+            @Override
+            public byte[] fetch(URI uri, String bearer) {
+                assertEquals("saved-catalog.example", uri.getHost());
+                assertEquals("fixture-private-token", bearer);
+                return """
+                {"packages":[{"package":"demo","version":"13.0-2","size":%d,
+                "link":"https://%s/demo.spk","md5":"%s"}]}
+                """
+                    .formatted(contents.length, assetHost[0], digest)
+                    .getBytes(StandardCharsets.UTF_8);
+            }
+
+            @Override
+            public void download(URI uri,
+                Path target,
+                Long expectedSize,
+                String bearer) {
+                downloads[0]++;
+                assertEquals("https://saved-catalog.example/demo.spk",
+                    uri.toString());
+                assertEquals("fixture-private-token", bearer);
+                assertEquals(contents.length, expectedSize.longValue());
+                try {
+                    Files.write(target, contents);
+                } catch (IOException exception) {
+                    throw new UncheckedIOException(exception);
+                }
+            }
+        };
+        Object oldCatalogClient = ReflectionTestUtils.getField(externalCatalogService,
+            "externalCatalogClient");
+        Object oldImportClient = ReflectionTestUtils.getField(externalImportService,
+            "externalCatalogClient");
+        ReflectionTestUtils.setField(externalCatalogService,
+            "externalCatalogClient",
+            fakeOrigin);
+        ReflectionTestUtils.setField(externalImportService,
+            "externalCatalogClient",
+            fakeOrigin);
+        try {
+            mvc.perform(authenticatedPost(endpoint, session, csrf)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(selection))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0060007"));
+            mvc.perform(authenticatedPost(endpoint, session, csrf)
+                    .param("redistributionConfirmed", "true")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(selection))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0060015"));
+            assetHost[0] = "saved-catalog.example";
+            mvc.perform(authenticatedPost(endpoint, session, csrf)
+                    .param("redistributionConfirmed", "true")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(selection.replace("13.0-2", "13.0-1")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0060014"));
+            assertEquals(0, downloads[0]);
+            mvc.perform(authenticatedPost(endpoint, session, csrf)
+                    .param("redistributionConfirmed", "true")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(selection))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value("13.0-2"))
+                .andExpect(jsonPath("$.data.state").value("DRAFT"));
+            assertEquals(1, downloads[0]);
+        } finally {
+            ReflectionTestUtils.setField(externalCatalogService,
+                "externalCatalogClient",
+                oldCatalogClient);
+            ReflectionTestUtils.setField(externalImportService,
+                "externalCatalogClient",
+                oldImportClient);
         }
     }
 

@@ -78,6 +78,21 @@ public class ExternalCatalogClient {
     public void download(URI uri
             , Path target
             , Long expectedSize) {
+        download(uri, target, expectedSize, null);
+    }
+
+    /**
+     * 使用可选令牌下载经过服务层授权的 SPK。
+     *
+     * @param uri 安装包地址
+     * @param target 暂存文件
+     * @param expectedSize 目录声明大小
+     * @param token 同源下载令牌，可为空
+     */
+    public void download(URI uri,
+        Path target,
+        Long expectedSize,
+        String token) {
         validateHost(uri, packageHosts);
         long limit = expectedSize == null ? MAX_PACKAGE_BYTES : expectedSize;
         if (limit <= 0 || limit > MAX_PACKAGE_BYTES) {
@@ -87,11 +102,19 @@ public class ExternalCatalogClient {
         for (int attempt = 1; attempt <= PACKAGE_ATTEMPTS; attempt++) {
             try {
                 long offset = expectedSize == null ? 0 : Files.size(target);
-                downloadBody(uri, target, offset < limit ? offset : 0, limit, expectedSize, started);
+                downloadBody(uri,
+                    target,
+                    offset < limit ? offset : 0,
+                    limit,
+                    expectedSize,
+                    started,
+                    token);
                 return;
             } catch (IOException exception) {
-                if (attempt == PACKAGE_ATTEMPTS || System.nanoTime() - started > PACKAGE_DEADLINE.toNanos()) {
-                    throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_UNAVAILABLE, exception);
+                if (attempt == PACKAGE_ATTEMPTS ||
+                    System.nanoTime() - started > PACKAGE_DEADLINE.toNanos()) {
+                    throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_UNAVAILABLE,
+                        exception);
                 }
             }
         }
@@ -138,14 +161,21 @@ public class ExternalCatalogClient {
             , long offset
             , long limit
             , Long expectedSize
-            , long started) throws IOException {
+            , long started
+            , String token) throws IOException {
         HttpURLConnection connection = connect(uri, "application/octet-stream");
         connection.setRequestProperty("Accept-Encoding", "identity");
+        if (token != null) {
+            connection.setRequestProperty("Authorization", "Bearer " + token);
+        }
         if (offset > 0) {
             connection.setRequestProperty("Range", "bytes=" + offset + "-");
         }
         try {
             int status = connection.getResponseCode();
+            if (status == HttpURLConnection.HTTP_UNAUTHORIZED || status == HttpURLConnection.HTTP_FORBIDDEN) {
+                throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_AUTH_REJECTED);
+            }
             if (status == HttpURLConnection.HTTP_OK) {
                 offset = 0;
             } else if (status != HttpURLConnection.HTTP_PARTIAL || offset == 0 ||

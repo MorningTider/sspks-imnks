@@ -97,3 +97,21 @@ export function saveExternalSourceConfiguration(
         },
     );
 }
+
+export function importSavedExternalPackage(
+    id: string,
+    index: number,
+    { packageId, version, md5 }: ExternalPackage,
+) {
+    return request(
+        configurationsPath +
+            "/" +
+            encodeURIComponent(id) +
+            "/import-authenticated?redistributionConfirmed=true",
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ index, packageId, version, md5 }),
+        },
+    );
+}

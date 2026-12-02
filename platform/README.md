@@ -15,7 +15,7 @@ JDK 21、Maven，Spring Boot 3.5.16；Vue 3 + Vite。现有 PHP 站继续保留�
 
 管理台也可按 DS920+ 和指定 DSM 构建号读取远程目录。部署时用 `SPK_EXTERNAL_CATALOG_HOSTS` 配置逗号分隔的可信主机，默认留空。远程读取仅使用 HTTPS 标准端口，拒绝重定向，读取的目录可配合本地 SPK 导入。管理员确认具备再分发权限后，也可以选择由服务器下载 SPK。直接下载主机由 `SPK_EXTERNAL_PACKAGE_HOSTS` 单独配置，使用 HTTPS 标准端口且拒绝重定向。文件大小上限为 1 GiB，校验通过后保存为草稿。
 
-私有目录支持 Bearer Token。部署环境设置 `SPK_EXTERNAL_SOURCE_MASTER_KEY` 为独立的 64 位小写十六进制密钥，然后在管理台保存套件源和令牌。更新配置时留空保留令牌，修改 URL 时需重新填写，也可勾选清除令牌。服务端只向该配置的 HTTPS 目录发送令牌。安装包下载仍使用目录声明的下载地址和单独的下载主机允许列表。
+私有目录支持 Bearer Token。部署环境设置 `SPK_EXTERNAL_SOURCE_MASTER_KEY` 为独立的 64 位小写十六进制密钥，然后在管理台保存套件源和令牌。更新配置时留空保留令牌，修改 URL 时需重新填写，也可勾选清除令牌。服务端向绑定的 HTTPS 目录发送令牌。导入时可勾选让服务端为同源 SPK 下载使用该令牌。服务端重新读取已保存目录，核对所选套件、版本和 MD5，再请求目录声明的下载地址。文件主机仍须列入 `SPK_EXTERNAL_PACKAGE_HOSTS`，下载不跟随重定向。
 
 ## 系统设置
 

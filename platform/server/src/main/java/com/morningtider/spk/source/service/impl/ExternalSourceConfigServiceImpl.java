@@ -1,14 +1,19 @@
 package com.morningtider.spk.source.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import com.morningtider.spk.source.dto.ExternalSourceConfigDto;
 import com.morningtider.spk.source.entity.ExternalSourceConfigDo;
 import com.morningtider.spk.source.exception.ExternalSourceErrorCode;
 import com.morningtider.spk.source.exception.ExternalSourceException;
 import com.morningtider.spk.source.mapper.ExternalSourceConfigMapper;
 import com.morningtider.spk.source.service.ExternalCatalogService;
+import com.morningtider.spk.source.service.ExternalImportService;
 import com.morningtider.spk.source.service.ExternalSourceConfigService;
 import jakarta.annotation.Resource;
+import java.io.ByteArrayInputStream;
+import java.net.URI;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
@@ -30,6 +35,9 @@ public class ExternalSourceConfigServiceImpl
 
     @Resource
     private ExternalCatalogService catalogs;
+
+    @Resource
+    private ExternalImportService imports;
 
     @Value("${SPK_EXTERNAL_SOURCE_MASTER_KEY:}")
     private String masterKey;
@@ -86,11 +94,35 @@ public class ExternalSourceConfigServiceImpl
     @Override
     public byte[] fetchSnapshot(String id) {
         ExternalSourceConfigDo source = find(id);
-        String ciphertext = mapper.findToken(id, source.getUrl());
-        String token = ciphertext == null ? null : decrypt(ciphertext);
         return catalogs.fetchSnapshot(source.getUrl(),
             source.getFirmware(),
+            readToken(source));
+    }
+
+    @Override
+    public SpkArtifactDto importAuthenticated(String id,
+        ExternalPackageSelectionDto selection,
+        boolean redistributionConfirmed) throws Exception {
+        if (!redistributionConfirmed) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_REDISTRIBUTION_REQUIRED);
+        }
+        ExternalSourceConfigDo source = find(id);
+        String token = readToken(source);
+        if (token == null) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_TOKEN_MISSING);
+        }
+        byte[] snapshot = catalogs.fetchSnapshot(source.getUrl(),
+            source.getFirmware(),
             token);
+        return imports.importAuthenticated(new ByteArrayInputStream(snapshot),
+            selection,
+            URI.create(source.getUrl()),
+            token);
+    }
+
+    private String readToken(ExternalSourceConfigDo source) {
+        String ciphertext = mapper.findToken(source.getId(), source.getUrl());
+        return ciphertext == null ? null : decrypt(ciphertext);
     }
 
     private ExternalSourceConfigDo find(String id) {

@@ -6,6 +6,7 @@ import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
 import com.morningtider.spk.source.dto.ExternalImportDto;
 import com.morningtider.spk.source.dto.ExternalPackageDto;
+import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import com.morningtider.spk.source.entity.ExternalImportDo;
 import com.morningtider.spk.source.exception.ExternalSourceErrorCode;
 import com.morningtider.spk.source.exception.ExternalSourceException;
@@ -72,11 +73,40 @@ public class ExternalImportServiceImpl implements ExternalImportService {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_REDISTRIBUTION_REQUIRED);
         }
         ExternalPackageDto selected = select(catalog, index);
+        return downloadAndStore(selected,
+            URI.create(selected.downloadUrl()),
+            null);
+    }
+
+    @Override
+    public SpkArtifactDto importAuthenticated(InputStream catalog,
+        ExternalPackageSelectionDto selection,
+        URI source,
+        String token) throws Exception {
+        ExternalPackageDto selected = select(catalog, selection.index());
+        if (!selected.packageId().equals(selection.packageId()) ||
+            !selected.version().equals(selection.version()) ||
+            !selected.md5().equalsIgnoreCase(selection.md5())) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_CHANGED);
+        }
+        URI download = URI.create(selected.downloadUrl());
+        if (!"https".equalsIgnoreCase(download.getScheme()) ||
+            !source.getHost().equalsIgnoreCase(download.getHost()) ||
+            (download.getPort() != -1 && download.getPort() != 443)) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_TOKEN_SCOPE);
+        }
+        return downloadAndStore(selected, download, token);
+    }
+
+    private SpkArtifactDto downloadAndStore(ExternalPackageDto selected,
+        URI download,
+        String token) throws Exception {
         Path temporary = Files.createTempFile("external-spk-", ".tmp");
         try {
-            externalCatalogClient.download(URI.create(selected.downloadUrl()),
+            externalCatalogClient.download(download,
                 temporary,
-                selected.size());
+                selected.size(),
+                token);
             return verifyAndStore(temporary, selected);
         } finally {
             Files.deleteIfExists(temporary);

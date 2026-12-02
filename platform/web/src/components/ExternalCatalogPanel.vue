@@ -7,6 +7,7 @@ import {
     listExternalSourceConfigurations,
     saveExternalSourceConfiguration,
     fetchSavedExternalCatalog,
+    importSavedExternalPackage,
     previewExternalCatalog,
     type ExternalPackage,
     type ExternalSourceConfiguration,
@@ -22,12 +23,15 @@ const configurationNotice = ref("");
 const firmware = ref("");
 const sourceToken = ref("");
 const clearToken = ref(false);
+const previewConfiguration = ref("");
+const useDownloadToken = ref(false);
 const items = ref<ExternalPackage[] | null>(null);
 const selectedIndex = ref<number>();
 const packageFile = ref<File>();
 const redistributionConfirmed = ref(false);
 watch(selectedIndex, () => {
     redistributionConfirmed.value = false;
+    useDownloadToken.value = false;
 });
 const notice = ref("");
 const importing = ref(false);
@@ -99,6 +103,8 @@ function selectFile(event: Event) {
 }
 
 function resetPreview() {
+    previewConfiguration.value = "";
+    useDownloadToken.value = false;
     items.value = null;
     selectedIndex.value = undefined;
     packageFile.value = undefined;
@@ -135,6 +141,7 @@ async function fetchCatalog() {
         });
         items.value = (await previewExternalCatalog(catalog)) ?? [];
         file.value = catalog;
+        previewConfiguration.value = saved?.id ?? "";
     } catch (failure) {
         error.value =
             failure instanceof Error
@@ -179,7 +186,16 @@ async function importPackage(remote: boolean) {
     notice.value = "";
     try {
         if (remote) {
-            await importRemoteExternalPackage(catalog, index);
+            const item = items.value?.[index];
+            if (previewConfiguration.value && useDownloadToken.value && item) {
+                await importSavedExternalPackage(
+                    previewConfiguration.value,
+                    index,
+                    item,
+                );
+            } else {
+                await importRemoteExternalPackage(catalog, index);
+            }
         } else if (spk) {
             await importExternalPackage(catalog, index, spk);
         }
@@ -375,6 +391,14 @@ async function importPackage(remote: boolean) {
                 />
                 我确认拥有此套件的再分发权限
             </label>
+            <label v-if="previewConfiguration" class="download-credential">
+                <input
+                    v-model="useDownloadToken"
+                    type="checkbox"
+                    :disabled="importing"
+                />
+                为同源文件下载使用套件源令牌
+            </label>
             <button
                 type="submit"
                 :disabled="importing || !redistributionConfirmed"
@@ -387,6 +411,10 @@ async function importPackage(remote: boolean) {
 </template>
 
 <style scoped>
+.download-credential {
+    display: block;
+    margin-block: 8px;
+}
 .catalog-picker {
     display: grid;
     gap: 6px;

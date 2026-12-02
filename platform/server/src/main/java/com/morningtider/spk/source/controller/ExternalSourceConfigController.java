@@ -1,7 +1,9 @@
 package com.morningtider.spk.source.controller;
 
+import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import com.morningtider.spk.source.dto.ExternalSourceConfigDto;
 import com.morningtider.spk.source.service.ExternalSourceConfigService;
 import com.morningtider.spk.source.vo.ExternalSourceConfigRequest;
@@ -14,6 +16,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -69,6 +72,24 @@ public class ExternalSourceConfigController {
     @PostMapping("/{id}/fetch")
     public Result<byte[]> fetch(@PathVariable String id) {
         return ResultUtils.success(configs.fetchSnapshot(id));
+    }
+
+    /**
+     * 下载同源私有 SPK，核对选中版本及校验值后导入草稿。
+     *
+     * @param id 已保存的套件源标识
+     * @param selection 已预览的目录条目
+     * @param redistributionConfirmed 是否确认再分发权限
+     * @return 导入后的草稿
+     * @throws Exception 下载或校验失败
+     */
+    @PostMapping("/{id}/import-authenticated")
+    public Result<SpkArtifactVo> importAuthenticated(@PathVariable String id,
+        @RequestBody ExternalPackageSelectionDto selection,
+        @RequestParam(defaultValue = "false") boolean redistributionConfirmed) throws Exception {
+        return ResultUtils.success(SpkArtifactVo.from(configs.importAuthenticated(id,
+                    selection,
+                    redistributionConfirmed)));
     }
 
     private Result<ExternalSourceConfigVo> save(String id,

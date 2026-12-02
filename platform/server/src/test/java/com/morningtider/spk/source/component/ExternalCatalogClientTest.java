@@ -36,9 +36,16 @@ class ExternalCatalogClientTest {
             "def");
         Path target = Files.createFile(directory.resolve("partial.spk"));
 
-        client(initial, resumed).download(PACKAGE, target, 6L);
+        client(initial, resumed).download(PACKAGE,
+            target,
+            6L,
+            "fixture-download-token");
 
         assertNull(initial.getRequestProperty("Range"));
+        assertEquals("Bearer fixture-download-token",
+            initial.getRequestProperty("Authorization"));
+        assertEquals("Bearer fixture-download-token",
+            resumed.getRequestProperty("Authorization"));
         assertEquals("bytes=3-", resumed.getRequestProperty("Range"));
         assertEquals("abcdef", Files.readString(target));
     }
