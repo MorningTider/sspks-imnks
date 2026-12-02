@@ -50,7 +50,8 @@ fi
 )
 
 expected_asset=$(grep -oE 'assets/index-[^" ]+\.js' "$rollback_dir/incoming/new-web/index.html")
-test -f "$rollback_dir/incoming/new-web/$expected_asset"
+test -s "$rollback_dir/incoming/new-web/$expected_asset"
+expected_asset_hash=$(sha256sum < "$rollback_dir/incoming/new-web/$expected_asset")
 
 timer_was_active=false
 if systemctl is-active --quiet "$timer_unit"; then
@@ -140,7 +141,9 @@ for ((attempt=0; attempt<30; attempt++)); do
     if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8090/api/health \
         | grep -q '"status":"UP"' &&
         curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8090/ \
-        | grep -Fq "$expected_asset"; then
+        | grep -Fq "$expected_asset" &&
+        served_asset_hash=$(curl --noproxy '*' -fsS --max-time 5 "http://127.0.0.1:8090/$expected_asset" | sha256sum) &&
+        [[ "$served_asset_hash" == "$expected_asset_hash" ]]; then
         completed=true
         echo "Platform release $(cat "$rollback_dir/incoming/revision") is healthy."
         echo "Previous application files: $rollback_dir"
