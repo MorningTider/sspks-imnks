@@ -29,6 +29,7 @@ class WorkerApiError(RuntimeError):
         return self.status == 413 or (self.status, self.error_code) in {
             (400, "0010001"),
             (409, "0010002"),
+            (409, "0010015"),
         }
 
 

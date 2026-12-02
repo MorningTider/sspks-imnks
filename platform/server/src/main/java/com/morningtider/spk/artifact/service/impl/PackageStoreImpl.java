@@ -113,10 +113,16 @@ public class PackageStoreImpl implements PackageStore {
      */
     @Override
     public SpkArtifactDto upload(MultipartFile file) throws Exception {
+        return upload(file, null);
+    }
+
+    @Override
+    public SpkArtifactDto upload(MultipartFile file,
+        String expectedVersion) throws Exception {
         Path temp = Files.createTempFile(storage, "upload-", ".tmp");
         try {
             file.transferTo(temp);
-            return store(temp, null);
+            return store(temp, null, expectedVersion);
         } finally {
             Files.deleteIfExists(temp);
         }
@@ -128,20 +134,25 @@ public class PackageStoreImpl implements PackageStore {
         Path temp = Files.createTempFile(storage, "import-", ".tmp");
         try {
             Files.copy(file, temp, StandardCopyOption.REPLACE_EXISTING);
-            return store(temp, expectedSha256);
+            return store(temp, expectedSha256, null);
         } finally {
             Files.deleteIfExists(temp);
         }
     }
 
     private SpkArtifactDto store(Path temp,
-        String expectedSha256) throws Exception {
+        String expectedSha256,
+        String expectedVersion) throws Exception {
         Map<String, String> info;
         try {
             info = SpkInspector.inspect(temp);
         } catch (IOException exception) {
             throw new ArtifactException(ArtifactErrorCode.SPK_READ_FAILED,
                 exception);
+        }
+        if (expectedVersion != null &&
+            !expectedVersion.equals(info.get("version"))) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_BUILD_VERSION_MISMATCH);
         }
         String sha = sha256(temp);
         if (expectedSha256 != null && !expectedSha256.equalsIgnoreCase(sha)) {

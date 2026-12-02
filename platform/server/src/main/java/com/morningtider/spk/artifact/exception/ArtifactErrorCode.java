@@ -48,7 +48,10 @@ public enum ArtifactErrorCode implements ServiceCode {
         "草稿须先通过审核才能发布"),
     SPK_REVIEW_FILE_INVALID("0010014",
         HttpStatus.CONFLICT,
-        "安装包文件缺失或与上传时的摘要不一致");
+        "安装包文件缺失或与上传时的摘要不一致"),
+    SPK_BUILD_VERSION_MISMATCH("0010015",
+        HttpStatus.CONFLICT,
+        "安装包版本与构建任务不一致");
 
     private final String code;
     private final HttpStatus status;

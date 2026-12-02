@@ -31,6 +31,17 @@ public interface PackageStore {
     SpkArtifactDto upload(MultipartFile file) throws Exception;
 
     /**
+     * 校验并保存构建任务产出的指定版本安装包。
+     *
+     * @param file Worker 上传的文件
+     * @param expectedVersion 任务锁定的版本，为空时沿用上传文件声明
+     * @return 已持久化的安装包
+     * @throws Exception 安装包校验或读取失败
+     */
+    SpkArtifactDto upload(MultipartFile file,
+        String expectedVersion) throws Exception;
+
+    /**
      * 将已暂存的 SPK 文件写入草稿仓库。
      *
      * @param file 由平台创建的暂存文件

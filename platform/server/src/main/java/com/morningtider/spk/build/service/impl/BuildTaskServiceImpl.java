@@ -223,7 +223,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             throw new BuildException(BuildErrorCode.BUILD_FAILURE_STAGE_INVALID);
         }
         SpkArtifactDto artifact =
-            file == null ? null : packageStore.upload(file);
+            file == null
+                ? null
+                : packageStore.upload(file,
+                      buildTaskMapper.findPackageVersion(id));
         String state = artifact == null ? "FAILED" : "SUCCEEDED";
         String artifactId = artifact == null ? null : artifact.getId();
         return transactionTemplate.execute(status -> {
