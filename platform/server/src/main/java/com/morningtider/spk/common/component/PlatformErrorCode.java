@@ -136,6 +136,11 @@ public enum PlatformErrorCode implements ServiceCode {
         HttpStatus.CONFLICT,
         "AI 服务配置已变化，请刷新后重试"
     ),
+    AI_PROVIDER_TIMEOUT(
+        "0050009",
+        HttpStatus.GATEWAY_TIMEOUT,
+        "AI 服务响应超时"
+    ),
     ACCESS_DENIED("403", HttpStatus.FORBIDDEN, "没有访问权限"),
     INTERNAL_ERROR("500", HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

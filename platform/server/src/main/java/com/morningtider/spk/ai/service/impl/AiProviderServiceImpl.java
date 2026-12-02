@@ -19,8 +19,13 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.StreamSupport;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
@@ -72,21 +77,45 @@ public class AiProviderServiceImpl implements AiProviderService {
             .header("Accept", "application/json")
             .GET()
             .build();
+        CompletableFuture<HttpResponse<byte[]>> exchange = client.sendAsync(
+            request,
+            responseInfo -> new ModelListBodySubscriber()
+        );
         try {
-            HttpResponse<byte[]> response = client.send(request, responseInfo ->
-                new ModelListBodySubscriber()
-            );
+            HttpResponse<byte[]> response = awaitResponse(exchange, timeout);
             return parseModelList(
                 response.statusCode(),
                 response.body(),
                 model
             );
+        } catch (IOException exception) {
+            throw new ServiceException(
+                PlatformErrorCode.AI_PROVIDER_UNAVAILABLE
+            );
+        }
+    }
+
+    static HttpResponse<byte[]> awaitResponse(
+        CompletableFuture<HttpResponse<byte[]>> exchange,
+        Duration timeout
+    ) {
+        try {
+            return exchange.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException exception) {
+            exchange.cancel(true);
+            throw new ServiceException(PlatformErrorCode.AI_PROVIDER_TIMEOUT);
         } catch (InterruptedException exception) {
+            exchange.cancel(true);
             Thread.currentThread().interrupt();
             throw new ServiceException(
                 PlatformErrorCode.AI_PROVIDER_UNAVAILABLE
             );
-        } catch (IOException exception) {
+        } catch (ExecutionException exception) {
+            if (exception.getCause() instanceof HttpTimeoutException) {
+                throw new ServiceException(
+                    PlatformErrorCode.AI_PROVIDER_TIMEOUT
+                );
+            }
             throw new ServiceException(
                 PlatformErrorCode.AI_PROVIDER_UNAVAILABLE
             );
