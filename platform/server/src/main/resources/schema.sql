@@ -158,3 +158,8 @@ CREATE TABLE IF NOT EXISTS spk_build_task_pipelines (
     task_id TEXT PRIMARY KEY,
     pipeline_revision_id TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS spk_build_task_package_versions (
+    task_id TEXT PRIMARY KEY,
+    package_version TEXT NOT NULL
+);

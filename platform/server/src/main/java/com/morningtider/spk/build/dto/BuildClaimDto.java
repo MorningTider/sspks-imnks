@@ -6,4 +6,5 @@ package com.morningtider.spk.build.dto;
 public record BuildClaimDto(BuildTaskDto task,
     String leaseId,
     long leaseUntil,
-    BuildPipelineDto pipeline) {}
+    BuildPipelineDto pipeline,
+    String packageVersion) {}

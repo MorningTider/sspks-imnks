@@ -2,6 +2,13 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.build.mapper.BuildTaskMapper">
+    <insert id="savePackageVersion">
+        INSERT INTO spk_build_task_package_versions (task_id, package_version)
+        VALUES (#{id}, #{version})
+    </insert>
+    <select id="findPackageVersion" resultType="string">
+        SELECT package_version FROM spk_build_task_package_versions WHERE task_id = #{id}
+    </select>
     <insert id="bindPipeline">
         INSERT INTO spk_build_task_pipelines (task_id, pipeline_revision_id)
         VALUES (#{id}, #{revisionId})

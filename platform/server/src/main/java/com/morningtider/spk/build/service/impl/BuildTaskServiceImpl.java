@@ -58,7 +58,14 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     public BuildTaskDto enqueue(String projectId,
         String commitSha,
         String image,
-        String pipelineRevisionId) {
+        String pipelineRevisionId,
+        String packageVersion) {
+        if (packageVersion != null &&
+            (pipelineRevisionId == null ||
+                packageVersion.length() > 64 ||
+                !packageVersion.matches("[0-9]+(?:[._-][0-9]+)+"))) {
+            throw new BuildException(BuildErrorCode.BUILD_PACKAGE_VERSION_INVALID);
+        }
         if (pipelineRevisionId != null) {
             BuildPipelineDo revision = pipelineMapper.findRevision(projectId,
                 pipelineRevisionId);
@@ -91,6 +98,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (pipelineRevisionId != null) {
             identity += "\n" + pipelineRevisionId;
         }
+        if (packageVersion != null) {
+            identity += "\n" + packageVersion;
+        }
         BuildTaskDo task = new BuildTaskDo();
         task.setId(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
         task.setProjectId(projectId);
@@ -114,6 +124,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (pipelineRevisionId != null) {
             buildTaskMapper.bindPipeline(task.getId(), pipelineRevisionId);
             task.setPipelineRevisionId(pipelineRevisionId);
+            if (packageVersion != null) {
+                buildTaskMapper.savePackageVersion(task.getId(),
+                    packageVersion);
+            }
         }
         return BuildTaskDto.from(task);
     }
@@ -172,7 +186,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         return new BuildClaimDto(BuildTaskDto.from(task),
             lease,
             until,
-            pipeline == null ? null : BuildPipelineDto.from(pipeline));
+            pipeline == null ? null : BuildPipelineDto.from(pipeline),
+            pipeline == null
+                ? null
+                : buildTaskMapper.findPackageVersion(task.getId()));
     }
 
     @Override

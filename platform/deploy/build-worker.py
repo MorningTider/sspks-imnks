@@ -72,7 +72,7 @@ def request(password, route, fields=()):
     return result["data"]
 
 
-def build(task, workspace, log_stage, pipeline=None):
+def build(task, workspace, log_stage, pipeline=None, package_version=None):
     """Fetch the exact source snapshot and produce the SPK."""
     log_stage("fetch-source")
     repository = task["repository"]
@@ -137,7 +137,14 @@ def build(task, workspace, log_stage, pipeline=None):
         metadata = workspace / "dsm-metadata"
         scripts = metadata / "scripts"
         scripts.mkdir(parents=True)
-        (metadata / "INFO").write_text(pipeline["packageInfo"], encoding="utf-8")
+        info = pipeline["packageInfo"]
+        if package_version is not None:
+            if not re.fullmatch(r"[0-9]+(?:[._-][0-9]+)+", package_version):
+                raise ValueError("Invalid SPK version in build task")
+            info, count = re.subn(r"(?m)^[ \t]*version[ \t]*=.*$", f'version="{package_version}"', info)
+            if count != 1:
+                raise ValueError("The approved INFO must define exactly one version")
+        (metadata / "INFO").write_text(info, encoding="utf-8")
         service = scripts / "start-stop-status"
         service.write_text(pipeline["serviceScript"], encoding="utf-8")
         service.chmod(0o755)
@@ -205,7 +212,7 @@ def run_task(password, workspace):
 
     log_stage(stage)
     try:
-        artifact, recipe_sha256 = build(task, workspace, log_stage, claim.get("pipeline"))
+        artifact, recipe_sha256 = build(task, workspace, log_stage, claim.get("pipeline"), claim.get("packageVersion"))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Build {task['id']} stage={stage} failed ({type(error).__name__})", flush=True)
         request(password, route, [*fields, f"failureStage={stage}"])

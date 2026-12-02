@@ -6,4 +6,5 @@ package com.morningtider.spk.build.vo;
 public record BuildClaimVo(BuildTaskVo task,
     String leaseId,
     long leaseUntil,
-    BuildPipelineVo pipeline) {}
+    BuildPipelineVo pipeline,
+    String packageVersion) {}

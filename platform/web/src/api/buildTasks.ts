@@ -69,6 +69,7 @@ export function enqueueBuild(
     commitSha: string,
     image: string,
     pipelineRevisionId?: string,
+    packageVersion?: string,
 ) {
     return request<BuildTask>(buildsPath, {
         method: "POST",
@@ -78,6 +79,7 @@ export function enqueueBuild(
             commitSha,
             image,
             pipelineRevisionId,
+            packageVersion,
         }),
     });
 }

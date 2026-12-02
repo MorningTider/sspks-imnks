@@ -41,7 +41,8 @@ public class BuildWorkerController {
                       claim.leaseUntil(),
                       claim.pipeline() == null
                           ? null
-                          : BuildPipelineVo.from(claim.pipeline())));
+                          : BuildPipelineVo.from(claim.pipeline()),
+                      claim.packageVersion()));
     }
 
     /**

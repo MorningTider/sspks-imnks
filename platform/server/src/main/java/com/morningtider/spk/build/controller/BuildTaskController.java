@@ -35,7 +35,8 @@ public class BuildTaskController {
         return ResultUtils.success(BuildTaskVo.from(buildTaskService.enqueue(request.projectId(),
                     request.commitSha(),
                     request.image(),
-                    request.pipelineRevisionId())));
+                    request.pipelineRevisionId(),
+                    request.packageVersion())));
     }
 
     /**

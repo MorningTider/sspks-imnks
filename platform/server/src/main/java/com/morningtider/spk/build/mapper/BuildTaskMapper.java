@@ -12,6 +12,23 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
     /**
+     * 保存任务固定的 SPK 版本。
+     *
+     * @param id 任务标识
+     * @param version SPK 版本
+     */
+    void savePackageVersion(@Param("id") String id,
+        @Param("version") String version);
+
+    /**
+     * 读取任务固定的 SPK 版本。
+     *
+     * @param id 任务标识
+     * @return SPK 版本，无覆盖时返回空
+     */
+    String findPackageVersion(@Param("id") String id);
+
+    /**
      * 将任务绑定到已审批的流水线修订。
      *
      * @param id 任务标识

@@ -39,7 +39,10 @@ public enum BuildErrorCode implements ServiceCode {
         "项目或流水线修订不存在"),
     BUILD_PIPELINE_APPROVAL_REQUIRED("0040011",
         HttpStatus.CONFLICT,
-        "请选择该项目已审批的流水线修订");
+        "请选择该项目已审批的流水线修订"),
+    BUILD_PACKAGE_VERSION_INVALID("0040012",
+        HttpStatus.BAD_REQUEST,
+        "SPK 版本格式无效");
 
     private final String code;
     private final HttpStatus status;

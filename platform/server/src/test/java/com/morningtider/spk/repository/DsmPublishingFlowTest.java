@@ -567,7 +567,7 @@ class DsmPublishingFlowTest {
             "$.data.id");
         String task = """
         {"projectId":"%s","commitSha":"0123456789abcdef0123456789abcdef01234567",
-         "pipelineRevisionId":"%s"}
+         "pipelineRevisionId":"%s","packageVersion":"1.0-2"}
         """.formatted(projectId, revision);
         mvc.perform(post("/api/admin/builds")
                 .session(session)
@@ -602,6 +602,7 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.task.pipelineRevisionId").value(revision))
             .andExpect(jsonPath("$.data.pipeline.id").value(revision))
             .andExpect(jsonPath("$.data.pipeline.artifactPath").value("dist"))
+            .andExpect(jsonPath("$.data.packageVersion").value("1.0-2"))
             .andExpect(jsonPath("$.data.pipeline.approvedBy").value("admin"));
         mvc.perform(get(path).session(session))
             .andExpect(status().isOk())

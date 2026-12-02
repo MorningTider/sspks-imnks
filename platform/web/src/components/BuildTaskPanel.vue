@@ -37,6 +37,7 @@ const projects = ref<BuildProject[]>([]);
 const selected = ref("");
 const commit = ref("");
 const image = ref("");
+const packageVersion = ref("");
 const legacy = ref(false);
 const revisions = ref<PipelineRevision[]>([]);
 const revisionId = ref("");
@@ -90,6 +91,7 @@ function refreshView() {
 
 function loadCandidate() {
     commit.value = "";
+    packageVersion.value = "";
     revisions.value = [];
     revisionId.value = "";
     draft.value = emptyDraft();
@@ -150,6 +152,7 @@ function enqueue() {
             commit.value,
             legacy.value ? image.value.trim() : "",
             legacy.value ? undefined : revisionId.value,
+            legacy.value ? undefined : packageVersion.value || undefined,
         );
         await refresh();
         notice.value = "任务已提交，可在下方查看状态。";
@@ -311,6 +314,14 @@ onMounted(refreshView);
                         maxlength="16384"
                         rows="5"
                     ></textarea>
+                </label>
+                <label v-if="!legacy"
+                    >套件版本
+                    <input
+                        v-model.trim="packageVersion"
+                        maxlength="64"
+                        placeholder="留空使用 INFO 中的版本"
+                    />
                 </label>
                 <button type="submit">保存新草稿</button>
             </fieldset>
