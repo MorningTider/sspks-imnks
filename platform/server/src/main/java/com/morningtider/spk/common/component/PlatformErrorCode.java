@@ -51,6 +51,16 @@ public enum PlatformErrorCode implements ServiceCode {
         HttpStatus.CONFLICT,
         "密码已变更，请重新登录"
     ),
+    ADMIN_SETUP_DENIED(
+        "0020006",
+        HttpStatus.FORBIDDEN,
+        "首次注册未开放或初始化令牌不正确"
+    ),
+    ADMIN_SETUP_INPUT(
+        "0020007",
+        HttpStatus.BAD_REQUEST,
+        "账号需为 3 至 64 位字母、数字或 ._-，密码至少 12 个字符且不超过 72 字节"
+    ),
     UPSTREAM_INPUT(
         "0030001",
         HttpStatus.BAD_REQUEST,
@@ -155,6 +165,11 @@ public enum PlatformErrorCode implements ServiceCode {
         "0050009",
         HttpStatus.GATEWAY_TIMEOUT,
         "AI 服务响应超时"
+    ),
+    EXTERNAL_CATALOG_INVALID(
+        "0060001",
+        HttpStatus.BAD_REQUEST,
+        "第三方套件目录格式无效或超出预览限制"
     ),
     ACCESS_DENIED("403", HttpStatus.FORBIDDEN, "没有访问权限"),
     INTERNAL_ERROR("500", HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");

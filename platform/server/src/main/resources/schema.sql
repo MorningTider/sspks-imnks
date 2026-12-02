@@ -87,3 +87,7 @@ CREATE TABLE IF NOT EXISTS spk_ai_providers (
     enabled BOOLEAN NOT NULL,
     encrypted_key VARCHAR(4096)
 );
+
+CREATE TABLE IF NOT EXISTS spk_admin_setup (
+    id INTEGER PRIMARY KEY
+);

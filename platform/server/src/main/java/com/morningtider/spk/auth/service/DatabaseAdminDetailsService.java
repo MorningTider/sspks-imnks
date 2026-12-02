@@ -8,6 +8,7 @@ import com.morningtider.spk.common.component.ServiceException;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.dao.DataAccessException;
@@ -17,6 +18,7 @@ import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 从数据库加载管理员账号，并在首次部署时初始化。
@@ -37,6 +39,9 @@ public class DatabaseAdminDetailsService implements AdminAccountService {
     @Value("${platform.admin-password}")
     private String bootstrapPassword;
 
+    @Value("${SPK_ADMIN_SETUP_TOKEN:}")
+    private String setupToken;
+
     /**
      * 仅在管理员表为空时创建初始账号。
      */
@@ -44,6 +49,9 @@ public class DatabaseAdminDetailsService implements AdminAccountService {
     public void initialize() {
         try {
             if (adminAccountMapper.selectCount(null) != 0) {
+                return;
+            }
+            if (validSetupToken()) {
                 return;
             }
             if (bootstrapPassword.length() < 12) {
@@ -109,5 +117,49 @@ public class DatabaseAdminDetailsService implements AdminAccountService {
         if (changed != 1) {
             throw new ServiceException(PlatformErrorCode.ADMIN_PASSWORD_CHANGED);
         }
+    }
+
+    @Override
+    public boolean registrationAvailable() {
+        return validSetupToken() && adminAccountMapper.selectCount(null) == 0;
+    }
+
+    @Override
+    @Transactional
+    public void register(String username, String password, String token) {
+        if (
+            !registrationAvailable() ||
+            token == null ||
+            token.length() != 64 ||
+            !MessageDigest.isEqual(
+                setupToken.getBytes(StandardCharsets.UTF_8),
+                token.getBytes(StandardCharsets.UTF_8)
+            )
+        ) {
+            throw new ServiceException(PlatformErrorCode.ADMIN_SETUP_DENIED);
+        }
+        if (
+            username == null ||
+            !username.matches("[a-zA-Z0-9_.-]{3,64}") ||
+            password == null ||
+            password.isBlank() ||
+            password.length() < 12 ||
+            password.getBytes(StandardCharsets.UTF_8).length > 72
+        ) {
+            throw new ServiceException(PlatformErrorCode.ADMIN_SETUP_INPUT);
+        }
+        try {
+            adminAccountMapper.claimSetup();
+        } catch (DataAccessException exception) {
+            throw new ServiceException(PlatformErrorCode.ADMIN_SETUP_DENIED);
+        }
+        AdminAccountDo account = new AdminAccountDo();
+        account.setUsername(username);
+        account.setPasswordHash(passwordEncoder.encode(password));
+        adminAccountMapper.insert(account);
+    }
+
+    private boolean validSetupToken() {
+        return setupToken.matches("[a-f0-9]{64}");
     }
 }

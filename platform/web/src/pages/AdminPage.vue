@@ -1,13 +1,15 @@
 <script setup>
 import { ref, onMounted } from "vue";
 import { request } from "../api/request";
+import { getAdminSetup } from "../api/adminAccount";
+import AdminRegistrationForm from "../components/AdminRegistrationForm.vue";
 import AdminPasswordForm from "../components/AdminPasswordForm.vue";
 import AiProviderSettings from "../components/AiProviderSettings.vue";
 import BuildTaskPanel from "../components/BuildTaskPanel.vue";
 import UpstreamPreview from "../components/UpstreamPreview.vue";
 
 const user = ref(null),
-    username = ref("admin"),
+    username = ref(""),
     password = ref(""),
     items = ref([]),
     error = ref(""),
@@ -17,6 +19,7 @@ const fileInput = ref(null);
 const uploadResults = ref([]);
 const history = ref(null);
 const loginNotice = ref("");
+const registrationAvailable = ref(false);
 const section = ref("packages");
 const sectionTitles = {
     packages: "套件管理",
@@ -39,6 +42,12 @@ function showAiSettings() {
 
 function showAccountSettings() {
     section.value = "account";
+}
+
+function onRegistered(registeredUsername) {
+    registrationAvailable.value = false;
+    username.value = registeredUsername;
+    loginNotice.value = "管理员账号已注册，请登录。";
 }
 
 function onPasswordChanged() {
@@ -167,6 +176,8 @@ onMounted(() =>
             await refresh();
         } catch {
             user.value = null;
+            registrationAvailable.value =
+                (await getAdminSetup())?.registrationAvailable ?? false;
         }
     }),
 );
@@ -231,7 +242,11 @@ function stateLabel(state) {
                 <a href="#">返回套件目录</a>
             </header>
             <p v-if="error" class="error">{{ error }}</p>
-            <form v-if="!user" @submit.prevent="login" class="card login">
+            <AdminRegistrationForm
+                v-if="!user && registrationAvailable"
+                @registered="onRegistered"
+            />
+            <form v-else-if="!user" @submit.prevent="login" class="card login">
                 <h2>管理员登录</h2>
                 <p v-if="loginNotice" role="status">{{ loginNotice }}</p>
                 <label

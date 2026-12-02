@@ -18,4 +18,20 @@ public interface AdminAccountService extends UserDetailsService {
         String currentPassword,
         String newPassword
     );
+
+    /**
+     * 获取首次注册是否开放。
+     *
+     * @return 当前无管理员且已配置注册令牌
+     */
+    boolean registrationAvailable();
+
+    /**
+     * 使用部署时设置的令牌注册第一个管理员。
+     *
+     * @param username 用户自选账号
+     * @param password 用户自选密码
+     * @param token 首次注册令牌
+     */
+    void register(String username, String password, String token);
 }

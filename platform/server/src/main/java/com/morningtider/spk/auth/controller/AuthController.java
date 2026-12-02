@@ -2,6 +2,8 @@ package com.morningtider.spk.auth.controller;
 
 import com.morningtider.spk.auth.service.AdminAccountService;
 import com.morningtider.spk.auth.vo.AdminPasswordRequest;
+import com.morningtider.spk.auth.vo.AdminRegistrationRequest;
+import com.morningtider.spk.auth.vo.AdminSetupVo;
 import com.morningtider.spk.auth.vo.CsrfTokenVo;
 import com.morningtider.spk.auth.vo.CurrentUserVo;
 import com.morningtider.spk.common.util.ResultUtils;
@@ -71,6 +73,36 @@ public class AuthController {
         adminAccountService.changePassword(authentication.getName(), passwords.currentPassword(),
             passwords.newPassword());
         new SecurityContextLogoutHandler().logout(request, response, authentication);
+        return ResultUtils.success(null);
+    }
+
+    /**
+     * 查询首次注册是否开放。
+     *
+     * @return 注册状态
+     */
+    @GetMapping("/public/admin-setup")
+    public Result<AdminSetupVo> setup() {
+        return ResultUtils.success(
+            new AdminSetupVo(adminAccountService.registrationAvailable())
+        );
+    }
+
+    /**
+     * 注册第一个管理员，成功后可用新账号登录。
+     *
+     * @param request 用户自选账号、密码和初始化令牌
+     * @return 注册结果
+     */
+    @PostMapping("/public/admin-setup")
+    public Result<Void> register(
+        @RequestBody AdminRegistrationRequest request
+    ) {
+        adminAccountService.register(
+            request.username(),
+            request.password(),
+            request.token()
+        );
         return ResultUtils.success(null);
     }
 }
