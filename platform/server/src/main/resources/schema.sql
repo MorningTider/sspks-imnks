@@ -314,3 +314,11 @@ CREATE TABLE IF NOT EXISTS spk_build_heartbeats (
     hard_until INTEGER NOT NULL,
     heartbeat_at INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS spk_build_image_evidence (
+    task_id TEXT NOT NULL,
+    lease_id TEXT NOT NULL,
+    image_id TEXT NOT NULL,
+    image_platform TEXT,
+    PRIMARY KEY (task_id, lease_id)
+);

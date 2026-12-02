@@ -528,6 +528,21 @@ onMounted(refreshView);
                 {{ selectedTrace.repository }} ·
                 <code>{{ selectedTrace.commitSha.slice(0, 12) }}</code>
             </p>
+            <dl class="build-image">
+                <dt>配置镜像</dt>
+                <dd>
+                    <code>{{ selectedTrace.image }}</code>
+                </dd>
+                <dt>实际镜像 ID</dt>
+                <dd>
+                    <code v-if="selectedTrace.actualImageId">{{
+                        selectedTrace.actualImageId
+                    }}</code
+                    ><span v-else>未记录</span>
+                </dd>
+                <dt>实际平台</dt>
+                <dd>{{ selectedTrace.actualImagePlatform ?? "未记录" }}</dd>
+            </dl>
             <p v-if="traceLoading" role="status">正在读取…</p>
             <p v-else-if="traceError" class="error" role="alert">
                 {{ traceError }}
@@ -582,6 +597,15 @@ pre {
 }
 .build-trace::backdrop {
     background: rgb(9 30 37 / 48%);
+}
+.build-image {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px 12px;
+}
+.build-image dd {
+    margin: 0;
+    overflow-wrap: anywhere;
 }
 .build-trace summary {
     cursor: pointer;

@@ -41,4 +41,10 @@ public class BuildTaskDo {
 
     @TableField(exist = false)
     private Long heartbeatAt;
+
+    @TableField(exist = false)
+    private String actualImageId;
+
+    @TableField(exist = false)
+    private String actualImagePlatform;
 }

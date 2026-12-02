@@ -179,4 +179,16 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
     void markHeartbeat(@Param("id") String id,
         @Param("lease") String lease,
         @Param("now") long now);
+    /**
+     * 记录本次尝试实际创建容器时的镜像。
+     *
+     * @param id 构建任务标识
+     * @param lease 当前尝试的租约
+     * @param imageId Docker 返回的镜像 ID
+     * @param imagePlatform Docker 报告的镜像平台
+     */
+    void saveImageEvidence(@Param("id") String id,
+        @Param("lease") String lease,
+        @Param("imageId") String imageId,
+        @Param("imagePlatform") String imagePlatform);
 }

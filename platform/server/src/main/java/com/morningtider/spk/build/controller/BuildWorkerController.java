@@ -94,6 +94,8 @@ public class BuildWorkerController {
      * @param leaseId 领取时返回的标识
      * @param failureStage 失败阶段，旧 Worker 可省略
      * @param phaseTrace 阶段时间线，旧 Worker 可省略
+     * @param actualImageId Docker 实际镜像 ID，旧 Worker 可省略
+     * @param actualImagePlatform Docker 报告的平台，可为空
      * @param recipeSha256 配方摘要，旧 Worker 可省略
      * @param file 成功时上传的 SPK，失败时省略
      * @return 已结束的任务
@@ -106,7 +108,9 @@ public class BuildWorkerController {
             , @RequestParam(required = false) String recipeSha256
             , @RequestParam(required = false) String failureStage
             , @RequestParam(required = false) List<String> phaseTrace
+            , @RequestParam(required = false) String actualImageId
+            , @RequestParam(required = false) String actualImagePlatform
             , @RequestParam(required = false) MultipartFile file) throws Exception {
-        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, leaseId, recipeSha256, failureStage, phaseTrace, file)));
+        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, leaseId, recipeSha256, failureStage, phaseTrace, actualImageId, actualImagePlatform, file)));
     }
 }

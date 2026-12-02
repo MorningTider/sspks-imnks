@@ -19,7 +19,9 @@ public record BuildTaskVo(String id,
     String failureStage,
     String pipelineRevisionId,
     String packageVersion,
-    Long heartbeatAt) {
+    Long heartbeatAt,
+    String actualImageId,
+    String actualImagePlatform) {
     /**
      * 转换构建任务快照。
      *
@@ -41,6 +43,8 @@ public record BuildTaskVo(String id,
             task.failureStage(),
             task.pipelineRevisionId(),
             task.packageVersion(),
-            task.heartbeatAt());
+            task.heartbeatAt(),
+            task.actualImageId(),
+            task.actualImagePlatform());
     }
 }

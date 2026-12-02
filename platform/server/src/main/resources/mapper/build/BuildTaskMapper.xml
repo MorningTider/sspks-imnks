@@ -5,8 +5,9 @@
     <select id="findSnapshot" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
                t.image, t.state, t.queued_at, t.lease_id, t.lease_until, t.artifact_id,
-               p.pipeline_revision_id, v.package_version, f.failure_stage, d.recipe_sha256
+               p.pipeline_revision_id, v.package_version, f.failure_stage, d.recipe_sha256, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform
         FROM spk_build_tasks t
+        LEFT JOIN spk_build_image_evidence e ON e.task_id = t.id AND e.lease_id = t.lease_id
         LEFT JOIN spk_build_task_pipelines p ON p.task_id = t.id
         LEFT JOIN spk_build_task_package_versions v ON v.task_id = t.id
         LEFT JOIN spk_build_failures f ON f.task_id = t.id AND f.lease_id = t.lease_id
@@ -38,8 +39,9 @@
                t.image,
                CASE WHEN t.state = 'RUNNING' AND t.lease_until &lt;= #{now}
                     THEN 'TIMED_OUT' ELSE t.state END AS state,
-               t.queued_at, t.artifact_id, f.failure_stage, p.pipeline_revision_id, v.package_version, h.heartbeat_at
+               t.queued_at, t.artifact_id, f.failure_stage, p.pipeline_revision_id, v.package_version, h.heartbeat_at, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform
         FROM spk_build_tasks t
+        LEFT JOIN spk_build_image_evidence e ON e.task_id = t.id AND e.lease_id = t.lease_id
         LEFT JOIN spk_build_failures f ON f.task_id = t.id AND f.lease_id = t.lease_id
         LEFT JOIN spk_build_task_pipelines p ON p.task_id = t.id
         LEFT JOIN spk_build_task_package_versions v ON v.task_id = t.id
@@ -55,8 +57,9 @@
     </insert>
     <select id="findByArtifact" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
-               t.image, t.state, t.queued_at, t.artifact_id, r.recipe_sha256, p.pipeline_revision_id, v.package_version
+               t.image, t.state, t.queued_at, t.artifact_id, r.recipe_sha256, p.pipeline_revision_id, v.package_version, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform
         FROM spk_build_tasks t
+        LEFT JOIN spk_build_image_evidence e ON e.task_id = t.id AND e.lease_id = t.lease_id
         LEFT JOIN spk_build_recipe_digests r ON r.task_id = t.id
         LEFT JOIN spk_build_task_pipelines p ON p.task_id = t.id
         LEFT JOIN spk_build_task_package_versions v ON v.task_id = t.id
@@ -120,4 +123,9 @@
     <update id="markHeartbeat">
         UPDATE spk_build_heartbeats SET heartbeat_at = #{now} WHERE task_id = #{id} AND lease_id = #{lease}
     </update>
+    <insert id="saveImageEvidence">
+        INSERT INTO spk_build_image_evidence (task_id, lease_id, image_id, image_platform)
+        VALUES (#{id}, #{lease}, #{imageId}, #{imagePlatform})
+        ON CONFLICT (task_id, lease_id) DO NOTHING
+    </insert>
 </mapper>

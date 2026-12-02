@@ -932,7 +932,20 @@ function stateLabel(state) {
                                         提交 <code>{{ build.commitSha }}</code>
                                     </p>
                                     <p class="source-value">
-                                        构建镜像 <code>{{ build.image }}</code>
+                                        配置镜像 <code>{{ build.image }}</code>
+                                    </p>
+                                    <p
+                                        v-if="build.actualImageId"
+                                        class="source-value"
+                                    >
+                                        实际镜像 ID
+                                        <code>{{ build.actualImageId }}</code>
+                                        <span v-if="build.actualImagePlatform">
+                                            ·
+                                            {{
+                                                build.actualImagePlatform
+                                            }}</span
+                                        >
                                     </p>
                                     <p class="source-value">
                                         构建任务 <code>{{ build.id }}</code>

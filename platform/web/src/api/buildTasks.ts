@@ -10,6 +10,8 @@ export interface BuildTask {
     refName: string;
     commitSha: string;
     image: string;
+    actualImageId?: string | null;
+    actualImagePlatform?: string | null;
     state: BuildState;
     queuedAt: string;
     heartbeatAt?: number | null;

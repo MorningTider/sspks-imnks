@@ -51,7 +51,10 @@ public enum BuildErrorCode implements ServiceCode {
         "该项目的 SPK 版本已有任务排队或正在构建"),
     BUILD_PHASE_TRACE_INVALID("0040015",
         HttpStatus.BAD_REQUEST,
-        "构建阶段时间线无效");
+        "构建阶段时间线无效"),
+    BUILD_IMAGE_EVIDENCE_INVALID("0040016",
+        HttpStatus.BAD_REQUEST,
+        "实际镜像 ID 或平台信息无效");
 
     private final String code;
     private final HttpStatus status;

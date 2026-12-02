@@ -1139,6 +1139,15 @@ class DsmPublishingFlowTest {
                 .param("leaseId", leaseId)
                 .param("phaseTrace", "claimed:4", "fetch-source:3")
                 .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isBadRequest());
+        mvc.perform(multipart(finish)
+                .file(new MockMultipartFile("file",
+                        "build.spk",
+                        "application/octet-stream",
+                        spk("9.0-1")))
+                .param("leaseId", leaseId)
+                .param("actualImageId", "sha256:" + "0".repeat(64))
+                .param("actualImagePlatform", "linux/amd64")
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isBadRequest());
         String recipeDigest = "b".repeat(64);
         MvcResult finished = mvc
             .perform(multipart(finish)
@@ -1148,6 +1157,8 @@ class DsmPublishingFlowTest {
                             spk("9.0-1")))
                     .param("leaseId", leaseId)
                     .param("recipeSha256", recipeDigest)
+                    .param("actualImageId", image)
+                    .param("actualImagePlatform", "linux/amd64")
                     .param("phaseTrace",
                         "claimed:0",
                         "fetch-source:3",
@@ -1181,6 +1192,8 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data[0].id").value(firstId))
             .andExpect(jsonPath("$.data[0].commitSha").value(commit))
             .andExpect(jsonPath("$.data[0].image").value(image))
+            .andExpect(jsonPath("$.data[0].actualImageId").value(image))
+            .andExpect(jsonPath("$.data[0].actualImagePlatform").value("linux/amd64"))
             .andExpect(jsonPath("$.data[0].recipeSha256").value(recipeDigest));
         mvc.perform(post(path + "/" + firstId + "/retry")
                 .session(session)

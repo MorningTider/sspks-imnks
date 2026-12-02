@@ -125,6 +125,20 @@ container=$(docker create \
     --entrypoint "$entrypoint" \
     "$image" "${build_command[@]}")
 
+if [[ -n ${SPK_WORKER_IMAGE_EVIDENCE:-} ]]; then
+    actual_image=$(docker inspect --format '{{.Image}}' "$container")
+    if [[ ! $actual_image =~ ^sha256:[0-9a-f]{64}$ ]]; then
+        echo "Cannot identify the image of the created container." >&2
+        exit 43
+    fi
+    actual_platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$actual_image")
+    if [[ "$actual_platform" != "$target_platform" && "$actual_platform" != / ]]; then
+        echo "The created container uses image platform $actual_platform." >&2
+        exit 43
+    fi
+    (set -o noclobber; printf '%s\n%s\n' "$actual_image" "$actual_platform" > "$SPK_WORKER_IMAGE_EVIDENCE")
+fi
+
 # 正常超时或收到终止信号时，退出处理会删除构建容器。
 docker start "$container" >/dev/null
 deadline=$((SECONDS + 900))

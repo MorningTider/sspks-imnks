@@ -154,6 +154,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     )
     environment["TMPDIR"] = str(workspace)
     environment["SPK_WORKER_CONTAINER_SCOPE"] = workspace.parent.name.removeprefix("sspks-worker-")
+    environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / "image-evidence")
     log_stage("build-spk")
     artifact = workspace / "package.spk"
     recipe_digest = workspace / "recipe.sha256"
@@ -323,6 +324,21 @@ def send_heartbeats(password, task_id, lease, shutdown):
             print(f"Build {task_id} heartbeat transport failed", flush=True)
 
 
+def image_evidence(workspace):
+    """Return metadata for the container that was actually created."""
+    evidence = workspace / "image-evidence"
+    if not evidence.is_file():
+        return []
+    lines = evidence.read_text().splitlines()
+    if len(lines) != 2 or not re.fullmatch(r"sha256:[a-f0-9]{64}", lines[0]):
+        return []
+    image_id, platform = lines
+    fields = [f"actualImageId={image_id}"]
+    if platform == "linux/amd64":
+        fields.append(f"actualImagePlatform={platform}")
+    return fields
+
+
 def run_claimed_task(password, workspace, claim, task, lease, lock_fd):
     """Build from the claimed inputs and report the outcome."""
     route = f"/{task['id']}/finish"
@@ -346,10 +362,10 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd):
         )
     except (OSError, ValueError, subprocess.SubprocessError, WorkerApiError) as error:
         print(f"Build {task['id']} stage={stage} failed ({type(error).__name__})", flush=True)
-        request(password, route, [*fields, *phases, f"failureStage={stage}"])
+        request(password, route, [*fields, *phases, *image_evidence(workspace), f"failureStage={stage}"])
         return
     log_stage("upload-spk")
-    upload = [*fields, *phases, f"file=@{artifact}"]
+    upload = [*fields, *phases, *image_evidence(workspace), f"file=@{artifact}"]
     if recipe_sha256 is not None:
         upload.append(f"recipeSha256={recipe_sha256}")
     try:
@@ -363,7 +379,7 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd):
         if not error.rejects_artifact():
             raise
         print(f"Build {task['id']} artifact rejected: {error}", flush=True)
-        request(password, route, [*fields, *phases, f"failureStage={stage}"])
+        request(password, route, [*fields, *phases, *image_evidence(workspace), f"failureStage={stage}"])
         return
     if result["state"] != "SUCCEEDED":
         raise RuntimeError(f"Build {task['id']} finished as {result['state']}")

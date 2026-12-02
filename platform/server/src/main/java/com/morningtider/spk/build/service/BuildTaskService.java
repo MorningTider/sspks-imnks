@@ -82,6 +82,8 @@ public interface BuildTaskService {
      * @param leaseId 本次领取的租约标识
      * @param failureStage 失败阶段，旧 Worker 可省略
      * @param phaseTrace 阶段和耗时，旧 Worker 可省略
+     * @param actualImageId Docker 实际镜像 ID，旧 Worker 可省略
+     * @param actualImagePlatform Docker 报告的镜像平台，可为空
      * @param recipeSha256 实际执行的配方摘要，旧 Worker 可省略
      * @param file 成功构建的 SPK，失败时为空
      * @return 已结束的任务
@@ -92,6 +94,8 @@ public interface BuildTaskService {
         String recipeSha256,
         String failureStage,
         List<String> phaseTrace,
+        String actualImageId,
+        String actualImagePlatform,
         MultipartFile file) throws Exception;
 
     /**

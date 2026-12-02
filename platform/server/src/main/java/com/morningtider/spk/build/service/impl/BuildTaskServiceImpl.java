@@ -281,6 +281,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String recipeSha256,
         String failureStage,
         List<String> phaseTrace,
+        String actualImageId,
+        String actualImagePlatform,
         MultipartFile file) throws Exception {
         BuildTaskDo task = buildTaskMapper.findSnapshot(id);
         if (leaseId == null ||
@@ -305,6 +307,17 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             (file != null ||
                 !failureStage.matches("fetch-source|check-image|build-spk|assemble-spk|read-recipe-digest|upload-spk"))) {
             throw new BuildException(BuildErrorCode.BUILD_FAILURE_STAGE_INVALID);
+        }
+        if ((actualImageId != null &&
+                !actualImageId.matches("sha256:[0-9a-f]{64}")) ||
+            (actualImagePlatform != null &&
+                (actualImageId == null ||
+                    !"linux/amd64".equals(actualImagePlatform))) ||
+            (file != null &&
+                actualImageId != null &&
+                task.getImage().startsWith("sha256:") &&
+                !task.getImage().equals(actualImageId))) {
+            throw new BuildException(BuildErrorCode.BUILD_IMAGE_EVIDENCE_INVALID);
         }
         List<BuildAttemptPhaseDto> phases = parsePhases(phaseTrace,
             failureStage,
@@ -333,6 +346,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             }
             if (changed == 1 && !phases.isEmpty()) {
                 buildTaskMapper.savePhases(id, phases);
+            }
+            if (changed == 1 && actualImageId != null) {
+                buildTaskMapper.saveImageEvidence(id,
+                    leaseId,
+                    actualImageId,
+                    actualImagePlatform);
             }
             BuildTaskDo updated = buildTaskMapper.findSnapshot(id);
             if (updated == null ||
