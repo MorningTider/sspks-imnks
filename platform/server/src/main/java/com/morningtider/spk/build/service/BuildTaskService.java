@@ -45,8 +45,7 @@ public interface BuildTaskService {
     BuildTaskDto finish(
         String id,
         String leaseId,
-        MultipartFile file
-    ) throws Exception;
+        MultipartFile file) throws Exception;
 
     /**
      * 将失败、超时或已取消的构建按原有输入重新排队。

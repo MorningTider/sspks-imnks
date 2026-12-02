@@ -28,5 +28,4 @@ public record DsmPackageVo(
     @JsonProperty("silent_uninstall") boolean silentUninstall,
     @JsonProperty("silent_upgrade") boolean silentUpgrade,
     @JsonProperty("auto_upgrade_from") String autoUpgradeFrom,
-    @JsonProperty("package") String packageId
-) {}
+    @JsonProperty("package") String packageId) {}

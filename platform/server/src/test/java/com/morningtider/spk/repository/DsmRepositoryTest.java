@@ -38,9 +38,7 @@ class DsmRepositoryTest {
         PackageStore store = store(List.of(old, latest, future));
         String checksum = HexFormat.of().formatHex(
             MessageDigest.getInstance("MD5").digest(
-                Files.readAllBytes(directory.resolve("latest"))
-            )
-        );
+                Files.readAllBytes(directory.resolve("latest"))));
 
         mvc(store)
             .perform(
@@ -49,21 +47,17 @@ class DsmRepositoryTest {
                     .param("arch", "geminilake")
                     .param("major", "7")
                     .param("minor", "2")
-                    .param("build", "69057")
-            )
+                    .param("build", "69057"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.packages.length()").value(1))
             .andExpect(jsonPath("$.packages[0].package").value("demo"))
             .andExpect(jsonPath("$.packages[0].version").value("1.10-1"))
             .andExpect(jsonPath("$.packages[0].md5").value(checksum))
             .andExpect(
-                jsonPath("$.packages[0].deppkgs").value("ContainerManager")
-            )
+                jsonPath("$.packages[0].deppkgs").value("ContainerManager"))
             .andExpect(
                 jsonPath("$.packages[0].link").value(
-                    "https://spk.example/downloads/latest.spk"
-                )
-            );
+                    "https://spk.example/downloads/latest.spk"));
     }
 
     @Test
@@ -75,8 +69,7 @@ class DsmRepositoryTest {
                     .param("arch", "geminilake")
                     .param("major", "7")
                     .param("minor", "2")
-                    .param("build", "69057")
-            )
+                    .param("build", "69057"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.packages").isEmpty());
     }
@@ -88,36 +81,31 @@ class DsmRepositoryTest {
             "2.0-1",
             "7.0-40000",
             "noarch",
-            ""
-        );
+            "");
         SpkArtifactDto specific = artifact(
             "specific",
             "2.0-1",
             "7.0-40000",
             "geminilake",
-            ""
-        );
+            "");
         SpkArtifactDto excluded = artifact(
             "excluded",
             "3.0-1",
             "7.0-40000",
             "noarch",
-            "exclude_arch=\"armv8 x86_64\""
-        );
+            "exclude_arch=\"armv8 x86_64\"");
         SpkArtifactDto expired = artifact(
             "expired",
             "4.0-1",
             "7.0-40000",
             "geminilake",
-            "os_max_ver=\"7.2-68000\""
-        );
+            "os_max_ver=\"7.2-68000\"");
         SpkArtifactDto beta = artifact(
             "beta",
             "5.0-1",
             "7.0-40000",
             "geminilake",
-            "beta=\" YES \""
-        );
+            "beta=\" YES \"");
         mvc(store(List.of(generic, specific, excluded, expired, beta)))
             .perform(
                 get("/repository")
@@ -125,15 +113,12 @@ class DsmRepositoryTest {
                     .param("arch", "geminilake")
                     .param("major", "7")
                     .param("minor", "2")
-                    .param("build", "69057")
-            )
+                    .param("build", "69057"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.packages.length()").value(1))
             .andExpect(
                 jsonPath("$.packages[0].link").value(
-                    "https://spk.example/downloads/specific.spk"
-                )
-            );
+                    "https://spk.example/downloads/specific.spk"));
     }
 
     private PackageStore store(List<SpkArtifactDto> published) {
@@ -161,8 +146,7 @@ class DsmRepositoryTest {
         ReflectionTestUtils.setField(
             controller,
             "baseUrl",
-            "https://spk.example/"
-        );
+            "https://spk.example/");
         return MockMvcBuilders.standaloneSetup(controller).build();
     }
 
@@ -205,8 +189,7 @@ class DsmRepositoryTest {
     private void writeEntry(
         TarArchiveOutputStream tar,
         String name,
-        byte[] data
-    ) throws Exception {
+        byte[] data) throws Exception {
         TarArchiveEntry entry = new TarArchiveEntry(name);
         entry.setSize(data.length);
         tar.putArchiveEntry(entry);

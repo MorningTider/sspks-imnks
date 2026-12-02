@@ -21,9 +21,7 @@ class SpkInspectorTest {
         Path p = dir.resolve("test.spk");
         try (
             TarArchiveOutputStream tar = new TarArchiveOutputStream(
-                Files.newOutputStream(p)
-            )
-        ) {
+                Files.newOutputStream(p))) {
             byte[] bytes = info.getBytes(StandardCharsets.UTF_8);
             TarArchiveEntry entry = new TarArchiveEntry(name);
             entry.setSize(bytes.length);
@@ -46,17 +44,13 @@ class SpkInspectorTest {
             SpkInspector.inspect(
                 archive(
                     "INFO",
-                    "package=\"demo\"\nversion=\"1.0-1\"\narch=\"x86_64\"\n"
-                )
-            ).get("package")
-        );
+                    "package=\"demo\"\nversion=\"1.0-1\"\narch=\"x86_64\"\n")).get("package"));
     }
 
     @Test
     void rejectsTraversal() throws Exception {
         assertThrows(IOException.class, () ->
-            SpkInspector.inspect(archive("../INFO", "x"))
-        );
+            SpkInspector.inspect(archive("../INFO", "x")));
     }
 
     @Test
@@ -65,9 +59,6 @@ class SpkInspectorTest {
             SpkInspector.inspect(
                 archive(
                     "INFO",
-                    "package=\"demo\"\nversion=\"1\"\narch=\"armv8\""
-                )
-            )
-        );
+                    "package=\"demo\"\nversion=\"1\"\narch=\"armv8\"")));
     }
 }

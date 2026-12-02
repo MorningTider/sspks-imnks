@@ -5,12 +5,14 @@ import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
 import com.morningtider.spk.artifact.entity.SpkPublicationEventDo;
+import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
+import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.mapper.SpkPublicationEventMapper;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkArtifactDoService;
 import com.morningtider.spk.artifact.support.SpkInspector;
-import com.morningtider.spk.common.component.PlatformErrorCode;
-import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import java.io.IOException;
@@ -91,8 +93,7 @@ public class PackageStoreImpl implements PackageStore {
     @Override
     public SpkArtifactDto importFile(
         Path file,
-        String expectedSha256
-    ) throws Exception {
+        String expectedSha256) throws Exception {
         Path temp = Files.createTempFile(storage, "import-", ".tmp");
         try {
             Files.copy(file, temp, StandardCopyOption.REPLACE_EXISTING);
@@ -104,31 +105,26 @@ public class PackageStoreImpl implements PackageStore {
 
     private SpkArtifactDto store(
         Path temp,
-        String expectedSha256
-    ) throws Exception {
+        String expectedSha256) throws Exception {
         Map<String, String> info;
         try {
             info = SpkInspector.inspect(temp);
         } catch (IOException exception) {
-            throw new ServiceException(
-                PlatformErrorCode.SPK_READ_FAILED,
-                exception
-            );
+            throw new ArtifactException(
+                ArtifactErrorCode.SPK_READ_FAILED,
+                exception);
         }
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         try (
             DigestInputStream input = new DigestInputStream(
                 Files.newInputStream(temp),
-                digest
-            )
-        ) {
+                digest)) {
             input.transferTo(OutputStream.nullOutputStream());
         }
         String sha = HexFormat.of().formatHex(digest.digest());
         if (expectedSha256 != null && !expectedSha256.equalsIgnoreCase(sha)) {
-            throw new ServiceException(
-                PlatformErrorCode.UPSTREAM_ASSET_INTEGRITY
-            );
+            throw new UpstreamException(
+                UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
         }
         String id = UUID.randomUUID().toString();
         synchronized (this) {
@@ -142,9 +138,8 @@ public class PackageStoreImpl implements PackageStore {
                 if (existing.getSha256().equals(sha)) {
                     return SpkArtifactDto.from(existing);
                 }
-                throw new ServiceException(
-                    PlatformErrorCode.SPK_VERSION_CONFLICT
-                );
+                throw new ArtifactException(
+                    ArtifactErrorCode.SPK_VERSION_CONFLICT);
             }
             Path target = storage.resolve(id + ".spk");
             Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE);
@@ -155,8 +150,7 @@ public class PackageStoreImpl implements PackageStore {
                 artifact.setVersion(info.get("version"));
                 artifact.setArch(info.get("arch"));
                 artifact.setDisplayName(
-                    info.getOrDefault("displayname", info.get("package"))
-                );
+                    info.getOrDefault("displayname", info.get("package")));
                 artifact.setSha256(sha);
                 artifact.setSizeBytes(Files.size(target));
                 artifact.setState("DRAFT");
@@ -178,9 +172,8 @@ public class PackageStoreImpl implements PackageStore {
         SpkArtifactDo artifact = artifactService.getById(id);
         if (
             artifact == null ||
-            (published && !"PUBLISHED".equals(artifact.getState()))
-        ) {
-            throw new ServiceException(PlatformErrorCode.SPK_NOT_FOUND);
+            (published && !"PUBLISHED".equals(artifact.getState()))) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
         }
         return SpkArtifactDto.from(artifact);
     }
@@ -203,7 +196,7 @@ public class PackageStoreImpl implements PackageStore {
             .set(SpkArtifactDo::getState, state)
             .update();
         if (!updated) {
-            throw new ServiceException(PlatformErrorCode.SPK_STATE_CONFLICT);
+            throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
         }
 
         SpkPublicationEventDo event = new SpkPublicationEventDo();
@@ -236,17 +229,14 @@ public class PackageStoreImpl implements PackageStore {
                 Wrappers.<SpkPublicationEventDo>lambdaQuery()
                     .eq(SpkPublicationEventDo::getArtifactId, id)
                     .orderByDesc(SpkPublicationEventDo::getOccurredAt)
-                    .orderByDesc(SpkPublicationEventDo::getId)
-            )
+                    .orderByDesc(SpkPublicationEventDo::getId))
             .stream()
             .map(event ->
                 new SpkPublicationEventDto(
                     event.getPreviousState(),
                     event.getNewState(),
                     event.getActor(),
-                    event.getOccurredAt()
-                )
-            )
+                    event.getOccurredAt()))
             .toList();
     }
 }

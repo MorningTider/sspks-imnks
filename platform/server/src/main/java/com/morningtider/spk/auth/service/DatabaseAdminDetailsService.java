@@ -2,9 +2,9 @@ package com.morningtider.spk.auth.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.auth.entity.AdminAccountDo;
+import com.morningtider.spk.auth.exception.AuthErrorCode;
+import com.morningtider.spk.auth.exception.AuthException;
 import com.morningtider.spk.auth.mapper.AdminAccountMapper;
-import com.morningtider.spk.common.component.PlatformErrorCode;
-import com.morningtider.spk.common.component.ServiceException;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import java.nio.charset.StandardCharsets;
@@ -55,9 +55,7 @@ public class DatabaseAdminDetailsService implements AdminAccountService {
                 return;
             }
             if (bootstrapPassword.length() < 12) {
-                throw new ServiceException(
-                    PlatformErrorCode.INVALID_ADMIN_PASSWORD
-                );
+                throw new AuthException(AuthErrorCode.INVALID_ADMIN_PASSWORD);
             }
             AdminAccountDo account = new AdminAccountDo();
             account.setUsername(bootstrapUsername);
@@ -86,8 +84,7 @@ public class DatabaseAdminDetailsService implements AdminAccountService {
         AdminAccountDo account = adminAccountMapper.selectById(username);
         if (account == null) {
             throw new UsernameNotFoundException(
-                "Administrator account not found"
-            );
+                "Administrator account not found");
         }
         String role = adminAccountMapper.findRole(username);
         return User.withUsername(account.getUsername())
@@ -104,19 +101,19 @@ public class DatabaseAdminDetailsService implements AdminAccountService {
         if (newPassword == null || newPassword.length() < 12
                 || newPassword.isBlank() || newPassword.getBytes(StandardCharsets.UTF_8).length > 72
                 || newPassword.equals(currentPassword)) {
-            throw new ServiceException(PlatformErrorCode.ADMIN_NEW_PASSWORD_INVALID);
+            throw new AuthException(AuthErrorCode.ADMIN_NEW_PASSWORD_INVALID);
         }
         AdminAccountDo account = adminAccountMapper.selectById(username);
         if (currentPassword == null || currentPassword.getBytes(StandardCharsets.UTF_8).length > 72
                 || account == null || !passwordEncoder.matches(currentPassword, account.getPasswordHash())) {
-            throw new ServiceException(PlatformErrorCode.ADMIN_CURRENT_PASSWORD_INVALID);
+            throw new AuthException(AuthErrorCode.ADMIN_CURRENT_PASSWORD_INVALID);
         }
         int changed = adminAccountMapper.update(Wrappers.lambdaUpdate(AdminAccountDo.class)
             .eq(AdminAccountDo::getUsername, username)
             .eq(AdminAccountDo::getPasswordHash, account.getPasswordHash())
             .set(AdminAccountDo::getPasswordHash, passwordEncoder.encode(newPassword)));
         if (changed != 1) {
-            throw new ServiceException(PlatformErrorCode.ADMIN_PASSWORD_CHANGED);
+            throw new AuthException(AuthErrorCode.ADMIN_PASSWORD_CHANGED);
         }
     }
 
@@ -136,10 +133,8 @@ public class DatabaseAdminDetailsService implements AdminAccountService {
                 token.length() != 64 ||
                 !MessageDigest.isEqual(
                     setupToken.getBytes(StandardCharsets.UTF_8),
-                    token.getBytes(StandardCharsets.UTF_8)
-                ))
-        ) {
-            throw new ServiceException(PlatformErrorCode.ADMIN_SETUP_DENIED);
+                    token.getBytes(StandardCharsets.UTF_8)))) {
+            throw new AuthException(AuthErrorCode.ADMIN_SETUP_DENIED);
         }
         if (
             username == null ||
@@ -147,23 +142,18 @@ public class DatabaseAdminDetailsService implements AdminAccountService {
             password == null ||
             password.isBlank() ||
             password.length() < 12 ||
-            password.getBytes(StandardCharsets.UTF_8).length > 72
-        ) {
-            throw new ServiceException(PlatformErrorCode.ADMIN_SETUP_INPUT);
+            password.getBytes(StandardCharsets.UTF_8).length > 72) {
+            throw new AuthException(AuthErrorCode.ADMIN_SETUP_INPUT);
         }
         if (first) {
             try {
                 adminAccountMapper.claimSetup();
             } catch (DataAccessException exception) {
-                throw new ServiceException(
-                    PlatformErrorCode.ADMIN_SETUP_DENIED
-                );
+                throw new AuthException(AuthErrorCode.ADMIN_SETUP_DENIED);
             }
         }
         if (adminAccountMapper.selectById(username) != null) {
-            throw new ServiceException(
-                PlatformErrorCode.ACCOUNT_ALREADY_EXISTS
-            );
+            throw new AuthException(AuthErrorCode.ACCOUNT_ALREADY_EXISTS);
         }
         AdminAccountDo account = new AdminAccountDo();
         account.setUsername(username);
@@ -172,9 +162,7 @@ public class DatabaseAdminDetailsService implements AdminAccountService {
             adminAccountMapper.insert(account);
         } catch (DataAccessException exception) {
             if (adminAccountMapper.selectById(username) != null) {
-                throw new ServiceException(
-                    PlatformErrorCode.ACCOUNT_ALREADY_EXISTS
-                );
+                throw new AuthException(AuthErrorCode.ACCOUNT_ALREADY_EXISTS);
             }
             throw exception;
         }

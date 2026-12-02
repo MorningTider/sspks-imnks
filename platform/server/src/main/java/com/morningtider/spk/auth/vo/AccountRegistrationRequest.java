@@ -8,8 +8,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 public record AccountRegistrationRequest(
     String username,
     @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) String password,
-    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) String token
-) {
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) String token) {
     @Override
     public String toString() {
         return "AccountRegistrationRequest";

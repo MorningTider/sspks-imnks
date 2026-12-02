@@ -11,8 +11,7 @@ public record UpstreamProjectVo(
     String repository,
     String source,
     String refName,
-    String fallbackBranch
-) {
+    String fallbackBranch) {
     /**
      * 转换业务层项目配置。
      *
@@ -26,8 +25,7 @@ public record UpstreamProjectVo(
             project.repository(),
             project.source(),
             project.refName(),
-            project.fallbackBranch()
-        );
+            project.fallbackBranch());
     }
 
     /**
@@ -42,7 +40,6 @@ public record UpstreamProjectVo(
             repository,
             source,
             refName,
-            fallbackBranch
-        );
+            fallbackBranch);
     }
 }

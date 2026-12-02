@@ -1,7 +1,7 @@
 package com.morningtider.spk.auth.config;
 
-import com.morningtider.spk.common.component.PlatformErrorCode;
-import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.auth.exception.AuthErrorCode;
+import com.morningtider.spk.auth.exception.AuthException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -40,13 +40,11 @@ public class SecurityConfiguration {
     @Bean
     @Order(1)
     public SecurityFilterChain workerSecurity(
-        HttpSecurity http
-    ) throws Exception {
+        HttpSecurity http) throws Exception {
         http.securityMatcher("/api/worker/**")
             .csrf(AbstractHttpConfigurer::disable)
             .sessionManagement(session ->
-                session.sessionCreationPolicy(SessionCreationPolicy.STATELESS)
-            )
+                session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .requestCache(AbstractHttpConfigurer::disable)
             .httpBasic(Customizer.withDefaults());
 
@@ -55,20 +53,16 @@ public class SecurityConfiguration {
             PasswordEncoderFactories.createDelegatingPasswordEncoder();
         if (!workerPassword.isEmpty()) {
             if (!workerPassword.matches("[0-9a-f]{64}")) {
-                throw new ServiceException(
-                    PlatformErrorCode.INVALID_WORKER_PASSWORD
-                );
+                throw new AuthException(AuthErrorCode.INVALID_WORKER_PASSWORD);
             }
             workers.createUser(
                 User.withUsername("spk-worker")
                     .password(encoder.encode(workerPassword))
                     .roles("WORKER")
-                    .build()
-            );
+                    .build());
         }
         DaoAuthenticationProvider provider = new DaoAuthenticationProvider(
-            workers
-        );
+            workers);
         provider.setPasswordEncoder(encoder);
         return http
             .authenticationManager(new ProviderManager(provider))
@@ -77,12 +71,10 @@ public class SecurityConfiguration {
                     .requestMatchers(
                         HttpMethod.POST,
                         "/api/worker/builds/claim",
-                        "/api/worker/builds/*/finish"
-                    )
+                        "/api/worker/builds/*/finish")
                     .hasRole("WORKER")
                     .anyRequest()
-                    .denyAll()
-            )
+                    .denyAll())
             .build();
     }
 
@@ -100,10 +92,8 @@ public class SecurityConfiguration {
         http.csrf(csrf ->
             csrf
                 .csrfTokenRepository(
-                    CookieCsrfTokenRepository.withHttpOnlyFalse()
-                )
-                .csrfTokenRequestHandler(handler)
-        )
+                    CookieCsrfTokenRepository.withHttpOnlyFalse())
+                .csrfTokenRequestHandler(handler))
             .authorizeHttpRequests(auth ->
                 auth
                     .requestMatchers(
@@ -114,32 +104,25 @@ public class SecurityConfiguration {
                         "/",
                         "/index.html",
                         "/assets/**",
-                        "/favicon.ico"
-                    )
+                        "/favicon.ico")
                     .permitAll()
                     .requestMatchers("/api/account/me")
                     .authenticated()
                     .anyRequest()
-                    .hasRole("ADMIN")
-            )
+                    .hasRole("ADMIN"))
             .formLogin(form ->
                 form
                     .loginProcessingUrl("/api/login")
                     .successHandler((req, res, auth) -> res.setStatus(204))
-                    .failureHandler((req, res, error) -> res.sendError(401))
-            )
+                    .failureHandler((req, res, error) -> res.sendError(401)))
             .exceptionHandling(errors ->
                 errors.authenticationEntryPoint((req, res, error) ->
-                    res.sendError(401)
-                )
-            )
+                    res.sendError(401)))
             .logout(logout ->
                 logout
                     .logoutUrl("/api/logout")
                     .logoutSuccessHandler((req, res, auth) ->
-                        res.setStatus(204)
-                    )
-            );
+                        res.setStatus(204)));
         return http.build();
     }
 }

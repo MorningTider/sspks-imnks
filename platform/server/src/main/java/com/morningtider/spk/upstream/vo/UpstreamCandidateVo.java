@@ -13,8 +13,7 @@ public record UpstreamCandidateVo(
     String commitSha,
     List<UpstreamAssetVo> assets,
     String change,
-    String checkedAt
-) {
+    String checkedAt) {
     /**
      * 转换版本候选。
      *
@@ -28,8 +27,7 @@ public record UpstreamCandidateVo(
             candidate.commitSha(),
             candidate.assets().stream().map(UpstreamAssetVo::from).toList(),
             null,
-            null
-        );
+            null);
     }
 
     /**
@@ -46,7 +44,6 @@ public record UpstreamCandidateVo(
             candidate.commitSha(),
             candidate.assets().stream().map(UpstreamAssetVo::from).toList(),
             result.change(),
-            result.checkedAt()
-        );
+            result.checkedAt());
     }
 }

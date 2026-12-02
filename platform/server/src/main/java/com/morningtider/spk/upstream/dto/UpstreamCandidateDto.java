@@ -9,8 +9,7 @@ public record UpstreamCandidateDto(
     String source,
     String ref,
     String commitSha,
-    List<UpstreamAssetDto> assets
-) {
+    List<UpstreamAssetDto> assets) {
     /**
      * 创建没有发行附件的候选。
      *

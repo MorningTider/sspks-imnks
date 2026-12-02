@@ -88,8 +88,7 @@ public class SpkArtifactAdminController {
      */
     @GetMapping("/{id}/publication-history")
     public Result<List<SpkPublicationEventVo>> publicationHistory(
-        @PathVariable String id
-    ) {
+        @PathVariable String id) {
         List<SpkPublicationEventVo> events = packages
             .publicationHistory(id)
             .stream()

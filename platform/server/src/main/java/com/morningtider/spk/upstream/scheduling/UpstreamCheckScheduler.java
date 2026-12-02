@@ -1,9 +1,9 @@
 package com.morningtider.spk.upstream.scheduling;
 
-import com.morningtider.spk.common.component.PlatformErrorCode;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -27,8 +27,7 @@ public class UpstreamCheckScheduler {
      */
     @Scheduled(
         cron = "${platform.upstream.check-cron}",
-        zone = "${platform.upstream.check-zone}"
-    )
+        zone = "${platform.upstream.check-zone}")
     public void checkProjects() {
         for (UpstreamProjectDto project : projects.list()) {
             try {
@@ -37,21 +36,17 @@ public class UpstreamCheckScheduler {
                     log.info(
                         "上游项目 {} 检测状态 {}",
                         project.id(),
-                        result.change()
-                    );
+                        result.change());
                 }
             } catch (ServiceException exception) {
                 String code = exception.getErrorCode();
                 log.warn(
                     "上游项目 {} 定时检测失败，错误码 {}",
                     project.id(),
-                    code
-                );
+                    code);
                 if (
-                    PlatformErrorCode.UPSTREAM_RATE_LIMITED.getCode().equals(
-                        code
-                    )
-                ) {
+                    UpstreamErrorCode.UPSTREAM_RATE_LIMITED.getCode().equals(
+                        code)) {
                     break;
                 }
             }

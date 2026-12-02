@@ -22,8 +22,7 @@ import org.springframework.test.web.servlet.MockMvc;
         "spring.datasource.url=jdbc:sqlite::memory:",
         "platform.admin-password=",
         "SPK_ADMIN_SETUP_TOKEN=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    }
-)
+    })
 @AutoConfigureMockMvc
 @TestExecutionListeners(DependencyInjectionTestExecutionListener.class)
 class AdminSetupTest {
@@ -35,8 +34,7 @@ class AdminSetupTest {
     void firstRegisteredAccountBecomesAdministrator() throws Exception {
         String path = "/api/public/admin-setup";
         mvc.perform(get(path)).andExpect(
-            jsonPath("$.data.registrationAvailable").value(true)
-        );
+            jsonPath("$.data.registrationAvailable").value(true));
         Cookie token = mvc
             .perform(get("/api/public/csrf"))
             .andReturn()
@@ -53,19 +51,15 @@ class AdminSetupTest {
                 .header("X-XSRF-TOKEN", token.getValue())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
-                    registration.replace("0123456789abcdef", "ffffffffffffffff")
-                )
-        ).andExpect(status().isForbidden());
+                    registration.replace("0123456789abcdef", "ffffffffffffffff"))).andExpect(status().isForbidden());
         mvc.perform(
             post("/api/public/register")
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue())
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(registration)
-        ).andExpect(status().isOk());
+                .content(registration)).andExpect(status().isOk());
         mvc.perform(get(path)).andExpect(
-            jsonPath("$.data.registrationAvailable").value(false)
-        );
+            jsonPath("$.data.registrationAvailable").value(false));
         mvc.perform(
             post("/api/public/register")
                 .cookie(token)
@@ -74,24 +68,20 @@ class AdminSetupTest {
                 .content(
                     """
                     {"username":"second-owner","password":"local-setup-password"}
-                    """
-                )
-        ).andExpect(status().isOk());
+                    """)).andExpect(status().isOk());
         mvc.perform(
             post("/api/login")
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue())
                 .param("username", "first-owner")
-                .param("password", "local-setup-password")
-        ).andExpect(status().isNoContent());
+                .param("password", "local-setup-password")).andExpect(status().isNoContent());
         MockHttpSession ordinary = (MockHttpSession) mvc
             .perform(
                 post("/api/login")
                     .cookie(token)
                     .header("X-XSRF-TOKEN", token.getValue())
                     .param("username", "second-owner")
-                    .param("password", "local-setup-password")
-            )
+                    .param("password", "local-setup-password"))
             .andExpect(status().isNoContent())
             .andReturn()
             .getRequest()
@@ -101,7 +91,6 @@ class AdminSetupTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.administrator").value(false));
         mvc.perform(get("/api/admin/me").session(ordinary)).andExpect(
-            status().isForbidden()
-        );
+            status().isForbidden());
     }
 }

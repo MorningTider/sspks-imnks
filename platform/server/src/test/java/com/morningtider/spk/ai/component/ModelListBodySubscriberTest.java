@@ -27,17 +27,14 @@ class ModelListBodySubscriberTest {
                 public void cancel() {
                     cancelled.set(true);
                 }
-            }
-        );
+            });
         subscriber.onNext(
-            List.of(ByteBuffer.allocate(ModelListBodySubscriber.MAX_BYTES))
-        );
+            List.of(ByteBuffer.allocate(ModelListBodySubscriber.MAX_BYTES)));
         subscriber.onNext(List.of(ByteBuffer.wrap(new byte[] { 1 })));
         assertTrue(cancelled.get());
         CompletionException failure = assertThrows(
             CompletionException.class,
-            () -> subscriber.getBody().toCompletableFuture().join()
-        );
+            () -> subscriber.getBody().toCompletableFuture().join());
         assertInstanceOf(IOException.class, failure.getCause());
     }
 }

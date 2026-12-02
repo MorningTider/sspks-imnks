@@ -33,9 +33,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return ResponseEntity.status(exception.getStatus()).body(
             ResultUtils.failure(
                 exception.getErrorCode(),
-                exception.getMessage()
-            )
-        );
+                exception.getMessage()));
     }
 
     /**
@@ -47,10 +45,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     public ResponseEntity<Result<Void>> handleAccessDenied() {
         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(
             ResultUtils.failure(
-                PlatformErrorCode.ACCESS_DENIED.getCode(),
-                PlatformErrorCode.ACCESS_DENIED.getMessage()
-            )
-        );
+                CommonErrorCode.ACCESS_DENIED.getCode(),
+                CommonErrorCode.ACCESS_DENIED.getMessage()));
     }
 
     /**
@@ -81,8 +77,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             ResultUtils.failure(Integer.toString(status.value()), message),
             headers,
             status,
-            request
-        );
+            request);
     }
 
     /**
@@ -100,10 +95,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             "处理 {} 请求失败，异常类型 {}，堆栈 {}",
             request.getMethod(),
             exception.getClass().getName(),
-            exception.getStackTrace()
-        );
+            exception.getStackTrace());
         return ResponseEntity.internalServerError().body(
-            ResultUtils.failure(PlatformErrorCode.INTERNAL_ERROR.getCode(), PlatformErrorCode.INTERNAL_ERROR.getMessage())
-        );
+            ResultUtils.failure(CommonErrorCode.INTERNAL_ERROR.getCode(), CommonErrorCode.INTERNAL_ERROR.getMessage()));
     }
 }

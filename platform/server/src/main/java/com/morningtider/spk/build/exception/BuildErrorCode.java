@@ -1,0 +1,36 @@
+package com.morningtider.spk.build.exception;
+
+import com.morningtider.spk.common.component.ServiceCode;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import org.springframework.http.HttpStatus;
+
+/**
+ * 构建任务模块的业务错误码。
+ */
+@Getter
+@AllArgsConstructor
+public enum BuildErrorCode implements ServiceCode {
+    BUILD_INPUT(
+        "0040001",
+        HttpStatus.BAD_REQUEST,
+        "请提供已保存的项目、完整提交和固定镜像摘要"),
+    BUILD_CANDIDATE_CHANGED(
+        "0040002",
+        HttpStatus.CONFLICT,
+        "项目候选已变化或尚未检测"),
+    BUILD_LEASE_LOST("0040003", HttpStatus.CONFLICT, "构建任务租约已失效"),
+    BUILD_TASK_NOT_FOUND("0040004", HttpStatus.NOT_FOUND, "构建任务不存在"),
+    BUILD_RETRY_CONFLICT(
+        "0040005",
+        HttpStatus.CONFLICT,
+        "只有失败、超时或已取消的构建任务可以重试"),
+    BUILD_CANCEL_CONFLICT(
+        "0040006",
+        HttpStatus.CONFLICT,
+        "只能取消尚未领取的构建任务");
+
+    private final String code;
+    private final HttpStatus status;
+    private final String message;
+}

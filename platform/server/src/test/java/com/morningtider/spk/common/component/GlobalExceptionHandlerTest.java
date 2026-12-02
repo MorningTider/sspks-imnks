@@ -6,6 +6,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
+import com.morningtider.spk.artifact.exception.ArtifactException;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.test.web.servlet.MockMvc;
@@ -17,8 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
 class GlobalExceptionHandlerTest {
 
     private final MockMvc mvc = MockMvcBuilders.standaloneSetup(
-        new ErrorController()
-    )
+        new ErrorController())
         .setControllerAdvice(new GlobalExceptionHandler())
         .build();
 
@@ -54,7 +55,7 @@ class GlobalExceptionHandlerTest {
 
         @GetMapping("/business")
         public void business() {
-            throw new ServiceException(PlatformErrorCode.SPK_NOT_FOUND);
+            throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
         }
 
         @GetMapping("/required")

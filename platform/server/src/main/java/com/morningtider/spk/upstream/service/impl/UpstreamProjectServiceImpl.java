@@ -1,7 +1,6 @@
 package com.morningtider.spk.upstream.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.morningtider.spk.common.component.PlatformErrorCode;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
@@ -10,6 +9,8 @@ import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.entity.UpstreamFailureDo;
 import com.morningtider.spk.upstream.entity.UpstreamObservationDo;
 import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamFailureMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamObservationMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
@@ -45,9 +46,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             .selectList(
                 Wrappers.<UpstreamProjectDo>lambdaQuery().orderByAsc(
                     UpstreamProjectDo::getName,
-                    UpstreamProjectDo::getId
-                )
-            )
+                    UpstreamProjectDo::getId))
             .stream()
             .map(this::toDto)
             .toList();
@@ -56,15 +55,15 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     @Override
     public synchronized UpstreamProjectDto save(
         String id,
-        UpstreamProjectDto draft
-    ) {
+        UpstreamProjectDto draft) {
         String name = clean(draft.name());
         String repository = clean(draft.repository());
         String source = clean(draft.source());
         String ref = clean(draft.refName());
         String branch = clean(draft.fallbackBranch());
         if (name.isEmpty() || name.length() > 120) {
-            throw new ServiceException(PlatformErrorCode.UPSTREAM_PROJECT_NAME);
+            throw new UpstreamException(
+                UpstreamErrorCode.UPSTREAM_PROJECT_NAME);
         }
         versions.validate(repository, source, ref, branch);
         UpstreamProjectDo project = new UpstreamProjectDo();
@@ -77,9 +76,8 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         if (id == null) {
             projects.insert(project);
         } else if (projects.updateById(project) != 1) {
-            throw new ServiceException(
-                PlatformErrorCode.UPSTREAM_PROJECT_NOT_FOUND
-            );
+            throw new UpstreamException(
+                UpstreamErrorCode.UPSTREAM_PROJECT_NOT_FOUND);
         }
         return toDto(project);
     }
@@ -96,8 +94,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 project.getRepository(),
                 project.getSource(),
                 project.getRefName(),
-                project.getFallbackBranch()
-            );
+                project.getFallbackBranch());
         } catch (ServiceException exception) {
             recordFailure(id, exception);
             throw exception;
@@ -114,8 +111,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         UpstreamObservationDo observation = observations.selectById(id);
         if (
             observation == null ||
-            !configurationOf(project).equals(observation.getConfiguration())
-        ) {
+            !configurationOf(project).equals(observation.getConfiguration())) {
             return null;
         }
         UpstreamCandidateDto candidate = new UpstreamCandidateDto(
@@ -125,14 +121,12 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 : observation.getRefName(),
             observation.getCommitSha().isEmpty()
                 ? null
-                : observation.getCommitSha()
-        );
+                : observation.getCommitSha());
         return new UpstreamCheckDto(
             candidate,
             null,
             observation.getCheckedAt(),
-            project.getRepository()
-        );
+            project.getRepository());
     }
 
     /**
@@ -147,19 +141,15 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                     .eq(UpstreamFailureDo::getProjectId, id)
                     .orderByDesc(
                         UpstreamFailureDo::getOccurredAt,
-                        UpstreamFailureDo::getId
-                    )
-                    .last("LIMIT 20")
-            )
+                        UpstreamFailureDo::getId)
+                    .last("LIMIT 20"))
             .stream()
             .map(failure ->
                 new UpstreamFailureDto(
                     failure.getId(),
                     failure.getErrorCode(),
                     failure.getMessage(),
-                    Instant.ofEpochMilli(failure.getOccurredAt()).toString()
-                )
-            )
+                    Instant.ofEpochMilli(failure.getOccurredAt()).toString()))
             .toList();
     }
 
@@ -176,9 +166,8 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     private UpstreamProjectDo findProject(String id) {
         UpstreamProjectDo project = projects.selectById(id);
         if (project == null) {
-            throw new ServiceException(
-                PlatformErrorCode.UPSTREAM_PROJECT_NOT_FOUND
-            );
+            throw new UpstreamException(
+                UpstreamErrorCode.UPSTREAM_PROJECT_NOT_FOUND);
         }
         return project;
     }
@@ -188,17 +177,14 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
      */
     private synchronized UpstreamCheckDto observe(
         UpstreamProjectDo project,
-        UpstreamCandidateDto candidate
-    ) {
+        UpstreamCandidateDto candidate) {
         if (!project.equals(projects.selectById(project.getId()))) {
-            throw new ServiceException(
-                PlatformErrorCode.UPSTREAM_PROJECT_CHANGED
-            );
+            throw new UpstreamException(
+                UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
         }
         String configuration = configurationOf(project);
         UpstreamObservationDo previous = observations.selectById(
-            project.getId()
-        );
+            project.getId());
         String change = classify(candidate, previous, configuration);
         UpstreamObservationDo next = new UpstreamObservationDo();
         next.setId(project.getId());
@@ -206,8 +192,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         next.setSource(candidate.source());
         next.setRefName(candidate.ref() == null ? "" : candidate.ref());
         next.setCommitSha(
-            candidate.commitSha() == null ? "" : candidate.commitSha()
-        );
+            candidate.commitSha() == null ? "" : candidate.commitSha());
         next.setCheckedAt(Instant.now().toString());
         if (previous == null) {
             observations.insert(next);
@@ -238,8 +223,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             project.getRepository(),
             project.getSource(),
             project.getRefName(),
-            project.getFallbackBranch()
-        );
+            project.getFallbackBranch());
     }
 
     private String clean(String value) {
@@ -253,7 +237,6 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             project.getRepository(),
             project.getSource(),
             project.getRefName(),
-            project.getFallbackBranch()
-        );
+            project.getFallbackBranch());
     }
 }

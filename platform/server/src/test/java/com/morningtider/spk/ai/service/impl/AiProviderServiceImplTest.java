@@ -28,27 +28,22 @@ class AiProviderServiceImplTest {
     void checksModelListWithoutMakingExternalRequests(
         int status,
         String responseBody,
-        String expected
-    ) throws Exception {
+        String expected) throws Exception {
         AiProviderServiceImpl service = new AiProviderServiceImpl();
         ReflectionTestUtils.setField(
             service,
             "objectMapper",
-            new ObjectMapper()
-        );
+            new ObjectMapper());
         byte[] payload = responseBody.getBytes(StandardCharsets.UTF_8);
         if ("error".equals(expected)) {
             assertThrows(ServiceException.class, () ->
-                service.parseModelList(status, payload, "fixture-model")
-            );
+                service.parseModelList(status, payload, "fixture-model"));
         } else {
             assertEquals(
                 new AiConnectivityDto(
                     "fixture-model",
-                    Boolean.parseBoolean(expected)
-                ),
-                service.parseModelList(status, payload, "fixture-model")
-            );
+                    Boolean.parseBoolean(expected)),
+                service.parseModelList(status, payload, "fixture-model"));
         }
     }
 
@@ -57,8 +52,7 @@ class AiProviderServiceImplTest {
         CompletableFuture<HttpResponse<byte[]>> exchange =
             new CompletableFuture<>();
         ServiceException error = assertThrows(ServiceException.class, () ->
-            AiProviderServiceImpl.awaitResponse(exchange, Duration.ofMillis(1))
-        );
+            AiProviderServiceImpl.awaitResponse(exchange, Duration.ofMillis(1)));
         assertEquals("0050009", error.getErrorCode());
         assertTrue(exchange.isCancelled());
     }

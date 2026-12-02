@@ -7,5 +7,4 @@ public record SpkPublicationEventDto(
     String previousState,
     String newState,
     String actor,
-    String occurredAt
-) {}
+    String occurredAt) {}

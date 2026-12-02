@@ -8,8 +8,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 public record AdminPasswordRequest(
     @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     String currentPassword,
-    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) String newPassword
-) {
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) String newPassword) {
     @Override
     public String toString() {
         return "AdminPasswordRequest";

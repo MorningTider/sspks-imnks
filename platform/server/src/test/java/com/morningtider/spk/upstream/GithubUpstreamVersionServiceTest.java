@@ -34,8 +34,7 @@ class GithubUpstreamVersionServiceTest {
     @BeforeEach
     void setUp() {
         RestClient.Builder client = RestClient.builder().baseUrl(
-            "https://api.github.com"
-        );
+            "https://api.github.com");
         upstream = MockRestServiceServer.bindTo(client).build();
         service = new GithubUpstreamVersionService();
         ReflectionTestUtils.setField(service, "client", client.build());
@@ -51,9 +50,7 @@ class GithubUpstreamVersionServiceTest {
                   {"name":"untrusted.spk","size":1024,"browser_download_url":"https://github.com.example.net/demo.spk"}
                 ]}
                 """,
-                MediaType.APPLICATION_JSON
-            )
-        );
+                MediaType.APPLICATION_JSON));
         upstream
             .expect(requestTo(API + "/git/ref/tags/v1.0.0"))
             .andRespond(
@@ -61,9 +58,7 @@ class GithubUpstreamVersionServiceTest {
                     "{\"object\":{\"type\":\"commit\",\"sha\":\"" +
                         SHA +
                         "\"}}",
-                    MediaType.APPLICATION_JSON
-                )
-            );
+                    MediaType.APPLICATION_JSON));
         UpstreamCandidateDto release = service.preview(REPO, "RELEASE", "", "");
         assertEquals(SHA, release.commitSha());
         assertEquals(
@@ -72,11 +67,8 @@ class GithubUpstreamVersionServiceTest {
                     "demo.spk",
                     1024,
                     "sha256:demo",
-                    "https://github.com/example/demo/releases/download/v1.0.0/demo.spk"
-                )
-            ),
-            release.assets()
-        );
+                    "https://github.com/example/demo/releases/download/v1.0.0/demo.spk")),
+            release.assets());
         upstream.verify();
     }
 
@@ -93,8 +85,7 @@ class GithubUpstreamVersionServiceTest {
             .andRespond(withTooManyRequests());
         assertNull(service.preview(REPO, "RELEASE", "", "").commitSha());
         ServiceException error = assertThrows(ServiceException.class, () ->
-            service.preview(REPO, "RELEASE", "", "")
-        );
+            service.preview(REPO, "RELEASE", "", ""));
         assertEquals("0030003", error.getErrorCode());
         upstream.verify();
     }
@@ -107,22 +98,17 @@ class GithubUpstreamVersionServiceTest {
             .andRespond(
                 withSuccess(
                     gitObject("tag", tagObject),
-                    MediaType.APPLICATION_JSON
-                )
-            );
+                    MediaType.APPLICATION_JSON));
         upstream
             .expect(requestTo(API + "/git/tags/" + tagObject))
             .andRespond(
                 withSuccess(
                     gitObject("commit", SHA),
-                    MediaType.APPLICATION_JSON
-                )
-            );
+                    MediaType.APPLICATION_JSON));
 
         assertEquals(
             new UpstreamCandidateDto("TAG", "v2.0", SHA),
-            service.preview(REPO, "TAG", "v2.0", "")
-        );
+            service.preview(REPO, "TAG", "v2.0", ""));
         upstream.verify();
     }
 
@@ -133,14 +119,11 @@ class GithubUpstreamVersionServiceTest {
             .andRespond(
                 withSuccess(
                     gitObject("commit", SHA),
-                    MediaType.APPLICATION_JSON
-                )
-            );
+                    MediaType.APPLICATION_JSON));
 
         assertEquals(
             new UpstreamCandidateDto("BRANCH", "release/next", SHA),
-            service.preview(REPO, "BRANCH", "release/next", "")
-        );
+            service.preview(REPO, "BRANCH", "release/next", ""));
         upstream.verify();
     }
 
@@ -151,17 +134,14 @@ class GithubUpstreamVersionServiceTest {
                 "https://github.com.example.net/user/repo",
                 "RELEASE",
                 "",
-                ""
-            )
-        );
+                ""));
         assertEquals("0030001", invalid.getErrorCode());
 
         upstream
             .expect(requestTo(API + "/git/ref/heads/missing"))
             .andRespond(withResourceNotFound());
         ServiceException missing = assertThrows(ServiceException.class, () ->
-            service.preview(REPO, "BRANCH", "missing", "")
-        );
+            service.preview(REPO, "BRANCH", "missing", ""));
         assertEquals("0030002", missing.getErrorCode());
         upstream.verify();
     }
@@ -172,16 +152,13 @@ class GithubUpstreamVersionServiceTest {
             .expect(requestTo(API + "/releases/latest"))
             .andRespond(withTooManyRequests().header("Retry-After", "90"));
         assertThrows(ServiceException.class, () ->
-            service.preview(REPO, "RELEASE", "", "")
-        );
+            service.preview(REPO, "RELEASE", "", ""));
         ServiceException error = assertThrows(ServiceException.class, () ->
             service.preview(
                 "https://github.com/example/another",
                 "BRANCH",
                 "main",
-                ""
-            )
-        );
+                ""));
         assertEquals("0030003", error.getErrorCode());
         upstream.verify();
     }
@@ -208,14 +185,11 @@ class GithubUpstreamVersionServiceTest {
             .andRespond(
                 withSuccess(
                     gitObject("commit", SHA),
-                    MediaType.APPLICATION_JSON
-                )
-            );
+                    MediaType.APPLICATION_JSON));
 
         assertEquals(
             new UpstreamCandidateDto("BRANCH", "main", SHA),
-            service.preview(REPO, "FALLBACK", "v3", "main")
-        );
+            service.preview(REPO, "FALLBACK", "v3", "main"));
         upstream.verify();
     }
 
@@ -226,8 +200,7 @@ class GithubUpstreamVersionServiceTest {
             .andRespond(withTooManyRequests());
 
         ServiceException error = assertThrows(ServiceException.class, () ->
-            service.preview(REPO, "FALLBACK", "v3", "main")
-        );
+            service.preview(REPO, "FALLBACK", "v3", "main"));
         assertEquals("0030003", error.getErrorCode());
         upstream.verify();
     }

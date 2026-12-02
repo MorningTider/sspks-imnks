@@ -28,8 +28,7 @@ public class FileDownloadResponse {
             , String sha256) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentDisposition(
-            ContentDisposition.attachment().filename(filename).build()
-        );
+            ContentDisposition.attachment().filename(filename).build());
         return ResponseEntity.ok()
             .headers(headers)
             .contentType(MediaType.APPLICATION_OCTET_STREAM)

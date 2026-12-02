@@ -2,9 +2,10 @@ package com.morningtider.spk.source.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.morningtider.spk.common.component.PlatformErrorCode;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.source.dto.ExternalPackageDto;
+import com.morningtider.spk.source.exception.ExternalSourceErrorCode;
+import com.morningtider.spk.source.exception.ExternalSourceException;
 import com.morningtider.spk.source.service.ExternalCatalogService;
 import jakarta.annotation.Resource;
 import java.io.IOException;
@@ -38,8 +39,7 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
             if (
                 packages == null ||
                 !packages.isArray() ||
-                packages.size() > MAX_PACKAGES
-            ) {
+                packages.size() > MAX_PACKAGES) {
                 throw invalid();
             }
 
@@ -72,8 +72,7 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
             link == null ||
             (entry.hasNonNull("size") && size == null) ||
             (entry.hasNonNull("md5") &&
-                (md5 == null || !md5.matches("[0-9a-fA-F]{32}")))
-        ) {
+                (md5 == null || !md5.matches("[0-9a-fA-F]{32}")))) {
             throw invalid();
         }
         URI url = URI.create(link);
@@ -82,8 +81,7 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
             url.getUserInfo() != null ||
             url.getFragment() != null ||
             (!"https".equalsIgnoreCase(url.getScheme()) &&
-                !"http".equalsIgnoreCase(url.getScheme()))
-        ) {
+                !"http".equalsIgnoreCase(url.getScheme()))) {
             throw invalid();
         }
         return new ExternalPackageDto(
@@ -92,8 +90,7 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
             displayName == null ? packageId : displayName,
             url.toASCIIString(),
             size,
-            md5
-        );
+            md5);
     }
 
     private String text(JsonNode entry, String field, int maxLength) {
@@ -106,6 +103,7 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
     }
 
     private ServiceException invalid() {
-        return new ServiceException(PlatformErrorCode.EXTERNAL_CATALOG_INVALID);
+        return new ExternalSourceException(
+            ExternalSourceErrorCode.EXTERNAL_CATALOG_INVALID);
     }
 }

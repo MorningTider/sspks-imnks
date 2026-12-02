@@ -9,10 +9,10 @@ import com.morningtider.spk.ai.dto.AiConnectivityDto;
 import com.morningtider.spk.ai.dto.AiProviderDto;
 import com.morningtider.spk.ai.dto.AiProviderSettingsDto;
 import com.morningtider.spk.ai.entity.AiProviderDo;
+import com.morningtider.spk.ai.exception.AiErrorCode;
+import com.morningtider.spk.ai.exception.AiException;
 import com.morningtider.spk.ai.mapper.AiProviderMapper;
 import com.morningtider.spk.ai.service.AiProviderService;
-import com.morningtider.spk.common.component.PlatformErrorCode;
-import com.morningtider.spk.common.component.ServiceException;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.net.URI;
@@ -57,21 +57,20 @@ public class AiProviderServiceImpl implements AiProviderService {
     public AiConnectivityDto check(String name) {
         AiProviderDo provider = aiProviderMapper.selectById(name);
         if (provider == null) {
-            throw new ServiceException(PlatformErrorCode.AI_PROVIDER_NOT_FOUND);
+            throw new AiException(AiErrorCode.AI_PROVIDER_NOT_FOUND);
         }
         if (!provider.getEnabled()) {
-            throw new ServiceException(PlatformErrorCode.AI_PROVIDER_DISABLED);
+            throw new AiException(AiErrorCode.AI_PROVIDER_DISABLED);
         }
         URI base = parseBaseUrl(provider.getBaseUrl());
         String model = provider.getModel();
         Duration timeout = Duration.ofSeconds(provider.getTimeoutSeconds());
         if (provider.getEncryptedKey() == null) {
-            throw new ServiceException(PlatformErrorCode.AI_CREDENTIAL_MISSING);
+            throw new AiException(AiErrorCode.AI_CREDENTIAL_MISSING);
         }
         String key = decrypt(provider.getEncryptedKey());
         HttpRequest request = HttpRequest.newBuilder(
-            URI.create(base.toASCIIString().replaceAll("/+$", "") + "/models")
-        )
+            URI.create(base.toASCIIString().replaceAll("/+$", "") + "/models"))
             .timeout(timeout)
             .header("Authorization", "Bearer " + key)
             .header("Accept", "application/json")
@@ -79,72 +78,54 @@ public class AiProviderServiceImpl implements AiProviderService {
             .build();
         CompletableFuture<HttpResponse<byte[]>> exchange = client.sendAsync(
             request,
-            responseInfo -> new ModelListBodySubscriber()
-        );
+            responseInfo -> new ModelListBodySubscriber());
         try {
             HttpResponse<byte[]> response = awaitResponse(exchange, timeout);
             return parseModelList(
                 response.statusCode(),
                 response.body(),
-                model
-            );
+                model);
         } catch (IOException exception) {
-            throw new ServiceException(
-                PlatformErrorCode.AI_PROVIDER_UNAVAILABLE
-            );
+            throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
         }
     }
 
     static HttpResponse<byte[]> awaitResponse(
         CompletableFuture<HttpResponse<byte[]>> exchange,
-        Duration timeout
-    ) {
+        Duration timeout) {
         try {
             return exchange.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException exception) {
             exchange.cancel(true);
-            throw new ServiceException(PlatformErrorCode.AI_PROVIDER_TIMEOUT);
+            throw new AiException(AiErrorCode.AI_PROVIDER_TIMEOUT);
         } catch (InterruptedException exception) {
             exchange.cancel(true);
             Thread.currentThread().interrupt();
-            throw new ServiceException(
-                PlatformErrorCode.AI_PROVIDER_UNAVAILABLE
-            );
+            throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
         } catch (ExecutionException exception) {
             if (exception.getCause() instanceof HttpTimeoutException) {
-                throw new ServiceException(
-                    PlatformErrorCode.AI_PROVIDER_TIMEOUT
-                );
+                throw new AiException(AiErrorCode.AI_PROVIDER_TIMEOUT);
             }
-            throw new ServiceException(
-                PlatformErrorCode.AI_PROVIDER_UNAVAILABLE
-            );
+            throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
         }
     }
 
     AiConnectivityDto parseModelList(
         int status,
         byte[] payload,
-        String model
-    ) throws IOException {
+        String model) throws IOException {
         if (
-            status != 200 || payload.length > ModelListBodySubscriber.MAX_BYTES
-        ) {
-            throw new ServiceException(
-                PlatformErrorCode.AI_PROVIDER_UNAVAILABLE
-            );
+            status != 200 || payload.length > ModelListBodySubscriber.MAX_BYTES) {
+            throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
         }
         JsonNode body = objectMapper.readTree(payload);
         JsonNode models = body == null ? null : body.path("data");
         if (models == null || !models.isArray()) {
-            throw new ServiceException(
-                PlatformErrorCode.AI_PROVIDER_UNAVAILABLE
-            );
+            throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
         }
         boolean available = StreamSupport.stream(
             models.spliterator(),
-            false
-        ).anyMatch(item -> model.equals(item.path("id").asText()));
+            false).anyMatch(item -> model.equals(item.path("id").asText()));
         return new AiConnectivityDto(model, available);
     }
 
@@ -153,9 +134,7 @@ public class AiProviderServiceImpl implements AiProviderService {
         return aiProviderMapper
             .selectList(
                 Wrappers.lambdaQuery(AiProviderDo.class).orderByAsc(
-                    AiProviderDo::getName
-                )
-            )
+                    AiProviderDo::getName))
             .stream()
             .map(this::toDto)
             .toList();
@@ -177,9 +156,8 @@ public class AiProviderServiceImpl implements AiProviderService {
             timeout < 1 ||
             timeout > 30 ||
             settings.enabled() == null ||
-            (key != null && !key.matches("[!-~]{1,1024}"))
-        ) {
-            throw new ServiceException(PlatformErrorCode.AI_PROVIDER_CONFIG);
+            (key != null && !key.matches("[!-~]{1,1024}"))) {
+            throw new AiException(AiErrorCode.AI_PROVIDER_CONFIG);
         }
         String url = base.toASCIIString().replaceAll("/+$", "");
         AiProviderDo previous = aiProviderMapper.selectById(name);
@@ -187,9 +165,8 @@ public class AiProviderServiceImpl implements AiProviderService {
             previous != null &&
             previous.getEncryptedKey() != null &&
             key == null &&
-            !url.equals(previous.getBaseUrl())
-        ) {
-            throw new ServiceException(PlatformErrorCode.AI_ENDPOINT_CHANGED);
+            !url.equals(previous.getBaseUrl())) {
+            throw new AiException(AiErrorCode.AI_ENDPOINT_CHANGED);
         }
         AiProviderDo provider = new AiProviderDo();
         provider.setName(name);
@@ -202,8 +179,7 @@ public class AiProviderServiceImpl implements AiProviderService {
                 ? previous == null
                     ? null
                     : previous.getEncryptedKey()
-                : encryptor().encrypt(key)
-        );
+                : encryptor().encrypt(key));
         if (previous == null) {
             insertProvider(provider);
         } else {
@@ -219,14 +195,13 @@ public class AiProviderServiceImpl implements AiProviderService {
             if (aiProviderMapper.selectById(provider.getName()) == null) {
                 throw exception;
             }
-            throw new ServiceException(PlatformErrorCode.AI_CONFIG_CONFLICT);
+            throw new AiException(AiErrorCode.AI_CONFIG_CONFLICT);
         }
     }
 
     private void updateProvider(AiProviderDo previous, AiProviderDo provider) {
         LambdaUpdateWrapper<AiProviderDo> update = Wrappers.lambdaUpdate(
-            AiProviderDo.class
-        )
+            AiProviderDo.class)
             .eq(AiProviderDo::getName, previous.getName())
             .eq(AiProviderDo::getBaseUrl, previous.getBaseUrl())
             .eq(AiProviderDo::getModel, previous.getModel())
@@ -242,11 +217,10 @@ public class AiProviderServiceImpl implements AiProviderService {
         } else {
             update.eq(
                 AiProviderDo::getEncryptedKey,
-                previous.getEncryptedKey()
-            );
+                previous.getEncryptedKey());
         }
         if (aiProviderMapper.update(update) == 0) {
-            throw new ServiceException(PlatformErrorCode.AI_CONFIG_CONFLICT);
+            throw new AiException(AiErrorCode.AI_CONFIG_CONFLICT);
         }
     }
 
@@ -260,14 +234,13 @@ public class AiProviderServiceImpl implements AiProviderService {
                 uri.getHost() != null &&
                 uri.getUserInfo() == null &&
                 uri.getQuery() == null &&
-                uri.getFragment() == null
-            ) {
+                uri.getFragment() == null) {
                 return uri;
             }
         } catch (IllegalArgumentException exception) {
-            throw new ServiceException(PlatformErrorCode.AI_PROVIDER_CONFIG);
+            throw new AiException(AiErrorCode.AI_PROVIDER_CONFIG);
         }
-        throw new ServiceException(PlatformErrorCode.AI_PROVIDER_CONFIG);
+        throw new AiException(AiErrorCode.AI_PROVIDER_CONFIG);
     }
 
     private AiProviderDto toDto(AiProviderDo provider) {
@@ -277,21 +250,20 @@ public class AiProviderServiceImpl implements AiProviderService {
             provider.getBaseUrl(),
             provider.getTimeoutSeconds(),
             provider.getEnabled(),
-            provider.getEncryptedKey() != null
-        );
+            provider.getEncryptedKey() != null);
     }
 
     private String decrypt(String encryptedKey) {
         try {
             return encryptor().decrypt(encryptedKey);
         } catch (IllegalStateException exception) {
-            throw new ServiceException(PlatformErrorCode.AI_SECRET_UNAVAILABLE);
+            throw new AiException(AiErrorCode.AI_SECRET_UNAVAILABLE);
         }
     }
 
     private TextEncryptor encryptor() {
         if (!masterKey.matches("[0-9a-f]{64}")) {
-            throw new ServiceException(PlatformErrorCode.AI_SECRET_UNAVAILABLE);
+            throw new AiException(AiErrorCode.AI_SECRET_UNAVAILABLE);
         }
         return Encryptors.delux(masterKey, "bf02b1cb7a39dc35");
     }

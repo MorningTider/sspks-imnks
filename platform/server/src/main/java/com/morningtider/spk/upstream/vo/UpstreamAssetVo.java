@@ -9,8 +9,7 @@ public record UpstreamAssetVo(
     String name,
     long size,
     String digest,
-    String downloadUrl
-) {
+    String downloadUrl) {
     /**
      * 转换发行附件。
      *
@@ -22,7 +21,6 @@ public record UpstreamAssetVo(
             asset.name(),
             asset.size(),
             asset.digest(),
-            asset.downloadUrl()
-        );
+            asset.downloadUrl());
     }
 }

@@ -16,8 +16,7 @@ public interface AdminAccountService extends UserDetailsService {
     void changePassword(
         String username,
         String currentPassword,
-        String newPassword
-    );
+        String newPassword);
 
     /**
      * 获取首次注册是否开放。

@@ -41,8 +41,7 @@ public class UpstreamProjectController {
     @GetMapping
     public Result<List<UpstreamProjectVo>> list() {
         return ResultUtils.success(
-            projects.list().stream().map(UpstreamProjectVo::from).toList()
-        );
+            projects.list().stream().map(UpstreamProjectVo::from).toList());
     }
 
     /**
@@ -53,11 +52,9 @@ public class UpstreamProjectController {
      */
     @PostMapping
     public Result<UpstreamProjectVo> create(
-        @RequestBody UpstreamProjectVo draft
-    ) {
+        @RequestBody UpstreamProjectVo draft) {
         return ResultUtils.success(
-            UpstreamProjectVo.from(projects.save(null, draft.toDraft()))
-        );
+            UpstreamProjectVo.from(projects.save(null, draft.toDraft())));
     }
 
     /**
@@ -83,8 +80,7 @@ public class UpstreamProjectController {
     @PostMapping("/{id}/candidate")
     public Result<UpstreamCandidateVo> candidate(@PathVariable String id) {
         return ResultUtils.success(
-            UpstreamCandidateVo.from(projects.check(id))
-        );
+            UpstreamCandidateVo.from(projects.check(id)));
     }
 
     /**
@@ -95,12 +91,10 @@ public class UpstreamProjectController {
      */
     @GetMapping("/{id}/candidate")
     public Result<UpstreamCandidateVo> latestCandidate(
-        @PathVariable String id
-    ) {
+        @PathVariable String id) {
         UpstreamCheckDto result = projects.latestCheck(id);
         return ResultUtils.success(
-            result == null ? null : UpstreamCandidateVo.from(result)
-        );
+            result == null ? null : UpstreamCandidateVo.from(result));
     }
 
     /**
@@ -116,8 +110,7 @@ public class UpstreamProjectController {
                 .recentFailures(id)
                 .stream()
                 .map(UpstreamFailureVo::from)
-                .toList()
-        );
+                .toList());
     }
 
     /**

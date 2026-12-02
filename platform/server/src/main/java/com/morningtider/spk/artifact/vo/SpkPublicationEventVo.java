@@ -9,8 +9,7 @@ public record SpkPublicationEventVo(
     String previousState,
     String newState,
     String actor,
-    String occurredAt
-) {
+    String occurredAt) {
     /**
      * 转换单条审计记录。
      *
@@ -22,7 +21,6 @@ public record SpkPublicationEventVo(
             event.previousState(),
             event.newState(),
             event.actor(),
-            event.occurredAt()
-        );
+            event.occurredAt());
     }
 }

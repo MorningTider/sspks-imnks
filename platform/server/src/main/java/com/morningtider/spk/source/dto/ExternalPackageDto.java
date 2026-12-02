@@ -9,5 +9,4 @@ public record ExternalPackageDto(
     String displayName,
     String downloadUrl,
     Long size,
-    String md5
-) {}
+    String md5) {}

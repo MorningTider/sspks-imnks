@@ -15,8 +15,7 @@ public record BuildTaskDto(
     String image,
     String state,
     String queuedAt,
-    String artifactId
-) {
+    String artifactId) {
     /**
      * 读取任务持久化字段。
      *
@@ -34,7 +33,6 @@ public record BuildTaskDto(
             task.getImage(),
             task.getState(),
             task.getQueuedAt(),
-            task.getArtifactId()
-        );
+            task.getArtifactId());
     }
 }

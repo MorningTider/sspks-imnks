@@ -41,8 +41,7 @@ public class AuthController {
     @GetMapping("/public/csrf")
     public Result<CsrfTokenVo> csrf(CsrfToken token) {
         return ResultUtils.success(
-            new CsrfTokenVo(token.getToken(), token.getHeaderName())
-        );
+            new CsrfTokenVo(token.getToken(), token.getHeaderName()));
     }
 
     /**
@@ -68,11 +67,9 @@ public class AuthController {
             .getAuthorities()
             .stream()
             .anyMatch(authority ->
-                "ROLE_ADMIN".equals(authority.getAuthority())
-            );
+                "ROLE_ADMIN".equals(authority.getAuthority()));
         return ResultUtils.success(
-            new AccountSessionVo(identity.getName(), administrator)
-        );
+            new AccountSessionVo(identity.getName(), administrator));
     }
 
     /**
@@ -104,8 +101,7 @@ public class AuthController {
     @GetMapping("/public/admin-setup")
     public Result<AdminSetupVo> setup() {
         return ResultUtils.success(
-            new AdminSetupVo(adminAccountService.registrationAvailable())
-        );
+            new AdminSetupVo(adminAccountService.registrationAvailable()));
     }
 
     /**
@@ -116,13 +112,11 @@ public class AuthController {
      */
     @PostMapping("/public/register")
     public Result<Void> register(
-        @RequestBody AccountRegistrationRequest request
-    ) {
+        @RequestBody AccountRegistrationRequest request) {
         adminAccountService.register(
             request.username(),
             request.password(),
-            request.token()
-        );
+            request.token());
         return ResultUtils.success(null);
     }
 }

@@ -7,5 +7,4 @@ public record UpstreamAssetDto(
     String name,
     long size,
     String digest,
-    String downloadUrl
-) {}
+    String downloadUrl) {}

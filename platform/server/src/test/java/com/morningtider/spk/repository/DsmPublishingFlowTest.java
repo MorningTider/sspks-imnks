@@ -74,15 +74,13 @@ import org.springframework.web.client.RestClient;
         "platform.repository-base-url=https://spk.example",
         "SPK_WORKER_PASSWORD=" +
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    }
-)
+    })
 @AutoConfigureMockMvc
 @TestExecutionListeners(DependencyInjectionTestExecutionListener.class)
 class DsmPublishingFlowTest {
 
     private static final byte[] ICON = Base64.getDecoder().decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAmUlEQVR4nO3QMREAIBDAsNeAOSTgXwHIyECH7L3OOvv+bHSA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AHaAwJx8aUlCh4YAAAAAElFTkSuQmCC"
-    );
+        "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAmUlEQVR4nO3QMREAIBDAsNeAOSTgXwHIyECH7L3OOvv+bHSA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AHaAwJx8aUlCh4YAAAAAElFTkSuQmCC");
 
     @TempDir
     static Path directory;
@@ -118,11 +116,9 @@ class DsmPublishingFlowTest {
     static void configureStorage(DynamicPropertyRegistry registry) {
         registry.add(
             "spring.datasource.url",
-            () -> "jdbc:sqlite:" + directory.resolve("test.db")
-        );
+            () -> "jdbc:sqlite:" + directory.resolve("test.db"));
         registry.add("platform.storage", () ->
-            directory.resolve("artifacts").toString()
-        );
+            directory.resolve("artifacts").toString());
     }
 
     @Test
@@ -139,61 +135,47 @@ class DsmPublishingFlowTest {
                             "file",
                             "demo.spk",
                             "application/octet-stream",
-                            spk
-                        )
-                    )
+                            spk))
                     .session(session)
                     .cookie(writeToken)
-                    .header("X-XSRF-TOKEN", writeToken.getValue())
-            )
+                    .header("X-XSRF-TOKEN", writeToken.getValue()))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("DRAFT"))
             .andReturn()
             .getResponse();
         JsonNode result = objectMapper.readTree(
-            uploaded.getContentAsByteArray()
-        );
+            uploaded.getContentAsByteArray());
         String id = result.path("data").path("id").asText();
         String download = "/downloads/" + id + ".spk";
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
         mvc.perform(get(download)).andExpect(status().isNotFound());
         mvc.perform(get("/downloads/" + id + "/icon.png")).andExpect(
-            status().isNotFound()
-        );
+            status().isNotFound());
 
         mvc.perform(
             post("/api/admin/packages/" + id + "/publish")
                 .session(session)
                 .cookie(writeToken)
-                .header("X-XSRF-TOKEN", writeToken.getValue())
-        ).andExpect(status().isOk());
+                .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isOk());
         mvc.perform(dsmQuery()).andExpect(
             jsonPath("$.packages[0].link").value(
-                "https://spk.example" + download
-            )
-        );
+                "https://spk.example" + download));
         mvc.perform(dsmQuery()).andExpect(
             jsonPath("$.packages[0].thumbnail[0]").value(
-                "https://spk.example/downloads/" + id + "/icon.png"
-            )
-        );
+                "https://spk.example/downloads/" + id + "/icon.png"));
         mvc.perform(dsmQuery().param("language", "CHS"))
             .andExpect(jsonPath("$.packages[0].dname").value("验收套件"))
             .andExpect(jsonPath("$.packages[0].desc").value("用于群晖验收"));
         mvc.perform(dsmQuery().param("language", "jpn"))
             .andExpect(jsonPath("$.packages[0].dname").value("Acceptance"))
             .andExpect(
-                jsonPath("$.packages[0].desc").value("Install verification")
-            );
+                jsonPath("$.packages[0].desc").value("Install verification"));
         mvc.perform(dsmQuery())
             .andExpect(
-                jsonPath("$.packages[0].maintainer").value("SPK Platform")
-            )
+                jsonPath("$.packages[0].maintainer").value("SPK Platform"))
             .andExpect(
                 jsonPath("$.packages[0].changelog").value(
-                    "Updated &lt;metadata&gt;"
-                )
-            )
+                    "Updated &lt;metadata&gt;"))
             .andExpect(jsonPath("$.packages[0].qinst").value(true))
             .andExpect(jsonPath("$.packages[0].start").value(false))
             .andExpect(jsonPath("$.packages[0].silent_upgrade").value(false));
@@ -202,18 +184,14 @@ class DsmPublishingFlowTest {
             .resolve(id + ".spk.dsm-v1.json");
         assertTrue(Files.isRegularFile(index));
         ObjectNode oldIndex = (ObjectNode) objectMapper.readTree(
-            index.toFile()
-        );
+            index.toFile());
         oldIndex.remove("iconAvailable");
         objectMapper.writeValue(index.toFile(), oldIndex);
         mvc.perform(dsmQuery()).andExpect(
             jsonPath("$.packages[0].thumbnail[0]").value(
-                "https://spk.example/downloads/" + id + "/icon.png"
-            )
-        );
+                "https://spk.example/downloads/" + id + "/icon.png"));
         mvc.perform(dsmQuery()).andExpect(
-            jsonPath("$.packages[0].package").value("demo")
-        );
+            jsonPath("$.packages[0].package").value("demo"));
         mvc.perform(get(download))
             .andExpect(status().isOk())
             .andExpect(content().bytes(spk));
@@ -222,20 +200,17 @@ class DsmPublishingFlowTest {
             .andExpect(content().contentType(MediaType.IMAGE_PNG))
             .andExpect(content().bytes(ICON));
         mvc.perform(get(download).header("Range", "bytes=0-15")).andExpect(
-            status().isPartialContent()
-        );
+            status().isPartialContent());
 
         mvc.perform(
             post("/api/admin/packages/" + id + "/withdraw")
                 .session(session)
                 .cookie(writeToken)
-                .header("X-XSRF-TOKEN", writeToken.getValue())
-        ).andExpect(status().isOk());
+                .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isOk());
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
         mvc.perform(get(download)).andExpect(status().isNotFound());
         mvc.perform(get("/downloads/" + id + "/icon.png")).andExpect(
-            status().isNotFound()
-        );
+            status().isNotFound());
         String history = "/api/admin/packages/" + id + "/publication-history";
         mvc.perform(get(history)).andExpect(status().isUnauthorized());
         mvc.perform(get(history).session(session))
@@ -248,17 +223,13 @@ class DsmPublishingFlowTest {
             jdbcTemplate.queryForObject(
                 "SELECT actor FROM spk_publication_events WHERE artifact_id = ? AND previous_state = 'DRAFT' AND new_state = 'PUBLISHED'",
                 String.class,
-                id
-            )
-        );
+                id));
         assertEquals(
             1,
             jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM spk_publication_events WHERE artifact_id = ? AND previous_state = 'PUBLISHED' AND new_state = 'WITHDRAWN'",
                 Integer.class,
-                id
-            )
-        );
+                id));
     }
 
     @Test
@@ -271,8 +242,7 @@ class DsmPublishingFlowTest {
             post(path + "/missing/candidate")
                 .session(session)
                 .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue())
-        )
+                .header("X-XSRF-TOKEN", token.getValue()))
             .andExpect(status().isNotFound())
             .andExpect(jsonPath("$.errorCode").value("0030006"));
         String original = """
@@ -286,14 +256,11 @@ class DsmPublishingFlowTest {
                     .cookie(token)
                     .header("X-XSRF-TOKEN", token.getValue())
                     .contentType(MediaType.APPLICATION_JSON)
-                    .content(original)
-            )
+                    .content(original))
             .andExpect(status().isOk())
             .andExpect(
                 jsonPath("$.data.fallbackBranch").value(
-                    "codex/bookorbit-custom"
-                )
-            )
+                    "codex/bookorbit-custom"))
             .andReturn()
             .getResponse();
         String id = objectMapper
@@ -310,8 +277,7 @@ class DsmPublishingFlowTest {
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue())
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(updated)
-        )
+                .content(updated))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.refName").value(""));
         mvc.perform(get(path + "/" + id + "/candidate").session(session))
@@ -327,8 +293,7 @@ class DsmPublishingFlowTest {
     private void enqueueBuild(
         String projectId,
         MockHttpSession session,
-        Cookie token
-    ) throws Exception {
+        Cookie token) throws Exception {
         String path = "/api/admin/builds";
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
         String commit = "0123456789abcdef0123456789abcdef01234567";
@@ -345,21 +310,17 @@ class DsmPublishingFlowTest {
                         .cookie(token)
                         .header("X-XSRF-TOKEN", token.getValue())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(request)
-                )
+                        .content(request))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.commitSha").value(commit))
                 .andExpect(
                     jsonPath("$.data.repository").value(
-                        "https://github.com/MorningTider/bookorbit"
-                    )
-                )
+                        "https://github.com/MorningTider/bookorbit"))
                 .andExpect(jsonPath("$.data.state").value("QUEUED"))
                 .andReturn();
             String id = JsonPath.read(
                 result.getResponse().getContentAsString(),
-                "$.data.id"
-            );
+                "$.data.id");
             if (firstId == null) {
                 firstId = id;
             } else {
@@ -375,50 +336,39 @@ class DsmPublishingFlowTest {
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue())
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(request.replace(commit, "b".repeat(40)))
-        )
+                .content(request.replace(commit, "b".repeat(40))))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0040002"));
         String workerPath = "/api/worker/builds";
         String workerPassword = "0123456789abcdef".repeat(4);
         mvc.perform(post(workerPath + "/claim").session(session)).andExpect(
-            status().isUnauthorized()
-        );
+            status().isUnauthorized());
         mvc.perform(
             post(workerPath + "/claim").with(
-                httpBasic("admin", "local-test-password")
-            )
-        ).andExpect(status().isUnauthorized());
+                httpBasic("admin", "local-test-password"))).andExpect(status().isUnauthorized());
         mvc.perform(
-            get(path).with(httpBasic("spk-worker", workerPassword))
-        ).andExpect(status().isUnauthorized());
+            get(path).with(httpBasic("spk-worker", workerPassword))).andExpect(status().isUnauthorized());
         MvcResult claimed = mvc
             .perform(
                 post(workerPath + "/claim").with(
-                    httpBasic("spk-worker", workerPassword)
-                )
-            )
+                    httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.task.id").value(firstId))
             .andExpect(jsonPath("$.data.task.state").value("RUNNING"))
             .andReturn();
         String leaseId = JsonPath.read(
             claimed.getResponse().getContentAsString(),
-            "$.data.leaseId"
-        );
+            "$.data.leaseId");
         mvc.perform(
             post(workerPath + "/claim").with(
-                httpBasic("spk-worker", workerPassword)
-            )
-        )
+                httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data").isEmpty());
         String finish = workerPath + "/" + firstId + "/finish";
         mvc.perform(
             post(finish)
                 .param("leaseId", "invalid")
-                .with(httpBasic("spk-worker", workerPassword))
-        )
+                .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0040003"));
         mvc.perform(
@@ -428,12 +378,9 @@ class DsmPublishingFlowTest {
                         "file",
                         "build.spk",
                         "application/octet-stream",
-                        spk("9.0-1")
-                    )
-                )
+                        spk("9.0-1")))
                 .param("leaseId", leaseId)
-                .with(httpBasic("spk-worker", workerPassword))
-        )
+                .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("SUCCEEDED"))
             .andExpect(jsonPath("$.data.artifactId").isNotEmpty());
@@ -441,38 +388,31 @@ class DsmPublishingFlowTest {
             post(path + "/" + firstId + "/retry")
                 .session(session)
                 .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue())
-        ).andExpect(status().isConflict());
+                .header("X-XSRF-TOKEN", token.getValue())).andExpect(status().isConflict());
         mvc.perform(
             post(path)
                 .session(session)
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue())
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(request.replace(image, "sha256:" + "c".repeat(64)))
-        ).andExpect(status().isOk());
+                .content(request.replace(image, "sha256:" + "c".repeat(64)))).andExpect(status().isOk());
         MvcResult failedClaim = mvc
             .perform(
                 post(workerPath + "/claim").with(
-                    httpBasic("spk-worker", workerPassword)
-                )
-            )
+                    httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andReturn();
         String failedId = JsonPath.read(
             failedClaim.getResponse().getContentAsString(),
-            "$.data.task.id"
-        );
+            "$.data.task.id");
         String failedLease = JsonPath.read(
             failedClaim.getResponse().getContentAsString(),
-            "$.data.leaseId"
-        );
+            "$.data.leaseId");
         mvc.perform(
             post(path + "/" + failedId + "/cancel")
                 .session(session)
                 .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue())
-        )
+                .header("X-XSRF-TOKEN", token.getValue()))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0040006"));
         String failedFinish = workerPath + "/" + failedId + "/finish";
@@ -483,48 +423,39 @@ class DsmPublishingFlowTest {
                         "file",
                         "invalid.spk",
                         "application/octet-stream",
-                        new byte[] { 42 }
-                    )
-                )
+                        new byte[] { 42 }))
                 .param("leaseId", failedLease)
-                .with(httpBasic("spk-worker", workerPassword))
-        )
+                .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.errorCode").value("0010001"));
         mvc.perform(
             post(failedFinish)
                 .param("leaseId", failedLease)
-                .with(httpBasic("spk-worker", workerPassword))
-        )
+                .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("FAILED"));
         mvc.perform(
             post(path + "/" + failedId + "/retry")
                 .session(session)
                 .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue())
-        )
+                .header("X-XSRF-TOKEN", token.getValue()))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("QUEUED"))
             .andExpect(jsonPath("$.data.commitSha").value(commit));
         mvc.perform(
             post(failedFinish)
                 .param("leaseId", failedLease)
-                .with(httpBasic("spk-worker", workerPassword))
-        ).andExpect(status().isConflict());
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isConflict());
         mvc.perform(
             post(path + "/" + failedId + "/cancel")
                 .session(session)
                 .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue())
-        )
+                .header("X-XSRF-TOKEN", token.getValue()))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("CANCELLED"));
         mvc.perform(
             post(workerPath + "/claim").with(
-                httpBasic("spk-worker", workerPassword)
-            )
-        )
+                httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data").isEmpty());
     }
@@ -544,9 +475,7 @@ class DsmPublishingFlowTest {
                 .content(
                     """
                     {"baseUrl":"https://models.example","model":"fixture-model","timeoutSeconds":10,"enabled":true}
-                    """
-                )
-        ).andExpect(status().isOk());
+                    """)).andExpect(status().isOk());
         mvc.perform(get(path).session(login()))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].name").value("Test Provider"))
@@ -558,8 +487,7 @@ class DsmPublishingFlowTest {
             post(path + "/{name}/check", "Test Provider")
                 .session(login())
                 .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue())
-        )
+                .header("X-XSRF-TOKEN", token.getValue()))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0050003"));
         mvc.perform(
@@ -572,9 +500,7 @@ class DsmPublishingFlowTest {
                     """
                     {"baseUrl":"https://models.example","model":"fixture-model","timeoutSeconds":10,
                      "enabled":true,"apiKey":"fixture-credential"}
-                    """
-                )
-        )
+                    """))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.credentialConfigured").value(true))
             .andExpect(jsonPath("$.data.apiKey").doesNotExist());
@@ -592,8 +518,7 @@ class DsmPublishingFlowTest {
                 .cookie(credentialToken)
                 .header("X-XSRF-TOKEN", credentialToken.getValue())
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(edit.replace("models.example", "other.example"))
-        )
+                .content(edit.replace("models.example", "other.example")))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.errorCode").value("0050007"));
         mvc.perform(
@@ -602,22 +527,19 @@ class DsmPublishingFlowTest {
                 .cookie(credentialToken)
                 .header("X-XSRF-TOKEN", credentialToken.getValue())
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(edit)
-        )
+                .content(edit))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.enabled").value(false))
             .andExpect(jsonPath("$.data.model").value("updated-model"))
             .andExpect(jsonPath("$.data.credentialConfigured").value(true));
         assertEquals(
             encrypted,
-            aiProviderMapper.selectById("Test Provider").getEncryptedKey()
-        );
+            aiProviderMapper.selectById("Test Provider").getEncryptedKey());
         mvc.perform(
             post(path + "/{name}/check", "Test Provider")
                 .session(session)
                 .cookie(credentialToken)
-                .header("X-XSRF-TOKEN", credentialToken.getValue())
-        )
+                .header("X-XSRF-TOKEN", credentialToken.getValue()))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0050006"));
     }
@@ -633,8 +555,7 @@ class DsmPublishingFlowTest {
         aiProviderMapper.insert(previous);
 
         AiProviderDo attempted = aiProviderMapper.selectById(
-            previous.getName()
-        );
+            previous.getName());
         attempted.setBaseUrl("https://other.example");
         AiProviderDo updated = aiProviderMapper.selectById(previous.getName());
         updated.setEncryptedKey("ciphertext-fixture");
@@ -645,9 +566,7 @@ class DsmPublishingFlowTest {
                 aiProviderService,
                 "updateProvider",
                 previous,
-                attempted
-            )
-        );
+                attempted));
         assertEquals("0050008", conflict.getErrorCode());
         AiProviderDo stored = aiProviderMapper.selectById(previous.getName());
         assertEquals("https://models.example", stored.getBaseUrl());
@@ -663,9 +582,7 @@ class DsmPublishingFlowTest {
         account.setUsername(username);
         account.setPasswordHash(
             PasswordEncoderFactories.createDelegatingPasswordEncoder().encode(
-                previousPassword
-            )
-        );
+                previousPassword));
         adminAccountMapper.insert(account);
         MockHttpSession session = (MockHttpSession) mvc
             .perform(adminLogin(username, previousPassword))
@@ -684,22 +601,17 @@ class DsmPublishingFlowTest {
                 .content(
                     """
                     {"currentPassword":"previous-test-password","newPassword":"replacement-test-password"}
-                    """
-                )
-        ).andExpect(status().isOk());
+                    """)).andExpect(status().isOk());
         assertEquals(true, session.isInvalid());
         mvc.perform(adminLogin(username, previousPassword)).andExpect(
-            status().isUnauthorized()
-        );
+            status().isUnauthorized());
         mvc.perform(adminLogin(username, newPassword)).andExpect(
-            status().isNoContent()
-        );
+            status().isNoContent());
     }
 
     private MockHttpServletRequestBuilder adminLogin(
         String username,
-        String password
-    ) throws Exception {
+        String password) throws Exception {
         Cookie token = csrfCookie();
         return post("/api/login")
             .cookie(token)
@@ -724,21 +636,16 @@ class DsmPublishingFlowTest {
                         "catalog",
                         "index.json",
                         "application/json",
-                        catalog.getBytes(StandardCharsets.UTF_8)
-                    )
-                )
+                        catalog.getBytes(StandardCharsets.UTF_8)))
                 .session(session)
                 .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue())
-        )
+                .header("X-XSRF-TOKEN", token.getValue()))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].packageId").value("sample"))
             .andExpect(jsonPath("$.data[0].version").value("1.0-1"))
             .andExpect(
                 jsonPath("$.data[0].downloadUrl").value(
-                    "https://packages.example/sample.spk"
-                )
-            );
+                    "https://packages.example/sample.spk"));
         mvc.perform(
             multipart(path)
                 .file(
@@ -749,36 +656,28 @@ class DsmPublishingFlowTest {
                         catalog
                             .replace(
                                 "https://packages.example/sample.spk",
-                                "file:///tmp/sample.spk"
-                            )
-                            .getBytes(StandardCharsets.UTF_8)
-                    )
-                )
+                                "file:///tmp/sample.spk")
+                            .getBytes(StandardCharsets.UTF_8)))
                 .session(session)
                 .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue())
-        )
+                .header("X-XSRF-TOKEN", token.getValue()))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.errorCode").value("0060001"));
     }
 
     private void checkSavedCandidate(
         String path,
-        MockHttpSession session
-    ) throws Exception {
+        MockHttpSession session) throws Exception {
         String api = "https://api.github.com/repos/MorningTider/bookorbit";
         String sha = "0123456789abcdef0123456789abcdef01234567";
         RestClient.Builder builder = RestClient.builder().baseUrl(
-            "https://api.github.com"
-        );
+            "https://api.github.com");
         MockRestServiceServer upstream = MockRestServiceServer.bindTo(
-            builder
-        ).build();
+            builder).build();
         upstream
             .expect(requestTo(api + "/releases/latest"))
             .andRespond(
-                withSuccess("{\"tag_name\":\"v2\"}", MediaType.APPLICATION_JSON)
-            );
+                withSuccess("{\"tag_name\":\"v2\"}", MediaType.APPLICATION_JSON));
         upstream
             .expect(requestTo(api + "/git/ref/tags/v2"))
             .andRespond(
@@ -786,17 +685,14 @@ class DsmPublishingFlowTest {
                     "{\"object\":{\"type\":\"commit\",\"sha\":\"" +
                         sha +
                         "\"}}",
-                    MediaType.APPLICATION_JSON
-                )
-            );
+                    MediaType.APPLICATION_JSON));
         upstream
             .expect(requestTo(api + "/releases/latest"))
             .andRespond(withTooManyRequests().header("Retry-After", "0"));
         upstream
             .expect(requestTo(api + "/releases/latest"))
             .andRespond(
-                withSuccess("{\"tag_name\":\"v2\"}", MediaType.APPLICATION_JSON)
-            );
+                withSuccess("{\"tag_name\":\"v2\"}", MediaType.APPLICATION_JSON));
         upstream
             .expect(requestTo(api + "/git/ref/tags/v2"))
             .andRespond(
@@ -804,9 +700,7 @@ class DsmPublishingFlowTest {
                     "{\"object\":{\"type\":\"commit\",\"sha\":\"" +
                         sha +
                         "\"}}",
-                    MediaType.APPLICATION_JSON
-                )
-            );
+                    MediaType.APPLICATION_JSON));
 
         Cookie token = csrfCookie();
         Object original = ReflectionTestUtils.getField(github, "client");
@@ -815,15 +709,13 @@ class DsmPublishingFlowTest {
             mvc.perform(
                 post(path)
                     .cookie(token)
-                    .header("X-XSRF-TOKEN", token.getValue())
-            ).andExpect(status().isUnauthorized());
+                    .header("X-XSRF-TOKEN", token.getValue())).andExpect(status().isUnauthorized());
             mvc.perform(
                 post(path)
                     .session(session)
                     .cookie(token)
                     .header("X-XSRF-TOKEN", token.getValue())
-                    .param("source", "BRANCH")
-            )
+                    .param("source", "BRANCH"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.source").value("RELEASE"))
                 .andExpect(jsonPath("$.data.commitSha").value(sha))
@@ -832,16 +724,14 @@ class DsmPublishingFlowTest {
                 post(path)
                     .session(session)
                     .cookie(token)
-                    .header("X-XSRF-TOKEN", token.getValue())
-            )
+                    .header("X-XSRF-TOKEN", token.getValue()))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.errorCode").value("0030003"));
             mvc.perform(
                 post(path)
                     .session(session)
                     .cookie(token)
-                    .header("X-XSRF-TOKEN", token.getValue())
-            )
+                    .header("X-XSRF-TOKEN", token.getValue()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.change").value("UNCHANGED"));
             mvc.perform(get(path).session(session))
@@ -863,14 +753,12 @@ class DsmPublishingFlowTest {
 
     private void importSavedAsset(
         String path,
-        MockHttpSession session
-    ) throws Exception {
+        MockHttpSession session) throws Exception {
         byte[] bytes = spk("2.0-1");
         String digest =
             "sha256:" +
             HexFormat.of().formatHex(
-                MessageDigest.getInstance("SHA-256").digest(bytes)
-            );
+                MessageDigest.getInstance("SHA-256").digest(bytes));
         String commit = "0123456789abcdef0123456789abcdef01234567";
         String api = "https://api.github.com/repos/MorningTider/bookorbit";
         String release = """
@@ -878,8 +766,7 @@ class DsmPublishingFlowTest {
         "browser_download_url":"https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk"}]}
         """.formatted(bytes.length, digest);
         RestClient.Builder builder = RestClient.builder().baseUrl(
-            "https://api.github.com"
-        );
+            "https://api.github.com");
         MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder)
             .ignoreExpectOrder(true)
             .build();
@@ -893,15 +780,12 @@ class DsmPublishingFlowTest {
                     "{\"object\":{\"type\":\"commit\",\"sha\":\"" +
                         commit +
                         "\"}}",
-                    MediaType.APPLICATION_JSON
-                )
-            );
+                    MediaType.APPLICATION_JSON));
 
         Object originalClient = ReflectionTestUtils.getField(github, "client");
         Object originalDownloader = ReflectionTestUtils.getField(
             assetImports,
-            "downloader"
-        );
+            "downloader");
         ReflectionTestUtils.setField(github, "client", builder.build());
         ReflectionTestUtils.setField(
             assetImports,
@@ -910,12 +794,10 @@ class DsmPublishingFlowTest {
                 @Override
                 public void download(
                     UpstreamAssetDto asset,
-                    Path target
-                ) throws IOException {
+                    Path target) throws IOException {
                     Files.write(target, bytes);
                 }
-            }
-        );
+            });
         try {
             Cookie token = csrfCookie();
             String requestBody = """
@@ -928,50 +810,42 @@ class DsmPublishingFlowTest {
                         .cookie(token)
                         .header("X-XSRF-TOKEN", token.getValue())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(requestBody)
-                )
+                        .content(requestBody))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.version").value("2.0-1"))
                 .andExpect(jsonPath("$.data.state").value("DRAFT"))
                 .andReturn();
             String artifactId = JsonPath.read(
                 response.getResponse().getContentAsString(),
-                "$.data.id"
-            );
+                "$.data.id");
             mvc.perform(
                 post(path)
                     .session(session)
                     .cookie(token)
                     .header("X-XSRF-TOKEN", token.getValue())
                     .contentType(MediaType.APPLICATION_JSON)
-                    .content(requestBody)
-            )
+                    .content(requestBody))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.id").value(artifactId));
             UpstreamImportDo imported = upstreamImportMapper.selectOne(
                 Wrappers.lambdaQuery(UpstreamImportDo.class).eq(
                     UpstreamImportDo::getArtifactId,
-                    artifactId
-                )
-            );
+                    artifactId));
             assertEquals("v2", imported.getReleaseTag());
             assertEquals(commit, imported.getCommitSha());
             assertEquals(
                 digest.substring("sha256:".length()),
-                imported.getSha256()
-            );
+                imported.getSha256());
             assertEquals(
                 "https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk",
-                imported.getDownloadUrl()
-            );
+                imported.getDownloadUrl());
             upstream.verify();
         } finally {
             ReflectionTestUtils.setField(github, "client", originalClient);
             ReflectionTestUtils.setField(
                 assetImports,
                 "downloader",
-                originalDownloader
-            );
+                originalDownloader);
         }
     }
 
@@ -983,8 +857,7 @@ class DsmPublishingFlowTest {
                     .cookie(loginToken)
                     .header("X-XSRF-TOKEN", loginToken.getValue())
                     .param("username", "admin")
-                    .param("password", "local-test-password")
-            )
+                    .param("password", "local-test-password"))
             .andExpect(status().isNoContent())
             .andReturn()
             .getRequest()
@@ -1043,8 +916,7 @@ class DsmPublishingFlowTest {
     private void entry(
         TarArchiveOutputStream tar,
         String name,
-        byte[] data
-    ) throws IOException {
+        byte[] data) throws IOException {
         TarArchiveEntry entry = new TarArchiveEntry(name);
         entry.setSize(data.length);
         tar.putArchiveEntry(entry);

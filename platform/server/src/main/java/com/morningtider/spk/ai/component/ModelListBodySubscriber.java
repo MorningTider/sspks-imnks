@@ -44,9 +44,7 @@ public final class ModelListBodySubscriber implements BodySubscriber<byte[]> {
                 subscription.cancel();
                 delegate.onError(
                     new IOException(
-                        "AI model list response exceeded its size limit"
-                    )
-                );
+                        "AI model list response exceeded its size limit"));
                 return;
             }
         }

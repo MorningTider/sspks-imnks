@@ -39,8 +39,7 @@ public interface PackageStore {
      */
     SpkArtifactDto importFile(
         Path file,
-        String expectedSha256
-    ) throws Exception;
+        String expectedSha256) throws Exception;
 
     /**
      * 按标识查询安装包，可限制为公开发布的记录。

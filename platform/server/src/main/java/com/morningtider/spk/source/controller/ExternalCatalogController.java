@@ -33,16 +33,14 @@ public class ExternalCatalogController {
      */
     @PostMapping("/preview")
     public Result<List<ExternalPackageVo>> preview(
-        @RequestParam MultipartFile catalog
-    ) throws IOException {
+        @RequestParam MultipartFile catalog) throws IOException {
         try (InputStream input = catalog.getInputStream()) {
             return ResultUtils.success(
                 externalCatalogService
                     .preview(input)
                     .stream()
                     .map(ExternalPackageVo::from)
-                    .toList()
-            );
+                    .toList());
         }
     }
 }

@@ -6,5 +6,4 @@ package com.morningtider.spk.build.vo;
 public record BuildTaskRequest(
     String projectId,
     String commitSha,
-    String image
-) {}
+    String image) {}

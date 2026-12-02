@@ -11,8 +11,7 @@ public record ExternalPackageVo(
     String displayName,
     String downloadUrl,
     Long size,
-    String md5
-) {
+    String md5) {
     /**
      * 映射第三方套件目录条目。
      *
@@ -26,7 +25,6 @@ public record ExternalPackageVo(
             item.displayName(),
             item.downloadUrl(),
             item.size(),
-            item.md5()
-        );
+            item.md5());
     }
 }

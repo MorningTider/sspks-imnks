@@ -6,8 +6,8 @@
     "scripts": {
         "dev": "vite --host 127.0.0.1",
         "build": "vite build",
-        "format": "prettier --plugin=prettier-plugin-java --tab-width=4 --write 'src/**/*.{vue,ts,css}' '*.js' '*.json' '*.html' '../server/src/**/*.java'",
-        "format:check": "prettier --plugin=prettier-plugin-java --tab-width=4 --check 'src/**/*.{vue,ts,css}' '*.js' '*.json' '*.html' '../server/src/**/*.java'"
+        "format": "prettier --tab-width=4 --write 'src/**/*.{vue,ts,css}' '*.js' '*.json' '*.html' && node format-java.js --write",
+        "format:check": "prettier --tab-width=4 --check 'src/**/*.{vue,ts,css}' '*.js' '*.json' '*.html' && node format-java.js --check"
     },
     "dependencies": {
         "vue": "3.5.22"

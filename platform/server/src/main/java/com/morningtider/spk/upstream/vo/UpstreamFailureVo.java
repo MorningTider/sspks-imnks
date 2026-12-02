@@ -9,8 +9,7 @@ public record UpstreamFailureVo(
     String id,
     String errorCode,
     String message,
-    String occurredAt
-) {
+    String occurredAt) {
     /**
      * 转换一条失败记录。
      *
@@ -22,7 +21,6 @@ public record UpstreamFailureVo(
             failure.id(),
             failure.errorCode(),
             failure.message(),
-            failure.occurredAt()
-        );
+            failure.occurredAt());
     }
 }

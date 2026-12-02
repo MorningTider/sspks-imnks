@@ -22,7 +22,6 @@ public class PlatformController {
     @GetMapping("/health")
     public Result<PlatformHealthVo> health() {
         return ResultUtils.success(
-            new PlatformHealthVo("UP", "DS920+", "UNCONFIRMED")
-        );
+            new PlatformHealthVo("UP", "DS920+", "UNCONFIRMED"));
     }
 }

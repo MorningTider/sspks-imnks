@@ -37,10 +37,7 @@ public class BuildTaskController {
                 buildTaskService.enqueue(
                     request.projectId(),
                     request.commitSha(),
-                    request.image()
-                )
-            )
-        );
+                    request.image())));
     }
 
     /**
@@ -51,8 +48,7 @@ public class BuildTaskController {
     @GetMapping
     public Result<List<BuildTaskVo>> recent() {
         return ResultUtils.success(
-            buildTaskService.recent().stream().map(BuildTaskVo::from).toList()
-        );
+            buildTaskService.recent().stream().map(BuildTaskVo::from).toList());
     }
 
     /**
@@ -64,8 +60,7 @@ public class BuildTaskController {
     @PostMapping("/{id}/retry")
     public Result<BuildTaskVo> retry(@PathVariable String id) {
         return ResultUtils.success(
-            BuildTaskVo.from(buildTaskService.retry(id))
-        );
+            BuildTaskVo.from(buildTaskService.retry(id)));
     }
 
     /**
@@ -77,7 +72,6 @@ public class BuildTaskController {
     @PostMapping("/{id}/cancel")
     public Result<BuildTaskVo> cancel(@PathVariable String id) {
         return ResultUtils.success(
-            BuildTaskVo.from(buildTaskService.cancel(id))
-        );
+            BuildTaskVo.from(buildTaskService.cancel(id)));
     }
 }

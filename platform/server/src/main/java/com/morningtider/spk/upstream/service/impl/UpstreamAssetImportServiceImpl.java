@@ -2,12 +2,12 @@ package com.morningtider.spk.upstream.service.impl;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
-import com.morningtider.spk.common.component.PlatformErrorCode;
-import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamImportMapper;
 import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
@@ -51,22 +51,22 @@ public class UpstreamAssetImportServiceImpl
         if (commitSha == null || name == null || digest == null
                 || !name.toLowerCase(Locale.ROOT).endsWith(".spk")
                 || !digest.matches("sha256:[a-fA-F0-9]{64}")) {
-            throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
         }
         UpstreamCandidateDto candidate = projects.check(projectId).candidate();
         if (!"RELEASE".equals(candidate.source()) || !commitSha.equals(candidate.commitSha())) {
-            throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_CHANGED);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_CHANGED);
         }
         UpstreamAssetDto asset = candidate.assets().stream()
             .filter(item -> name.equals(item.name()) && digest.equals(item.digest()))
             .findFirst()
-            .orElseThrow(() -> new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_CHANGED));
+            .orElseThrow(() -> new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_CHANGED));
         Path temporary = Files.createTempFile("upstream-spk-", ".tmp");
         try {
             try {
                 downloader.download(asset, temporary);
             } catch (IOException | IllegalArgumentException exception) {
-                throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_UNAVAILABLE, exception);
+                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE, exception);
             }
             SpkArtifactDto artifact = packages.importFile(temporary, digest.substring("sha256:".length()));
             recordImport(projectId, candidate, asset, artifact);

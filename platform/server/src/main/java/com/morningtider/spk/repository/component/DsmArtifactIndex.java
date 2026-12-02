@@ -35,20 +35,17 @@ public class DsmArtifactIndex {
      */
     public synchronized Entry read(
         Path file,
-        String sha256
-    ) throws IOException {
+        String sha256) throws IOException {
         BasicFileAttributes attributes = Files.readAttributes(
             file,
-            BasicFileAttributes.class
-        );
+            BasicFileAttributes.class);
         String modifiedAt = attributes.lastModifiedTime().toString();
         Path index = file.resolveSibling(file.getFileName() + ".dsm-v1.json");
         if (Files.exists(index)) {
             try {
                 Entry entry = objectMapper.readValue(
                     index.toFile(),
-                    Entry.class
-                );
+                    Entry.class);
                 if (
                     entry != null &&
                     sha256.equals(entry.sha256()) &&
@@ -57,8 +54,7 @@ public class DsmArtifactIndex {
                     entry.info() != null &&
                     entry.iconAvailable() != null &&
                     entry.md5() != null &&
-                    entry.md5().matches("[0-9a-f]{32}")
-                ) {
+                    entry.md5().matches("[0-9a-f]{32}")) {
                     return entry;
                 }
             } catch (IOException exception) {
@@ -72,9 +68,7 @@ public class DsmArtifactIndex {
         try (
             DigestInputStream input = new DigestInputStream(
                 new DigestInputStream(Files.newInputStream(file), sha),
-                md5
-            )
-        ) {
+                md5)) {
             input.transferTo(OutputStream.nullOutputStream());
         }
         if (!sha256.equals(HexFormat.of().formatHex(sha.digest()))) {
@@ -87,21 +81,18 @@ public class DsmArtifactIndex {
             attributes.size(),
             HexFormat.of().formatHex(md5.digest()),
             info,
-            SpkInspector.readIcon(file) != null
-        );
+            SpkInspector.readIcon(file) != null);
         Path temporary = Files.createTempFile(
             index.getParent(),
             "dsm-index-",
-            ".tmp"
-        );
+            ".tmp");
         try {
             objectMapper.writeValue(temporary.toFile(), entry);
             Files.move(
                 temporary,
                 index,
                 StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING
-            );
+                StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(temporary);
         }
@@ -128,6 +119,5 @@ public class DsmArtifactIndex {
         long size,
         String md5,
         Map<String, String> info,
-        Boolean iconAvailable
-    ) {}
+        Boolean iconAvailable) {}
 }

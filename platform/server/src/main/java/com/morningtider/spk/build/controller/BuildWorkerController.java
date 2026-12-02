@@ -38,9 +38,7 @@ public class BuildWorkerController {
                 : new BuildClaimVo(
                       BuildTaskVo.from(claim.task()),
                       claim.leaseId(),
-                      claim.leaseUntil()
-                  )
-        );
+                      claim.leaseUntil()));
     }
 
     /**

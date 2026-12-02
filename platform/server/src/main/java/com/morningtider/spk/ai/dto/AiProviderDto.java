@@ -9,5 +9,4 @@ public record AiProviderDto(
     String baseUrl,
     int timeoutSeconds,
     boolean enabled,
-    boolean credentialConfigured
-) {}
+    boolean credentialConfigured) {}

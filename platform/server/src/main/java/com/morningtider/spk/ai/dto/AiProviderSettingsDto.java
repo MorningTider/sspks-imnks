@@ -8,8 +8,7 @@ public record AiProviderSettingsDto(
     String model,
     Integer timeoutSeconds,
     Boolean enabled,
-    String apiKey
-) {
+    String apiKey) {
     @Override
     public String toString() {
         return "AiProviderSettingsDto";

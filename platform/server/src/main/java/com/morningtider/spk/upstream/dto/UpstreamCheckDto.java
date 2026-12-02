@@ -7,8 +7,7 @@ public record UpstreamCheckDto(
     UpstreamCandidateDto candidate,
     String change,
     String checkedAt,
-    String repository
-) {
+    String repository) {
     /**
      * 创建无需仓库快照的检测结果。
      *
@@ -19,8 +18,7 @@ public record UpstreamCheckDto(
     public UpstreamCheckDto(
         UpstreamCandidateDto candidate,
         String change,
-        String checkedAt
-    ) {
+        String checkedAt) {
         this(candidate, change, checkedAt, null);
     }
 }

@@ -1,10 +1,10 @@
 package com.morningtider.spk.upstream.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.morningtider.spk.common.component.PlatformErrorCode;
-import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.service.UpstreamVersionService;
 import java.net.http.HttpClient;
 import java.time.DateTimeException;
@@ -28,13 +28,11 @@ import org.springframework.web.client.RestClientException;
 public class GithubUpstreamVersionService implements UpstreamVersionService {
 
     private static final Pattern REPOSITORY = Pattern.compile(
-        "https://github[.]com/([a-zA-Z0-9-]{1,39})/([a-zA-Z0-9_.-]{1,100})/?"
-    );
+        "https://github[.]com/([a-zA-Z0-9-]{1,39})/([a-zA-Z0-9_.-]{1,100})/?");
 
     private final RestClient client = githubClient();
     private final AtomicReference<Instant> retryAt = new AtomicReference<>(
-        Instant.EPOCH
-    );
+        Instant.EPOCH);
 
     // prettier-ignore
     @Override
@@ -52,17 +50,14 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             case "TAG" -> new UpstreamCandidateDto(
                 source,
                 ref,
-                resolve(owner, repo, "tags", ref)
-            );
+                resolve(owner, repo, "tags", ref));
             case "BRANCH" -> new UpstreamCandidateDto(
                 source,
                 ref,
-                resolve(owner, repo, "heads", ref)
-            );
+                resolve(owner, repo, "heads", ref));
             case "FALLBACK" -> fallback(owner, repo, ref, fallbackBranch);
-            default -> throw new ServiceException(
-                PlatformErrorCode.UPSTREAM_INPUT
-            );
+            default -> throw new UpstreamException(
+                UpstreamErrorCode.UPSTREAM_INPUT);
         };
     }
 
@@ -74,23 +69,23 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             , String fallbackBranch) {
         Matcher address = REPOSITORY.matcher(repository.strip());
         if (!address.matches()) {
-            throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
         }
         String repo = address.group(2).replaceFirst("[.]git$", "");
         if (repo.isEmpty() || ".".equals(repo) || "..".equals(repo)) {
-            throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
         }
         switch (source) {
             case "RELEASE" -> { }
             case "TAG", "BRANCH" -> requireRef(ref);
             case "FALLBACK" -> {
                 if (ref.isBlank() && fallbackBranch.isBlank()) {
-                    throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
+                    throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
                 }
                 if (!ref.isBlank()) requireRef(ref);
                 if (!fallbackBranch.isBlank()) requireRef(fallbackBranch);
             }
-            default -> throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
+            default -> throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
         }
     }
 
@@ -100,8 +95,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             .followRedirects(HttpClient.Redirect.NEVER)
             .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(
-            http
-        );
+            http);
         factory.setReadTimeout(Duration.ofSeconds(10));
         return RestClient.builder()
             .requestFactory(factory)
@@ -115,26 +109,23 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         JsonNode release = get(
             "/repos/{owner}/{repo}/releases/latest",
             owner,
-            repo
-        );
+            repo);
         if (release == null) {
             if (get("/repos/{owner}/{repo}", owner, repo) == null) {
-                throw new ServiceException(
-                    PlatformErrorCode.UPSTREAM_NOT_FOUND
-                );
+                throw new UpstreamException(
+                    UpstreamErrorCode.UPSTREAM_NOT_FOUND);
             }
             return new UpstreamCandidateDto("RELEASE", null, null);
         }
         String tag = release.path("tag_name").asText();
         if (tag.isBlank()) {
-            throw new ServiceException(PlatformErrorCode.UPSTREAM_UNAVAILABLE);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
         }
         return new UpstreamCandidateDto(
             "RELEASE",
             tag,
             resolve(owner, repo, "tags", tag),
-            releaseAssets(release.path("assets"))
-        );
+            releaseAssets(release.path("assets")));
     }
 
     /**
@@ -150,9 +141,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                 name.isBlank() ||
                 size < 0 ||
                 !url.matches(
-                    "https://github[.]com/[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+/releases/download/[^\\s]+"
-                )
-            ) {
+                    "https://github[.]com/[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+/releases/download/[^\\s]+")) {
                 continue;
             }
             result.add(
@@ -160,9 +149,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                     name,
                     size,
                     asset.path("digest").asText(null),
-                    url
-                )
-            );
+                    url));
         }
         return List.copyOf(result);
     }
@@ -201,7 +188,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             , String ref) {
         String sha = resolveIfPresent(owner, repo, namespace, ref);
         if (sha == null) {
-            throw new ServiceException(PlatformErrorCode.UPSTREAM_NOT_FOUND);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_NOT_FOUND);
         }
         return sha;
     }
@@ -234,7 +221,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             }
             target = tag.path("object");
         }
-        throw new ServiceException(PlatformErrorCode.UPSTREAM_UNAVAILABLE);
+        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
     }
 
     private void requireRef(String ref) {
@@ -245,15 +232,15 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             ref.endsWith("/") ||
             ref.contains("..") ||
             ref.contains("//") ||
-            ref.codePoints().anyMatch(Character::isISOControl)
-        ) {
-            throw new ServiceException(PlatformErrorCode.UPSTREAM_INPUT);
+            ref.codePoints().anyMatch(Character::isISOControl)) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
         }
     }
 
     private JsonNode get(String path, Object... variables) {
         if (Instant.now().isBefore(retryAt.get())) {
-            throw new ServiceException(PlatformErrorCode.UPSTREAM_RATE_LIMITED);
+            throw new UpstreamException(
+                UpstreamErrorCode.UPSTREAM_RATE_LIMITED);
         }
         try {
             return client
@@ -269,33 +256,27 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                         status == 429 ||
                         (status == 403 &&
                             ("0".equals(
-                                headers.getFirst("X-RateLimit-Remaining")
-                            ) ||
-                                headers.containsKey(HttpHeaders.RETRY_AFTER)))
-                    ) {
+                                headers.getFirst("X-RateLimit-Remaining")) ||
+                                headers.containsKey(HttpHeaders.RETRY_AFTER)))) {
                         rememberRateLimit(headers);
-                        throw new ServiceException(
-                            PlatformErrorCode.UPSTREAM_RATE_LIMITED
-                        );
+                        throw new UpstreamException(
+                            UpstreamErrorCode.UPSTREAM_RATE_LIMITED);
                     }
                     if (!response.getStatusCode().is2xxSuccessful()) {
-                        throw new ServiceException(
-                            PlatformErrorCode.UPSTREAM_UNAVAILABLE
-                        );
+                        throw new UpstreamException(
+                            UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
                     }
                     JsonNode payload = response.bodyTo(JsonNode.class);
                     if (payload == null || !payload.isObject()) {
-                        throw new ServiceException(
-                            PlatformErrorCode.UPSTREAM_UNAVAILABLE
-                        );
+                        throw new UpstreamException(
+                            UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
                     }
                     return payload;
                 });
         } catch (RestClientException exception) {
-            throw new ServiceException(
-                PlatformErrorCode.UPSTREAM_UNAVAILABLE,
-                exception
-            );
+            throw new UpstreamException(
+                UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
+                exception);
         }
     }
 
@@ -312,8 +293,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                 next = now.plusSeconds(Math.max(0, Long.parseLong(delay)));
             } else if (
                 reset != null &&
-                "0".equals(headers.getFirst("X-RateLimit-Remaining"))
-            ) {
+                "0".equals(headers.getFirst("X-RateLimit-Remaining"))) {
                 Instant window = Instant.ofEpochSecond(Long.parseLong(reset));
                 if (window.isAfter(now)) {
                     next = window;
@@ -322,12 +302,10 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         } catch (
             NumberFormatException
             | DateTimeException
-            | ArithmeticException exception
-        ) {
+            | ArithmeticException exception) {
             // 非法响应头沿用默认退避时间。
         }
         retryAt.accumulateAndGet(next, (previous, candidate) ->
-            previous.isAfter(candidate) ? previous : candidate
-        );
+            previous.isAfter(candidate) ? previous : candidate);
     }
 }

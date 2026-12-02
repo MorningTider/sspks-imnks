@@ -60,8 +60,7 @@ public class SpkArtifactPublicController {
         return fileDownloadResponse.create(
             packages.file(id),
             filename,
-            item.getSha256()
-        );
+            item.getSha256());
     }
 
     /**
@@ -73,8 +72,7 @@ public class SpkArtifactPublicController {
      */
     @GetMapping("/downloads/{id}/icon.png")
     public ResponseEntity<byte[]> icon(
-        @PathVariable String id
-    ) throws IOException {
+        @PathVariable String id) throws IOException {
         byte[] icon = SpkInspector.readIcon(packages.file(id));
         if (icon == null) {
             return ResponseEntity.notFound().build();

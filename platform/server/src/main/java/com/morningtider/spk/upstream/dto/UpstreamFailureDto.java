@@ -7,5 +7,4 @@ public record UpstreamFailureDto(
     String id,
     String errorCode,
     String message,
-    String occurredAt
-) {}
+    String occurredAt) {}

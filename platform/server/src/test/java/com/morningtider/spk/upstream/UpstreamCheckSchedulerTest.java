@@ -2,12 +2,12 @@ package com.morningtider.spk.upstream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import com.morningtider.spk.common.component.PlatformErrorCode;
-import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamFailureDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.scheduling.UpstreamCheckScheduler;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import java.util.ArrayList;
@@ -32,9 +32,7 @@ class UpstreamCheckSchedulerTest {
                             "https://github.com/example/demo",
                             "RELEASE",
                             "",
-                            ""
-                        )
-                    )
+                            ""))
                     .toList();
             }
 
@@ -42,25 +40,21 @@ class UpstreamCheckSchedulerTest {
             public UpstreamCheckDto check(String id) {
                 checked.add(id);
                 return switch (id) {
-                    case "offline" -> throw new ServiceException(
-                        PlatformErrorCode.UPSTREAM_UNAVAILABLE
-                    );
-                    case "limited" -> throw new ServiceException(
-                        PlatformErrorCode.UPSTREAM_RATE_LIMITED
-                    );
+                    case "offline" -> throw new UpstreamException(
+                        UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+                    case "limited" -> throw new UpstreamException(
+                        UpstreamErrorCode.UPSTREAM_RATE_LIMITED);
                     default -> new UpstreamCheckDto(
                         new UpstreamCandidateDto("RELEASE", null, null),
                         "NO_CANDIDATE",
-                        null
-                    );
+                        null);
                 };
             }
 
             @Override
             public UpstreamProjectDto save(
                 String id,
-                UpstreamProjectDto draft
-            ) {
+                UpstreamProjectDto draft) {
                 throw new AssertionError("调度不得修改项目配置");
             }
 

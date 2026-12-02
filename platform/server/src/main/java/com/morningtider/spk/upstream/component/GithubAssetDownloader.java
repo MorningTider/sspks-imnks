@@ -1,8 +1,8 @@
 package com.morningtider.spk.upstream.component;
 
-import com.morningtider.spk.common.component.PlatformErrorCode;
-import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -23,8 +23,7 @@ public class GithubAssetDownloader {
     private static final Set<String> HOSTS = Set.of(
         "github.com",
         "release-assets.githubusercontent.com",
-        "objects.githubusercontent.com"
-    );
+        "objects.githubusercontent.com");
     private static final long MAX_BYTES = 1024L * 1024 * 1024;
 
     /**
@@ -37,14 +36,14 @@ public class GithubAssetDownloader {
     // prettier-ignore
     public void download(UpstreamAssetDto asset, Path target) throws IOException {
         if (asset.size() <= 0 || asset.size() > MAX_BYTES) {
-            throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
         }
         URI uri = URI.create(asset.downloadUrl());
         long started = System.nanoTime();
         for (int redirects = 0; redirects <= 4; redirects++) {
             if (!"https".equals(uri.getScheme()) || uri.getHost() == null || !HOSTS.contains(uri.getHost())
                     || uri.getUserInfo() != null || (uri.getPort() != -1 && uri.getPort() != 443)) {
-                throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
+                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
             }
             HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
             connection.setInstanceFollowRedirects(false);
@@ -67,7 +66,7 @@ public class GithubAssetDownloader {
                 connection.disconnect();
             }
         }
-        throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
+        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
     }
 
     // prettier-ignore
@@ -77,7 +76,7 @@ public class GithubAssetDownloader {
             , long started) throws IOException {
         long contentLength = connection.getContentLengthLong();
         if (contentLength >= 0 && contentLength != size) {
-            throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_INTEGRITY);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
         }
         try (InputStream input = connection.getInputStream();
                 OutputStream output = Files.newOutputStream(target)) {
@@ -86,16 +85,16 @@ public class GithubAssetDownloader {
             int count;
             while ((count = input.read(buffer)) != -1) {
                 if (System.nanoTime() - started > Duration.ofMinutes(10).toNanos()) {
-                    throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
+                    throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
                 }
                 written += count;
                 if (written > size) {
-                    throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_INTEGRITY);
+                    throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
                 }
                 output.write(buffer, 0, count);
             }
             if (written != size) {
-                throw new ServiceException(PlatformErrorCode.UPSTREAM_ASSET_INTEGRITY);
+                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
             }
         }
     }

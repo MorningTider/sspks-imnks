@@ -44,8 +44,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     public DsmRepositoryVo catalog(
         String firmware,
         String baseUrl,
-        String language
-    ) {
+        String language) {
         Map<String, Candidate> latest = new LinkedHashMap<>();
         List<BigInteger> target = dsmParts(firmware);
         for (SpkArtifactDto artifact : packages.list(true)) {
@@ -53,21 +52,18 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
                 Path file = packages.file(artifact.getId());
                 DsmArtifactIndex.Entry index = artifactIndex.read(
                     file,
-                    artifact.getSha256()
-                );
+                    artifact.getSha256());
                 Map<String, String> info = index.info();
                 if (
                     !compatible(info, target) ||
-                    !artifact.getVersion().matches(PACKAGE_VERSION)
-                ) {
+                    !artifact.getVersion().matches(PACKAGE_VERSION)) {
                     continue;
                 }
                 Candidate candidate = new Candidate(artifact, index);
                 latest.merge(
                     artifact.getPackageId(),
                     candidate,
-                    this::latestVersion
-                );
+                    this::latestVersion);
             } catch (ServiceException exception) {
                 if (exception.getStatus().value() != 404) throw exception;
                 // 套件可能已被管理员撤回。
@@ -85,8 +81,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
 
     private boolean compatible(
         Map<String, String> info,
-        List<BigInteger> target
-    ) {
+        List<BigInteger> target) {
         String min = info.getOrDefault("os_min_ver", "").strip();
         String max = info.getOrDefault("os_max_ver", "").strip();
         String models = info.getOrDefault("model", "");
@@ -94,12 +89,10 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         return (
             !enabled(info, "beta") &&
             Arrays.stream(
-                info.getOrDefault("exclude_arch", "").strip().split("\\s+")
-            ).noneMatch(
+                info.getOrDefault("exclude_arch", "").strip().split("\\s+")).noneMatch(
                 arch ->
                     "geminilake".equalsIgnoreCase(arch) ||
-                    "x86_64".equalsIgnoreCase(arch)
-            ) &&
+                    "x86_64".equalsIgnoreCase(arch)) &&
             min.matches(DSM_VERSION) &&
             compare(dsmParts(min), dsmParts("7.0-40000")) >= 0 &&
             compare(target, dsmParts(min)) >= 0 &&
@@ -107,26 +100,22 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
                 (max.matches(DSM_VERSION) &&
                     compare(target, dsmParts(max)) <= 0)) &&
             (models.isBlank() || containsModel(models)) &&
-            !containsModel(excluded)
-        );
+            !containsModel(excluded));
     }
 
     private boolean containsModel(String models) {
         return Arrays.stream(models.strip().split("\\s+")).anyMatch(
-            MODEL::equalsIgnoreCase
-        );
+            MODEL::equalsIgnoreCase);
     }
 
     private Candidate latestVersion(Candidate current, Candidate candidate) {
         int order = compare(
             packageParts(candidate.artifact().getVersion()),
-            packageParts(current.artifact().getVersion())
-        );
+            packageParts(current.artifact().getVersion()));
         if (order == 0) {
             order = Integer.compare(
                 architecturePriority(candidate.index().info()),
-                architecturePriority(current.index().info())
-            );
+                architecturePriority(current.index().info()));
         }
         return order > 0 ? candidate : current;
     }
@@ -136,8 +125,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
      */
     private int architecturePriority(Map<String, String> info) {
         List<String> architectures = Arrays.asList(
-            info.getOrDefault("arch", "").split("\\s+")
-        );
+            info.getOrDefault("arch", "").split("\\s+"));
         if (architectures.contains("geminilake")) return 2;
         return architectures.contains("x86_64") ? 1 : 0;
     }
@@ -147,8 +135,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         return List.of(
             new BigInteger(parts[0]),
             new BigInteger(parts[1]),
-            new BigInteger(parts[parts.length - 1])
-        );
+            new BigInteger(parts[parts.length - 1]));
     }
 
     private List<BigInteger> packageParts(String version) {
@@ -161,8 +148,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         for (
             int index = 0;
             index < Math.max(left.size(), right.size());
-            index++
-        ) {
+            index++) {
             BigInteger leftPart =
                 index < left.size() ? left.get(index) : BigInteger.ZERO;
             BigInteger rightPart =
@@ -176,8 +162,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     private DsmPackageVo toPackage(
         Candidate candidate,
         String baseUrl,
-        String language
-    ) {
+        String language) {
         SpkArtifactDto artifact = candidate.artifact();
         Map<String, String> info = candidate.index().info();
         String downloadBase =
@@ -189,8 +174,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
                 info,
                 "description",
                 language,
-                info.getOrDefault("description", "")
-            ),
+                info.getOrDefault("description", "")),
             downloadBase + ".spk",
             artifact.getSizeBytes(),
             candidate.index().md5(),
@@ -211,8 +195,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
             enabled(info, "silent_uninstall"),
             enabled(info, "silent_upgrade"),
             info.get("auto_upgrade_from"),
-            artifact.getPackageId()
-        );
+            artifact.getPackageId());
     }
 
     /**
@@ -246,6 +229,5 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
      */
     private record Candidate(
         SpkArtifactDto artifact,
-        DsmArtifactIndex.Entry index
-    ) {}
+        DsmArtifactIndex.Entry index) {}
 }
