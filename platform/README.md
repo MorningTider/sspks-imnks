@@ -62,3 +62,7 @@ Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配�
 腾讯云无法稳定连接 GitHub Git 服务时，可以在 Worker 环境中配置 `SPK_WORKER_MIRROR_DIRECTORY`。管理员将可信仓库的 bare 镜像保存为 `<仓库 URL 的 SHA-256>.git`，并向 Worker 提供只读权限。镜像包含任务固定提交时优先从本地获取，否则继续使用 GitHub HTTPS。上游版本检测仍使用项目配置的 GitHub API。
 
 管理员可以向 `POST /api/admin/builds/{id}/retry` 提交重试。接口保留原仓库、提交和镜像，将失败或超时且无关联产物的任务重新排队。旧租约随重试失效。
+
+### AI 服务部署配置
+
+可在外部 Spring Boot YAML 的 `platform.ai.providers` 列表配置 `name`、`base-url`、`model`、`timeout` 和 `api-key-env`。最后一项填写存有密钥的环境变量名，例如 `DEEPSEEK_API_KEY`。管理员可通过 `GET /api/admin/ai/providers` 查看模型和环境变量是否已设置。当前仅提供配置与状态查询。

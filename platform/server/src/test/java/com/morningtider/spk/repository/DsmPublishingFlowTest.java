@@ -62,6 +62,11 @@ import org.springframework.web.client.RestClient;
 @SpringBootTest(
     properties = {
         "platform.admin-password=local-test-password",
+        "platform.ai.providers[0].name=Test Provider",
+        "platform.ai.providers[0].base-url=https://models.example",
+        "platform.ai.providers[0].model=fixture-model",
+        "platform.ai.providers[0].api-key-env=SPK_TEST_MISSING_MODEL_CREDENTIAL",
+        "platform.ai.providers[0].timeout=10s",
         "platform.repository-base-url=https://spk.example",
         "SPK_WORKER_PASSWORD=" +
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -509,6 +514,18 @@ class DsmPublishingFlowTest {
         )
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    @Test
+    void showsAiConfigurationWithoutExposingCredentialReference() throws Exception {
+        String path = "/api/admin/ai/providers";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).session(login()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].name").value("Test Provider"))
+            .andExpect(jsonPath("$.data[0].model").value("fixture-model"))
+            .andExpect(jsonPath("$.data[0].credentialConfigured").value(false))
+            .andExpect(jsonPath("$.data[0].apiKeyEnv").doesNotExist());
     }
 
     private void checkSavedCandidate(
