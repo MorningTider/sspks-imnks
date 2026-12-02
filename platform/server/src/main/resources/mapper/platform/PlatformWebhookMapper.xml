@@ -16,6 +16,15 @@
         ORDER BY next_attempt, event_id
         LIMIT 10
     </select>
+    <select id="recent" resultType="com.morningtider.spk.platform.dto.PlatformWebhookStatusDto$Delivery">
+        SELECT event_id, category, state, attempts, last_status,
+               CASE WHEN state = 'PENDING' THEN next_attempt ELSE NULL END AS next_attempt,
+               CAST(json_extract(payload, '$.occurredAt') AS INTEGER) AS occurred_at
+        FROM spk_webhook_deliveries
+        WHERE destination_hash = #{destination}
+        ORDER BY occurred_at DESC, event_id DESC
+        LIMIT 100
+    </select>
     <update id="claim">
         UPDATE spk_webhook_deliveries SET claim_id = #{claim}, next_attempt = #{now} + 60000
         WHERE event_id = #{id} AND state = 'PENDING' AND next_attempt &lt;= #{now}

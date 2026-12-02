@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import WebhookStatusPanel from "./WebhookStatusPanel.vue";
 import {
     listPlatformEvents,
     markPlatformEventsRead,
@@ -162,6 +163,7 @@ onMounted(refresh);
             </table>
         </div>
     </section>
+    <WebhookStatusPanel />
 </template>
 
 <style scoped>

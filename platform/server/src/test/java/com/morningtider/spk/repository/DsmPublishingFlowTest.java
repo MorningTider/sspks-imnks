@@ -507,6 +507,18 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    void exposesOnlyWebhookDeliveryStatusToAdministrators() throws Exception {
+        String path = "/api/admin/platform/webhook";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).session(login()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.enabled").value(false))
+            .andExpect(jsonPath("$.data.deliveries.length()").value(0))
+            .andExpect(jsonPath("$.data.destination").doesNotExist())
+            .andExpect(jsonPath("$.data.token").doesNotExist());
+    }
+
+    @Test
     void verifiesDraftBytesPrivatelyAndRecordsAnOperatorAttestation() throws Exception {
         byte[] spk = spk("14.83-1");
         MockHttpSession session = login();

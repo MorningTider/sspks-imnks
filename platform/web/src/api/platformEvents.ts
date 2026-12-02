@@ -28,3 +28,21 @@ export function markPlatformEventsRead(
         }),
     });
 }
+
+export interface WebhookStatus {
+    enabled: boolean;
+    categories: string[];
+    deliveries: {
+        eventId: string;
+        category: string;
+        state: string;
+        attempts: number;
+        lastStatus: number | null;
+        nextAttempt: number | null;
+        occurredAt: number;
+    }[];
+}
+
+export function getWebhookStatus() {
+    return request<WebhookStatus>("/api/admin/platform/webhook");
+}

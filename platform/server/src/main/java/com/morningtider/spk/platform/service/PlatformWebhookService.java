@@ -1,6 +1,7 @@
 package com.morningtider.spk.platform.service;
 
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
+import com.morningtider.spk.platform.dto.PlatformWebhookStatusDto;
 
 /**
  * 将匹配订阅的事件加入可重试的 Webhook 队列。
@@ -12,4 +13,11 @@ public interface PlatformWebhookService {
      * @param event 对外事件摘要
      */
     void enqueue(PlatformWebhookEventDto event);
+
+    /**
+     * 返回当前接收方的订阅与投递记录。
+     *
+     * @return 通知渠道状态
+     */
+    PlatformWebhookStatusDto status();
 }

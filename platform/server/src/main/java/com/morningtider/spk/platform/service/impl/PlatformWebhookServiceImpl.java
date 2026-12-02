@@ -3,6 +3,7 @@ package com.morningtider.spk.platform.service.impl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
+import com.morningtider.spk.platform.dto.PlatformWebhookStatusDto;
 import com.morningtider.spk.platform.entity.PlatformWebhookDeliveryDo;
 import com.morningtider.spk.platform.mapper.PlatformWebhookMapper;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
@@ -18,6 +19,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -107,6 +109,31 @@ public class PlatformWebhookServiceImpl implements PlatformWebhookService {
                 throw new IllegalStateException("无法生成平台通知", exception);
             }
         }
+    }
+
+    @Override
+    public PlatformWebhookStatusDto status() {
+        if (destination == null) {
+            return new PlatformWebhookStatusDto(false, List.of(), List.of());
+        }
+        List<PlatformWebhookStatusDto.Delivery> recent = deliveries
+            .recent(destinationHash)
+            .stream()
+            .map(row ->
+                "PENDING".equals(row.state()) &&
+                !categories.contains(row.category())
+                    ? new PlatformWebhookStatusDto.Delivery(row.eventId(),
+                          row.category(),
+                          "PAUSED",
+                          row.attempts(),
+                          row.lastStatus(),
+                          null,
+                          row.occurredAt())
+                    : row)
+            .toList();
+        return new PlatformWebhookStatusDto(true,
+            categories.stream().sorted().toList(),
+            recent);
     }
 
     /**

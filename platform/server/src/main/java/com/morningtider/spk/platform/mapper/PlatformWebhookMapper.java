@@ -1,5 +1,6 @@
 package com.morningtider.spk.platform.mapper;
 
+import com.morningtider.spk.platform.dto.PlatformWebhookStatusDto;
 import com.morningtider.spk.platform.entity.PlatformWebhookDeliveryDo;
 import java.util.List;
 import java.util.Set;
@@ -37,6 +38,14 @@ public interface PlatformWebhookMapper {
     List<PlatformWebhookDeliveryDo> due(@Param("destination") String destination,
         @Param("now") long now,
         @Param("categories") Set<String> categories);
+
+    /**
+     * 查询此接收方最近的投递摘要。
+     *
+     * @param destination 接收地址摘要
+     * @return 最近一百条投递记录
+     */
+    List<PlatformWebhookStatusDto.Delivery> recent(@Param("destination") String destination);
 
     /**
      * 领取一条到期通知。
