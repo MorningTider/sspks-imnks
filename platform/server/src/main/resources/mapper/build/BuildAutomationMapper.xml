@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.build.mapper.BuildAutomationMapper">
+    <select id="findRun" resultType="string">
+        SELECT task_id FROM spk_build_automation_runs
+        WHERE project_id = #{project} AND pipeline_revision_id = #{pipeline} AND commit_sha = #{commit}
+    </select>
+    <insert id="saveRun">
+        INSERT INTO spk_build_automation_runs (project_id, pipeline_revision_id, commit_sha, task_id)
+        VALUES (#{project}, #{pipeline}, #{commit}, #{task})
+    </insert>
+</mapper>

@@ -1,6 +1,8 @@
 package com.morningtider.spk.upstream.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.morningtider.spk.build.entity.BuildAutomationDo;
+import com.morningtider.spk.build.mapper.BuildAutomationMapper;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
 import com.morningtider.spk.platform.service.PlatformEventService;
@@ -41,6 +43,9 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
 
     @Resource
     private UpstreamProjectMapper projects;
+
+    @Resource
+    private BuildAutomationMapper buildAutomation;
 
     @Resource
     private UpstreamProjectCredentialMapper projectCredentials;
@@ -101,6 +106,8 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         project.setSource(source);
         project.setRefName("RELEASE".equals(source) ? "" : ref);
         project.setFallbackBranch("FALLBACK".equals(source) ? branch : "");
+        UpstreamProjectDo previous =
+            id == null ? null : projects.selectById(id);
         if (id == null) {
             projects.insert(project);
         } else if (projects.updateById(project) != 1) {
@@ -118,6 +125,19 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 binding.setCredentialId(nextCredential);
                 projectCredentials.insert(binding);
             }
+        }
+        if (previous != null &&
+            (!previous.getRepository().equals(project.getRepository()) ||
+                !previous.getSource().equals(project.getSource()) ||
+                !previous.getRefName().equals(project.getRefName()) ||
+                !previous
+                    .getFallbackBranch()
+                    .equals(project.getFallbackBranch()) ||
+                !Objects.equals(previousCredential, nextCredential))) {
+            buildAutomation.update(null,
+                Wrappers.lambdaUpdate(BuildAutomationDo.class)
+                    .eq(BuildAutomationDo::getProjectId, id)
+                    .set(BuildAutomationDo::isEnabled, false));
         }
         return toDto(project);
     }

@@ -1,0 +1,142 @@
+package com.morningtider.spk.build.service.impl;
+
+import com.morningtider.spk.build.dto.BuildAutomationDto;
+import com.morningtider.spk.build.dto.BuildTaskDto;
+import com.morningtider.spk.build.entity.BuildAutomationDo;
+import com.morningtider.spk.build.entity.BuildPipelineDo;
+import com.morningtider.spk.build.exception.BuildErrorCode;
+import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.mapper.BuildAutomationMapper;
+import com.morningtider.spk.build.mapper.BuildPipelineMapper;
+import com.morningtider.spk.build.service.BuildAutomationService;
+import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.platform.service.PlatformEventService;
+import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
+import jakarta.annotation.Resource;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 对已启用项目分配递增 SPK 构建修订号，并将草稿构建入队。
+ */
+@Service
+public class BuildAutomationServiceImpl implements BuildAutomationService {
+
+    @Resource
+    private BuildAutomationMapper automation;
+
+    @Resource
+    private UpstreamProjectMapper projects;
+
+    @Resource
+    private BuildPipelineMapper pipelines;
+
+    @Resource
+    private BuildTaskService tasks;
+
+    @Resource
+    private PlatformEventService events;
+
+    @Override
+    public BuildAutomationDto settings(String project) {
+        requireProject(project);
+        BuildAutomationDo row = automation.selectById(project);
+        return row == null
+            ? new BuildAutomationDto(false, null, null, 1)
+            : toDto(row);
+    }
+
+    @Override
+    @Transactional
+    public BuildAutomationDto save(String project, BuildAutomationDto input) {
+        BuildAutomationDto current = settings(project);
+        BuildAutomationDo row = automation.selectById(project);
+        if (!input.enabled()) {
+            if (row != null) {
+                row.setEnabled(false);
+                automation.updateById(row);
+            }
+            return new BuildAutomationDto(false,
+                current.pipelineRevisionId(),
+                current.versionBase(),
+                current.nextRevision());
+        }
+        if (input.pipelineRevisionId() == null ||
+            input.versionBase() == null ||
+            !input
+                .versionBase()
+                .matches("[0-9]{1,10}(?:[.][0-9]{1,10}){1,5}") ||
+            input.nextRevision() < 1 ||
+            input.nextRevision() > 999999999 ||
+            (input.versionBase().equals(current.versionBase()) &&
+                input.nextRevision() < current.nextRevision())) {
+            throw new BuildException(BuildErrorCode.BUILD_AUTOMATION_INVALID);
+        }
+        BuildPipelineDo pipeline = pipelines.findRevision(project,
+            input.pipelineRevisionId());
+        if (pipeline == null || pipeline.approvedBy() == null) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
+        }
+        boolean creating = row == null;
+        if (creating) {
+            row = new BuildAutomationDo();
+            row.setProjectId(project);
+        }
+        row.setEnabled(true);
+        row.setPipelineRevisionId(input.pipelineRevisionId());
+        row.setVersionBase(input.versionBase());
+        row.setNextRevision(input.nextRevision());
+        if (creating) {
+            automation.insert(row);
+        } else {
+            automation.updateById(row);
+        }
+        return toDto(row);
+    }
+
+    @Override
+    @Transactional
+    public void queue(String project, UpstreamCheckDto checked) {
+        String commit = checked.candidate().commitSha();
+        if (commit == null) {
+            return;
+        }
+        BuildAutomationDo row = automation.selectById(project);
+        if (row == null ||
+            !row.isEnabled() ||
+            automation.findRun(project, row.getPipelineRevisionId(), commit) !=
+                null) {
+            return;
+        }
+        if (row.getNextRevision() > 999999999) {
+            throw new BuildException(BuildErrorCode.BUILD_AUTOMATION_INVALID);
+        }
+        String version = row.getVersionBase() + "-" + row.getNextRevision();
+        BuildTaskDto task = tasks.enqueue(project,
+            commit,
+            null,
+            row.getPipelineRevisionId(),
+            version);
+        automation.saveRun(project,
+            row.getPipelineRevisionId(),
+            commit,
+            task.id());
+        row.setNextRevision(row.getNextRevision() + 1);
+        automation.updateById(row);
+        events.record("UPSTREAM", project, "AUTO_BUILD_QUEUED", null);
+    }
+
+    private void requireProject(String project) {
+        if (projects.selectById(project) == null) {
+            throw new BuildException(BuildErrorCode.BUILD_INPUT);
+        }
+    }
+
+    private BuildAutomationDto toDto(BuildAutomationDo row) {
+        return new BuildAutomationDto(row.isEnabled(),
+            row.getPipelineRevisionId(),
+            row.getVersionBase(),
+            row.getNextRevision());
+    }
+}

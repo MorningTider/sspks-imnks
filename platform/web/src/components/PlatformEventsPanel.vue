@@ -38,6 +38,7 @@ const categories: Record<string, string> = {
     PACKAGE: "套件发布",
 };
 const outcomes: Record<string, string> = {
+    AUTO_BUILD_QUEUED: "自动构建已入队",
     FIRST_SEEN: "发现首个候选",
     FIRST: "首次发现",
     CHANGED: "目录已变化",

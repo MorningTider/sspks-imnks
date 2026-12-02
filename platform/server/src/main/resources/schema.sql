@@ -322,3 +322,19 @@ CREATE TABLE IF NOT EXISTS spk_build_image_evidence (
     image_platform TEXT,
     PRIMARY KEY (task_id, lease_id)
 );
+
+CREATE TABLE IF NOT EXISTS spk_build_automation (
+    project_id TEXT PRIMARY KEY,
+    pipeline_revision_id TEXT NOT NULL,
+    version_base TEXT NOT NULL,
+    next_revision INTEGER NOT NULL,
+    enabled BOOLEAN NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spk_build_automation_runs (
+    project_id TEXT NOT NULL,
+    pipeline_revision_id TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    PRIMARY KEY (project_id, pipeline_revision_id, commit_sha)
+);

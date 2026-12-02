@@ -1,0 +1,31 @@
+import { request } from "./request";
+
+export interface BuildAutomation {
+    enabled: boolean;
+    pipelineRevisionId: string | null;
+    versionBase: string | null;
+    nextRevision: number;
+}
+
+function automationPath(project: string) {
+    return (
+        "/api/admin/builds/projects/" +
+        encodeURIComponent(project) +
+        "/automation"
+    );
+}
+
+export function readBuildAutomation(project: string) {
+    return request<BuildAutomation>(automationPath(project));
+}
+
+export function saveBuildAutomation(
+    project: string,
+    settings: BuildAutomation,
+) {
+    return request<BuildAutomation>(automationPath(project), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(settings),
+    });
+}

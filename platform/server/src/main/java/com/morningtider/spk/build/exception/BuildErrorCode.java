@@ -54,7 +54,10 @@ public enum BuildErrorCode implements ServiceCode {
         "构建阶段时间线无效"),
     BUILD_IMAGE_EVIDENCE_INVALID("0040016",
         HttpStatus.BAD_REQUEST,
-        "实际镜像 ID 或平台信息无效");
+        "实际镜像 ID 或平台信息无效"),
+    BUILD_AUTOMATION_INVALID("0040017",
+        HttpStatus.BAD_REQUEST,
+        "自动构建版本或修订号无效");
 
     private final String code;
     private final HttpStatus status;

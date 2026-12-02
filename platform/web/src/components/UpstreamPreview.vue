@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BuildAutomationPanel from "./BuildAutomationPanel.vue";
 import { computed, onMounted, ref, watch } from "vue";
 import { request } from "../api/request";
 
@@ -481,6 +482,11 @@ onMounted(loadCredentials);
             <p>填 0 跟随平台。自定义间隔由平台定时轮询执行。</p>
             <p v-if="scheduleNotice" role="status">{{ scheduleNotice }}</p>
         </form>
+        <BuildAutomationPanel
+            v-if="selectedId"
+            :key="selectedId"
+            :project-id="selectedId"
+        />
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="candidate" role="status">
             <template v-if="candidate.commitSha">

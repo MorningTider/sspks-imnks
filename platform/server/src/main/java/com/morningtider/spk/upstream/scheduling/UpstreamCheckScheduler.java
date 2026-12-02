@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.scheduling;
 
+import com.morningtider.spk.build.service.BuildAutomationService;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
@@ -27,6 +28,9 @@ public class UpstreamCheckScheduler {
     @Resource
     private UpstreamScheduleService upstreamScheduleService;
 
+    @Resource
+    private BuildAutomationService buildAutomation;
+
     /**
      * 顺序检查上游项目，遇到共享 GitHub 请求额度用尽时结束本轮。
      */
@@ -40,6 +44,9 @@ public class UpstreamCheckScheduler {
                     continue;
                 }
                 UpstreamCheckDto result = projects.check(project.id());
+                if (result.candidate().commitSha() != null) {
+                    buildAutomation.queue(project.id(), result);
+                }
                 if (!"UNCHANGED".equals(result.change())) {
                     log.info("上游项目 {} 检测状态 {}",
                         project.id(),

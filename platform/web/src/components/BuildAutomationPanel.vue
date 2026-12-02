@@ -1,0 +1,149 @@
+<script setup lang="ts">
+import { onMounted, ref } from "vue";
+import { listPipelines, type PipelineRevision } from "../api/buildTasks";
+import {
+    readBuildAutomation,
+    saveBuildAutomation,
+} from "../api/buildAutomation";
+
+const props = defineProps<{ projectId: string }>();
+const revisions = ref<PipelineRevision[]>([]);
+const enabled = ref(false);
+const pipeline = ref("");
+const versionBase = ref("");
+const nextRevision = ref<number | "">(1);
+const busy = ref(false);
+const loaded = ref(false);
+const error = ref("");
+const notice = ref("");
+
+onMounted(async () => {
+    busy.value = true;
+    try {
+        const [settings, options] = await Promise.all([
+            readBuildAutomation(props.projectId),
+            listPipelines(props.projectId),
+        ]);
+        revisions.value = (options ?? []).filter((item) => item.approvedBy);
+        if (settings) {
+            enabled.value = settings.enabled;
+            pipeline.value = settings.pipelineRevisionId ?? "";
+            versionBase.value = settings.versionBase ?? "";
+            nextRevision.value = settings.nextRevision;
+            loaded.value = true;
+        }
+    } catch (failure) {
+        error.value =
+            failure instanceof Error ? failure.message : "无法读取构建策略。";
+    } finally {
+        busy.value = false;
+    }
+});
+
+async function save() {
+    if (
+        busy.value ||
+        !loaded.value ||
+        (enabled.value && nextRevision.value === "")
+    )
+        return;
+    busy.value = true;
+    error.value = "";
+    notice.value = "";
+    try {
+        const saved = await saveBuildAutomation(props.projectId, {
+            enabled: enabled.value,
+            pipelineRevisionId: pipeline.value || null,
+            versionBase: versionBase.value || null,
+            nextRevision: nextRevision.value || 0,
+        });
+        if (saved) {
+            nextRevision.value = saved.nextRevision;
+            notice.value = "构建策略已保存。";
+        }
+    } catch (failure) {
+        error.value =
+            failure instanceof Error ? failure.message : "无法保存构建策略。";
+    } finally {
+        busy.value = false;
+    }
+}
+</script>
+
+<template>
+    <details class="build-automation">
+        <summary>上游处理策略</summary>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
+        <form @submit.prevent="save">
+            <label>
+                发现新候选时
+                <select v-model="enabled" :disabled="busy || !loaded">
+                    <option :value="false">仅记录事件</option>
+                    <option :value="true">构建并保存为待审草稿</option>
+                </select>
+            </label>
+            <template v-if="enabled">
+                <label>
+                    已审批流水线
+                    <select v-model="pipeline" required :disabled="busy">
+                        <option value="" disabled>选择流水线修订</option>
+                        <option
+                            v-for="revision in revisions"
+                            :key="revision.id"
+                            :value="revision.id"
+                        >
+                            {{ revision.template }} ·
+                            {{ revision.id.slice(0, 8) }}
+                        </option>
+                    </select>
+                </label>
+                <label>
+                    SPK 基础版本
+                    <input
+                        v-model.trim="versionBase"
+                        placeholder="例如 1.5"
+                        required
+                        :disabled="busy"
+                    />
+                </label>
+                <label>
+                    下一个修订号
+                    <input
+                        v-model.number="nextRevision"
+                        type="number"
+                        min="1"
+                        max="999999999"
+                        required
+                        :disabled="busy"
+                    />
+                </label>
+                <p>
+                    启用后，下次定时检测会处理当前候选。修改仓库、版本来源或关联凭证会暂停自动构建。
+                </p>
+            </template>
+            <button type="submit" class="secondary" :disabled="busy || !loaded">
+                保存处理策略
+            </button>
+        </form>
+        <p v-if="notice" role="status">{{ notice }}</p>
+    </details>
+</template>
+
+<style scoped>
+.build-automation {
+    margin-block: 12px;
+}
+.build-automation summary {
+    cursor: pointer;
+    font-weight: 650;
+}
+.build-automation form,
+.build-automation label {
+    display: grid;
+    gap: 8px;
+    max-width: 28rem;
+}
+.build-automation button {
+    justify-self: start;
+}
+</style>
