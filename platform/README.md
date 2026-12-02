@@ -47,7 +47,7 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 
 ### 已有 systemd 实例升级
 
-在构建机安装 JDK 21、Maven、Node.js、npm 和 `shasum` 后，运行 `bash deploy/package-systemd.sh /path/to/output-directory`。脚本从当前 Git 提交提取源码，运行后端测试并构建前端，生成带提交号和 SHA-256 清单的部署包，其中还包含升级脚本、正式源和验收源的 Nginx 配置以及套件源校验脚本。请先提交要发布的变更。
+在构建机安装 JDK 21、Maven、Node.js、npm 和 `shasum` 后，运行 `bash deploy/package-systemd.sh /path/to/output-directory`。脚本从当前 Git 提交提取源码，运行后端测试并构建前端，生成带提交号和 SHA-256 清单的部署包，其中还包含 systemd 单元、升级脚本、正式源和验收源的 Nginx 配置、旧站导入工具及套件源校验脚本。请先提交要发布的变更。
 
 使用可信发布包，包内应包含 `platform.jar`、`web.tar.gz`、`revision` 和 `SHA256SUMS`。升级前备份 SQLite 数据和套件文件，再在服务器上以管理员权限执行 `bash deploy/upgrade-systemd.sh /path/to/release.tar.gz`。脚本校验产物，等待 Worker 空闲，替换应用文件，并验证健康接口、新前端入口及浏览器实际下载的入口脚本 SHA-256。新版发布包同时包含 `build-worker.py`、`build-spk.sh`、`build-application.sh` 和 `package-spk.py`，升级时一起安装。Nginx 配置由部署者在对应站点引入。启动失败时恢复上一版 JAR、前端和 Worker 脚本。数据库和套件文件由升级前的数据备份单独恢复。
 
@@ -61,7 +61,7 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 
 ### 导入旧站 SQLite 套件索引
 
-在部署机用 Python 3.9 或更高版本运行 `python3 deploy/import-legacy.py /var/www/spk`，先检查旧索引引用的文件、大小、MD5 和 SPK 元数据。检查通过后，追加 `--apply`，输入新平台管理员密码。默认访问本机 8090，可用 `--port` 指定实际端口。
+在部署机用 Python 3.9 或更高版本在解压的部署包目录中运行 `python3 import-legacy.py /var/www/spk`，先检查旧索引引用的文件、大小、MD5 和 SPK 元数据。先对旧站的一致备份执行检查，再用同一备份追加 `--apply` 并输入新平台管理员密码。导入会重新检查所有文件，全部通过后才登录并上传。默认访问本机 8090，可用 `--port` 指定实际端口。
 
 导入走平台的上传、校验和去重流程，新记录保存为草稿。同一文件重复导入会返回已有记录。逐项核对结果后，可在管理端选择发布。
 

@@ -133,23 +133,33 @@ def main():
             "SELECT package, version, arch, spk, filesize, md5 FROM wd_spk ORDER BY id"
         ).fetchall()
 
-    opener = login(base, args.username) if args.apply and rows else None
-    failed = 0
+    validated = []
     for row in rows:
         try:
-            path = inspect_legacy_file(root, row)
-            if opener:
-                result = upload(opener, base, path)
-                print(row[0], row[1], result["id"], result["state"])
-            else:
+            validated.append((row, inspect_legacy_file(root, row)))
+            if not args.apply:
                 print(row[0], row[1], "校验通过")
+        except (OSError, ValueError, tarfile.TarError, KeyError) as error:
+            print(row[0], row[1], str(error), file=sys.stderr)
+    failed = len(rows) - len(validated)
+    if failed or not args.apply or not validated:
+        print(f"预检总计 {len(rows)}，通过 {len(validated)}，失败 {failed}")
+        if failed and args.apply:
+            print("预检失败，本次导入未提交任何安装包", file=sys.stderr)
+        return 1 if failed else 0
+
+    opener = login(base, args.username)
+    for row, path in validated:
+        try:
+            result = upload(opener, base, path)
+            print(row[0], row[1], result["id"], result["state"])
         except urllib.error.HTTPError as error:
             failed += 1
             print(row[0], row[1], f"平台 HTTP {error.code}", file=sys.stderr)
-        except (OSError, ValueError, tarfile.TarError, KeyError) as error:
+        except (OSError, ValueError, KeyError) as error:
             failed += 1
             print(row[0], row[1], str(error), file=sys.stderr)
-    print(f"总计 {len(rows)}，成功 {len(rows) - failed}，失败 {failed}")
+    print(f"导入总计 {len(validated)}，成功 {len(validated) - failed}，失败 {failed}")
     return 1 if failed else 0
 
 
