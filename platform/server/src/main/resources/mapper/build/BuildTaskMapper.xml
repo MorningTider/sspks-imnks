@@ -2,6 +2,15 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.build.mapper.BuildTaskMapper">
+    <update id="claimQueued">
+        UPDATE spk_build_tasks
+        SET state = 'RUNNING', lease_id = #{leaseId}, lease_until = #{until}
+        WHERE id = #{id} AND state = 'QUEUED'
+          AND NOT EXISTS (
+              SELECT 1 FROM spk_build_tasks
+              WHERE state = 'RUNNING' AND lease_until &gt; #{now}
+          )
+    </update>
     <select id="selectRecent" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
                t.image,

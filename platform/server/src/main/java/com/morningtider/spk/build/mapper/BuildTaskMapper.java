@@ -12,6 +12,21 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
     /**
+     * 仅在没有有效运行租约时领取排队任务。
+     *
+     * @param id 任务标识
+     * @param leaseId 新租约标识
+     * @param until 新租约到期时间
+     * @param now 当前时间戳（毫秒）
+     * @return 更新的任务数
+     */
+    // prettier-ignore
+    int claimQueued(@Param("id") String id
+            , @Param("leaseId") String leaseId
+            , @Param("until") long until
+            , @Param("now") long now);
+
+    /**
      * 查询最近的构建任务及其当前尝试的失败阶段。
      *
      * @param now 当前时间戳（毫秒）

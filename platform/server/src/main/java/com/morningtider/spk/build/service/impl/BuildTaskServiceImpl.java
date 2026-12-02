@@ -128,12 +128,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
         String lease = UUID.randomUUID().toString();
         long until = now + Duration.ofMinutes(20).toMillis();
-        int claimed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
-                .eq(BuildTaskDo::getId, task.getId())
-                .eq(BuildTaskDo::getState, "QUEUED")
-                .set(BuildTaskDo::getState, "RUNNING")
-                .set(BuildTaskDo::getLeaseId, lease)
-                .set(BuildTaskDo::getLeaseUntil, until));
+        int claimed = buildTaskMapper.claimQueued(task.getId(),
+            lease,
+            until,
+            now);
         if (claimed == 0) {
             return null;
         }

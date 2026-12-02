@@ -591,6 +591,12 @@ class DsmPublishingFlowTest {
             .andReturn();
         String leaseId = JsonPath.read(claimed.getResponse().getContentAsString(),
             "$.data.leaseId");
+        mvc.perform(post(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(request.replace(image, "sha256:" + "c".repeat(64)))).andExpect(status().isOk());
         mvc.perform(post(workerPath + "/claim").with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data").isEmpty());
@@ -635,12 +641,6 @@ class DsmPublishingFlowTest {
                 .session(session)
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue())).andExpect(status().isConflict());
-        mvc.perform(post(path)
-                .session(session)
-                .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue())
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(request.replace(image, "sha256:" + "c".repeat(64)))).andExpect(status().isOk());
         MvcResult failedClaim = mvc
             .perform(post(workerPath + "/claim").with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
