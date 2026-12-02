@@ -326,7 +326,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
         }
         requireAvailableVersion(current.getProjectId(),
-            current.getPackageVersion(),
+            effectiveVersion(current),
             id,
             now);
         int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
