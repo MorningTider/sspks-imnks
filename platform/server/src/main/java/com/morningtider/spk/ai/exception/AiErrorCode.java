@@ -31,7 +31,10 @@ public enum AiErrorCode implements ServiceCode {
         "AI 服务配置已变化，请刷新后重试"),
     AI_PROVIDER_TIMEOUT("0050009",
         HttpStatus.GATEWAY_TIMEOUT,
-        "AI 服务响应超时");
+        "AI 服务响应超时"),
+    AI_JSON_PROBE_FAILED("0050010",
+        HttpStatus.BAD_GATEWAY,
+        "AI 服务未能完成 JSON 输出检查");
 
     private final String code;
     private final HttpStatus status;

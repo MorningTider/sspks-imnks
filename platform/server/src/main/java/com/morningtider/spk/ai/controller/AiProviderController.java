@@ -41,6 +41,18 @@ public class AiProviderController {
     }
 
     /**
+     * 检查配置模型能否以 JSON 模式生成预期对象。
+     *
+     * @param name 服务名称
+     * @return 配置模型及其 JSON 生成结果
+     */
+    @PostMapping("/{name}/check-json")
+    public Result<AiConnectivityVo> checkJsonOutput(@PathVariable String name) {
+        AiConnectivityDto result = aiProviderService.checkJsonOutput(name);
+        return ResultUtils.success(new AiConnectivityVo(result.model(), result.available()));
+    }
+
+    /**
      * 读取模型服务和凭证配置状态。
      *
      * @return 服务名称、模型和凭证状态

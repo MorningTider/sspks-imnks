@@ -2,6 +2,7 @@
 import { onMounted, ref } from "vue";
 import {
     checkAiProvider,
+    checkAiJsonOutput,
     listAiProviders,
     saveAiProvider,
     type AiProvider,
@@ -102,6 +103,16 @@ function check(provider: AiProvider) {
     });
 }
 
+function checkJson(provider: AiProvider) {
+    return run(async () => {
+        const result = await checkAiJsonOutput(provider.name);
+        if (!result) throw new Error("未收到 JSON 检查结果。");
+        notice.value = result.available
+            ? `${result.model} 返回了预期的 JSON 对象。`
+            : `${result.model} 未返回预期的 JSON 对象。`;
+    });
+}
+
 onMounted(() => run(refresh));
 </script>
 
@@ -164,6 +175,19 @@ onMounted(() => run(refresh));
                                 @click="check(provider)"
                             >
                                 检查连接
+                            </button>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="
+                                    busy ||
+                                    !provider.enabled ||
+                                    !provider.credentialConfigured
+                                "
+                                title="会发送一次简短的生成请求"
+                                @click="checkJson(provider)"
+                            >
+                                检查 JSON 输出
                             </button>
                         </td>
                     </tr>

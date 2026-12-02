@@ -39,3 +39,10 @@ export function checkAiProvider(name: string) {
         { method: "POST" },
     );
 }
+
+export function checkAiJsonOutput(name: string) {
+    return request<ModelAvailability>(
+        path + "/" + encodeURIComponent(name) + "/check-json",
+        { method: "POST" },
+    );
+}

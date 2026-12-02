@@ -18,6 +18,14 @@ public interface AiProviderService {
     AiConnectivityDto check(String name);
 
     /**
+     * 向配置的模型发起一次小型 JSON 生成检查。
+     *
+     * @param name 服务名称
+     * @return 所配置模型与检查结果
+     */
+    AiConnectivityDto checkJsonOutput(String name);
+
+    /**
      * 查询部署配置中的 AI 服务。
      *
      * @return 按名称排列的服务摘要

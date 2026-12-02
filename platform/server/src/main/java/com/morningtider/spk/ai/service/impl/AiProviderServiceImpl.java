@@ -2,8 +2,10 @@ package com.morningtider.spk.ai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.ai.component.ModelListBodySubscriber;
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
 import com.morningtider.spk.ai.dto.AiProviderDto;
@@ -55,19 +57,10 @@ public class AiProviderServiceImpl implements AiProviderService {
 
     @Override
     public AiConnectivityDto check(String name) {
-        AiProviderDo provider = aiProviderMapper.selectById(name);
-        if (provider == null) {
-            throw new AiException(AiErrorCode.AI_PROVIDER_NOT_FOUND);
-        }
-        if (!provider.getEnabled()) {
-            throw new AiException(AiErrorCode.AI_PROVIDER_DISABLED);
-        }
+        AiProviderDo provider = requireEnabledProvider(name);
         URI base = parseBaseUrl(provider.getBaseUrl());
         String model = provider.getModel();
         Duration timeout = Duration.ofSeconds(provider.getTimeoutSeconds());
-        if (provider.getEncryptedKey() == null) {
-            throw new AiException(AiErrorCode.AI_CREDENTIAL_MISSING);
-        }
         String key = decrypt(provider.getEncryptedKey());
         HttpRequest request = HttpRequest.newBuilder(URI.create(base.toASCIIString().replaceAll("/+$", "") + "/models"))
             .timeout(timeout)
@@ -85,6 +78,80 @@ public class AiProviderServiceImpl implements AiProviderService {
         } catch (IOException exception) {
             throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
         }
+    }
+
+    @Override
+    public AiConnectivityDto checkJsonOutput(String name) {
+        AiProviderDo provider = requireEnabledProvider(name);
+        URI base = parseBaseUrl(provider.getBaseUrl());
+        Duration timeout = Duration.ofSeconds(provider.getTimeoutSeconds());
+        ObjectNode payload = objectMapper
+            .createObjectNode()
+            .put("model", provider.getModel())
+            .put("max_tokens", 128)
+            .put("stream", false);
+        payload.putObject("response_format").put("type", "json_object");
+        payload
+            .putArray("messages")
+            .addObject()
+            .put("role", "user")
+            .put("content", "Return only this JSON object: {\"ok\":true}");
+        HttpRequest request = HttpRequest.newBuilder(URI.create(base.toASCIIString().replaceAll("/+$", "") + "/chat/completions"))
+            .timeout(timeout)
+            .header("Authorization",
+                "Bearer " + decrypt(provider.getEncryptedKey()))
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString(payload.toString()))
+            .build();
+        try {
+            HttpResponse<byte[]> response = awaitResponse(client.sendAsync(request, info ->
+                    new ModelListBodySubscriber()),
+                timeout);
+            if (response.statusCode() != 200 ||
+                response.body().length > ModelListBodySubscriber.MAX_BYTES) {
+                throw new AiException(AiErrorCode.AI_JSON_PROBE_FAILED);
+            }
+            return new AiConnectivityDto(provider.getModel(),
+                matchesJsonProbe(response.body()));
+        } catch (IOException exception) {
+            throw new AiException(AiErrorCode.AI_JSON_PROBE_FAILED);
+        }
+    }
+
+    private boolean matchesJsonProbe(byte[] response) throws IOException {
+        JsonNode body = objectMapper.readTree(response);
+        if (body == null) {
+            return false;
+        }
+        JsonNode choice = body.path("choices").path(0);
+        JsonNode content = choice.path("message").path("content");
+        if (!content.isTextual() ||
+            !choice.path("finish_reason").asText().equals("stop")) {
+            return false;
+        }
+        JsonNode object = objectMapper
+            .reader()
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .readTree(content.asText());
+        return (object != null &&
+            object.isObject() &&
+            object.size() == 1 &&
+            object.path("ok").isBoolean() &&
+            object.path("ok").booleanValue());
+    }
+
+    private AiProviderDo requireEnabledProvider(String name) {
+        AiProviderDo provider = aiProviderMapper.selectById(name);
+        if (provider == null) {
+            throw new AiException(AiErrorCode.AI_PROVIDER_NOT_FOUND);
+        }
+        if (!provider.getEnabled()) {
+            throw new AiException(AiErrorCode.AI_PROVIDER_DISABLED);
+        }
+        if (provider.getEncryptedKey() == null) {
+            throw new AiException(AiErrorCode.AI_CREDENTIAL_MISSING);
+        }
+        return provider;
     }
 
     static HttpResponse<byte[]> awaitResponse(CompletableFuture<HttpResponse<byte[]>> exchange,
