@@ -36,7 +36,10 @@ public enum BuildErrorCode implements ServiceCode {
         "构建流水线配置无效"),
     BUILD_PIPELINE_NOT_FOUND("0040010",
         HttpStatus.NOT_FOUND,
-        "项目或流水线修订不存在");
+        "项目或流水线修订不存在"),
+    BUILD_PIPELINE_APPROVAL_REQUIRED("0040011",
+        HttpStatus.CONFLICT,
+        "请选择该项目已审批的流水线修订");
 
     private final String code;
     private final HttpStatus status;

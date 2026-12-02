@@ -16,7 +16,8 @@ public record BuildTaskDto(String id,
     String queuedAt,
     String artifactId,
     String recipeSha256,
-    String failureStage) {
+    String failureStage,
+    String pipelineRevisionId) {
     /**
      * 读取任务持久化字段。
      *
@@ -35,6 +36,7 @@ public record BuildTaskDto(String id,
             task.getQueuedAt(),
             task.getArtifactId(),
             task.getRecipeSha256(),
-            task.getFailureStage());
+            task.getFailureStage(),
+            task.getPipelineRevisionId());
     }
 }

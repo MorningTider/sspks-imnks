@@ -153,3 +153,8 @@ CREATE TABLE IF NOT EXISTS spk_build_pipeline_revisions (
     service_script TEXT NOT NULL,
     approved_by TEXT
 );
+
+CREATE TABLE IF NOT EXISTS spk_build_task_pipelines (
+    task_id TEXT PRIMARY KEY,
+    pipeline_revision_id TEXT NOT NULL
+);

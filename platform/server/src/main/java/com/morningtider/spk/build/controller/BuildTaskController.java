@@ -34,7 +34,8 @@ public class BuildTaskController {
     public Result<BuildTaskVo> enqueue(@RequestBody BuildTaskRequest request) {
         return ResultUtils.success(BuildTaskVo.from(buildTaskService.enqueue(request.projectId(),
                     request.commitSha(),
-                    request.image())));
+                    request.image(),
+                    request.pipelineRevisionId())));
     }
 
     /**

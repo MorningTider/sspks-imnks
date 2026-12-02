@@ -515,8 +515,8 @@ class DsmPublishingFlowTest {
                 .param("intervalMinutes", "0")).andExpect(jsonPath("$.data.intervalMinutes").value(0));
         assertTrue(upstreamScheduleService.claim(id, 1801000));
         checkSavedCandidate(path + "/" + id + "/candidate", session);
-        saveAndApprovePipeline(id, session, token);
         enqueueBuild(id, session, token);
+        saveAndApprovePipeline(id, session, token);
         String updated = original.replace("FALLBACK", "RELEASE");
         mvc.perform(put(path + "/" + id)
                 .session(session)
@@ -557,12 +557,36 @@ class DsmPublishingFlowTest {
             .andReturn();
         String revision = JsonPath.read(created.getResponse().getContentAsString(),
             "$.data.id");
+        String task = """
+        {"projectId":"%s","commitSha":"0123456789abcdef0123456789abcdef01234567",
+         "pipelineRevisionId":"%s"}
+        """.formatted(projectId, revision);
+        mvc.perform(post("/api/admin/builds")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(task))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040011"));
         mvc.perform(post(path + "/" + revision + "/approve")
                 .session(session)
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue()))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.approvedBy").value("admin"));
+        mvc.perform(post("/api/admin/builds")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(task))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.pipelineRevisionId").value(revision))
+            .andExpect(jsonPath("$.data.image").value("sha256:" + "a".repeat(64)));
+        mvc.perform(post("/api/worker/builds/claim").with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isEmpty());
         mvc.perform(get(path).session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].id").value(revision))

@@ -14,10 +14,14 @@ public interface BuildTaskService {
      *
      * @param projectId 已保存项目的标识
      * @param commitSha 管理员选择的完整提交标识
+     * @param pipelineRevisionId 可选的已审批流水线修订
      * @param image 镜像摘要引用或完整本地镜像 ID
      * @return 新任务或同一组构建输入的已有任务
      */
-    BuildTaskDto enqueue(String projectId, String commitSha, String image);
+    BuildTaskDto enqueue(String projectId,
+        String commitSha,
+        String image,
+        String pipelineRevisionId);
 
     /**
      * 查询最近的构建任务。

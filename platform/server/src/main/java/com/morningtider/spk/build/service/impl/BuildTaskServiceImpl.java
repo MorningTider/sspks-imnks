@@ -8,8 +8,10 @@ import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
 import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.build.vo.BuildPipelineVo;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
@@ -22,6 +24,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -46,10 +49,23 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     @Resource
     private UpstreamProjectService upstreamProjectService;
 
+    @Resource
+    private BuildPipelineMapper pipelineMapper;
+
     @Override
+    @Transactional
     public BuildTaskDto enqueue(String projectId,
         String commitSha,
-        String image) {
+        String image,
+        String pipelineRevisionId) {
+        if (pipelineRevisionId != null) {
+            BuildPipelineVo revision = pipelineMapper.findRevision(projectId,
+                pipelineRevisionId);
+            if (revision == null || revision.approvedBy() == null) {
+                throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
+            }
+            image = revision.image();
+        }
         if (projectId == null ||
             projectId.isBlank() ||
             commitSha == null ||
@@ -71,6 +87,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             candidate.ref(),
             commitSha,
             image);
+        if (pipelineRevisionId != null) {
+            identity += "\n" + pipelineRevisionId;
+        }
         BuildTaskDo task = new BuildTaskDo();
         task.setId(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
         task.setProjectId(projectId);
@@ -88,7 +107,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             if (existing == null) {
                 throw exception;
             }
+            existing.setPipelineRevisionId(pipelineRevisionId);
             return BuildTaskDto.from(existing);
+        }
+        if (pipelineRevisionId != null) {
+            buildTaskMapper.bindPipeline(task.getId(), pipelineRevisionId);
+            task.setPipelineRevisionId(pipelineRevisionId);
         }
         return BuildTaskDto.from(task);
     }
@@ -120,6 +144,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 .set(BuildTaskDo::getState, "TIMED_OUT"));
         BuildTaskDo task = buildTaskMapper.selectOne(Wrappers.lambdaQuery(BuildTaskDo.class)
                 .eq(BuildTaskDo::getState, "QUEUED")
+                .notExists("SELECT 1 FROM spk_build_task_pipelines WHERE task_id = spk_build_tasks.id")
                 .orderByAsc(BuildTaskDo::getQueuedAt, BuildTaskDo::getId)
                 .last("LIMIT 1"));
         if (task == null) {

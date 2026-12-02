@@ -2,6 +2,10 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.build.mapper.BuildTaskMapper">
+    <insert id="bindPipeline">
+        INSERT INTO spk_build_task_pipelines (task_id, pipeline_revision_id)
+        VALUES (#{id}, #{revisionId})
+    </insert>
     <update id="claimQueued">
         UPDATE spk_build_tasks
         SET state = 'RUNNING', lease_id = #{leaseId}, lease_until = #{until}
@@ -16,9 +20,10 @@
                t.image,
                CASE WHEN t.state = 'RUNNING' AND t.lease_until &lt;= #{now}
                     THEN 'TIMED_OUT' ELSE t.state END AS state,
-               t.queued_at, t.artifact_id, f.failure_stage
+               t.queued_at, t.artifact_id, f.failure_stage, p.pipeline_revision_id
         FROM spk_build_tasks t
         LEFT JOIN spk_build_failures f ON f.task_id = t.id AND f.lease_id = t.lease_id
+        LEFT JOIN spk_build_task_pipelines p ON p.task_id = t.id
         ORDER BY t.queued_at DESC, t.id DESC
         LIMIT 50
     </select>
@@ -30,9 +35,10 @@
     </insert>
     <select id="findByArtifact" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
-               t.image, t.state, t.queued_at, t.artifact_id, r.recipe_sha256
+               t.image, t.state, t.queued_at, t.artifact_id, r.recipe_sha256, p.pipeline_revision_id
         FROM spk_build_tasks t
         LEFT JOIN spk_build_recipe_digests r ON r.task_id = t.id
+        LEFT JOIN spk_build_task_pipelines p ON p.task_id = t.id
         WHERE t.artifact_id = #{artifactId} AND t.state = 'SUCCEEDED'
         ORDER BY t.queued_at DESC, t.id DESC
         LIMIT 50

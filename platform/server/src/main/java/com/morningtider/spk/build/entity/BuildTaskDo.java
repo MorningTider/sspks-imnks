@@ -32,4 +32,7 @@ public class BuildTaskDo {
 
     @TableField(exist = false)
     private String failureStage;
+
+    @TableField(exist = false)
+    private String pipelineRevisionId;
 }

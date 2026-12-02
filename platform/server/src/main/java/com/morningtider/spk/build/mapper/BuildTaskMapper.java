@@ -12,6 +12,16 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
     /**
+     * 将任务绑定到已审批的流水线修订。
+     *
+     * @param id 任务标识
+     * @param revisionId 流水线修订标识
+     */
+    // prettier-ignore
+    void bindPipeline(@Param("id") String id
+            , @Param("revisionId") String revisionId);
+
+    /**
      * 仅在没有有效运行租约时领取排队任务。
      *
      * @param id 任务标识
