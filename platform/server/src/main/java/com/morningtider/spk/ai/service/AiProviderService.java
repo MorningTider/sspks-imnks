@@ -26,6 +26,14 @@ public interface AiProviderService {
     AiConnectivityDto checkJsonOutput(String name);
 
     /**
+     * 检查模型能否返回固定测试工具的调用请求。
+     *
+     * @param name 服务名称
+     * @return 模型与工具调用检查结果
+     */
+    AiConnectivityDto checkToolCalls(String name);
+
+    /**
      * 查询部署配置中的 AI 服务。
      *
      * @return 按名称排列的服务摘要

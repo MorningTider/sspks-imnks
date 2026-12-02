@@ -46,3 +46,10 @@ export function checkAiJsonOutput(name: string) {
         { method: "POST" },
     );
 }
+
+export function checkAiToolCalls(name: string) {
+    return request<ModelAvailability>(
+        path + "/" + encodeURIComponent(name) + "/check-tools",
+        { method: "POST" },
+    );
+}

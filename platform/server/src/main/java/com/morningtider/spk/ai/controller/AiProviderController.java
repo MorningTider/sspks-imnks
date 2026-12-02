@@ -53,6 +53,18 @@ public class AiProviderController {
     }
 
     /**
+     * 根据模型返回的工具名和参数检查工具调用能力。
+     *
+     * @param name 服务名称
+     * @return 模型与工具调用检查结果
+     */
+    @PostMapping("/{name}/check-tools")
+    public Result<AiConnectivityVo> checkToolCalls(@PathVariable String name) {
+        AiConnectivityDto result = aiProviderService.checkToolCalls(name);
+        return ResultUtils.success(new AiConnectivityVo(result.model(), result.available()));
+    }
+
+    /**
      * 读取模型服务和凭证配置状态。
      *
      * @return 服务名称、模型和凭证状态

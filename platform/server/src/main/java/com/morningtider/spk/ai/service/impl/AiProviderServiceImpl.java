@@ -83,19 +83,77 @@ public class AiProviderServiceImpl implements AiProviderService {
     @Override
     public AiConnectivityDto checkJsonOutput(String name) {
         AiProviderDo provider = requireEnabledProvider(name);
-        URI base = parseBaseUrl(provider.getBaseUrl());
-        Duration timeout = Duration.ofSeconds(provider.getTimeoutSeconds());
+        ObjectNode payload = probePayload(provider.getModel(),
+            "Return only this JSON object: {\"ok\":true}");
+        payload.putObject("response_format").put("type", "json_object");
+        JsonNode choice = probeChoice(provider,
+            payload,
+            AiErrorCode.AI_JSON_PROBE_FAILED);
+        JsonNode content = choice.path("message").path("content");
+        boolean matches =
+            "stop".equals(choice.path("finish_reason").asText()) &&
+            matchesProbeObject(content, AiErrorCode.AI_JSON_PROBE_FAILED);
+        return new AiConnectivityDto(provider.getModel(), matches);
+    }
+
+    @Override
+    public AiConnectivityDto checkToolCalls(String name) {
+        AiProviderDo provider = requireEnabledProvider(name);
+        ObjectNode payload = probePayload(provider.getModel(),
+            "Call platform_probe with the JSON argument {\"ok\":true}.");
+        ObjectNode function = payload
+            .putArray("tools")
+            .addObject()
+            .put("type", "function")
+            .putObject("function");
+        function
+            .put("name", "platform_probe")
+            .put("description",
+                "A capability test that confirms an input boolean.");
+        ObjectNode parameters = function
+            .putObject("parameters")
+            .put("type", "object")
+            .put("additionalProperties", false);
+        parameters
+            .putObject("properties")
+            .putObject("ok")
+            .put("type", "boolean");
+        parameters.putArray("required").add("ok");
+        JsonNode choice = probeChoice(provider,
+            payload,
+            AiErrorCode.AI_TOOL_PROBE_FAILED);
+        JsonNode calls = choice.path("message").path("tool_calls");
+        JsonNode call = calls.path(0);
+        boolean matches =
+            "tool_calls".equals(choice.path("finish_reason").asText()) &&
+            calls.isArray() &&
+            calls.size() == 1 &&
+            "function".equals(call.path("type").asText()) &&
+            "platform_probe".equals(call.path("function").path("name").asText()) &&
+            matchesProbeObject(call.path("function").path("arguments"),
+                AiErrorCode.AI_TOOL_PROBE_FAILED);
+        return new AiConnectivityDto(provider.getModel(), matches);
+    }
+
+    private ObjectNode probePayload(String model, String instruction) {
         ObjectNode payload = objectMapper
             .createObjectNode()
-            .put("model", provider.getModel())
+            .put("model", model)
             .put("max_tokens", 128)
             .put("stream", false);
-        payload.putObject("response_format").put("type", "json_object");
         payload
             .putArray("messages")
             .addObject()
             .put("role", "user")
-            .put("content", "Return only this JSON object: {\"ok\":true}");
+            .put("content", instruction);
+        return payload;
+    }
+
+    private JsonNode probeChoice(AiProviderDo provider,
+        ObjectNode payload,
+        AiErrorCode errorCode) {
+        URI base = parseBaseUrl(provider.getBaseUrl());
+        Duration timeout = Duration.ofSeconds(provider.getTimeoutSeconds());
         HttpRequest request = HttpRequest.newBuilder(URI.create(base.toASCIIString().replaceAll("/+$", "") + "/chat/completions"))
             .timeout(timeout)
             .header("Authorization",
@@ -109,35 +167,35 @@ public class AiProviderServiceImpl implements AiProviderService {
                 timeout);
             if (response.statusCode() != 200 ||
                 response.body().length > ModelListBodySubscriber.MAX_BYTES) {
-                throw new AiException(AiErrorCode.AI_JSON_PROBE_FAILED);
+                throw new AiException(errorCode);
             }
-            return new AiConnectivityDto(provider.getModel(),
-                matchesJsonProbe(response.body()));
+            JsonNode body = objectMapper.readTree(response.body());
+            return body == null
+                ? objectMapper.missingNode()
+                : body.path("choices").path(0);
         } catch (IOException exception) {
-            throw new AiException(AiErrorCode.AI_JSON_PROBE_FAILED);
+            throw new AiException(errorCode);
         }
     }
 
-    private boolean matchesJsonProbe(byte[] response) throws IOException {
-        JsonNode body = objectMapper.readTree(response);
-        if (body == null) {
+    private boolean matchesProbeObject(JsonNode content,
+        AiErrorCode errorCode) {
+        if (!content.isTextual() || content.asText().isBlank()) {
             return false;
         }
-        JsonNode choice = body.path("choices").path(0);
-        JsonNode content = choice.path("message").path("content");
-        if (!content.isTextual() ||
-            !choice.path("finish_reason").asText().equals("stop")) {
-            return false;
+        try {
+            JsonNode object = objectMapper
+                .reader()
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .readTree(content.asText());
+            return (object != null &&
+                object.isObject() &&
+                object.size() == 1 &&
+                object.path("ok").isBoolean() &&
+                object.path("ok").booleanValue());
+        } catch (IOException exception) {
+            throw new AiException(errorCode);
         }
-        JsonNode object = objectMapper
-            .reader()
-            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .readTree(content.asText());
-        return (object != null &&
-            object.isObject() &&
-            object.size() == 1 &&
-            object.path("ok").isBoolean() &&
-            object.path("ok").booleanValue());
     }
 
     private AiProviderDo requireEnabledProvider(String name) {

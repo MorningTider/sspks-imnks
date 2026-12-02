@@ -3,6 +3,7 @@ import { onMounted, ref } from "vue";
 import {
     checkAiProvider,
     checkAiJsonOutput,
+    checkAiToolCalls,
     listAiProviders,
     saveAiProvider,
     type AiProvider,
@@ -113,6 +114,16 @@ function checkJson(provider: AiProvider) {
     });
 }
 
+function checkTools(provider: AiProvider) {
+    return run(async () => {
+        const result = await checkAiToolCalls(provider.name);
+        if (!result) throw new Error("未收到工具调用检查结果。");
+        notice.value = result.available
+            ? `${result.model} 返回了预期的工具名和参数。`
+            : `${result.model} 未返回预期的工具调用。`;
+    });
+}
+
 onMounted(() => run(refresh));
 </script>
 
@@ -188,6 +199,19 @@ onMounted(() => run(refresh));
                                 @click="checkJson(provider)"
                             >
                                 检查 JSON 输出
+                            </button>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="
+                                    busy ||
+                                    !provider.enabled ||
+                                    !provider.credentialConfigured
+                                "
+                                title="会发送一次简短的生成请求"
+                                @click="checkTools(provider)"
+                            >
+                                检查工具调用
                             </button>
                         </td>
                     </tr>
