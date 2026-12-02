@@ -125,3 +125,8 @@ CREATE TABLE IF NOT EXISTS upstream_schedules (
     interval_minutes INTEGER NOT NULL,
     next_check_at BIGINT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS spk_package_categories (
+    package_id VARCHAR(128) PRIMARY KEY,
+    category VARCHAR(40) NOT NULL
+);

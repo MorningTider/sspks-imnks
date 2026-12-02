@@ -40,6 +40,11 @@ public class SpkArtifactVo {
     private String displayName;
 
     /**
+     * 管理员设置的套件分类。
+     */
+    private String category;
+
+    /**
      * 安装包 SHA-256 摘要。
      */
     private String sha256;

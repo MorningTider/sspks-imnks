@@ -160,6 +160,13 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.minimumDsm").value("7.0-40000"))
             .andExpect(jsonPath("$.data.maintainer").value("SPK Platform"))
             .andExpect(jsonPath("$.data.description").value("用于群晖验收"));
+        String category = "/api/admin/packages/" + id + "/category";
+        mvc.perform(put(category)
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())
+                .param("category", "  系统工具  ")).andExpect(status().isOk());
+        mvc.perform(get("/api/public/packages")).andExpect(jsonPath("$.data").isEmpty());
         String download = "/downloads/" + id + ".spk";
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
         mvc.perform(get(download)).andExpect(status().isNotFound());
@@ -171,7 +178,16 @@ class DsmPublishingFlowTest {
                 .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isOk());
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].link").value("https://spk.example" + download));
         String compatibleCatalog = "/api/public/packages/ds920-plus";
-        mvc.perform(get(compatibleCatalog)).andExpect(jsonPath("$.data[0].id").value(id));
+        mvc.perform(get(compatibleCatalog))
+            .andExpect(jsonPath("$.data[0].id").value(id))
+            .andExpect(jsonPath("$.data[0].category").value("系统工具"));
+        mvc.perform(get("/api/public/packages")).andExpect(jsonPath("$.data[0].category").value("系统工具"));
+        mvc.perform(put(category)
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())
+                .param("category", "")).andExpect(status().isOk());
+        mvc.perform(get("/api/public/packages")).andExpect(jsonPath("$.data[0].category").isEmpty());
         mvc.perform(get(compatibleCatalog).param("firmware", "7.2-72806")).andExpect(jsonPath("$.data[0].id").value(id));
         mvc.perform(get(compatibleCatalog).param("firmware", "7.0-39999")).andExpect(jsonPath("$.data").isEmpty());
         mvc.perform(get(compatibleCatalog).param("firmware", "invalid")).andExpect(status().isBadRequest());

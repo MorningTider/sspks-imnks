@@ -23,7 +23,10 @@ public enum ArtifactErrorCode implements ServiceCode {
         "安装包状态已变更，请刷新后重试"),
     SPK_METADATA_UNAVAILABLE("0010005",
         HttpStatus.INTERNAL_SERVER_ERROR,
-        "无法读取安装包兼容信息");
+        "无法读取安装包兼容信息"),
+    SPK_CATEGORY_INVALID("0010006",
+        HttpStatus.BAD_REQUEST,
+        "套件分类最多 40 个字符且不能包含控制字符");
 
     private final String code;
     private final HttpStatus status;

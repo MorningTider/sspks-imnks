@@ -8,11 +8,13 @@ interface CatalogArtifact {
     display_name: string;
     version: string;
     arch: string;
+    category: string | null;
 }
 
 const artifacts = ref<CatalogArtifact[]>([]);
 const query = ref("");
 const model = ref("");
+const category = ref("");
 const firmware = ref("");
 const loading = ref(true);
 const error = ref("");
@@ -22,15 +24,27 @@ function iconUnavailable(id: string) {
     missingIcons.value.add(id);
 }
 
+const availableCategories = computed(() =>
+    [
+        ...new Set(
+            artifacts.value.flatMap((item) =>
+                item.category ? [item.category] : [],
+            ),
+        ),
+    ].sort((left, right) => left.localeCompare(right, "zh-CN")),
+);
+
 const packages = computed(() => {
     const search = query.value.trim().toLowerCase();
     const groups = new Map<string, CatalogArtifact[]>();
     for (const item of artifacts.value) {
+        if (category.value && item.category !== category.value) continue;
         const searchable = [
             item.display_name,
             item.package_id,
             item.version,
             item.arch,
+            item.category,
         ];
         if (!searchable.some((value) => value?.toLowerCase().includes(search)))
             continue;
@@ -55,6 +69,8 @@ async function loadCatalog() {
             ? "/api/public/packages/ds920-plus?" + params.toString()
             : "/api/public/packages";
         artifacts.value = (await request<CatalogArtifact[]>(path)) ?? [];
+        if (!availableCategories.value.includes(category.value))
+            category.value = "";
     } catch (failure) {
         error.value =
             failure instanceof Error ? failure.message : "无法加载套件目录";
@@ -99,6 +115,19 @@ onMounted(loadCatalog);
                     placeholder="如 7.2-72806"
                 />
             </label>
+            <div v-if="availableCategories.length" class="device-field">
+                <label for="catalog-category">分类</label>
+                <select
+                    id="catalog-category"
+                    v-model="category"
+                    :disabled="loading"
+                >
+                    <option value="">全部</option>
+                    <option v-for="item in availableCategories" :key="item">
+                        {{ item }}
+                    </option>
+                </select>
+            </div>
             <button type="submit" :disabled="loading">应用筛选</button>
         </form>
 
@@ -109,7 +138,7 @@ onMounted(loadCatalog);
         </div>
         <p v-else-if="!packages.size" class="empty">
             {{
-                query.trim() || model
+                query.trim() || model || category
                     ? "没有匹配的套件。"
                     : "暂无已发布的套件。"
             }}
@@ -136,7 +165,12 @@ onMounted(loadCatalog);
                 />
                 <h2>{{ versions[0].display_name || packageId }}</h2>
             </div>
-            <p>{{ packageId }}</p>
+            <p>
+                {{ packageId
+                }}<template v-if="versions[0].category">
+                    · {{ versions[0].category }}</template
+                >
+            </p>
             <table>
                 <thead>
                     <tr>

@@ -5,9 +5,11 @@ import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
 import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
+import com.morningtider.spk.artifact.entity.SpkPackageCategoryDo;
 import com.morningtider.spk.artifact.entity.SpkPublicationEventDo;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
+import com.morningtider.spk.artifact.mapper.SpkPackageCategoryMapper;
 import com.morningtider.spk.artifact.mapper.SpkPublicationEventMapper;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkArtifactDoService;
@@ -28,6 +30,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,6 +48,9 @@ public class PackageStoreImpl implements PackageStore {
 
     @Resource
     private SpkPublicationEventMapper publicationEvents;
+
+    @Resource
+    private SpkPackageCategoryMapper packageCategories;
 
     @Value("${platform.storage}")
     private String storageDirectory;
@@ -67,13 +73,22 @@ public class PackageStoreImpl implements PackageStore {
      */
     @Override
     public List<SpkArtifactDto> list(boolean publishedOnly) {
+        Map<String, String> categories = packageCategories
+            .selectList(null)
+            .stream()
+            .collect(Collectors.toMap(SpkPackageCategoryDo::getPackageId,
+                    SpkPackageCategoryDo::getCategory));
         return artifactService
             .lambdaQuery()
             .eq(publishedOnly, SpkArtifactDo::getState, "PUBLISHED")
             .orderByDesc(SpkArtifactDo::getCreatedAt)
             .list()
             .stream()
-            .map(SpkArtifactDto::from)
+            .map(record -> {
+                SpkArtifactDto artifact = SpkArtifactDto.from(record);
+                artifact.setCategory(categories.get(artifact.getPackageId()));
+                return artifact;
+            })
             .toList();
     }
 
@@ -225,6 +240,21 @@ public class PackageStoreImpl implements PackageStore {
         } catch (IOException exception) {
             throw new ArtifactException(ArtifactErrorCode.SPK_METADATA_UNAVAILABLE,
                 exception);
+        }
+    }
+
+    @Override
+    public void categorize(String id, String category) {
+        String packageId = find(id, false).getPackageId();
+        String normalized = category.strip();
+        if (normalized.length() > 40 ||
+            normalized.chars().anyMatch(Character::isISOControl)) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_CATEGORY_INVALID);
+        }
+        if (normalized.isEmpty()) {
+            packageCategories.deleteById(packageId);
+        } else {
+            packageCategories.saveCategory(packageId, normalized);
         }
     }
 

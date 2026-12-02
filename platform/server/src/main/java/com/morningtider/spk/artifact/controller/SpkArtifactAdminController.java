@@ -15,6 +15,7 @@ import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -76,6 +77,21 @@ public class SpkArtifactAdminController {
             .map(SpkArtifactVo::from)
             .toList();
         return ResultUtils.success(artifacts);
+    }
+
+    /**
+     * 修改安装包所属套件的分类。
+     *
+     * @param id 安装包标识
+     * @param category 分类名称，空字符串清除分类
+     * @return 保存结果
+     */
+    // prettier-ignore
+    @PutMapping("/{id}/category")
+    public Result<Void> categorize(@PathVariable String id
+            , @RequestParam String category) {
+        packages.categorize(id, category);
+        return ResultUtils.success();
     }
 
     /**

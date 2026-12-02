@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.artifact.mapper.SpkPackageCategoryMapper">
+    <insert id="saveCategory">
+        INSERT INTO spk_package_categories (package_id, category)
+        VALUES (#{packageId}, #{category})
+        ON CONFLICT(package_id) DO UPDATE SET category = excluded.category
+    </insert>
+</mapper>

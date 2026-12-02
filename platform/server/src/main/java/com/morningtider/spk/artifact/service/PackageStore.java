@@ -79,6 +79,14 @@ public interface PackageStore {
     SpkCompatibilityDto compatibility(String id);
 
     /**
+     * 设置安装包所属套件的分类。
+     *
+     * @param id 安装包记录标识
+     * @param category 分类名称，空字符串清除分类
+     */
+    void categorize(String id, String category);
+
+    /**
      * 查询一次安装包发布与撤回的状态变更历史。
      *
      * @param id 安装包记录标识

@@ -21,6 +21,7 @@ const user = ref(null),
 const fileInput = ref(null);
 const uploadResults = ref([]);
 const history = ref(null);
+const categoryInput = ref("");
 const loginNotice = ref("");
 const registrationAvailable = ref(false);
 const showRegistration = ref(false);
@@ -117,7 +118,10 @@ function showHistory(item) {
                     "/compatibility",
             ).catch(() => null),
         ]);
+        categoryInput.value = item.category ?? "";
         history.value = {
+            id: item.id,
+            packageId: item.package_id,
             name: item.display_name || item.package_id,
             version: item.version,
             events: events ?? [],
@@ -125,6 +129,26 @@ function showHistory(item) {
             downloadCount: downloads.count,
             compatibility,
         };
+    });
+}
+
+function saveCategory() {
+    const record = history.value;
+    const category = categoryInput.value.trim();
+    return run(async () => {
+        await request(
+            "/api/admin/packages/" +
+                encodeURIComponent(record.id) +
+                "/category",
+            {
+                method: "PUT",
+                body: new URLSearchParams({ category }),
+            },
+        );
+        items.value = items.value.map((item) =>
+            item.package_id === record.packageId ? { ...item, category } : item,
+        );
+        categoryInput.value = category;
     });
 }
 
@@ -436,7 +460,10 @@ function stateLabel(state) {
                                         item.display_name
                                     }}</strong><small
                                         >{{ item.package_id }} ·
-                                        {{ item.version }}</small
+                                        {{ item.version
+                                        }}<template v-if="item.category">
+                                            · {{ item.category }}</template
+                                        ></small
                                     >
                                 </td>
                                 <td>{{ item.arch }}</td>
@@ -490,6 +517,21 @@ function stateLabel(state) {
                             关闭
                         </button>
                     </div>
+                    <form @submit.prevent="saveCategory">
+                        <label
+                            >套件分类<input
+                                v-model="categoryInput"
+                                maxlength="40"
+                                :disabled="busy"
+                        /></label>
+                        <button
+                            type="submit"
+                            class="secondary"
+                            :disabled="busy"
+                        >
+                            保存分类
+                        </button>
+                    </form>
                     <template v-if="history.compatibility">
                         <h3>DSM 兼容声明</h3>
                         <dl>
