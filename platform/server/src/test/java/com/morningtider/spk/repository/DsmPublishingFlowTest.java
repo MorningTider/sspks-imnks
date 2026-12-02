@@ -451,6 +451,21 @@ class DsmPublishingFlowTest {
         );
         String failedFinish = workerPath + "/" + failedId + "/finish";
         mvc.perform(
+            multipart(failedFinish)
+                .file(
+                    new MockMultipartFile(
+                        "file",
+                        "invalid.spk",
+                        "application/octet-stream",
+                        new byte[] { 42 }
+                    )
+                )
+                .param("leaseId", failedLease)
+                .with(httpBasic("spk-worker", workerPassword))
+        )
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0010001"));
+        mvc.perform(
             post(failedFinish)
                 .param("leaseId", failedLease)
                 .with(httpBasic("spk-worker", workerPassword))
