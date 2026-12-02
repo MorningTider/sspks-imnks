@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Assemble an application payload and approved DSM metadata into an SPK."""
+
+import argparse
+import shutil
+import tarfile
+import tempfile
+from pathlib import Path
+
+PACKAGE_ENTRIES = ("INFO", "scripts", "conf", "PACKAGE_ICON.PNG", "PACKAGE_ICON_256.PNG")
+
+
+def package_spk(payload, metadata, destination):
+    """Create the DSM package archive without running application or lifecycle code."""
+    if not payload.is_dir() or not any(payload.iterdir()):
+        raise ValueError("The application payload must be a nonempty directory")
+    if not (metadata / "INFO").is_file() or not (metadata / "scripts").is_dir():
+        raise ValueError("The DSM configuration must provide INFO and scripts")
+    if destination.is_relative_to(payload) or destination.is_relative_to(metadata):
+        raise ValueError("The destination must be outside the input directories")
+
+    with tempfile.TemporaryDirectory() as directory:
+        archive = Path(directory) / "package.tgz"
+        spk = Path(directory) / "package.spk"
+        with tarfile.open(archive, "w:gz") as package:
+            for entry in sorted(payload.iterdir()):
+                package.add(entry, arcname=entry.name)
+
+        with tarfile.open(spk, "w") as package:
+            package.add(archive, arcname="package.tgz")
+            for name in PACKAGE_ENTRIES:
+                entry = metadata / name
+                if entry.exists():
+                    package.add(entry, arcname=name)
+
+        with destination.open("xb") as output, spk.open("rb") as source:
+            shutil.copyfileobj(source, output)
+
+
+def main():
+    """Read the payload, DSM configuration and output paths."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("payload", type=Path)
+    parser.add_argument("metadata", type=Path)
+    parser.add_argument("destination", type=Path)
+    args = parser.parse_args()
+    package_spk(args.payload.resolve(), args.metadata.resolve(), args.destination.absolute())
+
+
+if __name__ == "__main__":
+    main()
