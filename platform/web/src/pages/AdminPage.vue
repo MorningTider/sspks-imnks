@@ -1,6 +1,7 @@
 <script setup>
 import { ref, onMounted } from "vue";
 import { request } from "../api/request";
+import AdminPasswordForm from "../components/AdminPasswordForm.vue";
 import AiProviderSettings from "../components/AiProviderSettings.vue";
 import BuildTaskPanel from "../components/BuildTaskPanel.vue";
 import UpstreamPreview from "../components/UpstreamPreview.vue";
@@ -15,11 +16,13 @@ const user = ref(null),
 const fileInput = ref(null);
 const uploadResults = ref([]);
 const history = ref(null);
+const loginNotice = ref("");
 const section = ref("packages");
 const sectionTitles = {
     packages: "套件管理",
     builds: "构建任务",
     ai: "AI 配置",
+    account: "账号设置",
 };
 
 function showBuildTasks() {
@@ -32,6 +35,22 @@ function showPackages() {
 
 function showAiSettings() {
     section.value = "ai";
+}
+
+function showAccountSettings() {
+    section.value = "account";
+}
+
+function onPasswordChanged() {
+    user.value = null;
+    password.value = "";
+    section.value = "packages";
+    items.value = [];
+    selected.value = [];
+    uploadResults.value = [];
+    closeHistory();
+    error.value = "";
+    loginNotice.value = "密码已修改，请使用新密码登录。";
 }
 
 function showHistory(item) {
@@ -69,6 +88,7 @@ async function run(fn) {
     }
 }
 function login() {
+    loginNotice.value = "";
     run(async () => {
         await request("/api/login", {
             method: "POST",
@@ -188,6 +208,14 @@ function stateLabel(state) {
                 >
                     AI 配置
                 </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    :aria-current="section === 'account' ? 'page' : undefined"
+                    @click="showAccountSettings"
+                >
+                    账号设置
+                </button>
             </nav>
             <small>目标机型 DS920+<br />DSM 版本待配置</small>
         </aside>
@@ -205,6 +233,7 @@ function stateLabel(state) {
             <p v-if="error" class="error">{{ error }}</p>
             <form v-if="!user" @submit.prevent="login" class="card login">
                 <h2>管理员登录</h2>
+                <p v-if="loginNotice" role="status">{{ loginNotice }}</p>
                 <label
                     >账号<input
                         v-model="username"
@@ -216,6 +245,10 @@ function stateLabel(state) {
                         autocomplete="current-password" /></label
                 ><button :disabled="busy">登录工作台</button>
             </form>
+            <AdminPasswordForm
+                v-else-if="section === 'account'"
+                @changed="onPasswordChanged"
+            />
             <AiProviderSettings v-else-if="section === 'ai'" />
             <BuildTaskPanel v-else-if="section === 'builds'" />
             <template v-else
