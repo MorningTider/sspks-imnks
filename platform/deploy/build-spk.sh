@@ -80,6 +80,22 @@ if [[ $# -eq 9 ]]; then
     mkdir "$job/output/payload"
     source_mount="type=bind,src=$job/source,dst=/source"
     template_options=(--env HOME=/tmp --mount "type=bind,src=$script_dir/build-application.sh,dst=/build-application.sh,readonly")
+    case "$6" in
+        maven|npm|pnpm|python) ;;
+        *) echo "Unknown application build template." >&2; exit 2 ;;
+    esac
+    if [[ -n ${SPK_WORKER_DEPENDENCY_ROOT:-} ]]; then
+        cache_root=$(realpath "$SPK_WORKER_DEPENDENCY_ROOT")
+        cache_directory="$cache_root/${image##*sha256:}/$6"
+        if [[ -e "$cache_directory" ]]; then
+            cache_directory=$(realpath "$cache_directory")
+            if [[ ! -d "$cache_directory" || "$cache_directory" != "$cache_root/"* ]]; then
+                echo "Dependency cache must be a directory inside the configured root." >&2
+                exit 2
+            fi
+            template_options+=(--mount "type=bind,src=$cache_directory,dst=/dependency-cache,readonly")
+        fi
+    fi
     container_directory="/source${working_directory#"$job/source"}"
     entrypoint=/bin/bash
     build_command=(/build-application.sh "$6" "$8" /output/payload)

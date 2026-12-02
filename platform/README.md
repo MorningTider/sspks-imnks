@@ -91,6 +91,10 @@ Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配�
 
 `POST /api/worker/builds/claim` 返回最早排队的任务。支持心跳的 Worker 使用 90 秒滚动租约，总执行窗口最长 20 分钟。旧 Worker 沿用原有 20 分钟租约。 `POST /api/worker/builds/{id}/finish` 接收 `leaseId`，成功时附带 `file`，失败时省略文件。成功产物经过标准 SPK 上传检查并关联到任务。下一次领取会把过期运行任务标为超时。
 
+### 构建依赖缓存
+
+平台模板使用 Maven、npm、pnpm 和 pip 的离线选项。依赖可随固定摘要的镜像预置，也可由 Worker 部署配置 `SPK_WORKER_DEPENDENCY_ROOT`，按「镜像引用的 64 位 SHA-256／模板名」保存缓存。例如 Maven 放本地仓库文件，npm 放 npm cache，pnpm 放 store，Python 放 wheel 文件。Worker 将匹配目录只读挂入构建容器。Maven、npm 和 pnpm 将其复制到本轮工作目录以供工具写入。缺少依赖时本次构建会失败，管理员可在可信环境补齐缓存后重试。
+
 ### 自动执行 Worker
 
 将 `deploy/build-worker.py` 和 `deploy/build-spk.sh` 安装到 `/opt/sspks-platform/`，并安装 `deploy/sspks-build-worker.service` 及同名 timer。使用专用 `sspks-worker` 系统账号运行。把与后端一致的 Worker 密码写入 root 专有的 `/etc/sspks-worker-password`（0600），再在 `/etc/sspks-worker.env` 配置 `DOCKER_HOST=unix:///run/user/<实际 UID>/docker.sock` 和 `XDG_RUNTIME_DIR=/run/user/<实际 UID>`。准备所需固定镜像后启用 timer。Worker 在领取前检查运行账号、构建脚本和 Docker 服务，Docker 不可用时任务继续排队。每次运行仅领取一个任务，直接从公开 GitHub 获取固定提交，将生成的 SPK 回传为草稿产物。

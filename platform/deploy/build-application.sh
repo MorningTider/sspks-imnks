@@ -17,20 +17,45 @@ case "$artifact" in
         ;;
 esac
 
+prepare_cache() {
+    dependency_copy=$(mktemp -d /output/dependency-cache.XXXXXXXX)
+    cp -R /dependency-cache/. "$dependency_copy/"
+    chmod -R u+rwX "$dependency_copy"
+}
+
 case "$template" in
     maven)
-        mvn --batch-mode package
+        arguments=(--batch-mode --offline)
+        if [[ -d /dependency-cache ]]; then
+            prepare_cache
+            arguments+=("-Dmaven.repo.local=$dependency_copy")
+        fi
+        mvn "${arguments[@]}" package
         ;;
     npm)
-        npm ci
+        arguments=(--offline)
+        if [[ -d /dependency-cache ]]; then
+            prepare_cache
+            arguments+=(--cache "$dependency_copy")
+        fi
+        npm ci "${arguments[@]}"
         npm run build
         ;;
     pnpm)
-        pnpm install --frozen-lockfile
+        arguments=(--offline --frozen-lockfile)
+        if [[ -d /dependency-cache ]]; then
+            prepare_cache
+            arguments+=(--store-dir "$dependency_copy")
+        fi
+        pnpm install "${arguments[@]}"
         pnpm run build
         ;;
     python)
-        python3 -m pip wheel --no-build-isolation --wheel-dir "$artifact" .
+        arguments=(--no-index --no-build-isolation)
+        if [[ -d /dependency-cache ]]; then
+            arguments+=(--find-links /dependency-cache)
+        fi
+        python3 -m pip wheel "${arguments[@]}" --wheel-dir "$artifact" .
         ;;
     *)
         echo "Unknown application build template: $template" >&2

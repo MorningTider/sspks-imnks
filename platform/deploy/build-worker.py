@@ -149,7 +149,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     )
     environment.update(
         (name, os.environ[name])
-        for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR")
+        for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR", "SPK_WORKER_DEPENDENCY_ROOT")
         if name in os.environ
     )
     environment["TMPDIR"] = str(workspace)
@@ -209,6 +209,9 @@ def check_build_environment():
         raise RuntimeError("Run the build worker under its dedicated non-root account")
     if not os.access(INSTALL_DIR / "build-spk.sh", os.X_OK):
         raise RuntimeError("The build script is missing or not executable")
+    cache_root = os.environ.get("SPK_WORKER_DEPENDENCY_ROOT")
+    if cache_root and not Path(cache_root).is_dir():
+        raise RuntimeError("The configured dependency cache root is missing; no build task was claimed")
     try:
         subprocess.run(
             ["docker", "version", "--format", "{{.Server.Version}}"],
