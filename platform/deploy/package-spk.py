@@ -36,6 +36,12 @@ def package_spk(payload, metadata, destination):
         raise ValueError("The application payload must be a nonempty directory")
     if not (metadata / "INFO").is_file() or not (metadata / "scripts").is_dir():
         raise ValueError("The DSM configuration must provide INFO and scripts")
+    service = metadata / "scripts" / "start-stop-status"
+    if service.is_symlink() or not service.is_file() or not (service.stat().st_mode & 0o111):
+        raise ValueError("DSM start-stop-status must be a regular executable script")
+    with service.open("rb") as script:
+        if not script.readline(256).startswith(b"#!/"):
+            raise ValueError("DSM start-stop-status must declare its interpreter")
     if destination.is_relative_to(payload) or destination.is_relative_to(metadata):
         raise ValueError("The destination must be outside the input directories")
 
