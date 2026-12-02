@@ -23,6 +23,7 @@ umask 077
 rollback_dir=$(mktemp -d "$install_dir/release.XXXXXX")
 incoming="$rollback_dir/incoming"
 worker_files=(build-worker.py build-spk.sh)
+worker_assets=(default-package-icon-64.png default-package-icon-256.png)
 worker_update=false
 mkdir "$incoming"
 tar -xzf "$release_archive" -C "$incoming"
@@ -30,7 +31,10 @@ required_files=(platform.jar web.tar.gz revision)
 if [[ -e "$incoming/build-application.sh" || -e "$incoming/package-spk.py" ]]; then
     worker_files+=(build-application.sh package-spk.py)
 fi
-if [[ -e "$incoming/build-worker.py" || -e "$incoming/build-spk.sh" || ${#worker_files[@]} -eq 4 ]]; then
+if [[ -e "$incoming/default-package-icon-64.png" || -e "$incoming/default-package-icon-256.png" ]]; then
+    worker_files=(build-worker.py build-spk.sh build-application.sh package-spk.py "${worker_assets[@]}")
+fi
+if [[ -e "$incoming/build-worker.py" || -e "$incoming/build-spk.sh" || ${#worker_files[@]} -gt 2 ]]; then
     required_files+=("${worker_files[@]}")
     worker_update=true
 fi
@@ -135,7 +139,11 @@ if [[ "$worker_update" == true ]]; then
         if [[ -f "$file" ]]; then
             cp -p "$file" "$rollback_dir/previous-$file"
         fi
-        install -m 755 "$incoming/$file" "$rollback_dir/next-$file"
+        if [[ "$file" == *.png ]]; then
+            install -m 644 "$incoming/$file" "$rollback_dir/next-$file"
+        else
+            install -m 755 "$incoming/$file" "$rollback_dir/next-$file"
+        fi
     done
     worker_swap_started=true
     for file in "${worker_files[@]}"; do

@@ -11,6 +11,9 @@ from pathlib import Path
 
 DEFAULT_PRIVILEGE = b'{"defaults":{"run-as":"package"}}\n'
 
+DEFAULT_ICONS = {"PACKAGE_ICON.PNG": "default-package-icon-64.png",
+                 "PACKAGE_ICON_256.PNG": "default-package-icon-256.png"}
+
 PACKAGE_ENTRIES = ("INFO", "scripts", "conf", "PACKAGE_ICON.PNG", "PACKAGE_ICON_256.PNG")
 
 
@@ -63,7 +66,9 @@ def package_spk(payload, metadata, destination):
             package.add(archive, arcname="package.tgz", filter=normalize_entry)
             for name in PACKAGE_ENTRIES:
                 entry = metadata / name
-                if entry.exists():
+                if name in DEFAULT_ICONS and not entry.exists():
+                    entry = Path(__file__).resolve().with_name(DEFAULT_ICONS[name])
+                if entry.exists() or name in DEFAULT_ICONS:
                     package.add(entry, arcname=name, filter=normalize_entry)
             if not (metadata / "conf" / "privilege").exists():
                 privilege = tarfile.TarInfo("conf/privilege")
