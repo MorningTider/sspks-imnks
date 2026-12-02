@@ -33,9 +33,7 @@ public class SpkRuntimeCheckServiceImpl implements SpkRuntimeCheckService {
         return checks
             .selectList(Wrappers.lambdaQuery(SpkRuntimeCheckDo.class)
                     .eq(SpkRuntimeCheckDo::getArtifactId, id)
-                    .orderByDesc(SpkRuntimeCheckDo::getCheckedAt,
-                        SpkRuntimeCheckDo::getId)
-                    .last("LIMIT 50"))
+                    .last("ORDER BY rowid DESC LIMIT 50"))
             .stream()
             .map(this::toDto)
             .toList();

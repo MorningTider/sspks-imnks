@@ -351,9 +351,7 @@ public class PackageStoreImpl implements PackageStore {
                         .eq(SpkRuntimeCheckDo::getArtifactId, id)
                         .eq(SpkRuntimeCheckDo::getSha256, artifact.getSha256())
                         .eq(SpkRuntimeCheckDo::getFirmware, firmware)
-                        .orderByDesc(SpkRuntimeCheckDo::getCheckedAt,
-                            SpkRuntimeCheckDo::getId)
-                        .last("LIMIT 1"));
+                        .last("ORDER BY rowid DESC LIMIT 1"));
                 if (latest == null || !"PASSED".equals(latest.getResult())) {
                     return false;
                 }
