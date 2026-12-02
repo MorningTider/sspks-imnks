@@ -47,4 +47,12 @@ public interface BuildTaskService {
         String leaseId,
         MultipartFile file
     ) throws Exception;
+
+    /**
+     * 将失败或超时的构建按原有输入重新排队。
+     *
+     * @param id 构建任务标识
+     * @return 重新入队的任务
+     */
+    BuildTaskDto retry(String id);
 }

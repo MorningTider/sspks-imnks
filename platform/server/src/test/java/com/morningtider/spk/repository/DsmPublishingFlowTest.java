@@ -419,6 +419,58 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("SUCCEEDED"))
             .andExpect(jsonPath("$.data.artifactId").isNotEmpty());
+        mvc.perform(
+            post(path + "/" + firstId + "/retry")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+        ).andExpect(status().isConflict());
+        mvc.perform(
+            post(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(request.replace(image, "sha256:" + "c".repeat(64)))
+        ).andExpect(status().isOk());
+        MvcResult failedClaim = mvc
+            .perform(
+                post(workerPath + "/claim").with(
+                    httpBasic("spk-worker", workerPassword)
+                )
+            )
+            .andExpect(status().isOk())
+            .andReturn();
+        String failedId = JsonPath.read(
+            failedClaim.getResponse().getContentAsString(),
+            "$.data.task.id"
+        );
+        String failedLease = JsonPath.read(
+            failedClaim.getResponse().getContentAsString(),
+            "$.data.leaseId"
+        );
+        String failedFinish = workerPath + "/" + failedId + "/finish";
+        mvc.perform(
+            post(failedFinish)
+                .param("leaseId", failedLease)
+                .with(httpBasic("spk-worker", workerPassword))
+        )
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("FAILED"));
+        mvc.perform(
+            post(path + "/" + failedId + "/retry")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+        )
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("QUEUED"))
+            .andExpect(jsonPath("$.data.commitSha").value(commit));
+        mvc.perform(
+            post(failedFinish)
+                .param("leaseId", failedLease)
+                .with(httpBasic("spk-worker", workerPassword))
+        ).andExpect(status().isConflict());
     }
 
     private void checkSavedCandidate(

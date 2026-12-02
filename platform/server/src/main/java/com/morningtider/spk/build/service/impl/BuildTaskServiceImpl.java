@@ -201,4 +201,26 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         return BuildTaskDto.from(updated);
     }
+
+    @Override
+    public BuildTaskDto retry(String id) {
+        int changed = buildTaskMapper.update(
+            Wrappers.lambdaUpdate(BuildTaskDo.class)
+                .eq(BuildTaskDo::getId, id)
+                .in(BuildTaskDo::getState, "FAILED", "TIMED_OUT")
+                .isNull(BuildTaskDo::getArtifactId)
+                .set(BuildTaskDo::getState, "QUEUED")
+                .set(BuildTaskDo::getQueuedAt, Instant.now().toString())
+                .set(BuildTaskDo::getLeaseId, null)
+                .set(BuildTaskDo::getLeaseUntil, null)
+        );
+        BuildTaskDo task = buildTaskMapper.selectById(id);
+        if (task == null) {
+            throw new ServiceException(PlatformErrorCode.BUILD_TASK_NOT_FOUND);
+        }
+        if (changed == 0) {
+            throw new ServiceException(PlatformErrorCode.BUILD_RETRY_CONFLICT);
+        }
+        return BuildTaskDto.from(task);
+    }
 }
