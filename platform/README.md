@@ -65,6 +65,6 @@ Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配�
 
 ### AI 服务部署配置
 
-可在外部 Spring Boot YAML 的 `platform.ai.providers` 列表配置 `name`、`base-url`、`model`、`timeout` 和 `api-key-env`。最后一项填写存有密钥的环境变量名，例如 `DEEPSEEK_API_KEY`。管理员可通过 `GET /api/admin/ai/providers` 查看模型和环境变量是否已设置。管理员还可向 `POST /api/admin/ai/providers/{name}/check` 发起检查。请求仅访问配置 HTTPS 地址的 `/models`，返回所选模型是否出现在列表中。
+管理员使用 `GET /api/admin/ai/providers` 查看配置，使用 `PUT /api/admin/ai/providers/{name}` 保存服务地址、模型、超时和启用状态。部署时通过 `SPK_AI_MASTER_KEY` 提供 64 位小写十六进制随机主密钥。API Key 仅随保存请求写入，密文保存在数据库。已有密钥的服务修改地址时须同时提供用于新地址的密钥。用 `POST /api/admin/ai/providers/{name}/check` 检查所选模型，接口仅查询服务的 `/models`。
 
 管理员密码以哈希保存在 `spk_admin_accounts`。空数据库首次启动时，使用 `ADMIN_USER` 与 `ADMIN_PASSWORD` 初始化账号。已有账号的数据库启动时直接读取已保存的哈希，修改或移除初始化环境变量不会重置密码。

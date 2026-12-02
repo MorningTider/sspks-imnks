@@ -1,8 +1,10 @@
 package com.morningtider.spk.ai.controller;
 
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
+import com.morningtider.spk.ai.dto.AiProviderSettingsDto;
 import com.morningtider.spk.ai.service.AiProviderService;
 import com.morningtider.spk.ai.vo.AiConnectivityVo;
+import com.morningtider.spk.ai.vo.AiProviderRequest;
 import com.morningtider.spk.ai.vo.AiProviderVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
@@ -11,6 +13,8 @@ import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -48,5 +52,21 @@ public class AiProviderController {
         return ResultUtils.success(
             aiProviderService.list().stream().map(AiProviderVo::from).toList()
         );
+    }
+
+    /**
+     * 保存指定 AI 服务。
+     *
+     * @param name 服务名称
+     * @param request 服务设置
+     * @return 保存后的配置摘要
+     */
+    // prettier-ignore
+    @PutMapping("/{name}")
+    public Result<AiProviderVo> save(@PathVariable String name
+            , @RequestBody AiProviderRequest request) {
+        AiProviderSettingsDto settings = new AiProviderSettingsDto(request.baseUrl(),
+            request.model(), request.timeoutSeconds(), request.enabled(), request.apiKey());
+        return ResultUtils.success(AiProviderVo.from(aiProviderService.save(name, settings)));
     }
 }

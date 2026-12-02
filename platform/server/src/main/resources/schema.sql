@@ -78,3 +78,12 @@ CREATE TABLE IF NOT EXISTS spk_admin_accounts (
     username VARCHAR(255) PRIMARY KEY,
     password_hash VARCHAR(255) NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS spk_ai_providers (
+    name VARCHAR(80) PRIMARY KEY,
+    base_url VARCHAR(512) NOT NULL,
+    model VARCHAR(160) NOT NULL,
+    timeout_seconds INTEGER NOT NULL,
+    enabled BOOLEAN NOT NULL,
+    encrypted_key VARCHAR(4096)
+);

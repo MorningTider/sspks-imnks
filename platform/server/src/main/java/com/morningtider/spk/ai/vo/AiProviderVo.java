@@ -8,6 +8,9 @@ import com.morningtider.spk.ai.dto.AiProviderDto;
 public record AiProviderVo(
     String name,
     String model,
+    String baseUrl,
+    int timeoutSeconds,
+    boolean enabled,
     boolean credentialConfigured
 ) {
     /**
@@ -20,6 +23,9 @@ public record AiProviderVo(
         return new AiProviderVo(
             provider.name(),
             provider.model(),
+            provider.baseUrl(),
+            provider.timeoutSeconds(),
+            provider.enabled(),
             provider.credentialConfigured()
         );
     }

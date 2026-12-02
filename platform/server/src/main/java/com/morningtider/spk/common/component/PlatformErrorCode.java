@@ -120,6 +120,11 @@ public enum PlatformErrorCode implements ServiceCode {
         HttpStatus.BAD_GATEWAY,
         "AI 服务未返回有效的模型列表"
     ),
+    AI_SECRET_UNAVAILABLE(
+        "0050005",
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "AI 密钥加密配置不可用"
+    ),
     ACCESS_DENIED("403", HttpStatus.FORBIDDEN, "没有访问权限"),
     INTERNAL_ERROR("500", HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 

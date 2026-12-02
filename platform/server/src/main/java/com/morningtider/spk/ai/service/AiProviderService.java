@@ -2,6 +2,7 @@ package com.morningtider.spk.ai.service;
 
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
 import com.morningtider.spk.ai.dto.AiProviderDto;
+import com.morningtider.spk.ai.dto.AiProviderSettingsDto;
 import java.util.List;
 
 /**
@@ -19,7 +20,16 @@ public interface AiProviderService {
     /**
      * 查询部署配置中的 AI 服务。
      *
-     * @return 按配置顺序排列的服务摘要
+     * @return 按名称排列的服务摘要
      */
     List<AiProviderDto> list();
+
+    /**
+     * 保存服务设置，可替换现有凭证。
+     *
+     * @param name 服务名称
+     * @param settings 提交的服务设置
+     * @return 保存后的配置摘要
+     */
+    AiProviderDto save(String name, AiProviderSettingsDto settings);
 }

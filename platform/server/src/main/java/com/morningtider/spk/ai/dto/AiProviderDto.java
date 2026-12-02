@@ -6,5 +6,8 @@ package com.morningtider.spk.ai.dto;
 public record AiProviderDto(
     String name,
     String model,
+    String baseUrl,
+    int timeoutSeconds,
+    boolean enabled,
     boolean credentialConfigured
 ) {}

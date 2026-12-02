@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.jayway.jsonpath.JsonPath;
+import com.morningtider.spk.ai.mapper.AiProviderMapper;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
@@ -62,11 +63,7 @@ import org.springframework.web.client.RestClient;
 @SpringBootTest(
     properties = {
         "platform.admin-password=local-test-password",
-        "platform.ai.providers[0].name=Test Provider",
-        "platform.ai.providers[0].base-url=https://models.example",
-        "platform.ai.providers[0].model=fixture-model",
-        "platform.ai.providers[0].api-key-env=SPK_TEST_MISSING_MODEL_CREDENTIAL",
-        "platform.ai.providers[0].timeout=10s",
+        "SPK_AI_MASTER_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "platform.repository-base-url=https://spk.example",
         "SPK_WORKER_PASSWORD=" +
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -100,6 +97,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private UpstreamImportMapper upstreamImportMapper;
+
+    @Resource
+    private AiProviderMapper aiProviderMapper;
 
     @DynamicPropertySource
     static void configureStorage(DynamicPropertyRegistry registry) {
@@ -520,6 +520,20 @@ class DsmPublishingFlowTest {
     void showsAiConfigurationWithoutExposingCredentialReference() throws Exception {
         String path = "/api/admin/ai/providers";
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        MockHttpSession session = login();
+        Cookie credentialToken = csrfCookie();
+        mvc.perform(
+            put(path + "/{name}", "Test Provider")
+                .session(session)
+                .cookie(credentialToken)
+                .header("X-XSRF-TOKEN", credentialToken.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {"baseUrl":"https://models.example","model":"fixture-model","timeoutSeconds":10,"enabled":true}
+                    """
+                )
+        ).andExpect(status().isOk());
         mvc.perform(get(path).session(login()))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].name").value("Test Provider"))
@@ -535,6 +549,27 @@ class DsmPublishingFlowTest {
         )
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0050003"));
+        mvc.perform(
+            put(path + "/{name}", "Test Provider")
+                .session(session)
+                .cookie(credentialToken)
+                .header("X-XSRF-TOKEN", credentialToken.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {"baseUrl":"https://models.example","model":"fixture-model","timeoutSeconds":10,
+                     "enabled":true,"apiKey":"fixture-credential"}
+                    """
+                )
+        )
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.credentialConfigured").value(true))
+            .andExpect(jsonPath("$.data.apiKey").doesNotExist());
+        String encrypted = aiProviderMapper
+            .selectById("Test Provider")
+            .getEncryptedKey();
+        assertNotNull(encrypted);
+        assertEquals(false, encrypted.contains("fixture-credential"));
     }
 
     private void checkSavedCandidate(
