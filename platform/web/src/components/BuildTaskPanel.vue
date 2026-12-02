@@ -16,6 +16,8 @@ import {
     type PipelineRevision,
 } from "../api/buildTasks";
 
+defineProps<{ mode: "submit" | "history" }>();
+
 const failureStages: Record<string, string> = {
     "fetch-source": "拉取源码",
     "check-image": "检查构建镜像",
@@ -189,7 +191,7 @@ onMounted(refreshView);
 </script>
 
 <template>
-    <form class="card" @submit.prevent="enqueue">
+    <form v-if="mode === 'submit'" class="card" @submit.prevent="enqueue">
         <h2>提交构建</h2>
         <fieldset class="build-fields" :disabled="busy">
             <label
@@ -254,7 +256,7 @@ onMounted(refreshView);
         <p v-if="notice" role="status">{{ notice }}</p>
         <p v-if="busy" role="status">正在处理…</p>
     </form>
-    <section v-if="selected && !legacy" class="card">
+    <section v-if="mode === 'submit' && selected && !legacy" class="card">
         <h2>项目流水线</h2>
         <div v-if="revision">
             <p>
@@ -362,7 +364,7 @@ onMounted(refreshView);
             </fieldset>
         </form>
     </section>
-    <section class="card">
+    <section v-if="mode === 'history'" class="card">
         <div class="section-head">
             <h2>最近的构建</h2>
             <button
@@ -374,6 +376,8 @@ onMounted(refreshView);
                 刷新
             </button>
         </div>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
+        <p v-if="notice" role="status">{{ notice }}</p>
         <p v-if="!tasks.length && !busy" class="empty">暂无构建任务。</p>
         <div v-if="tasks.length" class="build-table">
             <table>

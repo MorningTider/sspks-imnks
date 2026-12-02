@@ -3,6 +3,7 @@ package com.morningtider.spk.artifact.vo;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import java.util.List;
 import lombok.Data;
 import org.springframework.beans.BeanUtils;
 
@@ -63,6 +64,10 @@ public class SpkArtifactVo {
      * UTC 创建时间。
      */
     private String createdAt;
+
+    private String maintainer;
+    private String description;
+    private List<String> sources;
 
     /**
      * 将数据记录转换为独立的接口响应对象。

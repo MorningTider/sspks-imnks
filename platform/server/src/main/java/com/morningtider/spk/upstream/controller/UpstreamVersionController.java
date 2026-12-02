@@ -2,7 +2,8 @@ package com.morningtider.spk.upstream.controller;
 
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
-import com.morningtider.spk.upstream.service.UpstreamVersionService;
+import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
+import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.vo.UpstreamCandidateVo;
 import jakarta.annotation.Resource;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,15 +19,16 @@ import org.springframework.web.bind.annotation.RestController;
 public class UpstreamVersionController {
 
     @Resource
-    private UpstreamVersionService versions;
+    private UpstreamProjectService projects;
 
     /**
      * 获取 Release、指定 Tag 或指定分支对应的提交。
      *
-     * @param repository GitHub 仓库地址
+     * @param repository HTTPS Git 仓库地址
      * @param source 版本来源，默认为 RELEASE
      * @param ref 指定 Tag 或分支名
      * @param fallbackBranch 顺序回退最后尝试的分支
+     * @param credentialId 可选凭证引用
      * @return 上游版本候选
      */
     // prettier-ignore
@@ -34,7 +36,8 @@ public class UpstreamVersionController {
     public Result<UpstreamCandidateVo> preview(@RequestParam String repository
             , @RequestParam(defaultValue = "RELEASE") String source
             , @RequestParam(defaultValue = "") String ref
-            , @RequestParam(defaultValue = "") String fallbackBranch) {
-        return ResultUtils.success(UpstreamCandidateVo.from(versions.preview(repository, source, ref, fallbackBranch)));
+            , @RequestParam(defaultValue = "") String fallbackBranch
+            , @RequestParam(required = false) String credentialId) {
+        return ResultUtils.success(UpstreamCandidateVo.from(projects.preview(new UpstreamProjectDto(null, null, repository, source, ref, fallbackBranch, credentialId))));
     }
 }

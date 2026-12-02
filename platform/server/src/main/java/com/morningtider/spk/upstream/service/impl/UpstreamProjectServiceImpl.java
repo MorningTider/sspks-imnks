@@ -8,19 +8,24 @@ import com.morningtider.spk.upstream.dto.UpstreamFailureDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.entity.UpstreamFailureDo;
 import com.morningtider.spk.upstream.entity.UpstreamObservationDo;
+import com.morningtider.spk.upstream.entity.UpstreamProjectCredentialDo;
 import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamFailureMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamObservationMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamProjectCredentialMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
+import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamVersionService;
 import jakarta.annotation.Resource;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 持久化可复用的仓库配置。
@@ -32,7 +37,16 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     private UpstreamProjectMapper projects;
 
     @Resource
+    private UpstreamProjectCredentialMapper projectCredentials;
+
+    @Resource
+    private GitCredentialService gitCredentials;
+
+    @Resource
     private UpstreamVersionService versions;
+
+    @Resource
+    private HttpsGitVersionLookup httpsGit;
 
     @Resource
     private UpstreamObservationMapper observations;
@@ -51,6 +65,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     }
 
     @Override
+    @Transactional
     public synchronized UpstreamProjectDto save(String id,
         UpstreamProjectDto draft) {
         String name = clean(draft.name());
@@ -61,7 +76,15 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         if (name.isEmpty() || name.length() > 120) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_NAME);
         }
-        versions.validate(repository, source, ref, branch);
+        String credential = clean(draft.credentialId());
+        if (usesHttpsGit(repository, credential.isEmpty() ? null : credential)) {
+            httpsGit.validate(repository, source, ref);
+        } else {
+            versions.validate(repository, source, ref, branch);
+        }
+        if (!credential.isEmpty()) {
+            gitCredentials.resolve(credential, repository);
+        }
         UpstreamProjectDo project = new UpstreamProjectDo();
         project.setId(id == null ? UUID.randomUUID().toString() : id);
         project.setName(name);
@@ -74,7 +97,41 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         } else if (projects.updateById(project) != 1) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_NOT_FOUND);
         }
+        String previousCredential = credentialId(project.getId());
+        String nextCredential = credential.isEmpty() ? null : credential;
+        if (!Objects.equals(previousCredential, nextCredential)) {
+            projectCredentials.deleteById(project.getId());
+            observations.deleteById(project.getId());
+            if (nextCredential != null) {
+                UpstreamProjectCredentialDo binding =
+                    new UpstreamProjectCredentialDo();
+                binding.setProjectId(project.getId());
+                binding.setCredentialId(nextCredential);
+                projectCredentials.insert(binding);
+            }
+        }
         return toDto(project);
+    }
+
+    @Override
+    public UpstreamCandidateDto preview(UpstreamProjectDto draft) {
+        String repository = clean(draft.repository());
+        String source = clean(draft.source());
+        String ref = clean(draft.refName());
+        String credential = clean(draft.credentialId());
+        if (usesHttpsGit(repository, credential.isEmpty() ? null : credential)) {
+            httpsGit.validate(repository, source, ref);
+            return httpsGit.lookup(repository,
+                source,
+                ref,
+                credential.isEmpty()
+                    ? null
+                    : gitCredentials.resolve(credential, repository));
+        }
+        return versions.preview(repository,
+            source,
+            ref,
+            clean(draft.fallbackBranch()));
     }
 
     /**
@@ -83,17 +140,15 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     @Override
     public UpstreamCheckDto check(String id) {
         UpstreamProjectDo project = findProject(id);
+        String credential = credentialId(id);
         UpstreamCandidateDto candidate;
         try {
-            candidate = versions.preview(project.getRepository(),
-                project.getSource(),
-                project.getRefName(),
-                project.getFallbackBranch());
+            candidate = preview(toDto(project, credential));
         } catch (ServiceException exception) {
             recordFailure(id, exception);
             throw exception;
         }
-        return observe(project, candidate);
+        return observe(project, candidate, credential);
     }
 
     /**
@@ -103,8 +158,12 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     public synchronized UpstreamCheckDto latestCheck(String id) {
         UpstreamProjectDo project = findProject(id);
         UpstreamObservationDo observation = observations.selectById(id);
+        String credential = credentialId(id);
+        if (credential != null) {
+            gitCredentials.resolve(credential, project.getRepository());
+        }
         if (observation == null ||
-            !configurationOf(project).equals(observation.getConfiguration())) {
+            !configurationOf(project, credential).equals(observation.getConfiguration())) {
             return null;
         }
         UpstreamCandidateDto candidate = new UpstreamCandidateDto(observation.getSource(),
@@ -117,7 +176,8 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         return new UpstreamCheckDto(candidate,
             null,
             observation.getCheckedAt(),
-            project.getRepository());
+            project.getRepository(),
+            credential);
     }
 
     /**
@@ -163,11 +223,13 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
      * 串行写入成功结果，失败查询由调用方处理并保留此前结果。
      */
     private synchronized UpstreamCheckDto observe(UpstreamProjectDo project,
-        UpstreamCandidateDto candidate) {
-        if (!project.equals(projects.selectById(project.getId()))) {
+        UpstreamCandidateDto candidate,
+        String credential) {
+        if (!Objects.equals(credential, credentialId(project.getId())) ||
+            !project.equals(projects.selectById(project.getId()))) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
         }
-        String configuration = configurationOf(project);
+        String configuration = configurationOf(project, credential);
         UpstreamObservationDo previous = observations.selectById(project.getId());
         String change = classify(candidate, previous, configuration);
         UpstreamObservationDo next = new UpstreamObservationDo();
@@ -200,24 +262,43 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         return candidate.commitSha().equals(previous.getCommitSha()) ? "UNCHANGED" : "COMMIT_CHANGED";
     }
 
-    private String configurationOf(UpstreamProjectDo project) {
-        return String.join("\n",
+    private String configurationOf(UpstreamProjectDo project,
+        String credential) {
+        String configuration = String.join("\n",
             project.getRepository(),
             project.getSource(),
             project.getRefName(),
             project.getFallbackBranch());
+        return credential == null
+            ? configuration
+            : configuration + "\n" + credential;
+    }
+
+    private boolean usesHttpsGit(String repository, String credential) {
+        return (credential != null || !repository.startsWith("https://github.com/"));
     }
 
     private String clean(String value) {
         return value == null ? "" : value.strip();
     }
 
+    private String credentialId(String projectId) {
+        UpstreamProjectCredentialDo binding = projectCredentials.selectById(projectId);
+        return binding == null ? null : binding.getCredentialId();
+    }
+
     private UpstreamProjectDto toDto(UpstreamProjectDo project) {
+        return toDto(project, credentialId(project.getId()));
+    }
+
+    private UpstreamProjectDto toDto(UpstreamProjectDo project,
+        String credential) {
         return new UpstreamProjectDto(project.getId(),
             project.getName(),
             project.getRepository(),
             project.getSource(),
             project.getRefName(),
-            project.getFallbackBranch());
+            project.getFallbackBranch(),
+            credential);
     }
 }

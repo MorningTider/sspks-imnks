@@ -7,7 +7,10 @@ import com.morningtider.spk.build.vo.BuildPipelineVo;
 import com.morningtider.spk.build.vo.BuildTaskVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import jakarta.annotation.Resource;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -31,14 +34,16 @@ public class BuildWorkerController {
      * @param platformPipeline Worker 是否支持平台管理的流水线
      * @param spkVersionOverride Worker 是否支持任务指定的 SPK 版本
      * @param upgradeHooks Worker 是否支持自定义升级脚本
+     * @param httpsGit Worker 是否支持通用 HTTPS Git 拉取
      * @return 任务与租约，队列为空时返回空数据
      */
     // prettier-ignore
     @PostMapping("/claim")
     public Result<BuildClaimVo> claim(@RequestParam(defaultValue = "false") boolean platformPipeline
             , @RequestParam(defaultValue = "false") boolean spkVersionOverride
-            , @RequestParam(defaultValue = "false") boolean upgradeHooks) {
-        BuildClaimDto claim = buildTaskService.claim(platformPipeline, spkVersionOverride, upgradeHooks);
+            , @RequestParam(defaultValue = "false") boolean upgradeHooks
+            , @RequestParam(defaultValue = "false") boolean httpsGit) {
+        BuildClaimDto claim = buildTaskService.claim(platformPipeline, spkVersionOverride, upgradeHooks, httpsGit);
         return ResultUtils.success(claim == null
                 ? null
                 : new BuildClaimVo(BuildTaskVo.from(claim.task()),
@@ -48,6 +53,21 @@ public class BuildWorkerController {
                           ? null
                           : BuildPipelineVo.from(claim.pipeline()),
                       claim.packageVersion()));
+    }
+
+    /**
+     * 向持有有效租约的 Worker 提供 Git 拉取凭证。
+     *
+     * @param id 任务标识
+     * @param leaseId 领取时返回的租约
+     * @return 仅供本次源码拉取使用的凭证
+     */
+    // prettier-ignore
+    @PostMapping("/{id}/git-access")
+    public ResponseEntity<Result<GitRepositoryAccessDto>> gitAccess(@PathVariable String id
+            , @RequestParam String leaseId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(ResultUtils.success(buildTaskService.gitAccess(id, leaseId)));
     }
 
     /**

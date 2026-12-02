@@ -1,0 +1,172 @@
+package com.morningtider.spk.upstream.service.impl;
+
+import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
+import java.io.File;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+/**
+ * 使用 HTTPS Git 协议解析指定的分支或 Tag。
+ */
+@Service
+public class HttpsGitVersionLookup {
+
+    @Value("${SPK_GIT_ALLOWED_ORIGINS:https://github.com}")
+    private String allowedOrigins;
+
+    @Value("${SPK_GIT_CA_FILE:}")
+    private String caFile;
+
+    /**
+     * 校验 Git 仓库地址和版本来源。
+     *
+     * @param repository 仓库地址
+     * @param source 版本来源
+     * @param ref 分支或 Tag 名称
+     */
+    public void validate(String repository, String source, String ref) {
+        URI uri;
+        try {
+            uri = URI.create(repository);
+        } catch (IllegalArgumentException exception) {
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_INVALID);
+        }
+        if (!"https".equals(uri.getScheme()) ||
+            uri.getHost() == null ||
+            uri.getRawUserInfo() != null ||
+            uri.getRawQuery() != null ||
+            uri.getRawFragment() != null ||
+            !uri
+                .getRawPath()
+                .matches("/[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)+/?") ||
+            !uri.normalize().equals(uri) ||
+            uri.getPort() == 0 ||
+            uri.getPort() > 65535 ||
+            !("BRANCH".equals(source) || "TAG".equals(source)) ||
+            !ref.matches("[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,254}") ||
+            ref.contains("..") ||
+            ref.contains("//") ||
+            ref.endsWith("/") ||
+            Arrays.stream(ref.split("/")).anyMatch(part ->
+                    part.startsWith(".") ||
+                    part.endsWith(".lock") ||
+                    part.endsWith("."))) {
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_INVALID);
+        }
+        String origin = "https://" + uri.getHost().toLowerCase(Locale.ROOT);
+        if (uri.getPort() != -1 && uri.getPort() != 443) {
+            origin += ":" + uri.getPort();
+        }
+        if (!Arrays.stream(allowedOrigins.split(","))
+                .map(String::strip)
+                .toList()
+                .contains(origin)) {
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_ORIGIN_DENIED);
+        }
+    }
+
+    /**
+     * 从仓库读取精确引用，注解 Tag 优先使用解引用后的提交。
+     *
+     * @param repository 仓库地址
+     * @param source 版本来源
+     * @param ref 分支或 Tag 名称
+     * @param access 仓库认证信息
+     * @return 版本候选
+     */
+    public UpstreamCandidateDto lookup(String repository,
+        String source,
+        String ref,
+        GitRepositoryAccessDto access) {
+        validate(repository, source, ref);
+        String fullRef =
+            ("TAG".equals(source) ? "refs/tags/" : "refs/heads/") + ref;
+        ProcessBuilder command = new ProcessBuilder("/usr/bin/git",
+            "-c",
+            "http.followRedirects=false",
+            "ls-remote",
+            "--exit-code",
+            "--",
+            repository,
+            fullRef,
+            fullRef + "^{}");
+        command.directory(new File("/"));
+        command.redirectError(ProcessBuilder.Redirect.DISCARD);
+        Map<String, String> environment = command.environment();
+        environment.clear();
+        environment.put("PATH", "/usr/bin:/bin");
+        environment.put("GIT_CONFIG_NOSYSTEM", "1");
+        environment.put("GIT_CONFIG_GLOBAL", "/dev/null");
+        environment.put("GIT_TERMINAL_PROMPT", "0");
+        environment.put("GIT_ALLOW_PROTOCOL", "https");
+        if (!caFile.isBlank()) {
+            environment.put("GIT_SSL_CAINFO", caFile);
+        }
+        if (access != null) {
+            String credentials = access.username() + ":" + access.secret();
+            environment.put("GIT_CONFIG_COUNT", "1");
+            environment.put("GIT_CONFIG_KEY_0", "http.extraHeader");
+            environment.put("GIT_CONFIG_VALUE_0",
+                "Authorization: Basic " +
+                    Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8)));
+        }
+
+        Process process = null;
+        try {
+            process = command.start();
+            if (!process.waitFor(12, TimeUnit.SECONDS)) {
+                throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+            }
+            if (process.exitValue() == 2) {
+                return new UpstreamCandidateDto(source, null, null);
+            }
+            if (process.exitValue() != 0) {
+                throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+            }
+            String output = new String(process.getInputStream().readNBytes(4096),
+                StandardCharsets.UTF_8);
+            String sha = readRef(output, fullRef + "^{}");
+            if (sha == null) {
+                sha = readRef(output, fullRef);
+            }
+            if (sha == null) {
+                throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+            }
+            return new UpstreamCandidateDto(source, ref, sha);
+        } catch (IOException exception) {
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        } finally {
+            if (process != null && process.isAlive()) {
+                process.descendants().forEach(ProcessHandle::destroyForcibly);
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    private String readRef(String output, String ref) {
+        return output
+            .lines()
+            .map(line -> line.split("\t", 2))
+            .filter(parts ->
+                    parts.length == 2 &&
+                    ref.equals(parts[1]) &&
+                    parts[0].matches("[a-f0-9]{40}"))
+            .map(parts -> parts[0])
+            .findFirst()
+            .orElse(null);
+    }
+}

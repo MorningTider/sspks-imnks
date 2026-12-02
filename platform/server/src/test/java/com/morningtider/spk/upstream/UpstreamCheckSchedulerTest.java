@@ -23,6 +23,11 @@ class UpstreamCheckSchedulerTest {
         List<String> checked = new ArrayList<>();
         UpstreamProjectService projects = new UpstreamProjectService() {
             @Override
+            public UpstreamCandidateDto preview(UpstreamProjectDto draft) {
+                throw new AssertionError("定时检测应读取已保存的项目配置");
+            }
+
+            @Override
             public List<UpstreamProjectDto> list() {
                 return List.of("offline",
                     "not-due",
@@ -36,7 +41,8 @@ class UpstreamCheckSchedulerTest {
                             "https://github.com/example/demo",
                             "RELEASE",
                             "",
-                            ""))
+                            "",
+                            null))
                     .toList();
             }
 

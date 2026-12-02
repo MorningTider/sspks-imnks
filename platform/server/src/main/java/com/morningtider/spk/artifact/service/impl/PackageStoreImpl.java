@@ -108,12 +108,31 @@ public class PackageStoreImpl implements PackageStore {
             .toList();
     }
 
+    @Override
+    public List<SpkArtifactDto> listForAdmin() {
+        List<SpkArtifactDto> artifacts = list(false);
+        for (SpkArtifactDto artifact : artifacts) {
+            artifact.setSources(artifactMapper.sources(artifact.getId()));
+            try {
+                Map<String, String> info = SpkInspector.inspect(storage.resolve(artifact.getId() + ".spk"));
+                artifact.setMaintainer(info.get("maintainer"));
+                artifact.setDescription(info.getOrDefault("description_chs",
+                        info.get("description")));
+            } catch (IOException exception) {
+                // 已清理或无法读取的安装包仍保留在后台列表中。
+            }
+        }
+        return artifacts;
+    }
+
     /**
      * 校验并暂存上传包，同内容重复上传返回已有记录。
      */
     @Override
     public SpkArtifactDto upload(MultipartFile file) throws Exception {
-        return upload(file, null);
+        SpkArtifactDto artifact = upload(file, null);
+        artifactMapper.recordManualUpload(artifact.getId());
+        return artifact;
     }
 
     @Override

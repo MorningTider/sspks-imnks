@@ -82,7 +82,19 @@ const loading = ref(true);
 const error = ref("");
 
 function formatLimit(bytes: number) {
-    return bytes < 0 ? "无限制" : bytes.toLocaleString("zh-CN") + " 字节";
+    if (bytes < 0) return "无限制";
+    const units = ["字节", "KiB", "MiB", "GiB", "TiB"];
+    let unit = 0;
+    let value = bytes;
+    while (value >= 1024 && unit < units.length - 1) {
+        value /= 1024;
+        unit++;
+    }
+    return (
+        value.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) +
+        " " +
+        units[unit]
+    );
 }
 
 async function load() {
@@ -118,23 +130,59 @@ onMounted(load);
         </div>
         <p v-if="loading" role="status">正在读取系统设置…</p>
         <p v-else-if="error" class="error" role="alert">{{ error }}</p>
-        <dl v-else-if="settings">
-            <dt>套件源公开地址</dt>
-            <dd>{{ settings.publicBaseUrl || "未配置" }}</dd>
-            <dt>安装包存储目录</dt>
-            <dd>{{ settings.storageDirectory }}</dd>
-            <dt>单个文件上传上限</dt>
-            <dd>{{ formatLimit(settings.maxFileBytes) }}</dd>
-            <dt>单次上传请求上限</dt>
-            <dd>{{ formatLimit(settings.maxRequestBytes) }}</dd>
-            <dt>归档恢复期限</dt>
-            <dd>{{ settings.archiveRecoveryDays }} 天</dd>
+        <dl v-else-if="settings" class="settings-list">
+            <div class="setting-row">
+                <dt>套件源公开地址</dt>
+                <dd>
+                    <code v-if="settings.publicBaseUrl">{{
+                        settings.publicBaseUrl
+                    }}</code><span v-else>未配置</span>
+                </dd>
+            </div>
+            <div class="setting-row">
+                <dt>安装包存储目录</dt>
+                <dd>
+                    <code>{{ settings.storageDirectory }}</code>
+                </dd>
+            </div>
+            <div class="setting-row">
+                <dt>单个文件上传上限</dt>
+                <dd
+                    :title="
+                        settings.maxFileBytes < 0
+                            ? undefined
+                            : settings.maxFileBytes.toLocaleString('zh-CN') +
+                              ' 字节'
+                    "
+                >
+                    {{ formatLimit(settings.maxFileBytes) }}
+                </dd>
+            </div>
+            <div class="setting-row">
+                <dt>单次上传请求上限</dt>
+                <dd
+                    :title="
+                        settings.maxRequestBytes < 0
+                            ? undefined
+                            : settings.maxRequestBytes.toLocaleString('zh-CN') +
+                              ' 字节'
+                    "
+                >
+                    {{ formatLimit(settings.maxRequestBytes) }}
+                </dd>
+            </div>
+            <div class="setting-row">
+                <dt>归档恢复期限</dt>
+                <dd>{{ settings.archiveRecoveryDays }} 天</dd>
+            </div>
         </dl>
-        <p>修改部署配置后重启服务生效。</p>
+        <p v-if="settings && !loading && !error" class="settings-note">
+            修改部署配置后重启服务生效。
+        </p>
     </section>
     <section class="card">
         <h2>草稿保留预览</h2>
-        <form @submit.prevent="previewRetention">
+        <form class="retention-form" @submit.prevent="previewRetention">
             <label
                 >保留天数<input
                     v-model.number="minimumAgeDays"
@@ -148,7 +196,9 @@ onMounted(load);
                 预览候选
             </button>
         </form>
-        <p>仅列出超期且未被引用的草稿，最多显示 100 条。</p>
+        <p class="settings-note">
+            仅列出超期且未被引用的草稿，最多显示 100 条。
+        </p>
         <p v-if="archived" role="status">{{ archived }}</p>
         <p v-if="previewing" role="status">正在查询草稿…</p>
         <p v-else-if="previewError" class="error" role="alert">
@@ -158,11 +208,21 @@ onMounted(load);
             <p v-if="!candidates.length">
                 没有超过 {{ previewDays }} 天的未引用草稿。
             </p>
-            <ul v-else>
+            <ul v-else class="retention-results">
                 <li v-for="item in candidates" :key="item.id">
-                    {{ item.display_name }} {{ item.version }} ·
-                    {{ new Date(item.created_at).toLocaleString("zh-CN") }} ·
-                    {{ formatLimit(item.size_bytes) }}
+                    <div>
+                        <strong
+                            >{{ item.display_name }} {{ item.version }}</strong
+                        >
+                        <span
+                            >{{
+                                new Date(item.created_at).toLocaleString(
+                                    "zh-CN",
+                                )
+                            }}
+                            · {{ formatLimit(item.size_bytes) }}</span
+                        >
+                    </div>
                     <button
                         type="button"
                         class="secondary"
@@ -178,7 +238,88 @@ onMounted(load);
 </template>
 
 <style scoped>
+.section-head {
+    align-items: center;
+    gap: 16px;
+}
+
+.section-head h2 {
+    margin: 0;
+}
+
+.settings-list {
+    margin: 16px 0 0;
+    border-top: 1px solid var(--admin-border);
+}
+
+.setting-row {
+    display: grid;
+    grid-template-columns: minmax(0, 11rem) minmax(0, 1fr);
+    align-items: baseline;
+    gap: 12px 20px;
+    padding: 13px 0;
+    border-bottom: 1px solid var(--admin-border);
+    font-size: 14px;
+}
+
+dt {
+    color: #4d646a;
+}
+
 dd {
+    margin: 0;
     overflow-wrap: anywhere;
+}
+
+dd code {
+    font-size: 0.92em;
+}
+
+.settings-note {
+    margin: 14px 0 0;
+    font-size: 13px;
+}
+
+.retention-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 12px;
+}
+
+.retention-form label {
+    display: grid;
+    gap: 6px;
+    width: 8rem;
+    font-size: 13px;
+}
+
+.retention-results {
+    padding: 0;
+    list-style: none;
+}
+
+.retention-results li {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 0;
+    border-top: 1px solid var(--admin-border);
+}
+
+.retention-results span {
+    display: block;
+    margin-top: 4px;
+    color: #4d646a;
+    font-size: 13px;
+}
+
+@media (max-width: 540px) {
+    .setting-row {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 5px;
+    }
 }
 </style>

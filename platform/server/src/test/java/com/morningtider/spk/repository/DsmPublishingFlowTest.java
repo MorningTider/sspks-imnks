@@ -1,5 +1,6 @@
 package com.morningtider.spk.repository;
 
+import static org.hamcrest.Matchers.contains;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -35,6 +36,7 @@ import com.morningtider.spk.upstream.component.GithubAssetDownloader;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
 import com.morningtider.spk.upstream.mapper.UpstreamImportMapper;
+import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
 import com.morningtider.spk.upstream.service.impl.UpstreamAssetImportServiceImpl;
@@ -80,6 +82,8 @@ import org.springframework.web.client.RestClient;
         "platform.admin-password=local-test-password",
         "SPK_AI_MASTER_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "platform.repository-base-url=https://spk.example",
+        "SPK_GIT_CREDENTIAL_MASTER_KEY=" +
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "SPK_WORKER_PASSWORD=" +
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     })
@@ -106,6 +110,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private JdbcTemplate jdbcTemplate;
+
+    @Resource
+    private GitCredentialService gitCredentialService;
 
     @Resource
     private GithubUpstreamVersionService github;
@@ -271,6 +278,132 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    void savesGitCredentialAndDisablesItWithoutReturningTheSecret() throws Exception {
+        String path = "/api/admin/upstream/git-credentials";
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String secret = "test-only-git-token";
+        ObjectNode draft = objectMapper
+            .createObjectNode()
+            .put("name", "Private Git fixture")
+            .put("origin", "https://Git.Example:443/")
+            .put("username", "builder")
+            .put("enabled", true)
+            .put("secret", secret);
+
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        byte[] created = mvc
+            .perform(post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.origin").value("https://git.example"))
+            .andExpect(jsonPath("$.data.secret").doesNotExist())
+            .andReturn()
+            .getResponse()
+            .getContentAsByteArray();
+
+        String id = objectMapper
+            .readTree(created)
+            .path("data")
+            .path("id")
+            .asText();
+        String query =
+            "SELECT encrypted_secret FROM upstream_git_credentials WHERE id = ?";
+        String encrypted = jdbcTemplate.queryForObject(query, String.class, id);
+        assertNotNull(encrypted);
+        assertFalse(encrypted.contains(secret));
+        String matchingRepository = "https://git.example:443/team/private.git";
+        assertTrue(secret.equals(gitCredentialService.resolve(id, matchingRepository).secret()));
+        ServiceException mismatch = assertThrows(ServiceException.class, () ->
+            gitCredentialService.resolve(id,
+                "https://git.example:8443/team/private.git"));
+        assertEquals("0030018", mismatch.getErrorCode());
+
+        String taskId = "private-git-fixture";
+        String lease = "private-git-fixture-lease";
+        jdbcTemplate.update("""
+            INSERT INTO spk_build_tasks
+                (id, project_id, repository, source, ref_name, commit_sha, image, state, queued_at, lease_id, lease_until)
+            VALUES (?, ?, ?, 'BRANCH', 'main', ?, ?, 'RUNNING', ?, ?, ?)
+            """,
+            taskId,
+            "private-git-project",
+            "https://github.com/example/private.git",
+            "a".repeat(40),
+            "sha256:" + "b".repeat(64),
+            Instant.now().toString(),
+            lease,
+            Instant.now().plusSeconds(120).toEpochMilli());
+        try {
+            ObjectNode github = draft
+                .deepCopy()
+                .put("name", "GitHub worker credential")
+                .put("origin", "https://github.com");
+            byte[] workerCredential = mvc
+                .perform(post(path)
+                        .session(session)
+                        .cookie(token)
+                        .header("X-XSRF-TOKEN", token.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(github.toString()))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsByteArray();
+            String workerCredentialId = objectMapper
+                .readTree(workerCredential)
+                .path("data")
+                .path("id")
+                .asText();
+            jdbcTemplate.update("INSERT INTO spk_build_task_git_sources VALUES (?, ?)",
+                taskId,
+                workerCredentialId);
+            String accessPath = "/api/worker/builds/" + taskId + "/git-access";
+            mvc.perform(post(accessPath).session(session).param("leaseId", lease)).andExpect(status().isUnauthorized());
+            mvc.perform(post(accessPath)
+                    .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4)))
+                    .param("leaseId", "invalid")).andExpect(status().isConflict());
+            byte[] authorization = mvc
+                .perform(post(accessPath)
+                        .with(httpBasic("spk-worker",
+                                "0123456789abcdef".repeat(4)))
+                        .param("leaseId", lease))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsByteArray();
+            assertTrue(secret.equals(objectMapper
+                        .readTree(authorization)
+                        .path("data")
+                        .path("secret")
+                        .asText()));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_build_task_git_sources WHERE task_id = ?",
+                taskId);
+            jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE id = ?",
+                taskId);
+        }
+
+        draft.remove("secret");
+        draft.put("enabled", false);
+        mvc.perform(put(path + "/" + id)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.enabled").value(false))
+            .andExpect(jsonPath("$.data.secret").doesNotExist());
+        assertEquals(encrypted,
+            jdbcTemplate.queryForObject(query, String.class, id));
+    }
+
+    @Test
     void publishesDownloadsAndWithdrawsAnUploadedPackage() throws Exception {
         MockHttpSession session = login();
         Cookie writeToken = csrfCookie();
@@ -291,6 +424,13 @@ class DsmPublishingFlowTest {
             .getResponse();
         JsonNode result = objectMapper.readTree(uploaded.getContentAsByteArray());
         String id = result.path("data").path("id").asText();
+        String listedArtifact = "$.data[?(@.id == '" + id + "')]";
+        mvc.perform(get("/api/admin/packages").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath(listedArtifact + ".maintainer").value(contains("SPK Platform")))
+            .andExpect(jsonPath(listedArtifact + ".description").value(contains("用于群晖验收")))
+            .andExpect(jsonPath(listedArtifact + ".sources[0]").value(contains("MANUAL")))
+            .andExpect(jsonPath(listedArtifact + ".created_at").isNotEmpty());
         String compatibility = "/api/admin/packages/" + id + "/compatibility";
         mvc.perform(get(compatibility)).andExpect(status().isUnauthorized());
         mvc.perform(get(compatibility).session(session))

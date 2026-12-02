@@ -134,7 +134,7 @@ public class SpkArtifactAdminController {
     @GetMapping
     public Result<List<SpkArtifactVo>> list() {
         List<SpkArtifactVo> artifacts = packages
-            .list(false)
+            .listForAdmin()
             .stream()
             .map(SpkArtifactVo::from)
             .toList();

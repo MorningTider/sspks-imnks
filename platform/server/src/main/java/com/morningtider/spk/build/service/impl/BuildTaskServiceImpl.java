@@ -13,9 +13,12 @@ import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
 import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import com.morningtider.spk.upstream.service.impl.HttpsGitVersionLookup;
 import jakarta.annotation.Resource;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -49,6 +52,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private UpstreamProjectService upstreamProjectService;
+
+    @Resource
+    private GitCredentialService gitCredentials;
+
+    @Resource
+    private HttpsGitVersionLookup httpsGitLookup;
 
     @Resource
     private BuildPipelineMapper pipelineMapper;
@@ -101,6 +110,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (packageVersion != null) {
             identity += "\n" + packageVersion;
         }
+        if (check.credentialId() != null) {
+            identity += "\ncredential:" + check.credentialId();
+        }
         BuildTaskDo task = new BuildTaskDo();
         task.setId(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
         task.setProjectId(projectId);
@@ -129,6 +141,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                     packageVersion);
             }
         }
+        if (check.credentialId() != null ||
+            !check.repository().matches("https://github[.]com/[^/]+/[^/]+")) {
+            buildTaskMapper.bindGitSource(task.getId(), check.credentialId());
+        }
         return BuildTaskDto.from(task);
     }
 
@@ -153,7 +169,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     @Override
     public BuildClaimDto claim(boolean platformPipeline,
         boolean spkVersionOverride,
-        boolean upgradeHooks) {
+        boolean upgradeHooks,
+        boolean httpsGit) {
         long now = Instant.now().toEpochMilli();
         buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getState, "RUNNING")
@@ -167,6 +184,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                     "SELECT 1 FROM spk_build_task_package_versions WHERE task_id = spk_build_tasks.id")
                 .notExists(!upgradeHooks,
                     "SELECT 1 FROM spk_build_task_pipelines p JOIN spk_build_pipeline_upgrade_hooks h ON h.revision_id = p.pipeline_revision_id WHERE p.task_id = spk_build_tasks.id")
+                .notExists(!httpsGit,
+                    "SELECT 1 FROM spk_build_task_git_sources WHERE task_id = spk_build_tasks.id")
                 .orderByAsc(BuildTaskDo::getQueuedAt, BuildTaskDo::getId)
                 .last("LIMIT 1"));
         if (task == null) {
@@ -197,6 +216,28 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             pipeline == null
                 ? null
                 : buildTaskMapper.findPackageVersion(task.getId()));
+    }
+
+    @Override
+    public GitRepositoryAccessDto gitAccess(String id, String leaseId) {
+        BuildTaskDo task = buildTaskMapper.findSnapshot(id);
+        if (task == null ||
+            leaseId == null ||
+            !leaseId.equals(task.getLeaseId()) ||
+            !"RUNNING".equals(task.getState()) ||
+            task.getLeaseUntil() <= Instant.now().toEpochMilli()) {
+            throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
+        }
+        String credential = buildTaskMapper.findGitCredential(id);
+        if (credential != null ||
+            !task.getRepository().startsWith("https://github.com/")) {
+            httpsGitLookup.validate(task.getRepository(),
+                task.getSource(),
+                task.getRefName());
+        }
+        return credential == null
+            ? null
+            : gitCredentials.resolve(credential, task.getRepository());
     }
 
     @Override

@@ -6,7 +6,8 @@ package com.morningtider.spk.upstream.dto;
 public record UpstreamCheckDto(UpstreamCandidateDto candidate,
     String change,
     String checkedAt,
-    String repository) {
+    String repository,
+    String credentialId) {
     /**
      * 创建无需仓库快照的检测结果。
      *
@@ -17,6 +18,6 @@ public record UpstreamCheckDto(UpstreamCandidateDto candidate,
     public UpstreamCheckDto(UpstreamCandidateDto candidate,
         String change,
         String checkedAt) {
-        this(candidate, change, checkedAt, null);
+        this(candidate, change, checkedAt, null, null);
     }
 }

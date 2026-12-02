@@ -67,4 +67,11 @@
         INSERT INTO spk_build_recipe_digests (task_id, recipe_sha256)
         VALUES (#{id}, #{recipeSha256})
     </insert>
+    <insert id="bindGitSource">
+        INSERT INTO spk_build_task_git_sources (task_id, credential_id)
+        VALUES (#{id}, #{credentialId,jdbcType=VARCHAR})
+    </insert>
+    <select id="findGitCredential" resultType="string">
+        SELECT credential_id FROM spk_build_task_git_sources WHERE task_id = #{id}
+    </select>
 </mapper>

@@ -8,4 +8,5 @@ public record UpstreamProjectDto(String id,
     String repository,
     String source,
     String refName,
-    String fallbackBranch) {}
+    String fallbackBranch,
+    String credentialId) {}

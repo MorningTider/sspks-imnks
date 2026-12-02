@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { request } from "../api/request";
 
 const emit = defineEmits<{ imported: [] }>();
@@ -27,6 +27,14 @@ interface Project {
     source: string;
     refName: string;
     fallbackBranch: string;
+    credentialId: string | null;
+}
+
+interface GitCredentialOption {
+    id: string;
+    name: string;
+    origin: string;
+    enabled: boolean;
 }
 
 interface CheckFailure {
@@ -53,6 +61,21 @@ const name = ref("");
 const repository = ref("");
 const source = ref("RELEASE");
 const gitRef = ref("");
+const credentialId = ref("");
+const credentials = ref<GitCredentialOption[]>([]);
+const credentialError = ref("");
+const useGitHubRelease = computed(
+    () =>
+        !credentialId.value &&
+        (!repository.value.trim() ||
+            repository.value.trim().startsWith("https://github.com/")),
+);
+
+watch(useGitHubRelease, (supported) => {
+    if (!supported && source.value !== "BRANCH" && source.value !== "TAG") {
+        source.value = "BRANCH";
+    }
+});
 const fallbackBranch = ref("");
 const intervalMinutes = ref(0);
 const scheduleNotice = ref("");
@@ -98,6 +121,7 @@ function preview() {
         fallbackBranch:
             source.value === "FALLBACK" ? fallbackBranch.value.trim() : "",
     });
+    if (credentialId.value) params.set("credentialId", credentialId.value);
     return fetchCandidate("/api/admin/upstream/preview?" + params.toString());
 }
 
@@ -236,6 +260,7 @@ async function selectProject() {
     name.value = selected?.name ?? "";
     repository.value = selected?.repository ?? "";
     source.value = selected?.source ?? "RELEASE";
+    credentialId.value = selected?.credentialId ?? "";
     gitRef.value = selected?.refName ?? "";
     fallbackBranch.value = selected?.fallbackBranch ?? "";
     scheduleLoaded.value = false;
@@ -274,6 +299,7 @@ async function saveProject() {
                     source: source.value,
                     refName: gitRef.value,
                     fallbackBranch: fallbackBranch.value,
+                    credentialId: credentialId.value || null,
                 }),
             },
         );
@@ -292,13 +318,26 @@ async function saveProject() {
     }
 }
 
+async function loadCredentials() {
+    try {
+        credentials.value =
+            (await request<GitCredentialOption[]>(
+                "/api/admin/upstream/git-credentials",
+            )) ?? [];
+    } catch (failure) {
+        credentialError.value =
+            failure instanceof Error ? failure.message : "读取 Git 凭证失败";
+    }
+}
+
 onMounted(loadProjects);
+onMounted(loadCredentials);
 </script>
 
 <template>
     <section class="card">
-        <h2>上游版本预览</h2>
-        <form class="preview-form" @submit.prevent="preview">
+        <h2>选择项目</h2>
+        <div class="project-selector">
             <label>
                 已保存项目
                 <select
@@ -306,7 +345,7 @@ onMounted(loadProjects);
                     :disabled="busy"
                     @change="selectProject"
                 >
-                    <option value="">新配置</option>
+                    <option value="">新建项目</option>
                     <option
                         v-for="project in projects"
                         :key="project.id"
@@ -316,12 +355,26 @@ onMounted(loadProjects);
                     </option>
                 </select>
             </label>
+            <button
+                v-if="selectedId"
+                type="button"
+                class="secondary"
+                :disabled="busy"
+                @click="checkProject"
+            >
+                检测已保存版本
+            </button>
+        </div>
+    </section>
+    <section class="card">
+        <h2>{{ selectedId ? "编辑项目" : "新建项目" }}</h2>
+        <form class="preview-form" @submit.prevent="preview">
             <label>
                 项目名称
                 <input v-model="name" maxlength="120" />
             </label>
             <label>
-                GitHub 仓库
+                HTTPS Git 仓库
                 <input
                     v-model="repository"
                     required
@@ -330,13 +383,37 @@ onMounted(loadProjects);
                 />
             </label>
             <label>
+                Git 凭证
+                <select v-model="credentialId" :disabled="busy">
+                    <option value="">公开仓库（无需凭证）</option>
+                    <option
+                        v-for="credential in credentials"
+                        :key="credential.id"
+                        :value="credential.id"
+                        :disabled="!credential.enabled"
+                    >
+                        {{ credential.name }} · {{ credential.origin
+                        }}{{ credential.enabled ? "" : "（已停用）" }}
+                    </option>
+                </select>
+                <small v-if="credentialError" role="alert">{{
+                    credentialError
+                }}</small>
+            </label>
+            <label>
                 版本来源
                 <select v-model="source">
-                    <option value="RELEASE">正式 Release</option>
+                    <option v-if="useGitHubRelease" value="RELEASE">
+                        正式 Release
+                    </option>
                     <option value="TAG">指定 Tag</option>
-                    <option value="LATEST_TAG">自动发现最高稳定 Tag</option>
+                    <option v-if="useGitHubRelease" value="LATEST_TAG">
+                        自动发现最高稳定 Tag
+                    </option>
                     <option value="BRANCH">指定分支</option>
-                    <option value="FALLBACK">Release → Tag → 分支</option>
+                    <option v-if="useGitHubRelease" value="FALLBACK">
+                        Release → Tag → 分支
+                    </option>
                 </select>
             </label>
             <label v-if="source !== 'RELEASE'">
@@ -364,31 +441,24 @@ onMounted(loadProjects);
                     maxlength="255"
                 />
             </label>
-            <button type="submit" :disabled="busy">
-                {{ busy ? "查询中…" : "预览版本" }}
-            </button>
-            <button
-                type="button"
-                class="secondary"
-                :disabled="busy || !name.trim()"
-                @click="saveProject"
-            >
-                保存配置
-            </button>
-            <button
-                v-if="selectedId"
-                type="button"
-                class="secondary"
-                :disabled="busy"
-                @click="checkProject"
-            >
-                检测已保存配置
-            </button>
+            <div class="project-actions">
+                <button type="submit" :disabled="busy">
+                    {{ busy ? "查询中…" : "预览当前配置" }}
+                </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="busy || !name.trim()"
+                    @click="saveProject"
+                >
+                    保存项目
+                </button>
+            </div>
         </form>
         <form
             v-if="selectedId"
             @submit.prevent="saveSchedule"
-            class="preview-form"
+            class="project-selector schedule-form"
         >
             <label>
                 项目检测间隔（分钟）
@@ -471,18 +541,34 @@ onMounted(loadProjects);
 </template>
 
 <style scoped>
-.preview-form {
+.project-selector,
+.project-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: end;
     gap: 12px;
 }
+.project-selector label {
+    display: grid;
+    gap: 6px;
+    width: min(100%, 20rem);
+}
+.schedule-form {
+    margin-top: 1.25rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid #dde6e8;
+}
+.preview-form {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+    gap: 16px;
+}
 .preview-form label {
     display: grid;
     gap: 6px;
 }
-.preview-form label:first-child {
-    flex: 1 1 260px;
+.project-actions {
+    grid-column: 1 / -1;
 }
 .preview-form input,
 .preview-form select {

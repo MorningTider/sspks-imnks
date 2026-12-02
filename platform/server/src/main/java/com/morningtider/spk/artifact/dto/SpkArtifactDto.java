@@ -1,6 +1,7 @@
 package com.morningtider.spk.artifact.dto;
 
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
+import java.util.List;
 import lombok.Data;
 import org.springframework.beans.BeanUtils;
 
@@ -59,6 +60,10 @@ public class SpkArtifactDto {
      * UTC 创建时间。
      */
     private String createdAt;
+
+    private String maintainer;
+    private String description;
+    private List<String> sources;
 
     /**
      * 将数据记录转换为业务层传输对象。

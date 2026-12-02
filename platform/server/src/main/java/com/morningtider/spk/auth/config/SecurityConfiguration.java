@@ -76,7 +76,8 @@ public class SecurityConfiguration {
                 auth
                     .requestMatchers(HttpMethod.POST,
                         "/api/worker/builds/claim",
-                        "/api/worker/builds/*/finish")
+                        "/api/worker/builds/*/finish",
+                        "/api/worker/builds/*/git-access")
                     .hasRole("WORKER")
                     .anyRequest()
                     .denyAll())

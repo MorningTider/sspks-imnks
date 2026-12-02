@@ -98,4 +98,21 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
     // prettier-ignore
     void saveRecipeDigest(@Param("id") String id
             , @Param("recipeSha256") String recipeSha256);
+
+    /**
+     * 固定任务拉取 Git 源码的凭证引用。
+     *
+     * @param id 任务标识
+     * @param credentialId 凭证标识，公开 HTTPS 仓库可为空
+     */
+    void bindGitSource(@Param("id") String id,
+        @Param("credentialId") String credentialId);
+
+    /**
+     * 查询任务入队时绑定的 Git 凭证。
+     *
+     * @param id 任务标识
+     * @return 凭证引用
+     */
+    String findGitCredential(@Param("id") String id);
 }

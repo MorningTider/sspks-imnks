@@ -21,6 +21,13 @@ public interface PackageStore {
     List<SpkArtifactDto> list(boolean publishedOnly);
 
     /**
+     * 查询含维护者、描述和来源的管理端列表。
+     *
+     * @return 安装包列表
+     */
+    List<SpkArtifactDto> listForAdmin();
+
+    /**
      * 校验并暂存上传的安装包。
      *
      * @param file 上传的 SPK 文件

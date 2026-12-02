@@ -127,7 +127,7 @@ AI 读取经过筛选的仓库文档、构建文件和日志。仓库内容视�
 
 JDK 21 + Maven，Linux 使用 Docker Compose 部署 Nginx、API 和 Worker。SQLite 使用持久目录，默认单 API 实例。后续「适配多数据源」需求负责 PostgreSQL、MySQL 的数据库迁移、任务领取事务验证和切库完整性检查。
 
-仅构建 DS920+ 单目标，保留目标配置扩展，不实现首期多架构调度。已有配方流水线：检测分支 SHA/Tag、固定提交、测试编译、打包、检查、审核发布。配方和源码都版本化；首次脚本及脚本变更审核，私有仓库凭证只读且临时注入。
+仅构建 DS920+ 单目标，保留目标配置扩展，不实现首期多架构调度。已有配方流水线：检测分支 SHA/Tag、固定提交、测试编译、打包、检查、审核发布。配方和源码都版本化；首次脚本及脚本变更审核，私有仓库凭证只用于平台检测和 Worker 的源码拉取阶段。
 
 项目测试由配方指定，未配置明确标记；实机验证单独记录。BookOrbit 不自动合并定制代码，不自动操作生产 NAS。SPK 版本号与应用版本、源码 SHA 分离，撤回软件不能替代数据库恢复。目录规划为 /opt/spk-platform/{data,artifacts,logs,workspace,backups}；备份包含加密主密钥恢复材料，真实凭证不进入 Git。
 
@@ -136,3 +136,13 @@ JDK 21 + Maven，Linux 使用 Docker Compose 部署 Nginx、API 和 Worker。SQL
 SourceWatchConfig 保存 mode（RELEASE/TAG/BRANCH/AUTO）、有序 enabledSources、branch、匹配与预发布规则、versionPolicy、assetRules 和 initialBuildPolicy。默认 RELEASE；AUTO 必须显式启用，顺序默认 Release、Tag、分支。来源适配器返回 SUCCESS_WITH_CANDIDATES、SUCCESS_EMPTY 或 ERROR，只有 EMPTY 可进入下一已配置来源。保留来源事件、解析后的固定 commit 和候选预览。发布记录与构建去重跨来源关联，不因模式切换重复发布。
 
 Spring Boot 使用 3 或 4 的受支持稳定版本，遵守 JDK 21 基线，选择前验证数据库驱动、迁移工具和测试框架兼容性，不在设计阶段臆定具体版本。
+
+## 私有 Git 仓库接入
+
+上游项目保存仓库地址、版本来源、检测周期与可选的凭证引用。平台保留 GitHub Release 和附件能力。通用 HTTPS Git 按指定分支或 Tag 解析提交，适用于 GitLab、Gitea 和自建 Git。Release 及附件使用托管平台各自的 API。现有项目迁移后继续沿用原 GitHub 配置。
+
+管理员在 Git 凭证页面保存名称、适用主机、用户名与只读 Token 或密码。SQLite 保存加密后的凭证，密钥由运行环境提供。管理端只返回凭证元数据，允许替换或停用凭证。禁用或缺失的已绑定凭证使检测和拉取明确失败。
+
+检测时用项目绑定的凭证解析远端引用并记录提交 SHA。Worker 领取任务后，平台依据项目绑定、目标仓库和有效租约授权源码拉取。凭证只在拉取进程中短暂使用，拉取结束后启动构建容器。构建脚本、任务日志和产物元数据均不得包含凭证。仓库 URL 不允许内嵌凭证，重定向不得把凭证带到其他主机。
+
+前端分别提供项目编辑、未保存配置预览、已保存项目检测与周期设置。版本来源根据平台能力显示，通用 Git 仅展示已实现的分支和 Tag 操作。

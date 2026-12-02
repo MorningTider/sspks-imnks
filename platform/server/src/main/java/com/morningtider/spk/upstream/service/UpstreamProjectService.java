@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.service;
 
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamFailureDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
@@ -24,6 +25,14 @@ public interface UpstreamProjectService {
      * @return 保存后的项目
      */
     UpstreamProjectDto save(String id, UpstreamProjectDto draft);
+
+    /**
+     * 预览项目配置对应的版本，不保存检测结果。
+     *
+     * @param draft 仓库地址、版本来源及凭证引用
+     * @return 版本候选
+     */
+    UpstreamCandidateDto preview(UpstreamProjectDto draft);
 
     /**
      * 使用已保存的配置查询上游候选。

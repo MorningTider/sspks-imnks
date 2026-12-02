@@ -2,6 +2,19 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.artifact.mapper.SpkArtifactMapper">
+    <select id="sources" resultType="string">
+        SELECT 'MANUAL' WHERE EXISTS (SELECT 1 FROM spk_manual_uploads WHERE artifact_id = #{id})
+        UNION ALL
+        SELECT 'BUILD' WHERE EXISTS (SELECT 1 FROM spk_build_tasks WHERE artifact_id = #{id})
+        UNION ALL
+        SELECT 'UPSTREAM' WHERE EXISTS (SELECT 1 FROM upstream_imports WHERE artifact_id = #{id})
+        UNION ALL
+        SELECT 'EXTERNAL' WHERE EXISTS (SELECT 1 FROM spk_external_imports WHERE artifact_id = #{id})
+    </select>
+    <insert id="recordManualUpload">
+        INSERT INTO spk_manual_uploads (artifact_id) VALUES (#{id})
+        ON CONFLICT (artifact_id) DO NOTHING
+    </insert>
     <sql id="eligibleForRetention">
         a.state = 'DRAFT'
           AND julianday(a.created_at) &lt; julianday(#{before})

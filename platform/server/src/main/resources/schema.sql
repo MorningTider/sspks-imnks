@@ -169,3 +169,26 @@ CREATE TABLE IF NOT EXISTS spk_build_pipeline_upgrade_hooks (
     pre_upgrade TEXT,
     post_upgrade TEXT
 );
+
+CREATE TABLE IF NOT EXISTS upstream_git_credentials (
+    id VARCHAR(36) PRIMARY KEY,
+    name VARCHAR(120) NOT NULL UNIQUE,
+    origin VARCHAR(255) NOT NULL,
+    username VARCHAR(255) NOT NULL,
+    encrypted_secret TEXT NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE CHECK (enabled IN (0, 1))
+);
+
+CREATE TABLE IF NOT EXISTS upstream_project_credentials (
+    project_id VARCHAR(36) PRIMARY KEY REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    credential_id VARCHAR(36) NOT NULL REFERENCES upstream_git_credentials(id)
+);
+
+CREATE TABLE IF NOT EXISTS spk_manual_uploads (
+    artifact_id VARCHAR(36) PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS spk_build_task_git_sources (
+    task_id VARCHAR(36) PRIMARY KEY REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
+    credential_id VARCHAR(36) REFERENCES upstream_git_credentials(id)
+);

@@ -117,7 +117,8 @@ container=$(docker create \
 
 # 正常超时或收到终止信号时，退出处理会删除构建容器。
 docker start "$container" >/dev/null
-for (( remaining=900; remaining>0; remaining-- )); do
+deadline=$((SECONDS + 900))
+while (( SECONDS < deadline )); do
     result=$(docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' "$container")
     if [[ "$result" != 'true 0' ]]; then
         break

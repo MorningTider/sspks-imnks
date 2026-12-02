@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Claim and execute one SPK build on a dedicated worker account."""
 
+import base64
 import hashlib
 import json
 import os
@@ -8,9 +9,10 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 INSTALL_DIR = Path(__file__).resolve().parent
-REPOSITORY = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+REPOSITORY_PATH = re.compile(r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?")
 COMMIT = re.compile(r"[a-f0-9]{40}")
 IDENTIFIER = re.compile(r"[a-f0-9-]{36}")
 
@@ -39,6 +41,7 @@ def request(password, route, fields=()):
         raise ValueError("SPK_WORKER_API_PORT must be a TCP port from 1 to 65535")
     command = [
         "curl",
+        "--disable",
         "--write-out",
         "\n%{http_code}",
         "--silent",
@@ -75,12 +78,15 @@ def request(password, route, fields=()):
     return result["data"]
 
 
-def build(task, workspace, log_stage, pipeline=None, package_version=None):
+def build(task, workspace, log_stage, pipeline=None, package_version=None, access=None):
     """Fetch the exact source snapshot and produce the SPK."""
-    log_stage("fetch-source")
     repository = task["repository"]
     commit = task["commitSha"]
-    if not REPOSITORY.fullmatch(repository) or not COMMIT.fullmatch(commit):
+    url = urlsplit(repository)
+    if (url.scheme != "https" or not url.hostname or url.username is not None
+            or url.query or url.fragment or not REPOSITORY_PATH.fullmatch(url.path)
+            or any(part in (".", "..") for part in url.path.split("/"))
+            or not COMMIT.fullmatch(commit)):
         raise ValueError("Invalid source snapshot")
     environment = {
         "PATH": os.environ["PATH"],
@@ -92,7 +98,7 @@ def build(task, workspace, log_stage, pipeline=None, package_version=None):
     remote = repository
     protocol = "https"
     mirror_directory = os.environ.get("SPK_WORKER_MIRROR_DIRECTORY")
-    if mirror_directory:
+    if mirror_directory and access is None:
         key = hashlib.sha256(repository.encode()).hexdigest()
         mirror = Path(mirror_directory) / f"{key}.git"
         if mirror.is_dir():
@@ -111,6 +117,17 @@ def build(task, workspace, log_stage, pipeline=None, package_version=None):
                 environment["GIT_CONFIG_GLOBAL"] = str(git_config)
 
     subprocess.run(["git", "init", "--quiet", str(workspace)], env=environment, check=True)
+    fetch_environment = environment.copy()
+    ca_file = os.environ.get("SPK_GIT_CA_FILE")
+    if ca_file and protocol == "https":
+        fetch_environment["GIT_SSL_CAINFO"] = ca_file
+    if access is not None:
+        basic = base64.b64encode(f"{access['username']}:{access['secret']}".encode()).decode()
+        fetch_environment.update({
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "http.extraHeader",
+            "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
+        })
     subprocess.run(
         [
             "git", "-C", str(workspace),
@@ -119,7 +136,8 @@ def build(task, workspace, log_stage, pipeline=None, package_version=None):
             "-c", f"protocol.{protocol}.allow=always",
             "fetch", "--no-tags", "--depth=1", remote, commit,
         ],
-        env=environment,
+        env=fetch_environment,
+        stderr=subprocess.DEVNULL if access is not None else None,
         timeout=90,
         check=True,
     )
@@ -208,7 +226,9 @@ def run_task(password, workspace):
     """Claim a task only after the filesystem workspace is available."""
     supports_pipeline = all((INSTALL_DIR / name).is_file()
                             for name in ("build-application.sh", "package-spk.py"))
-    capabilities = ("platformPipeline=true", "spkVersionOverride=true", "upgradeHooks=true") if supports_pipeline else ()
+    capabilities = ["httpsGit=true"]
+    if supports_pipeline:
+        capabilities.extend(("platformPipeline=true", "spkVersionOverride=true", "upgradeHooks=true"))
     claim = request(password, "/claim", capabilities)
     if claim is None:
         return
@@ -228,8 +248,12 @@ def run_task(password, workspace):
 
     log_stage(stage)
     try:
-        artifact, recipe_sha256 = build(task, workspace, log_stage, claim.get("pipeline"), claim.get("packageVersion"))
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        log_stage("fetch-source")
+        access = request(password, f"/{task['id']}/git-access", fields)
+        artifact, recipe_sha256 = build(
+            task, workspace, log_stage, claim.get("pipeline"), claim.get("packageVersion"), access,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError, WorkerApiError) as error:
         print(f"Build {task['id']} stage={stage} failed ({type(error).__name__})", flush=True)
         request(password, route, [*fields, f"failureStage={stage}"])
         return

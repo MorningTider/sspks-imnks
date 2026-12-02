@@ -12,6 +12,21 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
     /**
+     * 查询已记录的安装包来源。
+     *
+     * @param id 安装包标识
+     * @return 来源类型列表
+     */
+    List<String> sources(@Param("id") String id);
+
+    /**
+     * 记录管理员手动上传的来源。
+     *
+     * @param id 安装包标识
+     */
+    void recordManualUpload(@Param("id") String id);
+
+    /**
      * 查询超期且未被引用的草稿。
      *
      * @param before 最晚创建时间
