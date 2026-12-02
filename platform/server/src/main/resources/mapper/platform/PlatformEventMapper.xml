@@ -7,7 +7,8 @@
         VALUES (#{event.id}, #{event.category}, #{event.subject}, #{event.outcome}, #{event.errorCode}, #{event.occurredAt})
     </insert>
     <select id="recent" resultType="com.morningtider.spk.platform.dto.PlatformEventDto">
-        SELECT id, category, subject, outcome, error_code, occurred_at
+        SELECT current.id, current.category, current.subject, current.outcome,
+               current.error_code, current.occurred_at, reads.event_id IS NOT NULL AS is_read
         FROM (
             SELECT events.id, events.category,
                    COALESCE(project.name, source.name, events.subject_id) AS subject,
@@ -26,9 +27,19 @@
                    CAST(ROUND((julianday(publication.occurred_at) - 2440587.5) * 86400000) AS INTEGER)
             FROM spk_publication_events publication
             LEFT JOIN spk_artifacts artifact ON artifact.id = publication.artifact_id
-        )
-        <if test="category != null and category != ''">WHERE category = #{category}</if>
-        ORDER BY occurred_at DESC, id DESC
+        ) current
+        LEFT JOIN spk_platform_event_reads reads ON reads.username = #{username}
+            AND reads.category = current.category AND reads.event_id = current.id
+        <if test="category != null and category != ''">WHERE current.category = #{category}</if>
+        ORDER BY current.occurred_at DESC, current.id DESC
         LIMIT 100
     </select>
+    <insert id="markRead">
+        INSERT INTO spk_platform_event_reads (username, category, event_id)
+        VALUES
+        <foreach item="event" collection="events" separator=",">
+            (#{username}, #{event.category}, #{event.id})
+        </foreach>
+        ON CONFLICT (username, category, event_id) DO NOTHING
+    </insert>
 </mapper>

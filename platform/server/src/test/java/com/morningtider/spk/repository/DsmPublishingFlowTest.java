@@ -31,6 +31,7 @@ import com.morningtider.spk.ai.service.impl.AiProviderServiceImpl;
 import com.morningtider.spk.auth.entity.AdminAccountDo;
 import com.morningtider.spk.auth.mapper.AdminAccountMapper;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
 import com.morningtider.spk.source.service.ExternalCatalogService;
 import com.morningtider.spk.source.service.ExternalImportService;
@@ -103,6 +104,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private MockMvc mvc;
+
+    @Resource
+    private PlatformEventService platformEvents;
 
     @Resource
     private UpstreamScheduleService upstreamScheduleService;
@@ -1736,12 +1740,31 @@ class DsmPublishingFlowTest {
                 .andExpect(jsonPath("$.data.checkedAt").isNotEmpty());
             String events = "/api/admin/platform/events";
             mvc.perform(get(events)).andExpect(status().isUnauthorized());
-            mvc.perform(get(events).session(session).param("category", "UPSTREAM"))
+            MvcResult history = mvc
+                .perform(get(events).session(session).param("category", "UPSTREAM"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[?(@.outcome == 'FIRST_SEEN')]").isNotEmpty())
                 .andExpect(jsonPath("$.data[?(@.errorCode == '0030003')]").isNotEmpty())
                 .andExpect(jsonPath("$.data[?(@.category != 'UPSTREAM')]").isEmpty())
-                .andExpect(jsonPath("$.data[0].occurredAt").isNumber());
+                .andExpect(jsonPath("$.data[0].occurredAt").isNumber())
+                .andExpect(jsonPath("$.data[0].read").value(false))
+                .andReturn();
+            String eventId = JsonPath.read(history.getResponse().getContentAsString(),
+                "$.data[0].id");
+            String payload = """
+            {"events":[{"id":"%s","category":"UPSTREAM"}]}
+            """.formatted(eventId);
+            mvc.perform(authenticatedPost(events + "/read", session, token)
+                    .param("category", "UPSTREAM")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(payload)).andExpect(status().isOk());
+            mvc.perform(get(events).session(session).param("category", "UPSTREAM"))
+                .andExpect(jsonPath("$.data[0].read").value(true))
+                .andExpect(jsonPath("$.data[1].read").value(false));
+            assertTrue(platformEvents
+                    .recent("UPSTREAM", "other-admin")
+                    .stream()
+                    .noneMatch(event -> event.read()));
             String failuresPath = path.replaceFirst("/candidate$", "/failures");
             mvc.perform(get(failuresPath)).andExpect(status().isUnauthorized());
             mvc.perform(get(failuresPath).session(session))

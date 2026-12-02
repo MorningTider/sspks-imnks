@@ -21,7 +21,18 @@ public interface PlatformEventMapper {
      * 按事件发生时间倒序读取最近记录。
      *
      * @param category 分类，可为空
+     * @param username 当前管理员
      * @return 最近 100 条记录
      */
-    List<PlatformEventDto> recent(@Param("category") String category);
+    List<PlatformEventDto> recent(@Param("category") String category,
+        @Param("username") String username);
+
+    /**
+     * 将页面展示的事件记为已读。
+     *
+     * @param username 当前管理员
+     * @param events 要标记的近期事件
+     */
+    void markRead(@Param("username") String username,
+        @Param("events") List<PlatformEventDto> events);
 }

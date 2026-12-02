@@ -1,6 +1,7 @@
 package com.morningtider.spk.platform.service;
 
 import com.morningtider.spk.platform.dto.PlatformEventDto;
+import com.morningtider.spk.platform.dto.PlatformEventReadDto;
 import java.util.List;
 
 /**
@@ -21,7 +22,19 @@ public interface PlatformEventService {
      * 返回最近事件。
      *
      * @param category 分类，可为空
+     * @param username 当前管理员
      * @return 事件摘要
      */
-    List<PlatformEventDto> recent(String category);
+    List<PlatformEventDto> recent(String category, String username);
+
+    /**
+     * 仅标记当前分类中显示的近期事件。
+     *
+     * @param category 当前选中的分类，可为空
+     * @param username 当前管理员
+     * @param displayed 页面已显示的事件标识
+     */
+    void markRead(String category,
+        String username,
+        List<PlatformEventReadDto> displayed);
 }

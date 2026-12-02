@@ -8,4 +8,5 @@ public record PlatformEventDto(String id,
     String subject,
     String outcome,
     String errorCode,
-    long occurredAt) {}
+    long occurredAt,
+    boolean read) {}

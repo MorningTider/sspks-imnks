@@ -1,11 +1,36 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import { listPlatformEvents, type PlatformEvent } from "../api/platformEvents";
+import { computed, onMounted, ref } from "vue";
+import {
+    listPlatformEvents,
+    markPlatformEventsRead,
+    type PlatformEvent,
+} from "../api/platformEvents";
 
 const category = ref("");
 const items = ref<PlatformEvent[]>([]);
 const busy = ref(false);
 const error = ref("");
+const unreadOnly = ref(false);
+const unread = computed(() => items.value.filter((event) => !event.read));
+const displayed = computed(() =>
+    unreadOnly.value ? unread.value : items.value,
+);
+
+async function markDisplayedRead() {
+    if (busy.value || !unread.value.length) return;
+    busy.value = true;
+    error.value = "";
+    try {
+        await markPlatformEventsRead(category.value, unread.value);
+        items.value = (await listPlatformEvents(category.value)) ?? [];
+    } catch (failure) {
+        error.value =
+            failure instanceof Error ? failure.message : "无法更新已读状态。";
+    } finally {
+        busy.value = false;
+    }
+}
+
 const categories: Record<string, string> = {
     UPSTREAM: "上游项目",
     EXTERNAL: "第三方套件源",
@@ -79,10 +104,22 @@ onMounted(refresh);
             >
                 {{ busy ? "正在读取…" : "刷新" }}
             </button>
+            <label class="unread-toggle">
+                <input v-model="unreadOnly" type="checkbox" />
+                仅未读（{{ unread.length }}）
+            </label>
+            <button
+                type="button"
+                class="secondary"
+                :disabled="busy || !unread.length"
+                @click="markDisplayedRead"
+            >
+                将当前列表标为已读
+            </button>
         </div>
         <p v-if="error" role="alert" class="error">{{ error }}</p>
-        <p v-else-if="!busy && !items.length" class="empty">暂无事件。</p>
-        <div v-if="items.length" class="events-table">
+        <p v-else-if="!busy && !displayed.length" class="empty">暂无事件。</p>
+        <div v-if="displayed.length" class="events-table">
             <table>
                 <thead>
                     <tr>
@@ -93,8 +130,17 @@ onMounted(refresh);
                     </tr>
                 </thead>
                 <tbody>
-                    <tr v-for="item in items" :key="item.category + item.id">
-                        <td>{{ item.subject }}</td>
+                    <tr
+                        v-for="item in displayed"
+                        :key="item.category + item.id"
+                    >
+                        <td>
+                            <strong v-if="!item.read">{{
+                                item.subject
+                            }}</strong>
+                            <span v-else>{{ item.subject }}</span>
+                            <small v-if="!item.read">未读</small>
+                        </td>
                         <td>{{ categories[item.category] }}</td>
                         <td>
                             {{ outcomes[item.outcome] ?? item.outcome }}
@@ -122,6 +168,11 @@ onMounted(refresh);
 .row-actions select {
     width: auto;
     min-width: 9rem;
+}
+.unread-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
 }
 .events-table {
     overflow-x: auto;

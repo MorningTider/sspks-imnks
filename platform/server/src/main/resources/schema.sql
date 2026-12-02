@@ -265,3 +265,10 @@ CREATE TABLE IF NOT EXISTS spk_platform_events (
     occurred_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS spk_platform_events_recent ON spk_platform_events(occurred_at DESC);
+
+CREATE TABLE IF NOT EXISTS spk_platform_event_reads (
+    username TEXT NOT NULL,
+    category TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    PRIMARY KEY (username, category, event_id)
+);
