@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.ai.component.ModelListBodySubscriber;
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
 import com.morningtider.spk.ai.dto.AiProviderDto;
 import com.morningtider.spk.ai.dto.AiProviderSettingsDto;
@@ -72,9 +73,8 @@ public class AiProviderServiceImpl implements AiProviderService {
             .GET()
             .build();
         try {
-            HttpResponse<byte[]> response = client.send(
-                request,
-                HttpResponse.BodyHandlers.ofByteArray()
+            HttpResponse<byte[]> response = client.send(request, responseInfo ->
+                new ModelListBodySubscriber()
             );
             return parseModelList(
                 response.statusCode(),
@@ -98,7 +98,9 @@ public class AiProviderServiceImpl implements AiProviderService {
         byte[] payload,
         String model
     ) throws IOException {
-        if (status != 200 || payload.length > 1024 * 1024) {
+        if (
+            status != 200 || payload.length > ModelListBodySubscriber.MAX_BYTES
+        ) {
             throw new ServiceException(
                 PlatformErrorCode.AI_PROVIDER_UNAVAILABLE
             );
