@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import {
     fetchExternalCatalog,
     importExternalPackage,
@@ -8,6 +8,7 @@ import {
     saveExternalSourceConfiguration,
     fetchSavedExternalCatalog,
     importSavedExternalPackage,
+    importExternalMatrixPackage,
     queryExternalCatalogMatrix,
     loadExternalCatalogMatrix,
     saveExternalCatalogMatrix,
@@ -46,6 +47,59 @@ const matrixTargets = ref<CatalogTarget[]>([]);
 const matrixMatches = ref<CatalogMatch[]>();
 const matrixError = ref("");
 const matrixNotice = ref("");
+
+const matrixSelection = ref<number>();
+const matrixTargetIndex = ref(0);
+const matrixRedistribution = ref(false);
+const matrixDownloadToken = ref(false);
+const selectedMatch = computed(() =>
+    matrixSelection.value === undefined
+        ? undefined
+        : matrixMatches.value?.[matrixSelection.value],
+);
+
+watch(matrixMatches, () => {
+    matrixSelection.value = undefined;
+});
+watch(selectedMatch, () => {
+    matrixTargetIndex.value = 0;
+    matrixRedistribution.value = false;
+    matrixDownloadToken.value = false;
+    matrixNotice.value = "";
+});
+
+async function importMatrixSelection() {
+    const match = selectedMatch.value;
+    const target = match?.targets[matrixTargetIndex.value];
+    const id = selectedConfiguration.value;
+    if (
+        !id ||
+        !match ||
+        !target ||
+        !matrixRedistribution.value ||
+        busy.value ||
+        importing.value
+    )
+        return;
+    importing.value = true;
+    matrixError.value = "";
+    matrixNotice.value = "";
+    try {
+        await importExternalMatrixPackage(
+            id,
+            target,
+            match.entry,
+            matrixDownloadToken.value,
+        );
+        matrixNotice.value = "套件已校验并导入草稿。";
+        matrixRedistribution.value = false;
+    } catch (failure) {
+        matrixError.value =
+            failure instanceof Error ? failure.message : "无法导入套件变体。";
+    } finally {
+        importing.value = false;
+    }
+}
 
 async function restoreMatrix() {
     resetMatrix();
@@ -471,6 +525,7 @@ async function importPackage(remote: boolean) {
             <table>
                 <thead>
                     <tr>
+                        <th>选择</th>
                         <th>套件</th>
                         <th>版本</th>
                         <th>架构</th>
@@ -480,6 +535,18 @@ async function importPackage(remote: boolean) {
                 </thead>
                 <tbody>
                     <tr v-for="(match, index) in matrixMatches" :key="index">
+                        <td>
+                            <input
+                                type="radio"
+                                name="matrix-package"
+                                v-model="matrixSelection"
+                                :value="index"
+                                :aria-label="`选择 ${match.entry.displayName} ${match.entry.version} ${match.arch}`"
+                                :disabled="
+                                    !match.entry.md5 || busy || importing
+                                "
+                            />
+                        </td>
                         <td>{{ match.entry.displayName }}</td>
                         <td>{{ match.entry.version }}</td>
                         <td>{{ match.arch }}</td>
@@ -502,6 +569,50 @@ async function importPackage(remote: boolean) {
                 </tbody>
             </table>
         </div>
+        <form
+            v-if="selectedMatch"
+            class="matrix-import"
+            @submit.prevent="importMatrixSelection"
+        >
+            <label class="catalog-picker">
+                重新查询的 DSM 目标
+                <select
+                    v-model="matrixTargetIndex"
+                    :disabled="busy || importing"
+                >
+                    <option
+                        v-for="(target, index) in selectedMatch.targets"
+                        :key="index"
+                        :value="index"
+                    >
+                        {{ target.unique }} · {{ target.firmware }}
+                    </option>
+                </select>
+            </label>
+            <label class="download-credential">
+                <input
+                    v-model="matrixRedistribution"
+                    type="checkbox"
+                    required
+                    :disabled="busy || importing"
+                />
+                我确认拥有此套件的再分发权限
+            </label>
+            <label class="download-credential">
+                <input
+                    v-model="matrixDownloadToken"
+                    type="checkbox"
+                    :disabled="busy || importing"
+                />
+                为同源文件下载使用套件源令牌
+            </label>
+            <button
+                type="submit"
+                :disabled="busy || importing || !matrixRedistribution"
+            >
+                {{ importing ? "正在下载并校验…" : "下载并导入草稿" }}
+            </button>
+        </form>
     </details>
     <form class="card" @submit.prevent="preview">
         <h2>预览第三方套件目录</h2>
@@ -617,6 +728,9 @@ async function importPackage(remote: boolean) {
 </template>
 
 <style scoped>
+.matrix-import {
+    margin-top: 16px;
+}
 .matrix-target {
     display: flex;
     flex-wrap: wrap;

@@ -161,3 +161,27 @@ export function saveExternalCatalogMatrix(
         },
     );
 }
+
+export function importExternalMatrixPackage(
+    id: string,
+    target: CatalogTarget,
+    { packageId, version, md5, size }: ExternalPackage,
+    useDownloadToken: boolean,
+) {
+    return request(
+        configurationsPath + "/" + encodeURIComponent(id) + "/matrix/import",
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                target,
+                packageId,
+                version,
+                md5,
+                size,
+                useDownloadToken,
+                redistributionConfirmed: true,
+            }),
+        },
+    );
+}

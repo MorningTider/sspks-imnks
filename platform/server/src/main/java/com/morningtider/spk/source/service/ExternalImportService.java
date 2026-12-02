@@ -2,6 +2,8 @@ package com.morningtider.spk.source.service;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.source.dto.ExternalImportDto;
+import com.morningtider.spk.source.dto.ExternalMatrixSelectionDto;
+import com.morningtider.spk.source.dto.ExternalPackageDto;
 import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import java.io.InputStream;
 import java.net.URI;
@@ -50,6 +52,21 @@ public interface ExternalImportService {
      */
     SpkArtifactDto importAuthenticated(InputStream catalog,
         ExternalPackageSelectionDto selection,
+        URI source,
+        String token) throws Exception;
+
+    /**
+     * 核对并导入重新获取的目标目录中的选中变体。
+     *
+     * @param entries 服务端读取的目标目录
+     * @param selection 预览中选中的变体
+     * @param source 套件源地址
+     * @param token 同源下载令牌，可为空
+     * @return 已校验并入库的草稿
+     * @throws Exception 下载或校验失败
+     */
+    SpkArtifactDto importMatrixSelection(List<ExternalPackageDto> entries,
+        ExternalMatrixSelectionDto selection,
         URI source,
         String token) throws Exception;
 

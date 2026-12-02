@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
+import com.morningtider.spk.source.dto.ExternalMatrixSelectionDto;
+import com.morningtider.spk.source.dto.ExternalPackageDto;
 import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import com.morningtider.spk.source.dto.ExternalSourceConfigDto;
 import com.morningtider.spk.source.entity.ExternalSourceConfigDo;
@@ -126,6 +128,27 @@ public class ExternalSourceConfigServiceImpl
             selection,
             URI.create(source.getUrl()),
             token);
+    }
+
+    @Override
+    public SpkArtifactDto importMatrixSelection(String id,
+        ExternalMatrixSelectionDto selection,
+        boolean redistributionConfirmed) throws Exception {
+        if (!redistributionConfirmed) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_REDISTRIBUTION_REQUIRED);
+        }
+        ExternalSourceConfigDo source = find(id);
+        String token = readToken(source);
+        if (selection.useDownloadToken() && token == null) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_TOKEN_MISSING);
+        }
+        List<ExternalPackageDto> entries = catalogs.fetchTarget(source.getUrl(),
+            selection.target(),
+            token);
+        return imports.importMatrixSelection(entries,
+            selection,
+            URI.create(source.getUrl()),
+            selection.useDownloadToken() ? token : null);
     }
 
     @Override

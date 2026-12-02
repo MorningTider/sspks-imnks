@@ -3,6 +3,7 @@ package com.morningtider.spk.source.service;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
+import com.morningtider.spk.source.dto.ExternalMatrixSelectionDto;
 import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import com.morningtider.spk.source.dto.ExternalSourceConfigDto;
 import java.util.List;
@@ -65,6 +66,19 @@ public interface ExternalSourceConfigService {
      */
     List<ExternalCatalogTargetDto> saveMatrix(String id,
         List<ExternalCatalogTargetDto> targets);
+
+    /**
+     * 重新读取目标目录并导入选中的变体。
+     *
+     * @param id 套件源标识
+     * @param selection 已预览的变体
+     * @param redistributionConfirmed 是否确认再分发权限
+     * @return 已入库的草稿
+     * @throws Exception 下载或校验失败
+     */
+    SpkArtifactDto importMatrixSelection(String id,
+        ExternalMatrixSelectionDto selection,
+        boolean redistributionConfirmed) throws Exception;
 
     /**
      * 重新读取已保存目录，并下载已确认可再分发的同源套件。

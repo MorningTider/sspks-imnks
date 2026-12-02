@@ -5,10 +5,12 @@ import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
+import com.morningtider.spk.source.dto.ExternalMatrixSelectionDto;
 import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import com.morningtider.spk.source.dto.ExternalSourceConfigDto;
 import com.morningtider.spk.source.service.ExternalSourceConfigService;
 import com.morningtider.spk.source.vo.ExternalCatalogMatrixVo;
+import com.morningtider.spk.source.vo.ExternalMatrixImportRequest;
 import com.morningtider.spk.source.vo.ExternalPackageVo;
 import com.morningtider.spk.source.vo.ExternalSourceConfigRequest;
 import com.morningtider.spk.source.vo.ExternalSourceConfigVo;
@@ -150,6 +152,35 @@ public class ExternalSourceConfigController {
                 .stream()
                 .map(this::toTarget)
                 .toList());
+    }
+
+    /**
+     * 按目标重新读取目录并导入选中的安装包。
+     *
+     * @param id 套件源标识
+     * @param request 目标、套件标识及再分发确认
+     * @return 导入后的草稿
+     * @throws Exception 下载或校验失败
+     */
+    @PostMapping("/{id}/matrix/import")
+    public Result<SpkArtifactVo> importMatrix(@PathVariable String id,
+        @RequestBody ExternalMatrixImportRequest request) throws Exception {
+        ExternalCatalogMatrixVo.Target target = request.target();
+        ExternalCatalogTargetDto selectedTarget =
+            target == null
+                ? null
+                : new ExternalCatalogTargetDto(target.unique(),
+                      target.arch(),
+                      target.firmware());
+        ExternalMatrixSelectionDto selection = new ExternalMatrixSelectionDto(selectedTarget,
+            request.packageId(),
+            request.version(),
+            request.md5(),
+            request.size(),
+            request.useDownloadToken());
+        return ResultUtils.success(SpkArtifactVo.from(configs.importMatrixSelection(id,
+                    selection,
+                    request.redistributionConfirmed())));
     }
 
     private List<ExternalCatalogTargetDto> toTargets(List<ExternalCatalogMatrixVo.Target> targets) {

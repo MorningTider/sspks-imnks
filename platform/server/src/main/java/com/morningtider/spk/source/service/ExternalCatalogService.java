@@ -52,6 +52,18 @@ public interface ExternalCatalogService {
         String token);
 
     /**
+     * 重新读取指定 DSM 目标对应的套件列表。
+     *
+     * @param sourceUrl 套件源地址
+     * @param target 选择的查询目标
+     * @param token 目录令牌，可为空
+     * @return 本次读取的套件列表
+     */
+    List<ExternalPackageDto> fetchTarget(String sourceUrl,
+        ExternalCatalogTargetDto target,
+        String token);
+
+    /**
      * 校验并去重目标矩阵，无需发起远程请求。
      *
      * @param sourceUrl 套件源地址

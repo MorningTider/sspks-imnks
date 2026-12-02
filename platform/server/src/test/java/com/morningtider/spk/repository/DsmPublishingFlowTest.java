@@ -1521,9 +1521,12 @@ class DsmPublishingFlowTest {
         """.formatted(digest);
         String[] assetHost = { "assets.example" };
         int[] downloads = { 0 };
+        URI[] lastQuery = { null };
+        String[] expectedBearer = { "fixture-private-token" };
         ExternalCatalogClient fakeOrigin = new ExternalCatalogClient() {
             @Override
             public byte[] fetch(URI uri, String bearer) {
+                lastQuery[0] = uri;
                 assertEquals("saved-catalog.example", uri.getHost());
                 assertEquals("fixture-private-token", bearer);
                 return """
@@ -1542,7 +1545,7 @@ class DsmPublishingFlowTest {
                 downloads[0]++;
                 assertEquals("https://saved-catalog.example/demo.spk",
                     uri.toString());
-                assertEquals("fixture-private-token", bearer);
+                assertEquals(expectedBearer[0], bearer);
                 assertEquals(contents.length, expectedSize.longValue());
                 try {
                     Files.write(target, contents);
@@ -1589,6 +1592,28 @@ class DsmPublishingFlowTest {
                 .andExpect(jsonPath("$.data.version").value("13.0-2"))
                 .andExpect(jsonPath("$.data.state").value("DRAFT"));
             assertEquals(1, downloads[0]);
+
+            String matrixEndpoint = path + "/" + id + "/matrix/import";
+            String matrixSelection = """
+            {"target":{"unique":"synology_geminilake_920+","arch":"geminilake","firmware":"7.2-72806"},
+            "packageId":"demo","version":"13.0-2","md5":"%s","size":%d,
+            "redistributionConfirmed":true,"useDownloadToken":false}
+            """.formatted(digest, contents.length);
+            mvc.perform(authenticatedPost(matrixEndpoint, session, csrf)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(matrixSelection.replace(digest, "bb".repeat(16))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0060014"));
+            assertEquals(1, downloads[0]);
+            expectedBearer[0] = null;
+            mvc.perform(authenticatedPost(matrixEndpoint, session, csrf)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(matrixSelection))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value("13.0-2"))
+                .andExpect(jsonPath("$.data.state").value("DRAFT"));
+            assertTrue(lastQuery[0].getRawQuery().contains("build=72806"));
+            assertEquals(2, downloads[0]);
         } finally {
             ReflectionTestUtils.setField(externalCatalogService,
                 "externalCatalogClient",

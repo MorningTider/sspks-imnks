@@ -99,6 +99,17 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
     }
 
     @Override
+    public List<ExternalPackageDto> fetchTarget(String sourceUrl,
+        ExternalCatalogTargetDto target,
+        String token) {
+        if (target == null) {
+            throw invalid();
+        }
+        URI uri = matrixQueries(sourceUrl, List.of(target)).get(target);
+        return preview(new ByteArrayInputStream(externalCatalogClient.fetch(uri, token)));
+    }
+
+    @Override
     public List<ExternalCatalogTargetDto> validateMatrix(String sourceUrl,
         List<ExternalCatalogTargetDto> targets) {
         return List.copyOf(matrixQueries(sourceUrl, targets).keySet());

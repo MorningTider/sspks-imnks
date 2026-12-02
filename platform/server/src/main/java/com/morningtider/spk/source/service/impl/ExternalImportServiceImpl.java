@@ -5,6 +5,7 @@ import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
 import com.morningtider.spk.source.dto.ExternalImportDto;
+import com.morningtider.spk.source.dto.ExternalMatrixSelectionDto;
 import com.morningtider.spk.source.dto.ExternalPackageDto;
 import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import com.morningtider.spk.source.entity.ExternalImportDo;
@@ -29,6 +30,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
@@ -89,10 +91,36 @@ public class ExternalImportServiceImpl implements ExternalImportService {
             !selected.md5().equalsIgnoreCase(selection.md5())) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_CHANGED);
         }
+        return downloadFromSource(selected, source, token);
+    }
+
+    @Override
+    public SpkArtifactDto importMatrixSelection(List<ExternalPackageDto> entries,
+        ExternalMatrixSelectionDto selection,
+        URI source,
+        String token) throws Exception {
+        ExternalPackageDto selected = entries
+            .stream()
+            .filter(entry ->
+                    entry.packageId().equals(selection.packageId()) &&
+                    entry.version().equals(selection.version()) &&
+                    entry.md5() != null &&
+                    entry.md5().equalsIgnoreCase(selection.md5()) &&
+                    Objects.equals(entry.size(), selection.size()))
+            .findFirst()
+            .orElseThrow(() ->
+                new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_CHANGED));
+        return downloadFromSource(selected, source, token);
+    }
+
+    private SpkArtifactDto downloadFromSource(ExternalPackageDto selected,
+        URI source,
+        String token) throws Exception {
         URI download = URI.create(selected.downloadUrl());
-        if (!"https".equalsIgnoreCase(download.getScheme()) ||
-            !source.getHost().equalsIgnoreCase(download.getHost()) ||
-            (download.getPort() != -1 && download.getPort() != 443)) {
+        if (token != null &&
+            (!"https".equalsIgnoreCase(download.getScheme()) ||
+                !source.getHost().equalsIgnoreCase(download.getHost()) ||
+                (download.getPort() != -1 && download.getPort() != 443))) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_TOKEN_SCOPE);
         }
         return downloadAndStore(selected, download, token);
