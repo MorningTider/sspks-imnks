@@ -2,6 +2,7 @@
 """Assemble an application payload and approved DSM metadata into an SPK."""
 
 import argparse
+import gzip
 import shutil
 import tarfile
 import tempfile
@@ -21,6 +22,14 @@ def validate_payload(payload):
             raise ValueError(f"Unsupported payload entry: {entry.relative_to(payload)}")
 
 
+def normalize_entry(entry):
+    """Remove build-host metadata while preserving permissions and link targets."""
+    entry.mtime = 0
+    entry.uid = entry.gid = 0
+    entry.uname = entry.gname = "root"
+    return entry
+
+
 def package_spk(payload, metadata, destination):
     """Create the DSM package archive without running application or lifecycle code."""
     if not payload.is_dir() or not any(payload.iterdir()):
@@ -34,16 +43,19 @@ def package_spk(payload, metadata, destination):
     with tempfile.TemporaryDirectory() as directory:
         archive = Path(directory) / "package.tgz"
         spk = Path(directory) / "package.spk"
-        with tarfile.open(archive, "w:gz") as package:
-            for entry in sorted(payload.iterdir()):
-                package.add(entry, arcname=entry.name)
+        with archive.open("wb") as output:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0) as compressed:
+                with tarfile.open(fileobj=compressed, mode="w") as package:
+                    for entry in sorted(payload.iterdir()):
+                        package.add(entry, arcname=entry.name, filter=normalize_entry)
 
+        archive.chmod(0o644)
         with tarfile.open(spk, "w") as package:
-            package.add(archive, arcname="package.tgz")
+            package.add(archive, arcname="package.tgz", filter=normalize_entry)
             for name in PACKAGE_ENTRIES:
                 entry = metadata / name
                 if entry.exists():
-                    package.add(entry, arcname=name)
+                    package.add(entry, arcname=name, filter=normalize_entry)
 
         with destination.open("xb") as output, spk.open("rb") as source:
             shutil.copyfileobj(source, output)
