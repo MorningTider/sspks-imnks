@@ -18,7 +18,8 @@ import {
 
 const failureStages: Record<string, string> = {
     "fetch-source": "拉取源码",
-    "build-spk": "构建套件",
+    "build-spk": "执行构建",
+    "assemble-spk": "组装 SPK",
     "read-recipe-digest": "读取配方摘要",
     "upload-spk": "上传套件",
 };

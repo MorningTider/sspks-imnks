@@ -223,7 +223,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         if (failureStage != null &&
             (file != null ||
-                !failureStage.matches("fetch-source|build-spk|read-recipe-digest|upload-spk"))) {
+                !failureStage.matches("fetch-source|build-spk|assemble-spk|read-recipe-digest|upload-spk"))) {
             throw new BuildException(BuildErrorCode.BUILD_FAILURE_STAGE_INVALID);
         }
         SpkArtifactDto artifact =

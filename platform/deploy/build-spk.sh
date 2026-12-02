@@ -134,7 +134,8 @@ if [[ $# -eq 9 ]]; then
         exit 1
     fi
     artifact="$job/platform-package.spk"
-    python3 "$script_dir/package-spk.py" "$job/output/payload" "$9" "$artifact"
+    # 由 Worker 将此退出码回报为 SPK 组装失败。
+    python3 "$script_dir/package-spk.py" "$job/output/payload" "$9" "$artifact" || exit 42
 fi
 if [[ ! -f "$artifact" || -L "$artifact" || ! -s "$artifact" ]]; then
     echo "The build must produce a regular, nonempty package.spk." >&2

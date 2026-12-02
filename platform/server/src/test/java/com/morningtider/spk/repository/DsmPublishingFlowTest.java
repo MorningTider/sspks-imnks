@@ -803,7 +803,7 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.errorCode").value("0040008"));
         mvc.perform(post(failedFinish)
                 .param("leaseId", failedLease)
-                .param("failureStage", "upload-spk")
+                .param("failureStage", "assemble-spk")
                 .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("FAILED"));
@@ -813,7 +813,7 @@ class DsmPublishingFlowTest {
             .perform(get(path).session(session))
             .andExpect(status().isOk())
             .andReturn();
-        assertEquals(List.of("upload-spk"),
+        assertEquals(List.of("assemble-spk"),
             JsonPath.read(failedTasks.getResponse().getContentAsString(),
                 failureStagePath));
         mvc.perform(post(path + "/" + failedId + "/retry")

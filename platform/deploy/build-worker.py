@@ -155,7 +155,12 @@ def build(task, workspace, log_stage, pipeline=None, package_version=None):
         if task.get("pipelineRevisionId"):
             raise ValueError("Missing pipeline revision for the claimed task")
         command.append(str(recipe_digest))
-    subprocess.run(command, env=environment, check=True)
+    try:
+        subprocess.run(command, env=environment, check=True)
+    except subprocess.CalledProcessError as error:
+        if pipeline is not None and error.returncode == 42:
+            log_stage("assemble-spk")
+        raise
     if pipeline is not None:
         return artifact, None
     log_stage("read-recipe-digest")
