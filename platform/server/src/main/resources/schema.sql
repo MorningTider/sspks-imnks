@@ -91,3 +91,8 @@ CREATE TABLE IF NOT EXISTS spk_ai_providers (
 CREATE TABLE IF NOT EXISTS spk_admin_setup (
     id INTEGER PRIMARY KEY
 );
+
+CREATE TABLE IF NOT EXISTS spk_account_roles (
+    username VARCHAR(255) PRIMARY KEY,
+    account_role VARCHAR(16) NOT NULL
+);

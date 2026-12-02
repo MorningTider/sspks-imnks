@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.TestExecutionListeners;
 import org.springframework.test.context.support.DependencyInjectionTestExecutionListener;
 import org.springframework.test.web.servlet.MockMvc;
@@ -47,7 +48,7 @@ class AdminSetupTest {
          "token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
         """;
         mvc.perform(
-            post(path)
+            post("/api/public/register")
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue())
                 .contentType(MediaType.APPLICATION_JSON)
@@ -56,7 +57,7 @@ class AdminSetupTest {
                 )
         ).andExpect(status().isForbidden());
         mvc.perform(
-            post(path)
+            post("/api/public/register")
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue())
                 .contentType(MediaType.APPLICATION_JSON)
@@ -66,12 +67,16 @@ class AdminSetupTest {
             jsonPath("$.data.registrationAvailable").value(false)
         );
         mvc.perform(
-            post(path)
+            post("/api/public/register")
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue())
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(registration.replace("first-owner", "second-owner"))
-        ).andExpect(status().isForbidden());
+                .content(
+                    """
+                    {"username":"second-owner","password":"local-setup-password"}
+                    """
+                )
+        ).andExpect(status().isOk());
         mvc.perform(
             post("/api/login")
                 .cookie(token)
@@ -79,5 +84,24 @@ class AdminSetupTest {
                 .param("username", "first-owner")
                 .param("password", "local-setup-password")
         ).andExpect(status().isNoContent());
+        MockHttpSession ordinary = (MockHttpSession) mvc
+            .perform(
+                post("/api/login")
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .param("username", "second-owner")
+                    .param("password", "local-setup-password")
+            )
+            .andExpect(status().isNoContent())
+            .andReturn()
+            .getRequest()
+            .getSession(false);
+        assertNotNull(ordinary);
+        mvc.perform(get("/api/account/me").session(ordinary))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.administrator").value(false));
+        mvc.perform(get("/api/admin/me").session(ordinary)).andExpect(
+            status().isForbidden()
+        );
     }
 }

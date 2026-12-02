@@ -117,6 +117,8 @@ public class SecurityConfiguration {
                         "/favicon.ico"
                     )
                     .permitAll()
+                    .requestMatchers("/api/account/me")
+                    .authenticated()
                     .anyRequest()
                     .hasRole("ADMIN")
             )

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref } from "vue";
-import { registerAdmin } from "../api/adminAccount";
+import { registerAccount } from "../api/adminAccount";
+
+defineProps<{ firstRegistration: boolean }>();
 
 const emit = defineEmits<{ registered: [username: string] }>();
 const username = ref("");
@@ -19,7 +21,7 @@ async function register() {
     }
     busy.value = true;
     try {
-        await registerAdmin(username.value, password.value, token.value);
+        await registerAccount(username.value, password.value, token.value);
         password.value = "";
         confirmation.value = "";
         token.value = "";
@@ -34,7 +36,7 @@ async function register() {
 
 <template>
     <form class="card login" @submit.prevent="register">
-        <h2>注册管理员</h2>
+        <h2>注册用户</h2>
         <label
             >账号<input
                 v-model.trim="username"
@@ -61,7 +63,7 @@ async function register() {
                 required
                 :disabled="busy"
         /></label>
-        <label
+        <label v-if="firstRegistration"
             >初始化令牌<input
                 v-model.trim="token"
                 type="password"

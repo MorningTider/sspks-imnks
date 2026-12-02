@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.auth.mapper.AdminAccountMapper">
+    <insert id="claimSetup">
+        INSERT INTO spk_admin_setup (id)
+        VALUES (1)
+    </insert>
+
+    <select id="findRole" resultType="java.lang.String">
+        SELECT account_role
+        FROM spk_account_roles
+        WHERE username = #{username}
+    </select>
+
+    <insert id="insertRole">
+        INSERT INTO spk_account_roles (username, account_role)
+        VALUES (#{username}, #{role})
+    </insert>
+</mapper>

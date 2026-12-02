@@ -708,6 +708,60 @@ class DsmPublishingFlowTest {
             .param("password", password);
     }
 
+    @Test
+    void previewsExternalDsmCatalogWithoutDownloadingPackages() throws Exception {
+        String catalog = """
+        {"packages":[{"package":"sample","version":"1.0-1","dname":"Sample","size":42,
+         "link":"https://packages.example/sample.spk","md5":"0123456789abcdef0123456789abcdef"}]}
+        """;
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String path = "/api/admin/sources/preview";
+        mvc.perform(
+            multipart(path)
+                .file(
+                    new MockMultipartFile(
+                        "catalog",
+                        "index.json",
+                        "application/json",
+                        catalog.getBytes(StandardCharsets.UTF_8)
+                    )
+                )
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+        )
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].packageId").value("sample"))
+            .andExpect(jsonPath("$.data[0].version").value("1.0-1"))
+            .andExpect(
+                jsonPath("$.data[0].downloadUrl").value(
+                    "https://packages.example/sample.spk"
+                )
+            );
+        mvc.perform(
+            multipart(path)
+                .file(
+                    new MockMultipartFile(
+                        "catalog",
+                        "index.json",
+                        "application/json",
+                        catalog
+                            .replace(
+                                "https://packages.example/sample.spk",
+                                "file:///tmp/sample.spk"
+                            )
+                            .getBytes(StandardCharsets.UTF_8)
+                    )
+                )
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+        )
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0060001"));
+    }
+
     private void checkSavedCandidate(
         String path,
         MockHttpSession session

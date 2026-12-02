@@ -27,7 +27,7 @@ public interface AdminAccountService extends UserDetailsService {
     boolean registrationAvailable();
 
     /**
-     * 使用部署时设置的令牌注册第一个管理员。
+     * 注册用户，首个账号需验证初始化令牌。
      *
      * @param username 用户自选账号
      * @param password 用户自选密码

@@ -1,8 +1,9 @@
 package com.morningtider.spk.auth.controller;
 
 import com.morningtider.spk.auth.service.AdminAccountService;
+import com.morningtider.spk.auth.vo.AccountRegistrationRequest;
+import com.morningtider.spk.auth.vo.AccountSessionVo;
 import com.morningtider.spk.auth.vo.AdminPasswordRequest;
-import com.morningtider.spk.auth.vo.AdminRegistrationRequest;
 import com.morningtider.spk.auth.vo.AdminSetupVo;
 import com.morningtider.spk.auth.vo.CsrfTokenVo;
 import com.morningtider.spk.auth.vo.CurrentUserVo;
@@ -56,6 +57,25 @@ public class AuthController {
     }
 
     /**
+     * 查询当前用户是否具备管理员权限。
+     *
+     * @param identity 当前用户
+     * @return 当前用户和管理员标记
+     */
+    @GetMapping("/account/me")
+    public Result<AccountSessionVo> account(Authentication identity) {
+        boolean administrator = identity
+            .getAuthorities()
+            .stream()
+            .anyMatch(authority ->
+                "ROLE_ADMIN".equals(authority.getAuthority())
+            );
+        return ResultUtils.success(
+            new AccountSessionVo(identity.getName(), administrator)
+        );
+    }
+
+    /**
      * 更新当前管理员密码并退出当前会话。
      *
      * @param passwords 当前密码与新密码
@@ -89,14 +109,14 @@ public class AuthController {
     }
 
     /**
-     * 注册第一个管理员，成功后可用新账号登录。
+     * 注册用户，空库中的首个账号获得管理员角色。
      *
      * @param request 用户自选账号、密码和初始化令牌
      * @return 注册结果
      */
-    @PostMapping("/public/admin-setup")
+    @PostMapping("/public/register")
     public Result<Void> register(
-        @RequestBody AdminRegistrationRequest request
+        @RequestBody AccountRegistrationRequest request
     ) {
         adminAccountService.register(
             request.username(),

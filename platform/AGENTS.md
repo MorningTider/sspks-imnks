@@ -4,7 +4,7 @@
 
 - JDK 21、Maven，按业务模块组织，模块内区分 controller、service、service/impl、mapper、vo、dto、entity。
 - Controller 放在对应业务模块的 controller 包，按职责划分。共用路由前缀提取为类级 @RequestMapping，公开接口方法以中文 Javadoc 说明用途。
-- Controller 只处理 HTTP、参数校验和响应映射；业务逻辑属于 Service，普通 CRUD 使用 MyBatis-Plus BaseMapper 与 IService/ServiceImpl；复杂 SQL 才放 Mapper。
+- Controller 只处理 HTTP、参数校验和响应映射；业务逻辑属于 Service，普通 CRUD 使用 MyBatis-Plus BaseMapper 与 IService/ServiceImpl；每个 Mapper 接口必须在 resources/mapper 下有同名 XML，namespace 使用接口全限定名。自定义 SQL 统一写在 XML 中，禁止在接口使用 SQL 注解。仅继承 BaseMapper 时保留对应 XML，基础 CRUD 由框架生成。
 - 禁止 Map<String,Object> 作为公共接口契约，Controller 对外响应使用 VO，Service 内部传递使用 DTO，Mapper 使用持久层 DO。
 - 平台 Controller 的 JSON 响应统一使用 `Result<T>`，包含字符串 `code`、`msg`、`errorCode` 和泛型 `data`。通过 `ResultUtils` 创建响应，成功码为 `"0"`，失败码为 `"1"`，无数据操作使用 `Result<Void>`。异常响应保留对应的 HTTP 状态码，文件下载和外部协议按各自的响应格式返回。
 - Spring 组件依赖使用 @Resource 字段注入，配置项通过字段或专用配置对象注入，组件依赖不使用构造器注入。业务 Service 提供接口和 service/impl 实现类，下载响应组装、统一异常处理等通用 HTTP 组件放在 common/component。

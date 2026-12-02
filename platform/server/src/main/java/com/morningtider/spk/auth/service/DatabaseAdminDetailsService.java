@@ -89,9 +89,10 @@ public class DatabaseAdminDetailsService implements AdminAccountService {
                 "Administrator account not found"
             );
         }
+        String role = adminAccountMapper.findRole(username);
         return User.withUsername(account.getUsername())
             .password(account.getPasswordHash())
-            .roles("ADMIN")
+            .roles(role == null ? "ADMIN" : role)
             .build();
     }
 
@@ -127,14 +128,16 @@ public class DatabaseAdminDetailsService implements AdminAccountService {
     @Override
     @Transactional
     public void register(String username, String password, String token) {
+        boolean first = adminAccountMapper.selectCount(null) == 0;
         if (
-            !registrationAvailable() ||
-            token == null ||
-            token.length() != 64 ||
-            !MessageDigest.isEqual(
-                setupToken.getBytes(StandardCharsets.UTF_8),
-                token.getBytes(StandardCharsets.UTF_8)
-            )
+            first &&
+            (!validSetupToken() ||
+                token == null ||
+                token.length() != 64 ||
+                !MessageDigest.isEqual(
+                    setupToken.getBytes(StandardCharsets.UTF_8),
+                    token.getBytes(StandardCharsets.UTF_8)
+                ))
         ) {
             throw new ServiceException(PlatformErrorCode.ADMIN_SETUP_DENIED);
         }
@@ -148,15 +151,34 @@ public class DatabaseAdminDetailsService implements AdminAccountService {
         ) {
             throw new ServiceException(PlatformErrorCode.ADMIN_SETUP_INPUT);
         }
-        try {
-            adminAccountMapper.claimSetup();
-        } catch (DataAccessException exception) {
-            throw new ServiceException(PlatformErrorCode.ADMIN_SETUP_DENIED);
+        if (first) {
+            try {
+                adminAccountMapper.claimSetup();
+            } catch (DataAccessException exception) {
+                throw new ServiceException(
+                    PlatformErrorCode.ADMIN_SETUP_DENIED
+                );
+            }
+        }
+        if (adminAccountMapper.selectById(username) != null) {
+            throw new ServiceException(
+                PlatformErrorCode.ACCOUNT_ALREADY_EXISTS
+            );
         }
         AdminAccountDo account = new AdminAccountDo();
         account.setUsername(username);
         account.setPasswordHash(passwordEncoder.encode(password));
-        adminAccountMapper.insert(account);
+        try {
+            adminAccountMapper.insert(account);
+        } catch (DataAccessException exception) {
+            if (adminAccountMapper.selectById(username) != null) {
+                throw new ServiceException(
+                    PlatformErrorCode.ACCOUNT_ALREADY_EXISTS
+                );
+            }
+            throw exception;
+        }
+        adminAccountMapper.insertRole(username, first ? "ADMIN" : "USER");
     }
 
     private boolean validSetupToken() {

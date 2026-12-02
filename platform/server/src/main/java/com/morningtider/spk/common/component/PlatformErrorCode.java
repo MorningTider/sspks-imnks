@@ -61,6 +61,7 @@ public enum PlatformErrorCode implements ServiceCode {
         HttpStatus.BAD_REQUEST,
         "账号需为 3 至 64 位字母、数字或 ._-，密码至少 12 个字符且不超过 72 字节"
     ),
+    ACCOUNT_ALREADY_EXISTS("0020008", HttpStatus.CONFLICT, "账号已存在"),
     UPSTREAM_INPUT(
         "0030001",
         HttpStatus.BAD_REQUEST,

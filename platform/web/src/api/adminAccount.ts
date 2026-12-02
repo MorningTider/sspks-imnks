@@ -17,12 +17,12 @@ export function getAdminSetup() {
     );
 }
 
-export function registerAdmin(
+export function registerAccount(
     username: string,
     password: string,
     token: string,
 ) {
-    return request<void>("/api/public/admin-setup", {
+    return request<void>("/api/public/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, password, token }),

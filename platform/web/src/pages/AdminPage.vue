@@ -2,10 +2,11 @@
 import { ref, onMounted } from "vue";
 import { request } from "../api/request";
 import { getAdminSetup } from "../api/adminAccount";
-import AdminRegistrationForm from "../components/AdminRegistrationForm.vue";
+import AccountRegistrationForm from "../components/AccountRegistrationForm.vue";
 import AdminPasswordForm from "../components/AdminPasswordForm.vue";
 import AiProviderSettings from "../components/AiProviderSettings.vue";
 import BuildTaskPanel from "../components/BuildTaskPanel.vue";
+import ExternalCatalogPanel from "../components/ExternalCatalogPanel.vue";
 import UpstreamPreview from "../components/UpstreamPreview.vue";
 
 const user = ref(null),
@@ -20,12 +21,14 @@ const uploadResults = ref([]);
 const history = ref(null);
 const loginNotice = ref("");
 const registrationAvailable = ref(false);
+const showRegistration = ref(false);
 const section = ref("packages");
 const sectionTitles = {
     packages: "套件管理",
     builds: "构建任务",
     ai: "AI 配置",
     account: "账号设置",
+    sources: "第三方套件源",
 };
 
 function showBuildTasks() {
@@ -40,14 +43,27 @@ function showAiSettings() {
     section.value = "ai";
 }
 
+function showExternalSources() {
+    section.value = "sources";
+}
+
 function showAccountSettings() {
     section.value = "account";
 }
 
+function openRegistration() {
+    showRegistration.value = true;
+}
+
+function openLogin() {
+    showRegistration.value = false;
+}
+
 function onRegistered(registeredUsername) {
     registrationAvailable.value = false;
+    showRegistration.value = false;
     username.value = registeredUsername;
-    loginNotice.value = "管理员账号已注册，请登录。";
+    loginNotice.value = "账号已注册，请登录。";
 }
 
 function onPasswordChanged() {
@@ -107,8 +123,8 @@ function login() {
             }),
         });
         password.value = "";
-        user.value = await request("/api/admin/me");
-        await refresh();
+        user.value = await request("/api/account/me");
+        if (user.value.administrator) await refresh();
     });
 }
 function choose(event) {
@@ -172,8 +188,8 @@ function withdraw(item) {
 onMounted(() =>
     run(async () => {
         try {
-            user.value = await request("/api/admin/me");
-            await refresh();
+            user.value = await request("/api/account/me");
+            if (user.value.administrator) await refresh();
         } catch {
             user.value = null;
             registrationAvailable.value =
@@ -194,7 +210,7 @@ function stateLabel(state) {
         <aside>
             <div class="brand">SPK<span>工作台</span></div>
             <p>构建 · 管理 · 分发</p>
-            <nav v-if="user" aria-label="管理功能">
+            <nav v-if="user?.administrator" aria-label="管理功能">
                 <button
                     type="button"
                     class="secondary"
@@ -210,6 +226,14 @@ function stateLabel(state) {
                     @click="showBuildTasks"
                 >
                     构建任务
+                </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    :aria-current="section === 'sources' ? 'page' : undefined"
+                    @click="showExternalSources"
+                >
+                    第三方套件源
                 </button>
                 <button
                     type="button"
@@ -242,8 +266,25 @@ function stateLabel(state) {
                 <a href="#">返回套件目录</a>
             </header>
             <p v-if="error" class="error">{{ error }}</p>
-            <AdminRegistrationForm
-                v-if="!user && registrationAvailable"
+            <button
+                v-if="!user && !registrationAvailable && !showRegistration"
+                type="button"
+                class="secondary"
+                @click="openRegistration"
+            >
+                注册账号
+            </button>
+            <button
+                v-if="!user && showRegistration && !registrationAvailable"
+                type="button"
+                class="secondary"
+                @click="openLogin"
+            >
+                返回登录
+            </button>
+            <AccountRegistrationForm
+                v-if="!user && (registrationAvailable || showRegistration)"
+                :first-registration="registrationAvailable"
                 @registered="onRegistered"
             />
             <form v-else-if="!user" @submit.prevent="login" class="card login">
@@ -260,10 +301,16 @@ function stateLabel(state) {
                         autocomplete="current-password" /></label
                 ><button :disabled="busy">登录工作台</button>
             </form>
+            <section v-else-if="!user.administrator" class="card">
+                <h2>已登录</h2>
+                <p>{{ user.username }} · 普通用户</p>
+                <a href="#">浏览套件</a>
+            </section>
             <AdminPasswordForm
                 v-else-if="section === 'account'"
                 @changed="onPasswordChanged"
             />
+            <ExternalCatalogPanel v-else-if="section === 'sources'" />
             <AiProviderSettings v-else-if="section === 'ai'" />
             <BuildTaskPanel v-else-if="section === 'builds'" />
             <template v-else

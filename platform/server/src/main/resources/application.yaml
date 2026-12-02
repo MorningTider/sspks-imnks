@@ -31,3 +31,6 @@ platform:
   upstream:
     check-cron: "${SPK_UPSTREAM_CHECK_CRON:-}"
     check-zone: "${SPK_UPSTREAM_CHECK_ZONE:UTC}"
+
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
