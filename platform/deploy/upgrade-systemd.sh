@@ -21,16 +21,32 @@ flock -n 9
 
 umask 077
 rollback_dir=$(mktemp -d "$install_dir/release.XXXXXX")
-mkdir "$rollback_dir/incoming"
-tar -xzf "$release_archive" -C "$rollback_dir/incoming"
+incoming="$rollback_dir/incoming"
+worker_files=(build-worker.py build-spk.sh)
+worker_update=false
+mkdir "$incoming"
+tar -xzf "$release_archive" -C "$incoming"
+required_files=(platform.jar web.tar.gz revision)
+if [[ -e "$incoming/build-worker.py" || -e "$incoming/build-spk.sh" ]]; then
+    required_files+=("${worker_files[@]}")
+    worker_update=true
+fi
 (
-    cd "$rollback_dir/incoming"
+    cd "$incoming"
+    for file in "${required_files[@]}"; do
+        test -f "$file"
+        awk -v expected="$file" '$2 == expected { found=1 } END { exit !found }' SHA256SUMS
+    done
     sha256sum --strict -c SHA256SUMS
     grep -qxE '[0-9a-f]{40}' revision
     mkdir new-web
     tar -xzf web.tar.gz -C new-web
     test -s new-web/index.html
     chmod -R a+rX new-web
+    if [[ "$worker_update" == true ]]; then
+        python3 -c 'import ast, pathlib; ast.parse(pathlib.Path("build-worker.py").read_text())'
+        bash -n build-spk.sh
+    fi
 )
 
 expected_asset=$(grep -oE 'assets/index-[^" ]+\.js' "$rollback_dir/incoming/new-web/index.html")
@@ -41,6 +57,7 @@ if systemctl is-active --quiet "$timer_unit"; then
     timer_was_active=true
 fi
 platform_stopped=false
+worker_swap_started=false
 completed=false
 
 finish() {
@@ -58,6 +75,15 @@ finish() {
                 mv web "$rollback_dir/failed-web" || rollback_ok=false
             fi
             mv "$rollback_dir/previous-web" web || rollback_ok=false
+        fi
+        if [[ "$worker_swap_started" == true ]]; then
+            for file in "${worker_files[@]}"; do
+                if [[ -f "$rollback_dir/previous-$file" ]]; then
+                    mv -f "$rollback_dir/previous-$file" "$file" || rollback_ok=false
+                else
+                    rm -f "$file" || rollback_ok=false
+                fi
+            done
         fi
         systemctl start "$platform_unit" || rollback_ok=false
         if [[ "$rollback_ok" == true ]]; then
@@ -95,12 +121,26 @@ cp -p platform.jar "$rollback_dir/previous.jar"
 install -m 644 "$rollback_dir/incoming/platform.jar" "$rollback_dir/next.jar"
 mv -f "$rollback_dir/next.jar" platform.jar
 mv web "$rollback_dir/previous-web"
-mv "$rollback_dir/incoming/new-web" web
+mv "$incoming/new-web" web
+if [[ "$worker_update" == true ]]; then
+    for file in "${worker_files[@]}"; do
+        if [[ -f "$file" ]]; then
+            cp -p "$file" "$rollback_dir/previous-$file"
+        fi
+        install -m 755 "$incoming/$file" "$rollback_dir/next-$file"
+    done
+    worker_swap_started=true
+    for file in "${worker_files[@]}"; do
+        mv -f "$rollback_dir/next-$file" "$file"
+    done
+fi
 systemctl start "$platform_unit"
 
 for ((attempt=0; attempt<30; attempt++)); do
-    if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8090/api/health         | grep -q '"status":"UP"' &&
-        curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8090/         | grep -Fq "$expected_asset"; then
+    if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8090/api/health \
+        | grep -q '"status":"UP"' &&
+        curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8090/ \
+        | grep -Fq "$expected_asset"; then
         completed=true
         echo "Platform release $(cat "$rollback_dir/incoming/revision") is healthy."
         echo "Previous application files: $rollback_dir"
