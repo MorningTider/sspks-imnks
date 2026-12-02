@@ -676,6 +676,56 @@ class DsmPublishingFlowTest {
         importSavedAsset(path + "/" + id + "/import", session);
     }
 
+    private void verifiesDefaultVersionRetryConflict(String task,
+        MockHttpSession session,
+        Cookie token) throws Exception {
+        String builds = "/api/admin/builds";
+        ObjectNode inferred = (ObjectNode) objectMapper.readTree(task);
+        inferred.remove("packageVersion");
+        MvcResult inferredTask = mvc
+            .perform(authenticatedPost(builds, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(inferred.toString()))
+            .andExpect(status().isOk())
+            .andReturn();
+        String id = JsonPath.read(inferredTask.getResponse().getContentAsString(),
+            "$.data.id");
+        String inferredPath = builds + "/" + id;
+        mvc.perform(authenticatedPost(inferredPath + "/cancel", session, token)).andExpect(jsonPath("$.data.state").value("CANCELLED"));
+
+        ObjectNode explicit = inferred
+            .deepCopy()
+            .put("packageVersion", "1.0-1");
+        MvcResult occupyingTask = mvc
+            .perform(authenticatedPost(builds, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(explicit.toString()))
+            .andExpect(status().isOk())
+            .andReturn();
+        String occupyingId = JsonPath.read(occupyingTask.getResponse().getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(inferredPath + "/retry", session, token))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040014"));
+
+        mvc.perform(authenticatedPost(builds + "/" + occupyingId + "/cancel",
+                session,
+                token)).andExpect(jsonPath("$.data.state").value("CANCELLED"));
+        mvc.perform(authenticatedPost(inferredPath + "/retry", session, token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("QUEUED"));
+        mvc.perform(authenticatedPost(inferredPath + "/cancel", session, token)).andExpect(jsonPath("$.data.state").value("CANCELLED"));
+    }
+
+    private MockHttpServletRequestBuilder authenticatedPost(String path,
+        MockHttpSession session,
+        Cookie token) {
+        return post(path)
+            .session(session)
+            .cookie(token)
+            .header("X-XSRF-TOKEN", token.getValue());
+    }
+
     private void saveAndApprovePipeline(String projectId,
         MockHttpSession session,
         Cookie token) throws Exception {
@@ -744,6 +794,7 @@ class DsmPublishingFlowTest {
             .andReturn();
         String enqueuedId = JsonPath.read(enqueued.getResponse().getContentAsString(),
             "$.data.id");
+        verifiesDefaultVersionRetryConflict(task, session, token);
         for (String action : List.of("cancel", "retry")) {
             mvc.perform(post("/api/admin/builds/" + enqueuedId + "/" + action)
                     .session(session)
