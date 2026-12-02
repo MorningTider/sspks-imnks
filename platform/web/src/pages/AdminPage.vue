@@ -2,6 +2,7 @@
 import { ref, onMounted } from "vue";
 import { request } from "../api/request";
 import AiProviderSettings from "../components/AiProviderSettings.vue";
+import BuildTaskPanel from "../components/BuildTaskPanel.vue";
 import UpstreamPreview from "../components/UpstreamPreview.vue";
 
 const user = ref(null),
@@ -15,6 +16,15 @@ const fileInput = ref(null);
 const uploadResults = ref([]);
 const history = ref(null);
 const section = ref("packages");
+const sectionTitles = {
+    packages: "套件管理",
+    builds: "构建任务",
+    ai: "AI 配置",
+};
+
+function showBuildTasks() {
+    section.value = "builds";
+}
 
 function showPackages() {
     section.value = "packages";
@@ -165,6 +175,14 @@ function stateLabel(state) {
                 <button
                     type="button"
                     class="secondary"
+                    :aria-current="section === 'builds' ? 'page' : undefined"
+                    @click="showBuildTasks"
+                >
+                    构建任务
+                </button>
+                <button
+                    type="button"
+                    class="secondary"
                     :aria-current="section === 'ai' ? 'page' : undefined"
                     @click="showAiSettings"
                 >
@@ -177,7 +195,7 @@ function stateLabel(state) {
             <header>
                 <div>
                     <label>PACKAGE REGISTRY</label>
-                    <h1>{{ section === "ai" ? "AI 配置" : "套件管理" }}</h1>
+                    <h1>{{ sectionTitles[section] }}</h1>
                     <p v-if="section === 'packages'">
                         将验证过的应用发布到你的私人套件源。
                     </p>
@@ -199,6 +217,7 @@ function stateLabel(state) {
                 ><button :disabled="busy">登录工作台</button>
             </form>
             <AiProviderSettings v-else-if="section === 'ai'" />
+            <BuildTaskPanel v-else-if="section === 'builds'" />
             <template v-else
                 ><section class="card uploader">
                     <div>
