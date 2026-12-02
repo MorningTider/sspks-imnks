@@ -19,6 +19,8 @@ JDK 21、Maven，Spring Boot 3.5.16；Vue 3 + Vite。现有 PHP 站继续保留�
 
 管理台「系统设置」显示生效的公开源前缀、安装包目录和上传上限。部署可通过 `SPK_PUBLIC_BASE_URL`、`SPK_STORAGE`、`SPK_MAX_UPLOAD_FILE_SIZE` 和 `SPK_MAX_UPLOAD_REQUEST_SIZE` 配置，修改后重启服务。单文件和单次请求上限默认均为 1 GiB。调整为大文件上传时，单次请求上限还需容纳 multipart 请求开销。
 
+在「系统设置」可预览并归档超期且无引用的草稿。归档保留原安装包和操作记录。需要再次发布时，先在「套件管理」恢复为草稿。
+
 ## DSM 7 套件源预览
 
 设置 `SPK_PUBLIC_BASE_URL` 为 NAS 可以访问的平台地址，例如 `https://spk.example`。DSM 源路径为 `/repository`。接口当前面向 DS920+（geminilake），对稳定和 Beta 查询均提供稳定版套件，按 SPK 的 `os_min_ver`、`os_max_ver` 与机型范围筛选，每个套件返回最高兼容版本。缺少有效最低 DSM 声明的安装包仍可通过网页下载。

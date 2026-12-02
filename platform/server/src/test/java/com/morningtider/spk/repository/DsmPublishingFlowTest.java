@@ -175,8 +175,31 @@ class DsmPublishingFlowTest {
             assertEquals("DRAFT",
                 jdbcTemplate.queryForObject("SELECT state FROM spk_artifacts WHERE id = 'expired-draft'",
                     String.class));
+            Cookie csrf = csrfCookie();
+            String packagesPath = "/api/admin/packages/";
+            mvc.perform(post(packagesPath + "referenced-draft/archive")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .param("minimumAgeDays", "90")).andExpect(status().isConflict());
+            mvc.perform(post(packagesPath + "expired-draft/archive")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .param("minimumAgeDays", "90")).andExpect(status().isOk());
+            mvc.perform(get(path).session(session).param("minimumAgeDays", "90")).andExpect(jsonPath("$.data").isEmpty());
+            mvc.perform(post(packagesPath + "expired-draft/publish")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isConflict());
+            mvc.perform(post(packagesPath + "expired-draft/restore")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isOk());
+            mvc.perform(get(packagesPath + "expired-draft/publication-history").session(session)).andExpect(jsonPath("$.data.length()").value(2));
+            mvc.perform(get(path).session(session).param("minimumAgeDays", "90")).andExpect(jsonPath("$.data[0].id").value("expired-draft"));
         } finally {
-            jdbcTemplate.update("DELETE FROM spk_publication_events WHERE id = 'retention-reference'");
+            jdbcTemplate.update("DELETE FROM spk_publication_events WHERE artifact_id IN ('referenced-draft','expired-draft')");
             jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id IN ('expired-draft','recent-draft','released-artifact','referenced-draft')");
         }
     }

@@ -22,9 +22,42 @@ const previewDays = ref<number>();
 const candidates = ref<RetentionCandidate[]>();
 const previewing = ref(false);
 const previewError = ref("");
+const archived = ref("");
+
+async function archiveDraft(item: RetentionCandidate) {
+    if (previewDays.value === undefined || previewing.value) return;
+    previewing.value = true;
+    previewError.value = "";
+    archived.value = "";
+    try {
+        await request(
+            "/api/admin/packages/" + encodeURIComponent(item.id) + "/archive",
+            {
+                method: "POST",
+                body: new URLSearchParams({
+                    minimumAgeDays: String(previewDays.value),
+                }),
+            },
+        );
+        candidates.value = candidates.value?.filter(
+            (candidate) => candidate.id !== item.id,
+        );
+        archived.value =
+            item.display_name +
+            " " +
+            item.version +
+            " 已归档。可在套件管理中恢复。";
+    } catch (failure) {
+        previewError.value =
+            failure instanceof Error ? failure.message : "无法归档草稿。";
+    } finally {
+        previewing.value = false;
+    }
+}
 
 async function previewRetention() {
     const days = minimumAgeDays.value;
+    archived.value = "";
     previewing.value = true;
     previewError.value = "";
     candidates.value = undefined;
@@ -113,11 +146,12 @@ onMounted(load);
             </button>
         </form>
         <p>仅列出超期且未被引用的草稿，最多显示 100 条。</p>
+        <p v-if="archived" role="status">{{ archived }}</p>
         <p v-if="previewing" role="status">正在查询草稿…</p>
         <p v-else-if="previewError" class="error" role="alert">
             {{ previewError }}
         </p>
-        <template v-else-if="candidates">
+        <template v-if="candidates">
             <p v-if="!candidates.length">
                 没有超过 {{ previewDays }} 天的未引用草稿。
             </p>
@@ -126,6 +160,14 @@ onMounted(load);
                     {{ item.display_name }} {{ item.version }} ·
                     {{ new Date(item.created_at).toLocaleString("zh-CN") }} ·
                     {{ formatLimit(item.size_bytes) }}
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="previewing"
+                        @click="archiveDraft(item)"
+                    >
+                        归档草稿
+                    </button>
                 </li>
             </ul>
         </template>

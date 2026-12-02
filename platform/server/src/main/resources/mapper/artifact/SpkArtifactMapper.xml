@@ -2,16 +2,25 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.artifact.mapper.SpkArtifactMapper">
-    <select id="retentionCandidates" resultType="com.morningtider.spk.artifact.entity.SpkArtifactDo">
-        SELECT a.*
-        FROM spk_artifacts a
-        WHERE a.state = 'DRAFT'
+    <sql id="eligibleForRetention">
+        a.state = 'DRAFT'
           AND julianday(a.created_at) &lt; julianday(#{before})
-          AND NOT EXISTS (SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id)
+          AND NOT EXISTS (SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
+              AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED'))
           AND NOT EXISTS (SELECT 1 FROM spk_build_tasks t WHERE t.artifact_id = a.id)
           AND NOT EXISTS (SELECT 1 FROM upstream_imports u WHERE u.artifact_id = a.id)
           AND NOT EXISTS (SELECT 1 FROM spk_external_imports s WHERE s.artifact_id = a.id)
+    </sql>
+    <select id="retentionCandidates" resultType="com.morningtider.spk.artifact.entity.SpkArtifactDo">
+        SELECT a.*
+        FROM spk_artifacts a
+        WHERE <include refid="eligibleForRetention"/>
         ORDER BY julianday(a.created_at), a.id
         LIMIT 100
     </select>
+    <update id="archiveCandidate">
+        UPDATE spk_artifacts AS a
+        SET state = 'ARCHIVED'
+        WHERE a.id = #{id} AND <include refid="eligibleForRetention"/>
+    </update>
 </mapper>

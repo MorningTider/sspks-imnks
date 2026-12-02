@@ -60,6 +60,18 @@ public interface PackageStore {
     List<SpkArtifactDto> retentionCandidates(int minimumAgeDays);
 
     /**
+     * 归档符合保留条件的草稿，保留记录与文件。
+     *
+     * @param id 草稿标识
+     * @param minimumAgeDays 草稿保留天数
+     * @param actor 执行操作的管理员账号
+     */
+    // prettier-ignore
+    void archiveCandidate(String id
+            , int minimumAgeDays
+            , String actor);
+
+    /**
      * 更新安装包发布状态。
      *
      * @param id 安装包记录标识

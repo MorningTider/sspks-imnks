@@ -50,6 +50,38 @@ public class SpkArtifactAdminController {
     }
 
     /**
+     * 归档仍符合保留条件的草稿。
+     *
+     * @param id 草稿标识
+     * @param minimumAgeDays 预览使用的保留天数
+     * @param principal 当前管理员
+     * @return 归档结果
+     */
+    // prettier-ignore
+    @PostMapping("/{id}/archive")
+    public Result<Void> archive(@PathVariable String id
+            , @RequestParam int minimumAgeDays
+            , Principal principal) {
+        packages.archiveCandidate(id, minimumAgeDays, principal.getName());
+        return ResultUtils.success();
+    }
+
+    /**
+     * 将归档的安装包恢复为草稿。
+     *
+     * @param id 安装包标识
+     * @param principal 当前管理员
+     * @return 恢复结果
+     */
+    // prettier-ignore
+    @PostMapping("/{id}/restore")
+    public Result<Void> restore(@PathVariable String id
+            , Principal principal) {
+        packages.state(id, "DRAFT", principal.getName());
+        return ResultUtils.success();
+    }
+
+    /**
      * 查询指定安装包的下载统计。
      *
      * @param id 安装包标识

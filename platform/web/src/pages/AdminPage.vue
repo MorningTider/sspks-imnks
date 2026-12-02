@@ -43,6 +43,7 @@ function showBuildTasks() {
 
 function showPackages() {
     section.value = "packages";
+    run(refresh);
 }
 
 function showAiSettings() {
@@ -231,6 +232,16 @@ function upload() {
         await refresh();
     });
 }
+function restoreDraft(item) {
+    return run(async () => {
+        await request(
+            "/api/admin/packages/" + encodeURIComponent(item.id) + "/restore",
+            { method: "POST" },
+        );
+        await refresh();
+    });
+}
+
 function publish(item) {
     run(async () => {
         await request("/api/admin/packages/" + item.id + "/publish", {
@@ -263,8 +274,12 @@ onMounted(() =>
 );
 function stateLabel(state) {
     return (
-        { DRAFT: "草稿", PUBLISHED: "已发布", WITHDRAWN: "已撤回" }[state] ||
-        state
+        {
+            DRAFT: "草稿",
+            PUBLISHED: "已发布",
+            WITHDRAWN: "已撤回",
+            ARCHIVED: "已归档",
+        }[state] || state
     );
 }
 </script>
@@ -485,7 +500,16 @@ function stateLabel(state) {
                                 <td>{{ stateLabel(item.state) }}</td>
                                 <td>
                                     <button
-                                        v-if="item.state !== 'PUBLISHED'"
+                                        v-if="item.state === 'ARCHIVED'"
+                                        type="button"
+                                        class="secondary"
+                                        :disabled="busy"
+                                        @click="restoreDraft(item)"
+                                    >
+                                        恢复草稿
+                                    </button>
+                                    <button
+                                        v-else-if="item.state !== 'PUBLISHED'"
                                         @click="publish(item)"
                                         :disabled="busy"
                                     >

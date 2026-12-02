@@ -151,6 +151,9 @@ public class PackageStoreImpl implements PackageStore {
                 .one();
             if (existing != null) {
                 if (existing.getSha256().equals(sha)) {
+                    if ("ARCHIVED".equals(existing.getState())) {
+                        throw new ArtifactException(ArtifactErrorCode.SPK_ARCHIVED);
+                    }
                     return SpkArtifactDto.from(existing);
                 }
                 throw new ArtifactException(ArtifactErrorCode.SPK_VERSION_CONFLICT);
@@ -192,17 +195,28 @@ public class PackageStoreImpl implements PackageStore {
 
     @Override
     public List<SpkArtifactDto> retentionCandidates(int minimumAgeDays) {
-        if (minimumAgeDays < 1 || minimumAgeDays > 3650) {
-            throw new ArtifactException(ArtifactErrorCode.SPK_RETENTION_INVALID);
-        }
-        String cutoff = Instant.now()
-            .minus(minimumAgeDays, ChronoUnit.DAYS)
-            .toString();
         return artifactMapper
-            .retentionCandidates(cutoff)
+            .retentionCandidates(retentionCutoff(minimumAgeDays))
             .stream()
             .map(SpkArtifactDto::from)
             .toList();
+    }
+
+    @Override
+    @Transactional
+    public void archiveCandidate(String id, int minimumAgeDays, String actor) {
+        String cutoff = retentionCutoff(minimumAgeDays);
+        if (artifactMapper.archiveCandidate(id, cutoff) != 1) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
+        }
+        recordStateChange(id, "DRAFT", "ARCHIVED", actor);
+    }
+
+    private String retentionCutoff(int minimumAgeDays) {
+        if (minimumAgeDays < 1 || minimumAgeDays > 3650) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_RETENTION_INVALID);
+        }
+        return Instant.now().minus(minimumAgeDays, ChronoUnit.DAYS).toString();
     }
 
     /**
@@ -216,6 +230,11 @@ public class PackageStoreImpl implements PackageStore {
         if (previous.equals(state)) {
             return;
         }
+        boolean archived = "ARCHIVED".equals(previous);
+        boolean restoring = "DRAFT".equals(state);
+        if (archived != restoring) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
+        }
         boolean updated = artifactService
             .lambdaUpdate()
             .eq(SpkArtifactDo::getId, id)
@@ -226,6 +245,14 @@ public class PackageStoreImpl implements PackageStore {
             throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
         }
 
+        recordStateChange(id, previous, state, actor);
+    }
+
+    // prettier-ignore
+    private void recordStateChange(String id
+            , String previous
+            , String state
+            , String actor) {
         SpkPublicationEventDo event = new SpkPublicationEventDo();
         event.setId(UUID.randomUUID().toString());
         event.setArtifactId(id);

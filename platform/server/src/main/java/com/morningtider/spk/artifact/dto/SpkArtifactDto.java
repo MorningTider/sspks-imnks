@@ -51,7 +51,7 @@ public class SpkArtifactDto {
     private Long sizeBytes;
 
     /**
-     * 发布状态：DRAFT、PUBLISHED、WITHDRAWN。
+     * 发布状态：DRAFT、PUBLISHED、WITHDRAWN、ARCHIVED。
      */
     private String state;
 
