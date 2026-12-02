@@ -361,6 +361,9 @@ onMounted(refreshView);
                             <code :title="task.commitSha">{{
                                 task.commitSha.slice(0, 12)
                             }}</code>
+                            <small v-if="task.packageVersion">
+                                SPK {{ task.packageVersion }}
+                            </small>
                             <small
                                 v-if="task.pipelineRevisionId"
                                 :title="task.pipelineRevisionId"

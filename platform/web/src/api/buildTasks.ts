@@ -16,6 +16,7 @@ export interface BuildTask {
     recipeSha256: string | null;
     failureStage: string | null;
     pipelineRevisionId: string | null;
+    packageVersion: string | null;
 }
 
 export interface BuildProject {

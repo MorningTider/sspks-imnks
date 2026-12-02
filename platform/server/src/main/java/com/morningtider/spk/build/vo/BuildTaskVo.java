@@ -17,7 +17,8 @@ public record BuildTaskVo(String id,
     String artifactId,
     String recipeSha256,
     String failureStage,
-    String pipelineRevisionId) {
+    String pipelineRevisionId,
+    String packageVersion) {
     /**
      * 转换构建任务快照。
      *
@@ -37,6 +38,7 @@ public record BuildTaskVo(String id,
             task.artifactId(),
             task.recipeSha256(),
             task.failureStage(),
-            task.pipelineRevisionId());
+            task.pipelineRevisionId(),
+            task.packageVersion());
     }
 }

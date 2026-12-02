@@ -27,10 +27,11 @@
                t.image,
                CASE WHEN t.state = 'RUNNING' AND t.lease_until &lt;= #{now}
                     THEN 'TIMED_OUT' ELSE t.state END AS state,
-               t.queued_at, t.artifact_id, f.failure_stage, p.pipeline_revision_id
+               t.queued_at, t.artifact_id, f.failure_stage, p.pipeline_revision_id, v.package_version
         FROM spk_build_tasks t
         LEFT JOIN spk_build_failures f ON f.task_id = t.id AND f.lease_id = t.lease_id
         LEFT JOIN spk_build_task_pipelines p ON p.task_id = t.id
+        LEFT JOIN spk_build_task_package_versions v ON v.task_id = t.id
         ORDER BY t.queued_at DESC, t.id DESC
         LIMIT 50
     </select>
@@ -42,10 +43,11 @@
     </insert>
     <select id="findByArtifact" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
-               t.image, t.state, t.queued_at, t.artifact_id, r.recipe_sha256, p.pipeline_revision_id
+               t.image, t.state, t.queued_at, t.artifact_id, r.recipe_sha256, p.pipeline_revision_id, v.package_version
         FROM spk_build_tasks t
         LEFT JOIN spk_build_recipe_digests r ON r.task_id = t.id
         LEFT JOIN spk_build_task_pipelines p ON p.task_id = t.id
+        LEFT JOIN spk_build_task_package_versions v ON v.task_id = t.id
         WHERE t.artifact_id = #{artifactId} AND t.state = 'SUCCEEDED'
         ORDER BY t.queued_at DESC, t.id DESC
         LIMIT 50

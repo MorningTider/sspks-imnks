@@ -35,4 +35,7 @@ public class BuildTaskDo {
 
     @TableField(exist = false)
     private String pipelineRevisionId;
+
+    @TableField(exist = false)
+    private String packageVersion;
 }

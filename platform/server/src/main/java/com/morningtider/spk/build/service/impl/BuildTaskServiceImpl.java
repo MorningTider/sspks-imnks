@@ -119,11 +119,13 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 throw exception;
             }
             existing.setPipelineRevisionId(pipelineRevisionId);
+            existing.setPackageVersion(packageVersion);
             return BuildTaskDto.from(existing);
         }
         if (pipelineRevisionId != null) {
             buildTaskMapper.bindPipeline(task.getId(), pipelineRevisionId);
             task.setPipelineRevisionId(pipelineRevisionId);
+            task.setPackageVersion(packageVersion);
             if (packageVersion != null) {
                 buildTaskMapper.savePackageVersion(task.getId(),
                     packageVersion);
@@ -185,6 +187,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         task.setState("RUNNING");
         if (pipeline != null) {
             task.setPipelineRevisionId(pipeline.id());
+            task.setPackageVersion(buildTaskMapper.findPackageVersion(task.getId()));
         }
         return new BuildClaimDto(BuildTaskDto.from(task),
             lease,

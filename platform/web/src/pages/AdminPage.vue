@@ -744,6 +744,14 @@ function stateLabel(state) {
                                 <p class="source-value">
                                     构建任务 <code>{{ build.id }}</code>
                                 </p>
+                                <div v-if="build.pipelineRevisionId">
+                                    流水线修订
+                                    <code>{{ build.pipelineRevisionId }}</code>
+                                </div>
+                                <div v-if="build.packageVersion">
+                                    锁定的 SPK 版本
+                                    <code>{{ build.packageVersion }}</code>
+                                </div>
                                 <p
                                     v-if="build.recipeSha256"
                                     class="source-value"

@@ -628,15 +628,23 @@ class DsmPublishingFlowTest {
         assertEquals(0,
             jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_artifacts WHERE version = '1.0-91'",
                 Integer.class));
-        mvc.perform(multipart(finish)
-                .file(new MockMultipartFile("file",
-                        "correct.spk",
-                        "application/octet-stream",
-                        spk("1.0-2")))
-                .param("leaseId", leaseId)
-                .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+        MvcResult finished = mvc
+            .perform(multipart(finish)
+                    .file(new MockMultipartFile("file",
+                            "correct.spk",
+                            "application/octet-stream",
+                            spk("1.0-2")))
+                    .param("leaseId", leaseId)
+                    .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.state").value("SUCCEEDED"));
+            .andExpect(jsonPath("$.data.state").value("SUCCEEDED"))
+            .andReturn();
+        String artifactId = JsonPath.read(finished.getResponse().getContentAsString(),
+            "$.data.artifactId");
+        mvc.perform(get("/api/admin/builds/artifacts/" + artifactId).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].pipelineRevisionId").value(revision))
+            .andExpect(jsonPath("$.data[0].packageVersion").value("1.0-2"));
         mvc.perform(get(path).session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].id").value(revision))
