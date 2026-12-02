@@ -10,6 +10,14 @@
 功能范围以同目录的功能清单为准。本地 HTTP 和集成测试不能代替 DSM 安装与升级验收。
 
 
+## 独立验收套件源
+
+使用同一版发布程序启动独立实例。Compose 使用 `docker compose --project-name sspks-acceptance --env-file .env.acceptance up -d`。验收环境配置回环端口 `SPK_PORT=8091`、独立的首次注册令牌，以及指向验收路径的 `SPK_PUBLIC_BASE_URL`，例如 `https://packages.example.com/spk-acceptance`。Compose 项目名隔离 SQLite 和安装包数据卷。
+
+在 HTTPS 站点引入 `platform/deploy/nginx-acceptance-source.conf`。配置默认只接受回环请求。将 DS920+ 经受信网络访问 Nginx 时的客户端地址加到两处允许列表，管理端继续通过 SSH 转发访问。验收实例只包含需要实机验证的套件和版本。
+
+从验收源安装上一版，通过验收实例的后台发布候选版后刷新 DS920+，验证更新提示、下载、安装、启停和数据保留。记录候选 SPK 的 SHA-256，将同一文件交给正式实例发布。验证正式套件源的目录、完整下载和 HTTP 206，再从验收环境撤下候选版。
+
 ## 当前部署记录
 
 - 已在腾讯云 Debian 13 上通过 Java 21 和 systemd 启动预览。Nginx 公开套件源和下载路径，旧 PHP 站仍通过 8080 运行。
