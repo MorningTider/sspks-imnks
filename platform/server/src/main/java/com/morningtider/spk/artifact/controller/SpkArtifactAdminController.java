@@ -35,6 +35,21 @@ public class SpkArtifactAdminController {
     private SpkDownloadService spkDownloadService;
 
     /**
+     * 预览超过指定保留期的未引用草稿。
+     *
+     * @param minimumAgeDays 草稿保留天数
+     * @return 最多 100 条可复核的草稿
+     */
+    @GetMapping("/retention-candidates")
+    public Result<List<SpkArtifactVo>> retentionCandidates(@RequestParam int minimumAgeDays) {
+        return ResultUtils.success(packages
+                .retentionCandidates(minimumAgeDays)
+                .stream()
+                .map(SpkArtifactVo::from)
+                .toList());
+    }
+
+    /**
      * 查询指定安装包的下载统计。
      *
      * @param id 安装包标识

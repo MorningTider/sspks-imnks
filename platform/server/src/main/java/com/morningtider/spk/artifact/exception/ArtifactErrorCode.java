@@ -26,7 +26,10 @@ public enum ArtifactErrorCode implements ServiceCode {
         "无法读取安装包兼容信息"),
     SPK_CATEGORY_INVALID("0010006",
         HttpStatus.BAD_REQUEST,
-        "套件分类最多 40 个字符且不能包含控制字符");
+        "套件分类最多 40 个字符且不能包含控制字符"),
+    SPK_RETENTION_INVALID("0010007",
+        HttpStatus.BAD_REQUEST,
+        "草稿保留天数须在 1 至 3650 之间");
 
     private final String code;
     private final HttpStatus status;

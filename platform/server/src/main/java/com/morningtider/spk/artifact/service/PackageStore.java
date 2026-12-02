@@ -52,6 +52,14 @@ public interface PackageStore {
     SpkArtifactDto find(String id, boolean published);
 
     /**
+     * 查询超过保留期且未被发布历史、构建任务或来源记录引用的草稿。
+     *
+     * @param minimumAgeDays 草稿保留天数
+     * @return 最早的候选草稿，最多 100 条
+     */
+    List<SpkArtifactDto> retentionCandidates(int minimumAgeDays);
+
+    /**
      * 更新安装包发布状态。
      *
      * @param id 安装包记录标识

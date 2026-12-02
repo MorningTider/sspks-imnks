@@ -9,6 +9,7 @@ import com.morningtider.spk.artifact.entity.SpkPackageCategoryDo;
 import com.morningtider.spk.artifact.entity.SpkPublicationEventDo;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
+import com.morningtider.spk.artifact.mapper.SpkArtifactMapper;
 import com.morningtider.spk.artifact.mapper.SpkPackageCategoryMapper;
 import com.morningtider.spk.artifact.mapper.SpkPublicationEventMapper;
 import com.morningtider.spk.artifact.service.PackageStore;
@@ -26,6 +27,7 @@ import java.nio.file.StandardCopyOption;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +53,9 @@ public class PackageStoreImpl implements PackageStore {
 
     @Resource
     private SpkPackageCategoryMapper packageCategories;
+
+    @Resource
+    private SpkArtifactMapper artifactMapper;
 
     @Value("${platform.storage}")
     private String storageDirectory;
@@ -183,6 +188,21 @@ public class PackageStoreImpl implements PackageStore {
             throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
         }
         return SpkArtifactDto.from(artifact);
+    }
+
+    @Override
+    public List<SpkArtifactDto> retentionCandidates(int minimumAgeDays) {
+        if (minimumAgeDays < 1 || minimumAgeDays > 3650) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_RETENTION_INVALID);
+        }
+        String cutoff = Instant.now()
+            .minus(minimumAgeDays, ChronoUnit.DAYS)
+            .toString();
+        return artifactMapper
+            .retentionCandidates(cutoff)
+            .stream()
+            .map(SpkArtifactDto::from)
+            .toList();
     }
 
     /**

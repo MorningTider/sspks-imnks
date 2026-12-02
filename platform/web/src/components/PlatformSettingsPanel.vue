@@ -9,6 +9,40 @@ interface PlatformSettings {
     maxRequestBytes: number;
 }
 
+interface RetentionCandidate {
+    id: string;
+    display_name: string;
+    version: string;
+    created_at: string;
+    size_bytes: number;
+}
+
+const minimumAgeDays = ref(90);
+const previewDays = ref<number>();
+const candidates = ref<RetentionCandidate[]>();
+const previewing = ref(false);
+const previewError = ref("");
+
+async function previewRetention() {
+    const days = minimumAgeDays.value;
+    previewing.value = true;
+    previewError.value = "";
+    candidates.value = undefined;
+    try {
+        candidates.value =
+            (await request<RetentionCandidate[]>(
+                "/api/admin/packages/retention-candidates?minimumAgeDays=" +
+                    encodeURIComponent(days),
+            )) ?? [];
+        previewDays.value = days;
+    } catch (failure) {
+        previewError.value =
+            failure instanceof Error ? failure.message : "无法预览过期草稿。";
+    } finally {
+        previewing.value = false;
+    }
+}
+
 const settings = ref<PlatformSettings | null>(null);
 const loading = ref(true);
 const error = ref("");
@@ -61,6 +95,40 @@ onMounted(load);
             <dd>{{ formatLimit(settings.maxRequestBytes) }}</dd>
         </dl>
         <p>修改部署配置后重启服务生效。</p>
+    </section>
+    <section class="card">
+        <h2>草稿保留预览</h2>
+        <form @submit.prevent="previewRetention">
+            <label
+                >保留天数<input
+                    v-model.number="minimumAgeDays"
+                    type="number"
+                    min="1"
+                    max="3650"
+                    required
+                    :disabled="previewing"
+            /></label>
+            <button type="submit" class="secondary" :disabled="previewing">
+                预览候选
+            </button>
+        </form>
+        <p>仅列出超期且未被引用的草稿，最多显示 100 条。</p>
+        <p v-if="previewing" role="status">正在查询草稿…</p>
+        <p v-else-if="previewError" class="error" role="alert">
+            {{ previewError }}
+        </p>
+        <template v-else-if="candidates">
+            <p v-if="!candidates.length">
+                没有超过 {{ previewDays }} 天的未引用草稿。
+            </p>
+            <ul v-else>
+                <li v-for="item in candidates" :key="item.id">
+                    {{ item.display_name }} {{ item.version }} ·
+                    {{ new Date(item.created_at).toLocaleString("zh-CN") }} ·
+                    {{ formatLimit(item.size_bytes) }}
+                </li>
+            </ul>
+        </template>
     </section>
 </template>
 

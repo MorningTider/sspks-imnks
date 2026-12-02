@@ -48,6 +48,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -130,6 +131,54 @@ class DsmPublishingFlowTest {
             () -> "jdbc:sqlite:" + directory.resolve("test.db"));
         registry.add("platform.storage", () ->
             directory.resolve("artifacts").toString());
+    }
+
+    @Test
+    void previewsOnlyExpiredDraftsWithoutPublicationOrOtherReferences() throws Exception {
+        String path = "/api/admin/packages/retention-candidates";
+        MockHttpSession session = login();
+        String insert = """
+        INSERT INTO spk_artifacts
+            (id, package_id, version, arch, display_name, sha256, size_bytes, state, created_at)
+        VALUES (?, ?, '1.0-1', 'noarch', ?, ?, 1, ?, ?)
+        """;
+        for (String id : List.of("expired-draft",
+            "recent-draft",
+            "released-artifact",
+            "referenced-draft")) {
+            String state = "released-artifact".equals(id)
+                ? "PUBLISHED"
+                : "DRAFT";
+            String createdAt = "recent-draft".equals(id)
+                ? Instant.now().toString()
+                : "2000-01-01T00:00:00Z";
+            jdbcTemplate.update(insert,
+                id,
+                id,
+                id,
+                "a".repeat(64),
+                state,
+                createdAt);
+        }
+        jdbcTemplate.update("""
+            INSERT INTO spk_publication_events
+                (id, artifact_id, previous_state, new_state, actor, occurred_at)
+            VALUES ('retention-reference', 'referenced-draft', 'PUBLISHED', 'DRAFT', 'admin', '2000-01-01T00:00:00Z')
+            """);
+        try {
+            mvc.perform(get(path).param("minimumAgeDays", "90")).andExpect(status().isUnauthorized());
+            mvc.perform(get(path).session(session).param("minimumAgeDays", "0")).andExpect(status().isBadRequest());
+            mvc.perform(get(path).session(session).param("minimumAgeDays", "90"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value("expired-draft"));
+            assertEquals("DRAFT",
+                jdbcTemplate.queryForObject("SELECT state FROM spk_artifacts WHERE id = 'expired-draft'",
+                    String.class));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_publication_events WHERE id = 'retention-reference'");
+            jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id IN ('expired-draft','recent-draft','released-artifact','referenced-draft')");
+        }
     }
 
     @Test
