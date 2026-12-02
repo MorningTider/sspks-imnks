@@ -916,7 +916,10 @@ function stateLabel(state) {
                                 审核通过
                             </button>
                         </div>
-                        <template v-if="history.builds.length">
+                        <section
+                            v-if="history.builds.length"
+                            class="version-section version-provenance"
+                        >
                             <h3>构建来源</h3>
                             <ul>
                                 <li
@@ -969,8 +972,11 @@ function stateLabel(state) {
                                     </p>
                                 </li>
                             </ul>
-                        </template>
-                        <template v-if="history.sources.length">
+                        </section>
+                        <section
+                            v-if="history.sources.length"
+                            class="version-section version-provenance"
+                        >
                             <h3>第三方来源</h3>
                             <ul>
                                 <li
@@ -996,7 +1002,7 @@ function stateLabel(state) {
                                     </p>
                                 </li>
                             </ul>
-                        </template>
+                        </section>
                     </div>
                 </dialog>
             </template>

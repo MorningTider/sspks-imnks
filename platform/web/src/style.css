@@ -521,7 +521,8 @@ td small {
 }
 
 .package-table :is(th, td) {
-    padding: 11px 8px;
+    padding: 12px 8px;
+    vertical-align: middle;
 }
 
 .package-table th:first-child {
@@ -544,14 +545,15 @@ td small {
     width: 19%;
 }
 
-.package-table .row-actions {
-    gap: 4px;
+.admin-shell .package-table .row-actions {
+    gap: 6px;
 }
 
 .package-table .row-actions :is(button, .button-link) {
     min-height: 30px;
     padding: 4px 7px;
     font-size: 12px;
+    white-space: nowrap;
 }
 
 .package-description {
@@ -574,7 +576,7 @@ td small {
 
     .package-table tr {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
         gap: 12px 16px;
         padding: 16px;
         border: 1px solid var(--admin-border);
@@ -596,7 +598,7 @@ td small {
         font-size: 12px;
     }
 
-    .package-table td:is(:first-child, :last-child, .package-description) {
+    .package-table td:is(:last-child, .package-description) {
         grid-column: 1 / -1;
     }
 }
@@ -607,7 +609,7 @@ td small {
     inset: 0;
     margin: auto;
     padding: 0;
-    width: min(44rem, calc(100% - 2rem));
+    width: min(46rem, calc(100% - 2rem));
     max-width: calc(100% - 2rem);
     max-height: calc(100dvh - 2rem);
     overflow: auto;
@@ -733,4 +735,66 @@ td small {
     border-top: 1px solid var(--admin-border);
     margin-top: 18px;
     padding-top: 14px;
+}
+
+.package-table th {
+    line-height: 1.35;
+}
+
+.package-table tbody tr:hover {
+    background: #f7fafb;
+}
+
+.package-table td small {
+    margin-top: 3px;
+}
+
+.version-dialog .section-head button,
+.version-category button {
+    flex: none;
+}
+
+.version-dialog-body {
+    display: grid;
+    gap: 18px;
+}
+
+.version-controls {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: end;
+}
+
+.version-picker select {
+    width: 100%;
+}
+
+.version-category,
+.version-activity,
+.version-review {
+    margin: 0;
+}
+
+.version-category {
+    padding-top: 16px;
+    border-top: 1px solid var(--admin-border);
+}
+
+.version-publication p {
+    margin: 10px 0;
+    line-height: 1.6;
+}
+
+.version-provenance ul {
+    margin: 0;
+    padding-inline-start: 20px;
+}
+
+@media (max-width: 560px) {
+    .version-controls {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .version-facts {
+        grid-template-columns: minmax(5.5rem, 38%) minmax(0, 1fr);
+    }
 }
