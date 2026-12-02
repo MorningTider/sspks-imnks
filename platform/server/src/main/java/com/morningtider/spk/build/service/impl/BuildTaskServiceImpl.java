@@ -96,7 +96,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     @Override
     public List<BuildTaskDto> recent() {
         return buildTaskMapper
-            .selectRecent()
+            .selectRecent(Instant.now().toEpochMilli())
             .stream()
             .map(BuildTaskDto::from)
             .toList();
@@ -203,12 +203,23 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Override
     public BuildTaskDto retry(String id) {
+        Instant now = Instant.now();
         int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getId, id)
-                .in(BuildTaskDo::getState, "FAILED", "TIMED_OUT", "CANCELLED")
+                .and(eligible ->
+                    eligible
+                        .in(BuildTaskDo::getState,
+                            "FAILED",
+                            "TIMED_OUT",
+                            "CANCELLED")
+                        .or(expired ->
+                            expired
+                                .eq(BuildTaskDo::getState, "RUNNING")
+                                .le(BuildTaskDo::getLeaseUntil,
+                                    now.toEpochMilli())))
                 .isNull(BuildTaskDo::getArtifactId)
                 .set(BuildTaskDo::getState, "QUEUED")
-                .set(BuildTaskDo::getQueuedAt, Instant.now().toString())
+                .set(BuildTaskDo::getQueuedAt, now.toString())
                 .set(BuildTaskDo::getLeaseId, null)
                 .set(BuildTaskDo::getLeaseUntil, null));
         BuildTaskDo task = buildTaskMapper.selectById(id);

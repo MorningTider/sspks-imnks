@@ -695,6 +695,25 @@ class DsmPublishingFlowTest {
                 .session(session)
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue())).andExpect(status().isOk());
+        mvc.perform(post(workerPath + "/claim").with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.id").value(failedId));
+        assertEquals(1,
+            jdbcTemplate.update("UPDATE spk_build_tasks SET lease_until = 0 WHERE id = ?",
+                failedId));
+        MvcResult expiredTasks = mvc
+            .perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andReturn();
+        assertEquals(List.of("TIMED_OUT"),
+            JsonPath.read(expiredTasks.getResponse().getContentAsString(),
+                "$.data[?(@.id == '" + failedId + "')].state"));
+        mvc.perform(post(path + "/" + failedId + "/retry")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("QUEUED"));
         mvc.perform(post(path + "/" + failedId + "/cancel")
                 .session(session)
                 .cookie(token)

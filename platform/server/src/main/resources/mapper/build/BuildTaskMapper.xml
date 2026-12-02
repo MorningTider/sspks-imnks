@@ -4,7 +4,10 @@
 <mapper namespace="com.morningtider.spk.build.mapper.BuildTaskMapper">
     <select id="selectRecent" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
-               t.image, t.state, t.queued_at, t.artifact_id, f.failure_stage
+               t.image,
+               CASE WHEN t.state = 'RUNNING' AND t.lease_until &lt;= #{now}
+                    THEN 'TIMED_OUT' ELSE t.state END AS state,
+               t.queued_at, t.artifact_id, f.failure_stage
         FROM spk_build_tasks t
         LEFT JOIN spk_build_failures f ON f.task_id = t.id AND f.lease_id = t.lease_id
         ORDER BY t.queued_at DESC, t.id DESC

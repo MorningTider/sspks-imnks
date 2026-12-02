@@ -14,9 +14,10 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
     /**
      * 查询最近的构建任务及其当前尝试的失败阶段。
      *
+     * @param now 当前时间戳（毫秒）
      * @return 最近 50 条构建任务
      */
-    List<BuildTaskDo> selectRecent();
+    List<BuildTaskDo> selectRecent(@Param("now") long now);
 
     /**
      * 保存本次构建尝试的失败阶段。
