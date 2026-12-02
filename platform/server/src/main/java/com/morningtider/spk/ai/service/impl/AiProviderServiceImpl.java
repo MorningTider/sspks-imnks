@@ -87,27 +87,11 @@ public class AiProviderServiceImpl implements AiProviderService {
                 request,
                 HttpResponse.BodyHandlers.ofByteArray()
             );
-            if (
-                response.statusCode() != 200 ||
-                response.body().length > 1024 * 1024
-            ) {
-                throw new ServiceException(
-                    PlatformErrorCode.AI_PROVIDER_UNAVAILABLE
-                );
-            }
-            JsonNode models = objectMapper
-                .readTree(response.body())
-                .path("data");
-            if (!models.isArray()) {
-                throw new ServiceException(
-                    PlatformErrorCode.AI_PROVIDER_UNAVAILABLE
-                );
-            }
-            boolean available = StreamSupport.stream(
-                models.spliterator(),
-                false
-            ).anyMatch(item -> model.equals(item.path("id").asText()));
-            return new AiConnectivityDto(model, available);
+            return parseModelList(
+                response.statusCode(),
+                response.body(),
+                model
+            );
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new ServiceException(
@@ -118,5 +102,29 @@ public class AiProviderServiceImpl implements AiProviderService {
                 PlatformErrorCode.AI_PROVIDER_UNAVAILABLE
             );
         }
+    }
+
+    AiConnectivityDto parseModelList(
+        int status,
+        byte[] payload,
+        String model
+    ) throws IOException {
+        if (status != 200 || payload.length > 1024 * 1024) {
+            throw new ServiceException(
+                PlatformErrorCode.AI_PROVIDER_UNAVAILABLE
+            );
+        }
+        JsonNode body = objectMapper.readTree(payload);
+        JsonNode models = body == null ? null : body.path("data");
+        if (models == null || !models.isArray()) {
+            throw new ServiceException(
+                PlatformErrorCode.AI_PROVIDER_UNAVAILABLE
+            );
+        }
+        boolean available = StreamSupport.stream(
+            models.spliterator(),
+            false
+        ).anyMatch(item -> model.equals(item.path("id").asText()));
+        return new AiConnectivityDto(model, available);
     }
 }
