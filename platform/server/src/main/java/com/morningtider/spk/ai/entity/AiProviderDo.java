@@ -19,6 +19,7 @@ public class AiProviderDo {
     private String model;
     private Integer timeoutSeconds;
     private Boolean enabled;
+
     @ToString.Exclude
     private String encryptedKey;
 }
