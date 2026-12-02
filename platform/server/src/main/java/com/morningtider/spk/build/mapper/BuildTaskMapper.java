@@ -12,6 +12,14 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
     /**
+     * 查询任务及当前租约和固定构建输入。
+     *
+     * @param id 任务标识
+     * @return 任务快照，不存在时返回空
+     */
+    BuildTaskDo findSnapshot(@Param("id") String id);
+
+    /**
      * 保存任务固定的 SPK 版本。
      *
      * @param id 任务标识

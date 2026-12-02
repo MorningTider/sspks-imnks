@@ -583,15 +583,28 @@ class DsmPublishingFlowTest {
                 .header("X-XSRF-TOKEN", token.getValue()))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.approvedBy").value("admin"));
-        mvc.perform(post("/api/admin/builds")
-                .session(session)
-                .cookie(token)
-                .header("X-XSRF-TOKEN", token.getValue())
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(task))
+        MvcResult enqueued = mvc
+            .perform(post("/api/admin/builds")
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(task))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.pipelineRevisionId").value(revision))
-            .andExpect(jsonPath("$.data.image").value("sha256:" + "a".repeat(64)));
+            .andExpect(jsonPath("$.data.image").value("sha256:" + "a".repeat(64)))
+            .andReturn();
+        String enqueuedId = JsonPath.read(enqueued.getResponse().getContentAsString(),
+            "$.data.id");
+        for (String action : List.of("cancel", "retry")) {
+            mvc.perform(post("/api/admin/builds/" + enqueuedId + "/" + action)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.pipelineRevisionId").value(revision))
+                .andExpect(jsonPath("$.data.packageVersion").value("1.0-2"));
+        }
         mvc.perform(post("/api/worker/builds/claim").with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data").isEmpty());

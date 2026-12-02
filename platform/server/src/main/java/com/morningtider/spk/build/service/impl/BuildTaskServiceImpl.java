@@ -114,12 +114,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         try {
             buildTaskMapper.insert(task);
         } catch (DataAccessException exception) {
-            BuildTaskDo existing = buildTaskMapper.selectById(task.getId());
+            BuildTaskDo existing = buildTaskMapper.findSnapshot(task.getId());
             if (existing == null) {
                 throw exception;
             }
-            existing.setPipelineRevisionId(pipelineRevisionId);
-            existing.setPackageVersion(packageVersion);
             return BuildTaskDto.from(existing);
         }
         if (pipelineRevisionId != null) {
@@ -204,7 +202,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String recipeSha256,
         String failureStage,
         MultipartFile file) throws Exception {
-        BuildTaskDo task = buildTaskMapper.selectById(id);
+        BuildTaskDo task = buildTaskMapper.findSnapshot(id);
         if (leaseId == null ||
             task == null ||
             !leaseId.equals(task.getLeaseId())) {
@@ -250,7 +248,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             if (changed == 1 && failureStage != null) {
                 buildTaskMapper.saveFailureStage(id, leaseId, failureStage);
             }
-            BuildTaskDo updated = buildTaskMapper.selectById(id);
+            BuildTaskDo updated = buildTaskMapper.findSnapshot(id);
             if (updated == null ||
                 !leaseId.equals(updated.getLeaseId()) ||
                 (!"SUCCEEDED".equals(updated.getState()) &&
@@ -282,7 +280,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 .set(BuildTaskDo::getQueuedAt, now.toString())
                 .set(BuildTaskDo::getLeaseId, null)
                 .set(BuildTaskDo::getLeaseUntil, null));
-        BuildTaskDo task = buildTaskMapper.selectById(id);
+        BuildTaskDo task = buildTaskMapper.findSnapshot(id);
         if (task == null) {
             throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
         }
@@ -298,7 +296,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 .eq(BuildTaskDo::getId, id)
                 .eq(BuildTaskDo::getState, "QUEUED")
                 .set(BuildTaskDo::getState, "CANCELLED"));
-        BuildTaskDo task = buildTaskMapper.selectById(id);
+        BuildTaskDo task = buildTaskMapper.findSnapshot(id);
         if (task == null) {
             throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
         }
