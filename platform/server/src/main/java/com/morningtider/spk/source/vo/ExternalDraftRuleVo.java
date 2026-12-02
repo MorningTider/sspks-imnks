@@ -8,4 +8,5 @@ public record ExternalDraftRuleVo(String id,
     String arch,
     boolean useDownloadToken,
     String lastVersion,
-    boolean active) {}
+    boolean active,
+    String publishFirmware) {}

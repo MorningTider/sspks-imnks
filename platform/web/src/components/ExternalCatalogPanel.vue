@@ -165,6 +165,8 @@ const draftRules = ref<ExternalDraftRule[]>([]);
 const rulePackage = ref("");
 const ruleArch = ref("");
 const ruleToken = ref(false);
+const ruleAutoPublish = ref(false);
+const ruleFirmware = ref("");
 const ruleConsent = ref(false);
 const ruleMessage = ref("");
 const ruleError = ref("");
@@ -187,10 +189,16 @@ async function saveDraftRule() {
             packageId: rulePackage.value,
             arch: ruleArch.value,
             useDownloadToken: ruleToken.value,
+            publishFirmware:
+                ruleAutoPublish.value && ruleArch.value === "geminilake"
+                    ? ruleFirmware.value
+                    : null,
         });
         rulePackage.value = "";
         ruleArch.value = "";
         ruleToken.value = false;
+        ruleAutoPublish.value = false;
+        ruleFirmware.value = "";
         ruleConsent.value = false;
         ruleMessage.value = "下载待审规则已保存。";
     });
@@ -227,6 +235,8 @@ async function restoreMatrix() {
     rulePackage.value = "";
     ruleArch.value = "";
     ruleToken.value = false;
+    ruleAutoPublish.value = false;
+    ruleFirmware.value = "";
     ruleConsent.value = false;
     ruleMessage.value = "";
     ruleError.value = "";
@@ -678,8 +688,29 @@ async function importPackage(remote: boolean) {
                 />
                 我确认有权再分发该套件的后续版本
             </label>
+            <label class="download-credential">
+                <input
+                    v-model="ruleAutoPublish"
+                    type="checkbox"
+                    :disabled="busy || importing || ruleArch !== 'geminilake'"
+                />
+                DS920+ 验证通过后自动发布
+            </label>
+            <label
+                v-if="ruleAutoPublish && ruleArch === 'geminilake'"
+                class="catalog-picker"
+            >
+                必须通过验证的 DSM 构建号
+                <input
+                    v-model.trim="ruleFirmware"
+                    required
+                    placeholder="7.4-90080"
+                    pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
+                    :disabled="busy || importing"
+                />
+            </label>
             <button type="submit" :disabled="busy || importing || !ruleConsent">
-                保存下载待审规则
+                保存同步规则
             </button>
         </form>
         <p v-if="ruleMessage" role="status">{{ ruleMessage }}</p>
@@ -693,6 +724,9 @@ async function importPackage(remote: boolean) {
                             ? (rule.lastVersion ?? "等待首次导入")
                             : "源地址已变更，请重新确认"
                     }}
+                    <template v-if="rule.active && rule.publishFirmware">
+                        · DSM {{ rule.publishFirmware }} 验证通过后自动发布
+                    </template>
                 </span>
                 <button
                     type="button"

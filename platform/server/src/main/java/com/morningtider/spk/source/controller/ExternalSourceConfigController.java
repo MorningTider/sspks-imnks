@@ -248,7 +248,8 @@ public class ExternalSourceConfigController {
             request.arch(),
             request.useDownloadToken(),
             null,
-            true);
+            true,
+            request.publishFirmware());
         return ResultUtils.success(toDraftRule(drafts.save(id, draft, request.redistributionConfirmed())));
     }
 
@@ -272,7 +273,8 @@ public class ExternalSourceConfigController {
             rule.arch(),
             rule.useDownloadToken(),
             rule.lastVersion(),
-            rule.active());
+            rule.active(),
+            rule.publishFirmware());
     }
 
     private ExternalSourceSyncVo toSyncVo(ExternalSourceSyncDto dto) {

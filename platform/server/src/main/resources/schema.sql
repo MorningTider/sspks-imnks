@@ -249,3 +249,9 @@ CREATE TABLE IF NOT EXISTS spk_runtime_checks (
 
 CREATE INDEX IF NOT EXISTS spk_runtime_checks_artifact
     ON spk_runtime_checks (artifact_id, checked_at DESC);
+
+CREATE TABLE IF NOT EXISTS spk_external_source_release_rules (
+    rule_id TEXT PRIMARY KEY REFERENCES spk_external_source_draft_rules(id) ON DELETE CASCADE,
+    firmware TEXT NOT NULL,
+    artifact_id TEXT REFERENCES spk_artifacts(id)
+);

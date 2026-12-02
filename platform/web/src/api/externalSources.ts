@@ -217,6 +217,7 @@ export interface ExternalDraftRule {
     useDownloadToken: boolean;
     lastVersion: string | null;
     active: boolean;
+    publishFirmware: string | null;
 }
 
 function draftRulesPath(id: string) {
@@ -229,7 +230,10 @@ export function listExternalDraftRules(id: string) {
 
 export function saveExternalDraftRule(
     id: string,
-    rule: Pick<ExternalDraftRule, "packageId" | "arch" | "useDownloadToken">,
+    rule: Pick<
+        ExternalDraftRule,
+        "packageId" | "arch" | "useDownloadToken" | "publishFirmware"
+    >,
 ) {
     return request<ExternalDraftRule>(draftRulesPath(id), {
         method: "POST",

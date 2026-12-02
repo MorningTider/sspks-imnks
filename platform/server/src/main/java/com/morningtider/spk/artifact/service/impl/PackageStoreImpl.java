@@ -7,11 +7,13 @@ import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
 import com.morningtider.spk.artifact.entity.SpkPackageCategoryDo;
 import com.morningtider.spk.artifact.entity.SpkPublicationEventDo;
+import com.morningtider.spk.artifact.entity.SpkRuntimeCheckDo;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.mapper.SpkArtifactMapper;
 import com.morningtider.spk.artifact.mapper.SpkPackageCategoryMapper;
 import com.morningtider.spk.artifact.mapper.SpkPublicationEventMapper;
+import com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkArtifactDoService;
 import com.morningtider.spk.artifact.support.SpkInspector;
@@ -58,6 +60,9 @@ public class PackageStoreImpl implements PackageStore {
 
     @Resource
     private SpkArtifactMapper artifactMapper;
+
+    @Resource
+    private SpkRuntimeCheckMapper runtimeChecks;
 
     @Resource
     private TransactionTemplate transactionTemplate;
@@ -333,6 +338,31 @@ public class PackageStoreImpl implements PackageStore {
         }
         transactionTemplate.executeWithoutResult(status ->
             transition(id, state, actor));
+    }
+
+    @Override
+    public boolean publishVerified(String id, String firmware, String actor) {
+        return Boolean.TRUE.equals(transactionTemplate.execute(transaction -> {
+                SpkArtifactDto artifact = find(id, false);
+                if (!List.of("DRAFT", "APPROVED").contains(artifact.getState())) {
+                    return false;
+                }
+                SpkRuntimeCheckDo latest = runtimeChecks.selectOne(Wrappers.lambdaQuery(SpkRuntimeCheckDo.class)
+                        .eq(SpkRuntimeCheckDo::getArtifactId, id)
+                        .eq(SpkRuntimeCheckDo::getSha256, artifact.getSha256())
+                        .eq(SpkRuntimeCheckDo::getFirmware, firmware)
+                        .orderByDesc(SpkRuntimeCheckDo::getCheckedAt,
+                            SpkRuntimeCheckDo::getId)
+                        .last("LIMIT 1"));
+                if (latest == null || !"PASSED".equals(latest.getResult())) {
+                    return false;
+                }
+                if ("DRAFT".equals(artifact.getState())) {
+                    transition(id, "APPROVED", actor);
+                }
+                transition(id, "PUBLISHED", actor);
+                return true;
+            }));
     }
 
     private void verifyArtifactFile(SpkArtifactDto artifact) {

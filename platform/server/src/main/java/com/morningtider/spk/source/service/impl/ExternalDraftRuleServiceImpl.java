@@ -1,16 +1,21 @@
 package com.morningtider.spk.source.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
+import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
 import com.morningtider.spk.source.dto.ExternalDraftRuleDto;
 import com.morningtider.spk.source.dto.ExternalMatrixSelectionDto;
 import com.morningtider.spk.source.dto.ExternalPackageDto;
 import com.morningtider.spk.source.entity.ExternalDraftRuleDo;
+import com.morningtider.spk.source.entity.ExternalReleaseRuleDo;
 import com.morningtider.spk.source.entity.ExternalSourceConfigDo;
 import com.morningtider.spk.source.exception.ExternalSourceErrorCode;
 import com.morningtider.spk.source.exception.ExternalSourceException;
 import com.morningtider.spk.source.mapper.ExternalDraftRuleMapper;
+import com.morningtider.spk.source.mapper.ExternalReleaseRuleMapper;
 import com.morningtider.spk.source.mapper.ExternalSourceConfigMapper;
 import com.morningtider.spk.source.service.ExternalDraftRuleService;
 import com.morningtider.spk.source.service.ExternalSourceConfigService;
@@ -21,6 +26,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 按管理员确认的套件和架构下载最新的数值版本。
@@ -37,6 +44,15 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
     @Resource
     private ExternalSourceConfigService configs;
 
+    @Resource
+    private ExternalReleaseRuleMapper releases;
+
+    @Resource
+    private PackageStore packages;
+
+    @Resource
+    private TransactionTemplate transactionTemplate;
+
     @Override
     public List<ExternalDraftRuleDto> list(String sourceId) {
         ExternalSourceConfigDo source = source(sourceId);
@@ -47,6 +63,7 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
     }
 
     @Override
+    @Transactional
     public ExternalDraftRuleDto save(String sourceId,
         ExternalDraftRuleDto input,
         boolean redistributionConfirmed) {
@@ -57,7 +74,12 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
         if (input.packageId() == null ||
             !input.packageId().matches("[A-Za-z0-9_.-]{1,128}") ||
             input.arch() == null ||
-            !input.arch().matches("[a-z0-9]{1,32}")) {
+            !input.arch().matches("[a-z0-9]{1,32}") ||
+            (input.publishFirmware() != null &&
+                (!"geminilake".equals(input.arch()) ||
+                    !input
+                        .publishFirmware()
+                        .matches("7[.][0-9]{1,3}-[0-9]{1,10}")))) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_DRAFT_RULE_INVALID);
         }
         ExternalDraftRuleDo rule = new ExternalDraftRuleDo();
@@ -68,16 +90,27 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
         rule.setArch(input.arch());
         rule.setUseDownloadToken(input.useDownloadToken());
         rules.save(rule);
-        return toDto(source,
-            rules.selectOne(Wrappers.lambdaQuery(ExternalDraftRuleDo.class)
-                    .eq(ExternalDraftRuleDo::getSourceId, sourceId)
-                    .eq(ExternalDraftRuleDo::getPackageId, input.packageId())
-                    .eq(ExternalDraftRuleDo::getArch, input.arch())));
+        ExternalDraftRuleDo saved = rules.selectOne(Wrappers.lambdaQuery(ExternalDraftRuleDo.class)
+                .eq(ExternalDraftRuleDo::getSourceId, sourceId)
+                .eq(ExternalDraftRuleDo::getPackageId, input.packageId())
+                .eq(ExternalDraftRuleDo::getArch, input.arch()));
+        if (input.publishFirmware() == null) {
+            releases.deleteById(saved.getId());
+        } else {
+            releases.configure(saved.getId(), input.publishFirmware());
+        }
+        return toDto(source, saved);
     }
 
     @Override
+    @Transactional
     public void remove(String sourceId, String id) {
         source(sourceId);
+        ExternalDraftRuleDo existing = rules.selectById(id);
+        if (existing == null || !sourceId.equals(existing.getSourceId())) {
+            return;
+        }
+        releases.deleteById(id);
         rules.delete(Wrappers.lambdaQuery(ExternalDraftRuleDo.class)
                 .eq(ExternalDraftRuleDo::getSourceId, sourceId)
                 .eq(ExternalDraftRuleDo::getId, id));
@@ -147,17 +180,36 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
                     !entry.md5().equalsIgnoreCase(rule.getLastMd5())))) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_DRAFT_VARIANT_CONFLICT);
         }
-        if (order == 0) {
+        ExternalReleaseRuleDo release = releases.selectById(rule.getId());
+        ExternalCatalogTargetDto releaseTarget =
+            release == null
+                ? null
+                : selected
+                      .targets()
+                      .stream()
+                      .filter(target ->
+                              "synology_geminilake_920+".equals(target.unique()) &&
+                              release.getFirmware().equals(target.firmware()))
+                      .findFirst()
+                      .orElse(null);
+        if (order == 0 &&
+            (releaseTarget == null || release.getArtifactId() != null)) {
+            if (releaseTarget != null) {
+                publishCurrent(rule, release, entry.version(), entry.md5());
+            }
             return;
         }
-        ExternalMatrixSelectionDto selection = new ExternalMatrixSelectionDto(selected.targets().getFirst(),
+        ExternalMatrixSelectionDto selection = new ExternalMatrixSelectionDto(releaseTarget == null
+                ? selected.targets().getFirst()
+                : releaseTarget,
             entry.packageId(),
             entry.version(),
             entry.md5(),
             entry.size(),
             rule.isUseDownloadToken());
+        SpkArtifactDto staged;
         try {
-            configs.importScheduledDraft(rule.getSourceId(),
+            staged = configs.importScheduledDraft(rule.getSourceId(),
                 rule.getSourceUrl(),
                 selection);
         } catch (ServiceException exception) {
@@ -166,12 +218,42 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_DRAFT_FAILED,
                 exception);
         }
-        rules.update(null,
-            Wrappers.lambdaUpdate(ExternalDraftRuleDo.class)
-                .eq(ExternalDraftRuleDo::getId, rule.getId())
-                .eq(ExternalDraftRuleDo::getSourceUrl, rule.getSourceUrl())
-                .set(ExternalDraftRuleDo::getLastVersion, entry.version())
-                .set(ExternalDraftRuleDo::getLastMd5, entry.md5()));
+        transactionTemplate.executeWithoutResult(transaction -> {
+            int updated = rules.update(null,
+                Wrappers.lambdaUpdate(ExternalDraftRuleDo.class)
+                    .eq(ExternalDraftRuleDo::getId, rule.getId())
+                    .eq(ExternalDraftRuleDo::getSourceUrl, rule.getSourceUrl())
+                    .set(ExternalDraftRuleDo::getLastVersion, entry.version())
+                    .set(ExternalDraftRuleDo::getLastMd5, entry.md5()));
+            if (updated == 1) {
+                releases.update(null,
+                    Wrappers.lambdaUpdate(ExternalReleaseRuleDo.class)
+                        .eq(ExternalReleaseRuleDo::getRuleId, rule.getId())
+                        .set(ExternalReleaseRuleDo::getArtifactId,
+                            staged.getId()));
+            }
+        });
+    }
+
+    private void publishCurrent(ExternalDraftRuleDo rule,
+        ExternalReleaseRuleDo release,
+        String version,
+        String md5) {
+        transactionTemplate.executeWithoutResult(transaction -> {
+            ExternalDraftRuleDo current = rules.selectById(rule.getId());
+            ExternalReleaseRuleDo policy = releases.selectById(rule.getId());
+            if (current != null &&
+                policy != null &&
+                rule.getSourceUrl().equals(current.getSourceUrl()) &&
+                version.equals(current.getLastVersion()) &&
+                md5.equalsIgnoreCase(current.getLastMd5()) &&
+                release.getFirmware().equals(policy.getFirmware()) &&
+                release.getArtifactId().equals(policy.getArtifactId())) {
+                packages.publishVerified(policy.getArtifactId(),
+                    policy.getFirmware(),
+                    "external-source-sync");
+            }
+        });
     }
 
     private int compare(String left, String right) {
@@ -207,11 +289,13 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
 
     private ExternalDraftRuleDto toDto(ExternalSourceConfigDo source,
         ExternalDraftRuleDo rule) {
+        ExternalReleaseRuleDo release = releases.selectById(rule.getId());
         return new ExternalDraftRuleDto(rule.getId(),
             rule.getPackageId(),
             rule.getArch(),
             rule.isUseDownloadToken(),
             rule.getLastVersion(),
-            rule.getSourceUrl().equals(source.getUrl()));
+            rule.getSourceUrl().equals(source.getUrl()),
+            release == null ? null : release.getFirmware());
     }
 }

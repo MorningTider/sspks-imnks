@@ -6,4 +6,5 @@ package com.morningtider.spk.source.vo;
 public record ExternalDraftRuleRequest(String packageId,
     String arch,
     boolean useDownloadToken,
-    boolean redistributionConfirmed) {}
+    boolean redistributionConfirmed,
+    String publishFirmware) {}

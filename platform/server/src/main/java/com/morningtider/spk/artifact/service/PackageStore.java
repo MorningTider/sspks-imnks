@@ -108,6 +108,16 @@ public interface PackageStore {
     void state(String id, String state, String actor);
 
     /**
+     * 仅在同一摘要的最新实机记录通过后自动发布。
+     *
+     * @param id 安装包标识
+     * @param firmware 必须通过的 DS920+ DSM 构建号
+     * @param actor 记录到发布历史的执行方
+     * @return 本次是否发布了安装包
+     */
+    boolean publishVerified(String id, String firmware, String actor);
+
+    /**
      * 获取已发布安装包的文件路径。
      *
      * @param id 已发布安装包的记录标识
