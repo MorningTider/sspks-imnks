@@ -158,7 +158,9 @@ def build(task, workspace, log_stage, pipeline=None, package_version=None):
     try:
         subprocess.run(command, env=environment, check=True)
     except subprocess.CalledProcessError as error:
-        if pipeline is not None and error.returncode == 42:
+        if error.returncode == 43:
+            log_stage("check-image")
+        elif pipeline is not None and error.returncode == 42:
             log_stage("assemble-spk")
         raise
     if pipeline is not None:
