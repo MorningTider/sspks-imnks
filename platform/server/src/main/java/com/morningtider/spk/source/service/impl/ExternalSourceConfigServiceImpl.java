@@ -2,6 +2,8 @@ package com.morningtider.spk.source.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
+import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
 import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import com.morningtider.spk.source.dto.ExternalSourceConfigDto;
 import com.morningtider.spk.source.entity.ExternalSourceConfigDo;
@@ -118,6 +120,15 @@ public class ExternalSourceConfigServiceImpl
             selection,
             URI.create(source.getUrl()),
             token);
+    }
+
+    @Override
+    public List<ExternalCatalogMatchDto> queryMatrix(String id,
+        List<ExternalCatalogTargetDto> targets) {
+        ExternalSourceConfigDo source = find(id);
+        return catalogs.queryMatrix(source.getUrl(),
+            targets,
+            readToken(source));
     }
 
     private String readToken(ExternalSourceConfigDo source) {

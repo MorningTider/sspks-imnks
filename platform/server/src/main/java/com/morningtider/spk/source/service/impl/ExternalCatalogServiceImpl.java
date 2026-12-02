@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
+import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
+import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
 import com.morningtider.spk.source.dto.ExternalPackageDto;
 import com.morningtider.spk.source.exception.ExternalSourceErrorCode;
 import com.morningtider.spk.source.exception.ExternalSourceException;
@@ -14,7 +16,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.web.util.UriComponentsBuilder;
 
@@ -26,6 +33,8 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
 
     private static final int MAX_CATALOG_BYTES = 2 * 1024 * 1024;
     private static final int MAX_PACKAGES = 2000;
+
+    private static final int MAX_TARGETS = 4;
 
     @Resource
     private ObjectMapper objectMapper;
@@ -48,7 +57,77 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
         externalCatalogClient.validateCatalogUri(catalogUri(sourceUrl, firmware));
     }
 
+    @Override
+    public List<ExternalCatalogMatchDto> queryMatrix(String sourceUrl,
+        List<ExternalCatalogTargetDto> targets,
+        String token) {
+        if (targets == null || targets.isEmpty() || targets.size() > MAX_TARGETS) {
+            throw invalid();
+        }
+        Map<ExternalCatalogTargetDto, URI> queries = new LinkedHashMap<>();
+        for (ExternalCatalogTargetDto target : targets) {
+            if (target == null ||
+                target.arch() == null ||
+                !target.arch().matches("[a-z0-9]{1,32}") ||
+                target.unique() == null ||
+                !target
+                    .unique()
+                    .matches("synology_" + target.arch() + "_[a-zA-Z0-9+-]{1,40}")) {
+                throw invalid();
+            }
+            queries.put(target, catalogUri(sourceUrl, target));
+        }
+        Map<Variant, ExternalPackageDto> entries = new LinkedHashMap<>();
+        Map<Variant, Set<ExternalCatalogTargetDto>> matches =
+            new LinkedHashMap<>();
+        queries.forEach((target, uri) -> {
+            byte[] body = externalCatalogClient.fetch(uri, token);
+            for (ExternalPackageDto entry : preview(new ByteArrayInputStream(body))) {
+                String md5 =
+                    entry.md5() == null
+                        ? null
+                        : entry.md5().toLowerCase(Locale.ROOT);
+                Variant variant = new Variant(entry.packageId(),
+                    entry.version(),
+                    target.arch(),
+                    md5,
+                    entry.size(),
+                    md5 == null ? entry.downloadUrl() : null);
+                entries.putIfAbsent(variant, entry);
+                matches
+                    .computeIfAbsent(variant, key -> new LinkedHashSet<>())
+                    .add(target);
+                if (entries.size() > MAX_PACKAGES) {
+                    throw invalid();
+                }
+            }
+        });
+        return entries
+            .entrySet()
+            .stream()
+            .map(row ->
+                new ExternalCatalogMatchDto(row.getValue(),
+                    row.getKey().arch(),
+                    List.copyOf(matches.get(row.getKey()))))
+            .toList();
+    }
+
+    private record Variant(String packageId,
+        String version,
+        String arch,
+        String md5,
+        Long size,
+        String url) {}
+
     private URI catalogUri(String sourceUrl, String firmware) {
+        return catalogUri(sourceUrl,
+            new ExternalCatalogTargetDto("synology_geminilake_920+",
+                "geminilake",
+                firmware));
+    }
+
+    private URI catalogUri(String sourceUrl, ExternalCatalogTargetDto target) {
+        String firmware = target.firmware();
         if (sourceUrl == null ||
             firmware == null ||
             sourceUrl.length() > 2048 ||
@@ -58,8 +137,9 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
         String[] version = firmware.split("[.-]");
         try {
             UriComponentsBuilder query = UriComponentsBuilder.fromUri(URI.create(sourceUrl))
-                .replaceQueryParam("unique", "synology_geminilake_920%2B")
-                .replaceQueryParam("arch", "geminilake")
+                .replaceQueryParam("unique",
+                    target.unique().replace("+", "%2B"))
+                .replaceQueryParam("arch", target.arch())
                 .replaceQueryParam("major", version[0])
                 .replaceQueryParam("minor", version[1])
                 .replaceQueryParam("build", version[2])

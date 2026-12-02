@@ -8,6 +8,9 @@ import {
     saveExternalSourceConfiguration,
     fetchSavedExternalCatalog,
     importSavedExternalPackage,
+    queryExternalCatalogMatrix,
+    type CatalogTarget,
+    type CatalogMatch,
     previewExternalCatalog,
     type ExternalPackage,
     type ExternalSourceConfiguration,
@@ -37,6 +40,65 @@ const notice = ref("");
 const importing = ref(false);
 const busy = ref(false);
 const error = ref("");
+const matrixTargets = ref<CatalogTarget[]>([]);
+const matrixMatches = ref<CatalogMatch[]>();
+const matrixError = ref("");
+
+function resetMatrix() {
+    matrixTargets.value = firmware.value
+        ? [
+              {
+                  unique: "synology_geminilake_920+",
+                  arch: "geminilake",
+                  firmware: firmware.value,
+              },
+          ]
+        : [];
+    matrixMatches.value = undefined;
+    matrixError.value = "";
+}
+
+function addMatrixTarget() {
+    matrixTargets.value.push({
+        unique: "",
+        arch: "",
+        firmware: firmware.value,
+    });
+    matrixMatches.value = undefined;
+}
+
+function removeMatrixTarget(index: number) {
+    matrixTargets.value.splice(index, 1);
+    matrixMatches.value = undefined;
+}
+
+async function queryMatrix() {
+    const id = selectedConfiguration.value;
+    const saved = configurations.value.find((item) => item.id === id);
+    if (busy.value || importing.value || !saved) return;
+    matrixMatches.value = undefined;
+    matrixError.value = "";
+    if (
+        saved.url !== sourceUrl.value ||
+        saved.firmware !== firmware.value ||
+        sourceToken.value ||
+        clearToken.value
+    ) {
+        matrixError.value = "请先保存套件源修改。";
+        return;
+    }
+    busy.value = true;
+    try {
+        matrixMatches.value =
+            (await queryExternalCatalogMatrix(id, matrixTargets.value)) ?? [];
+    } catch (failure) {
+        matrixError.value =
+            failure instanceof Error ? failure.message : "无法查询目标矩阵。";
+    } finally {
+        busy.value = false;
+    }
+}
+
 const maxCatalogBytes = 2 * 1024 * 1024;
 
 function loadSelectedConfiguration() {
@@ -50,6 +112,7 @@ function loadSelectedConfiguration() {
     clearToken.value = false;
     configurationNotice.value = "";
     resetPreview();
+    resetMatrix();
 }
 
 async function saveConfiguration() {
@@ -75,6 +138,7 @@ async function saveConfiguration() {
             sourceToken.value = "";
             clearToken.value = false;
             resetPreview();
+            resetMatrix();
             configurationNotice.value = "套件源已保存";
         }
     } catch (failure) {
@@ -297,6 +361,100 @@ async function importPackage(remote: boolean) {
             {{ configurationNotice }}
         </p>
     </form>
+    <details v-if="selectedConfiguration" class="card">
+        <summary>按 DSM 目标矩阵预览</summary>
+        <form @submit.prevent="queryMatrix">
+            <fieldset
+                v-for="(target, index) in matrixTargets"
+                :key="index"
+                class="matrix-target"
+                :disabled="busy || importing"
+                @input="matrixMatches = undefined"
+            >
+                <legend>目标 {{ index + 1 }}</legend>
+                <label
+                    >机型标识<input
+                        v-model.trim="target.unique"
+                        required
+                        maxlength="82"
+                /></label>
+                <label
+                    >架构<input
+                        v-model.trim="target.arch"
+                        required
+                        maxlength="32"
+                /></label>
+                <label
+                    >DSM 版本<input
+                        v-model.trim="target.firmware"
+                        required
+                        pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
+                /></label>
+                <button
+                    type="button"
+                    class="secondary"
+                    @click="removeMatrixTarget(index)"
+                >
+                    移除
+                </button>
+            </fieldset>
+            <div class="row-actions">
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="matrixTargets.length >= 4 || busy || importing"
+                    @click="addMatrixTarget"
+                >
+                    添加目标
+                </button>
+                <button
+                    type="submit"
+                    :disabled="!matrixTargets.length || busy || importing"
+                >
+                    查询并合并目录
+                </button>
+            </div>
+        </form>
+        <p v-if="matrixError" class="error" role="alert">{{ matrixError }}</p>
+        <p v-if="matrixMatches" role="status">
+            {{ matrixMatches.length }} 个套件变体
+        </p>
+        <div v-if="matrixMatches?.length" class="catalog-table">
+            <table>
+                <thead>
+                    <tr>
+                        <th>套件</th>
+                        <th>版本</th>
+                        <th>架构</th>
+                        <th>MD5</th>
+                        <th>匹配目标</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="(match, index) in matrixMatches" :key="index">
+                        <td>{{ match.entry.displayName }}</td>
+                        <td>{{ match.entry.version }}</td>
+                        <td>{{ match.arch }}</td>
+                        <td>
+                            <code>{{ match.entry.md5 ?? "未声明" }}</code>
+                        </td>
+                        <td>
+                            {{
+                                match.targets
+                                    .map(
+                                        (target) =>
+                                            target.unique +
+                                            " · " +
+                                            target.firmware,
+                                    )
+                                    .join("、")
+                            }}
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </details>
     <form class="card" @submit.prevent="preview">
         <h2>预览第三方套件目录</h2>
         <p>上传套件源返回的 DSM 目录 JSON，核对包名、版本和校验值。</p>
@@ -411,6 +569,19 @@ async function importPackage(remote: boolean) {
 </template>
 
 <style scoped>
+.matrix-target {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 8px;
+    margin: 12px 0;
+    border: 1px solid var(--admin-border);
+    border-radius: 8px;
+}
+.matrix-target label {
+    flex: 1 1 9rem;
+    min-width: 0;
+}
 .download-credential {
     display: block;
     margin-block: 8px;

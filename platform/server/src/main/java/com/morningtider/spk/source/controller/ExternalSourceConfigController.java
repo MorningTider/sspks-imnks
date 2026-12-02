@@ -3,9 +3,13 @@ package com.morningtider.spk.source.controller;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
+import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
 import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import com.morningtider.spk.source.dto.ExternalSourceConfigDto;
 import com.morningtider.spk.source.service.ExternalSourceConfigService;
+import com.morningtider.spk.source.vo.ExternalCatalogMatrixVo;
+import com.morningtider.spk.source.vo.ExternalPackageVo;
 import com.morningtider.spk.source.vo.ExternalSourceConfigRequest;
 import com.morningtider.spk.source.vo.ExternalSourceConfigVo;
 import jakarta.annotation.Resource;
@@ -90,6 +94,43 @@ public class ExternalSourceConfigController {
         return ResultUtils.success(SpkArtifactVo.from(configs.importAuthenticated(id,
                     selection,
                     redistributionConfirmed)));
+    }
+
+    /**
+     * 合并已保存套件源针对多个 DSM 目标返回的目录。
+     *
+     * @param id 已保存的套件源标识
+     * @param targets 机型、架构和 DSM 构建号
+     * @return 带匹配目标的套件变体
+     */
+    @PostMapping("/{id}/matrix")
+    public Result<List<ExternalCatalogMatrixVo>> queryMatrix(@PathVariable String id,
+        @RequestBody List<ExternalCatalogMatrixVo.Target> targets) {
+        List<ExternalCatalogTargetDto> requested = targets
+            .stream()
+            .map(target ->
+                target == null
+                    ? null
+                    : new ExternalCatalogTargetDto(target.unique(),
+                          target.arch(),
+                          target.firmware()))
+            .toList();
+        List<ExternalCatalogMatchDto> matches = configs.queryMatrix(id,
+            requested);
+        return ResultUtils.success(matches
+                .stream()
+                .map(match ->
+                    new ExternalCatalogMatrixVo(ExternalPackageVo.from(match.entry()),
+                        match.arch(),
+                        match
+                            .targets()
+                            .stream()
+                            .map(target ->
+                                new ExternalCatalogMatrixVo.Target(target.unique(),
+                                    target.arch(),
+                                    target.firmware()))
+                            .toList()))
+                .toList());
     }
 
     private Result<ExternalSourceConfigVo> save(String id,

@@ -1,5 +1,7 @@
 package com.morningtider.spk.source.service;
 
+import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
+import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
 import com.morningtider.spk.source.dto.ExternalPackageDto;
 import java.io.InputStream;
 import java.util.List;
@@ -36,6 +38,18 @@ public interface ExternalCatalogService {
      * @return 已校验的目录快照
      */
     byte[] fetchSnapshot(String sourceUrl, String firmware, String token);
+
+    /**
+     * 查询多个 DSM 目标，合并同架构且内容一致的套件条目。
+     *
+     * @param sourceUrl 套件源地址
+     * @param targets DSM 目标
+     * @param token 目录令牌，可为空
+     * @return 匹配的套件变体
+     */
+    List<ExternalCatalogMatchDto> queryMatrix(String sourceUrl,
+        List<ExternalCatalogTargetDto> targets,
+        String token);
 
     /**
      * 校验套件源地址和目标 DSM 版本，无需访问远端。

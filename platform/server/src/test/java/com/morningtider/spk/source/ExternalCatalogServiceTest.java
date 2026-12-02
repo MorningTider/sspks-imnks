@@ -3,13 +3,18 @@ package com.morningtider.spk.source;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
+import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
+import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
 import com.morningtider.spk.source.exception.ExternalSourceException;
 import com.morningtider.spk.source.service.impl.ExternalCatalogServiceImpl;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -39,6 +44,65 @@ class ExternalCatalogServiceTest {
             service.fetchSnapshot("https://packages.example/dsm?channel=public%2Btest",
                 "7.2-72806",
                 "fixture-token"));
+    }
+
+    @Test
+    void mergesIdenticalVariantsAndKeepsArchitectureAndContentDifferences() {
+        List<URI> queries = new ArrayList<>();
+        ExternalCatalogClient client = new ExternalCatalogClient() {
+            @Override
+            public byte[] fetch(URI uri, String token) {
+                assertEquals("fixture-token", token);
+                queries.add(uri);
+                String shared = "aa".repeat(16);
+                String other = "bb".repeat(16);
+                return """
+                {"packages":[{"package":"demo","version":"1.0-1","size":42,
+                "link":"https://packages.example/one.spk","md5":"%s"},
+                {"package":"demo","version":"1.0-1","size":42,
+                "link":"https://packages.example/two.spk","md5":"%s"}]}
+                """
+                    .formatted(shared, other)
+                    .getBytes(StandardCharsets.UTF_8);
+            }
+        };
+        ExternalCatalogServiceImpl service = new ExternalCatalogServiceImpl();
+        ReflectionTestUtils.setField(service, "externalCatalogClient", client);
+        ReflectionTestUtils.setField(service,
+            "objectMapper",
+            new ObjectMapper());
+        ExternalCatalogTargetDto first = new ExternalCatalogTargetDto("synology_geminilake_920+",
+            "geminilake",
+            "7.4-90080");
+        ExternalCatalogTargetDto second = new ExternalCatalogTargetDto("synology_geminilake_920+",
+            "geminilake",
+            "7.2-72806");
+        ExternalCatalogTargetDto third = new ExternalCatalogTargetDto("synology_fixture_example",
+            "fixture",
+            "7.2-72806");
+        List<ExternalCatalogMatchDto> merged = service.queryMatrix("https://packages.example/dsm",
+            List.of(first, second, first, third),
+            "fixture-token");
+
+        assertEquals(3, queries.size());
+        assertTrue(queries
+                .getFirst()
+                .getRawQuery()
+                .contains("unique=synology_geminilake_920%2B"));
+        assertEquals(4, merged.size());
+        assertEquals(List.of(first, second), merged.getFirst().targets());
+        assertEquals("bb".repeat(16), merged.get(1).entry().md5());
+        assertEquals("fixture", merged.get(2).arch());
+        assertEquals(List.of(third), merged.get(2).targets());
+
+        ExternalCatalogTargetDto invalid = new ExternalCatalogTargetDto("synology_geminilake_920+",
+            "fixture",
+            "7.2-72806");
+        assertThrows(ExternalSourceException.class, () ->
+            service.queryMatrix("https://packages.example/dsm",
+                List.of(first, invalid),
+                "fixture-token"));
+        assertEquals(3, queries.size());
     }
 
     @Test

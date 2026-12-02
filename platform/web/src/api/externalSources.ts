@@ -115,3 +115,29 @@ export function importSavedExternalPackage(
         },
     );
 }
+
+export interface CatalogTarget {
+    unique: string;
+    arch: string;
+    firmware: string;
+}
+
+export interface CatalogMatch {
+    entry: ExternalPackage;
+    arch: string;
+    targets: CatalogTarget[];
+}
+
+export function queryExternalCatalogMatrix(
+    id: string,
+    targets: CatalogTarget[],
+) {
+    return request<CatalogMatch[]>(
+        configurationsPath + "/" + encodeURIComponent(id) + "/matrix",
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(targets),
+        },
+    );
+}
