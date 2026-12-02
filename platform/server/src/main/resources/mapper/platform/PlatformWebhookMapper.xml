@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.platform.mapper.PlatformWebhookMapper">
+    <insert id="enqueue">
+        INSERT INTO spk_webhook_deliveries (event_id, destination_hash, category, payload, state, next_attempt)
+        VALUES (#{id}, #{destination}, #{category}, #{payload}, 'PENDING', #{now})
+        ON CONFLICT (event_id) DO NOTHING
+    </insert>
+    <select id="due" resultType="com.morningtider.spk.platform.entity.PlatformWebhookDeliveryDo">
+        SELECT event_id, payload, attempts
+        FROM spk_webhook_deliveries
+        WHERE destination_hash = #{destination} AND state = 'PENDING' AND next_attempt &lt;= #{now}
+        AND category IN
+        <foreach item="category" collection="categories" open="(" separator="," close=")">#{category}</foreach>
+        ORDER BY next_attempt, event_id
+        LIMIT 10
+    </select>
+    <update id="claim">
+        UPDATE spk_webhook_deliveries SET claim_id = #{claim}, next_attempt = #{now} + 60000
+        WHERE event_id = #{id} AND state = 'PENDING' AND next_attempt &lt;= #{now}
+    </update>
+    <update id="finish">
+        UPDATE spk_webhook_deliveries
+        SET attempts = attempts + 1, state = #{state}, last_status = #{status},
+            next_attempt = #{next}, claim_id = NULL
+        WHERE event_id = #{id} AND claim_id = #{claim}
+    </update>
+</mapper>

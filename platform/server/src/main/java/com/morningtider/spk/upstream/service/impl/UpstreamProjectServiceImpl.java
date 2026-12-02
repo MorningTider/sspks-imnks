@@ -2,7 +2,9 @@ package com.morningtider.spk.upstream.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
 import com.morningtider.spk.platform.service.PlatformEventService;
+import com.morningtider.spk.platform.service.PlatformWebhookService;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamFailureDto;
@@ -33,6 +35,9 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class UpstreamProjectServiceImpl implements UpstreamProjectService {
+
+    @Resource
+    private PlatformWebhookService webhook;
 
     @Resource
     private UpstreamProjectMapper projects;
@@ -213,6 +218,12 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         failure.setMessage(exception.getMessage());
         failure.setOccurredAt(Instant.now().toEpochMilli());
         failures.insert(failure);
+        webhook.enqueue(new PlatformWebhookEventDto(failure.getId(),
+                "UPSTREAM",
+                id,
+                "FAILED",
+                failure.getErrorCode(),
+                failure.getOccurredAt()));
     }
 
     private UpstreamProjectDo findProject(String id) {

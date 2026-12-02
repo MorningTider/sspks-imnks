@@ -53,6 +53,10 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 
 在服务器上运行 `journalctl -u sspks-build-worker.service`，可按构建任务 ID 查找领取、拉取源码、执行构建、读取配方摘要和上传阶段。Worker 在构建失败时记录阶段及异常类型。
 
+### 平台事件 Webhook
+
+默认关闭。设置 `SPK_WEBHOOK_URL` 为受信 HTTPS 接收地址，并用 `SPK_WEBHOOK_CATEGORIES` 指定逗号分隔的 `UPSTREAM`、`EXTERNAL` 或 `PACKAGE`。可在部署环境中设置 `SPK_WEBHOOK_TOKEN` 作为 Bearer 令牌。启用后，新事件以 JSON POST 投递，字段为事件 ID、分类、对象 ID、结果、业务错误码及毫秒时间戳。请求携带 `Idempotency-Key`，接收方可据此去重。临时错误最多尝试三次，投递状态保存在 SQLite。
+
 ### 第三方套件源定时发现
 
 部署时设置 `SPK_EXTERNAL_SOURCE_SYNC_CRON` 启用轮询，例如 `0 * * * * *` 每分钟轮询一次。管理台在套件源的「定时发现」中设置独立间隔，填 0 停用。发现使用已保存的 DSM 目标矩阵，并在套件源页面报告目录变化、变体减少、认证错误和限流。失败会保留上次成功结果作为下一次比较基准。默认只发现目录变化，也可以从合并预览手动导入。对有权再分发的套件，可按套件标识和目标架构配置「自动下载待审」。规则仅选择最新的数字版本，保存为草稿，后续由管理员审核和发布。同版本出现不同校验信息时暂停该规则的下载并报告异常。变更套件源 URL 后需要重新确认规则。

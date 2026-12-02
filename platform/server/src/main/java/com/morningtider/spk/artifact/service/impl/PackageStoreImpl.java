@@ -17,6 +17,8 @@ import com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkArtifactDoService;
 import com.morningtider.spk.artifact.support.SpkInspector;
+import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
+import com.morningtider.spk.platform.service.PlatformWebhookService;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import jakarta.annotation.PostConstruct;
@@ -48,6 +50,9 @@ import org.springframework.web.multipart.MultipartFile;
  */
 @Service
 public class PackageStoreImpl implements PackageStore {
+
+    @Resource
+    private PlatformWebhookService webhook;
 
     @Resource
     private SpkArtifactDoService artifactService;
@@ -433,6 +438,8 @@ public class PackageStoreImpl implements PackageStore {
         event.setActor(actor);
         event.setOccurredAt(Instant.now().toString());
         publicationEvents.insert(event);
+        webhook.enqueue(new PlatformWebhookEventDto(event.getId(), "PACKAGE", id, state,
+            null, Instant.parse(event.getOccurredAt()).toEpochMilli()));
     }
 
     /**

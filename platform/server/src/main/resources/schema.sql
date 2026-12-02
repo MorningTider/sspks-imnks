@@ -272,3 +272,17 @@ CREATE TABLE IF NOT EXISTS spk_platform_event_reads (
     event_id TEXT NOT NULL,
     PRIMARY KEY (username, category, event_id)
 );
+
+CREATE TABLE IF NOT EXISTS spk_webhook_deliveries (
+    event_id TEXT PRIMARY KEY,
+    destination_hash TEXT NOT NULL,
+    category TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    state TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt INTEGER NOT NULL,
+    claim_id TEXT,
+    last_status INTEGER
+);
+CREATE INDEX IF NOT EXISTS spk_webhook_deliveries_due
+    ON spk_webhook_deliveries(destination_hash, state, next_attempt);

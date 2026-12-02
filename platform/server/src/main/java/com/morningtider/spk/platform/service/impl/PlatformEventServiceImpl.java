@@ -2,8 +2,10 @@ package com.morningtider.spk.platform.service.impl;
 
 import com.morningtider.spk.platform.dto.PlatformEventDto;
 import com.morningtider.spk.platform.dto.PlatformEventReadDto;
+import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
 import com.morningtider.spk.platform.mapper.PlatformEventMapper;
 import com.morningtider.spk.platform.service.PlatformEventService;
+import com.morningtider.spk.platform.service.PlatformWebhookService;
 import jakarta.annotation.Resource;
 import java.time.Instant;
 import java.util.HashSet;
@@ -11,6 +13,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 管理统一事件记录。
@@ -21,18 +24,30 @@ public class PlatformEventServiceImpl implements PlatformEventService {
     @Resource
     private PlatformEventMapper events;
 
+    @Resource
+    private PlatformWebhookService webhook;
+
     @Override
+    @Transactional
     public void record(String category,
         String id,
         String outcome,
         String errorCode) {
-        events.insert(new PlatformEventDto(UUID.randomUUID().toString(),
+        String eventId = UUID.randomUUID().toString();
+        long now = Instant.now().toEpochMilli();
+        events.insert(new PlatformEventDto(eventId,
                 category,
                 id,
                 outcome,
                 errorCode,
-                Instant.now().toEpochMilli(),
+                now,
                 false));
+        webhook.enqueue(new PlatformWebhookEventDto(eventId,
+                category,
+                id,
+                outcome,
+                errorCode,
+                now));
     }
 
     @Override
