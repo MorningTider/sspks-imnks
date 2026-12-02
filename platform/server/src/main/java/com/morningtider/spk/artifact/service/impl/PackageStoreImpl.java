@@ -299,13 +299,13 @@ public class PackageStoreImpl implements PackageStore {
             if (!canTransition(artifact.getState(), state)) {
                 throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
             }
-            verifyReviewFile(artifact);
+            verifyArtifactFile(artifact);
         }
         transactionTemplate.executeWithoutResult(status ->
             transition(id, state, actor));
     }
 
-    private void verifyReviewFile(SpkArtifactDto artifact) {
+    private void verifyArtifactFile(SpkArtifactDto artifact) {
         Path path = storage.resolve(artifact.getId() + ".spk");
         try {
             if (Files.size(path) != artifact.getSizeBytes() ||
@@ -330,6 +330,9 @@ public class PackageStoreImpl implements PackageStore {
                     ? ArtifactErrorCode.SPK_REVIEW_REQUIRED
                     : ArtifactErrorCode.SPK_STATE_CONFLICT;
             throw new ArtifactException(error);
+        }
+        if ("PUBLISHED".equals(state)) {
+            verifyArtifactFile(artifact);
         }
         if ("ARCHIVED".equals(previous) &&
             artifactMapper.recoverable(id, archiveRecoveryCutoff()) != 1) {
