@@ -220,6 +220,24 @@ class DsmPublishingFlowTest {
                     .header("X-XSRF-TOKEN", csrf.getValue()))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("0010009"));
+            Files.delete(indexFile);
+            Files.createDirectory(indexFile);
+            Path blockedIndex = Files.writeString(indexFile.resolve("fixture"),
+                "injected failure");
+            try {
+                mvc.perform(post(artifactPath + "/purge")
+                        .session(session)
+                        .cookie(csrf)
+                        .header("X-XSRF-TOKEN", csrf.getValue()))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.errorCode").value("0010011"));
+                assertFalse(Files.exists(archivedFile));
+                assertEquals("PURGING",
+                    jdbcTemplate.queryForObject("SELECT state FROM spk_artifacts WHERE id = 'expired-draft'",
+                        String.class));
+            } finally {
+                Files.deleteIfExists(blockedIndex);
+            }
             for (int attempt = 0; attempt < 2; attempt++) {
                 mvc.perform(post(artifactPath + "/purge")
                         .session(session)
