@@ -570,6 +570,43 @@ class DsmPublishingFlowTest {
             .getEncryptedKey();
         assertNotNull(encrypted);
         assertEquals(false, encrypted.contains("fixture-credential"));
+        String edit = """
+        {"baseUrl":"https://models.example","model":"updated-model","timeoutSeconds":15,"enabled":false}
+        """;
+        mvc.perform(
+            put(path + "/{name}", "Test Provider")
+                .session(session)
+                .cookie(credentialToken)
+                .header("X-XSRF-TOKEN", credentialToken.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(edit.replace("models.example", "other.example"))
+        )
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0050007"));
+        mvc.perform(
+            put(path + "/{name}", "Test Provider")
+                .session(session)
+                .cookie(credentialToken)
+                .header("X-XSRF-TOKEN", credentialToken.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(edit)
+        )
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.enabled").value(false))
+            .andExpect(jsonPath("$.data.model").value("updated-model"))
+            .andExpect(jsonPath("$.data.credentialConfigured").value(true));
+        assertEquals(
+            encrypted,
+            aiProviderMapper.selectById("Test Provider").getEncryptedKey()
+        );
+        mvc.perform(
+            post(path + "/{name}/check", "Test Provider")
+                .session(session)
+                .cookie(credentialToken)
+                .header("X-XSRF-TOKEN", credentialToken.getValue())
+        )
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0050006"));
     }
 
     private void checkSavedCandidate(

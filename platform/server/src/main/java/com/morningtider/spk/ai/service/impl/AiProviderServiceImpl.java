@@ -52,7 +52,7 @@ public class AiProviderServiceImpl implements AiProviderService {
             throw new ServiceException(PlatformErrorCode.AI_PROVIDER_NOT_FOUND);
         }
         if (!provider.getEnabled()) {
-            throw new ServiceException(PlatformErrorCode.AI_PROVIDER_CONFIG);
+            throw new ServiceException(PlatformErrorCode.AI_PROVIDER_DISABLED);
         }
         URI base = parseBaseUrl(provider.getBaseUrl());
         String model = provider.getModel();
@@ -159,7 +159,7 @@ public class AiProviderServiceImpl implements AiProviderService {
             key == null &&
             !url.equals(provider.getBaseUrl())
         ) {
-            throw new ServiceException(PlatformErrorCode.AI_PROVIDER_CONFIG);
+            throw new ServiceException(PlatformErrorCode.AI_ENDPOINT_CHANGED);
         }
         provider.setBaseUrl(url);
         provider.setModel(model);

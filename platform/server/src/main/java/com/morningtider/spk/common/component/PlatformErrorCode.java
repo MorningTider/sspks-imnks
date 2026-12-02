@@ -125,6 +125,12 @@ public enum PlatformErrorCode implements ServiceCode {
         HttpStatus.SERVICE_UNAVAILABLE,
         "AI 密钥加密配置不可用"
     ),
+    AI_PROVIDER_DISABLED("0050006", HttpStatus.CONFLICT, "AI 服务已停用"),
+    AI_ENDPOINT_CHANGED(
+        "0050007",
+        HttpStatus.BAD_REQUEST,
+        "修改服务地址时，请同时填写新地址的 API Key"
+    ),
     ACCESS_DENIED("403", HttpStatus.FORBIDDEN, "没有访问权限"),
     INTERNAL_ERROR("500", HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
