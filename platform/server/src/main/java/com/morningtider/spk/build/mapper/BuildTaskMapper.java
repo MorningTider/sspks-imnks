@@ -144,4 +144,39 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
      * @return 最近十次完整时间线
      */
     List<BuildAttemptPhaseDto> listPhases(@Param("id") String id);
+    /**
+     * 保存支持心跳的构建尝试的最长租期。
+     *
+     * @param id 任务标识
+     * @param lease 租约标识
+     * @param hardUntil 最迟到期时间
+     */
+    void startHeartbeat(@Param("id") String id,
+        @Param("lease") String lease,
+        @Param("hardUntil") long hardUntil);
+
+    /**
+     * 为仍有效的当前租约续期。
+     *
+     * @param id 任务标识
+     * @param lease 当前租约
+     * @param now 当前时间戳
+     * @param until 本次期望到期时间
+     * @return 更新的行数
+     */
+    int renewLease(@Param("id") String id,
+        @Param("lease") String lease,
+        @Param("now") long now,
+        @Param("until") long until);
+
+    /**
+     * 记录刚续租的 Worker 心跳。
+     *
+     * @param id 任务标识
+     * @param lease 当前租约
+     * @param now 当前时间戳
+     */
+    void markHeartbeat(@Param("id") String id,
+        @Param("lease") String lease,
+        @Param("now") long now);
 }

@@ -36,6 +36,7 @@ public class BuildWorkerController {
      * @param spkVersionOverride Worker 是否支持任务指定的 SPK 版本
      * @param upgradeHooks Worker 是否支持自定义升级脚本
      * @param httpsGit Worker 是否支持通用 HTTPS Git 拉取
+     * @param heartbeat Worker 是否支持短租约心跳
      * @return 任务与租约，队列为空时返回空数据
      */
     // prettier-ignore
@@ -43,8 +44,9 @@ public class BuildWorkerController {
     public Result<BuildClaimVo> claim(@RequestParam(defaultValue = "false") boolean platformPipeline
             , @RequestParam(defaultValue = "false") boolean spkVersionOverride
             , @RequestParam(defaultValue = "false") boolean upgradeHooks
-            , @RequestParam(defaultValue = "false") boolean httpsGit) {
-        BuildClaimDto claim = buildTaskService.claim(platformPipeline, spkVersionOverride, upgradeHooks, httpsGit);
+            , @RequestParam(defaultValue = "false") boolean httpsGit
+            , @RequestParam(defaultValue = "false") boolean heartbeat) {
+        BuildClaimDto claim = buildTaskService.claim(platformPipeline, spkVersionOverride, upgradeHooks, httpsGit, heartbeat);
         return ResultUtils.success(claim == null
                 ? null
                 : new BuildClaimVo(BuildTaskVo.from(claim.task()),
@@ -53,7 +55,21 @@ public class BuildWorkerController {
                       claim.pipeline() == null
                           ? null
                           : BuildPipelineVo.from(claim.pipeline()),
-                      claim.packageVersion()));
+                      claim.packageVersion(), heartbeat));
+    }
+
+    /**
+     * 确认 Worker 仍在执行，并为当前租约续期。
+     *
+     * @param id 任务标识
+     * @param leaseId 当前租约
+     * @return 心跳确认
+     */
+    @PostMapping("/{id}/heartbeat")
+    public Result<Void> heartbeat(@PathVariable String id,
+        @RequestParam String leaseId) {
+        buildTaskService.heartbeat(id, leaseId);
+        return ResultUtils.success();
     }
 
     /**

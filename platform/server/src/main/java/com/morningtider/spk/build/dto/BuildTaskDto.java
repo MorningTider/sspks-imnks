@@ -18,7 +18,8 @@ public record BuildTaskDto(String id,
     String recipeSha256,
     String failureStage,
     String pipelineRevisionId,
-    String packageVersion) {
+    String packageVersion,
+    Long heartbeatAt) {
     /**
      * 读取任务持久化字段。
      *
@@ -39,6 +40,7 @@ public record BuildTaskDto(String id,
             task.getRecipeSha256(),
             task.getFailureStage(),
             task.getPipelineRevisionId(),
-            task.getPackageVersion());
+            task.getPackageVersion(),
+            task.getHeartbeatAt());
     }
 }

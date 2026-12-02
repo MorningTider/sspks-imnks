@@ -38,4 +38,7 @@ public class BuildTaskDo {
 
     @TableField(exist = false)
     private String packageVersion;
+
+    @TableField(exist = false)
+    private Long heartbeatAt;
 }

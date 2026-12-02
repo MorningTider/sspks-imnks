@@ -183,10 +183,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     }
 
     @Override
+    @Transactional
     public BuildClaimDto claim(boolean platformPipeline,
         boolean spkVersionOverride,
         boolean upgradeHooks,
-        boolean httpsGit) {
+        boolean httpsGit,
+        boolean heartbeat) {
         long now = Instant.now().toEpochMilli();
         buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getState, "RUNNING")
@@ -212,13 +214,19 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             ? pipelineMapper.findTaskRevision(task.getId())
             : null;
         String lease = UUID.randomUUID().toString();
-        long until = now + Duration.ofMinutes(20).toMillis();
+        long hardUntil = now + Duration.ofMinutes(20).toMillis();
+        long until = heartbeat
+            ? now + Duration.ofSeconds(90).toMillis()
+            : hardUntil;
         int claimed = buildTaskMapper.claimQueued(task.getId(),
             lease,
             until,
             now);
         if (claimed == 0) {
             return null;
+        }
+        if (heartbeat) {
+            buildTaskMapper.startHeartbeat(task.getId(), lease, hardUntil);
         }
         task.setState("RUNNING");
         if (pipeline != null) {
@@ -232,6 +240,17 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             pipeline == null
                 ? null
                 : buildTaskMapper.findPackageVersion(task.getId()));
+    }
+
+    @Override
+    @Transactional
+    public void heartbeat(String id, String leaseId) {
+        long now = Instant.now().toEpochMilli();
+        long until = now + Duration.ofSeconds(90).toMillis();
+        if (buildTaskMapper.renewLease(id, leaseId, now, until) != 1) {
+            throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
+        }
+        buildTaskMapper.markHeartbeat(id, leaseId, now);
     }
 
     @Override

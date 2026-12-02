@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -35,7 +36,7 @@ class WorkerApiError(RuntimeError):
         }
 
 
-def request(password, route, fields=()):
+def request(password, route, fields=(), timeout=90):
     """Call the loopback API without exposing the credential in process arguments."""
     port = os.environ.get("SPK_WORKER_API_PORT", "8090")
     if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
@@ -48,7 +49,7 @@ def request(password, route, fields=()):
         "--silent",
         "--show-error",
         "--max-time",
-        "90",
+        str(timeout),
         "--config",
         "-",
         "--noproxy",
@@ -227,7 +228,7 @@ def run_task(password, workspace):
     """Claim a task only after the filesystem workspace is available."""
     supports_pipeline = all((INSTALL_DIR / name).is_file()
                             for name in ("build-application.sh", "package-spk.py"))
-    capabilities = ["httpsGit=true"]
+    capabilities = ["httpsGit=true", "heartbeat=true"]
     if supports_pipeline:
         capabilities.extend(("platformPipeline=true", "spkVersionOverride=true", "upgradeHooks=true"))
     claim = request(password, "/claim", capabilities)
@@ -238,6 +239,37 @@ def run_task(password, workspace):
     lease = claim["leaseId"]
     if not IDENTIFIER.fullmatch(task["id"]) or not IDENTIFIER.fullmatch(lease):
         raise ValueError("Invalid build task or lease identifier")
+    shutdown = threading.Event()
+    heartbeat = None
+    if claim.get("heartbeat"):
+        request(password, f"/{task['id']}/heartbeat", [f"leaseId={lease}"], timeout=8)
+        heartbeat = threading.Thread(
+            target=send_heartbeats, args=(password, task["id"], lease, shutdown), daemon=True,
+        )
+        heartbeat.start()
+    try:
+        run_claimed_task(password, workspace, claim, task, lease)
+    finally:
+        if heartbeat is not None:
+            shutdown.set()
+            heartbeat.join(timeout=9)
+
+
+def send_heartbeats(password, task_id, lease, shutdown):
+    """Keep the active attempt alive during subprocess and upload work."""
+    while not shutdown.wait(25):
+        try:
+            request(password, f"/{task_id}/heartbeat", [f"leaseId={lease}"], timeout=8)
+        except WorkerApiError as error:
+            if error.status == 409:
+                return
+            print(f"Build {task_id} heartbeat rejected (HTTP {error.status})", flush=True)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            print(f"Build {task_id} heartbeat transport failed", flush=True)
+
+
+def run_claimed_task(password, workspace, claim, task, lease):
+    """Build from the claimed inputs and report the outcome."""
     route = f"/{task['id']}/finish"
     fields = [f"leaseId={lease}"]
     stage = "claimed"

@@ -7,4 +7,5 @@ public record BuildClaimVo(BuildTaskVo task,
     String leaseId,
     long leaseUntil,
     BuildPipelineVo pipeline,
-    String packageVersion) {}
+    String packageVersion,
+    boolean heartbeat) {}

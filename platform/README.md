@@ -87,7 +87,7 @@ Worker 将指定提交归档后只读挂载到容器。任务关闭网络，限�
 
 Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配置 `SPK_WORKER_PASSWORD`，值为随机生成的 64 位小写十六进制字符串。账号固定为 `spk-worker`，配置留空时该账号不可用。公开 Nginx 路由仅暴露套件源与下载，Worker API 经本机回环地址访问，默认端口为 8090。预览或验收实例使用其他本机端口时，在 Worker 环境设置 `SPK_WORKER_API_PORT`。
 
-`POST /api/worker/builds/claim` 返回最早排队的任务与 20 分钟租约。 `POST /api/worker/builds/{id}/finish` 接收 `leaseId`，成功时附带 `file`，失败时省略文件。成功产物经过标准 SPK 上传检查并关联到任务。下一次领取会把过期运行任务标为超时。
+`POST /api/worker/builds/claim` 返回最早排队的任务。支持心跳的 Worker 使用 90 秒滚动租约，总执行窗口最长 20 分钟。旧 Worker 沿用原有 20 分钟租约。 `POST /api/worker/builds/{id}/finish` 接收 `leaseId`，成功时附带 `file`，失败时省略文件。成功产物经过标准 SPK 上传检查并关联到任务。下一次领取会把过期运行任务标为超时。
 
 ### 自动执行 Worker
 

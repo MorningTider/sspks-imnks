@@ -49,12 +49,22 @@ public interface BuildTaskService {
      * @param spkVersionOverride Worker 是否支持任务指定的 SPK 版本
      * @param upgradeHooks Worker 是否支持自定义升级脚本
      * @param httpsGit Worker 是否支持通用 HTTPS Git 拉取
+     * @param heartbeat Worker 是否支持短租约心跳
      * @return 构建任务及租约，队列为空时返回空
      */
     BuildClaimDto claim(boolean platformPipeline,
         boolean spkVersionOverride,
         boolean upgradeHooks,
-        boolean httpsGit);
+        boolean httpsGit,
+        boolean heartbeat);
+
+    /**
+     * 为支持心跳且仍有效的租约续期。
+     *
+     * @param id 任务标识
+     * @param leaseId 当前有效租约
+     */
+    void heartbeat(String id, String leaseId);
 
     /**
      * 读取有效租约允许用于拉取源码的凭证。

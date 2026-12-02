@@ -12,6 +12,7 @@ export interface BuildTask {
     image: string;
     state: BuildState;
     queuedAt: string;
+    heartbeatAt?: number | null;
     artifactId: string | null;
     recipeSha256: string | null;
     failureStage: string | null;

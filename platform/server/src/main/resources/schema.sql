@@ -307,3 +307,10 @@ CREATE TABLE IF NOT EXISTS spk_build_attempt_phases (
 );
 CREATE INDEX IF NOT EXISTS spk_build_attempt_phases_task
     ON spk_build_attempt_phases(task_id, finished_at DESC, attempt_id, position);
+
+CREATE TABLE IF NOT EXISTS spk_build_heartbeats (
+    task_id TEXT PRIMARY KEY,
+    lease_id TEXT NOT NULL,
+    hard_until INTEGER NOT NULL,
+    heartbeat_at INTEGER
+);

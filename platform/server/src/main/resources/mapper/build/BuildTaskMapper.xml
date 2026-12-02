@@ -38,11 +38,12 @@
                t.image,
                CASE WHEN t.state = 'RUNNING' AND t.lease_until &lt;= #{now}
                     THEN 'TIMED_OUT' ELSE t.state END AS state,
-               t.queued_at, t.artifact_id, f.failure_stage, p.pipeline_revision_id, v.package_version
+               t.queued_at, t.artifact_id, f.failure_stage, p.pipeline_revision_id, v.package_version, h.heartbeat_at
         FROM spk_build_tasks t
         LEFT JOIN spk_build_failures f ON f.task_id = t.id AND f.lease_id = t.lease_id
         LEFT JOIN spk_build_task_pipelines p ON p.task_id = t.id
         LEFT JOIN spk_build_task_package_versions v ON v.task_id = t.id
+        LEFT JOIN spk_build_heartbeats h ON h.task_id = t.id AND h.lease_id = t.lease_id
         ORDER BY t.queued_at DESC, t.id DESC
         LIMIT 50
     </select>
@@ -100,4 +101,23 @@
         JOIN spk_build_attempt_phases phase ON phase.attempt_id = recent.attempt_id
         ORDER BY recent.sequence DESC, phase.position ASC
     </select>
+    <insert id="startHeartbeat">
+        INSERT INTO spk_build_heartbeats (task_id, lease_id, hard_until)
+        VALUES (#{id}, #{lease}, #{hardUntil})
+        ON CONFLICT (task_id) DO UPDATE SET lease_id = excluded.lease_id,
+            hard_until = excluded.hard_until, heartbeat_at = NULL
+    </insert>
+    <update id="renewLease">
+        UPDATE spk_build_tasks SET lease_until = (
+            SELECT MIN(hard_until, #{until}) FROM spk_build_heartbeats WHERE task_id = #{id} AND lease_id = #{lease}
+        )
+        WHERE id = #{id} AND state = 'RUNNING' AND lease_id = #{lease} AND lease_until &gt; #{now}
+            AND EXISTS (
+                SELECT 1 FROM spk_build_heartbeats WHERE task_id = #{id}
+                    AND lease_id = #{lease} AND hard_until &gt; #{now}
+            )
+    </update>
+    <update id="markHeartbeat">
+        UPDATE spk_build_heartbeats SET heartbeat_at = #{now} WHERE task_id = #{id} AND lease_id = #{lease}
+    </update>
 </mapper>

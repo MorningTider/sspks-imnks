@@ -1086,7 +1086,9 @@ class DsmPublishingFlowTest {
         mvc.perform(post(workerPath + "/claim").with(httpBasic("admin", "local-test-password"))).andExpect(status().isUnauthorized());
         mvc.perform(get(path).with(httpBasic("spk-worker", workerPassword))).andExpect(status().isUnauthorized());
         MvcResult claimed = mvc
-            .perform(post(workerPath + "/claim").with(httpBasic("spk-worker", workerPassword)))
+            .perform(post(workerPath + "/claim")
+                    .param("heartbeat", "true")
+                    .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.task.id").value(firstId))
             .andExpect(jsonPath("$.data.task.state").value("RUNNING"))
@@ -1102,6 +1104,25 @@ class DsmPublishingFlowTest {
         mvc.perform(post(workerPath + "/claim").with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data").isEmpty());
+        String heartbeat = workerPath + "/" + firstId + "/heartbeat";
+        mvc.perform(post(heartbeat).param("leaseId", leaseId).session(session)).andExpect(status().isUnauthorized());
+        mvc.perform(post(heartbeat)
+                .param("leaseId", "invalid")
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isConflict());
+        long hardUntil = Instant.now().toEpochMilli() + 45000;
+        jdbcTemplate.update("UPDATE spk_build_heartbeats SET hard_until = ? WHERE task_id = ?",
+            hardUntil,
+            firstId);
+        mvc.perform(post(heartbeat)
+                .param("leaseId", leaseId)
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isOk());
+        assertEquals(hardUntil,
+            jdbcTemplate.queryForObject("SELECT lease_until FROM spk_build_tasks WHERE id = ?",
+                Long.class,
+                firstId));
+        assertNotNull(jdbcTemplate.queryForObject("SELECT heartbeat_at FROM spk_build_heartbeats WHERE task_id = ?",
+                Long.class,
+                firstId));
         String finish = workerPath + "/" + firstId + "/finish";
         mvc.perform(post(finish)
                 .param("leaseId", "invalid")
@@ -1139,6 +1160,9 @@ class DsmPublishingFlowTest {
             .andReturn();
         String artifactId = JsonPath.read(finished.getResponse().getContentAsString(),
             "$.data.artifactId");
+        mvc.perform(post(heartbeat)
+                .param("leaseId", leaseId)
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isConflict());
         String tracePath = path + "/" + firstId + "/phases";
         mvc.perform(get(tracePath)).andExpect(status().isUnauthorized());
         mvc.perform(get(tracePath).session(session))

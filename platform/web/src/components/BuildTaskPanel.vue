@@ -453,7 +453,18 @@ onMounted(refreshView);
                         </td>
                         <td>
                             {{ states[task.state]
-                            }}<small v-if="task.artifactId">已入库</small>
+                            }}<small
+                                v-if="
+                                    task.state === 'RUNNING' && task.heartbeatAt
+                                "
+                            >
+                                最近心跳
+                                {{
+                                    new Date(
+                                        task.heartbeatAt,
+                                    ).toLocaleTimeString()
+                                }} </small
+                            ><small v-if="task.artifactId">已入库</small>
                             <small
                                 v-if="
                                     task.failureStage &&
