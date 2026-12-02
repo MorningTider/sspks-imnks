@@ -185,3 +185,27 @@ export function importExternalMatrixPackage(
         },
     );
 }
+
+export interface ExternalSourceSync {
+    intervalMinutes: number;
+    nextCheck: number | null;
+    checkedAt: number | null;
+    outcome: "FIRST" | "UNCHANGED" | "CHANGED" | "FAILED" | null;
+    errorCode: string | null;
+    variantCount: number;
+    removedCount: number;
+}
+
+export function externalSourceSync(id: string, intervalMinutes?: number) {
+    const path = configurationsPath + "/" + encodeURIComponent(id) + "/sync";
+    return request<ExternalSourceSync>(
+        path,
+        intervalMinutes === undefined
+            ? undefined
+            : {
+                  method: "PUT",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ intervalMinutes }),
+              },
+    );
+}

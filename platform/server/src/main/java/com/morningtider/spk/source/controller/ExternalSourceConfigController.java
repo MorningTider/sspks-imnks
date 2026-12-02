@@ -8,12 +8,16 @@ import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
 import com.morningtider.spk.source.dto.ExternalMatrixSelectionDto;
 import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import com.morningtider.spk.source.dto.ExternalSourceConfigDto;
+import com.morningtider.spk.source.dto.ExternalSourceSyncDto;
 import com.morningtider.spk.source.service.ExternalSourceConfigService;
+import com.morningtider.spk.source.service.ExternalSourceSyncService;
 import com.morningtider.spk.source.vo.ExternalCatalogMatrixVo;
 import com.morningtider.spk.source.vo.ExternalMatrixImportRequest;
 import com.morningtider.spk.source.vo.ExternalPackageVo;
 import com.morningtider.spk.source.vo.ExternalSourceConfigRequest;
 import com.morningtider.spk.source.vo.ExternalSourceConfigVo;
+import com.morningtider.spk.source.vo.ExternalSourceSyncRequest;
+import com.morningtider.spk.source.vo.ExternalSourceSyncVo;
 import jakarta.annotation.Resource;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -34,6 +38,9 @@ public class ExternalSourceConfigController {
 
     @Resource
     private ExternalSourceConfigService configs;
+
+    @Resource
+    private ExternalSourceSyncService sync;
 
     /**
      * 查询已保存的套件源配置。
@@ -181,6 +188,40 @@ public class ExternalSourceConfigController {
         return ResultUtils.success(SpkArtifactVo.from(configs.importMatrixSelection(id,
                     selection,
                     request.redistributionConfirmed())));
+    }
+
+    /**
+     * 查看第三方源的定时发现计划和最近结果。
+     *
+     * @param id 套件源标识
+     * @return 发现状态
+     */
+    @GetMapping("/{id}/sync")
+    public Result<ExternalSourceSyncVo> syncState(@PathVariable String id) {
+        return ResultUtils.success(toSyncVo(sync.state(id)));
+    }
+
+    /**
+     * 保存第三方源的定时发现间隔。
+     *
+     * @param id 套件源标识
+     * @param request 发现间隔配置
+     * @return 更新后的状态
+     */
+    @PutMapping("/{id}/sync")
+    public Result<ExternalSourceSyncVo> configureSync(@PathVariable String id,
+        @RequestBody ExternalSourceSyncRequest request) {
+        return ResultUtils.success(toSyncVo(sync.configure(id, request.intervalMinutes())));
+    }
+
+    private ExternalSourceSyncVo toSyncVo(ExternalSourceSyncDto dto) {
+        return new ExternalSourceSyncVo(dto.intervalMinutes(),
+            dto.nextCheck(),
+            dto.checkedAt(),
+            dto.outcome(),
+            dto.errorCode(),
+            dto.variantCount(),
+            dto.removedCount());
     }
 
     private List<ExternalCatalogTargetDto> toTargets(List<ExternalCatalogMatrixVo.Target> targets) {

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.source.mapper.ExternalSourceSyncMapper">
+    <select id="find" resultType="com.morningtider.spk.source.entity.ExternalSourceSyncDo">
+        SELECT * FROM spk_external_source_sync WHERE source_id = #{id}
+    </select>
+    <select id="due" resultType="com.morningtider.spk.source.entity.ExternalSourceSyncDo">
+        SELECT * FROM spk_external_source_sync
+        WHERE interval_minutes > 0 AND next_check &lt;= #{now}
+        ORDER BY next_check, source_id
+        LIMIT 10
+    </select>
+    <insert id="configure">
+        INSERT INTO spk_external_source_sync (source_id, interval_minutes, next_check)
+        VALUES (#{id}, #{minutes}, #{now})
+        ON CONFLICT (source_id) DO UPDATE SET interval_minutes = excluded.interval_minutes,
+            next_check = excluded.next_check, claim_id = NULL
+    </insert>
+    <update id="claim">
+        UPDATE spk_external_source_sync
+        SET claim_id = #{claimId}, next_check = #{now} + interval_minutes * 60000
+        WHERE source_id = #{id} AND interval_minutes > 0 AND next_check &lt;= #{now}
+    </update>
+    <update id="finish">
+        UPDATE spk_external_source_sync
+        SET checked_at = #{state.checkedAt}, outcome = #{state.outcome}, error_code = #{state.errorCode},
+            variant_count = #{state.variantCount}, removed_count = #{state.removedCount},
+            fingerprints = #{state.fingerprints}, claim_id = NULL
+        WHERE source_id = #{state.sourceId} AND claim_id = #{claimId}
+    </update>
+</mapper>

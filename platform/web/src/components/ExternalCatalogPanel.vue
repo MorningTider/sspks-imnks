@@ -9,6 +9,8 @@ import {
     fetchSavedExternalCatalog,
     importSavedExternalPackage,
     importExternalMatrixPackage,
+    externalSourceSync,
+    type ExternalSourceSync,
     queryExternalCatalogMatrix,
     loadExternalCatalogMatrix,
     saveExternalCatalogMatrix,
@@ -101,13 +103,74 @@ async function importMatrixSelection() {
     }
 }
 
+const syncState = ref<ExternalSourceSync>();
+const syncInterval = ref<number | "">(0);
+const syncError = ref("");
+const syncNotice = ref("");
+const syncLabels = {
+    FIRST: "首次发现",
+    UNCHANGED: "目录无变化",
+    CHANGED: "目录已变化",
+    FAILED: "发现失败",
+};
+const syncErrors: Record<string, string> = {
+    "0060005": "远程目录不可用",
+    "0060011": "凭证密钥不可用",
+    "0060012": "套件源拒绝访问，请检查凭证",
+    "0060017": "套件源已限流",
+};
+
+async function loadSync(interval?: number) {
+    const id = selectedConfiguration.value;
+    syncError.value = "";
+    syncNotice.value = "";
+    if (!id) return;
+    try {
+        syncState.value = (await externalSourceSync(id, interval)) ?? undefined;
+        syncInterval.value = syncState.value?.intervalMinutes ?? 0;
+        if (interval !== undefined) syncNotice.value = "发现计划已保存。";
+    } catch (failure) {
+        syncError.value =
+            failure instanceof Error
+                ? failure.message
+                : "无法读取或保存发现计划。";
+    }
+}
+
+async function saveSync() {
+    if (busy.value || importing.value || syncInterval.value === "") return;
+    busy.value = true;
+    try {
+        await loadSync(syncInterval.value);
+    } finally {
+        busy.value = false;
+    }
+}
+
+async function refreshSync() {
+    if (busy.value || importing.value) return;
+    busy.value = true;
+    try {
+        await loadSync();
+    } finally {
+        busy.value = false;
+    }
+}
+
 async function restoreMatrix() {
     resetMatrix();
+    syncState.value = undefined;
+    syncInterval.value = 0;
+    syncNotice.value = "";
+    syncError.value = "";
     const id = selectedConfiguration.value;
     if (!id) return;
     busy.value = true;
     try {
-        const saved = await loadExternalCatalogMatrix(id);
+        const [saved] = await Promise.all([
+            loadExternalCatalogMatrix(id),
+            loadSync(),
+        ]);
         if (saved) matrixTargets.value = saved;
     } catch (failure) {
         matrixError.value =
@@ -455,6 +518,54 @@ async function importPackage(remote: boolean) {
         </p>
     </form>
     <details v-if="selectedConfiguration" class="card">
+        <summary>定时发现</summary>
+        <form class="sync-plan" @submit.prevent="saveSync">
+            <label class="catalog-picker">
+                发现间隔（分钟）
+                <input
+                    v-model.number="syncInterval"
+                    type="number"
+                    min="0"
+                    max="10080"
+                    required
+                    :disabled="busy || importing"
+                />
+            </label>
+            <p>填 0 停用，启用时至少 5 分钟。定时发现只检查目录变化。</p>
+            <div class="row-actions">
+                <button type="submit" :disabled="busy || importing">
+                    保存发现计划
+                </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="busy || importing"
+                    @click="refreshSync"
+                >
+                    刷新状态
+                </button>
+            </div>
+        </form>
+        <p v-if="syncNotice" role="status">{{ syncNotice }}</p>
+        <p v-if="syncError" role="alert" class="error">{{ syncError }}</p>
+        <p v-if="syncState?.outcome">
+            {{ syncLabels[syncState.outcome] }} · 上次成功目录
+            {{ syncState.variantCount }} 个变体
+            <template v-if="syncState.errorCode">
+                ·
+                {{
+                    syncErrors[syncState.errorCode] ?? syncState.errorCode
+                }}</template
+            >
+            <template v-else-if="syncState.removedCount">
+                · 减少 {{ syncState.removedCount }} 个变体</template
+            >
+        </p>
+        <p v-if="syncState?.checkedAt">
+            上次检查 {{ new Date(syncState.checkedAt).toLocaleString() }}
+        </p>
+    </details>
+    <details v-if="selectedConfiguration" class="card">
         <summary>按 DSM 目标矩阵预览</summary>
         <form @submit.prevent="queryMatrix">
             <fieldset
@@ -728,6 +839,12 @@ async function importPackage(remote: boolean) {
 </template>
 
 <style scoped>
+.sync-plan {
+    margin-top: 12px;
+}
+.sync-plan .catalog-picker {
+    max-width: 16rem;
+}
 .matrix-import {
     margin-top: 16px;
 }

@@ -210,3 +210,16 @@ CREATE TABLE IF NOT EXISTS spk_external_source_matrices (
     source_id TEXT PRIMARY KEY REFERENCES spk_external_sources(id) ON DELETE CASCADE,
     targets_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS spk_external_source_sync (
+    source_id TEXT PRIMARY KEY REFERENCES spk_external_sources(id) ON DELETE CASCADE,
+    interval_minutes INTEGER NOT NULL,
+    next_check INTEGER NOT NULL,
+    claim_id TEXT,
+    checked_at INTEGER,
+    outcome TEXT,
+    error_code TEXT,
+    variant_count INTEGER NOT NULL DEFAULT 0,
+    removed_count INTEGER NOT NULL DEFAULT 0,
+    fingerprints TEXT
+);

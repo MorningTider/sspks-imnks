@@ -61,7 +61,10 @@ public enum ExternalSourceErrorCode implements ServiceCode {
         "请先为套件源保存目录令牌"),
     EXTERNAL_SOURCE_RATE_LIMITED("0060017",
         HttpStatus.TOO_MANY_REQUESTS,
-        "第三方套件源请求过于频繁，请稍后重试");
+        "第三方套件源请求过于频繁，请稍后重试"),
+    EXTERNAL_SYNC_INTERVAL_INVALID("0060018",
+        HttpStatus.BAD_REQUEST,
+        "发现间隔须为 0 或 5 至 10080 分钟");
 
     private final String code;
     private final HttpStatus status;
