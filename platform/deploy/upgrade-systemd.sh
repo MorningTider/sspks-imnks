@@ -27,7 +27,10 @@ worker_update=false
 mkdir "$incoming"
 tar -xzf "$release_archive" -C "$incoming"
 required_files=(platform.jar web.tar.gz revision)
-if [[ -e "$incoming/build-worker.py" || -e "$incoming/build-spk.sh" ]]; then
+if [[ -e "$incoming/build-application.sh" || -e "$incoming/package-spk.py" ]]; then
+    worker_files+=(build-application.sh package-spk.py)
+fi
+if [[ -e "$incoming/build-worker.py" || -e "$incoming/build-spk.sh" || ${#worker_files[@]} -eq 4 ]]; then
     required_files+=("${worker_files[@]}")
     worker_update=true
 fi
@@ -46,6 +49,10 @@ fi
     if [[ "$worker_update" == true ]]; then
         python3 -c 'import ast, pathlib; ast.parse(pathlib.Path("build-worker.py").read_text())'
         bash -n build-spk.sh
+        if [[ -f build-application.sh ]]; then
+            bash -n build-application.sh
+            python3 -c 'import ast, pathlib; ast.parse(pathlib.Path("package-spk.py").read_text())'
+        fi
     fi
 )
 

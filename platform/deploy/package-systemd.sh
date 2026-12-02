@@ -25,11 +25,14 @@ mvn -f "$platform_dir/server/pom.xml" package
 )
 
 cp "$platform_dir/server/target/spk-platform-0.1.0-SNAPSHOT.jar" "$release_dir/platform.jar"
-cp "$platform_dir/deploy/"{build-worker.py,build-spk.sh} "$release_dir/"
+worker_files=(build-worker.py build-spk.sh build-application.sh package-spk.py)
+for file in "${worker_files[@]}"; do
+    cp "$platform_dir/deploy/$file" "$release_dir/"
+done
 tar -czf "$release_dir/web.tar.gz" -C "$platform_dir/web/dist" .
 printf '%s\n' "$revision" > "$release_dir/revision"
 
-release_files=(platform.jar web.tar.gz revision build-worker.py build-spk.sh)
+release_files=(platform.jar web.tar.gz revision "${worker_files[@]}")
 archive="sspks-systemd-${revision:0:12}.tar.gz"
 (
     cd "$release_dir"
