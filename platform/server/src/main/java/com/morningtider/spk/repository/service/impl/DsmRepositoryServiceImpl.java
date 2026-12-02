@@ -45,26 +45,12 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         String baseUrl,
         String language) {
         Map<String, Candidate> latest = new LinkedHashMap<>();
-        List<BigInteger> target = dsmParts(firmware);
-        for (SpkArtifactDto artifact : packages.list(true)) {
-            try {
-                Path file = packages.file(artifact.getId());
-                DsmArtifactIndex.Entry index = artifactIndex.read(file,
-                    artifact.getSha256());
-                Map<String, String> info = index.info();
-                if (!compatible(info, target) ||
-                    !artifact.getVersion().matches(PACKAGE_VERSION)) {
-                    continue;
-                }
-                Candidate candidate = new Candidate(artifact, index);
+        for (Candidate candidate : findCompatible(firmware)) {
+            SpkArtifactDto artifact = candidate.artifact();
+            if (artifact.getVersion().matches(PACKAGE_VERSION)) {
                 latest.merge(artifact.getPackageId(),
                     candidate,
                     this::latestVersion);
-            } catch (ServiceException exception) {
-                if (exception.getStatus().value() != 404) throw exception;
-                // 套件可能已被管理员撤回。
-            } catch (IOException exception) {
-                // 文件无法读取时不向 DSM 提供该条目。
             }
         }
 
@@ -73,6 +59,39 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
             result.add(toPackage(candidate, baseUrl, language));
         }
         return new DsmRepositoryVo(result);
+    }
+
+    @Override
+    public List<SpkArtifactDto> listCompatible(String firmware) {
+        return findCompatible(firmware)
+            .stream()
+            .map(Candidate::artifact)
+            .toList();
+    }
+
+    private List<Candidate> findCompatible(String firmware) {
+        List<BigInteger> target = firmware.isBlank()
+            ? List.of()
+            : dsmParts(firmware);
+        List<Candidate> matches = new ArrayList<>();
+        for (SpkArtifactDto artifact : packages.list(true)) {
+            try {
+                Path file = packages.file(artifact.getId());
+                DsmArtifactIndex.Entry index = artifactIndex.read(file,
+                    artifact.getSha256());
+                if (compatible(index.info(), target)) {
+                    matches.add(new Candidate(artifact, index));
+                }
+            } catch (ServiceException exception) {
+                if (exception.getStatus().value() != 404) {
+                    throw exception;
+                }
+                // 套件可能已被管理员撤回。
+            } catch (IOException exception) {
+                // 无法核验兼容声明时跳过该安装包。
+            }
+        }
+        return matches;
     }
 
     private boolean compatible(Map<String, String> info,
@@ -87,10 +106,12 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
                     "x86_64".equalsIgnoreCase(arch)) &&
             min.matches(DSM_VERSION) &&
             compare(dsmParts(min), dsmParts("7.0-40000")) >= 0 &&
-            compare(target, dsmParts(min)) >= 0 &&
+            (target.isEmpty() || compare(target, dsmParts(min)) >= 0) &&
             (max.isBlank() ||
                 (max.matches(DSM_VERSION) &&
-                    compare(target, dsmParts(max)) <= 0)) &&
+                    compare(dsmParts(max), dsmParts(min)) >= 0 &&
+                    (target.isEmpty() ||
+                        compare(target, dsmParts(max)) <= 0))) &&
             (models.isBlank() || containsModel(models)) &&
             !containsModel(excluded));
     }

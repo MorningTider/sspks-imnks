@@ -1,8 +1,12 @@
 package com.morningtider.spk.repository.controller;
 
+import com.morningtider.spk.artifact.vo.SpkArtifactVo;
+import com.morningtider.spk.common.util.ResultUtils;
+import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
 import com.morningtider.spk.repository.vo.DsmRepositoryVo;
 import jakarta.annotation.Resource;
+import jakarta.validation.constraints.Pattern;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -10,7 +14,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * DS920+ 套件中心查询入口。
+ * DS920+ 套件中心及网页兼容目录查询入口。
  */
 @RestController
 public class DsmRepositoryController {
@@ -50,5 +54,20 @@ public class DsmRepositoryController {
             return new DsmRepositoryVo(List.of());
         }
         return repositoryService.catalog(major + "." + minor + "-" + build, baseUrl, language);
+    }
+
+    /**
+     * 查询网页目录中符合 DS920+ 兼容声明的已发布套件。
+     *
+     * @param firmware 可选的 DSM 7 版本，格式为主版本.次版本-构建号
+     * @return 符合条件的已发布套件版本
+     */
+    @GetMapping("/api/public/packages/ds920-plus")
+    public Result<List<SpkArtifactVo>> compatiblePackages(@RequestParam(defaultValue = "") @Pattern(regexp = "(?:7[.][0-9]{1,3}-[0-9]{1,10})?") String firmware) {
+        return ResultUtils.success(repositoryService
+                .listCompatible(firmware)
+                .stream()
+                .map(SpkArtifactVo::from)
+                .toList());
     }
 }

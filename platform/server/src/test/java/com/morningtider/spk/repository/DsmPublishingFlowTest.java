@@ -151,6 +151,11 @@ class DsmPublishingFlowTest {
                 .cookie(writeToken)
                 .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isOk());
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].link").value("https://spk.example" + download));
+        String compatibleCatalog = "/api/public/packages/ds920-plus";
+        mvc.perform(get(compatibleCatalog)).andExpect(jsonPath("$.data[0].id").value(id));
+        mvc.perform(get(compatibleCatalog).param("firmware", "7.2-72806")).andExpect(jsonPath("$.data[0].id").value(id));
+        mvc.perform(get(compatibleCatalog).param("firmware", "7.0-39999")).andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(get(compatibleCatalog).param("firmware", "invalid")).andExpect(status().isBadRequest());
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].thumbnail[0]").value("https://spk.example/downloads/" + id + "/icon.png"));
         mvc.perform(dsmQuery().param("language", "CHS"))
             .andExpect(jsonPath("$.packages[0].dname").value("验收套件"))

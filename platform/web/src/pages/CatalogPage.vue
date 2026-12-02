@@ -12,6 +12,8 @@ interface CatalogArtifact {
 
 const artifacts = ref<CatalogArtifact[]>([]);
 const query = ref("");
+const model = ref("");
+const firmware = ref("");
 const loading = ref(true);
 const error = ref("");
 const missingIcons = ref(new Set<string>());
@@ -44,8 +46,15 @@ async function loadCatalog() {
     loading.value = true;
     error.value = "";
     try {
-        artifacts.value =
-            (await request<CatalogArtifact[]>("/api/public/packages")) ?? [];
+        const compatible = model.value === "ds920-plus";
+        const params = new URLSearchParams();
+        if (compatible && firmware.value.trim()) {
+            params.set("firmware", firmware.value.trim());
+        }
+        const path = compatible
+            ? "/api/public/packages/ds920-plus?" + params.toString()
+            : "/api/public/packages";
+        artifacts.value = (await request<CatalogArtifact[]>(path)) ?? [];
     } catch (failure) {
         error.value =
             failure instanceof Error ? failure.message : "无法加载套件目录";
@@ -73,13 +82,37 @@ onMounted(loadCatalog);
             />
         </label>
 
+        <form class="device-filter" @submit.prevent="loadCatalog">
+            <label>
+                群晖机型
+                <select v-model="model" :disabled="loading">
+                    <option value="">全部</option>
+                    <option value="ds920-plus">DS920+</option>
+                </select>
+            </label>
+            <label v-if="model">
+                DSM 版本（可选）
+                <input
+                    v-model.trim="firmware"
+                    :disabled="loading"
+                    pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
+                    placeholder="如 7.2-72806"
+                />
+            </label>
+            <button type="submit" :disabled="loading">应用筛选</button>
+        </form>
+
         <div v-if="loading" role="status">正在加载套件…</div>
         <div v-else-if="error" class="error" role="alert">
             {{ error }}
             <button type="button" @click="loadCatalog">重试</button>
         </div>
         <p v-else-if="!packages.size" class="empty">
-            {{ query.trim() ? "没有匹配的套件。" : "暂无已发布的套件。" }}
+            {{
+                query.trim() || model
+                    ? "没有匹配的套件。"
+                    : "暂无已发布的套件。"
+            }}
         </p>
         <section
             v-for="[packageId, versions] in packages"
@@ -158,6 +191,19 @@ onMounted(loadCatalog);
     gap: 8px;
     margin-bottom: 24px;
 }
+.device-filter {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 12px;
+    margin-bottom: 24px;
+}
+.device-filter label {
+    display: grid;
+    gap: 8px;
+}
+.device-filter input,
+.device-filter select,
 .catalog-search input {
     width: 100%;
     padding: 12px;
