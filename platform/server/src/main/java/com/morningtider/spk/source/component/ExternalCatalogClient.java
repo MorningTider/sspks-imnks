@@ -3,6 +3,7 @@ package com.morningtider.spk.source.component;
 import com.morningtider.spk.source.exception.ExternalSourceErrorCode;
 import com.morningtider.spk.source.exception.ExternalSourceException;
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -10,6 +11,7 @@ import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Locale;
@@ -26,6 +28,7 @@ public class ExternalCatalogClient {
 
     private static final int MAX_BYTES = 2 * 1024 * 1024;
     private static final long MAX_PACKAGE_BYTES = 1024L * 1024 * 1024;
+    private static final int PACKAGE_ATTEMPTS = 3;
     private static final Duration PACKAGE_DEADLINE = Duration.ofMinutes(10);
     private static final Duration DEADLINE = Duration.ofSeconds(15);
 
@@ -69,10 +72,17 @@ public class ExternalCatalogClient {
         if (limit <= 0 || limit > MAX_PACKAGE_BYTES) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_MISMATCH);
         }
-        try {
-            downloadBody(uri, target, limit);
-        } catch (IOException exception) {
-            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_UNAVAILABLE, exception);
+        long started = System.nanoTime();
+        for (int attempt = 1; attempt <= PACKAGE_ATTEMPTS; attempt++) {
+            try {
+                long offset = expectedSize == null ? 0 : Files.size(target);
+                downloadBody(uri, target, offset < limit ? offset : 0, limit, expectedSize, started);
+                return;
+            } catch (IOException exception) {
+                if (attempt == PACKAGE_ATTEMPTS || System.nanoTime() - started > PACKAGE_DEADLINE.toNanos()) {
+                    throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_UNAVAILABLE, exception);
+                }
+            }
         }
     }
 
@@ -91,8 +101,7 @@ public class ExternalCatalogClient {
         }
     }
 
-    private HttpURLConnection connect(URI uri,
-        String mediaType) throws IOException {
+    HttpURLConnection connect(URI uri, String mediaType) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) uri
             .toURL()
             .openConnection();
@@ -106,18 +115,33 @@ public class ExternalCatalogClient {
     // prettier-ignore
     private void downloadBody(URI uri
             , Path target
-            , long limit) throws IOException {
+            , long offset
+            , long limit
+            , Long expectedSize
+            , long started) throws IOException {
         HttpURLConnection connection = connect(uri, "application/octet-stream");
-        long started = System.nanoTime();
+        connection.setRequestProperty("Accept-Encoding", "identity");
+        if (offset > 0) {
+            connection.setRequestProperty("Range", "bytes=" + offset + "-");
+        }
         try {
-            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK ||
-                connection.getContentLengthLong() > limit) {
+            int status = connection.getResponseCode();
+            if (status == HttpURLConnection.HTTP_OK) {
+                offset = 0;
+            } else if (status != HttpURLConnection.HTTP_PARTIAL || offset == 0 ||
+                    !("bytes " + offset + "-" + (limit - 1) + "/" + limit).equals(connection.getHeaderField("Content-Range"))) {
+                throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_UNAVAILABLE);
+            }
+            long responseLength = connection.getContentLengthLong();
+            if (responseLength > limit - offset ||
+                    (expectedSize != null && responseLength >= 0 && responseLength != limit - offset)) {
                 throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_UNAVAILABLE);
             }
             try (InputStream body = connection.getInputStream();
-                    OutputStream file = Files.newOutputStream(target)) {
+                    OutputStream file = Files.newOutputStream(target, StandardOpenOption.WRITE,
+                        offset == 0 ? StandardOpenOption.TRUNCATE_EXISTING : StandardOpenOption.APPEND)) {
                 byte[] buffer = new byte[65536];
-                long received = 0L;
+                long received = offset;
                 int read;
                 while ((read = body.read(buffer)) != -1) {
                     received += read;
@@ -125,6 +149,10 @@ public class ExternalCatalogClient {
                         throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_UNAVAILABLE);
                     }
                     file.write(buffer, 0, read);
+                }
+                if ((expectedSize != null && received != expectedSize) ||
+                        (responseLength >= 0 && received - offset != responseLength)) {
+                    throw new EOFException("Incomplete SPK response");
                 }
             }
         } finally {
