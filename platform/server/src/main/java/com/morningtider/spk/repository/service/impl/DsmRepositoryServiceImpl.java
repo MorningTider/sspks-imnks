@@ -46,12 +46,9 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         String language) {
         Map<String, Candidate> latest = new LinkedHashMap<>();
         for (Candidate candidate : findCompatible(firmware)) {
-            SpkArtifactDto artifact = candidate.artifact();
-            if (artifact.getVersion().matches(PACKAGE_VERSION)) {
-                latest.merge(artifact.getPackageId(),
-                    candidate,
-                    this::latestVersion);
-            }
+            latest.merge(candidate.artifact().getPackageId(),
+                candidate,
+                this::latestVersion);
         }
 
         List<DsmPackageVo> result = new ArrayList<>();
@@ -75,6 +72,9 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
             : dsmParts(firmware);
         List<Candidate> matches = new ArrayList<>();
         for (SpkArtifactDto artifact : packages.list(true)) {
+            if (!artifact.getVersion().matches(PACKAGE_VERSION)) {
+                continue;
+            }
             try {
                 Path file = packages.file(artifact.getId());
                 DsmArtifactIndex.Entry index = artifactIndex.read(file,

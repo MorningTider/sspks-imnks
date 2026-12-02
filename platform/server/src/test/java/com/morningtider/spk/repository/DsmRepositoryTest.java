@@ -85,6 +85,21 @@ class DsmRepositoryTest {
     }
 
     @Test
+    void webCompatibilityFilterUsesTheSameVersionRulesAsDsm() throws Exception {
+        SpkArtifactDto invalid = artifact("invalid", "v2.0-1", "7.0-40000");
+        SpkArtifactDto previous = artifact("previous", "1.0-1", "7.0-40000");
+        SpkArtifactDto update = artifact("update", "1.0-2", "7.0-40000");
+
+        mvc(store(List.of(invalid, previous, update)))
+            .perform(get("/api/public/packages/ds920-plus").param("firmware",
+                    "7.2-69057"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(2))
+            .andExpect(jsonPath("$.data[0].id").value("previous"))
+            .andExpect(jsonPath("$.data[1].id").value("update"));
+    }
+
+    @Test
     void returnsEmptyDirectoryForOtherModels() throws Exception {
         mvc(store(List.of()))
             .perform(get("/repository")
