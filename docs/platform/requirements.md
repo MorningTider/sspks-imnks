@@ -88,7 +88,7 @@ AI 不持有生产发布密钥，不直接执行任意主机命令。自动修�
 
 以 decisions-and-open-items.md 为最新范围。首期仅 DS920+，多架构后置；DSM 完整版本待确认。平台跟踪用户配置仓库的分支提交 SHA 或新 Tag，固定提交后按已有配方构建。Tag 移动、分支回退不自动覆盖发布；同版重建分配递增修订号。BookOrbit 本地完成定制合并和测试后推送，首期上传成品，后续接入既有构建脚本，不从官方上游自动合并。项目测试、SPK 检查、实机验证分别记录，生产 NAS 不默认试装。
 
-平台采用 JDK 21、Maven；支持 SQLite/MySQL/PostgreSQL，默认 SQLite，跨库数据需迁移。BookOrbit 本身仍依赖 PostgreSQL。已验证配方的自动构建无需 AI，陌生项目智能适配后置。
+平台采用 JDK 21、Maven，首期仅适配 SQLite。后续需求「适配多数据源」覆盖 PostgreSQL、MySQL、数据库迁移及验收。BookOrbit 本身仍依赖 PostgreSQL。已验证配方的自动构建无需 AI，陌生项目智能适配后置。
 
 ## 仓库配置页面与检测优先级
 

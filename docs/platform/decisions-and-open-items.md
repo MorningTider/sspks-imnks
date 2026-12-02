@@ -9,7 +9,7 @@
 | 定位 | 面向群晖 SPK 的 CI/CD、产物管理及第三方套件源 |
 | 开发入口 | 在本仓库开发，功能清单先评审，当前分支仅文档 |
 | 技术 | Java Spring Boot + Vue 3；JDK 21、Maven 使用本地现有工具 |
-| 数据库 | SQLite、MySQL、PG 可配置，首期部署默认 SQLite，保留三库连接配置。MySQL 实例验收及跨库迁移安排在后续阶段 |
+| 数据库 | 首期仅适配 SQLite。后续需求「适配多数据源」覆盖 PostgreSQL、MySQL、迁移与验收。 |
 | 部署 | Linux Docker Compose，同一服务器运行平台与 Docker Worker |
 | 初始机器 | 已购腾讯云 4 核 4 GB、40 GB SSD；构建并发 1，镜像和缓存计入磁盘预算 |
 | 构建方式 | 一次性隔离容器，资源限额；构建使用 Docker 不表示 SPK 运行依赖 Docker |

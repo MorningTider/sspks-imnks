@@ -4,7 +4,7 @@
 
 ## 1. 技术与部署
 
-后端 Java Spring Boot，前端 Vue 3 + TypeScript，数据库可配置 SQLite/MySQL/PostgreSQL，默认 SQLite。首期模块化单体，不引入 Redis、Kubernetes 或独立消息中间件；数据库持久化任务与定时计划，本地文件保存产物，存储接口保留对象存储扩展。
+后端 Java Spring Boot，前端 Vue 3 + TypeScript，首期使用 SQLite。首期模块化单体，不引入 Redis、Kubernetes 或独立消息中间件；数据库持久化任务与定时计划，本地文件保存产物，存储接口保留对象存储扩展。
 
 默认同一服务器部署 Nginx、API、数据库和 Worker。构建在 Docker 容器中执行；默认并发 1。初始可将后台 JVM 最大堆设为约 512 MB、构建容器内存上限约 2 GB/CPU 2 核，其余留给数据库、系统和文件缓存；这些只是待实测的初值，按任务配置。内存不足的项目拒绝调度或要求其他节点，不承诺全部源码可在 4 GB 机器构建。
 
@@ -12,7 +12,7 @@
 flowchart TD
     UI[Vue 管理后台] --> API[Spring Boot API]
     WEB[公开下载站 / DSM] --> API
-    API --> DB[(SQLite / MySQL / PostgreSQL)]
+    API --> DB[(SQLite)]
     API --> STORE[SPK / 日志 / 配方存储]
     API --> MODEL[可配置模型 API]
     DB --> WORKER[本机或远程 Worker]
@@ -93,7 +93,7 @@ AI 读取经过筛选的仓库文档、构建文件和日志。仓库内容视�
 
 ## 8. 评审决策
 
-建议确认：Java + Vue、PostgreSQL、单管理员、默认同机构建、构建并发 1、人工审核发布、原生优先。开发分阶段推进，首期不追求所有语言自动适配。功能开发另建实施分支，本分支仅用于需求与设计评审。
+建议确认：Java + Vue、SQLite、单管理员、默认同机构建、构建并发 1、人工审核发布、原生优先。开发分阶段推进，首期不追求所有语言自动适配。功能开发另建实施分支，本分支仅用于需求与设计评审。
 
 ## 9. 第三方源导入设计
 
@@ -113,7 +113,7 @@ AI 读取经过筛选的仓库文档、构建文件和日志。仓库内容视�
 
 ## 最新架构修订
 
-JDK 21 + Maven，Linux 使用 Docker Compose 部署 Nginx、API、Worker 以及可选数据库服务。SQLite 使用持久目录，默认单 API 实例；三库分别维护迁移和验证任务领取事务语义，不依赖 PG 专属锁或 JSON 语法。切库需要导出、导入及完整性验证。
+JDK 21 + Maven，Linux 使用 Docker Compose 部署 Nginx、API 和 Worker。SQLite 使用持久目录，默认单 API 实例。后续「适配多数据源」需求负责 PostgreSQL、MySQL 的数据库迁移、任务领取事务验证和切库完整性检查。
 
 仅构建 DS920+ 单目标，保留目标配置扩展，不实现首期多架构调度。已有配方流水线：检测分支 SHA/Tag、固定提交、测试编译、打包、检查、审核发布。配方和源码都版本化；首次脚本及脚本变更审核，私有仓库凭证只读且临时注入。
 
