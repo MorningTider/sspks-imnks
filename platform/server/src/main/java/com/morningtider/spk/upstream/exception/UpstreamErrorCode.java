@@ -43,7 +43,10 @@ public enum UpstreamErrorCode implements ServiceCode {
         "发行附件大小或 SHA-256 与上游声明不符"),
     UPSTREAM_INTERVAL_INVALID("0030011",
         HttpStatus.BAD_REQUEST,
-        "项目检测间隔须在 0 至 10080 分钟之间");
+        "项目检测间隔须在 0 至 10080 分钟之间"),
+    UPSTREAM_TAG_SCAN_LIMIT("0030012",
+        HttpStatus.BAD_GATEWAY,
+        "仓库 Tag 数量超过自动检测上限，请使用指定 Tag");
 
     private final String code;
     private final HttpStatus status;

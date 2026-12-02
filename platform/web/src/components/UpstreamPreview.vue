@@ -334,15 +334,25 @@ onMounted(loadProjects);
                 <select v-model="source">
                     <option value="RELEASE">正式 Release</option>
                     <option value="TAG">指定 Tag</option>
+                    <option value="LATEST_TAG">自动发现最高稳定 Tag</option>
                     <option value="BRANCH">指定分支</option>
                     <option value="FALLBACK">Release → Tag → 分支</option>
                 </select>
             </label>
             <label v-if="source !== 'RELEASE'">
-                {{ source === "BRANCH" ? "分支名称" : "Tag 名称" }}
+                {{
+                    source === "BRANCH"
+                        ? "分支名称"
+                        : source === "LATEST_TAG"
+                          ? "Tag 前缀（可选）"
+                          : "Tag 名称"
+                }}
                 <input
                     v-model="gitRef"
-                    :required="source !== 'FALLBACK' || !fallbackBranch.trim()"
+                    :required="
+                        source !== 'LATEST_TAG' &&
+                        (source !== 'FALLBACK' || !fallbackBranch.trim())
+                    "
                     maxlength="255"
                 />
             </label>

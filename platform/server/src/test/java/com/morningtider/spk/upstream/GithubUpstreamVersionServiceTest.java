@@ -12,6 +12,7 @@ import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
+import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -79,6 +80,45 @@ class GithubUpstreamVersionServiceTest {
         ServiceException error = assertThrows(ServiceException.class, () ->
             service.preview(REPO, "RELEASE", "", ""));
         assertEquals("0030003", error.getErrorCode());
+        upstream.verify();
+    }
+
+    @Test
+    void discoversHighestStableTagAcrossPagesUsingNumericVersionOrder() {
+        String firstPage =
+            "[" +
+            String.join(",",
+                Collections.nCopies(100, "{\"name\":\"pkg-v3.9.9-r100\"}")) +
+            "]";
+        upstream
+            .expect(requestTo(API + "/tags?per_page=100&page=1"))
+            .andRespond(withSuccess(firstPage, MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(API + "/tags?per_page=100&page=2"))
+            .andRespond(withSuccess("""
+                    [{"name":"pkg-v3.10.0-r9"},{"name":"pkg-v3.10.0-r10"},
+                     {"name":"pkg-v4.0.0-rc.1"},{"name":"other-v9.0.0"}]
+                    """,
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(API + "/git/ref/tags/pkg-v3.10.0-r10"))
+            .andRespond(withSuccess(gitObject("commit", SHA),
+                    MediaType.APPLICATION_JSON));
+
+        assertEquals(new UpstreamCandidateDto("TAG", "pkg-v3.10.0-r10", SHA),
+            service.preview(REPO, "LATEST_TAG", "pkg-", ""));
+        upstream.verify();
+    }
+
+    @Test
+    void returnsNoCandidateWhenRepositoryHasNoMatchingStableTag() {
+        upstream
+            .expect(requestTo(API + "/tags?per_page=100&page=1"))
+            .andRespond(withSuccess("[{\"name\":\"v4.0.0-beta.2\"}]",
+                    MediaType.APPLICATION_JSON));
+
+        assertEquals(new UpstreamCandidateDto("TAG", null, null),
+            service.preview(REPO, "LATEST_TAG", "", ""));
         upstream.verify();
     }
 

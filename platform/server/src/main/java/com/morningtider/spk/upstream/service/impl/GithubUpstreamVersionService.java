@@ -1,11 +1,13 @@
 package com.morningtider.spk.upstream.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeType;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.service.UpstreamVersionService;
+import java.math.BigInteger;
 import java.net.http.HttpClient;
 import java.time.DateTimeException;
 import java.time.Duration;
@@ -22,12 +24,16 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 /**
- * 仅访问 GitHub REST API，解析正式发行版或显式引用。
+ * 仅访问 GitHub REST API，解析正式发行版、版本标签或分支。
  */
 @Service
 public class GithubUpstreamVersionService implements UpstreamVersionService {
 
     private static final Pattern REPOSITORY = Pattern.compile("https://github[.]com/([a-zA-Z0-9-]{1,39})/([a-zA-Z0-9_.-]{1,100})/?");
+
+    private static final int TAGS_PER_PAGE = 100;
+    private static final int TAG_PAGE_LIMIT = 10;
+    private static final Pattern STABLE_VERSION = Pattern.compile("v?([0-9]+)[.]([0-9]+)[.]([0-9]+)(?:-r([0-9]+))?");
 
     private final RestClient client = githubClient();
     private final AtomicReference<Instant> retryAt = new AtomicReference<>(Instant.EPOCH);
@@ -45,6 +51,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         String repo = address.group(2).replaceFirst("[.]git$", "");
         return switch (source) {
             case "RELEASE" -> release(owner, repo);
+            case "LATEST_TAG" -> latestTag(owner, repo, ref);
             case "TAG" -> new UpstreamCandidateDto(source,
                 ref,
                 resolve(owner, repo, "tags", ref));
@@ -73,6 +80,11 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         switch (source) {
             case "RELEASE" -> { }
             case "TAG", "BRANCH" -> requireRef(ref);
+            case "LATEST_TAG" -> {
+                if (!ref.isBlank() && !ref.matches("[a-zA-Z0-9_.-]{1,80}")) {
+                    throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+                }
+            }
             case "FALLBACK" -> {
                 if (ref.isBlank() && fallbackBranch.isBlank()) {
                     throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
@@ -97,6 +109,72 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             .defaultHeader("Accept", "application/vnd.github+json")
             .defaultHeader("X-GitHub-Api-Version", "2022-11-28")
             .build();
+    }
+
+    private UpstreamCandidateDto latestTag(String owner,
+        String repo,
+        String prefix) {
+        VersionTag selected = null;
+        for (int page = 1; page <= TAG_PAGE_LIMIT; page++) {
+            JsonNode tags = getPayload(JsonNodeType.ARRAY,
+                "/repos/{owner}/{repo}/tags?per_page={perPage}&page={page}",
+                owner,
+                repo,
+                TAGS_PER_PAGE,
+                page);
+            if (tags == null) {
+                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_NOT_FOUND);
+            }
+            for (JsonNode entry : tags) {
+                VersionTag tag = versionTag(entry.path("name").asText(),
+                    prefix);
+                if (tag != null &&
+                    (selected == null || tag.compareTo(selected) > 0)) {
+                    selected = tag;
+                }
+            }
+            if (tags.size() < TAGS_PER_PAGE) {
+                return selected == null
+                    ? new UpstreamCandidateDto("TAG", null, null)
+                    : new UpstreamCandidateDto("TAG",
+                          selected.name(),
+                          resolve(owner, repo, "tags", selected.name()));
+            }
+        }
+        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_TAG_SCAN_LIMIT);
+    }
+
+    private VersionTag versionTag(String name, String prefix) {
+        if (name.length() > 255 || !name.startsWith(prefix)) {
+            return null;
+        }
+        Matcher matcher = STABLE_VERSION.matcher(name.substring(prefix.length()));
+        if (!matcher.matches()) {
+            return null;
+        }
+        return new VersionTag(name,
+            List.of(new BigInteger(matcher.group(1)),
+                new BigInteger(matcher.group(2)),
+                new BigInteger(matcher.group(3)),
+                matcher.group(4) == null
+                    ? BigInteger.ZERO
+                    : new BigInteger(matcher.group(4))));
+    }
+
+    private record VersionTag(String name,
+        List<BigInteger> version) implements Comparable<VersionTag> {
+        @Override
+        public int compareTo(VersionTag other) {
+            for (int index = 0; index < version.size(); index++) {
+                int order = version
+                    .get(index)
+                    .compareTo(other.version.get(index));
+                if (order != 0) {
+                    return order;
+                }
+            }
+            return name.compareTo(other.name);
+        }
     }
 
     private UpstreamCandidateDto release(String owner, String repo) {
@@ -224,6 +302,12 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     }
 
     private JsonNode get(String path, Object... variables) {
+        return getPayload(JsonNodeType.OBJECT, path, variables);
+    }
+
+    private JsonNode getPayload(JsonNodeType expectedType,
+        String path,
+        Object... variables) {
         if (Instant.now().isBefore(retryAt.get())) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_RATE_LIMITED);
         }
@@ -248,7 +332,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                         throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
                     }
                     JsonNode payload = response.bodyTo(JsonNode.class);
-                    if (payload == null || !payload.isObject()) {
+                    if (payload == null || payload.getNodeType() != expectedType) {
                         throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
                     }
                     return payload;
