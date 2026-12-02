@@ -7,7 +7,7 @@ JDK 21、Maven，Spring Boot 3.5.16；Vue 3 + Vite。现有 PHP 站继续保留�
 在 server 目录设置 `SPK_ADMIN_SETUP_TOKEN` 为随机 64 位十六进制令牌，再执行 `mvn spring-boot:run`，端口 8090。通过管理工作台注册首个账号。
 在 web 目录执行 `npm ci` 和 `npm run dev`，使用 Vite 显示的地址查看公开套件目录，点击「管理工作台」进入 `/#admin`。
 
-默认 SQLite 数据库为 server/data/platform.db。MySQL/PG 使用 DATABASE_URL、DATABASE_USERNAME、DATABASE_PASSWORD 指定 JDBC 连接；当前基础表可启动创建，正式版本化迁移和三库验证尚待完成。
+默认 SQLite 数据库为 server/data/platform.db。MySQL/PG 使用 DATABASE_URL、DATABASE_USERNAME、DATABASE_PASSWORD 指定 JDBC 连接；当前基础表可启动创建。首期部署采用 SQLite，已完成的其他数据库验证见功能清单，正式版本化迁移及跨库验证留待后续。
 
 管理台提供注册、登录与登出、账号审计、套件管理、第三方源预览和导入、上游版本检测、构建任务及 AI 服务配置。网页套件目录支持搜索、DS920+ 兼容性筛选和已发布版本下载。各项能力与验收状态见 [功能与实施清单](../docs/platform/feature-checklist.md)。
 
