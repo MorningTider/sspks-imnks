@@ -31,7 +31,7 @@ deployment_files=(upgrade-systemd.sh nginx-public-source.conf nginx-acceptance-s
 for file in "${worker_files[@]}" "${worker_assets[@]}" "${deployment_files[@]}"; do
     cp "$platform_dir/deploy/$file" "$release_dir/"
 done
-tar -czf "$release_dir/web.tar.gz" -C "$platform_dir/web/dist" .
+COPYFILE_DISABLE=1 tar --no-xattrs -czf "$release_dir/web.tar.gz" -C "$platform_dir/web/dist" .
 printf '%s\n' "$revision" > "$release_dir/revision"
 
 release_files=(platform.jar web.tar.gz revision "${worker_files[@]}" "${worker_assets[@]}" "${deployment_files[@]}")
@@ -40,7 +40,7 @@ archive="sspks-systemd-${revision:0:12}.tar.gz"
     cd "$release_dir"
     shasum -a 256 "${release_files[@]}" > SHA256SUMS
     shasum -a 256 -c SHA256SUMS
-    tar -czf "$workspace/$archive" "${release_files[@]}" SHA256SUMS
+    COPYFILE_DISABLE=1 tar --no-xattrs -czf "$workspace/$archive" "${release_files[@]}" SHA256SUMS
 )
 cp "$workspace/$archive" "$output_dir/$archive"
 printf '%s\n' "$output_dir/$archive"
