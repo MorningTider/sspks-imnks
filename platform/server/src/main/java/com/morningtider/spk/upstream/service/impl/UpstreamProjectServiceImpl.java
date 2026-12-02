@@ -2,6 +2,7 @@ package com.morningtider.spk.upstream.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamFailureDto;
@@ -53,6 +54,9 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
 
     @Resource
     private UpstreamFailureMapper failures;
+
+    @Resource
+    private PlatformEventService platformEvents;
 
     @Override
     public List<UpstreamProjectDto> list() {
@@ -243,6 +247,12 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             observations.insert(next);
         } else {
             observations.updateById(next);
+        }
+        if (!"UNCHANGED".equals(change) &&
+            (!"NO_CANDIDATE".equals(change) ||
+                previous == null ||
+                !previous.getCommitSha().isEmpty())) {
+            platformEvents.record("UPSTREAM", project.getId(), change, null);
         }
         return new UpstreamCheckDto(candidate, change, next.getCheckedAt());
     }

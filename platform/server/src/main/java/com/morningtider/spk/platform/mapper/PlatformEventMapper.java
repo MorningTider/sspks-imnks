@@ -1,0 +1,27 @@
+package com.morningtider.spk.platform.mapper;
+
+import com.morningtider.spk.platform.dto.PlatformEventDto;
+import java.util.List;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+
+/**
+ * 写入检测历史并统一查询现有操作记录。
+ */
+@Mapper
+public interface PlatformEventMapper {
+    /**
+     * 写入一次检测结果。
+     *
+     * @param event 事件摘要
+     */
+    void insert(@Param("event") PlatformEventDto event);
+
+    /**
+     * 按事件发生时间倒序读取最近记录。
+     *
+     * @param category 分类，可为空
+     * @return 最近 100 条记录
+     */
+    List<PlatformEventDto> recent(@Param("category") String category);
+}

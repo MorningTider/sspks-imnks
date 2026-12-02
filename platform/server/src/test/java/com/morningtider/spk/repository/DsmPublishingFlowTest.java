@@ -1734,6 +1734,14 @@ class DsmPublishingFlowTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.commitSha").value(sha))
                 .andExpect(jsonPath("$.data.checkedAt").isNotEmpty());
+            String events = "/api/admin/platform/events";
+            mvc.perform(get(events)).andExpect(status().isUnauthorized());
+            mvc.perform(get(events).session(session).param("category", "UPSTREAM"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.outcome == 'FIRST_SEEN')]").isNotEmpty())
+                .andExpect(jsonPath("$.data[?(@.errorCode == '0030003')]").isNotEmpty())
+                .andExpect(jsonPath("$.data[?(@.category != 'UPSTREAM')]").isEmpty())
+                .andExpect(jsonPath("$.data[0].occurredAt").isNumber());
             String failuresPath = path.replaceFirst("/candidate$", "/failures");
             mvc.perform(get(failuresPath)).andExpect(status().isUnauthorized());
             mvc.perform(get(failuresPath).session(session))

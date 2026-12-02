@@ -54,7 +54,8 @@ public interface ExternalSourceSyncMapper {
      *
      * @param state 发现结果
      * @param claimId 领取标识
+     * @return 写入的行数
      */
-    void finish(@Param("state") ExternalSourceSyncDo state,
+    int finish(@Param("state") ExternalSourceSyncDo state,
         @Param("claimId") String claimId);
 }

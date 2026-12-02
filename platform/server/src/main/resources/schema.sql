@@ -255,3 +255,13 @@ CREATE TABLE IF NOT EXISTS spk_external_source_release_rules (
     firmware TEXT NOT NULL,
     artifact_id TEXT REFERENCES spk_artifacts(id)
 );
+
+CREATE TABLE IF NOT EXISTS spk_platform_events (
+    id TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    error_code TEXT,
+    occurred_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS spk_platform_events_recent ON spk_platform_events(occurred_at DESC);

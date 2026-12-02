@@ -3,6 +3,7 @@ package com.morningtider.spk.source.service.impl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalPackageDto;
 import com.morningtider.spk.source.dto.ExternalSourceSyncDto;
@@ -22,11 +23,13 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 查询已保存矩阵并记录套件变化，保留最近一次成功的比较基准。
@@ -51,6 +54,12 @@ public class ExternalSourceSyncServiceImpl
 
     @Resource
     private ObjectMapper objectMapper;
+
+    @Resource
+    private PlatformEventService platformEvents;
+
+    @Resource
+    private TransactionTemplate transactionTemplate;
 
     @Override
     public ExternalSourceSyncDto state(String id) {
@@ -87,6 +96,8 @@ public class ExternalSourceSyncServiceImpl
                 continue;
             }
             ExternalSourceSyncDo state = schedules.find(id);
+            String previousOutcome = state.getOutcome();
+            String previousError = state.getErrorCode();
             try {
                 List<ExternalCatalogMatchDto> matches = configs.queryMatrix(id,
                     configs.loadMatrix(id));
@@ -100,7 +111,24 @@ public class ExternalSourceSyncServiceImpl
                     exception.getErrorCode());
             }
             state.setCheckedAt(Instant.now().toEpochMilli());
-            schedules.finish(state, claim);
+            transactionTemplate.executeWithoutResult(transaction -> {
+                if (schedules.finish(state, claim) == 1 &&
+                    ("CHANGED".equals(state.getOutcome()) ||
+                        (!"UNCHANGED".equals(state.getOutcome()) &&
+                            !Objects.equals(previousOutcome,
+                                state.getOutcome())) ||
+                        !Objects.equals(previousError, state.getErrorCode()))) {
+                    String outcome =
+                        "FAILED".equals(previousOutcome) &&
+                        "UNCHANGED".equals(state.getOutcome())
+                            ? "RECOVERED"
+                            : state.getOutcome();
+                    platformEvents.record("EXTERNAL",
+                        id,
+                        outcome,
+                        state.getErrorCode());
+                }
+            });
         }
     }
 

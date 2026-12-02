@@ -11,6 +11,7 @@ import AdminPasswordForm from "../components/AdminPasswordForm.vue";
 import AiProviderSettings from "../components/AiProviderSettings.vue";
 import GitCredentialSettings from "../components/GitCredentialSettings.vue";
 import BuildTaskPanel from "../components/BuildTaskPanel.vue";
+import PlatformEventsPanel from "../components/PlatformEventsPanel.vue";
 import PlatformSettingsPanel from "../components/PlatformSettingsPanel.vue";
 import ExternalCatalogPanel from "../components/ExternalCatalogPanel.vue";
 import UpstreamPreview from "../components/UpstreamPreview.vue";
@@ -75,6 +76,7 @@ const menuGroups = [
         items: [
             { id: "ai", label: "AI 配置" },
             { id: "account", label: "账号设置" },
+            { id: "events", label: "平台事件" },
             { id: "audit", label: "账号审计" },
             { id: "settings", label: "系统设置" },
         ],
@@ -475,6 +477,7 @@ function stateLabel(state) {
                 @changed="onPasswordChanged"
             />
             <AccountAuditPanel v-else-if="section === 'audit'" />
+            <PlatformEventsPanel v-else-if="section === 'events'" />
             <PlatformSettingsPanel v-else-if="section === 'settings'" />
             <ExternalCatalogPanel v-else-if="section === 'sources'" />
             <AiProviderSettings v-else-if="section === 'ai'" />
