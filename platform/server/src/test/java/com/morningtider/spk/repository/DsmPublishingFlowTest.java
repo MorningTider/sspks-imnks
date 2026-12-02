@@ -526,6 +526,15 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data[0].model").value("fixture-model"))
             .andExpect(jsonPath("$.data[0].credentialConfigured").value(false))
             .andExpect(jsonPath("$.data[0].apiKeyEnv").doesNotExist());
+        Cookie token = csrfCookie();
+        mvc.perform(
+            post(path + "/{name}/check", "Test Provider")
+                .session(login())
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+        )
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0050003"));
     }
 
     private void checkSavedCandidate(

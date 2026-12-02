@@ -108,6 +108,18 @@ public enum PlatformErrorCode implements ServiceCode {
         HttpStatus.CONFLICT,
         "只能取消尚未领取的构建任务"
     ),
+    AI_PROVIDER_NOT_FOUND("0050001", HttpStatus.NOT_FOUND, "AI 服务未配置"),
+    AI_PROVIDER_CONFIG(
+        "0050002",
+        HttpStatus.BAD_REQUEST,
+        "AI 服务地址、模型或超时配置无效"
+    ),
+    AI_CREDENTIAL_MISSING("0050003", HttpStatus.CONFLICT, "AI 服务密钥未配置"),
+    AI_PROVIDER_UNAVAILABLE(
+        "0050004",
+        HttpStatus.BAD_GATEWAY,
+        "AI 服务未返回有效的模型列表"
+    ),
     ACCESS_DENIED("403", HttpStatus.FORBIDDEN, "没有访问权限"),
     INTERNAL_ERROR("500", HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误");
 
