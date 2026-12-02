@@ -51,6 +51,18 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 
 使用可信发布包，包内应包含 `platform.jar`、`web.tar.gz`、`revision` 和 `SHA256SUMS`。升级前备份 SQLite 数据和套件文件，再在服务器上以管理员权限执行 `bash deploy/upgrade-systemd.sh /path/to/release.tar.gz`。脚本校验产物，等待 Worker 空闲，替换应用文件，并验证健康接口、新前端入口及浏览器实际下载的入口脚本 SHA-256。新版发布包同时包含 `build-worker.py`、`build-spk.sh`、`build-application.sh` 和 `package-spk.py`，升级时一起安装。Nginx 配置由部署者在对应站点引入。启动失败时恢复上一版 JAR、前端和 Worker 脚本。数据库和套件文件由升级前的数据备份单独恢复。
 
+### 升级已有 Worker 的日志配置
+
+应用升级脚本会替换 Worker 程序。已有实例的 systemd 单元由部署者维护。若现有单元未将标准输出和标准错误写入 journal，可运行 `sudo systemctl edit sspks-build-worker.service`，设置以下覆盖项：
+
+```ini
+[Service]
+StandardOutput=journal
+StandardError=journal
+```
+
+运行 `sudo systemctl daemon-reload`，并用 `systemctl show sspks-build-worker.service -p StandardOutput -p StandardError` 核对两个值都为 `journal`。配置在定时器下一次启动 Worker 时生效。
+
 ### 按任务查询构建输出
 
 管理台的「构建任务记录 → 阶段时间线」可查看固定提交、镜像、配方和每次尝试的阶段耗时。systemd Worker 每次运行最多领取一个任务，将阶段标记和继承的子进程输出写入服务器日志。按任务 ID 找到对应的 systemd 调用 ID，再读取该次运行的输出。任务重试时可能有多个调用 ID。
@@ -58,10 +70,12 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 ```bash
 task_id='<构建任务 ID>'
 sudo journalctl -u sspks-build-worker.service -o json --no-pager |
-    jq -r --arg marker "Build ${task_id} stage=claimed"         'select(.MESSAGE == $marker) | ._SYSTEMD_INVOCATION_ID // empty' |
+    jq -r --arg marker "Build ${task_id} stage=claimed" \
+        'select(.MESSAGE == $marker) | ._SYSTEMD_INVOCATION_ID // empty' |
     sort -u
 
-sudo journalctl -u sspks-build-worker.service     _SYSTEMD_INVOCATION_ID='<选定的调用 ID>' --no-pager
+sudo journalctl -u sspks-build-worker.service \
+    _SYSTEMD_INVOCATION_ID='<选定的调用 ID>' --no-pager
 ```
 
 带凭证的 Git 操作会抑制子进程错误输出，避免写入凭证。构建输出的保留期由服务器 journald 配置决定。
