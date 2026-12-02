@@ -82,4 +82,22 @@
         WHERE task.project_id = #{projectId} AND task.id != #{id}
           AND (task.state = 'QUEUED' OR (task.state = 'RUNNING' AND task.lease_until &gt; #{now}))
     </select>
+    <insert id="savePhases">
+        INSERT INTO spk_build_attempt_phases (attempt_id, task_id, position, stage, elapsed_millis, finished_at)
+        VALUES
+        <foreach item="phase" collection="phases" separator=",">
+            (#{phase.attemptId}, #{id}, #{phase.position}, #{phase.stage}, #{phase.elapsedMillis}, #{phase.finishedAt})
+        </foreach>
+    </insert>
+    <select id="listPhases" resultType="com.morningtider.spk.build.dto.BuildAttemptPhaseDto">
+        WITH recent AS (
+            SELECT attempt_id, rowid AS sequence FROM spk_build_attempt_phases
+            WHERE task_id = #{id} AND position = 0
+            ORDER BY sequence DESC LIMIT 10
+        )
+        SELECT phase.attempt_id, phase.position, phase.stage, phase.elapsed_millis, phase.finished_at
+        FROM recent
+        JOIN spk_build_attempt_phases phase ON phase.attempt_id = recent.attempt_id
+        ORDER BY recent.sequence DESC, phase.position ASC
+    </select>
 </mapper>

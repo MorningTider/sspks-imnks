@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
@@ -127,4 +128,20 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
     List<BuildTaskDo> findActiveProjectTasks(@Param("projectId") String projectId,
         @Param("id") String id,
         @Param("now") long now);
+    /**
+     * 写入构建任务本次尝试的阶段时间线。
+     *
+     * @param id 任务标识
+     * @param phases 本次尝试的阶段
+     */
+    void savePhases(@Param("id") String id,
+        @Param("phases") List<BuildAttemptPhaseDto> phases);
+
+    /**
+     * 查询近期的尝试阶段。
+     *
+     * @param id 任务标识
+     * @return 最近十次完整时间线
+     */
+    List<BuildAttemptPhaseDto> listPhases(@Param("id") String id);
 }

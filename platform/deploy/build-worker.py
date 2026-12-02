@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -240,10 +241,13 @@ def run_task(password, workspace):
     route = f"/{task['id']}/finish"
     fields = [f"leaseId={lease}"]
     stage = "claimed"
+    started = time.monotonic_ns()
+    phases = []
 
     def log_stage(next_stage):
         nonlocal stage
         stage = next_stage
+        phases.append(f"phaseTrace={stage}:{(time.monotonic_ns() - started) // 1_000_000}")
         print(f"Build {task['id']} stage={stage}", flush=True)
 
     log_stage(stage)
@@ -255,10 +259,10 @@ def run_task(password, workspace):
         )
     except (OSError, ValueError, subprocess.SubprocessError, WorkerApiError) as error:
         print(f"Build {task['id']} stage={stage} failed ({type(error).__name__})", flush=True)
-        request(password, route, [*fields, f"failureStage={stage}"])
+        request(password, route, [*fields, *phases, f"failureStage={stage}"])
         return
     log_stage("upload-spk")
-    upload = [*fields, f"file=@{artifact}"]
+    upload = [*fields, *phases, f"file=@{artifact}"]
     if recipe_sha256 is not None:
         upload.append(f"recipeSha256={recipe_sha256}")
     try:
@@ -272,7 +276,7 @@ def run_task(password, workspace):
         if not error.rejects_artifact():
             raise
         print(f"Build {task['id']} artifact rejected: {error}", flush=True)
-        request(password, route, [*fields, f"failureStage={stage}"])
+        request(password, route, [*fields, *phases, f"failureStage={stage}"])
         return
     if result["state"] != "SUCCEEDED":
         raise RuntimeError(f"Build {task['id']} finished as {result['state']}")

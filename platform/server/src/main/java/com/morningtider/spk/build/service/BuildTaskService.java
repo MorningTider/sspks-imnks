@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.service;
 
+import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
@@ -70,6 +71,7 @@ public interface BuildTaskService {
      * @param id 任务标识
      * @param leaseId 本次领取的租约标识
      * @param failureStage 失败阶段，旧 Worker 可省略
+     * @param phaseTrace 阶段和耗时，旧 Worker 可省略
      * @param recipeSha256 实际执行的配方摘要，旧 Worker 可省略
      * @param file 成功构建的 SPK，失败时为空
      * @return 已结束的任务
@@ -79,6 +81,7 @@ public interface BuildTaskService {
         String leaseId,
         String recipeSha256,
         String failureStage,
+        List<String> phaseTrace,
         MultipartFile file) throws Exception;
 
     /**
@@ -96,4 +99,11 @@ public interface BuildTaskService {
      * @return 已取消的任务
      */
     BuildTaskDto cancel(String id);
+    /**
+     * 查询任务最近尝试的阶段时间线。
+     *
+     * @param id 任务标识
+     * @return 最近的尝试阶段
+     */
+    List<BuildAttemptPhaseDto> phases(String id);
 }

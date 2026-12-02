@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.controller;
 
 import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.build.vo.BuildAttemptPhaseVo;
 import com.morningtider.spk.build.vo.BuildTaskRequest;
 import com.morningtider.spk.build.vo.BuildTaskVo;
 import com.morningtider.spk.common.util.ResultUtils;
@@ -84,5 +85,25 @@ public class BuildTaskController {
     @PostMapping("/{id}/cancel")
     public Result<BuildTaskVo> cancel(@PathVariable String id) {
         return ResultUtils.success(BuildTaskVo.from(buildTaskService.cancel(id)));
+    }
+
+    /**
+     * 查询指定构建任务的历史尝试阶段。
+     *
+     * @param id 任务标识
+     * @return 最近的阶段时间线
+     */
+    @GetMapping("/{id}/phases")
+    public Result<List<BuildAttemptPhaseVo>> phases(@PathVariable String id) {
+        return ResultUtils.success(buildTaskService
+                .phases(id)
+                .stream()
+                .map(phase ->
+                    new BuildAttemptPhaseVo(phase.attemptId(),
+                        phase.position(),
+                        phase.stage(),
+                        phase.elapsedMillis(),
+                        phase.finishedAt()))
+                .toList());
     }
 }

@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import {
     approvePipeline,
     createPipeline,
     enqueueBuild,
     latestBuildCandidate,
     listBuildProjects,
+    listBuildPhases,
+    type BuildAttemptPhase,
     listBuildTasks,
     listPipelines,
     updateBuildTask,
@@ -19,6 +21,7 @@ import {
 defineProps<{ mode: "submit" | "history" }>();
 
 const failureStages: Record<string, string> = {
+    claimed: "领取任务",
     "fetch-source": "拉取源码",
     "check-image": "检查构建镜像",
     "build-spk": "执行构建",
@@ -26,6 +29,44 @@ const failureStages: Record<string, string> = {
     "read-recipe-digest": "读取配方摘要",
     "upload-spk": "上传套件",
 };
+
+const selectedTrace = ref<BuildTask>();
+const traceDialog = ref<HTMLDialogElement>();
+const traceLoading = ref(false);
+const traceError = ref("");
+const phases = ref<BuildAttemptPhase[]>([]);
+const attempts = computed(() => {
+    const grouped = new Map<string, BuildAttemptPhase[]>();
+    for (const phase of phases.value) {
+        const attempt = grouped.get(phase.attemptId) ?? [];
+        attempt.push(phase);
+        grouped.set(phase.attemptId, attempt);
+    }
+    return [...grouped.values()];
+});
+
+async function showPhases(task: BuildTask) {
+    if (traceLoading.value) return;
+    selectedTrace.value = task;
+    traceLoading.value = true;
+    traceError.value = "";
+    phases.value = [];
+    await nextTick();
+    if (!traceDialog.value?.open) traceDialog.value?.showModal();
+    try {
+        phases.value = (await listBuildPhases(task.id)) ?? [];
+    } catch (failure) {
+        traceError.value =
+            failure instanceof Error ? failure.message : "无法读取阶段时间线。";
+    } finally {
+        traceLoading.value = false;
+    }
+}
+
+function closePhases() {
+    traceDialog.value?.close();
+    selectedTrace.value = undefined;
+}
 
 const states: Record<BuildState, string> = {
     QUEUED: "排队中",
@@ -429,6 +470,14 @@ onMounted(refreshView);
                         </td>
                         <td>
                             <button
+                                type="button"
+                                class="secondary"
+                                :disabled="traceLoading"
+                                @click="showPhases(task)"
+                            >
+                                阶段时间线
+                            </button>
+                            <button
                                 v-if="task.state === 'QUEUED'"
                                 class="secondary"
                                 type="button"
@@ -451,6 +500,46 @@ onMounted(refreshView);
                 </tbody>
             </table>
         </div>
+        <dialog
+            v-if="selectedTrace"
+            ref="traceDialog"
+            class="card build-trace"
+            @cancel.prevent="closePhases"
+            aria-labelledby="build-trace-title"
+        >
+            <div class="section-head">
+                <h3 id="build-trace-title">构建阶段时间线</h3>
+                <button type="button" class="secondary" @click="closePhases">
+                    关闭
+                </button>
+            </div>
+            <p>
+                {{ selectedTrace.repository }} ·
+                <code>{{ selectedTrace.commitSha.slice(0, 12) }}</code>
+            </p>
+            <p v-if="traceLoading" role="status">正在读取…</p>
+            <p v-else-if="traceError" class="error" role="alert">
+                {{ traceError }}
+            </p>
+            <p v-else-if="!attempts.length">Worker 尚未回传阶段时间线。</p>
+            <details
+                v-for="(attempt, index) in attempts"
+                :key="attempt[0].attemptId"
+                :open="index === 0"
+            >
+                <summary>
+                    {{ new Date(attempt[0].finishedAt).toLocaleString() }}
+                </summary>
+                <ol>
+                    <li v-for="phase in attempt" :key="phase.position">
+                        {{ failureStages[phase.stage] }} · +{{
+                            (phase.elapsedMillis / 1000).toFixed(2)
+                        }}
+                        秒
+                    </li>
+                </ol>
+            </details>
+        </dialog>
     </section>
 </template>
 
@@ -473,6 +562,18 @@ onMounted(refreshView);
 pre {
     overflow-x: auto;
     max-height: 16rem;
+}
+.build-trace {
+    width: min(36rem, calc(100% - 2rem));
+    max-height: calc(100dvh - 2rem);
+    overflow: auto;
+    color: inherit;
+}
+.build-trace::backdrop {
+    background: rgb(9 30 37 / 48%);
+}
+.build-trace summary {
+    cursor: pointer;
 }
 .build-table {
     overflow-x: auto;

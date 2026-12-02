@@ -5,6 +5,7 @@ import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
 import com.morningtider.spk.artifact.support.SpkInspector;
+import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
@@ -25,6 +26,7 @@ import jakarta.annotation.Resource;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -259,6 +261,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String leaseId,
         String recipeSha256,
         String failureStage,
+        List<String> phaseTrace,
         MultipartFile file) throws Exception {
         BuildTaskDo task = buildTaskMapper.findSnapshot(id);
         if (leaseId == null ||
@@ -284,6 +287,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 !failureStage.matches("fetch-source|check-image|build-spk|assemble-spk|read-recipe-digest|upload-spk"))) {
             throw new BuildException(BuildErrorCode.BUILD_FAILURE_STAGE_INVALID);
         }
+        List<BuildAttemptPhaseDto> phases = parsePhases(phaseTrace,
+            failureStage,
+            file != null);
         SpkArtifactDto artifact =
             file == null
                 ? null
@@ -306,6 +312,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             if (changed == 1 && failureStage != null) {
                 buildTaskMapper.saveFailureStage(id, leaseId, failureStage);
             }
+            if (changed == 1 && !phases.isEmpty()) {
+                buildTaskMapper.savePhases(id, phases);
+            }
             BuildTaskDo updated = buildTaskMapper.findSnapshot(id);
             if (updated == null ||
                 !leaseId.equals(updated.getLeaseId()) ||
@@ -315,6 +324,67 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             }
             return BuildTaskDto.from(updated);
         });
+    }
+
+    @Override
+    public List<BuildAttemptPhaseDto> phases(String id) {
+        if (buildTaskMapper.findSnapshot(id) == null) {
+            throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
+        }
+        return buildTaskMapper.listPhases(id);
+    }
+
+    private List<BuildAttemptPhaseDto> parsePhases(List<String> trace,
+        String failureStage,
+        boolean success) {
+        if (trace == null || trace.isEmpty()) {
+            return List.of();
+        }
+        List<String> stages = List.of("claimed",
+            "fetch-source",
+            "build-spk",
+            "check-image",
+            "assemble-spk",
+            "read-recipe-digest",
+            "upload-spk");
+        if (trace.size() > stages.size()) {
+            throw invalidTrace();
+        }
+        List<BuildAttemptPhaseDto> parsed = new ArrayList<>();
+        String attempt = UUID.randomUUID().toString();
+        String finished = Instant.now().toString();
+        int previous = -1;
+        long elapsed = 0;
+        for (String item : trace) {
+            if (item == null || !item.matches("[a-z-]{1,24}:[0-9]{1,8}")) {
+                throw invalidTrace();
+            }
+            String[] parts = item.split(":", 2);
+            int rank = stages.indexOf(parts[0]);
+            long millis = Long.parseLong(parts[1]);
+            if (rank <= previous ||
+                millis < elapsed ||
+                (parsed.isEmpty() && rank != 0)) {
+                throw invalidTrace();
+            }
+            parsed.add(new BuildAttemptPhaseDto(attempt,
+                    parsed.size(),
+                    parts[0],
+                    millis,
+                    finished));
+            previous = rank;
+            elapsed = millis;
+        }
+        if ((success && previous != stages.size() - 1) ||
+            (failureStage != null &&
+                !failureStage.equals(parsed.getLast().stage()))) {
+            throw invalidTrace();
+        }
+        return parsed;
+    }
+
+    private BuildException invalidTrace() {
+        return new BuildException(BuildErrorCode.BUILD_PHASE_TRACE_INVALID);
     }
 
     @Override

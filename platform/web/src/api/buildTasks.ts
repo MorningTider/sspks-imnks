@@ -123,3 +123,17 @@ export function approvePipeline(projectId: string, revisionId: string) {
         { method: "POST" },
     );
 }
+
+export interface BuildAttemptPhase {
+    attemptId: string;
+    position: number;
+    stage: string;
+    elapsedMillis: number;
+    finishedAt: string;
+}
+
+export function listBuildPhases(id: string) {
+    return request<BuildAttemptPhase[]>(
+        "/api/admin/builds/" + encodeURIComponent(id) + "/phases",
+    );
+}

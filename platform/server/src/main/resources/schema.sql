@@ -295,3 +295,15 @@ CREATE TABLE IF NOT EXISTS spk_webhook_channels (
     enabled INTEGER NOT NULL,
     encrypted_token TEXT
 );
+
+CREATE TABLE IF NOT EXISTS spk_build_attempt_phases (
+    attempt_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    stage TEXT NOT NULL,
+    elapsed_millis INTEGER NOT NULL,
+    finished_at TEXT NOT NULL,
+    PRIMARY KEY (attempt_id, position)
+);
+CREATE INDEX IF NOT EXISTS spk_build_attempt_phases_task
+    ON spk_build_attempt_phases(task_id, finished_at DESC, attempt_id, position);

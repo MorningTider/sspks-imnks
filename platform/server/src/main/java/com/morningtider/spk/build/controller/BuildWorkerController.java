@@ -9,6 +9,7 @@ import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import jakarta.annotation.Resource;
+import java.util.List;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -76,6 +77,7 @@ public class BuildWorkerController {
      * @param id 任务标识
      * @param leaseId 领取时返回的标识
      * @param failureStage 失败阶段，旧 Worker 可省略
+     * @param phaseTrace 阶段时间线，旧 Worker 可省略
      * @param recipeSha256 配方摘要，旧 Worker 可省略
      * @param file 成功时上传的 SPK，失败时省略
      * @return 已结束的任务
@@ -87,7 +89,8 @@ public class BuildWorkerController {
             , @RequestParam String leaseId
             , @RequestParam(required = false) String recipeSha256
             , @RequestParam(required = false) String failureStage
+            , @RequestParam(required = false) List<String> phaseTrace
             , @RequestParam(required = false) MultipartFile file) throws Exception {
-        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, leaseId, recipeSha256, failureStage, file)));
+        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, leaseId, recipeSha256, failureStage, phaseTrace, file)));
     }
 }

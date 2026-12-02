@@ -1114,6 +1114,10 @@ class DsmPublishingFlowTest {
                 .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.errorCode").value("0040007"));
+        mvc.perform(post(finish)
+                .param("leaseId", leaseId)
+                .param("phaseTrace", "claimed:4", "fetch-source:3")
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isBadRequest());
         String recipeDigest = "b".repeat(64);
         MvcResult finished = mvc
             .perform(multipart(finish)
@@ -1123,6 +1127,11 @@ class DsmPublishingFlowTest {
                             spk("9.0-1")))
                     .param("leaseId", leaseId)
                     .param("recipeSha256", recipeDigest)
+                    .param("phaseTrace",
+                        "claimed:0",
+                        "fetch-source:3",
+                        "build-spk:50",
+                        "upload-spk:110")
                     .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("SUCCEEDED"))
@@ -1130,6 +1139,16 @@ class DsmPublishingFlowTest {
             .andReturn();
         String artifactId = JsonPath.read(finished.getResponse().getContentAsString(),
             "$.data.artifactId");
+        String tracePath = path + "/" + firstId + "/phases";
+        mvc.perform(get(tracePath)).andExpect(status().isUnauthorized());
+        mvc.perform(get(tracePath).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[*].stage").value(contains("claimed",
+                        "fetch-source",
+                        "build-spk",
+                        "upload-spk")))
+            .andExpect(jsonPath("$.data[3].elapsedMillis").value(110))
+            .andExpect(jsonPath("$.data[0].leaseId").doesNotExist());
         String origins = path + "/artifacts/" + artifactId;
         mvc.perform(get(origins)).andExpect(status().isUnauthorized());
         mvc.perform(get(origins).session(session))
