@@ -16,11 +16,28 @@ COMMIT = re.compile(r"[a-f0-9]{40}")
 IDENTIFIER = re.compile(r"[a-f0-9-]{36}")
 
 
+class WorkerApiError(RuntimeError):
+    """A completed HTTP response that rejected a worker operation."""
+
+    def __init__(self, status, error_code):
+        super().__init__(f"Worker API returned HTTP {status} ({error_code or 'no code'})")
+        self.status = status
+        self.error_code = error_code
+
+    def rejects_artifact(self):
+        """Identify responses that confirm the artifact was rejected."""
+        return self.status == 413 or (self.status, self.error_code) in {
+            (400, "0010001"),
+            (409, "0010002"),
+        }
+
+
 def request(password, route, fields=()):
     """Call the loopback API without exposing the credential in process arguments."""
     command = [
         "curl",
-        "--fail",
+        "--write-out",
+        "\n%{http_code}",
         "--silent",
         "--show-error",
         "--max-time",
@@ -42,9 +59,16 @@ def request(password, route, fields=()):
         text=True,
         check=True,
     )
-    result = json.loads(response.stdout)
-    if result["code"] != "0":
-        raise RuntimeError("Worker API returned an unsuccessful result")
+    body, _, status_text = response.stdout.rpartition("\n")
+    status = int(status_text)
+    try:
+        result = json.loads(body)
+    except json.JSONDecodeError:
+        if 200 <= status < 300:
+            raise
+        result = {}
+    if not 200 <= status < 300 or result.get("code") != "0":
+        raise WorkerApiError(status, result.get("errorCode"))
     return result["data"]
 
 
@@ -137,12 +161,23 @@ def run_task(password, workspace):
         print(f"Build {task['id']} failed: {error}", flush=True)
         request(password, route, fields)
         return
+    upload = [*fields, f"file=@{artifact}"]
     try:
-        request(password, route, [*fields, f"file=@{artifact}"])
-    except subprocess.CalledProcessError as error:
-        # The upload might have reached the server. The lease makes retries idempotent.
-        print(f"Build {task['id']} upload interrupted: {error.returncode}", flush=True)
-        request(password, route, [*fields, f"file=@{artifact}"])
+        try:
+            result = request(password, route, upload)
+        except subprocess.CalledProcessError as error:
+            # A dropped transport can hide a successful, idempotent submission.
+            print(f"Build {task['id']} upload interrupted: {error.returncode}", flush=True)
+            result = request(password, route, upload)
+    except WorkerApiError as error:
+        if not error.rejects_artifact():
+            raise
+        print(f"Build {task['id']} artifact rejected: {error}", flush=True)
+        request(password, route, fields)
+        return
+    if result["state"] != "SUCCEEDED":
+        raise RuntimeError(f"Build {task['id']} finished as {result['state']}")
+
     print(f"Build {task['id']} returned its SPK", flush=True)
 
 
