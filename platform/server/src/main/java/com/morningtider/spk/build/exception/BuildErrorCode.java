@@ -45,7 +45,10 @@ public enum BuildErrorCode implements ServiceCode {
         "SPK 版本格式无效"),
     BUILD_DSM_INFO_REQUIRED("0040013",
         HttpStatus.BAD_REQUEST,
-        "套件 INFO 需填写 description、maintainer 和不低于 7.0-40000 的 os_min_ver");
+        "套件 INFO 需填写 description、maintainer 和不低于 7.0-40000 的 os_min_ver"),
+    BUILD_PACKAGE_VERSION_BUSY("0040014",
+        HttpStatus.CONFLICT,
+        "该项目的 SPK 版本已有任务排队或正在构建");
 
     private final String code;
     private final HttpStatus status;

@@ -115,4 +115,16 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
      * @return 凭证引用
      */
     String findGitCredential(@Param("id") String id);
+
+    /**
+     * 查询同一项目的其他排队和有效租约任务。
+     *
+     * @param projectId 项目标识
+     * @param id 排除的任务标识
+     * @param now 当前毫秒时间
+     * @return 其他任务及其流水线版本信息
+     */
+    List<BuildTaskDo> findActiveProjectTasks(@Param("projectId") String projectId,
+        @Param("id") String id,
+        @Param("now") long now);
 }

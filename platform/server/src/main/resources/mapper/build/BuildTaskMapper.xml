@@ -74,4 +74,12 @@
     <select id="findGitCredential" resultType="string">
         SELECT credential_id FROM spk_build_task_git_sources WHERE task_id = #{id}
     </select>
+    <select id="findActiveProjectTasks" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
+        SELECT task.id, task.project_id, pipeline.pipeline_revision_id, version.package_version
+        FROM spk_build_tasks task
+        JOIN spk_build_task_pipelines pipeline ON pipeline.task_id = task.id
+        LEFT JOIN spk_build_task_package_versions version ON version.task_id = task.id
+        WHERE task.project_id = #{projectId} AND task.id != #{id}
+          AND (task.state = 'QUEUED' OR (task.state = 'RUNNING' AND task.lease_until &gt; #{now}))
+    </select>
 </mapper>

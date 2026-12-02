@@ -3,6 +3,8 @@ package com.morningtider.spk.build.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.support.InvalidSpkException;
+import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
@@ -75,8 +77,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 !packageVersion.matches("[0-9]+(?:[._-][0-9]+)+"))) {
             throw new BuildException(BuildErrorCode.BUILD_PACKAGE_VERSION_INVALID);
         }
+        BuildPipelineDo revision = null;
         if (pipelineRevisionId != null) {
-            BuildPipelineDo revision = pipelineMapper.findRevision(projectId,
+            revision = pipelineMapper.findRevision(projectId,
                 pipelineRevisionId);
             if (revision == null || revision.approvedBy() == null) {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
@@ -122,7 +125,18 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         task.setCommitSha(commitSha);
         task.setImage(image);
         task.setState("QUEUED");
-        task.setQueuedAt(Instant.now().toString());
+        Instant now = Instant.now();
+        task.setQueuedAt(now.toString());
+        if (revision != null) {
+            BuildTaskDo existing = buildTaskMapper.findSnapshot(task.getId());
+            if (existing != null) {
+                return BuildTaskDto.from(existing);
+            }
+            requireAvailableVersion(projectId,
+                packageVersion,
+                task.getId(),
+                now);
+        }
         try {
             buildTaskMapper.insert(task);
         } catch (DataAccessException exception) {
@@ -304,8 +318,17 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     }
 
     @Override
+    @Transactional
     public BuildTaskDto retry(String id) {
         Instant now = Instant.now();
+        BuildTaskDo current = buildTaskMapper.findSnapshot(id);
+        if (current == null) {
+            throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
+        }
+        requireAvailableVersion(current.getProjectId(),
+            current.getPackageVersion(),
+            id,
+            now);
         int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getId, id)
                 .and(eligible ->
@@ -332,6 +355,42 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             throw new BuildException(BuildErrorCode.BUILD_RETRY_CONFLICT);
         }
         return BuildTaskDto.from(task);
+    }
+
+    private void requireAvailableVersion(String projectId,
+        String version,
+        String id,
+        Instant now) {
+        if (version != null &&
+            buildTaskMapper
+                .findActiveProjectTasks(projectId, id, now.toEpochMilli())
+                .stream()
+                .map(this::effectiveVersion)
+                .anyMatch(version::equals)) {
+            throw new BuildException(BuildErrorCode.BUILD_PACKAGE_VERSION_BUSY);
+        }
+    }
+
+    private String effectiveVersion(BuildTaskDo task) {
+        if (task.getPackageVersion() != null ||
+            task.getPipelineRevisionId() == null) {
+            return task.getPackageVersion();
+        }
+        return effectiveVersion(null,
+            pipelineMapper.findRevision(task.getProjectId(),
+                task.getPipelineRevisionId()));
+    }
+
+    private String effectiveVersion(String override, BuildPipelineDo revision) {
+        if (override != null || revision == null) {
+            return override;
+        }
+        try {
+            return SpkInspector.inspectInfo(revision.packageInfo()).get("version");
+        } catch (InvalidSpkException exception) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID,
+                exception);
+        }
     }
 
     @Override
