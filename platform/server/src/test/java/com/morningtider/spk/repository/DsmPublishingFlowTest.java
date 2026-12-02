@@ -317,6 +317,27 @@ class DsmPublishingFlowTest {
                 .header("X-XSRF-TOKEN", writeToken.getValue()))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0010013"));
+        Path reviewFile = directory.resolve("artifacts").resolve(id + ".spk");
+        byte[] modified = spk.clone();
+        modified[modified.length - 1] ^= 1;
+        try {
+            Files.write(reviewFile, modified);
+            mvc.perform(post(adminArtifact + "/approve")
+                    .session(session)
+                    .cookie(writeToken)
+                    .header("X-XSRF-TOKEN", writeToken.getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0010014"));
+            Files.delete(reviewFile);
+            mvc.perform(post(adminArtifact + "/approve")
+                    .session(session)
+                    .cookie(writeToken)
+                    .header("X-XSRF-TOKEN", writeToken.getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0010014"));
+        } finally {
+            Files.write(reviewFile, spk);
+        }
         mvc.perform(post(adminArtifact + "/approve")
                 .session(session)
                 .cookie(writeToken)

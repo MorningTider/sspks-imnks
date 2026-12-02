@@ -45,7 +45,10 @@ public enum ArtifactErrorCode implements ServiceCode {
         "归档恢复天数须在 1 至 3650 之间"),
     SPK_REVIEW_REQUIRED("0010013",
         HttpStatus.CONFLICT,
-        "草稿须先通过审核才能发布");
+        "草稿须先通过审核才能发布"),
+    SPK_REVIEW_FILE_INVALID("0010014",
+        HttpStatus.CONFLICT,
+        "安装包文件缺失或与上传时的摘要不一致");
 
     private final String code;
     private final HttpStatus status;

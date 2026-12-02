@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
@@ -142,12 +143,7 @@ public class PackageStoreImpl implements PackageStore {
             throw new ArtifactException(ArtifactErrorCode.SPK_READ_FAILED,
                 exception);
         }
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        try (DigestInputStream input = new DigestInputStream(Files.newInputStream(temp),
-                digest)) {
-            input.transferTo(OutputStream.nullOutputStream());
-        }
-        String sha = HexFormat.of().formatHex(digest.digest());
+        String sha = sha256(temp);
         if (expectedSha256 != null && !expectedSha256.equalsIgnoreCase(sha)) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
         }
@@ -192,6 +188,17 @@ public class PackageStoreImpl implements PackageStore {
             }
         }
         return find(id, false);
+    }
+
+    private String sha256(Path file)
+        throws IOException, NoSuchAlgorithmException
+    {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (DigestInputStream input = new DigestInputStream(Files.newInputStream(file),
+                digest)) {
+            input.transferTo(OutputStream.nullOutputStream());
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     /**
@@ -283,8 +290,35 @@ public class PackageStoreImpl implements PackageStore {
      * 人工变更发布状态，不代表实机验证已经通过。
      */
     @Override
-    @Transactional
     public void state(String id, String state, String actor) {
+        if ("APPROVED".equals(state)) {
+            SpkArtifactDto artifact = find(id, false);
+            if (state.equals(artifact.getState())) {
+                return;
+            }
+            if (!canTransition(artifact.getState(), state)) {
+                throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
+            }
+            verifyReviewFile(artifact);
+        }
+        transactionTemplate.executeWithoutResult(status ->
+            transition(id, state, actor));
+    }
+
+    private void verifyReviewFile(SpkArtifactDto artifact) {
+        Path path = storage.resolve(artifact.getId() + ".spk");
+        try {
+            if (Files.size(path) != artifact.getSizeBytes() ||
+                !artifact.getSha256().equals(sha256(path))) {
+                throw new ArtifactException(ArtifactErrorCode.SPK_REVIEW_FILE_INVALID);
+            }
+        } catch (IOException | NoSuchAlgorithmException exception) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_REVIEW_FILE_INVALID,
+                exception);
+        }
+    }
+
+    private void transition(String id, String state, String actor) {
         SpkArtifactDto artifact = find(id, false);
         String previous = artifact.getState();
         if (previous.equals(state)) {
