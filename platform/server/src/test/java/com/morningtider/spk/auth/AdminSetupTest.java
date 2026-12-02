@@ -65,14 +65,14 @@ class AdminSetupTest {
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue())
                 .param("username", "first-owner")
-                .param("password", "local-setup-password")).andExpect(status().isNoContent());
+                .param("password", "local-setup-password")).andExpect(status().isOk());
         MockHttpSession ordinary = (MockHttpSession) mvc
             .perform(post("/api/login")
                     .cookie(token)
                     .header("X-XSRF-TOKEN", token.getValue())
                     .param("username", "second-owner")
                     .param("password", "local-setup-password"))
-            .andExpect(status().isNoContent())
+            .andExpect(status().isOk())
             .andReturn()
             .getRequest()
             .getSession(false);

@@ -1,5 +1,7 @@
 package com.morningtider.spk.auth.controller;
 
+import com.morningtider.spk.auth.exception.AuthErrorCode;
+import com.morningtider.spk.auth.exception.AuthException;
 import com.morningtider.spk.auth.service.AdminAccountService;
 import com.morningtider.spk.auth.vo.AccountRegistrationRequest;
 import com.morningtider.spk.auth.vo.AccountSessionVo;
@@ -13,13 +15,21 @@ import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.security.Principal;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.logout.SecurityContextLogoutHandler;
+import org.springframework.security.web.authentication.session.SessionAuthenticationStrategy;
+import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -31,6 +41,45 @@ public class AuthController {
 
     @Resource
     private AdminAccountService adminAccountService;
+
+    @Resource
+    private AuthenticationManager accountAuthenticationManager;
+
+    @Resource
+    private SessionAuthenticationStrategy accountSessionAuthenticationStrategy;
+
+    @Resource
+    private SecurityContextRepository accountSecurityContextRepository;
+
+    /**
+     * 校验用户账号与密码并建立登录会话。
+     *
+     * @param username 登录账号
+     * @param password 登录密码
+     * @param request 当前请求
+     * @param response 当前响应
+     * @return 登录结果
+     * @throws AuthException 账号或密码验证失败时抛出
+     */
+    // prettier-ignore
+    @PostMapping("/login")
+    public Result<Void> login(@RequestParam String username
+            , @RequestParam String password
+            , HttpServletRequest request
+            , HttpServletResponse response) {
+        Authentication identity;
+        try {
+            identity = accountAuthenticationManager.authenticate(UsernamePasswordAuthenticationToken.unauthenticated(username.trim(), password));
+        } catch (BadCredentialsException exception) {
+            throw new AuthException(AuthErrorCode.ACCOUNT_LOGIN_FAILED, exception);
+        }
+        accountSessionAuthenticationStrategy.onAuthentication(identity, request, response);
+        SecurityContext context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(identity);
+        SecurityContextHolder.setContext(context);
+        accountSecurityContextRepository.saveContext(context, request, response);
+        return ResultUtils.success(null);
+    }
 
     /**
      * 获取写请求所需的 CSRF 令牌。

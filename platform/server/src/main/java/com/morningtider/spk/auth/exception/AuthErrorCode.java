@@ -32,7 +32,10 @@ public enum AuthErrorCode implements ServiceCode {
     ADMIN_SETUP_INPUT("0020007",
         HttpStatus.BAD_REQUEST,
         "账号需为 3 至 64 位字母、数字或 ._-，密码至少 12 个字符且不超过 72 字节"),
-    ACCOUNT_ALREADY_EXISTS("0020008", HttpStatus.CONFLICT, "账号已存在");
+    ACCOUNT_ALREADY_EXISTS("0020008", HttpStatus.CONFLICT, "账号已存在"),
+    ACCOUNT_LOGIN_FAILED("0020009",
+        HttpStatus.UNAUTHORIZED,
+        "账号或密码不正确");
 
     private final String code;
     private final HttpStatus status;

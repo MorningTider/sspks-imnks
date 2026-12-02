@@ -2,11 +2,13 @@ package com.morningtider.spk.auth.config;
 
 import com.morningtider.spk.auth.exception.AuthErrorCode;
 import com.morningtider.spk.auth.exception.AuthException;
+import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.ProviderManager;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.Customizer;
@@ -14,11 +16,18 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.User;
+import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.session.ChangeSessionIdAuthenticationStrategy;
+import org.springframework.security.web.authentication.session.CompositeSessionAuthenticationStrategy;
+import org.springframework.security.web.authentication.session.SessionAuthenticationStrategy;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
+import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfAuthenticationStrategy;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 
 /**
@@ -75,6 +84,50 @@ public class SecurityConfiguration {
     }
 
     /**
+     * 创建平台账号认证管理器。
+     *
+     * @param users 数据库账号查询服务
+     * @return 平台账号认证管理器
+     */
+    @Bean
+    public AuthenticationManager accountAuthenticationManager(UserDetailsService users) {
+        DaoAuthenticationProvider provider = new DaoAuthenticationProvider(users);
+        provider.setPasswordEncoder(PasswordEncoderFactories.createDelegatingPasswordEncoder());
+        return new ProviderManager(provider);
+    }
+
+    /**
+     * 创建平台会话安全上下文存储。
+     *
+     * @return 会话安全上下文存储
+     */
+    @Bean
+    public SecurityContextRepository accountSecurityContextRepository() {
+        return new HttpSessionSecurityContextRepository();
+    }
+
+    /**
+     * 创建登录后更新会话标识和 CSRF 令牌的策略。
+     *
+     * @return 登录会话策略
+     */
+    @Bean
+    public SessionAuthenticationStrategy accountSessionAuthenticationStrategy() {
+        return new CompositeSessionAuthenticationStrategy(List.of(new ChangeSessionIdAuthenticationStrategy(),
+                new CsrfAuthenticationStrategy(accountCsrfTokenRepository())));
+    }
+
+    /**
+     * 创建平台的 CSRF 令牌存储。
+     *
+     * @return Cookie 令牌存储
+     */
+    @Bean
+    public CookieCsrfTokenRepository accountCsrfTokenRepository() {
+        return CookieCsrfTokenRepository.withHttpOnlyFalse();
+    }
+
+    /**
      * 配置公开接口、管理员会话认证及 CSRF 防护。
      *
      * @param http Spring Security 的 HTTP 配置对象
@@ -85,12 +138,16 @@ public class SecurityConfiguration {
     public SecurityFilterChain security(HttpSecurity http) throws Exception {
         CsrfTokenRequestAttributeHandler handler =
             new CsrfTokenRequestAttributeHandler();
-        http.csrf(csrf ->
-            csrf
-                .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
-                .csrfTokenRequestHandler(handler))
+        http.securityContext(context ->
+            context.securityContextRepository(accountSecurityContextRepository()))
+            .csrf(csrf ->
+                csrf
+                    .csrfTokenRepository(accountCsrfTokenRepository())
+                    .csrfTokenRequestHandler(handler))
             .authorizeHttpRequests(auth ->
                 auth
+                    .requestMatchers(HttpMethod.POST, "/api/login")
+                    .permitAll()
                     .requestMatchers("/api/health",
                         "/api/public/**",
                         "/repository",
@@ -104,11 +161,6 @@ public class SecurityConfiguration {
                     .authenticated()
                     .anyRequest()
                     .hasRole("ADMIN"))
-            .formLogin(form ->
-                form
-                    .loginProcessingUrl("/api/login")
-                    .successHandler((req, res, auth) -> res.setStatus(204))
-                    .failureHandler((req, res, error) -> res.sendError(401)))
             .exceptionHandling(errors ->
                 errors.authenticationEntryPoint((req, res, error) ->
                     res.sendError(401)))

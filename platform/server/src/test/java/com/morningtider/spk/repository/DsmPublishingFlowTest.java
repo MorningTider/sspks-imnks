@@ -506,7 +506,7 @@ class DsmPublishingFlowTest {
         adminAccountMapper.insert(account);
         MockHttpSession session = (MockHttpSession) mvc
             .perform(adminLogin(username, previousPassword))
-            .andExpect(status().isNoContent())
+            .andExpect(status().isOk())
             .andReturn()
             .getRequest()
             .getSession(false);
@@ -521,8 +521,12 @@ class DsmPublishingFlowTest {
                     {"currentPassword":"previous-test-password","newPassword":"replacement-test-password"}
                     """)).andExpect(status().isOk());
         assertEquals(true, session.isInvalid());
-        mvc.perform(adminLogin(username, previousPassword)).andExpect(status().isUnauthorized());
-        mvc.perform(adminLogin(username, newPassword)).andExpect(status().isNoContent());
+        mvc.perform(adminLogin(username, previousPassword))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.errorCode").value("0020009"));
+        mvc.perform(adminLogin(username, newPassword))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.code").value("0"));
     }
 
     private MockHttpServletRequestBuilder adminLogin(String username,
@@ -776,7 +780,7 @@ class DsmPublishingFlowTest {
                     .header("X-XSRF-TOKEN", loginToken.getValue())
                     .param("username", "admin")
                     .param("password", "local-test-password"))
-            .andExpect(status().isNoContent())
+            .andExpect(status().isOk())
             .andReturn()
             .getRequest()
             .getSession(false);

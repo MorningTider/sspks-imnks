@@ -80,7 +80,7 @@ def login(base, username):
         base + "/api/login", data=form, headers={csrf["headerName"]: csrf["token"]}
     )
     with opener.open(request, timeout=30) as response:
-        if response.status != 204:
+        if response.status != 200 or json.load(response).get("code") != "0":
             raise ValueError("管理员登录失败")
     return opener
 
