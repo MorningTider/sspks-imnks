@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 4 || $# -gt 5 ]]; then
-    echo "Usage: build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK [RECIPE_DIGEST_FILE]" >&2
+if [[ $# -ne 4 && $# -ne 5 && $# -ne 9 ]]; then
+    echo "Usage: build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK [RECIPE_DIGEST_FILE [TEMPLATE WORK_DIRECTORY ARTIFACT_PATH DSM_METADATA_DIRECTORY]]" >&2
     exit 2
 fi
 
@@ -38,6 +38,7 @@ if [[ "$security_options" == *'"name=rootless"'* ]]; then
 fi
 
 job=$(mktemp -d "${TMPDIR:-/tmp}/sspks-job.XXXXXXXX")
+job=$(realpath "$job")
 container=
 cleanup() {
     if [[ -n "$container" ]]; then
@@ -51,13 +52,37 @@ trap 'exit 143' TERM
 
 mkdir "$job/source" "$job/output"
 git -C "$checkout" archive --format=tar "$commit" | tar -xf - -C "$job/source"
-if [[ ! -f "$job/source/.spk/build.sh" || -L "$job/source/.spk" || -L "$job/source/.spk/build.sh" ]]; then
-    echo "The selected commit must provide .spk/build.sh." >&2
-    exit 2
-fi
-
-if [[ -n "$recipe_digest_file" ]]; then
-    recipe_checksum=$(sha256sum "$job/source/.spk/build.sh")
+source_mount="type=bind,src=$job/source,dst=/source,readonly"
+template_options=()
+container_directory=/source
+entrypoint=/bin/sh
+build_command=(/source/.spk/build.sh /output/package.spk)
+if [[ $# -eq 9 ]]; then
+    if [[ -n "$recipe_digest_file" ]]; then
+        echo "Platform templates require a pipeline revision for provenance." >&2
+        exit 2
+    fi
+    script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+    working_directory=$(realpath "$job/source/$7")
+    if [[ ! -d "$working_directory" ||
+        ( "$working_directory" != "$job/source" && "$working_directory" != "$job/source/"* ) ]]; then
+        echo "The build directory must be within the source checkout." >&2
+        exit 2
+    fi
+    mkdir "$job/output/payload"
+    source_mount="type=bind,src=$job/source,dst=/source"
+    template_options=(--env HOME=/tmp --mount "type=bind,src=$script_dir/build-application.sh,dst=/build-application.sh,readonly")
+    container_directory="/source${working_directory#"$job/source"}"
+    entrypoint=/bin/bash
+    build_command=(/build-application.sh "$6" "$8" /output/payload)
+else
+    if [[ ! -f "$job/source/.spk/build.sh" || -L "$job/source/.spk" || -L "$job/source/.spk/build.sh" ]]; then
+        echo "The selected commit must provide .spk/build.sh." >&2
+        exit 2
+    fi
+    if [[ -n "$recipe_digest_file" ]]; then
+        recipe_checksum=$(sha256sum "$job/source/.spk/build.sh")
+    fi
 fi
 
 container=$(docker create \
@@ -75,11 +100,12 @@ container=$(docker create \
     --ulimit fsize=536870912:536870912 \
     --log-driver local --log-opt max-size=1m --log-opt max-file=1 --log-opt compress=false \
     --tmpfs /tmp:rw,nosuid,nodev,size=256m \
-    --mount "type=bind,src=$job/source,dst=/source,readonly" \
+    --mount "$source_mount" \
+    ${template_options[@]+"${template_options[@]}"} \
     --mount "type=bind,src=$job/output,dst=/output" \
-    --workdir /source \
-    --entrypoint /bin/sh \
-    "$image" /source/.spk/build.sh /output/package.spk)
+    --workdir "$container_directory" \
+    --entrypoint "$entrypoint" \
+    "$image" "${build_command[@]}")
 
 # 正常超时或收到终止信号时，退出处理会删除构建容器。
 docker start "$container" >/dev/null
@@ -97,6 +123,14 @@ if [[ "$result" != 'false 0' ]]; then
 fi
 
 artifact="$job/output/package.spk"
+if [[ $# -eq 9 ]]; then
+    if [[ -L "$job/output/payload" ]]; then
+        echo "The build output directory must not be a symlink." >&2
+        exit 1
+    fi
+    artifact="$job/platform-package.spk"
+    python3 "$script_dir/package-spk.py" "$job/output/payload" "$9" "$artifact"
+fi
 if [[ ! -f "$artifact" || -L "$artifact" || ! -s "$artifact" ]]; then
     echo "The build must produce a regular, nonempty package.spk." >&2
     exit 1

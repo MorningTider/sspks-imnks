@@ -10,6 +10,17 @@ from pathlib import Path
 PACKAGE_ENTRIES = ("INFO", "scripts", "conf", "PACKAGE_ICON.PNG", "PACKAGE_ICON_256.PNG")
 
 
+def validate_payload(payload):
+    """Reject device entries and links that leave the application payload."""
+    for entry in payload.rglob("*"):
+        if entry.is_symlink():
+            target = entry.readlink()
+            if target.is_absolute() or not entry.resolve().is_relative_to(payload):
+                raise ValueError(f"Payload symlink leaves the package: {entry.relative_to(payload)}")
+        elif not (entry.is_file() or entry.is_dir()):
+            raise ValueError(f"Unsupported payload entry: {entry.relative_to(payload)}")
+
+
 def package_spk(payload, metadata, destination):
     """Create the DSM package archive without running application or lifecycle code."""
     if not payload.is_dir() or not any(payload.iterdir()):
@@ -19,6 +30,7 @@ def package_spk(payload, metadata, destination):
     if destination.is_relative_to(payload) or destination.is_relative_to(metadata):
         raise ValueError("The destination must be outside the input directories")
 
+    validate_payload(payload)
     with tempfile.TemporaryDirectory() as directory:
         archive = Path(directory) / "package.tgz"
         spk = Path(directory) / "package.spk"
