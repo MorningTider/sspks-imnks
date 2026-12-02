@@ -105,19 +105,34 @@ public final class SpkInspector {
                         entry.getSize() > 65536) throw new InvalidSpkException("INFO 无效");
                     String content = new String(tar.readNBytes((int) entry.getSize()),
                         StandardCharsets.UTF_8);
-                    for (String line : content.split("\\R")) {
-                        Matcher matcher = FIELD.matcher(line.strip());
-                        if (matcher.matches()) info.put(matcher.group(1),
-                            matcher.group(3));
-                    }
+                    info.putAll(inspectInfo(content));
                 }
+            }
+        }
+        if (info.isEmpty()) throw new InvalidSpkException("缺少 SPK 字段: package");
+        if (!payload) throw new InvalidSpkException("缺少 package.tgz");
+        return info;
+    }
+
+    /**
+     * 解析并校验流水线或交付包中的 INFO 内容。
+     *
+     * @param content 套件 INFO 文本
+     * @return 套件元数据
+     * @throws InvalidSpkException INFO 缺少必填字段或不兼容目标架构
+     */
+    public static Map<String, String> inspectInfo(String content) throws InvalidSpkException {
+        Map<String, String> info = new LinkedHashMap<>();
+        for (String line : content.split("\\R")) {
+            Matcher matcher = FIELD.matcher(line.strip());
+            if (matcher.matches()) {
+                info.put(matcher.group(1), matcher.group(3));
             }
         }
         for (String key : List.of("package", "version", "arch"))
             if (info.getOrDefault(key, "").isBlank()) throw new InvalidSpkException("缺少 SPK 字段: " + key);
         if (!info.get("package").matches("[A-Za-z0-9_.-]{1,128}")) throw new InvalidSpkException("包标识无效");
         if (!Arrays.stream(info.get("arch").split("\\s+")).anyMatch(Set.of("noarch", "x86_64", "geminilake")::contains)) throw new InvalidSpkException("当前仅接受 DS920+ 兼容架构");
-        if (!payload) throw new InvalidSpkException("缺少 package.tgz");
         return info;
     }
 }

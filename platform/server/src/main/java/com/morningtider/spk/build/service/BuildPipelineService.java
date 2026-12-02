@@ -1,5 +1,7 @@
 package com.morningtider.spk.build.service;
 
+import com.morningtider.spk.artifact.support.InvalidSpkException;
+import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
@@ -39,6 +41,7 @@ public class BuildPipelineService {
         if (request.template() == null ||
             !TEMPLATES.contains(request.template()) ||
             request.image() == null ||
+            request.image().length() > 512 ||
             !request
                 .image()
                 .matches("([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}") ||
@@ -48,6 +51,7 @@ public class BuildPipelineService {
             !validText(request.serviceScript())) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
+        validateMetadata(request.packageInfo(), request.serviceScript());
         BuildPipelineVo revision = new BuildPipelineVo(UUID.randomUUID().toString(),
             projectId,
             request.template(),
@@ -83,12 +87,25 @@ public class BuildPipelineService {
      */
     @Transactional
     public BuildPipelineVo approve(String projectId, String id, String actor) {
-        mapper.approve(projectId, id, actor);
         BuildPipelineVo revision = mapper.findRevision(projectId, id);
         if (revision == null) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
         }
-        return revision;
+        validateMetadata(revision.packageInfo(), revision.serviceScript());
+        mapper.approve(projectId, id, actor);
+        return mapper.findRevision(projectId, id);
+    }
+
+    private void validateMetadata(String packageInfo, String serviceScript) {
+        try {
+            SpkInspector.inspectInfo(packageInfo);
+        } catch (InvalidSpkException exception) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID,
+                exception);
+        }
+        if (!serviceScript.startsWith("#!/") || serviceScript.indexOf('\r') >= 0) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+        }
     }
 
     private boolean validPath(String path) {
