@@ -54,6 +54,9 @@ const repository = ref("");
 const source = ref("RELEASE");
 const gitRef = ref("");
 const fallbackBranch = ref("");
+const intervalMinutes = ref(0);
+const scheduleNotice = ref("");
+const scheduleLoaded = ref(false);
 const candidate = ref<Candidate | null>(null);
 const detectedProjectId = ref("");
 const importResult = ref("");
@@ -182,6 +185,50 @@ async function loadProjects() {
     }
 }
 
+function schedulePath(id: string) {
+    return (
+        "/api/admin/upstream/projects/" + encodeURIComponent(id) + "/schedule"
+    );
+}
+
+async function loadSchedule(id: string) {
+    try {
+        const schedule = await request<{ intervalMinutes: number }>(
+            schedulePath(id),
+        );
+        if (selectedId.value === id && schedule) {
+            intervalMinutes.value = schedule.intervalMinutes;
+            scheduleLoaded.value = true;
+        }
+    } catch (failure) {
+        if (selectedId.value === id) {
+            scheduleNotice.value =
+                failure instanceof Error ? failure.message : "无法读取检测周期";
+        }
+    }
+}
+
+async function saveSchedule() {
+    const id = selectedId.value;
+    if (!id || !scheduleLoaded.value || busy.value) return;
+    busy.value = true;
+    scheduleNotice.value = "";
+    try {
+        await request(schedulePath(id), {
+            method: "PUT",
+            body: new URLSearchParams({
+                intervalMinutes: String(intervalMinutes.value),
+            }),
+        });
+        scheduleNotice.value = "检测周期已保存。";
+    } catch (failure) {
+        scheduleNotice.value =
+            failure instanceof Error ? failure.message : "无法保存检测周期";
+    } finally {
+        busy.value = false;
+    }
+}
+
 async function selectProject() {
     const selected = projects.value.find(
         (project) => project.id === selectedId.value,
@@ -191,6 +238,8 @@ async function selectProject() {
     source.value = selected?.source ?? "RELEASE";
     gitRef.value = selected?.refName ?? "";
     fallbackBranch.value = selected?.fallbackBranch ?? "";
+    scheduleLoaded.value = false;
+    scheduleNotice.value = "";
     candidate.value = null;
     error.value = "";
     failures.value = [];
@@ -201,7 +250,10 @@ async function selectProject() {
                 encodeURIComponent(selected.id) +
                 "/candidate",
         );
-        await loadFailures(selected.id);
+        await Promise.all([
+            loadFailures(selected.id),
+            loadSchedule(selected.id),
+        ]);
     }
 }
 
@@ -322,6 +374,32 @@ onMounted(loadProjects);
             >
                 检测已保存配置
             </button>
+        </form>
+        <form
+            v-if="selectedId"
+            @submit.prevent="saveSchedule"
+            class="preview-form"
+        >
+            <label>
+                项目检测间隔（分钟）
+                <input
+                    v-model.number="intervalMinutes"
+                    type="number"
+                    min="0"
+                    max="10080"
+                    required
+                    :disabled="busy || !scheduleLoaded"
+                />
+            </label>
+            <button
+                type="submit"
+                class="secondary"
+                :disabled="busy || !scheduleLoaded"
+            >
+                保存检测周期
+            </button>
+            <p>填 0 跟随平台。自定义间隔由平台定时轮询执行。</p>
+            <p v-if="scheduleNotice" role="status">{{ scheduleNotice }}</p>
         </form>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="candidate" role="status">

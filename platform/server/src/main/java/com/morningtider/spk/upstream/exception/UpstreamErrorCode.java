@@ -40,7 +40,10 @@ public enum UpstreamErrorCode implements ServiceCode {
         "发行候选或附件已变化，请重新检测"),
     UPSTREAM_ASSET_INTEGRITY("0030010",
         HttpStatus.BAD_GATEWAY,
-        "发行附件大小或 SHA-256 与上游声明不符");
+        "发行附件大小或 SHA-256 与上游声明不符"),
+    UPSTREAM_INTERVAL_INVALID("0030011",
+        HttpStatus.BAD_REQUEST,
+        "项目检测间隔须在 0 至 10080 分钟之间");
 
     private final String code;
     private final HttpStatus status;

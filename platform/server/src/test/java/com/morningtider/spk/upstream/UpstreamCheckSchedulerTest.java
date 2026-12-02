@@ -10,6 +10,7 @@ import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.scheduling.UpstreamCheckScheduler;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import com.morningtider.spk.upstream.service.UpstreamScheduleService;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -23,7 +24,11 @@ class UpstreamCheckSchedulerTest {
         UpstreamProjectService projects = new UpstreamProjectService() {
             @Override
             public List<UpstreamProjectDto> list() {
-                return List.of("offline", "working", "limited", "later")
+                return List.of("offline",
+                    "not-due",
+                    "working",
+                    "limited",
+                    "later")
                     .stream()
                     .map(id ->
                         new UpstreamProjectDto(id,
@@ -65,6 +70,25 @@ class UpstreamCheckSchedulerTest {
         };
         UpstreamCheckScheduler scheduler = new UpstreamCheckScheduler();
         ReflectionTestUtils.setField(scheduler, "projects", projects);
+
+        ReflectionTestUtils.setField(scheduler,
+            "upstreamScheduleService",
+            new UpstreamScheduleService() {
+                @Override
+                public int interval(String id) {
+                    throw new AssertionError("调度只需要领取检测");
+                }
+
+                @Override
+                public int setInterval(String id, int minutes) {
+                    throw new AssertionError("调度不得修改周期");
+                }
+
+                @Override
+                public boolean claim(String id, long now) {
+                    return !"not-due".equals(id);
+                }
+            });
 
         scheduler.checkProjects();
 

@@ -1,6 +1,7 @@
 package com.morningtider.spk.repository;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -34,6 +35,7 @@ import com.morningtider.spk.upstream.component.GithubAssetDownloader;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
 import com.morningtider.spk.upstream.mapper.UpstreamImportMapper;
+import com.morningtider.spk.upstream.service.UpstreamScheduleService;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
 import com.morningtider.spk.upstream.service.impl.UpstreamAssetImportServiceImpl;
 import jakarta.annotation.Resource;
@@ -91,6 +93,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private MockMvc mvc;
+
+    @Resource
+    private UpstreamScheduleService upstreamScheduleService;
 
     @Resource
     private ExternalImportService externalImportService;
@@ -257,6 +262,29 @@ class DsmPublishingFlowTest {
             .path("data")
             .path("id")
             .asText();
+        String schedule = path + "/" + id + "/schedule";
+        mvc.perform(get(schedule).session(session)).andExpect(jsonPath("$.data.intervalMinutes").value(0));
+        mvc.perform(put(schedule)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .param("intervalMinutes", "30"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.intervalMinutes").value(30));
+        assertTrue(upstreamScheduleService.claim(id, 1000));
+        assertFalse(upstreamScheduleService.claim(id, 1800999));
+        assertTrue(upstreamScheduleService.claim(id, 1801000));
+        mvc.perform(put(schedule)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .param("intervalMinutes", "10081")).andExpect(status().isBadRequest());
+        mvc.perform(put(schedule)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .param("intervalMinutes", "0")).andExpect(jsonPath("$.data.intervalMinutes").value(0));
+        assertTrue(upstreamScheduleService.claim(id, 1801000));
         checkSavedCandidate(path + "/" + id + "/candidate", session);
         enqueueBuild(id, session, token);
         String updated = original.replace("FALLBACK", "RELEASE");

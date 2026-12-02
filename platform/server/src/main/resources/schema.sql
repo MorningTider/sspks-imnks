@@ -119,3 +119,9 @@ CREATE TABLE IF NOT EXISTS spk_downloads (
     requested_at BIGINT NOT NULL,
     PRIMARY KEY (artifact_id, id)
 );
+
+CREATE TABLE IF NOT EXISTS upstream_schedules (
+    project_id VARCHAR(36) PRIMARY KEY,
+    interval_minutes INTEGER NOT NULL,
+    next_check_at BIGINT NOT NULL
+);

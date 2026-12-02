@@ -5,7 +5,9 @@ import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import com.morningtider.spk.upstream.service.UpstreamScheduleService;
 import jakarta.annotation.Resource;
+import java.time.Instant;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -22,6 +24,9 @@ public class UpstreamCheckScheduler {
     @Resource
     private UpstreamProjectService projects;
 
+    @Resource
+    private UpstreamScheduleService upstreamScheduleService;
+
     /**
      * 顺序检查上游项目，遇到共享 GitHub 请求额度用尽时结束本轮。
      */
@@ -30,6 +35,10 @@ public class UpstreamCheckScheduler {
     public void checkProjects() {
         for (UpstreamProjectDto project : projects.list()) {
             try {
+                if (!upstreamScheduleService.claim(project.id(),
+                        Instant.now().toEpochMilli())) {
+                    continue;
+                }
                 UpstreamCheckDto result = projects.check(project.id());
                 if (!"UNCHANGED".equals(result.change())) {
                     log.info("上游项目 {} 检测状态 {}",

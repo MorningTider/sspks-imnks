@@ -6,10 +6,12 @@ import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import com.morningtider.spk.upstream.service.UpstreamScheduleService;
 import com.morningtider.spk.upstream.vo.UpstreamAssetImportRequest;
 import com.morningtider.spk.upstream.vo.UpstreamCandidateVo;
 import com.morningtider.spk.upstream.vo.UpstreamFailureVo;
 import com.morningtider.spk.upstream.vo.UpstreamProjectVo;
+import com.morningtider.spk.upstream.vo.UpstreamScheduleVo;
 import jakarta.annotation.Resource;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,6 +20,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -32,6 +35,9 @@ public class UpstreamProjectController {
 
     @Resource
     private UpstreamAssetImportService imports;
+
+    @Resource
+    private UpstreamScheduleService upstreamScheduleService;
 
     /**
      * 查询已保存的版本来源配置。
@@ -66,6 +72,31 @@ public class UpstreamProjectController {
     public Result<UpstreamProjectVo> update(@PathVariable String id
             , @RequestBody UpstreamProjectVo draft) {
         return ResultUtils.success(UpstreamProjectVo.from(projects.save(id, draft.toDraft())));
+    }
+
+    /**
+     * 读取项目定期检测间隔。
+     *
+     * @param id 项目标识
+     * @return 项目检测周期
+     */
+    @GetMapping("/{id}/schedule")
+    public Result<UpstreamScheduleVo> schedule(@PathVariable String id) {
+        return ResultUtils.success(new UpstreamScheduleVo(upstreamScheduleService.interval(id)));
+    }
+
+    /**
+     * 修改项目定期检测间隔。
+     *
+     * @param id 项目标识
+     * @param intervalMinutes 分钟数，零表示跟随平台
+     * @return 保存后的周期
+     */
+    // prettier-ignore
+    @PutMapping("/{id}/schedule")
+    public Result<UpstreamScheduleVo> updateSchedule(@PathVariable String id
+            , @RequestParam int intervalMinutes) {
+        return ResultUtils.success(new UpstreamScheduleVo(upstreamScheduleService.setInterval(id, intervalMinutes)));
     }
 
     /**

@@ -37,7 +37,7 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 
 ### 上游定时检测
 
-默认关闭。设置 `SPK_UPSTREAM_CHECK_CRON` 为 Spring 六段 cron 表达式即可启用，例如 `0 0 */6 * * *` 每 6 小时检查一次。通过 `SPK_UPSTREAM_CHECK_ZONE` 指定时区，默认为 UTC。检测按顺序处理已保存项目，沿用手动检测的成功记录。GitHub 限流时结束本轮并等待下次调度。定时检测只记录候选与变化。
+默认关闭。设置 `SPK_UPSTREAM_CHECK_CRON` 为 Spring 六段 cron 表达式即可启用，例如 `0 0 */6 * * *` 每 6 小时检查一次。通过 `SPK_UPSTREAM_CHECK_ZONE` 指定时区，默认为 UTC。检测按顺序处理已保存项目，沿用手动检测的成功记录。项目可设置 1 至 10080 分钟的独立间隔，填 0 跟随平台。自定义间隔到期后，在下一次平台定时轮询时执行。手动检测仍可随时触发。GitHub 限流时结束本轮并等待下次调度。定时检测只记录候选与变化。
 
 ### 导入旧站 SQLite 套件索引
 

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamScheduleMapper">
+    <insert id="saveInterval">
+        INSERT INTO upstream_schedules (project_id, interval_minutes, next_check_at)
+        VALUES (#{id}, #{minutes}, 0)
+        ON CONFLICT(project_id) DO UPDATE SET
+            interval_minutes = excluded.interval_minutes,
+            next_check_at = CASE
+                WHEN upstream_schedules.interval_minutes = excluded.interval_minutes
+                THEN upstream_schedules.next_check_at ELSE 0 END
+    </insert>
+    <update id="claim">
+        UPDATE upstream_schedules
+        SET next_check_at = #{now} + interval_minutes * 60000
+        WHERE project_id = #{id} AND next_check_at &lt;= #{now}
+    </update>
+</mapper>
