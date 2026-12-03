@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
-def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha256=None):
+def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha256=None, channel="stable"):
     """Check catalog selection, full download integrity and one byte range."""
     query = urlencode({
         "unique": "synology_geminilake_920+",
@@ -17,6 +17,7 @@ def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha25
         "major": "7",
         "minor": dsm_minor,
         "build": dsm_build,
+        "package_update_channel": channel,
     })
     separator = "&" if "?" in repository else "?"
     with urlopen(repository + separator + query, timeout=15) as response:
@@ -73,11 +74,13 @@ def main():
     parser.add_argument("--dsm-minor", required=True)
     parser.add_argument("--dsm-build", required=True)
     parser.add_argument("--expected-sha256", help="SHA-256 of the approved SPK artifact")
+    parser.add_argument("--channel", choices=["stable", "beta"], default="stable")
     args = parser.parse_args()
     if args.expected_sha256 is not None and not re.fullmatch("[0-9a-fA-F]{64}", args.expected_sha256):
         parser.error("--expected-sha256 must contain 64 hexadecimal characters")
     verify(args.repository, args.package, args.version, args.dsm_minor, args.dsm_build,
-           args.expected_sha256.lower() if args.expected_sha256 is not None else None)
+           args.expected_sha256.lower() if args.expected_sha256 is not None else None,
+           channel=args.channel)
 
 
 if __name__ == "__main__":

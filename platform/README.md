@@ -43,7 +43,7 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 
 `deploy/nginx-public-source.conf` 可包含在 Nginx 的站点配置内，提供 `/spk-platform/repository` 与 `/spk-platform/downloads/` 两条公开路径。此时 `SPK_PUBLIC_BASE_URL` 应包含 `/spk-platform` 前缀。管理端通过 SSH 转发访问本机 8090 端口。运行数据在 `/var/lib/sspks-platform/data`，升级前应备份。
 
-公网套件源可用 Python 3.9 或更新版本验证。运行 `python3 deploy/verify-dsm-source.py <套件源地址> <套件标识> <预期版本> --dsm-minor 2 --dsm-build 72806`，按实际 DSM 修改次版本与构建号。验证覆盖目录版本、完整下载的大小和 MD5，HEAD 和下载响应的 ETag 一致性，以及匹配 ETag 时的 HTTP 206 响应。传入 `--expected-sha256` 可将完整下载与已批准的 SPK 摘要进行核对。安装和升级需在套件中心验收。
+公网套件源可用 Python 3.9 或更新版本验证。运行 `python3 deploy/verify-dsm-source.py <套件源地址> <套件标识> <预期版本> --dsm-minor 2 --dsm-build 72806`，按实际 DSM 修改次版本与构建号。验证覆盖目录版本、完整下载的大小和 MD5，HEAD 和下载响应的 ETag 一致性，以及匹配 ETag 时的 HTTP 206 响应。传入 `--expected-sha256` 可将完整下载与已批准的 SPK 摘要进行核对。如套件中心启用了 Beta 渠道，传入 `--channel beta` 复现其查询。安装和升级需在套件中心验收。
 
 ### 已有 systemd 实例升级
 
