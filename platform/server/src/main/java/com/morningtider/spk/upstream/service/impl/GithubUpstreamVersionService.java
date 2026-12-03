@@ -96,6 +96,27 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         }
     }
 
+    @Override
+    public boolean isFastForward(String repository,
+        String previous,
+        String current) {
+        validate(repository, "RELEASE", "", "");
+        Matcher address = REPOSITORY.matcher(repository.strip());
+        address.matches();
+        JsonNode comparison = get("/repos/{owner}/{repo}/compare/{base}...{head}?per_page=1",
+            address.group(1),
+            address.group(2).replaceFirst("[.]git$", ""),
+            previous,
+            current);
+        String status =
+            comparison == null ? "" : comparison.path("status").asText();
+        return switch (status) {
+            case "ahead", "identical" -> true;
+            case "behind", "diverged" -> false;
+            default -> throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+        };
+    }
+
     private static RestClient githubClient() {
         HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))

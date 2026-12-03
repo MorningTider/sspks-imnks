@@ -1,8 +1,10 @@
 package com.morningtider.spk.upstream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withResourceNotFound;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
@@ -38,6 +40,31 @@ class GithubUpstreamVersionServiceTest {
         upstream = MockRestServiceServer.bindTo(client).build();
         service = new GithubUpstreamVersionService();
         ReflectionTestUtils.setField(service, "client", client.build());
+    }
+
+    @Test
+    void distinguishesFastForwardFromRewrittenAndUnavailableHistory() {
+        String next = "a".repeat(40);
+        String compare = API + "/compare/" + SHA + "..." + next + "?per_page=1";
+        upstream
+            .expect(requestTo(compare))
+            .andRespond(withSuccess("{\"status\":\"ahead\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(compare))
+            .andRespond(withSuccess("{\"status\":\"diverged\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(compare))
+            .andRespond(withSuccess("{\"status\":\"behind\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(compare)).andRespond(withResourceNotFound());
+        assertTrue(service.isFastForward(REPO, SHA, next));
+        assertFalse(service.isFastForward(REPO, SHA, next));
+        assertFalse(service.isFastForward(REPO, SHA, next));
+        assertThrows(ServiceException.class, () ->
+            service.isFastForward(REPO, SHA, next));
+        upstream.verify();
     }
 
     @Test

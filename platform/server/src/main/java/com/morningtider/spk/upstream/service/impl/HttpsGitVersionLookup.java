@@ -8,11 +8,16 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -103,25 +108,7 @@ public class HttpsGitVersionLookup {
             fullRef + "^{}");
         command.directory(new File("/"));
         command.redirectError(ProcessBuilder.Redirect.DISCARD);
-        Map<String, String> environment = command.environment();
-        environment.clear();
-        environment.put("PATH", "/usr/bin:/bin");
-        environment.put("GIT_CONFIG_NOSYSTEM", "1");
-        environment.put("GIT_CONFIG_GLOBAL", "/dev/null");
-        environment.put("GIT_TERMINAL_PROMPT", "0");
-        environment.put("GIT_ALLOW_PROTOCOL", "https");
-        if (!caFile.isBlank()) {
-            environment.put("GIT_SSL_CAINFO", caFile);
-        }
-        if (access != null) {
-            String credentials = access.username() + ":" + access.secret();
-            environment.put("GIT_CONFIG_COUNT", "1");
-            environment.put("GIT_CONFIG_KEY_0", "http.extraHeader");
-            environment.put("GIT_CONFIG_VALUE_0",
-                "Authorization: Basic " +
-                    Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8)));
-        }
-
+        configure(command, access);
         Process process = null;
         try {
             process = command.start();
@@ -154,6 +141,144 @@ public class HttpsGitVersionLookup {
                 process.descendants().forEach(ProcessHandle::destroyForcibly);
                 process.destroyForcibly();
             }
+        }
+    }
+
+    /**
+     * 从已授权的 HTTPS 仓库获取完整分支历史，以验证提交祖先关系。
+     *
+     * @param repository 仓库地址
+     * @param ref 分支名称
+     * @param previous 上次观察到的提交
+     * @param current 当前观察到的提交
+     * @param access 仓库认证信息
+     * @return 当前提交是否包含上次观察到的提交
+     */
+    public boolean isFastForward(String repository,
+        String ref,
+        String previous,
+        String current,
+        GitRepositoryAccessDto access) {
+        validate(repository, "BRANCH", ref);
+        if (!previous.matches("[a-f0-9]{40}") ||
+            !current.matches("[a-f0-9]{40}")) {
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        }
+        try {
+            Path directory = Files.createTempDirectory("sspks-git-history-");
+            try {
+                requireSuccess(runGit(directory,
+                        null,
+                        "init",
+                        "--bare",
+                        "--quiet",
+                        "--template="));
+                requireSuccess(runGit(directory,
+                        access,
+                        "fetch",
+                        "--quiet",
+                        "--no-tags",
+                        "--no-recurse-submodules",
+                        "--",
+                        repository,
+                        "refs/heads/" + ref));
+                requireSuccess(runGit(directory,
+                        null,
+                        "merge-base",
+                        "--is-ancestor",
+                        current,
+                        "FETCH_HEAD"));
+                requireSuccess(runGit(directory,
+                        null,
+                        "merge-base",
+                        "--is-ancestor",
+                        "FETCH_HEAD",
+                        current));
+                if (runGit(directory,
+                        null,
+                        "cat-file",
+                        "-e",
+                        previous + "^{commit}") == 128) {
+                    return false;
+                }
+                int result = runGit(directory,
+                    null,
+                    "merge-base",
+                    "--is-ancestor",
+                    previous,
+                    current);
+                if (result == 1) {
+                    return false;
+                }
+                requireSuccess(result);
+                return true;
+            } finally {
+                try (Stream<Path> paths = Files.walk(directory)) {
+                    for (Path path : paths
+                        .sorted(Comparator.reverseOrder())
+                        .toList()) {
+                        Files.delete(path);
+                    }
+                }
+            }
+        } catch (IOException exception) {
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        }
+    }
+
+    private int runGit(Path directory,
+        GitRepositoryAccessDto access,
+        String... arguments) throws IOException, InterruptedException {
+        ProcessBuilder command = new ProcessBuilder("/usr/bin/git",
+            "-c",
+            "http.followRedirects=false");
+        command.command().addAll(List.of(arguments));
+        command.directory(directory.toFile());
+        command.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        command.redirectError(ProcessBuilder.Redirect.DISCARD);
+        configure(command, access);
+        Process process = command.start();
+        try {
+            if (!process.waitFor(25, TimeUnit.SECONDS)) {
+                throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+            }
+            return process.exitValue();
+        } finally {
+            if (process.isAlive()) {
+                process.descendants().forEach(ProcessHandle::destroyForcibly);
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    private void requireSuccess(int exitCode) {
+        if (exitCode != 0) {
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        }
+    }
+
+    private void configure(ProcessBuilder command,
+        GitRepositoryAccessDto access) {
+        Map<String, String> environment = command.environment();
+        environment.clear();
+        environment.put("PATH", "/usr/bin:/bin");
+        environment.put("GIT_CONFIG_NOSYSTEM", "1");
+        environment.put("GIT_CONFIG_GLOBAL", "/dev/null");
+        environment.put("GIT_TERMINAL_PROMPT", "0");
+        environment.put("GIT_ALLOW_PROTOCOL", "https");
+        if (!caFile.isBlank()) {
+            environment.put("GIT_SSL_CAINFO", caFile);
+        }
+        if (access != null) {
+            String credentials = access.username() + ":" + access.secret();
+            environment.put("GIT_CONFIG_COUNT", "1");
+            environment.put("GIT_CONFIG_KEY_0", "http.extraHeader");
+            environment.put("GIT_CONFIG_VALUE_0",
+                "Authorization: Basic " +
+                    Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8)));
         }
     }
 

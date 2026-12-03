@@ -130,7 +130,9 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             return;
         }
         BuildAutomationDo row = automation.selectById(project);
-        if (row == null || !row.isEnabled()) {
+        if (row == null ||
+            !row.isEnabled() ||
+            !isCurrentCandidate(project, checked)) {
             return;
         }
         String run = automation.findRun(project,
@@ -173,14 +175,7 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             task.getArtifactId() == null) {
             return;
         }
-        UpstreamCheckDto latest = upstream.latestCheck(project);
-        if (latest == null ||
-            !checked
-                .candidate()
-                .commitSha()
-                .equals(latest.candidate().commitSha()) ||
-            !checked.candidate().source().equals(latest.candidate().source()) ||
-            !checked.candidate().ref().equals(latest.candidate().ref())) {
+        if (!isCurrentCandidate(project, checked)) {
             return;
         }
         if (packages.publishVerified(task.getArtifactId(),
@@ -188,6 +183,18 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
                 "upstream-build-sync")) {
             events.record("UPSTREAM", project, "AUTO_BUILD_PUBLISHED", null);
         }
+    }
+
+    private boolean isCurrentCandidate(String project,
+        UpstreamCheckDto checked) {
+        UpstreamCheckDto latest = upstream.latestCheck(project);
+        return (latest != null &&
+            checked
+                .candidate()
+                .commitSha()
+                .equals(latest.candidate().commitSha()) &&
+            checked.candidate().source().equals(latest.candidate().source()) &&
+            checked.candidate().ref().equals(latest.candidate().ref()));
     }
 
     private void requireProject(String project) {

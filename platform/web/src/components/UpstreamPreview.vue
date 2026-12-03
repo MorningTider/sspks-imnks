@@ -52,6 +52,7 @@ const changeLabels: Record<string, string> = {
     FIRST_SEEN: "首次发现",
     UNCHANGED: "提交未变",
     REFERENCE_CHANGED: "来源或引用已变",
+    BRANCH_REWRITTEN: "分支历史已改写",
     COMMIT_CHANGED: "提交已变",
     NO_CANDIDATE: "未发现候选",
 };

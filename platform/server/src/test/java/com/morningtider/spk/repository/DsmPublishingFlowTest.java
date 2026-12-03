@@ -30,6 +30,7 @@ import com.morningtider.spk.ai.mapper.AiProviderMapper;
 import com.morningtider.spk.ai.service.impl.AiProviderServiceImpl;
 import com.morningtider.spk.auth.entity.AdminAccountDo;
 import com.morningtider.spk.auth.mapper.AdminAccountMapper;
+import com.morningtider.spk.build.service.BuildAutomationService;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
@@ -37,6 +38,8 @@ import com.morningtider.spk.source.service.ExternalCatalogService;
 import com.morningtider.spk.source.service.ExternalImportService;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
 import com.morningtider.spk.upstream.mapper.UpstreamImportMapper;
 import com.morningtider.spk.upstream.service.GitCredentialService;
@@ -122,6 +125,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private JdbcTemplate jdbcTemplate;
+
+    @Resource
+    private BuildAutomationService buildAutomationService;
 
     @Resource
     private GitCredentialService gitCredentialService;
@@ -719,24 +725,33 @@ class DsmPublishingFlowTest {
 
         MockHttpServletResponse updateUpload = mvc
             .perform(multipart("/api/admin/packages")
-                    .file(new MockMultipartFile("file", "demo-update.spk", "application/octet-stream", spk("1.0-2")))
+                    .file(new MockMultipartFile("file",
+                            "demo-update.spk",
+                            "application/octet-stream",
+                            spk("1.0-98")))
                     .session(session)
                     .cookie(writeToken)
                     .header("X-XSRF-TOKEN", writeToken.getValue()))
             .andExpect(status().isOk())
             .andReturn()
             .getResponse();
-        String updateId = objectMapper.readTree(updateUpload.getContentAsByteArray()).path("data").path("id").asText();
+        String updateId = objectMapper
+            .readTree(updateUpload.getContentAsByteArray())
+            .path("data")
+            .path("id")
+            .asText();
         String updatePath = "/api/admin/packages/" + updateId;
         mvc.perform(authenticatedPost(updatePath + "/approve", session, writeToken)).andExpect(status().isOk());
         mvc.perform(authenticatedPost(updatePath + "/publish", session, writeToken)).andExpect(status().isOk());
-        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-2"));
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-98"));
         mvc.perform(authenticatedPost(updatePath + "/unlist", session, writeToken)).andExpect(status().isOk());
         mvc.perform(dsmQuery())
             .andExpect(jsonPath("$.packages[0].version").value("1.0-1"))
             .andExpect(jsonPath("$.packages[0].link").value("https://spk.example" + download));
         mvc.perform(get("/downloads/" + updateId + ".spk")).andExpect(status().isNotFound());
-        mvc.perform(get(download)).andExpect(status().isOk()).andExpect(content().bytes(spk));
+        mvc.perform(get(download))
+            .andExpect(status().isOk())
+            .andExpect(content().bytes(spk));
 
         mvc.perform(post(adminArtifact + "/unlist")
                 .session(session)
@@ -1795,6 +1810,25 @@ class DsmPublishingFlowTest {
                         "\"}}",
                     MediaType.APPLICATION_JSON));
 
+        String movedTagSha = "f".repeat(40);
+        for (int check = 0; check < 2; check++) {
+            upstream
+                .expect(requestTo(api + "/releases/latest"))
+                .andRespond(withSuccess("{\"tag_name\":\"v2\"}",
+                        MediaType.APPLICATION_JSON));
+            upstream.expect(requestTo(api + "/git/ref/tags/v2")).andRespond(withSuccess("""
+                    {"object":{"type":"commit","sha":"%s"}}
+                    """.formatted(movedTagSha),
+                    MediaType.APPLICATION_JSON));
+        }
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess("{\"tag_name\":\"v2\"}", MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(api + "/git/ref/tags/v2")).andRespond(withSuccess("""
+                {"object":{"type":"commit","sha":"%s"}}
+                """.formatted(sha),
+                MediaType.APPLICATION_JSON));
+
         Cookie token = csrfCookie();
         Object original = ReflectionTestUtils.getField(github, "client");
         ReflectionTestUtils.setField(github, "client", builder.build());
@@ -1823,9 +1857,35 @@ class DsmPublishingFlowTest {
                     .header("X-XSRF-TOKEN", token.getValue()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.change").value("UNCHANGED"));
+            String projectId = path.split("/")[5];
+            jdbcTemplate.update("""
+                INSERT OR REPLACE INTO spk_build_automation
+                    (project_id, pipeline_revision_id, version_base, next_revision, enabled)
+                VALUES (?, 'fixture-revision', '1.0', 1, TRUE)
+                """,
+                projectId);
+            buildAutomationService.queue(projectId,
+                new UpstreamCheckDto(new UpstreamCandidateDto("BRANCH", "main", sha),
+                    "UNCHANGED",
+                    null));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_build_automation_runs WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.change").value("COMMIT_CHANGED"))
+                .andExpect(jsonPath("$.data.commitSha").value(movedTagSha));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT enabled FROM spk_build_automation WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.change").value("UNCHANGED"));
             mvc.perform(get(path).session(session))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.commitSha").value(sha))
+                .andExpect(jsonPath("$.data.commitSha").value(movedTagSha))
                 .andExpect(jsonPath("$.data.checkedAt").isNotEmpty());
             String events = "/api/admin/platform/events";
             mvc.perform(get(events)).andExpect(status().isUnauthorized());
@@ -1833,6 +1893,8 @@ class DsmPublishingFlowTest {
                 .perform(get(events).session(session).param("category", "UPSTREAM"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[?(@.outcome == 'FIRST_SEEN')]").isNotEmpty())
+                .andExpect(jsonPath("$.data[?(@.outcome == 'AUTO_BUILD_PAUSED')].outcome").value(contains("AUTO_BUILD_PAUSED")))
+                .andExpect(jsonPath("$.data[?(@.outcome == 'COMMIT_CHANGED')].outcome").value(contains("COMMIT_CHANGED")))
                 .andExpect(jsonPath("$.data[?(@.errorCode == '0030003')]").isNotEmpty())
                 .andExpect(jsonPath("$.data[?(@.category != 'UPSTREAM')]").isEmpty())
                 .andExpect(jsonPath("$.data[0].occurredAt").isNumber())
@@ -1861,6 +1923,10 @@ class DsmPublishingFlowTest {
                 .andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.data[0].errorCode").value("0030003"))
                 .andExpect(jsonPath("$.data[0].occurredAt").isNotEmpty());
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.change").value("COMMIT_CHANGED"))
+                .andExpect(jsonPath("$.data.commitSha").value(sha));
             upstream.verify();
         } finally {
             ReflectionTestUtils.setField(github, "client", original);

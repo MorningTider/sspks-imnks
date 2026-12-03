@@ -7,6 +7,16 @@ import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
  */
 public interface UpstreamVersionService {
     /**
+     * 检查当前提交是否继承上一次观察到的提交。
+     *
+     * @param repository GitHub 仓库地址
+     * @param previous 上一次的提交 SHA
+     * @param current 当前的提交 SHA
+     * @return 当前提交包含上一次提交时返回 true
+     */
+    boolean isFastForward(String repository, String previous, String current);
+
+    /**
      * 预览指定来源当前对应的固定提交。
      *
      * @param repository GitHub 仓库地址

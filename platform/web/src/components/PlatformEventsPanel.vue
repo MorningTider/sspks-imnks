@@ -40,6 +40,8 @@ const categories: Record<string, string> = {
 const outcomes: Record<string, string> = {
     AUTO_BUILD_PUBLISHED: "验证通过并自动发布",
     AUTO_BUILD_QUEUED: "自动构建已入队",
+    AUTO_BUILD_PAUSED: "上游引用变化，自动构建已暂停",
+    BRANCH_REWRITTEN: "分支历史已改写",
     FIRST_SEEN: "发现首个候选",
     FIRST: "首次发现",
     CHANGED: "目录已变化",

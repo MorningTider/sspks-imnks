@@ -134,10 +134,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                     .getFallbackBranch()
                     .equals(project.getFallbackBranch()) ||
                 !Objects.equals(previousCredential, nextCredential))) {
-            buildAutomation.update(null,
-                Wrappers.lambdaUpdate(BuildAutomationDo.class)
-                    .eq(BuildAutomationDo::getProjectId, id)
-                    .set(BuildAutomationDo::isEnabled, false));
+            pauseBuildAutomation(id);
         }
         return toDto(project);
     }
@@ -170,14 +167,13 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     public UpstreamCheckDto check(String id) {
         UpstreamProjectDo project = findProject(id);
         String credential = credentialId(id);
-        UpstreamCandidateDto candidate;
         try {
-            candidate = preview(toDto(project, credential));
+            UpstreamCandidateDto candidate = preview(toDto(project, credential));
+            return observe(project, candidate, credential);
         } catch (ServiceException exception) {
             recordFailure(id, exception);
             throw exception;
         }
-        return observe(project, candidate, credential);
     }
 
     /**
@@ -267,6 +263,27 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         String configuration = configurationOf(project, credential);
         UpstreamObservationDo previous = observations.selectById(project.getId());
         String change = classify(candidate, previous, configuration);
+        if ("COMMIT_CHANGED".equals(change) &&
+            "BRANCH".equals(candidate.source()) &&
+            !isFastForward(project.getRepository(),
+                credential,
+                candidate,
+                previous.getCommitSha())) {
+            change = "BRANCH_REWRITTEN";
+        }
+        if (previous != null &&
+            (("REFERENCE_CHANGED".equals(change) &&
+                !candidate.source().equals(previous.getSource())) ||
+                "BRANCH_REWRITTEN".equals(change) ||
+                ("COMMIT_CHANGED".equals(change) &&
+                    !"BRANCH".equals(candidate.source())))) {
+            if (pauseBuildAutomation(project.getId())) {
+                platformEvents.record("UPSTREAM",
+                    project.getId(),
+                    "AUTO_BUILD_PAUSED",
+                    null);
+            }
+        }
         UpstreamObservationDo next = new UpstreamObservationDo();
         next.setId(project.getId());
         next.setConfiguration(configuration);
@@ -286,6 +303,32 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             platformEvents.record("UPSTREAM", project.getId(), change, null);
         }
         return new UpstreamCheckDto(candidate, change, next.getCheckedAt());
+    }
+
+    private boolean pauseBuildAutomation(String projectId) {
+        return (buildAutomation.update(null,
+                Wrappers.lambdaUpdate(BuildAutomationDo.class)
+                    .eq(BuildAutomationDo::getProjectId, projectId)
+                    .eq(BuildAutomationDo::isEnabled, true)
+                    .set(BuildAutomationDo::isEnabled, false)) != 0);
+    }
+
+    private boolean isFastForward(String repository,
+        String credential,
+        UpstreamCandidateDto candidate,
+        String previous) {
+        if (usesHttpsGit(repository, credential)) {
+            return httpsGit.isFastForward(repository,
+                candidate.ref(),
+                previous,
+                candidate.commitSha(),
+                credential == null
+                    ? null
+                    : gitCredentials.resolve(credential, repository));
+        }
+        return versions.isFastForward(repository,
+            previous,
+            candidate.commitSha());
     }
 
     /**
