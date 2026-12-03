@@ -28,9 +28,11 @@
 
 ## 当前部署记录
 
+- 2026-12-03 云端新版 Worker 从受信只读 Git 镜像取得验收分支固定提交 `5bd25af876a5593efc7c8b498023fc31bd4cc57f`，定时器领取任务 `b07f0bc5-b762-3888-ba71-83d48ffed818`，用既有摘要固定镜像构建并回传 `SpkWorkerPipelineFixture 1.0-2` 草稿。SQLite 显示 SUCCEEDED，SPK 内 INFO 与入库版本一致，文件 SHA-256 与数据库一致。journal 保留领取、取源码、构建、读取配方摘要、上传和成功回传记录。
+
 - 2026-12-03 腾讯云升级至 `6bf7bdbf3715`。备份 SQLite 并通过完整性检查，另复制套件文件和现有环境配置。部署后健康接口返回 DS920+ 与 `7.4-90080`，前端入口摘要通过，平台、Worker 定时器与独立验收实例均为 active。公网正式源以 Beta 参数复验目录及 1.0-1 完整下载、MD5、SHA-256、ETag 和 HTTP 206。
 
-- 2026-12-03 腾讯云 Worker 已应用 systemd 日志覆盖配置。单元校验通过，生效读数为 `StandardOutput=journal` 和 `StandardError=journal`，Worker 定时器保持 active。新版部署后，定时任务多次正常启动和退出，systemd 返回 `Result=success` 和 `ExecMainStatus=0`。以 Worker 专用账号连接 rootless Docker 套接字，服务端返回 `26.1.5+dfsg1`，并确认 rootless 已启用。尚未用新版 Worker 的实际云端构建验证日志内容。
+- 2026-12-03 腾讯云 Worker 已应用 systemd 日志覆盖配置。单元校验通过，生效读数为 `StandardOutput=journal` 和 `StandardError=journal`，Worker 定时器保持 active。新版部署后，定时任务多次正常启动和退出，systemd 返回 `Result=success` 和 `ExecMainStatus=0`。以 Worker 专用账号连接 rootless Docker 套接字，服务端返回 `26.1.5+dfsg1`，并确认 rootless 已启用。后续云端构建已验证 journal 的阶段记录，见本节。
 
 - 2026-12-03 验收实例已在腾讯云独立运行，使用独立 SQLite 和套件目录。通过平台接口上传、审核并发布验收套件两版。DS920+ 实机从验收路径读取目录成功，目录提供 1.0-2。服务器回环经 Nginx 完整下载 20480 字节，SHA-256 与候选文件相符，ETag 和 HTTP 206 验证通过。套件中心以 1.0-1 发起升级下载，Nginx 返回 HTTP 200 和完整的 20480 字节。DSM 显示下载 100%，套件详情确认安装版本和最新在线版本均为 1.0-2。随后恢复正式源原 Nginx 配置，校验配置、重载，并从公网复验正式源 1.0-1 的目录、完整下载和 HTTP 206。
 
