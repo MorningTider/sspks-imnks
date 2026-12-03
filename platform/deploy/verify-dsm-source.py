@@ -4,11 +4,12 @@
 import argparse
 import hashlib
 import json
+import re
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
-def verify(repository, package_id, version, dsm_minor, dsm_build):
+def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha256=None):
     """Check catalog selection, full download integrity and one byte range."""
     query = urlencode({
         "unique": "synology_geminilake_920+",
@@ -32,18 +33,24 @@ def verify(repository, package_id, version, dsm_minor, dsm_build):
         if not etag or etag.startswith("W/"):
             raise ValueError("Download is missing a strong ETag")
     digest = hashlib.md5(usedforsecurity=False)
+    sha256 = hashlib.sha256()
     size = 0
     with urlopen(package["link"], timeout=30) as response:
         if response.headers.get("ETag") != etag:
             raise ValueError("Full download ETag differs from HEAD")
         prefix = response.read(128)
         digest.update(prefix)
+        sha256.update(prefix)
         size += len(prefix)
         while chunk := response.read(1024 * 1024):
             digest.update(chunk)
+            sha256.update(chunk)
             size += len(chunk)
     if not prefix or size != package["size"] or digest.hexdigest() != package["md5"]:
         raise ValueError("Full download does not match the catalog size and MD5")
+
+    if expected_sha256 is not None and sha256.hexdigest() != expected_sha256:
+        raise ValueError("Full download SHA-256 differs from the approved artifact")
 
     end = len(prefix) - 1
     request = Request(package["link"], headers={"Range": f"bytes=0-{end}", "If-Range": etag})
@@ -53,7 +60,8 @@ def verify(repository, package_id, version, dsm_minor, dsm_build):
                 or response.headers.get("Content-Range") != f"bytes 0-{end}/{size}"
                 or response.read(len(prefix) + 1) != prefix):
             raise ValueError("Range response does not match the complete download")
-    print(f"{package_id} {version}: catalog, {size} bytes, MD5, ETag and HTTP 206 verified")
+    checks = "MD5, SHA-256, ETag" if expected_sha256 is not None else "MD5, ETag"
+    print(f"{package_id} {version}: catalog, {size} bytes, {checks} and HTTP 206 verified")
 
 
 def main():
@@ -64,8 +72,12 @@ def main():
     parser.add_argument("version")
     parser.add_argument("--dsm-minor", required=True)
     parser.add_argument("--dsm-build", required=True)
+    parser.add_argument("--expected-sha256", help="SHA-256 of the approved SPK artifact")
     args = parser.parse_args()
-    verify(args.repository, args.package, args.version, args.dsm_minor, args.dsm_build)
+    if args.expected_sha256 is not None and not re.fullmatch("[0-9a-fA-F]{64}", args.expected_sha256):
+        parser.error("--expected-sha256 must contain 64 hexadecimal characters")
+    verify(args.repository, args.package, args.version, args.dsm_minor, args.dsm_build,
+           args.expected_sha256.lower() if args.expected_sha256 is not None else None)
 
 
 if __name__ == "__main__":
