@@ -717,6 +717,27 @@ class DsmPublishingFlowTest {
         mvc.perform(get(statistics)).andExpect(status().isUnauthorized());
         mvc.perform(get(statistics).session(session)).andExpect(jsonPath("$.data.count").value(2));
 
+        MockHttpServletResponse updateUpload = mvc
+            .perform(multipart("/api/admin/packages")
+                    .file(new MockMultipartFile("file", "demo-update.spk", "application/octet-stream", spk("1.0-2")))
+                    .session(session)
+                    .cookie(writeToken)
+                    .header("X-XSRF-TOKEN", writeToken.getValue()))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse();
+        String updateId = objectMapper.readTree(updateUpload.getContentAsByteArray()).path("data").path("id").asText();
+        String updatePath = "/api/admin/packages/" + updateId;
+        mvc.perform(authenticatedPost(updatePath + "/approve", session, writeToken)).andExpect(status().isOk());
+        mvc.perform(authenticatedPost(updatePath + "/publish", session, writeToken)).andExpect(status().isOk());
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-2"));
+        mvc.perform(authenticatedPost(updatePath + "/unlist", session, writeToken)).andExpect(status().isOk());
+        mvc.perform(dsmQuery())
+            .andExpect(jsonPath("$.packages[0].version").value("1.0-1"))
+            .andExpect(jsonPath("$.packages[0].link").value("https://spk.example" + download));
+        mvc.perform(get("/downloads/" + updateId + ".spk")).andExpect(status().isNotFound());
+        mvc.perform(get(download)).andExpect(status().isOk()).andExpect(content().bytes(spk));
+
         mvc.perform(post(adminArtifact + "/unlist")
                 .session(session)
                 .cookie(writeToken)

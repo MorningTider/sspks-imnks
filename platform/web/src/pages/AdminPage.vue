@@ -42,12 +42,6 @@ const packageVersions = computed(() =>
     items.value.filter((item) => item.package_id === history.value?.packageId),
 );
 
-function selectPackageVersion(event) {
-    const item = packageVersions.value.find(
-        (version) => version.id === event.target.value,
-    );
-    if (item) showHistory(item);
-}
 const categoryInput = ref("");
 const loginNotice = ref("");
 const registrationAvailable = ref(false);
@@ -742,26 +736,38 @@ function stateLabel(state) {
                     </div>
                     <div class="version-dialog-body">
                         <div class="version-controls">
-                            <label class="version-picker">
-                                历史版本
-                                <select
-                                    :value="history.id"
-                                    :disabled="busy"
-                                    @change="selectPackageVersion"
-                                >
-                                    <option
+                            <section aria-labelledby="versions-heading">
+                                <h3 id="versions-heading">历史版本</h3>
+                                <ul class="version-list">
+                                    <li
                                         v-for="version in packageVersions"
                                         :key="version.id"
-                                        :value="version.id"
                                     >
-                                        {{ version.version }} ·
-                                        {{ version.arch }} ·
-                                        {{ stateLabel(version.state) }}
-                                    </option>
-                                </select>
-                            </label>
-                            <details class="version-publication">
-                                <summary>套件源版本操作</summary>
+                                        <button
+                                            type="button"
+                                            class="secondary version-option"
+                                            :aria-pressed="
+                                                version.id === history.id
+                                            "
+                                            :disabled="busy"
+                                            @click="showHistory(version)"
+                                        >
+                                            <strong>{{
+                                                version.version
+                                            }}</strong>
+                                            <span>{{ version.arch }}</span>
+                                            <span>{{
+                                                stateLabel(version.state)
+                                            }}</span>
+                                        </button>
+                                    </li>
+                                </ul>
+                            </section>
+                            <section
+                                class="version-publication"
+                                aria-labelledby="publication-heading"
+                            >
+                                <h3 id="publication-heading">套件源版本回退</h3>
                                 <p>
                                     发布目标旧版，再下架较新的版本。套件源提供仍在发布的最高兼容版本，已安装的
                                     NAS 套件需单独降级。
@@ -786,7 +792,7 @@ function stateLabel(state) {
                                 >
                                     下架此版本
                                 </button>
-                            </details>
+                            </section>
                         </div>
                         <p v-if="error" class="error" role="alert">
                             {{ error }}
