@@ -8,7 +8,7 @@ trap 'rm -rf "$stage"' EXIT
 
 cat > "$stage/INFO" <<'INFO'
 package="SpkWorkerPipelineFixture"
-version="1.0-1"
+version="1.0-2"
 arch="geminilake"
 os_min_ver="7.0-40000"
 displayname="SPK Worker Pipeline Fixture"
