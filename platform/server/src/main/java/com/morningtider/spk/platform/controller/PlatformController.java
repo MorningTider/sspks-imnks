@@ -7,6 +7,7 @@ import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.platform.vo.PlatformHealthVo;
 import com.morningtider.spk.platform.vo.PlatformSettingsVo;
 import jakarta.annotation.Resource;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -20,6 +21,9 @@ public class PlatformController {
 
     @Resource
     private PlatformSettingsService platformSettingsService;
+
+    @Value("${SPK_TARGET_DSM:UNCONFIRMED}")
+    private String targetDsm;
 
     /**
      * 获取管理员可见的当前部署设置。
@@ -43,6 +47,6 @@ public class PlatformController {
      */
     @GetMapping("/health")
     public Result<PlatformHealthVo> health() {
-        return ResultUtils.success(new PlatformHealthVo("UP", "DS920+", "UNCONFIRMED"));
+        return ResultUtils.success(new PlatformHealthVo("UP", "DS920+", targetDsm));
     }
 }
