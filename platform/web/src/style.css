@@ -570,9 +570,9 @@ td small {
 
     .package-table tr {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
-        gap: 12px 16px;
-        padding: 16px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+        padding: 14px;
         border: 1px solid var(--admin-border);
         border-radius: 8px;
         margin-bottom: 10px;
@@ -594,6 +594,30 @@ td small {
 
     .package-table td:is(:last-child, .package-description) {
         grid-column: 1 / -1;
+    }
+
+    .package-table td:first-child {
+        grid-column: 1 / -1;
+    }
+
+    .package-table .package-description {
+        order: 1;
+    }
+
+    .package-table td:last-child {
+        order: 2;
+        padding-top: 10px;
+        border-top: 1px solid var(--admin-border);
+    }
+
+    .package-table td:last-child::before {
+        content: none;
+    }
+}
+
+@container (min-width: 560px) and (max-width: 980px) {
+    .package-table tr {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
     }
 }
 

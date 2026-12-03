@@ -33,6 +33,7 @@
 - 2026-12-03 腾讯云升级至 `6bf7bdbf3715`。备份 SQLite 并通过完整性检查，另复制套件文件和现有环境配置。部署后健康接口返回 DS920+ 与 `7.4-90080`，前端入口摘要通过，平台、Worker 定时器与独立验收实例均为 active。公网正式源以 Beta 参数复验目录及 1.0-1 完整下载、MD5、SHA-256、ETag 和 HTTP 206。
 - 2026-12-03 腾讯云部署历史版本界面 `3cb339c61569`。发布包后端 52 项测试全部通过，前端构建和部署资产摘要通过。备份 SQLite、套件文件和部署配置，SQLite 完整性检查通过。确认线上 JavaScript 含历史版本列表和回退入口。对正式源再次校验 DS920+ 目录、1.0-1 完整下载、MD5、SHA-256、ETag 和 HTTP 206。
 - 重启后只读核对正式 SQLite 完整性，保留已发布的验收包 1.0-1、npm 验收草稿及成功任务，两份 SPK 的文件摘要均与数据库一致。正式实例与独立验收实例健康检查返回 UP，旧站 8080 返回 HTTP 200。
+- 2026-12-03 腾讯云部署上游引用和历史改写保护 `b32ae17fbd70`。发布包 53 项后端测试全部通过，备份 SQLite 与 SPK 并校验 SQLite 完整性。部署后正式平台、Worker 定时器和验收实例均为 active，公网 DS920+ 正式源复验 1.0-1 完整下载、MD5、SHA-256、ETag 和 HTTP 206。
 
 - 2026-12-03 腾讯云 Worker 已应用 systemd 日志覆盖配置。单元校验通过，生效读数为 `StandardOutput=journal` 和 `StandardError=journal`，Worker 定时器保持 active。新版部署后，定时任务多次正常启动和退出，systemd 返回 `Result=success` 和 `ExecMainStatus=0`。以 Worker 专用账号连接 rootless Docker 套接字，服务端返回 `26.1.5+dfsg1`，并确认 rootless 已启用。后续云端构建已验证 journal 的阶段记录，见本节。
 
