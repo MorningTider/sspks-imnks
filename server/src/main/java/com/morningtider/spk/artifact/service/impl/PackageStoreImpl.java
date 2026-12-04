@@ -20,6 +20,7 @@ import com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkArtifactDoService;
 import com.morningtider.spk.artifact.support.SpkInspector;
+import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
@@ -535,11 +536,30 @@ public class PackageStoreImpl implements PackageStore {
             }));
     }
 
+    @Override
+    public boolean advancesPublishedVersion(String packageId, String version) {
+        return advancesPublishedVersion(packageId, version, null);
+    }
+
+    private boolean advancesPublishedVersion(String packageId,
+        String version,
+        String exceptArtifact) {
+        return (SpkVersion.isNumeric(version) &&
+            artifactMapper
+                .publicationVersions(packageId, exceptArtifact)
+                .stream()
+                .filter(SpkVersion::isNumeric)
+                .allMatch(previous -> SpkVersion.compare(version, previous) > 0));
+    }
+
     private boolean canPublishAutomatically(SpkArtifactDto artifact,
         String firmware) {
         if (artifact.isPublicReleaseBlocked() ||
             !List.of("DRAFT", "APPROVED").contains(artifact.getState()) ||
-            automaticPublicationPaused(artifact.getPackageId())) {
+            automaticPublicationPaused(artifact.getPackageId()) ||
+            !advancesPublishedVersion(artifact.getPackageId(),
+                artifact.getVersion(),
+                artifact.getId())) {
             return false;
         }
         SpkRuntimeCheckDo latest = runtimeChecks.selectOne(Wrappers.lambdaQuery(SpkRuntimeCheckDo.class)

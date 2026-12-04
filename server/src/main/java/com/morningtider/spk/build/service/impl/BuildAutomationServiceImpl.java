@@ -1,6 +1,8 @@
 package com.morningtider.spk.build.service.impl;
 
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.support.InvalidSpkException;
+import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.dto.BuildAutomationDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.entity.BuildAutomationDo;
@@ -18,6 +20,7 @@ import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import jakarta.annotation.Resource;
+import java.util.List;
 import java.util.Objects;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -110,6 +113,11 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
                 !input.publishFirmware().matches("7[.][0-9]{1,3}-[0-9]{1,10}"))) {
             throw new BuildException(BuildErrorCode.BUILD_AUTOMATION_PUBLISH_INVALID);
         }
+        if (input.publishFirmware() != null &&
+            !packages.advancesPublishedVersion(packageId(pipeline),
+                input.versionBase() + "-" + input.nextRevision())) {
+            throw new BuildException(BuildErrorCode.BUILD_AUTOMATION_PUBLISH_VERSION);
+        }
         boolean creating = row == null;
         if (!creating &&
             (!current.enabled() ||
@@ -189,12 +197,17 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             commit);
         BuildTaskDo existing =
             run == null ? null : taskRecords.findSnapshot(run);
-        if (matchesSource(existing, checked) &&
+        if (matchesBuildInput(existing, checked) &&
             existing.getPackageVersion() != null &&
             existing.getPackageVersion().startsWith(row.getVersionBase() + "-")) {
-            return run.equals(automation.latestRun(project, row.getPipelineRevisionId()))
-                ? run
-                : null;
+            if (matchesSource(existing, checked)) {
+                return run.equals(automation.latestRun(project, row.getPipelineRevisionId()))
+                    ? run
+                    : null;
+            }
+            if (List.of("QUEUED", "RUNNING", "SUCCEEDED").contains(existing.getState())) {
+                return null;
+            }
         }
         if (row.getNextRevision() > 999999999) {
             throw new BuildException(BuildErrorCode.BUILD_AUTOMATION_INVALID);
@@ -283,13 +296,27 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
     }
 
     private boolean matchesSource(BuildTaskDo task, UpstreamCheckDto checked) {
+        return (matchesBuildInput(task, checked) &&
+            Objects.equals(task.getSource(), checked.candidate().source()) &&
+            Objects.equals(task.getRefName(), checked.candidate().ref()));
+    }
+
+    private boolean matchesBuildInput(BuildTaskDo task,
+        UpstreamCheckDto checked) {
         return (task != null &&
             Objects.equals(task.getRepository(), checked.repository()) &&
-            Objects.equals(task.getSource(), checked.candidate().source()) &&
-            Objects.equals(task.getRefName(), checked.candidate().ref()) &&
             Objects.equals(task.getCommitSha(),
                 checked.candidate().commitSha()) &&
             Objects.equals(task.getGitCredentialId(), checked.credentialId()));
+    }
+
+    private String packageId(BuildPipelineDo pipeline) {
+        try {
+            return SpkInspector.inspectInfo(pipeline.packageInfo()).get("package");
+        } catch (InvalidSpkException exception) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID,
+                exception);
+        }
     }
 
     private void requireProject(String project) {

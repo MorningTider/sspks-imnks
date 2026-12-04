@@ -99,7 +99,10 @@ public enum BuildErrorCode implements ServiceCode {
         "离线依赖归档存储不可用"),
     BUILD_DEPENDENCY_SPACE("0040031",
         HttpStatus.INSUFFICIENT_STORAGE,
-        "剩余磁盘空间不足，无法导入依赖归档");
+        "剩余磁盘空间不足，无法导入依赖归档"),
+    BUILD_AUTOMATION_PUBLISH_VERSION("0040032",
+        HttpStatus.CONFLICT,
+        "自动发布的下一版本须高于该套件所有已公开发布的版本");
 
     private final String code;
     private final HttpStatus status;

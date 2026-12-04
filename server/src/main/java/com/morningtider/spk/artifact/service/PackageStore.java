@@ -145,6 +145,15 @@ public interface PackageStore {
         String actor,
         BooleanSupplier stillAllowed);
 
+    /**
+     * 判断版本是否严格高于该套件公开发布过的可比较版本。
+     *
+     * @param packageId 套件标识
+     * @param version 拟自动发布的 SPK 版本号
+     * @return 是否允许推进公开发布版本
+     */
+    boolean advancesPublishedVersion(String packageId, String version);
+
     /** 读取并校验 SPK，返回发布提交时用于复查的文件快照。 */
     SpkFileVerification verifyFile(String id);
 

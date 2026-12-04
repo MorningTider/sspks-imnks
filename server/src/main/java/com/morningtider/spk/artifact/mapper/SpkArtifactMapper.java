@@ -30,6 +30,16 @@ public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
 
     record Source(String artifactId, String kind) {}
 
+    /**
+     * 查询该套件公开发布过的历史版本，包含已撤下版本。
+     *
+     * @param packageId 套件标识
+     * @param exceptArtifact 恢复原安装包时排除该记录，可空
+     * @return 公开发布版本号
+     */
+    List<String> publicationVersions(@Param("package") String packageId,
+        @Param("exceptArtifact") String exceptArtifact);
+
     int automaticPublicationHold(@Param("package") String packageId);
 
     void holdAutomaticPublication(@Param("package") String packageId,

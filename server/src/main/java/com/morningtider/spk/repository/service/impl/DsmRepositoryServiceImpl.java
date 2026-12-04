@@ -5,6 +5,7 @@ import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.repository.component.DsmArtifactIndex;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
@@ -34,7 +35,6 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     private static final String MODEL = "synology_geminilake_920+";
     private static final String DSM_VERSION =
         "[0-9]+[.][0-9]+(?:[.][0-9]+)?-[0-9]+";
-    private static final String PACKAGE_VERSION = "[0-9]+(?:[._-][0-9]+)+";
 
     @Resource
     private PackageStore packages;
@@ -94,7 +94,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         if (!packageId.equals(target.getPackageId()) ||
             target.isPublicReleaseBlocked() ||
             !List.of("APPROVED", "UNLISTED", "PUBLISHED").contains(target.getState()) ||
-            !target.getVersion().matches(PACKAGE_VERSION)) {
+            !SpkVersion.isNumeric(target.getVersion())) {
             throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
         }
         List<SpkArtifactDto> published = packages.publishedVersions(packageId);
@@ -103,10 +103,10 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
             .stream()
             .reduce(this::latestVersion)
             .orElse(null);
-        List<BigInteger> targetVersion = packageParts(target.getVersion());
+        String targetVersion = target.getVersion();
         if (current == null ||
             !expectedVersion.equals(current.artifact().getVersion()) ||
-            compare(packageParts(current.artifact().getVersion()),
+            SpkVersion.compare(current.artifact().getVersion(),
                 targetVersion) <= 0) {
             throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
         }
@@ -127,7 +127,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         remaining.add(new Candidate(target, index));
         for (Candidate candidate : candidates) {
             if (!artifactId.equals(candidate.artifact().getId()) &&
-                compare(packageParts(candidate.artifact().getVersion()),
+                SpkVersion.compare(candidate.artifact().getVersion(),
                     targetVersion) <= 0) {
                 remaining.add(candidate);
             }
@@ -149,8 +149,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
             packages.publish(verification, actor);
             for (Candidate candidate : candidates) {
                 SpkArtifactDto artifact = candidate.artifact();
-                if (compare(packageParts(artifact.getVersion()),
-                        targetVersion) > 0) {
+                if (SpkVersion.compare(artifact.getVersion(), targetVersion) > 0) {
                     packages.state(artifact.getId(), "UNLISTED", actor);
                 }
             }
@@ -166,7 +165,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
             : dsmParts(firmware);
         List<Candidate> matches = new ArrayList<>();
         for (SpkArtifactDto artifact : published) {
-            if (!artifact.getVersion().matches(PACKAGE_VERSION)) {
+            if (!SpkVersion.isNumeric(artifact.getVersion())) {
                 continue;
             }
             try {
@@ -199,13 +198,17 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
                     "geminilake".equalsIgnoreCase(arch) ||
                     "x86_64".equalsIgnoreCase(arch)) &&
             min.matches(DSM_VERSION) &&
-            compare(dsmParts(min), dsmParts("7.0-40000")) >= 0 &&
-            (target.isEmpty() || compare(target, dsmParts(min)) >= 0) &&
+            SpkVersion.compareParts(dsmParts(min), dsmParts("7.0-40000")) >=
+                0 &&
+            (target.isEmpty() ||
+                SpkVersion.compareParts(target, dsmParts(min)) >= 0) &&
             (max.isBlank() ||
                 (max.matches(DSM_VERSION) &&
-                    compare(dsmParts(max), dsmParts(min)) >= 0 &&
+                    SpkVersion.compareParts(dsmParts(max), dsmParts(min)) >=
+                        0 &&
                     (target.isEmpty() ||
-                        compare(target, dsmParts(max)) <= 0))) &&
+                        SpkVersion.compareParts(target, dsmParts(max)) <=
+                            0))) &&
             (models.isBlank() || containsModel(models)) &&
             !containsModel(excluded));
     }
@@ -215,8 +218,8 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     }
 
     private Candidate latestVersion(Candidate current, Candidate candidate) {
-        int order = compare(packageParts(candidate.artifact().getVersion()),
-            packageParts(current.artifact().getVersion()));
+        int order = SpkVersion.compare(candidate.artifact().getVersion(),
+            current.artifact().getVersion());
         if (order == 0) {
             order = Integer.compare(architecturePriority(candidate.index().info()),
                 architecturePriority(current.index().info()));
@@ -238,26 +241,6 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         return List.of(new BigInteger(parts[0]),
             new BigInteger(parts[1]),
             new BigInteger(parts[parts.length - 1]));
-    }
-
-    private List<BigInteger> packageParts(String version) {
-        return Arrays.stream(version.split("[._-]"))
-            .map(BigInteger::new)
-            .toList();
-    }
-
-    private int compare(List<BigInteger> left, List<BigInteger> right) {
-        for (int index = 0;
-            index < Math.max(left.size(), right.size());
-            index++) {
-            BigInteger leftPart =
-                index < left.size() ? left.get(index) : BigInteger.ZERO;
-            BigInteger rightPart =
-                index < right.size() ? right.get(index) : BigInteger.ZERO;
-            int order = leftPart.compareTo(rightPart);
-            if (order != 0) return order;
-        }
-        return 0;
     }
 
     private DsmPackageVo toPackage(Candidate candidate,

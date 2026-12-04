@@ -95,6 +95,15 @@
           AND <include refid="latestArchiveTime"/> &lt;= julianday(#{cutoff})
           AND <include refid="unreferencedArtifact"/>
     </update>
+    <select id="publicationVersions" resultType="string">
+        SELECT DISTINCT a.version
+        FROM spk_artifacts a
+        WHERE a.package_id = #{package}
+          <if test="exceptArtifact != null">AND a.id != #{exceptArtifact}</if>
+          AND (a.state = 'PUBLISHED'
+              OR EXISTS (SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
+                  AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED')))
+    </select>
     <select id="automaticPublicationHold" resultType="int">
         SELECT COUNT(*) FROM spk_automatic_publication_holds WHERE package_id = #{package}
     </select>
