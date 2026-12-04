@@ -1,8 +1,11 @@
 package com.morningtider.spk.build.controller;
 
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildImageDto;
+import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.vo.BuildClaimVo;
+import com.morningtider.spk.build.vo.BuildImageVo;
 import com.morningtider.spk.build.vo.BuildPipelineVo;
 import com.morningtider.spk.build.vo.BuildTaskVo;
 import com.morningtider.spk.common.util.ResultUtils;
@@ -33,6 +36,44 @@ public class BuildWorkerController {
 
     @Resource
     private BuildTaskService buildTaskService;
+
+    @Resource
+    private BuildImageService images;
+
+    /**
+     * 领取一个固定镜像缓存任务。
+     *
+     * @return 镜像引用和执行租约，队列为空时数据为空
+     */
+    @PostMapping("/image-preparations/claim")
+    public Result<BuildImageVo.Claim> claimImage() {
+        BuildImageDto.Claim claim = images.claim();
+        return ResultUtils.success(claim == null
+                ? null
+                : new BuildImageVo.Claim(claim.id(),
+                      claim.image(),
+                      claim.leaseId()));
+    }
+
+    /**
+     * 回传镜像缓存结果。
+     *
+     * @param id 镜像任务标识
+     * @param leaseId 执行租约
+     * @param actualImageId 校验成功后的本地镜像标识
+     * @param failure 下载或校验失败原因
+     * @return 完成确认
+     */
+    @PostMapping("/image-preparations/{id}/finish")
+    public Result<Void> finishImage(@PathVariable String id,
+        @RequestParam String leaseId,
+        @RequestParam(required = false) String actualImageId,
+        @RequestParam(required = false) String failure) {
+        images.finish(id,
+            leaseId,
+            new BuildImageDto.Outcome(actualImageId, failure));
+        return ResultUtils.success();
+    }
 
     /**
      * 领取一个排队的构建任务。

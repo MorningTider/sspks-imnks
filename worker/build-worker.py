@@ -36,6 +36,13 @@ INSTALL_DIR = Path(__file__).resolve().parent
 REPOSITORY_PATH = re.compile(r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?")
 COMMIT = re.compile(r"[a-f0-9]{40}")
 IDENTIFIER = re.compile(r"[a-f0-9-]{36}")
+IMAGE_COMPONENT = r"[a-z0-9]+(?:[._-]+[a-z0-9]+)*"
+REGISTRY_LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+REGISTRY_HOST = rf"(?:localhost|{REGISTRY_LABEL}(?:[.]{REGISTRY_LABEL})+)"
+PINNED_IMAGE = re.compile(
+    rf"{REGISTRY_HOST}(?::[1-9][0-9]{{0,4}})?/{IMAGE_COMPONENT}"
+    rf"(?:/{IMAGE_COMPONENT})*@sha256:[a-f0-9]{{64}}"
+)
 CONTAINER_SCOPE_LABEL = "com.morningtider.sspks.worker"
 BUILD_LOG_LIMIT = 262144
 ARCHIVE_LOG_LIMIT = 8 * 1024 * 1024
@@ -801,8 +808,68 @@ def main():
     in_worker_workspace(lambda workspace, lock: run_task(password, workspace, lock))
 
 
+def inspect_cached_image(image):
+    checked = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", image],
+        capture_output=True, text=True, timeout=15,
+    )
+    if checked.returncode != 0:
+        return None
+    return re.fullmatch(r"(sha256:[a-f0-9]{64}) (\w+/\w+)", checked.stdout.strip())
+
+
+def prepare_image(image):
+    """Cache the approved registry digest using the worker daemon and verify amd64."""
+    if not PINNED_IMAGE.fullmatch(image):
+        return {"failure": "VERIFY_FAILED"}
+    try:
+        inspected = inspect_cached_image(image)
+        if not inspected:
+            pulled = subprocess.run(
+                ["docker", "pull", "--platform", "linux/amd64", image],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=240,
+            )
+            if pulled.returncode != 0:
+                response = pulled.stderr.lower()
+                if any(word in response for word in ("unauthorized", "authentication required", "denied")):
+                    return {"failure": "REGISTRY_AUTH"}
+                return {"failure": "PULL_FAILED"}
+            inspected = inspect_cached_image(image)
+        if not inspected:
+            return {"failure": "VERIFY_FAILED"}
+        if inspected[2] != "linux/amd64":
+            return {"failure": "WRONG_PLATFORM"}
+        return {"actualImageId": inspected[1]}
+    except subprocess.TimeoutExpired:
+        return {"failure": "PULL_TIMEOUT"}
+    except (OSError, UnicodeError):
+        return {"failure": "WORKER_ERROR"}
+
+
+def run_image_preparation(password):
+    route = "/image-preparations"
+    try:
+        image = request(password, route + "/claim")
+    except WorkerApiError as error:
+        if error.status in (403, 404):
+            return False
+        raise
+    if image is None:
+        return False
+    task, lease = image["id"], image["leaseId"]
+    if not IDENTIFIER.fullmatch(task) or not IDENTIFIER.fullmatch(lease):
+        raise ValueError("Invalid image preparation identifier")
+    outcome = prepare_image(image["image"])
+    fields = [f"leaseId={lease}", *(f"{key}={value}" for key, value in outcome.items())]
+    request(password, f"{route}/{task}/finish", fields)
+    print(f"Image preparation {task}: {outcome.get('failure', 'SUCCEEDED')}", flush=True)
+    return True
+
+
 def run_task(password, workspace, lock_fd):
     """Claim a task only after the filesystem workspace is available."""
+    if run_image_preparation(password):
+        return
     capabilities = ["httpsGit=true", "heartbeat=true"]
     schema = worker_schema_version()
     if schema:
@@ -939,6 +1006,10 @@ def run_local(exchange, workspace, lock_fd):
     if not raw:
         return
     spec = json.loads(raw)
+    if "prepareImage" in spec:
+        outcome = prepare_image(spec["prepareImage"])
+        (exchange / "image-result.json").write_text(json.dumps(outcome), encoding="utf-8")
+        return
     try:
         artifact, result = execute_attempt(
             workspace, spec["task"], spec.get("pipeline"), spec.get("packageVersion"),

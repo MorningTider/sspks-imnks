@@ -81,7 +81,10 @@ public enum BuildErrorCode implements ServiceCode {
         "构建日志归档格式无效或超出大小上限"),
     BUILD_LOG_ARCHIVE_NOT_FOUND("0040025",
         HttpStatus.NOT_FOUND,
-        "未找到该次构建的日志归档");
+        "未找到该次构建的日志归档"),
+    BUILD_IMAGE_REFERENCE_FORBIDDEN("0040026",
+        HttpStatus.BAD_REQUEST,
+        "请输入允许的镜像仓库地址及完整 SHA-256 摘要");
 
     private final String code;
     private final HttpStatus status;

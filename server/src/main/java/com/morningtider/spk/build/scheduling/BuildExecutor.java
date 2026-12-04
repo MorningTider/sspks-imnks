@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.scheduling;
 
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import java.io.IOException;
 import java.util.List;
@@ -40,6 +41,15 @@ public interface BuildExecutor {
          */
         public Result execute(BuildClaimDto claim,
             GitRepositoryAccessDto access) throws InterruptedException;
+
+        /**
+         * 执行一次固定镜像缓存任务。
+         *
+         * @param image 镜像及摘要
+         * @return 校验得到的镜像标识或失败原因
+         * @throws InterruptedException 等待执行时被中断
+         */
+        public BuildImageDto.Outcome prepareImage(String image) throws InterruptedException;
 
         /**
          * 从租约续期线程请求停止构建。

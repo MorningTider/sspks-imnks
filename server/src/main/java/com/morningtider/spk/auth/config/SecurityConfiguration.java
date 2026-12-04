@@ -78,7 +78,9 @@ public class SecurityConfiguration {
                         "/api/worker/builds/claim",
                         "/api/worker/builds/*/finish",
                         "/api/worker/builds/*/heartbeat",
-                        "/api/worker/builds/*/git-access")
+                        "/api/worker/builds/*/git-access",
+                        "/api/worker/builds/image-preparations/claim",
+                        "/api/worker/builds/image-preparations/*/finish")
                     .hasRole("WORKER")
                     .anyRequest()
                     .denyAll())

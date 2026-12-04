@@ -2,8 +2,10 @@ package com.morningtider.spk.build.scheduling;
 
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import jakarta.annotation.PostConstruct;
@@ -29,6 +31,9 @@ public class LocalBuildScheduler {
 
     @Resource
     private BuildTaskService tasks;
+
+    @Resource
+    private BuildImageService images;
 
     @Resource
     private BuildExecutor buildExecutor;
@@ -62,7 +67,7 @@ public class LocalBuildScheduler {
 
     private void runOnce() {
         try {
-            if (tasks.hasQueued()) {
+            if (images.hasQueued() || tasks.hasQueued()) {
                 runAvailableBuild();
             }
         } catch (InterruptedException interruption) {
@@ -79,6 +84,15 @@ public class LocalBuildScheduler {
         try (BuildExecutor.Session session = buildExecutor.prepare()) {
             if (session == null) {
                 log.warn("本机构建环境预检未完成，构建任务留在队列中");
+                return;
+            }
+            BuildImageDto.Claim image = images.hasQueued()
+                ? images.claim()
+                : null;
+            if (image != null) {
+                images.finish(image.id(),
+                    image.leaseId(),
+                    session.prepareImage(image.image()));
                 return;
             }
             int schema = session.schemaVersion();

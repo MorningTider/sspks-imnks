@@ -2,6 +2,7 @@ package com.morningtider.spk.build.scheduling;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.support.LocalBuildFile;
@@ -194,6 +195,23 @@ public class PythonBuildExecutor implements BuildExecutor {
         }
 
         @Override
+        public BuildImageDto.Outcome prepareImage(String image) throws InterruptedException {
+            try {
+                try (OutputStream input = helper.getOutputStream()) {
+                    objectMapper.writeValue(input, new ImageInput(image));
+                }
+                if (helper.waitFor(5, TimeUnit.MINUTES) &&
+                    helper.exitValue() == 0) {
+                    return objectMapper.readValue(exchange.resolve("image-result.json").toFile(),
+                        BuildImageDto.Outcome.class);
+                }
+            } catch (IOException failure) {
+                return new BuildImageDto.Outcome(null, "WORKER_ERROR");
+            }
+            return new BuildImageDto.Outcome(null, "WORKER_ERROR");
+        }
+
+        @Override
         public void cancel() {
             helper.destroy();
         }
@@ -243,6 +261,8 @@ public class PythonBuildExecutor implements BuildExecutor {
             }
         }
     }
+
+    private record ImageInput(String prepareImage) {}
 
     private record LocalBuildInput(BuildTaskDto task,
         BuildPipelineDto pipeline,

@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.build.mapper.BuildImageMapper">
+    <sql id="expired">
+        state='RUNNING' AND lease_until &lt;= #{now}
+    </sql>
+    <select id="recent" resultType="com.morningtider.spk.build.entity.BuildImageDo">
+        SELECT id, image, actual_image_id, updated_at,
+               CASE WHEN <include refid="expired"/> THEN 'FAILED' ELSE state END AS state,
+               CASE WHEN <include refid="expired"/> THEN 'TIMED_OUT' ELSE failure END AS failure
+        FROM spk_build_image_preparations
+        ORDER BY updated_at DESC, id LIMIT 50
+    </select>
+    <insert id="enqueue">
+        INSERT INTO spk_build_image_preparations (id, image, state, updated_at)
+        VALUES (#{id}, #{image}, 'QUEUED', #{now})
+        ON CONFLICT(image) DO UPDATE
+        SET state='QUEUED', updated_at=excluded.updated_at, actual_image_id=NULL,
+            failure=NULL, lease_id=NULL, lease_until=NULL
+        WHERE state IN ('SUCCEEDED', 'FAILED')
+           OR (state='RUNNING' AND lease_until &lt;= #{now})
+    </insert>
+    <update id="expire">
+        UPDATE spk_build_image_preparations
+        SET state='FAILED', failure='TIMED_OUT', updated_at=#{now}, lease_until=NULL
+        WHERE <include refid="expired"/>
+    </update>
+    <select id="next" resultType="com.morningtider.spk.build.entity.BuildImageDo">
+        SELECT id, image FROM spk_build_image_preparations
+        WHERE state='QUEUED' AND NOT EXISTS (
+            SELECT 1 FROM spk_build_image_preparations WHERE state='RUNNING'
+        )
+        ORDER BY updated_at, id LIMIT 1
+    </select>
+    <update id="claim">
+        UPDATE spk_build_image_preparations
+        SET state='RUNNING', lease_id=#{lease}, lease_until=#{until}, updated_at=#{now}
+        WHERE id=#{id} AND state='QUEUED'
+    </update>
+    <update id="finish">
+        UPDATE spk_build_image_preparations
+        SET state=CASE WHEN #{actual,jdbcType=VARCHAR} IS NULL THEN 'FAILED' ELSE 'SUCCEEDED' END,
+            actual_image_id=#{actual,jdbcType=VARCHAR}, failure=#{failure,jdbcType=VARCHAR},
+            updated_at=#{now}, lease_until=NULL
+        WHERE id=#{id} AND state='RUNNING' AND lease_id=#{lease} AND lease_until &gt; #{now}
+    </update>
+</mapper>

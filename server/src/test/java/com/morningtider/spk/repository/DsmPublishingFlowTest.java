@@ -43,6 +43,7 @@ import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.scheduling.LocalBuildScheduler;
 import com.morningtider.spk.build.scheduling.PythonBuildExecutor;
 import com.morningtider.spk.build.service.BuildAutomationService;
+import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.platform.service.PlatformEventService;
@@ -119,6 +120,7 @@ import org.springframework.web.client.RestClient;
         "platform.upstream.check-cron=-",
         "platform.upstream.check-zone=UTC",
         "SPK_EXTERNAL_CATALOG_HOSTS=saved-catalog.example",
+        "SPK_BUILD_IMAGE_REGISTRIES=registry.example.test",
         "SPK_EXTERNAL_SOURCE_MASTER_KEY=" +
             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
         "SPK_GIT_CREDENTIAL_MASTER_KEY=" +
@@ -173,6 +175,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private BuildTaskService buildTaskService;
+
+    @Resource
+    private BuildImageService buildImages;
 
     @Resource
     private GitCredentialService gitCredentialService;
@@ -639,11 +644,129 @@ class DsmPublishingFlowTest {
         }
     }
 
+    @Test
+    void cachesOnlyAllowedPinnedImagesAndTracksTheWorkerResult() throws Exception {
+        String admin = "/api/admin/build-images";
+        String worker = "/api/worker/builds/image-preparations";
+        String password = "0123456789abcdef".repeat(4);
+        String image =
+            "registry.example.test/test/busybox@sha256:" + "a".repeat(64);
+        String actual = "sha256:" + "b".repeat(64);
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        mvc.perform(get(admin)).andExpect(status().isUnauthorized());
+        mvc.perform(post(worker + "/claim")).andExpect(status().isUnauthorized());
+        for (String invalid : List.of("registry.example.test/test/busybox:latest",
+            "different.registry/test/busybox@sha256:" + "a".repeat(64))) {
+            mvc.perform(post(admin)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(objectMapper
+                            .createObjectNode()
+                            .put("image", invalid)
+                            .toString()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0040026"));
+        }
+        MockHttpServletRequestBuilder enqueue = post(admin)
+            .session(session)
+            .cookie(token)
+            .header("X-XSRF-TOKEN", token.getValue())
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(objectMapper.createObjectNode().put("image", image).toString());
+        try {
+            MvcResult queued = mvc
+                .perform(enqueue)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.state").value("QUEUED"))
+                .andReturn();
+            String id = JsonPath.read(queued.getResponse().getContentAsString(),
+                "$.data.id");
+            mvc.perform(enqueue)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(id));
+            MvcResult claim = mvc
+                .perform(post(worker + "/claim").with(httpBasic("spk-worker", password)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.image").value(image))
+                .andReturn();
+            String lease = JsonPath.read(claim.getResponse().getContentAsString(),
+                "$.data.leaseId");
+            mvc.perform(post(worker + "/claim").with(httpBasic("spk-worker", password)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+            mvc.perform(post(worker + "/" + id + "/finish")
+                    .param("leaseId", "old-lease")
+                    .param("actualImageId", actual)
+                    .with(httpBasic("spk-worker", password))).andExpect(status().isConflict());
+            mvc.perform(post(worker + "/" + id + "/finish")
+                    .param("leaseId", lease)
+                    .param("actualImageId", actual)
+                    .with(httpBasic("spk-worker", password))).andExpect(status().isOk());
+            mvc.perform(get(admin).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.registries[0]").value("registry.example.test"))
+                .andExpect(jsonPath("$.data.images[0].state").value("SUCCEEDED"))
+                .andExpect(jsonPath("$.data.images[0].actualImageId").value(actual))
+                .andExpect(jsonPath("$.data.images[0].leaseId").doesNotExist());
+            mvc.perform(enqueue)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(id))
+                .andExpect(jsonPath("$.data.state").value("QUEUED"))
+                .andExpect(jsonPath("$.data.actualImageId").isEmpty());
+            mvc.perform(post(worker + "/claim").with(httpBasic("spk-worker", password)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(id));
+            jdbcTemplate.update("UPDATE spk_build_image_preparations SET lease_until = 0 WHERE id = ?",
+                id);
+            mvc.perform(get(admin).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.images[0].state").value("FAILED"))
+                .andExpect(jsonPath("$.data.images[0].failure").value("TIMED_OUT"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_build_image_preparations WHERE image = ?",
+                image);
+        }
+    }
+
+    @Test
+    void localSchedulerUsesTheSameImagePreparationQueue() throws Exception {
+        String image =
+            "registry.example.test/test/local@sha256:" + "c".repeat(64);
+        Path root = Files.createTempDirectory(directory, "local-image-");
+        Path tools = Files.createDirectory(root.resolve("tools"));
+        Files.writeString(tools.resolve("build-worker.py"),
+            """
+            set -eu
+            exchange="$2"
+            printf '2' > "$exchange/ready"
+            spec=$(cat)
+            case "$spec" in *'"prepareImage":"registry.example.test/test/local@sha256:'*) ;; *) exit 1 ;; esac
+            printf '%%s' '{"actualImageId":"sha256:%s"}' > "$exchange/image-result.json"
+            """.formatted("d".repeat(64)));
+        LocalBuildScheduler executor = localExecutor(root, tools);
+        try {
+            buildImages.enqueue(image);
+            ReflectionTestUtils.invokeMethod(executor, "runOnce");
+            assertEquals("SUCCEEDED",
+                jdbcTemplate.queryForObject("SELECT state FROM spk_build_image_preparations WHERE image = ?",
+                    String.class,
+                    image));
+        } finally {
+            executor.stop();
+            jdbcTemplate.update("DELETE FROM spk_build_image_preparations WHERE image = ?",
+                image);
+        }
+    }
+
     private LocalBuildScheduler localExecutor(Path root,
         Path tools) throws IOException {
         LocalBuildScheduler executor = new LocalBuildScheduler();
         PythonBuildExecutor buildExecutor = new PythonBuildExecutor();
         ReflectionTestUtils.setField(executor, "tasks", buildTaskService);
+        ReflectionTestUtils.setField(executor, "images", buildImages);
         ReflectionTestUtils.setField(executor, "buildExecutor", buildExecutor);
         ReflectionTestUtils.setField(buildExecutor,
             "objectMapper",

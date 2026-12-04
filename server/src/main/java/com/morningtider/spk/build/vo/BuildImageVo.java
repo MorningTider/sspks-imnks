@@ -1,0 +1,45 @@
+package com.morningtider.spk.build.vo;
+
+import com.morningtider.spk.build.dto.BuildImageDto;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 管理端镜像缓存列表与提交结果。
+ */
+public record BuildImageVo(String id,
+    String image,
+    String state,
+    String actualImageId,
+    String failure,
+    long updatedAt) {
+    /**
+     * 映射管理端显示字段。
+     *
+     * @param task 缓存任务
+     * @return 可显示的缓存信息
+     */
+    public static BuildImageVo from(BuildImageDto task) {
+        return new BuildImageVo(task.id(),
+            task.image(),
+            task.state(),
+            task.actualImageId(),
+            task.failure(),
+            task.updatedAt());
+    }
+
+    /**
+     * 管理台可用仓库及近期缓存任务。
+     */
+    public record Settings(Set<String> registries, List<BuildImageVo> images) {}
+
+    /**
+     * 管理员提交的固定镜像引用。
+     */
+    public record Request(String image) {}
+
+    /**
+     * 执行端领取所用的镜像引用和租约。
+     */
+    public record Claim(String id, String image, String leaseId) {}
+}

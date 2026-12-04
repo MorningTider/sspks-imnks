@@ -2,6 +2,7 @@ import gzip
 import importlib.util
 import io
 import os
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -24,6 +25,36 @@ def write_entry(archive, name, content, mode=0o644):
     entry.size = len(content)
     entry.mode = mode
     archive.addfile(entry, io.BytesIO(content))
+
+
+class BuildImagePreparationTest(unittest.TestCase):
+    image = "registry.example.test/image@sha256:" + "a" * 64
+    image_id = "sha256:" + "b" * 64
+
+    def test_pulls_pinned_image_and_verifies_local_amd64_manifest(self):
+        with patch.object(subprocess, "run", side_effect=[
+            subprocess.CompletedProcess([], 1, "", ""),
+            subprocess.CompletedProcess([], 0, "", ""),
+            subprocess.CompletedProcess([], 0, self.image_id + " linux/amd64\n", ""),
+        ]) as run:
+            self.assertEqual(worker.prepare_image(self.image), {"actualImageId": self.image_id})
+            self.assertEqual(
+                run.call_args_list[1].args[0],
+                ["docker", "pull", "--platform", "linux/amd64", self.image],
+            )
+
+    def test_rejects_other_architecture_before_using_cached_image(self):
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                [], 0, self.image_id + " linux/arm64", "")) as run:
+            self.assertEqual(worker.prepare_image(self.image), {"failure": "WRONG_PLATFORM"})
+            self.assertEqual(run.call_count, 1)
+
+    def test_registry_failure_does_not_expose_daemon_output(self):
+        with patch.object(subprocess, "run", side_effect=[
+            subprocess.CompletedProcess([], 1, "", ""),
+            subprocess.CompletedProcess([], 1, "", "unauthorized: fixture-credential"),
+        ]):
+            self.assertEqual(worker.prepare_image(self.image), {"failure": "REGISTRY_AUTH"})
 
 
 class RepositorySpkValidationTest(unittest.TestCase):

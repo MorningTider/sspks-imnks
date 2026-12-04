@@ -424,6 +424,18 @@ CREATE TABLE IF NOT EXISTS spk_build_attempt_logs (
     PRIMARY KEY (task_id, attempt_id)
 );
 
+-- 构建节点镜像缓存任务及最后一次校验结果。
+CREATE TABLE IF NOT EXISTS spk_build_image_preparations (
+    id TEXT PRIMARY KEY,
+    image TEXT NOT NULL UNIQUE,
+    state TEXT NOT NULL,
+    actual_image_id TEXT,
+    failure TEXT,
+    updated_at BIGINT NOT NULL,
+    lease_id TEXT,
+    lease_until BIGINT
+);
+
 -- 套件发布状态变更及操作审计。
 CREATE TABLE IF NOT EXISTS spk_publication_events (
     id VARCHAR(36) PRIMARY KEY,
@@ -807,6 +819,16 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_build_attempt_logs', 'task_id', '日志所属构建任务标识'),
     ('spk_build_attempt_logs', 'attempt_id', '日志所属单次构建尝试标识'),
     ('spk_build_attempt_logs', 'output', '构建执行端回传的日志预览和可选 gzip 日志归档'),
+
+    ('spk_build_image_preparations', '', '构建镜像缓存任务、状态和最近一次校验结果。'),
+    ('spk_build_image_preparations', 'id', '镜像缓存任务标识'),
+    ('spk_build_image_preparations', 'image', '带固定 SHA-256 摘要的镜像仓库引用'),
+    ('spk_build_image_preparations', 'state', '当前任务状态'),
+    ('spk_build_image_preparations', 'actual_image_id', '执行端校验通过的本地镜像标识'),
+    ('spk_build_image_preparations', 'failure', '缓存失败或超时的原因'),
+    ('spk_build_image_preparations', 'updated_at', '状态更新时间（Unix 毫秒）'),
+    ('spk_build_image_preparations', 'lease_id', '执行端本次领取的租约标识'),
+    ('spk_build_image_preparations', 'lease_until', '租约到期时间（Unix 毫秒）'),
 
     ('spk_publication_events', '', '套件草稿审核、发布和下架等状态变更审计。'),
     ('spk_publication_events', 'id', '发布状态变更记录标识'),

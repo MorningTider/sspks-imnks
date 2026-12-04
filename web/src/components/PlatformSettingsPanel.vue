@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { request } from "../api/request";
+import BuildImagesPanel from "./BuildImagesPanel.vue";
 
 interface PlatformSettings {
     publicBaseUrl: string;
@@ -180,6 +181,7 @@ onMounted(load);
             修改部署配置后重启服务生效。
         </p>
     </section>
+    <BuildImagesPanel />
     <section class="card">
         <h2>草稿保留预览</h2>
         <form class="retention-form" @submit.prevent="previewRetention">
