@@ -103,6 +103,7 @@
 - [x] HTTPS Git 支持部署配置 `SPK_GIT_HTTPS_PROXY`。本机真实 CONNECT 转发验证平台检测与 Worker 固定提交拉取均通过代理，CONNECT 请求不含仓库凭证，构建子进程环境未继承代理。
 - [x] 第三方目录和 SPK 下载可通过 `SPK_EXTERNAL_HTTPS_PROXY` 使用独立部署代理。本机 CONNECT 实测目录认证失败与令牌轮换、同源认证、传输中断后 HTTP 206 续传和导入。CONNECT 请求不含源令牌。
 - [x] 多阶段 Worker 在执行阶段命令前预检所有固定镜像。腾讯云真实 rootless Docker 验证 Maven 和 Python 固定 amd64 镜像可识别、缺失镜像归类为 check-image；本地回归演练验证最终阶段缺镜像时不会执行任何前置命令。
+- [x] 管理员可从「系统设置」提交受信仓库固定摘要镜像并查看缓存结果。腾讯云 Worker 实测从未缓存状态拉取后断网出包，Java 本地调度实测复用该缓存并出包。
 - [ ] 构建依赖镜像源与代理配置的完整验收。
 - [x] 从腾讯云 SQLite 核对实际 Worker 任务的固定提交、SPK 草稿、配方 SHA-256、实际 linux/amd64 镜像和阶段耗时。云端配方摘要与验收分支固定提交中的 `.spk/build.sh` 一致，journal 记录领取、取源码、构建和上传。
 - [x] 腾讯云验证真实 HTTP Worker 和 Java 本地调度器的日志归档。管理员可下载整段测试输出及任务中断前输出，原有阶段预览仍可查看。托管多阶段流水线的归档保留按顺序执行的测试、构建和失败阶段。详见 [构建日志归档](delivery-plan.md#构建日志归档)。
