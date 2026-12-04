@@ -935,6 +935,17 @@ onMounted(() => {
                             required
                         />
                     </label>
+                    <p
+                        v-if="
+                            step.executor === 'compose' &&
+                            step.inputSteps.length
+                        "
+                        class="muted"
+                    >
+                        要归档前序步骤生成的 Compose 文件，可填写
+                        <code>input:{{ step.inputSteps[0] }}/compose.yaml</code
+                        >， 路径相对于该步骤的归档根目录。
+                    </p>
                     <fieldset v-if="index > 0" class="build-fields">
                         <legend>读取前序产物</legend>
                         <label

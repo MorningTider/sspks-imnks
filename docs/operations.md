@@ -174,7 +174,9 @@ Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配�
 
 步骤可选择任意前序步骤作为输入。产物以只读方式挂载到 `/stage-inputs/<步骤标识>`。仅选一个输入时，也可通过 `/stage-input` 或环境变量 `SPK_STAGE_INPUT` 读取。所有步骤按列表顺序在独立的断网容器内执行。「SPK 打包来源」指定提供部署物的步骤，平台使用该步骤的归档和修订中的 DSM 配置组装、校验并保存 SPK 草稿。可用单个 Shell 步骤生成部署目录并直接打包。
 
-新版步骤配置使用 v4。旧版模板和前置阶段的修订可继续构建。通过「复制到新草稿」可将旧主模板转成普通构建步骤，并保留前后步骤的产物交接。保存修订后先审批，再提交构建任务。
+Compose 步骤可直接读取仓库中的清单。也可先用脚本步骤生成清单并归档，随后在 Compose 步骤勾选对应的前序产物，将归档路径填为 `input:prepare/compose.yaml`。其中 `prepare` 是前序步骤标识，文件路径相对于它的归档根目录。引用前序 Compose 产物的修订使用 v5；执行端须支持 v5。
+
+常规步骤配置使用 v4。旧版模板和前置阶段的修订可继续构建。通过「复制到新草稿」可将旧主模板转成普通构建步骤，并保留前后步骤的产物交接。保存修订后先审批，再提交构建任务。
 
 可用 `GET /api/admin/builds/projects/{projectId}/pipelines` 查看修订，向同一路径提交 `stages`、`packageStep` 及套件配置创建新修订。每个步骤用 `stepKey` 标识，用 `inputSteps` 引用前序归档。通过 `POST /api/admin/builds/projects/{projectId}/pipelines/{id}/approve` 审批。入队时向 `POST /api/admin/builds` 提交 `projectId`、最近检测到的 `commitSha`、`pipelineRevisionId` 和要写入 SPK 的 `packageVersion`。
 

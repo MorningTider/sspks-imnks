@@ -21,6 +21,7 @@ public record BuildPipelineDto(String id,
     Integer schemaVersion,
     List<BuildPipelineStageDto> stages) {
     public static final int STEP_SCHEMA_VERSION = 4;
+    public static final int COMPOSE_INPUT_SCHEMA_VERSION = 5;
     public static final int MAX_STEPS = 12;
 
     /**

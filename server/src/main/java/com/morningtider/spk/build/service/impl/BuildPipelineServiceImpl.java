@@ -18,6 +18,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -30,6 +32,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     private static final int TEMPLATE_SCHEMA_VERSION = 1;
     private static final int SHELL_STAGE_SCHEMA_VERSION = 2;
     private static final int PYTHON_STAGE_SCHEMA_VERSION = 3;
+    private static final Pattern COMPOSE_INPUT = Pattern.compile("input:([a-z][a-z0-9-]{0,31})/(.+)");
     private static final Set<String> SCRIPT_EXECUTORS = Set.of("shell",
         "python");
     private static final Set<String> TEMPLATES = Set.of("maven",
@@ -58,7 +61,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         int schemaVersion =
             packageStep == null
                 ? legacySchemaVersion(stages)
-                : BuildPipelineDto.STEP_SCHEMA_VERSION;
+                : stepSchemaVersion(stages);
         String template =
             packageStep == null ? request.template() : packageStep.executor();
         String image =
@@ -75,10 +78,11 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         if ((request.schemaVersion() != null &&
                 request.schemaVersion() != schemaVersion) ||
             (packageStep == null &&
-                (template == null || !TEMPLATES.contains(template))) ||
+                (template == null ||
+                    !TEMPLATES.contains(template) ||
+                    !validPath(artifactPath))) ||
             !validImage(image) ||
             !validPath(workDirectory) ||
-            !validPath(artifactPath) ||
             !validText(request.packageInfo()) ||
             !validText(request.serviceScript())) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
@@ -159,12 +163,21 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             : PYTHON_STAGE_SCHEMA_VERSION;
     }
 
+    private int stepSchemaVersion(List<BuildPipelineStageDto> steps) {
+        return steps
+            .stream()
+            .anyMatch(step -> step.artifactPath().startsWith("input:"))
+            ? BuildPipelineDto.COMPOSE_INPUT_SCHEMA_VERSION
+            : BuildPipelineDto.STEP_SCHEMA_VERSION;
+    }
+
     private void validateLegacyStages(List<BuildPipelineStageDto> stages) {
         if (stages.size() > 4) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
         for (BuildPipelineStageDto stage : stages) {
             if (!validStage(stage) ||
+                !validPath(stage.artifactPath()) ||
                 !SCRIPT_EXECUTORS.contains(stage.executor()) ||
                 !validScript(stage.command()) ||
                 stage.stepKey() != null ||
@@ -182,6 +195,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         Map<String, BuildPipelineStageDto> previous = new HashMap<>();
         for (BuildPipelineStageDto step : steps) {
             if (!validStage(step) ||
+                !validStepArtifact(step) ||
                 step.stepKey() == null ||
                 !step.stepKey().matches("[a-z][a-z0-9-]{0,31}") ||
                 previous.containsKey(step.stepKey()) ||
@@ -215,8 +229,22 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             stage.name().length() <= 40 &&
             stage.name().matches("[\\p{L}\\p{M}\\p{N} _-]+") &&
             validImage(stage.image()) &&
-            validPath(stage.workDirectory()) &&
-            validPath(stage.artifactPath()));
+            validPath(stage.workDirectory()));
+    }
+
+    private boolean validStepArtifact(BuildPipelineStageDto step) {
+        if (validPath(step.artifactPath())) {
+            return true;
+        }
+        if (!"compose".equals(step.executor()) ||
+            step.artifactPath() == null ||
+            step.artifactPath().length() > 512) {
+            return false;
+        }
+        Matcher reference = COMPOSE_INPUT.matcher(step.artifactPath());
+        return (reference.matches() &&
+            step.inputSteps().contains(reference.group(1)) &&
+            validPath(reference.group(2)));
     }
 
     private boolean validScript(String command) {

@@ -25,6 +25,20 @@ prepare_cache() {
 
 case "$template" in
     compose)
+        if [[ "$artifact" == input:* ]]; then
+            if [[ ! "$artifact" =~ ^input:([a-z][a-z0-9-]{0,31})/([^/].*)$ ]]; then
+                echo "Invalid Compose input reference." >&2
+                exit 2
+            fi
+            input_dir="/stage-inputs/${BASH_REMATCH[1]}"
+            input_file="$input_dir/${BASH_REMATCH[2]}"
+            resolved=$(realpath "$input_file")
+            if [[ "$resolved" != "$input_dir/"* || -L "$input_file" ]]; then
+                echo "Compose input must be a regular file inside the selected step output." >&2
+                exit 2
+            fi
+            artifact="$input_file"
+        fi
         if [[ ! -f "$artifact" || -L "$artifact" ]]; then
             echo "The Compose artifact must be a regular file." >&2
             exit 1

@@ -30,11 +30,17 @@ import org.springframework.stereotype.Service;
 public class HttpsGitVersionLookup {
 
     static final List<String> CONTAINER_BUILD_FILES = List.of("Dockerfile",
-        "Containerfile");
+        "Containerfile",
+        "docker/Dockerfile",
+        "docker/Containerfile");
     static final List<String> COMPOSE_FILES = List.of("compose.yaml",
         "compose.yml",
         "docker-compose.yaml",
-        "docker-compose.yml");
+        "docker-compose.yml",
+        "docker/compose.yaml",
+        "docker/compose.yml",
+        "docker/docker-compose.yaml",
+        "docker/docker-compose.yml");
 
     private static final List<String> BUILD_FILES = java.util.stream.Stream.of(List.of("pom.xml",
             "mvnw",

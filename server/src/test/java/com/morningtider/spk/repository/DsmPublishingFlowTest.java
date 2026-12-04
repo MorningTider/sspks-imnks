@@ -1805,6 +1805,71 @@ class DsmPublishingFlowTest {
             null,
             null,
             null);
+
+        jdbcTemplate.update("UPDATE upstream_projects SET deployment_policy = 'CONTAINER_ALLOWED' WHERE id = ?",
+            projectId);
+        stepsPipeline.put("packageInfo",
+            stepsPipeline.get("packageInfo").asText() +
+                "\ninstall_dep_packages=\"ContainerManager>=1432\"");
+        second.put("executor", "compose");
+        second.put("command", "");
+        second.put("artifactPath", "input:resources/../compose.yaml");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(stepsPipeline.toString()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040009"));
+
+        second.put("artifactPath", "input:resources/compose.yaml");
+        second.putArray("inputSteps");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(stepsPipeline.toString()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040009"));
+
+        second.putArray("inputSteps").add("resources");
+        MvcResult createdCompose = mvc
+            .perform(authenticatedPost(path, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(stepsPipeline.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.template").value("compose"))
+            .andExpect(jsonPath("$.data.schemaVersion").value(5))
+            .andExpect(jsonPath("$.data.artifactPath").value("input:resources/compose.yaml"))
+            .andReturn();
+        String composeId = JsonPath.read(createdCompose.getResponse().getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(path + "/" + composeId + "/approve",
+                session,
+                token)).andExpect(status().isOk());
+        mvc.perform(authenticatedPost("/api/admin/builds", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(task.replace(revision, composeId).replace("1.0-2", "1.0-5")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("QUEUED"));
+        assertNull(buildTaskService.claim(true, true, 4, true, true, true, true));
+        BuildClaimDto composeClaim = buildTaskService.claim(true,
+            true,
+            5,
+            true,
+            true,
+            true,
+            true);
+        assertNotNull(composeClaim);
+        assertEquals(composeId, composeClaim.pipeline().id());
+        buildTaskService.finish(composeClaim.task().id(),
+            composeClaim.leaseId(),
+            null,
+            "custom-stage-2",
+            List.of("claimed:0",
+                "fetch-source:1",
+                "custom-stage-1:2",
+                "custom-stage-2:3"),
+            null,
+            null,
+            null,
+            null);
     }
 
     private void enqueueBuild(String projectId,

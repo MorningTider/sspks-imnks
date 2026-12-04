@@ -30,7 +30,8 @@ COMMIT = re.compile(r"[a-f0-9]{40}")
 IDENTIFIER = re.compile(r"[a-f0-9-]{36}")
 CONTAINER_SCOPE_LABEL = "com.morningtider.sspks.worker"
 BUILD_LOG_LIMIT = 262144
-PIPELINE_SCHEMA_VERSION = 4
+STEP_PIPELINE_SCHEMA_VERSION = 4
+PIPELINE_SCHEMA_VERSION = 5
 MAX_STEPS = 12
 STEP_KEY = re.compile(r"[a-z][a-z0-9-]{0,31}")
 
@@ -378,7 +379,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         schema_version = pipeline.get("schemaVersion", 1)
         stages = pipeline.get("stages") or []
         executors = {stage.get("executor", "shell") for stage in stages}
-        step_pipeline = schema_version == PIPELINE_SCHEMA_VERSION
+        step_pipeline = STEP_PIPELINE_SCHEMA_VERSION <= schema_version <= PIPELINE_SCHEMA_VERSION
         if not step_pipeline and (
                 schema_version not in (1, 2, 3)
                 or bool(stages) != (schema_version >= 2) or len(stages) > 4
