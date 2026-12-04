@@ -31,6 +31,15 @@ export interface BuildProject {
     name: string;
 }
 
+export interface BuildHistory {
+    items: BuildTask[];
+    stateCounts: { state: BuildState; count: number }[];
+    projects: BuildProject[];
+    total: number;
+    page: number;
+    pageSize: number;
+}
+
 export type PipelineTemplate = "maven" | "npm" | "pnpm" | "python" | "compose";
 export type StepExecutor =
     PipelineTemplate | "shell" | "python-script" | "test-shell";
@@ -184,6 +193,17 @@ export function listRecipeRepairs(project: string, taskId: string) {
 
 export function listBuildTasks() {
     return request<BuildTask[]>(buildsPath);
+}
+
+export function listBuildHistory(
+    projectId: string,
+    state: BuildState | "",
+    page: number,
+) {
+    const query = new URLSearchParams({ page: String(page) });
+    if (projectId) query.set("projectId", projectId);
+    if (state) query.set("state", state);
+    return request<BuildHistory>(buildsPath + "/history?" + query);
 }
 
 export function listArtifactBuilds(artifactId: string) {

@@ -12,6 +12,7 @@ import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
@@ -36,6 +37,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.dao.DataAccessException;
@@ -51,6 +53,13 @@ import org.springframework.web.multipart.MultipartFile;
 public class BuildTaskServiceImpl implements BuildTaskService {
 
     private static final Pattern COMMIT = Pattern.compile("[0-9a-f]{40}");
+    private static final int HISTORY_PAGE_SIZE = 50;
+    private static final Set<String> HISTORY_STATES = Set.of("QUEUED",
+        "RUNNING",
+        "SUCCEEDED",
+        "FAILED",
+        "TIMED_OUT",
+        "CANCELLED");
     private static final Pattern IMAGE = Pattern.compile("([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}");
     private static final Pattern APPLICATION_VERSION = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}._+~/-]{0,127}");
 
@@ -241,6 +250,42 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             .stream()
             .map(BuildTaskDto::from)
             .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public BuildHistoryDto history(String projectId, String state, int page) {
+        String project =
+            projectId == null || projectId.isBlank() ? null : projectId;
+        String status = state == null || state.isBlank() ? null : state;
+        if (page < 1 ||
+            (project != null && project.length() > 128) ||
+            (status != null && !HISTORY_STATES.contains(status))) {
+            throw new BuildException(BuildErrorCode.BUILD_HISTORY_FILTER_INVALID);
+        }
+        long now = Instant.now().toEpochMilli();
+        List<BuildHistoryDto.StateCount> counts =
+            buildTaskMapper.countHistoryStates(project, now);
+        long total = counts
+            .stream()
+            .filter(entry -> status == null || status.equals(entry.state()))
+            .mapToLong(BuildHistoryDto.StateCount::count)
+            .sum();
+        long lastPage = Math.max(1L,
+            (total + HISTORY_PAGE_SIZE - 1) / HISTORY_PAGE_SIZE);
+        int current = (int) Math.min(page, lastPage);
+        long offset = (long) (current - 1) * HISTORY_PAGE_SIZE;
+        List<BuildTaskDto> items = buildTaskMapper
+            .selectHistory(project, status, now, offset, HISTORY_PAGE_SIZE)
+            .stream()
+            .map(BuildTaskDto::from)
+            .toList();
+        return new BuildHistoryDto(items,
+            counts,
+            buildTaskMapper.selectHistoryProjects(),
+            total,
+            current,
+            HISTORY_PAGE_SIZE);
     }
 
     @Override

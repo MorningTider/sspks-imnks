@@ -3,6 +3,7 @@ package com.morningtider.spk.build.service;
 import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import java.util.List;
@@ -41,6 +42,16 @@ public interface BuildTaskService {
      * @return 按入队时间倒序排列的任务
      */
     List<BuildTaskDto> recent();
+
+    /**
+     * 对完整的构建历史进行筛选和分页，汇总项目范围内的各个状态。
+     *
+     * @param projectId 项目标识，可留空查询全部项目
+     * @param state 任务状态，可留空查询全部状态
+     * @param page 从 1 开始的页码
+     * @return 本页任务、状态计数和项目筛选项
+     */
+    BuildHistoryDto history(String projectId, String state, int page);
 
     /**
      * 查询指定安装包的构建来源。

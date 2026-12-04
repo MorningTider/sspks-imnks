@@ -463,6 +463,7 @@ CREATE INDEX IF NOT EXISTS spk_build_attempt_phases_task
 CREATE INDEX IF NOT EXISTS idx_build_tasks_queue ON spk_build_tasks(state, queued_at, id);
 CREATE INDEX IF NOT EXISTS idx_build_tasks_lease ON spk_build_tasks(state, lease_until);
 CREATE INDEX IF NOT EXISTS idx_build_tasks_artifact ON spk_build_tasks(artifact_id);
+CREATE INDEX IF NOT EXISTS idx_build_tasks_project_history ON spk_build_tasks(project_id, queued_at, id);
 CREATE INDEX IF NOT EXISTS idx_publication_artifact ON spk_publication_events(artifact_id, new_state, occurred_at);
 CREATE INDEX IF NOT EXISTS idx_upstream_import_artifact ON upstream_imports(artifact_id);
 CREATE INDEX IF NOT EXISTS idx_external_import_artifact ON spk_external_imports(artifact_id);

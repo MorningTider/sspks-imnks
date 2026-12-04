@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.morningtider.spk.build.dto.BuildAttemptLogDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
+import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
@@ -67,6 +68,39 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
      * @return 最近 50 条构建任务
      */
     List<BuildTaskDo> selectRecent(@Param("now") long now);
+
+    /**
+     * 统计项目范围内的构建状态。
+     *
+     * @param projectId 可选项目筛选
+     * @param now 用于识别过期租约的时间戳
+     * @return 所有实际出现的状态及计数
+     */
+    List<BuildHistoryDto.StateCount> countHistoryStates(@Param("projectId") String projectId,
+        @Param("now") long now);
+
+    /**
+     * 读取筛选后的历史任务分页。
+     *
+     * @param projectId 可选项目筛选
+     * @param state 可选状态筛选
+     * @param now 用于识别过期租约的时间戳
+     * @param offset 上一页之前的记录数量
+     * @param pageSize 每页的任务数量
+     * @return 当前页任务
+     */
+    List<BuildTaskDo> selectHistory(@Param("projectId") String projectId,
+        @Param("state") String state,
+        @Param("now") long now,
+        @Param("offset") long offset,
+        @Param("pageSize") int pageSize);
+
+    /**
+     * 列出产生过构建任务的项目。
+     *
+     * @return 所有历史项目筛选项
+     */
+    List<BuildHistoryDto.Project> selectHistoryProjects();
 
     /**
      * 保存本次构建尝试的失败阶段。

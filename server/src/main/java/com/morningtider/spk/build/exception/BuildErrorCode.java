@@ -72,7 +72,10 @@ public enum BuildErrorCode implements ServiceCode {
         "应用版本须为 1 至 128 个字母、数字或版本分隔符"),
     BUILD_APPLICATION_VERSION_FIXED("0040022",
         HttpStatus.CONFLICT,
-        "已有相同构建输入的任务，请查看该任务保存的应用版本");
+        "已有相同构建输入的任务，请查看该任务保存的应用版本"),
+    BUILD_HISTORY_FILTER_INVALID("0040023",
+        HttpStatus.BAD_REQUEST,
+        "构建历史的页码、项目或状态筛选无效");
 
     private final String code;
     private final HttpStatus status;

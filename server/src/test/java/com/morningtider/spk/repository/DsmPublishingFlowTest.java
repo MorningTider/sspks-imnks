@@ -203,6 +203,91 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    void filtersAndCountsTheFullBuildHistory() throws Exception {
+        String project = "history-matrix-fixture";
+        String other = "history-matrix-other";
+        String repository = "https://github.com/example/history-fixture";
+        String path = "/api/admin/builds/history";
+        String insert = """
+        INSERT INTO spk_build_tasks
+            (id, project_id, repository, source, ref_name, commit_sha, image, state, queued_at, lease_until)
+        VALUES (?, ?, ?, 'BRANCH', 'main', ?, ?, ?, ?, ?)
+        """;
+        try {
+            new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+                    for (int index = 0; index < 52; index++) {
+                        jdbcTemplate.update(insert,
+                            project + "-" + index,
+                            project,
+                            repository,
+                            "a".repeat(40),
+                            "sha256:" + "a".repeat(64),
+                            index == 0 ? "FAILED" : "SUCCEEDED",
+                            Instant.ofEpochSecond(1_700_000_000L + index).toString(),
+                            null);
+                    }
+                    jdbcTemplate.update(insert,
+                        project + "-expired",
+                        project,
+                        repository,
+                        "a".repeat(40),
+                        "sha256:" + "a".repeat(64),
+                        "RUNNING",
+                        "2023-11-14T00:00:00Z",
+                        1L);
+                    jdbcTemplate.update(insert,
+                        other + "-queued",
+                        other,
+                        repository,
+                        "b".repeat(40),
+                        "sha256:" + "a".repeat(64),
+                        "QUEUED",
+                        "2024-01-01T00:00:00Z",
+                        null);
+                });
+            mvc.perform(get(path)).andExpect(status().isUnauthorized());
+            MockHttpSession session = login();
+            mvc.perform(get(path).session(session).param("projectId", project))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(50))
+                .andExpect(jsonPath("$.data.total").value(53))
+                .andExpect(jsonPath("$.data.stateCounts[?(@.state == 'SUCCEEDED')].count").value(contains(51)))
+                .andExpect(jsonPath("$.data.stateCounts[?(@.state == 'TIMED_OUT')].count").value(contains(1)))
+                .andExpect(jsonPath("$.data.stateCounts[?(@.state == 'QUEUED')]").isEmpty())
+                .andExpect(jsonPath("$.data.projects[?(@.id == '" + project + "')].name").value(contains(repository)));
+            mvc.perform(get(path)
+                    .session(session)
+                    .param("projectId", project)
+                    .param("page", "9"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.page").value(2))
+                .andExpect(jsonPath("$.data.items.length()").value(3));
+            mvc.perform(get(path)
+                    .session(session)
+                    .param("projectId", project)
+                    .param("state", "FAILED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(project + "-0"))
+                .andExpect(jsonPath("$.data.stateCounts[?(@.state == 'SUCCEEDED')].count").value(contains(51)));
+            mvc.perform(get(path)
+                    .session(session)
+                    .param("projectId", project)
+                    .param("state", "TIMED_OUT"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(project + "-expired"))
+                .andExpect(jsonPath("$.data.items[0].state").value("TIMED_OUT"));
+            mvc.perform(get(path).session(session).param("state", "UNSUPPORTED"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0040023"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE project_id IN (?, ?)",
+                project,
+                other);
+        }
+    }
+
+    @Test
     void storesChineseCommentsForEverySqliteTableAndColumn() {
         assertEquals(0,
             jdbcTemplate.queryForObject("""

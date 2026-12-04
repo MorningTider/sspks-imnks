@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { listAiProviders, type AiProvider } from "../api/aiProviders";
 import {
     approvePipeline,
@@ -12,6 +12,7 @@ import {
     type BuildAttemptLog,
     type BuildAttemptPhase,
     listBuildTasks,
+    listBuildHistory,
     listPipelines,
     listRecipeCalls,
     listRecipeRepairs,
@@ -23,6 +24,7 @@ import {
     type BuildProject,
     type BuildState,
     type BuildTask,
+    type BuildHistory,
     type PipelineDraft,
     type PipelineStage,
     type StepExecutor,
@@ -182,33 +184,30 @@ const tasks = ref<BuildTask[]>([]);
 const projects = ref<BuildProject[]>([]);
 const historyProject = ref("");
 const historyState = ref<BuildState | "">("");
-const historyProjects = computed(() => {
-    const names = new Map(
-        projects.value.map((project) => [project.id, project.name]),
-    );
-    const found = new Map<string, string>();
-    for (const task of tasks.value) {
-        found.set(task.projectId, names.get(task.projectId) ?? task.repository);
-    }
-    return [...found].map(([id, name]) => ({ id, name }));
-});
-const projectHistory = computed(() =>
-    tasks.value.filter(
-        (task) =>
-            !historyProject.value || task.projectId === historyProject.value,
-    ),
+const buildHistory = ref<BuildHistory>();
+const historyStateCounts = computed(
+    () =>
+        new Map(
+            buildHistory.value?.stateCounts.map((entry) => [
+                entry.state,
+                entry.count,
+            ]),
+        ),
 );
-const historyStateCounts = computed(() => {
-    const counts = new Map<BuildState, number>();
-    for (const task of projectHistory.value) {
-        counts.set(task.state, (counts.get(task.state) ?? 0) + 1);
-    }
-    return counts;
-});
-const visibleHistory = computed(() =>
-    projectHistory.value.filter(
-        (task) => !historyState.value || task.state === historyState.value,
-    ),
+const historyProjectTotal = computed(
+    () =>
+        buildHistory.value?.stateCounts.reduce(
+            (sum, entry) => sum + entry.count,
+            0,
+        ) ?? 0,
+);
+const historyPageCount = computed(() =>
+    buildHistory.value
+        ? Math.max(
+              1,
+              Math.ceil(buildHistory.value.total / buildHistory.value.pageSize),
+          )
+        : 1,
 );
 const selected = ref("");
 const commit = ref("");
@@ -317,13 +316,32 @@ async function refresh() {
     const [taskList, projectList] = await Promise.all([
         listBuildTasks(),
         listBuildProjects(),
+        reloadHistory(),
     ]);
     tasks.value = taskList ?? [];
     projects.value = projectList ?? [];
 }
 
+async function reloadHistory(page = buildHistory.value?.page ?? 1) {
+    buildHistory.value =
+        (await listBuildHistory(
+            historyProject.value,
+            historyState.value,
+            page,
+        )) ?? undefined;
+}
+
 function refreshView() {
-    return run(refresh);
+    return run(() => reloadHistory());
+}
+
+function filterHistory() {
+    return run(() => reloadHistory(1));
+}
+
+function moveHistoryPage(offset: -1 | 1) {
+    const current = buildHistory.value?.page ?? 1;
+    return run(() => reloadHistory(current + offset));
 }
 
 function loadCandidate() {
@@ -597,7 +615,7 @@ function enqueue() {
             applicationVersion.value || undefined,
         );
         await refresh();
-        notice.value = "任务已提交，可在下方查看状态。";
+        notice.value = "任务已提交，可在「构建任务记录」查看状态。";
     });
 }
 
@@ -618,10 +636,18 @@ function retry(task: BuildTask) {
 }
 
 onMounted(() => {
-    void refreshView();
+    void run(refresh);
     if (props.initialTrace) void showPhases(props.initialTrace);
     if (props.mode === "submit") void loadSuggestionProviders();
 });
+
+watch(
+    () => props.mode,
+    (mode) => {
+        if (mode === "submit") void loadSuggestionProviders();
+        else void refreshView();
+    },
+);
 </script>
 
 <template>
@@ -1221,7 +1247,7 @@ onMounted(() => {
     </section>
     <section v-if="mode === 'history'" class="card">
         <div class="section-head">
-            <h2>最近的构建</h2>
+            <h2>构建任务记录</h2>
             <button
                 type="button"
                 class="secondary"
@@ -1233,14 +1259,18 @@ onMounted(() => {
         </div>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="notice" role="status">{{ notice }}</p>
-        <p v-if="!tasks.length && !busy" class="empty">暂无构建任务。</p>
-        <div v-if="tasks.length" class="build-history-filters">
+        <p v-if="!buildHistory && busy" role="status">正在读取构建历史…</p>
+        <div v-if="buildHistory" class="build-history-filters">
             <label>
                 项目
-                <select v-model="historyProject">
+                <select
+                    v-model="historyProject"
+                    :disabled="busy"
+                    @change="filterHistory"
+                >
                     <option value="">全部项目</option>
                     <option
-                        v-for="project in historyProjects"
+                        v-for="project in buildHistory.projects"
                         :key="project.id"
                         :value="project.id"
                     >
@@ -1250,24 +1280,52 @@ onMounted(() => {
             </label>
             <label>
                 状态
-                <select v-model="historyState">
-                    <option value="">
-                        全部状态（{{ projectHistory.length }}）
-                    </option>
+                <select
+                    v-model="historyState"
+                    :disabled="busy"
+                    @change="filterHistory"
+                >
+                    <option value="">全部状态</option>
                     <option
                         v-for="(label, state) in states"
                         :key="state"
                         :value="state"
                     >
-                        {{ label }}（{{ historyStateCounts.get(state) ?? 0 }}）
+                        {{ label }}
                     </option>
                 </select>
             </label>
         </div>
-        <p v-if="tasks.length && !visibleHistory.length" class="empty">
+        <div v-if="buildHistory" class="build-table">
+            <table aria-label="构建目标汇总">
+                <thead>
+                    <tr>
+                        <th scope="col">构建目标</th>
+                        <th
+                            scope="col"
+                            v-for="(label, state) in states"
+                            :key="state"
+                        >
+                            {{ label }}
+                        </th>
+                        <th scope="col">全部任务</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <th scope="row">DS920+ · DSM 7.4-90080</th>
+                        <td v-for="(_, state) in states" :key="state">
+                            {{ historyStateCounts.get(state) ?? 0 }}
+                        </td>
+                        <td>{{ historyProjectTotal }}</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        <p v-if="buildHistory && !buildHistory.items.length" class="empty">
             没有符合筛选条件的构建任务。
         </p>
-        <div v-if="visibleHistory.length" class="build-table">
+        <div v-if="buildHistory?.items.length" class="build-table">
             <table>
                 <thead>
                     <tr>
@@ -1279,7 +1337,7 @@ onMounted(() => {
                     </tr>
                 </thead>
                 <tbody>
-                    <tr v-for="task in visibleHistory" :key="task.id">
+                    <tr v-for="task in buildHistory.items" :key="task.id">
                         <td>
                             {{ task.repository
                             }}<small>{{ task.refName }}</small>
@@ -1373,6 +1431,32 @@ onMounted(() => {
                 </tbody>
             </table>
         </div>
+        <nav
+            v-if="buildHistory && historyPageCount > 1"
+            class="action-row"
+            aria-label="构建历史分页"
+        >
+            <button
+                type="button"
+                class="secondary"
+                :disabled="busy || buildHistory.page <= 1"
+                @click="moveHistoryPage(-1)"
+            >
+                上一页
+            </button>
+            <span
+                >第 {{ buildHistory.page }} / {{ historyPageCount }} 页 ·
+                {{ buildHistory.total }} 条</span
+            >
+            <button
+                type="button"
+                class="secondary"
+                :disabled="busy || buildHistory.page >= historyPageCount"
+                @click="moveHistoryPage(1)"
+            >
+                下一页
+            </button>
+        </nav>
         <dialog
             v-if="selectedTrace"
             ref="traceDialog"

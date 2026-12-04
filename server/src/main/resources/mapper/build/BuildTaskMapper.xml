@@ -54,11 +54,16 @@
               WHERE state = 'RUNNING' AND lease_until &gt; #{now}
           )
     </update>
-    <select id="selectRecent" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
+    <sql id="visibleTaskState">
+        CASE WHEN t.state = 'RUNNING' AND t.lease_until &lt;= #{now}
+             THEN 'TIMED_OUT' ELSE t.state END
+    </sql>
+    <sql id="historyProject">
+        <if test="projectId != null">AND t.project_id = #{projectId}</if>
+    </sql>
+    <sql id="historyRows">
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
-               t.image,
-               CASE WHEN t.state = 'RUNNING' AND t.lease_until &lt;= #{now}
-                    THEN 'TIMED_OUT' ELSE t.state END AS state,
+               t.image, <include refid="visibleTaskState"/> AS state,
                t.queued_at, t.artifact_id, f.failure_stage, t.pipeline_revision_id, t.package_version,
                a.version AS artifact_version, h.heartbeat_at, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform,
                v.application_version
@@ -68,8 +73,33 @@
         LEFT JOIN spk_build_failures f ON f.task_id = t.id AND f.lease_id = t.lease_id
         LEFT JOIN spk_build_heartbeats h ON h.task_id = t.id AND h.lease_id = t.lease_id
         LEFT JOIN spk_build_application_versions v ON v.task_id = t.id
+    </sql>
+    <select id="selectRecent" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
+        <include refid="historyRows"/>
         ORDER BY t.queued_at DESC, t.id DESC
         LIMIT 50
+    </select>
+    <select id="selectHistory" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
+        <include refid="historyRows"/>
+        <where>
+            <include refid="historyProject"/>
+            <if test="state != null">AND (<include refid="visibleTaskState"/>) = #{state}</if>
+        </where>
+        ORDER BY t.queued_at DESC, t.id DESC
+        LIMIT #{pageSize} OFFSET #{offset}
+    </select>
+    <select id="countHistoryStates" resultType="com.morningtider.spk.build.dto.BuildHistoryDto$StateCount">
+        SELECT <include refid="visibleTaskState"/> AS state, COUNT(*) AS count
+        FROM spk_build_tasks t
+        <where><include refid="historyProject"/></where>
+        GROUP BY <include refid="visibleTaskState"/>
+    </select>
+    <select id="selectHistoryProjects" resultType="com.morningtider.spk.build.dto.BuildHistoryDto$Project">
+        SELECT t.project_id AS id, COALESCE(p.name, MIN(t.repository)) AS name
+        FROM spk_build_tasks t
+        LEFT JOIN upstream_projects p ON p.id = t.project_id
+        GROUP BY t.project_id, p.name
+        ORDER BY name, id
     </select>
     <insert id="saveFailureStage">
         INSERT INTO spk_build_failures (task_id, lease_id, failure_stage)

@@ -3,6 +3,7 @@ package com.morningtider.spk.build.controller;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.vo.BuildAttemptLogVo;
 import com.morningtider.spk.build.vo.BuildAttemptPhaseVo;
+import com.morningtider.spk.build.vo.BuildHistoryVo;
 import com.morningtider.spk.build.vo.BuildTaskRequest;
 import com.morningtider.spk.build.vo.BuildTaskVo;
 import com.morningtider.spk.common.util.ResultUtils;
@@ -14,6 +15,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -50,6 +52,21 @@ public class BuildTaskController {
     @GetMapping
     public Result<List<BuildTaskVo>> recent() {
         return ResultUtils.success(buildTaskService.recent().stream().map(BuildTaskVo::from).toList());
+    }
+
+    /**
+     * 查询按项目和状态筛选的完整构建历史。
+     *
+     * @param projectId 项目筛选，可为空
+     * @param state 状态筛选，可为空
+     * @param page 当前页
+     * @return 本页任务及项目范围内各状态的计数
+     */
+    @GetMapping("/history")
+    public Result<BuildHistoryVo> history(@RequestParam(required = false) String projectId,
+        @RequestParam(required = false) String state,
+        @RequestParam(defaultValue = "1") int page) {
+        return ResultUtils.success(BuildHistoryVo.from(buildTaskService.history(projectId, state, page)));
     }
 
     /**
