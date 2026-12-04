@@ -297,22 +297,26 @@ public class PackageStoreImpl implements PackageStore {
     private PreparedSpk inspect(Path temp,
         String expectedSha256,
         String expectedVersion) throws IOException, NoSuchAlgorithmException {
-        Map<String, String> info;
+        SpkInspector.PackageInfo metadata;
         try {
-            info = SpkInspector.inspect(temp);
+            metadata = SpkInspector.inspectPackageInfo(temp);
         } catch (IOException exception) {
             throw new ArtifactException(ArtifactErrorCode.SPK_READ_FAILED,
                 exception);
         }
         if (expectedVersion != null &&
-            !expectedVersion.equals(info.get("version"))) {
+            !expectedVersion.equals(metadata.fields().get("version"))) {
             throw new ArtifactException(ArtifactErrorCode.SPK_BUILD_VERSION_MISMATCH);
         }
         String sha = sha256(temp);
         if (expectedSha256 != null && !expectedSha256.equalsIgnoreCase(sha)) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
         }
-        return new PreparedSpk(temp, info, sha, Files.size(temp));
+        return new PreparedSpk(temp,
+            metadata.fields(),
+            metadata.content(),
+            sha,
+            Files.size(temp));
     }
 
     @Override

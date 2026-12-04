@@ -6,7 +6,10 @@ import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
 import com.morningtider.spk.upstream.support.ProjectPackageMetadataValidator;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Map;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -16,6 +19,8 @@ public final class BuildPackageInfo {
 
     private static final Pattern CONTAINER_DEPENDENCY = Pattern.compile("\\b(?:ContainerManager|Docker)\\b",
         Pattern.CASE_INSENSITIVE);
+    private static final Pattern VERSION_LINE = Pattern.compile("^[ \\t]*version[ \\t]*=.*$",
+        Pattern.MULTILINE | Pattern.UNIX_LINES);
 
     private BuildPackageInfo() {}
 
@@ -71,6 +76,29 @@ public final class BuildPackageInfo {
         if (CONTAINER_DEPENDENCY.matcher(info.getOrDefault("install_dep_packages", "")).find()) {
             throw new BuildException(BuildErrorCode.BUILD_NATIVE_CONTAINER_DEPENDENCY);
         }
+    }
+
+    /**
+     * 校验回传 INFO 与审批快照一致，版本可使用任务固定的覆盖值。
+     *
+     * @param content 安装包内原始 INFO
+     * @param approvedInfo 流水线审批时固定的声明
+     * @param versionOverride 任务的版本覆盖值，可为空
+     * @return 回传内容是否与任务预期一致
+     */
+    public static boolean matchesApprovedInfo(byte[] content,
+        String approvedInfo,
+        String versionOverride) {
+        String expected = approvedInfo;
+        if (versionOverride != null) {
+            Matcher version = VERSION_LINE.matcher(approvedInfo);
+            if (!version.find() || version.find()) {
+                return false;
+            }
+            expected = version.replaceFirst("version=\"" + versionOverride + "\"");
+        }
+        return Arrays.equals(content,
+            expected.getBytes(StandardCharsets.UTF_8));
     }
 
     private static String first(String... values) {

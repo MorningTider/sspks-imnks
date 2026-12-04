@@ -3,6 +3,8 @@ package com.morningtider.spk.build.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.artifact.dto.PreparedSpk;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
+import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
 import com.morningtider.spk.artifact.support.SpkInspector;
@@ -368,6 +370,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 BuildPipelineDo revision = pipelineMapper.findTaskRevision(id);
                 if (revision == null) {
                     throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
+                }
+                if (!BuildPackageInfo.matchesApprovedInfo(prepared.infoContent(),
+                        revision.packageInfo(),
+                        task.getPackageVersion())) {
+                    throw new ArtifactException(ArtifactErrorCode.SPK_BUILD_INFO_MISMATCH);
                 }
                 if (!"compose".equals(revision.template())) {
                     BuildPackageInfo.requireNativeDependencies(prepared.info());

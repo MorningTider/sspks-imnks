@@ -10,6 +10,7 @@ import java.util.Map;
  */
 public record PreparedSpk(Path file,
     Map<String, String> info,
+    byte[] infoContent,
     String sha256,
     long size) implements AutoCloseable {
     @Override

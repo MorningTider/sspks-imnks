@@ -17,9 +17,10 @@ sys.modules[spec.name] = worker
 spec.loader.exec_module(worker)
 
 
-def write_entry(archive, name, content):
+def write_entry(archive, name, content, mode=0o644):
     entry = tarfile.TarInfo(name)
     entry.size = len(content)
+    entry.mode = mode
     archive.addfile(entry, io.BytesIO(content))
 
 
@@ -68,6 +69,40 @@ class RepositorySpkValidationTest(unittest.TestCase):
                     self.assertIsNone(artifact)
                     self.assertEqual(result["failureStage"], "validate-spk")
                     self.assertNotIn("upload-spk", stages)
+
+
+class ManagedSpkValidationTest(unittest.TestCase):
+    def test_service_and_configured_upgrade_script_must_match_the_revision(self):
+        application = io.BytesIO()
+        with tarfile.open(fileobj=application, mode="w:gz") as archive:
+            write_entry(archive, "application", b"payload")
+        info = b'package="Example"\n'
+        service = b"#!/bin/sh\nexit 0\n"
+        upgrade = b"#!/bin/sh\nprintf upgraded\n"
+        with tempfile.TemporaryDirectory() as directory:
+            metadata = Path(directory)
+            (metadata / "scripts").mkdir()
+            (metadata / "INFO").write_bytes(info)
+            (metadata / "scripts" / "start-stop-status").write_bytes(service)
+            (metadata / "scripts" / "preupgrade").write_bytes(upgrade)
+            artifact = metadata / "candidate.spk"
+            for outcome, service_content, upgrade_content in (
+                    ("matches", service, upgrade),
+                    ("changed service", service.replace(b"0", b"1"), upgrade),
+                    ("changed hook", service, upgrade.replace(b"upgraded", b"modified")),
+                    ("missing hook", service, None)):
+                with self.subTest(outcome=outcome):
+                    with tarfile.open(artifact, "w") as spk:
+                        write_entry(spk, "INFO", info)
+                        write_entry(spk, "package.tgz", application.getvalue())
+                        write_entry(spk, "scripts/start-stop-status", service_content, 0o755)
+                        if upgrade_content is not None:
+                            write_entry(spk, "scripts/preupgrade", upgrade_content, 0o755)
+                    if outcome == "matches":
+                        worker.validate_spk(artifact, metadata, native=True)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "scripts/"):
+                            worker.validate_spk(artifact, metadata, native=True)
 
 
 if __name__ == "__main__":

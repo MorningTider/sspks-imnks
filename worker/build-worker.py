@@ -160,6 +160,10 @@ def validate_spk(artifact, metadata=None, native=False):
         required = ["INFO", "package.tgz"]
         if metadata is not None:
             required.append("scripts/start-stop-status")
+            required.extend(
+                f"scripts/{hook}" for hook in ("preupgrade", "postupgrade")
+                if (metadata / "scripts" / hook).is_file()
+            )
         entries_by_name = {}
         for name in required:
             entries = [entry for entry in package.getmembers()
@@ -194,8 +198,13 @@ def validate_managed_metadata(package, entries, metadata, native):
         icon = metadata / name
         if icon.is_file() and package.extractfile(name).read() != icon.read_bytes():
             raise ValueError("SPK icon differs from the approved icon")
-    if not entries["scripts/start-stop-status"].mode & 0o111:
-        raise ValueError("SPK service script is not executable")
+    for name, entry in entries.items():
+        if not name.startswith("scripts/"):
+            continue
+        approved = (metadata / name).read_bytes()
+        if (not entry.mode & 0o111 or entry.size != len(approved)
+                or package.extractfile(entry).read() != approved):
+            raise ValueError(f"SPK script differs from the approved executable: {name}")
 
 
 def configure_compose_project(payload, metadata, artifact_path):
@@ -366,6 +375,7 @@ class WorkerApiError(RuntimeError):
             (400, "0010001"),
             (409, "0010002"),
             (409, "0010015"),
+            (409, "0010021"),
         }
 
 

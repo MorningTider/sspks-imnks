@@ -1527,6 +1527,8 @@ class DsmPublishingFlowTest {
         String taskId = JsonPath.read(claimed, "$.data.task.id");
         assertTrue(taskPath.endsWith("/" + taskId));
         String leaseId = JsonPath.read(claimed, "$.data.leaseId");
+        String approvedInfo = JsonPath.read(claimed,
+            "$.data.pipeline.packageInfo");
         String finish = "/api/worker/builds/" + taskId + "/finish";
         mvc.perform(multipart(finish)
                 .file(new MockMultipartFile("file",
@@ -1542,7 +1544,7 @@ class DsmPublishingFlowTest {
                     .file(new MockMultipartFile("file",
                             "correct.spk",
                             "application/octet-stream",
-                            spk("1.0-81")))
+                            spkWithInfo(approvedInfo)))
                     .param("leaseId", leaseId)
                     .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
             .andExpect(status().isOk())
@@ -1688,7 +1690,7 @@ class DsmPublishingFlowTest {
         String path = "/api/admin/builds/projects/" + projectId + "/pipelines";
         String request = """
         {"template":"python","image":"sha256:%s","workDirectory":".",
-         "artifactPath":"dist","packageInfo":"package=\\\"demo\\\"\\nversion=\\\"1.0-81\\\"\\narch=\\\"geminilake\\\"\\nos_min_ver=\\\"7.0-40000\\\"\\ndescription=\\\"Fixture\\\"\\nmaintainer=\\\"Acceptance\\\"","serviceScript":"#!/bin/sh","preUpgrade":"#!/bin/sh\\nexit 0"}
+         "artifactPath":"dist","packageInfo":"package=\\\"demo\\\"\\nversion=\\\"1.0-81\\\"\\narch=\\\"geminilake\\\"\\nos_min_ver=\\\"7.0-40000\\\"\\ndescription=\\\"Fixture\\\"\\ndescription_chs=\\\"用于群晖验收\\\"\\nmaintainer=\\\"SPK Platform\\\"","serviceScript":"#!/bin/sh","preUpgrade":"#!/bin/sh\\nexit 0"}
         """.formatted("a".repeat(64));
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
         mvc.perform(authenticatedPost(path, session, token)
@@ -1801,6 +1803,10 @@ class DsmPublishingFlowTest {
         String claimBody = claimed.getResponse().getContentAsString();
         String taskId = JsonPath.read(claimBody, "$.data.task.id");
         String leaseId = JsonPath.read(claimBody, "$.data.leaseId");
+        String approvedInfo = JsonPath.read(claimBody,
+            "$.data.pipeline.packageInfo");
+        String effectiveInfo = approvedInfo.replace("version=\"1.0-81\"",
+            "version=\"1.0-2\"");
         String finish = "/api/worker/builds/" + taskId + "/finish";
         mvc.perform(multipart(finish)
                 .file(new MockMultipartFile("file",
@@ -1814,12 +1820,31 @@ class DsmPublishingFlowTest {
         assertEquals(0,
             jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_artifacts WHERE version = '1.0-91'",
                 Integer.class));
+        for (String mismatchedInfo : List.of(effectiveInfo.replace("package=\"demo\"",
+                "package=\"another-package\""),
+            effectiveInfo.replace("arch=\"geminilake\"", "arch=\"noarch\""),
+            effectiveInfo.replace("maintainer=\"SPK Platform\"",
+                "maintainer=\"Other publisher\""),
+            "package=\"another-package\"\n" + effectiveInfo)) {
+            mvc.perform(multipart(finish)
+                    .file(new MockMultipartFile("file",
+                            "unexpected-info.spk",
+                            "application/octet-stream",
+                            spkWithInfo(mismatchedInfo)))
+                    .param("leaseId", leaseId)
+                    .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0010021"));
+        }
+        assertEquals(0,
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_artifacts WHERE version = '1.0-2'",
+                Integer.class));
         MvcResult finished = mvc
             .perform(multipart(finish)
                     .file(new MockMultipartFile("file",
                             "correct.spk",
                             "application/octet-stream",
-                            spk("1.0-2")))
+                            spkWithInfo(effectiveInfo)))
                     .param("leaseId", leaseId)
                     .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
             .andExpect(status().isOk())
@@ -2181,6 +2206,11 @@ class DsmPublishingFlowTest {
                 assertNotNull(claim);
                 String version = versionBase + "-1";
                 assertEquals(version, claim.packageVersion());
+                String info = claim
+                    .pipeline()
+                    .packageInfo()
+                    .replace("version=\"1.0-81\"",
+                        "version=\"" + version + "\"");
                 List<String> trace = Stream.concat(prefix.stream(),
                     scenarios.get(index).stream()).toList();
                 BuildTaskDto successful = buildTaskService.finish(claim.task().id(),
@@ -2194,7 +2224,7 @@ class DsmPublishingFlowTest {
                     new MockMultipartFile("file",
                         "demo.spk",
                         "application/octet-stream",
-                        spk(version)));
+                        spkWithInfo(info)));
                 String artifactId = successful.artifactId();
                 assertNotNull(artifactId);
                 String artifactPath = "/api/admin/packages/" + artifactId;
@@ -3415,9 +3445,7 @@ class DsmPublishingFlowTest {
     }
 
     private byte[] spk(String version, String packageId) throws IOException {
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(output)) {
-            byte[] info = """
+        return spkWithInfo("""
             package="%s"
             version="%s"
             arch="geminilake"
@@ -3430,10 +3458,13 @@ class DsmPublishingFlowTest {
             changelog="Updated <metadata>"
             qinst="yes"
             startable="no"
-            """
-                .formatted(packageId, version)
-                .getBytes(StandardCharsets.UTF_8);
-            entry(tar, "INFO", info);
+            """.formatted(packageId, version));
+    }
+
+    private byte[] spkWithInfo(String info) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(output)) {
+            entry(tar, "INFO", info.getBytes(StandardCharsets.UTF_8));
             entry(tar, "PACKAGE_ICON.PNG", ICON);
             entry(tar, "package.tgz", new byte[] { 0 });
         }

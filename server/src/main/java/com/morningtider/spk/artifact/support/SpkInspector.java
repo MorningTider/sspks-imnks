@@ -122,7 +122,18 @@ public final class SpkInspector {
      * @throws InvalidSpkException 安装包不符合格式或兼容要求时抛出
      */
     public static Map<String, String> inspect(Path file) throws IOException {
-        Map<String, String> info = new LinkedHashMap<>();
+        return inspectPackageInfo(file).fields();
+    }
+
+    /**
+     * 读取与解析同一份 INFO，供构建产物核对已审批的套件声明。
+     *
+     * @param file 待检查的 SPK 文件路径
+     * @return 原始 INFO 字节及解析字段
+     * @throws IOException 文件无法读取或安装包格式无效
+     */
+    public static PackageInfo inspectPackageInfo(Path file) throws IOException {
+        PackageInfo info = null;
         boolean payload = false;
         int entries = 0;
         try (TarArchiveInputStream tar = new TarArchiveInputStream(Files.newInputStream(file))) {
@@ -139,19 +150,24 @@ public final class SpkInspector {
                     entry.isFile() &&
                     entry.getSize() > 0) payload = true;
                 if (path.toString().equals("INFO")) {
-                    if (!info.isEmpty() ||
+                    if (info != null ||
                         !entry.isFile() ||
                         entry.getSize() > 65536) throw new InvalidSpkException("INFO 无效");
-                    String content = new String(tar.readNBytes((int) entry.getSize()),
-                        StandardCharsets.UTF_8);
-                    info.putAll(inspectInfo(content));
+                    byte[] content = tar.readNBytes((int) entry.getSize());
+                    info = new PackageInfo(content,
+                        inspectInfo(new String(content, StandardCharsets.UTF_8)));
                 }
             }
         }
-        if (info.isEmpty()) throw new InvalidSpkException("缺少 SPK 字段: package");
+        if (info == null) throw new InvalidSpkException("缺少 SPK 字段: package");
         if (!payload) throw new InvalidSpkException("缺少 package.tgz");
         return info;
     }
+
+    /**
+     * 已检查的 INFO 原始数据及字段。
+     */
+    public record PackageInfo(byte[] content, Map<String, String> fields) {}
 
     /**
      * 解析并校验流水线或交付包中的 INFO 内容。
