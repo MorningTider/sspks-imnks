@@ -7,4 +7,5 @@ import java.util.Map;
  */
 public record BuildAttemptLogVo(String attemptId,
     String output,
-    Map<String, String> phaseOutputs) {}
+    Map<String, String> phaseOutputs,
+    boolean archiveAvailable) {}

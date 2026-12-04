@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { listAiProviders, type AiProvider } from "../api/aiProviders";
 import {
     approvePipeline,
+    buildLogArchiveUrl,
     createPipeline,
     enqueueBuild,
     latestBuildCandidate,
@@ -123,6 +124,15 @@ const attempts = computed(() => {
         grouped.set(phase.attemptId, attempt);
     }
     return [...grouped.values()];
+});
+
+const archivesWithoutTimeline = computed(() => {
+    const displayed = new Set(
+        attempts.value.map((attempt) => attempt[0].attemptId),
+    );
+    return Object.values(logs.value).filter(
+        (log) => log.archiveAvailable && !displayed.has(log.attemptId),
+    );
 });
 
 function phaseLogKey(phase: BuildAttemptPhase) {
@@ -1641,16 +1651,52 @@ watch(
                         </template>
                     </tbody>
                 </table>
+                <p v-if="logs[attempt[0].attemptId]?.archiveAvailable">
+                    <a
+                        :href="
+                            buildLogArchiveUrl(
+                                selectedTrace.id,
+                                attempt[0].attemptId,
+                            )
+                        "
+                    >
+                        下载构建日志（.gz）
+                    </a>
+                </p>
                 <details
                     v-if="logs[attempt[0].attemptId]?.output"
                     :open="index === 0 && Boolean(selectedTrace?.failureStage)"
                 >
-                    <summary>全部输出</summary>
+                    <summary>输出预览</summary>
                     <pre class="build-output">{{
                         logs[attempt[0].attemptId]?.output
                     }}</pre>
                 </details>
             </details>
+            <section
+                v-if="archivesWithoutTimeline.length"
+                aria-label="已取消构建日志"
+            >
+                <h4>已取消构建日志</h4>
+                <ul>
+                    <li
+                        v-for="log in archivesWithoutTimeline"
+                        :key="log.attemptId"
+                    >
+                        <a
+                            :href="
+                                buildLogArchiveUrl(
+                                    selectedTrace.id,
+                                    log.attemptId,
+                                )
+                            "
+                        >
+                            下载构建日志（.gz）
+                        </a>
+                        <code>{{ log.attemptId }}</code>
+                    </li>
+                </ul>
+            </section>
             <section v-if="repairHistory.length" aria-label="AI 修复历史">
                 <h4>AI 修复历史</h4>
                 <details v-for="record in repairHistory" :key="record.id">

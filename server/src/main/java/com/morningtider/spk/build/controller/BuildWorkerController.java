@@ -107,7 +107,8 @@ public class BuildWorkerController {
      * @param actualImageId Docker 实际镜像 ID，旧 Worker 可省略
      * @param actualImagePlatform Docker 报告的平台，可为空
      * @param recipeSha256 配方摘要，旧 Worker 可省略
-     * @param buildLog 受限大小的构建输出，可为空
+     * @param buildLog 受限大小的构建预览，可为空
+     * @param archiveLog gzip 日志归档，可为空
      * @param file 成功时上传的 SPK，失败时省略
      * @return 已结束的任务
      * @throws Exception 产物校验或存储失败
@@ -123,11 +124,12 @@ public class BuildWorkerController {
             , @RequestParam(required = false) String actualImageId
             , @RequestParam(required = false) String actualImagePlatform
             , @RequestParam(required = false) MultipartFile buildLog
+            , @RequestParam(required = false) MultipartFile archiveLog
             , @RequestParam(required = false) MultipartFile file) throws Exception {
         if (phaseEndMillis != null) {
             phaseTrace = new ArrayList<>(phaseTrace == null ? List.of() : phaseTrace);
             phaseTrace.add("attempt-end:" + phaseEndMillis);
         }
-        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, leaseId, recipeSha256, failureStage, phaseTrace, actualImageId, actualImagePlatform, buildLog, file)));
+        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, leaseId, recipeSha256, failureStage, phaseTrace, actualImageId, actualImagePlatform, buildLog, archiveLog, file)));
     }
 }

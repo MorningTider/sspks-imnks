@@ -10,6 +10,11 @@ import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import jakarta.annotation.Resource;
 import java.util.List;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -144,7 +149,29 @@ public class BuildTaskController {
                 .map(log ->
                     new BuildAttemptLogVo(log.attemptId(),
                         log.output(),
-                        log.phaseOutputs()))
+                        log.phaseOutputs(),
+                        log.archiveAvailable()))
                 .toList());
+    }
+
+    /**
+     * 下载一次构建的 gzip 日志归档。
+     *
+     * @param id 任务标识
+     * @param attempt 该任务的尝试标识
+     * @return 日志归档下载响应
+     */
+    @GetMapping("/{id}/logs/{attempt}/download")
+    public ResponseEntity<byte[]> logArchive(@PathVariable String id,
+        @PathVariable String attempt) {
+        byte[] archive = buildTaskService.logArchive(id, attempt);
+        ContentDisposition disposition = ContentDisposition.attachment()
+            .filename("build-" + attempt + ".log.gz")
+            .build();
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .contentType(MediaType.parseMediaType("application/gzip"))
+            .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+            .body(archive);
     }
 }

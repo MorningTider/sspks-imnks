@@ -82,6 +82,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+import java.util.zip.GZIPOutputStream;
 import javax.imageio.ImageIO;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
@@ -396,6 +397,7 @@ class DsmPublishingFlowTest {
                     null,
                     null,
                     null,
+                    null,
                     upload));
             assertEquals(0,
                 jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_artifacts WHERE package_id = ?",
@@ -426,6 +428,7 @@ class DsmPublishingFlowTest {
             assertThrows(DataAccessException.class, () ->
                 buildTaskService.finish(id,
                     "lease",
+                    null,
                     null,
                     null,
                     null,
@@ -2125,6 +2128,7 @@ class DsmPublishingFlowTest {
             null,
             null,
             null,
+            null,
             null);
 
         ObjectNode stepsPipeline = (ObjectNode) objectMapper.readTree(request);
@@ -2204,6 +2208,7 @@ class DsmPublishingFlowTest {
             null,
             null,
             null,
+            null,
             null);
 
         ObjectNode testStep = stepsPipeline.withArray("stages").addObject();
@@ -2272,6 +2277,7 @@ class DsmPublishingFlowTest {
                 "custom-stage-2:3",
                 "custom-stage-3:4",
                 "attempt-end:5"),
+            null,
             null,
             null,
             null,
@@ -2349,6 +2355,7 @@ class DsmPublishingFlowTest {
             null,
             null,
             null,
+            null,
             null);
     }
 
@@ -2403,6 +2410,7 @@ class DsmPublishingFlowTest {
                     null,
                     null,
                     trace,
+                    null,
                     null,
                     null,
                     null,
@@ -2555,6 +2563,7 @@ class DsmPublishingFlowTest {
                 .param("actualImagePlatform", "linux/amd64")
                 .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isBadRequest());
         String recipeDigest = "b".repeat(64);
+        byte[] archive = gzipLog("early output\n" + "x".repeat(300_000) + "\nlast output");
         MvcResult finished = mvc
             .perform(multipart(finish)
                     .file(new MockMultipartFile("file",
@@ -2565,6 +2574,10 @@ class DsmPublishingFlowTest {
                             "build.log",
                             "text/plain",
                             "fixture build output\n".getBytes(StandardCharsets.UTF_8)))
+                    .file(new MockMultipartFile("archiveLog",
+                            "build-output.log.gz",
+                            "application/gzip",
+                            archive))
                     .param("leaseId", leaseId)
                     .param("recipeSha256", recipeDigest)
                     .param("actualImageId", image)
@@ -2613,7 +2626,15 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.length()").value(1))
             .andExpect(jsonPath("$.data[0].attemptId").value(attemptId))
             .andExpect(jsonPath("$.data[0].output").value("fixture build output\n"))
-            .andExpect(jsonPath("$.data[0].phaseOutputs").isEmpty());
+            .andExpect(jsonPath("$.data[0].phaseOutputs").isEmpty())
+            .andExpect(jsonPath("$.data[0].archiveAvailable").value(true));
+        String archivePath = logsPath + "/" + attemptId + "/download";
+        mvc.perform(get(archivePath)).andExpect(status().isUnauthorized());
+        mvc.perform(get(archivePath).session(session))
+            .andExpect(status().isOk())
+            .andExpect(content().contentType("application/gzip"))
+            .andExpect(content().bytes(archive));
+        mvc.perform(get(path + "/wrong-task/logs/" + attemptId + "/download").session(session)).andExpect(status().isNotFound());
         String origins = path + "/artifacts/" + artifactId;
         mvc.perform(get(origins)).andExpect(status().isUnauthorized());
         mvc.perform(get(origins).session(session))
@@ -2859,14 +2880,35 @@ class DsmPublishingFlowTest {
                     .with(httpBasic("spk-worker", workerPassword)))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("0040003"));
+            byte[] archive = gzipLog("stopped output");
+            mvc.perform(multipart(worker + "/" + id + "/finish")
+                    .file(new MockMultipartFile("archiveLog",
+                            "invalid.gz",
+                            "application/gzip",
+                            new byte[] { 42 }))
+                    .param("leaseId", lease)
+                    .with(httpBasic("spk-worker", workerPassword)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0040024"));
             for (int attempt = 0; attempt < 2; attempt++) {
-                mvc.perform(post(worker + "/" + id + "/finish")
+                mvc.perform(multipart(worker + "/" + id + "/finish")
+                        .file(new MockMultipartFile("archiveLog",
+                                "build-output.log.gz",
+                                "application/gzip",
+                                archive))
                         .param("leaseId", lease)
                         .with(httpBasic("spk-worker", workerPassword)))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.state").value("CANCELLED"))
                     .andExpect(jsonPath("$.data.artifactId").isEmpty());
             }
+            mvc.perform(get(admin + "/" + id + "/logs").session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].archiveAvailable").value(true));
+            mvc.perform(get(admin + "/" + id + "/logs/" + lease + "/download").session(session))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(archive));
             mvc.perform(post(worker + "/claim").with(httpBasic("spk-worker", workerPassword)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.task.id").value(next));
@@ -2894,6 +2936,14 @@ class DsmPublishingFlowTest {
             jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE project_id = ?",
                 project);
         }
+    }
+
+    private static byte[] gzipLog(String input) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(bytes)) {
+            gzip.write(input.getBytes(StandardCharsets.UTF_8));
+        }
+        return bytes.toByteArray();
     }
 
     @Test

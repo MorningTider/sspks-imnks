@@ -309,10 +309,22 @@ export interface BuildAttemptLog {
     attemptId: string;
     output: string;
     phaseOutputs?: Record<string, string>;
+    archiveAvailable?: boolean;
 }
 
 export function listBuildLogs(id: string) {
     return request<BuildAttemptLog[]>(
         buildsPath + "/" + encodeURIComponent(id) + "/logs",
+    );
+}
+
+export function buildLogArchiveUrl(id: string, attemptId: string) {
+    return (
+        buildsPath +
+        "/" +
+        encodeURIComponent(id) +
+        "/logs/" +
+        encodeURIComponent(attemptId) +
+        "/download"
     );
 }

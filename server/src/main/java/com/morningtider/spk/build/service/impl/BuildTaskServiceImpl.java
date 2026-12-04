@@ -36,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -404,6 +405,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String actualImageId,
         String actualImagePlatform,
         MultipartFile buildLog,
+        MultipartFile archiveLog,
         MultipartFile file) throws Exception {
         BuildTaskDo task = buildTaskMapper.findSnapshot(id);
         if (leaseId == null ||
@@ -412,19 +414,26 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
         }
         if (file == null && "CANCELLING".equals(task.getState())) {
-            buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
-                    .eq(BuildTaskDo::getId, id)
-                    .eq(BuildTaskDo::getLeaseId, leaseId)
-                    .eq(BuildTaskDo::getState, "CANCELLING")
-                    .set(BuildTaskDo::getState, "CANCELLED")
-                    .set(BuildTaskDo::getLeaseUntil, null));
-            BuildTaskDo cancelled = buildTaskMapper.findSnapshot(id);
-            if (cancelled == null ||
-                !leaseId.equals(cancelled.getLeaseId()) ||
-                !"CANCELLED".equals(cancelled.getState())) {
-                throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
-            }
-            return BuildTaskDto.from(cancelled);
+            String archive = logCodec.encodeArchive(archiveLog);
+            return transactionTemplate.execute(status -> {
+                int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
+                        .eq(BuildTaskDo::getId, id)
+                        .eq(BuildTaskDo::getLeaseId, leaseId)
+                        .eq(BuildTaskDo::getState, "CANCELLING")
+                        .set(BuildTaskDo::getState, "CANCELLED")
+                        .set(BuildTaskDo::getLeaseUntil, null));
+                BuildTaskDo cancelled = buildTaskMapper.findSnapshot(id);
+                if (cancelled == null ||
+                    !leaseId.equals(cancelled.getLeaseId()) ||
+                    !"CANCELLED".equals(cancelled.getState())) {
+                    throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
+                }
+                if (changed == 1 && archive != null) {
+                    buildTaskMapper.saveLog(id, leaseId, null, archive);
+                    buildTaskMapper.pruneLogs(id);
+                }
+                return BuildTaskDto.from(cancelled);
+            });
         }
         if (file == null && "CANCELLED".equals(task.getState())) {
             return BuildTaskDto.from(task);
@@ -462,6 +471,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             failureStage,
             file != null);
         String output = logCodec.encode(buildLog, phases);
+        String archive = logCodec.encodeArchive(archiveLog);
+        if (archive != null && phases.isEmpty()) {
+            throw new BuildException(BuildErrorCode.BUILD_PHASE_TRACE_INVALID);
+        }
         try (PreparedSpk prepared = file == null
                 ? null
                 : packageStore.prepare(file, effectiveVersion(task))) {
@@ -515,10 +528,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 if (!phases.isEmpty()) {
                     buildTaskMapper.savePhases(id, phases);
                 }
-                if (output != null) {
+                if (output != null || archive != null) {
                     buildTaskMapper.saveLog(id,
                         phases.getFirst().attemptId(),
-                        output);
+                        output,
+                        archive);
                     buildTaskMapper.pruneLogs(id);
                 }
                 if (actualImageId != null) {
@@ -550,6 +564,15 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             .stream()
             .map(logCodec::decode)
             .toList();
+    }
+
+    @Override
+    public byte[] logArchive(String id, String attempt) {
+        String encoded = buildTaskMapper.findLogArchive(id, attempt);
+        if (encoded == null) {
+            throw new BuildException(BuildErrorCode.BUILD_LOG_ARCHIVE_NOT_FOUND);
+        }
+        return Base64.getDecoder().decode(encoded);
     }
 
     private List<BuildAttemptPhaseDto> parsePhases(List<String> trace,

@@ -48,7 +48,12 @@ fi
 job=$(mktemp -d "${TMPDIR:-/tmp}/sspks-job.XXXXXXXX")
 job=$(realpath "$job")
 container=
+attached=
 cleanup() {
+    if [[ -n "$attached" ]]; then
+        kill "$attached" 2>/dev/null || true
+        wait "$attached" 2>/dev/null || true
+    fi
     if [[ -n "$container" ]]; then
         docker rm -f "$container" >/dev/null 2>&1 || true
     fi
@@ -180,24 +185,28 @@ if [[ -n ${SPK_WORKER_IMAGE_EVIDENCE:-} ]]; then
     printf 'Build container image: %s (%s); requested: %s\n' "$actual_image" "$actual_platform" "$image" >&2
 fi
 
-# 正常超时或收到终止信号时，退出处理会删除构建容器。
-docker start "$container" >/dev/null
 build_seconds=${SPK_WORKER_BUILD_SECONDS:-900}
 if [[ ! $build_seconds =~ ^[1-9][0-9]{0,2}$ ]] || (( build_seconds > 900 )); then
     echo "Invalid build timeout." >&2
     exit 1
 fi
+# 从启动时读取输出，保留超时或取消前已产生的日志。
+docker start --attach "$container" >&2 &
+attached=$!
 deadline=$((SECONDS + build_seconds))
-while (( SECONDS < deadline )); do
-    result=$(docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' "$container")
-    if [[ "$result" != 'true 0' ]]; then
-        break
+while kill -0 "$attached" 2>/dev/null; do
+    if (( SECONDS >= deadline )); then
+        echo "Build container exceeded $build_seconds seconds." >&2
+        exit 1
     fi
     sleep 1
 done
-docker logs "$container" >&2 || true
-if [[ "$result" != 'false 0' ]]; then
-    echo "Build container failed or exceeded $build_seconds seconds: $result" >&2
+attach_status=0
+wait "$attached" || attach_status=$?
+attached=
+result=$(docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' "$container")
+if [[ "$result" != 'false 0' || $attach_status -ne 0 ]]; then
+    echo "Build container failed: $result (docker start: $attach_status)." >&2
     exit 1
 fi
 

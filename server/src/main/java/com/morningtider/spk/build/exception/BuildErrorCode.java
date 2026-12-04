@@ -75,7 +75,13 @@ public enum BuildErrorCode implements ServiceCode {
         "已有相同构建输入的任务，请查看该任务保存的应用版本"),
     BUILD_HISTORY_FILTER_INVALID("0040023",
         HttpStatus.BAD_REQUEST,
-        "构建历史的页码、项目或状态筛选无效");
+        "构建历史的页码、项目或状态筛选无效"),
+    BUILD_LOG_ARCHIVE_INVALID("0040024",
+        HttpStatus.BAD_REQUEST,
+        "构建日志归档格式无效或超出大小上限"),
+    BUILD_LOG_ARCHIVE_NOT_FOUND("0040025",
+        HttpStatus.NOT_FOUND,
+        "未找到该次构建的日志归档");
 
     private final String code;
     private final HttpStatus status;

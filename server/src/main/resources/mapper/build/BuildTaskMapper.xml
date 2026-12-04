@@ -224,9 +224,22 @@
         VALUES (#{id}, #{lease}, #{imageId}, #{imagePlatform})
         ON CONFLICT (task_id, lease_id) DO NOTHING
     </insert>
+    <sql id="logArchivePrefix">
+        ('SPK build archive ' || attempt_id || char(10))
+    </sql>
+    <sql id="hasLogArchive">
+        (substr(output, 1, length(<include refid="logArchivePrefix"/>)) = <include refid="logArchivePrefix"/>)
+    </sql>
+    <sql id="logArchiveJson">
+        substr(output, length(<include refid="logArchivePrefix"/>) + 1)
+    </sql>
     <insert id="saveLog">
         INSERT INTO spk_build_attempt_logs (task_id, attempt_id, output)
-        VALUES (#{id}, #{attempt}, #{output})
+        VALUES (#{id}, #{attempt},
+            CASE WHEN #{archive,jdbcType=VARCHAR} IS NULL THEN #{output,jdbcType=VARCHAR}
+                 ELSE 'SPK build archive ' || #{attempt} || char(10) ||
+                      json_object('preview', COALESCE(#{output,jdbcType=VARCHAR}, ''), 'archive', #{archive,jdbcType=VARCHAR})
+            END)
     </insert>
     <delete id="pruneLogs">
         DELETE FROM spk_build_attempt_logs
@@ -236,8 +249,19 @@
         )
     </delete>
     <select id="listLogs" resultType="com.morningtider.spk.build.dto.BuildAttemptLogDto">
-        SELECT attempt_id, output FROM spk_build_attempt_logs
+        SELECT attempt_id,
+               CASE WHEN <include refid="hasLogArchive"/>
+                    THEN json_extract(<include refid="logArchiveJson"/>, '$.preview')
+                    ELSE output END AS output,
+               <include refid="hasLogArchive"/> AS archive_available
+        FROM spk_build_attempt_logs
         WHERE task_id = #{id} ORDER BY rowid DESC LIMIT 10
+    </select>
+    <select id="findLogArchive" resultType="java.lang.String">
+        SELECT CASE WHEN <include refid="hasLogArchive"/>
+                    THEN json_extract(<include refid="logArchiveJson"/>, '$.archive') END
+        FROM spk_build_attempt_logs
+        WHERE task_id = #{id} AND attempt_id = #{attempt}
     </select>
     <update id="clearAutomaticTask">
         UPDATE spk_build_tasks SET automatic_task = 0 WHERE id = #{id}

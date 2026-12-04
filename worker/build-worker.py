@@ -29,7 +29,7 @@ from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import BinaryIO, Protocol
 from urllib.parse import urlsplit
 
 INSTALL_DIR = Path(__file__).resolve().parent
@@ -38,6 +38,9 @@ COMMIT = re.compile(r"[a-f0-9]{40}")
 IDENTIFIER = re.compile(r"[a-f0-9-]{36}")
 CONTAINER_SCOPE_LABEL = "com.morningtider.sspks.worker"
 BUILD_LOG_LIMIT = 262144
+ARCHIVE_LOG_LIMIT = 8 * 1024 * 1024
+ARCHIVE_LOG_NAME = "build-output.log.gz"
+ARCHIVE_LIMIT_NOTICE = b"\n[Log archive reached the 8 MiB retention limit; later output is available in the journal.]\n"
 TRUNCATED_LOG = "[Earlier build output omitted]\n"
 STEP_PIPELINE_SCHEMA_VERSION = 4
 PIPELINE_SCHEMA_VERSION = 5
@@ -49,6 +52,30 @@ PACKAGE_ICONS = (("PACKAGE_ICON.PNG", 64), ("PACKAGE_ICON_256.PNG", 256))
 MAX_STEPS = 12
 STEP_KEY = re.compile(r"[a-z][a-z0-9-]{0,31}")
 BUILD_CANCELLED = ContextVar("build_cancelled", default=None)
+BUILD_TRANSCRIPT = ContextVar("build_transcript", default=None)
+
+
+@dataclass
+class BuildTranscript:
+    stream: BinaryIO
+    remaining: int = ARCHIVE_LOG_LIMIT - len(ARCHIVE_LIMIT_NOTICE)
+    truncated: bool = False
+
+    def write(self, data):
+        if self.truncated:
+            return
+        kept = data[:self.remaining]
+        self.stream.write(kept)
+        self.remaining -= len(kept)
+        if len(kept) < len(data):
+            self.stream.write(ARCHIVE_LIMIT_NOTICE)
+            self.truncated = True
+
+
+def record_build_output(data):
+    transcript = BUILD_TRANSCRIPT.get()
+    if transcript is not None:
+        transcript.write(data)
 
 
 class BuildLeaseRevoked(Exception):
@@ -83,19 +110,23 @@ def wait_for_build_process(process, timeout=None):
             continue
 
 
-def run_build_command(command, environment, lock_fd, log_path):
+def run_build_command(command, environment, lock_fd, log_path, timeout=None):
     """Stream all output to the journal and retain a bounded tail for this phase."""
     marker = TRUNCATED_LOG.encode()
     tail_limit = BUILD_LOG_LIMIT - len(marker)
     truncated = False
     output = bytearray()
     require_active_attempt()
+    deadline = None if timeout is None else time.monotonic() + timeout
     with subprocess.Popen(command, env=environment, pass_fds=(lock_fd,), start_new_session=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         try:
             while True:
                 require_active_attempt()
-                ready, _, _ = select.select([process.stdout], [], [], 0.5)
+                remaining = 0.5 if deadline is None else deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                ready, _, _ = select.select([process.stdout], [], [], min(0.5, remaining))
                 if not ready:
                     continue
                 chunk = os.read(process.stdout.fileno(), 8192)
@@ -103,11 +134,13 @@ def run_build_command(command, environment, lock_fd, log_path):
                     break
                 sys.stdout.buffer.write(chunk)
                 sys.stdout.buffer.flush()
+                record_build_output(chunk)
                 output.extend(chunk)
                 if len(output) > tail_limit:
                     del output[:-tail_limit]
                     truncated = True
-            exit_code = wait_for_build_process(process)
+            remaining = None if deadline is None else deadline - time.monotonic()
+            exit_code = wait_for_build_process(process, remaining)
         except BaseException:
             stop_build_process(process)
             raise
@@ -303,7 +336,9 @@ def check_pipeline_images(images, environment, workspace, log_stage):
                 continue
             reason = "unavailable locally" if result.returncode else f"platform {platform}; expected linux/amd64"
         log_stage("check-image")
-        (workspace / "check-image.log").write_text(f"Pinned image {image}: {reason}.\n", encoding="utf-8")
+        diagnostic = f"Pinned image {image}: {reason}.\n"
+        (workspace / "check-image.log").write_text(diagnostic, encoding="utf-8")
+        record_build_output(diagnostic.encode())
         raise subprocess.CalledProcessError(43, command)
 
 
@@ -532,15 +567,19 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         "-c", f"protocol.{protocol}.allow=always",
         "fetch", "--no-tags", "--depth=1", remote, commit,
     ]
-    with subprocess.Popen(fetch_command, env=fetch_environment, start_new_session=True,
-                          stderr=subprocess.DEVNULL if access is not None or proxy else None) as fetch:
-        try:
-            exit_code = wait_for_build_process(fetch, timeout=90)
-        except BaseException:
-            stop_build_process(fetch)
-            raise
-        if exit_code != 0:
-            raise subprocess.CalledProcessError(exit_code, fetch_command)
+    if access is None and not proxy:
+        run_build_command(fetch_command, fetch_environment, lock_fd, workspace / "fetch-source.log", timeout=90)
+    else:
+        # Authenticated remotes and proxies may return credential-bearing error text.
+        with subprocess.Popen(fetch_command, env=fetch_environment, start_new_session=True,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as fetch:
+            try:
+                exit_code = wait_for_build_process(fetch, timeout=90)
+            except BaseException:
+                stop_build_process(fetch)
+                raise
+            if exit_code != 0:
+                raise subprocess.CalledProcessError(exit_code, fetch_command)
     environment.update(
         (name, os.environ[name])
         for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR", "SPK_WORKER_DEPENDENCY_ROOT")
@@ -805,7 +844,11 @@ def run_task(password, workspace, lock_fd):
 def finish_cancelled_attempt(password, workspace, task, lease):
     remove_scoped_containers(workspace.parent.name.removeprefix("sspks-worker-"))
     try:
-        result = request(password, f"/{task['id']}/finish", [f"leaseId={lease}"])
+        fields = [f"leaseId={lease}"]
+        archive = workspace / ARCHIVE_LOG_NAME
+        if archive.is_file():
+            fields.append(f"archiveLog=@{archive}")
+        result = request(password, f"/{task['id']}/finish", fields)
         print(f"Build {task['id']} finished as {result['state']}", flush=True)
     except WorkerApiError as error:
         if (error.status, error.error_code) != (409, "0040003"):
@@ -841,7 +884,19 @@ def image_evidence(workspace):
 
 
 def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon=None):
-    """Run the same build stages for either the local executor or HTTP worker."""
+    """Archive this execution for either the local executor or HTTP worker."""
+    with gzip.open(workspace / ARCHIVE_LOG_NAME, "wb", compresslevel=3) as stream:
+        token = BUILD_TRANSCRIPT.set(BuildTranscript(stream))
+        try:
+            return build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon)
+        except BuildLeaseRevoked:
+            record_build_output(b"\n[Build execution stopped after its lease was revoked.]\n")
+            raise
+        finally:
+            BUILD_TRANSCRIPT.reset(token)
+
+
+def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon):
     started = time.monotonic_ns()
     phases = []
 
@@ -850,7 +905,9 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
 
     def log_stage(stage):
         require_active_attempt()
-        phases.append(f"{stage}:{elapsed_millis()}")
+        elapsed = elapsed_millis()
+        phases.append(f"{stage}:{elapsed}")
+        record_build_output(f"\n--- {stage} ({elapsed} ms) ---\n".encode())
         print(f"Build {task['id']} stage={stage}", flush=True)
 
     log_stage("claimed")
@@ -863,6 +920,7 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
         stage = phases[-1].split(":")[0]
         diagnostic = f"Build {task['id']} stage={stage} failed ({type(error).__name__})"
         print(diagnostic, flush=True)
+        record_build_output(f"\n{diagnostic}\n".encode())
         with suppress(OSError):
             with (workspace / f"{stage}.log").open("a", encoding="utf-8") as log:
                 log.write(f"\n{diagnostic}\n")
@@ -888,7 +946,12 @@ def run_local(exchange, workspace, lock_fd):
         )
     except BuildLeaseRevoked:
         remove_scoped_containers(workspace.parent.name.removeprefix("sspks-worker-"))
+        archive = workspace / ARCHIVE_LOG_NAME
+        if archive.is_file():
+            archive.replace(exchange / ARCHIVE_LOG_NAME)
+        (exchange / "result.json").write_text(json.dumps({"cancelled": True}), encoding="utf-8")
         return
+    (workspace / ARCHIVE_LOG_NAME).replace(exchange / ARCHIVE_LOG_NAME)
     log_path = stage_log_report(workspace, result["phaseTrace"])
     if log_path is not None:
         log_path.replace(exchange / log_path.name)
@@ -910,6 +973,7 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd):
         name, _, elapsed = phase.partition(":")
         fields.append(f"phaseEndMillis={elapsed}" if name == "attempt-end" else f"phaseTrace={phase}")
     fields.extend(f"{name}={value}" for name, value in result.items() if value is not None)
+    fields.append(f"archiveLog=@{workspace / ARCHIVE_LOG_NAME}")
     log_path = stage_log_report(workspace, phase_trace)
     if log_path is not None:
         fields.append(f"buildLog=@{log_path}")

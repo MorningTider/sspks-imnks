@@ -114,6 +114,7 @@ public class LocalBuildScheduler {
             10,
             10,
             TimeUnit.SECONDS);
+        BuildExecutor.Result result = null;
         try {
             GitRepositoryAccessDto access;
             try {
@@ -122,7 +123,7 @@ public class LocalBuildScheduler {
                 fail(claim, "fetch-source");
                 return;
             }
-            BuildExecutor.Result result = session.execute(claim, access);
+            result = session.execute(claim, access);
             if (result == null) {
                 fail(claim, "build-spk");
                 return;
@@ -136,6 +137,7 @@ public class LocalBuildScheduler {
                     result.actualImageId(),
                     result.actualImagePlatform(),
                     result.log(),
+                    result.archive(),
                     result.artifact());
             } catch (ArtifactException rejection) {
                 log.info("本机构建产物未入库，任务 {}，错误 {}",
@@ -149,6 +151,7 @@ public class LocalBuildScheduler {
                     result.actualImageId(),
                     result.actualImagePlatform(),
                     result.log(),
+                    result.archive(),
                     null);
             }
         } catch (BuildException failure) {
@@ -164,6 +167,7 @@ public class LocalBuildScheduler {
                     null,
                     null,
                     null,
+                    result == null ? null : result.archive(),
                     null);
             } catch (BuildException expired) {
                 if (!BuildErrorCode.BUILD_LEASE_LOST.getCode().equals(expired.getErrorCode())) {
@@ -184,6 +188,7 @@ public class LocalBuildScheduler {
             null,
             stage,
             phases,
+            null,
             null,
             null,
             null,

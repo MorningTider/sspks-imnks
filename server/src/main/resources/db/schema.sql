@@ -806,7 +806,7 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_build_attempt_logs', '', '按构建尝试保存的最近构建日志。'),
     ('spk_build_attempt_logs', 'task_id', '日志所属构建任务标识'),
     ('spk_build_attempt_logs', 'attempt_id', '日志所属单次构建尝试标识'),
-    ('spk_build_attempt_logs', 'output', '构建 Worker 回传的输出正文'),
+    ('spk_build_attempt_logs', 'output', '构建执行端回传的日志预览和可选 gzip 日志归档'),
 
     ('spk_publication_events', '', '套件草稿审核、发布和下架等状态变更审计。'),
     ('spk_publication_events', 'id', '发布状态变更记录标识'),

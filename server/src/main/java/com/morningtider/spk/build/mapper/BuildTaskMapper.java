@@ -212,11 +212,13 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
      *
      * @param id 任务标识
      * @param attempt 尝试标识
-     * @param output 构建输出文本
+     * @param output 构建输出预览
+     * @param archive 完整日志归档编码，可为空
      */
     void saveLog(@Param("id") String id,
         @Param("attempt") String attempt,
-        @Param("output") String output);
+        @Param("output") String output,
+        @Param("archive") String archive);
 
     /**
      * 仅保留该任务最近十份输出。
@@ -232,4 +234,14 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
      * @return 从新到旧的输出
      */
     List<BuildAttemptLogDto> listLogs(@Param("id") String id);
+
+    /**
+     * 查询指定任务一次构建的日志归档。
+     *
+     * @param id 任务标识
+     * @param attempt 尝试标识
+     * @return 归档编码或 null
+     */
+    String findLogArchive(@Param("id") String id,
+        @Param("attempt") String attempt);
 }

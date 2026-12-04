@@ -174,7 +174,10 @@ public class PythonBuildExecutor implements BuildExecutor {
                     result.failureStage() == null
                         ? file(exchange.resolve("package.spk"))
                         : null;
-                if (artifact == null && result.failureStage() == null) {
+                MultipartFile archive = file(exchange.resolve("build-output.log.gz"));
+                if (artifact == null &&
+                    result.failureStage() == null &&
+                    !result.cancelled()) {
                     return null;
                 }
                 return new Result(result.recipeSha256(),
@@ -183,6 +186,7 @@ public class PythonBuildExecutor implements BuildExecutor {
                     result.actualImageId(),
                     result.actualImagePlatform(),
                     log,
+                    archive,
                     artifact);
             } catch (IOException failure) {
                 return null;
@@ -250,5 +254,6 @@ public class PythonBuildExecutor implements BuildExecutor {
         String failureStage,
         List<String> phaseTrace,
         String actualImageId,
-        String actualImagePlatform) {}
+        String actualImagePlatform,
+        boolean cancelled) {}
 }

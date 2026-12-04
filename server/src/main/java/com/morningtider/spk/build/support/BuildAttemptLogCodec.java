@@ -11,12 +11,15 @@ import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import jakarta.annotation.Resource;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.zip.GZIPInputStream;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -27,6 +30,7 @@ import org.springframework.web.multipart.MultipartFile;
 public class BuildAttemptLogCodec {
 
     private static final int LIMIT_BYTES = 262144;
+    private static final int ARCHIVE_LIMIT = 8 * 1024 * 1024;
     private static final String STRUCTURED_FILENAME = "build-stage-logs.json";
 
     @Resource
@@ -101,16 +105,54 @@ public class BuildAttemptLogCodec {
                     .collect(Collectors.joining("\n"));
                 return new BuildAttemptLogDetailDto(log.attemptId(),
                     output,
-                    outputs);
+                    outputs,
+                    log.archiveAvailable());
             } catch (JsonProcessingException error) {
                 return new BuildAttemptLogDetailDto(log.attemptId(),
                     log.output(),
-                    Map.of());
+                    Map.of(),
+                    log.archiveAvailable());
             }
         }
         return new BuildAttemptLogDetailDto(log.attemptId(),
             log.output(),
-            Map.of());
+            Map.of(),
+            log.archiveAvailable());
+    }
+
+    /**
+     * 校验归档为大小受限的 gzip 文本，并编码用于 SQLite 日志列。
+     *
+     * @param file 执行端提交的归档，可为空
+     * @return 可保存的编码，可为空
+     * @throws IOException 无法读取上传文件
+     */
+    public String encodeArchive(MultipartFile file) throws IOException {
+        if (file == null) {
+            return null;
+        }
+        if (file.getSize() > ARCHIVE_LIMIT + 65536) {
+            throw new BuildException(BuildErrorCode.BUILD_LOG_ARCHIVE_INVALID);
+        }
+        try (InputStream source = file.getInputStream();
+            GZIPInputStream archive = new GZIPInputStream(source)) {
+            long size = 0;
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = archive.read(buffer)) != -1) {
+                size += count;
+                if (size > ARCHIVE_LIMIT) {
+                    throw new BuildException(BuildErrorCode.BUILD_LOG_ARCHIVE_INVALID);
+                }
+            }
+            if (size == 0) {
+                throw new BuildException(BuildErrorCode.BUILD_LOG_ARCHIVE_INVALID);
+            }
+        } catch (IOException invalid) {
+            throw new BuildException(BuildErrorCode.BUILD_LOG_ARCHIVE_INVALID,
+                invalid);
+        }
+        return Base64.getEncoder().encodeToString(file.getBytes());
     }
 
     private String prefix(String attemptId) {

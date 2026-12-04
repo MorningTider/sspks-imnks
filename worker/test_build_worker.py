@@ -48,16 +48,17 @@ class RepositorySpkValidationTest(unittest.TestCase):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                 workspace = Path(directory)
 
-                def complete_build(command, environment, lock_fd, log_path):
+                def complete_build(command, environment, lock_fd, log_path, timeout=None):
+                    if command[0] == "git":
+                        return
                     with tarfile.open(command[4], "w") as archive:
                         write_entry(archive, "./INFO", b'package="Example"\n')
                         write_entry(archive, "./package.tgz", content)
                     Path(command[5]).write_text("b" * 64)
 
                 with patch.object(worker.subprocess, "run"), patch.object(
-                    worker.subprocess, "Popen"
-                ) as fetch, patch.object(worker, "run_build_command", complete_build):
-                    fetch.return_value.__enter__.return_value.wait.return_value = 0
+                    worker, "run_build_command", complete_build
+                ):
                     artifact, result = worker.execute_attempt(
                         workspace, task, None, None, lambda: None, 0
                     )
@@ -94,6 +95,41 @@ class BuildCancellationTest(unittest.TestCase):
         finally:
             timer.cancel()
             worker.BUILD_CANCELLED.reset(token)
+
+
+class BuildTranscriptTest(unittest.TestCase):
+    def test_archive_contains_early_output_omitted_from_preview(self):
+        def build(task, workspace, log_stage, lock_fd, *inputs):
+            log_stage("build-spk")
+            worker.run_build_command(
+                [sys.executable, "-c", "print('early'); print('x' * 280000); print('last')"],
+                os.environ,
+                lock_fd,
+                workspace / "build-spk.log",
+            )
+            return workspace / "package.spk", None
+
+        with tempfile.TemporaryDirectory() as directory, open(os.devnull, "rb") as lock:
+            workspace = Path(directory)
+            with open(os.devnull, "w") as quiet, patch.object(worker.sys, "stdout", quiet), patch.object(
+                    worker, "build", build):
+                _, result = worker.execute_attempt(
+                    workspace, {"id": "archive-fixture"}, None, None, lambda: None, lock.fileno(),
+                )
+            archive = gzip.decompress((workspace / worker.ARCHIVE_LOG_NAME).read_bytes())
+            self.assertIn(b"early\n" + b"x" * 280000 + b"\nlast\n", archive)
+            self.assertIn(b"--- build-spk", archive)
+            preview = worker.stage_log_report(workspace, result["phaseTrace"]).read_bytes()
+            self.assertIn(b"[Earlier build output omitted]", preview)
+            self.assertIn(b"last", preview)
+            self.assertNotIn(b"early", preview)
+
+    def test_archive_is_bounded_and_reports_truncation(self):
+        stream = io.BytesIO()
+        transcript = worker.BuildTranscript(stream, remaining=4)
+        transcript.write(b"abcdefgh")
+        transcript.write(b"later")
+        self.assertEqual(stream.getvalue(), b"abcd" + worker.ARCHIVE_LIMIT_NOTICE)
 
 
 class ManagedSpkValidationTest(unittest.TestCase):

@@ -65,5 +65,6 @@ public interface BuildExecutor {
         String actualImageId,
         String actualImagePlatform,
         MultipartFile log,
+        MultipartFile archive,
         MultipartFile artifact) {}
 }
