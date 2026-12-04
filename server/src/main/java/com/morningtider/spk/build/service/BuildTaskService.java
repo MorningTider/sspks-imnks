@@ -19,7 +19,7 @@ public interface BuildTaskService {
      * @param commitSha 管理员选择的完整提交标识
      * @param pipelineRevisionId 可选的已审批流水线修订
      * @param image 镜像摘要引用或完整本地镜像 ID
-     * @param packageVersion 可选的本次 SPK 版本
+     * @param packageVersion 可选的 SPK 版本，仓库脚本模式下用于核对产物
      * @param applicationVersion 可选的应用版本快照
      * @return 新任务或同一组构建输入的已有任务
      */

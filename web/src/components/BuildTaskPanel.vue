@@ -593,7 +593,7 @@ function enqueue() {
             commit.value,
             legacy.value ? image.value.trim() : "",
             legacy.value ? undefined : revisionId.value,
-            legacy.value ? undefined : packageVersion.value || undefined,
+            packageVersion.value || undefined,
             applicationVersion.value || undefined,
         );
         await refresh();
@@ -680,12 +680,14 @@ onMounted(() => {
                     maxlength="512"
                     placeholder="镜像@sha256:… 或 sha256:…"
             /></label>
-            <label v-if="!legacy"
-                >SPK 版本
+            <label
+                >{{ legacy ? "预期 SPK 版本（可选）" : "SPK 版本" }}
                 <input
                     v-model.trim="packageVersion"
                     maxlength="64"
-                    placeholder="留空使用 INFO 中的版本"
+                    :placeholder="
+                        legacy ? '例如 3.3.0-1' : '留空使用 INFO 中的版本'
+                    "
                 />
             </label>
             <button

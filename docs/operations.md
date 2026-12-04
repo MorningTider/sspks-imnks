@@ -194,6 +194,8 @@ Compose 步骤可直接读取仓库中的清单。也可先用脚本步骤生成
 
 可用 `GET /api/admin/builds/projects/{projectId}/pipelines` 查看修订，向同一路径提交 `stages`、`packageStep` 及套件配置创建新修订。每个步骤用 `stepKey` 标识，用 `inputSteps` 引用前序归档。通过 `POST /api/admin/builds/projects/{projectId}/pipelines/{id}/approve` 审批。入队时向 `POST /api/admin/builds` 提交 `projectId`、最近检测到的 `commitSha`、`pipelineRevisionId` 和要写入 SPK 的 `packageVersion`。
 
+使用仓库自带的 `.spk/build.sh` 时，可填写「预期 SPK 版本」，与托管流水线共用同项目的排队版本占用。构建脚本自行产生版本，回传时读取包内 INFO 比对。尚无预期版本时可留空，入库仍校验包标识、版本和架构的内容冲突。
+
 平台模板使用 Maven、npm、pnpm 和 pip 的离线选项。依赖可随固定摘要的镜像预置，也可由 Worker 部署配置 `SPK_WORKER_DEPENDENCY_ROOT`，按「镜像引用的 64 位 SHA-256／模板名」保存缓存。例如 Maven 放本地仓库文件，npm 放 npm cache，pnpm 放 store，Python 放 wheel 文件。Worker 将匹配目录只读挂入构建容器。Maven、npm 和 pnpm 将其复制到本轮工作目录以供工具写入。缺少依赖时本次构建会失败，管理员可在可信环境补齐缓存后重试。
 
 ### Java 本机构建

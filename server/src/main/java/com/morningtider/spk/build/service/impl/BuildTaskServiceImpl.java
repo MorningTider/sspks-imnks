@@ -130,8 +130,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String applicationVersion,
         boolean automatic) {
         if (packageVersion != null &&
-            (pipelineRevisionId == null ||
-                packageVersion.length() > 64 ||
+            (packageVersion.length() > 64 ||
                 !packageVersion.matches("[0-9]+(?:[._-][0-9]+)+"))) {
             throw new BuildException(BuildErrorCode.BUILD_PACKAGE_VERSION_INVALID);
         }
@@ -173,7 +172,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             identity += "\n" + pipelineRevisionId;
         }
         if (packageVersion != null) {
-            identity += "\n" + packageVersion;
+            identity +=
+                pipelineRevisionId == null
+                    ? "\nexpected-version:" + packageVersion
+                    : "\n" + packageVersion;
         }
         if (check.credentialId() != null) {
             identity += "\ncredential:" + check.credentialId();
@@ -195,7 +197,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 !check.repository().matches("https://github[.]com/[^/]+/[^/]+"));
         Instant now = Instant.now();
         task.setQueuedAt(now.toString());
-        if (revision != null) {
+        if (revision != null || packageVersion != null) {
             BuildTaskDo existing = buildTaskMapper.findSnapshot(task.getId());
             if (existing != null) {
                 return existingTask(existing, applicationVersion);

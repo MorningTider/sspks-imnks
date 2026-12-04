@@ -562,7 +562,7 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_build_tasks', 'lease_until', '租约有效期截止时间（Unix 毫秒）'),
     ('spk_build_tasks', 'artifact_id', '成功构建后入库的 SPK 产物标识'),
     ('spk_build_tasks', 'pipeline_revision_id', '入队时选定且已审批的流水线修订标识'),
-    ('spk_build_tasks', 'package_version', '要写入 SPK INFO 的版本号'),
+    ('spk_build_tasks', 'package_version', '托管流水线写入 INFO 的版本号，或仓库脚本产物的预期版本'),
     ('spk_build_tasks', 'recipe_sha256', '仓库自带构建脚本的 SHA-256 摘要'),
     ('spk_build_tasks', 'automatic_task', '是否仍由自动构建策略管理，1 表示是'),
     ('spk_build_tasks', 'https_git_required', '是否需要支持 HTTPS Git 取码的执行端，1 表示需要'),

@@ -1425,6 +1425,7 @@ class DsmPublishingFlowTest {
         assertTrue(upstreamScheduleService.claim(id, 1801000));
         checkSavedCandidate(path + "/" + id + "/candidate", session);
         enqueueBuild(id, session, token);
+        verifiesRepositoryExpectedVersion(id, session, token);
         saveAndApprovePipeline(id, session, token);
         ObjectNode updated = (ObjectNode) objectMapper.readTree(original);
         updated.put("source", "RELEASE");
@@ -1514,7 +1515,85 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("QUEUED"));
         mvc.perform(authenticatedPost(inferredPath + "/cancel", session, token)).andExpect(jsonPath("$.data.state").value("CANCELLED"));
+        ObjectNode repository = explicit
+            .deepCopy()
+            .put("image", "sha256:" + "a".repeat(64));
+        repository.remove("pipelineRevisionId");
+        MvcResult queuedRepository = mvc
+            .perform(authenticatedPost(builds, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(repository.toString()))
+            .andExpect(status().isOk())
+            .andReturn();
+        String repositoryId = JsonPath.read(queuedRepository.getResponse().getContentAsString(),
+            "$.data.id");
+        String repositoryPath = builds + "/" + repositoryId;
+        mvc.perform(authenticatedPost(inferredPath + "/retry", session, token))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040014"));
+        repository.put("image", "sha256:" + "c".repeat(64));
+        mvc.perform(authenticatedPost(builds, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(repository.toString()))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040014"));
+        mvc.perform(authenticatedPost(repositoryPath + "/cancel", session, token)).andExpect(status().isOk());
+        mvc.perform(authenticatedPost(inferredPath + "/retry", session, token)).andExpect(status().isOk());
+        mvc.perform(authenticatedPost(repositoryPath + "/retry", session, token))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040014"));
+        mvc.perform(authenticatedPost(inferredPath + "/cancel", session, token)).andExpect(status().isOk());
         return inferredPath;
+    }
+
+    private void verifiesRepositoryExpectedVersion(String projectId,
+        MockHttpSession session,
+        Cookie token) throws Exception {
+        String version = "30.81-21";
+        String request = """
+        {"projectId":"%s","commitSha":"0123456789abcdef0123456789abcdef01234567",
+         "image":"sha256:%s","packageVersion":"%s"}
+        """.formatted(projectId, "a".repeat(64), version);
+        MvcResult queued = mvc
+            .perform(authenticatedPost("/api/admin/builds", session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(request))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.packageVersion").value(version))
+            .andReturn();
+        String id = JsonPath.read(queued.getResponse().getContentAsString(),
+            "$.data.id");
+        String workerPassword = "0123456789abcdef".repeat(4);
+        MvcResult claimed = mvc
+            .perform(post("/api/worker/builds/claim").with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.id").value(id))
+            .andExpect(jsonPath("$.data.task.packageVersion").value(version))
+            .andExpect(jsonPath("$.data.packageVersion").isEmpty())
+            .andExpect(jsonPath("$.data.pipeline").isEmpty())
+            .andReturn();
+        String lease = JsonPath.read(claimed.getResponse().getContentAsString(),
+            "$.data.leaseId");
+        String finish = "/api/worker/builds/" + id + "/finish";
+        mvc.perform(multipart(finish)
+                .file(new MockMultipartFile("file",
+                        "fixture.spk",
+                        "application/octet-stream",
+                        spk("30.81-22", "repository-version-fixture")))
+                .param("leaseId", lease)
+                .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010015"));
+        mvc.perform(multipart(finish)
+                .file(new MockMultipartFile("file",
+                        "fixture.spk",
+                        "application/octet-stream",
+                        spk(version, "repository-version-fixture")))
+                .param("leaseId", lease)
+                .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("SUCCEEDED"))
+            .andExpect(jsonPath("$.data.artifactVersion").value(version));
     }
 
     private void verifiesDefaultVersionArtifact(String taskPath,

@@ -30,7 +30,7 @@
                 AND a.pipeline_revision_id = t.pipeline_revision_id
           ))
           <if test="!platformPipeline">AND t.pipeline_revision_id IS NULL</if>
-          <if test="!spkVersionOverride">AND t.package_version IS NULL</if>
+          <if test="!spkVersionOverride">AND (t.pipeline_revision_id IS NULL OR t.package_version IS NULL)</if>
           AND (r.id IS NULL OR r.schema_version &lt;= #{pipelineSchemaVersion})
           <if test="pipelineSchemaVersion &lt; 6">AND r.package_icon IS NULL</if>
           <if test="!composePipeline">AND COALESCE(r.template, '') != 'compose'</if>
@@ -94,7 +94,7 @@
         SELECT task.id, task.project_id, task.pipeline_revision_id, task.package_version
         FROM spk_build_tasks task
         WHERE task.project_id = #{projectId} AND task.id != #{id}
-          AND task.pipeline_revision_id IS NOT NULL
+          AND (task.pipeline_revision_id IS NOT NULL OR task.package_version IS NOT NULL)
           AND (task.state = 'QUEUED' OR (task.state = 'RUNNING' AND task.lease_until &gt; #{now}))
     </select>
     <insert id="savePhases">
