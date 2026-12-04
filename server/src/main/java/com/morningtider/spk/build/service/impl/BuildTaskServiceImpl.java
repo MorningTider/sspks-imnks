@@ -179,7 +179,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 return BuildTaskDto.from(existing);
             }
             requireAvailableVersion(projectId,
-                packageVersion,
+                effectiveVersion(packageVersion, revision),
                 task.getId(),
                 now);
         }
@@ -363,7 +363,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 : new String(buildLog.getBytes(), StandardCharsets.UTF_8);
         try (PreparedSpk prepared = file == null
                 ? null
-                : packageStore.prepare(file, task.getPackageVersion())) {
+                : packageStore.prepare(file, effectiveVersion(task))) {
             return transactionTemplate.execute(status -> {
                 int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                         .eq(BuildTaskDo::getId, id)

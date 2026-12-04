@@ -17,6 +17,7 @@ export interface BuildTask {
     queuedAt: string;
     heartbeatAt?: number | null;
     artifactId: string | null;
+    artifactVersion: string | null;
     recipeSha256: string | null;
     failureStage: string | null;
     pipelineRevisionId: string | null;

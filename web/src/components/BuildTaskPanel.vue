@@ -1124,8 +1124,15 @@ onMounted(() => {
                             <code :title="task.commitSha">{{
                                 task.commitSha.slice(0, 12)
                             }}</code>
-                            <small v-if="task.packageVersion">
-                                SPK {{ task.packageVersion }}
+                            <small
+                                v-if="
+                                    task.artifactVersion ?? task.packageVersion
+                                "
+                            >
+                                SPK
+                                {{
+                                    task.artifactVersion ?? task.packageVersion
+                                }}
                             </small>
                             <small
                                 v-if="task.pipelineRevisionId"
@@ -1232,10 +1239,20 @@ onMounted(() => {
                 <dd v-if="selectedTrace.recipeSha256">
                     <code>{{ selectedTrace.recipeSha256 }}</code>
                 </dd>
-                <dt v-if="selectedTrace.packageVersion">SPK 版本</dt>
-                <dd v-if="selectedTrace.packageVersion">
-                    {{ selectedTrace.packageVersion }}
-                </dd>
+                <template
+                    v-if="
+                        selectedTrace.artifactVersion ??
+                        selectedTrace.packageVersion
+                    "
+                >
+                    <dt>SPK 版本</dt>
+                    <dd>
+                        {{
+                            selectedTrace.artifactVersion ??
+                            selectedTrace.packageVersion
+                        }}
+                    </dd>
+                </template>
                 <dt>配置镜像</dt>
                 <dd>
                     <code>{{ selectedTrace.image }}</code>

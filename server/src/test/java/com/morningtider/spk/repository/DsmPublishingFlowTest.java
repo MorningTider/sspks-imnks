@@ -1445,12 +1445,31 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data").isEmpty());
     }
 
-    private void verifiesDefaultVersionRetryConflict(String task,
+    private String verifiesDefaultVersionConflicts(String task,
         MockHttpSession session,
         Cookie token) throws Exception {
         String builds = "/api/admin/builds";
         ObjectNode inferred = (ObjectNode) objectMapper.readTree(task);
         inferred.remove("packageVersion");
+        ObjectNode explicit = inferred
+            .deepCopy()
+            .put("packageVersion", "1.0-81");
+        MvcResult occupyingTask = mvc
+            .perform(authenticatedPost(builds, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(explicit.toString()))
+            .andExpect(status().isOk())
+            .andReturn();
+        String occupyingId = JsonPath.read(occupyingTask.getResponse().getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(builds, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(inferred.toString()))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040014"));
+        String occupyingPath = builds + "/" + occupyingId;
+        mvc.perform(authenticatedPost(occupyingPath + "/cancel", session, token)).andExpect(jsonPath("$.data.state").value("CANCELLED"));
+
         MvcResult inferredTask = mvc
             .perform(authenticatedPost(builds, session, token)
                     .contentType(MediaType.APPLICATION_JSON)
@@ -1460,30 +1479,67 @@ class DsmPublishingFlowTest {
         String id = JsonPath.read(inferredTask.getResponse().getContentAsString(),
             "$.data.id");
         String inferredPath = builds + "/" + id;
+        mvc.perform(authenticatedPost(occupyingPath + "/retry", session, token))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040014"));
         mvc.perform(authenticatedPost(inferredPath + "/cancel", session, token)).andExpect(jsonPath("$.data.state").value("CANCELLED"));
-
-        ObjectNode explicit = inferred
-            .deepCopy()
-            .put("packageVersion", "1.0-1");
-        MvcResult occupyingTask = mvc
-            .perform(authenticatedPost(builds, session, token)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content(explicit.toString()))
-            .andExpect(status().isOk())
-            .andReturn();
-        String occupyingId = JsonPath.read(occupyingTask.getResponse().getContentAsString(),
-            "$.data.id");
+        mvc.perform(authenticatedPost(occupyingPath + "/retry", session, token)).andExpect(jsonPath("$.data.state").value("QUEUED"));
         mvc.perform(authenticatedPost(inferredPath + "/retry", session, token))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0040014"));
 
-        mvc.perform(authenticatedPost(builds + "/" + occupyingId + "/cancel",
-                session,
-                token)).andExpect(jsonPath("$.data.state").value("CANCELLED"));
+        mvc.perform(authenticatedPost(occupyingPath + "/cancel", session, token)).andExpect(jsonPath("$.data.state").value("CANCELLED"));
         mvc.perform(authenticatedPost(inferredPath + "/retry", session, token))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("QUEUED"));
         mvc.perform(authenticatedPost(inferredPath + "/cancel", session, token)).andExpect(jsonPath("$.data.state").value("CANCELLED"));
+        return inferredPath;
+    }
+
+    private void verifiesDefaultVersionArtifact(String taskPath,
+        MockHttpSession session,
+        Cookie token) throws Exception {
+        mvc.perform(authenticatedPost(taskPath + "/retry", session, token)).andExpect(jsonPath("$.data.state").value("QUEUED"));
+        MvcResult claim = mvc
+            .perform(post("/api/worker/builds/claim")
+                    .param("platformPipeline", "true")
+                    .param("upgradeHooks", "true")
+                    .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(jsonPath("$.data.packageVersion").isEmpty())
+            .andReturn();
+        String claimed = claim.getResponse().getContentAsString();
+        String taskId = JsonPath.read(claimed, "$.data.task.id");
+        assertTrue(taskPath.endsWith("/" + taskId));
+        String leaseId = JsonPath.read(claimed, "$.data.leaseId");
+        String finish = "/api/worker/builds/" + taskId + "/finish";
+        mvc.perform(multipart(finish)
+                .file(new MockMultipartFile("file",
+                        "wrong.spk",
+                        "application/octet-stream",
+                        spk("1.0-82")))
+                .param("leaseId", leaseId)
+                .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010015"));
+        MvcResult finished = mvc
+            .perform(multipart(finish)
+                    .file(new MockMultipartFile("file",
+                            "correct.spk",
+                            "application/octet-stream",
+                            spk("1.0-81")))
+                    .param("leaseId", leaseId)
+                    .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("SUCCEEDED"))
+            .andExpect(jsonPath("$.data.artifactVersion").value("1.0-81"))
+            .andReturn();
+        String artifactId = JsonPath.read(finished.getResponse().getContentAsString(),
+            "$.data.artifactId");
+        mvc.perform(get("/api/admin/builds/artifacts/" + artifactId).session(session)).andExpect(jsonPath("$.data[0].artifactVersion").value("1.0-81"));
+        mvc.perform(get("/api/admin/builds").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].id").value(taskId))
+            .andExpect(jsonPath("$.data[0].artifactVersion").value("1.0-81"));
     }
 
     private MockHttpServletRequestBuilder authenticatedPost(String path,
@@ -1501,7 +1557,7 @@ class DsmPublishingFlowTest {
         String path = "/api/admin/builds/projects/" + projectId + "/pipelines";
         String request = """
         {"template":"python","image":"sha256:%s","workDirectory":".",
-         "artifactPath":"dist","packageInfo":"package=\\\"demo\\\"\\nversion=\\\"1.0-1\\\"\\narch=\\\"geminilake\\\"\\nos_min_ver=\\\"7.0-40000\\\"\\ndescription=\\\"Fixture\\\"\\nmaintainer=\\\"Acceptance\\\"","serviceScript":"#!/bin/sh","preUpgrade":"#!/bin/sh\\nexit 0"}
+         "artifactPath":"dist","packageInfo":"package=\\\"demo\\\"\\nversion=\\\"1.0-81\\\"\\narch=\\\"geminilake\\\"\\nos_min_ver=\\\"7.0-40000\\\"\\ndescription=\\\"Fixture\\\"\\nmaintainer=\\\"Acceptance\\\"","serviceScript":"#!/bin/sh","preUpgrade":"#!/bin/sh\\nexit 0"}
         """.formatted("a".repeat(64));
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
         mvc.perform(authenticatedPost(path, session, token)
@@ -1570,7 +1626,9 @@ class DsmPublishingFlowTest {
             .andReturn();
         String enqueuedId = JsonPath.read(enqueued.getResponse().getContentAsString(),
             "$.data.id");
-        verifiesDefaultVersionRetryConflict(task, session, token);
+        String inferredPath = verifiesDefaultVersionConflicts(task,
+            session,
+            token);
         for (String action : List.of("cancel", "retry")) {
             mvc.perform(post("/api/admin/builds/" + enqueuedId + "/" + action)
                     .session(session)
@@ -1643,6 +1701,7 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].pipelineRevisionId").value(revision))
             .andExpect(jsonPath("$.data[0].packageVersion").value("1.0-2"));
+        verifiesDefaultVersionArtifact(inferredPath, session, token);
         mvc.perform(get(path).session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].id").value(revision))
