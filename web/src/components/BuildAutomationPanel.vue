@@ -155,6 +155,10 @@ async function save() {
                 </p>
             </template>
             <template v-if="mode === 'PUBLISH'">
+                <p>
+                    自动发布要求同一次构建通过已配置的项目测试和 SPK
+                    静态校验，并且该安装包在指定 DSM 构建号的最新实机验证通过。
+                </p>
                 <label>
                     必须通过验证的 DSM 构建号
                     <input

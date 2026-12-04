@@ -113,7 +113,9 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         boolean creating = row == null;
         if (!creating &&
             (!current.enabled() ||
-                !input.pipelineRevisionId().equals(current.pipelineRevisionId()) ||
+                !input
+                    .pipelineRevisionId()
+                    .equals(current.pipelineRevisionId()) ||
                 !input.versionBase().equals(current.versionBase()))) {
             revocations.revokeTasks(project);
         }
@@ -185,7 +187,8 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         String run = automation.findRun(project,
             row.getPipelineRevisionId(),
             commit);
-        BuildTaskDo existing = run == null ? null : taskRecords.findSnapshot(run);
+        BuildTaskDo existing =
+            run == null ? null : taskRecords.findSnapshot(run);
         if (matchesSource(existing, checked) &&
             existing.getPackageVersion() != null &&
             existing.getPackageVersion().startsWith(row.getVersionBase() + "-")) {
@@ -229,14 +232,20 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             task.getArtifactId() == null) {
             return;
         }
-        if (!isCurrentCandidate(project, checked)) {
+        String artifactId = task.getArtifactId();
+        if (!isCurrentCandidate(project, checked) ||
+            !taskRecords.passedReleaseChecks(taskId, artifactId)) {
             return;
         }
-        if (packages.publishVerified(task.getArtifactId(),
+        if (packages.publishVerified(artifactId,
                 firmware,
                 "upstream-build-sync",
                 () ->
-                    publicationStillAllowed(project, checked, taskId, firmware))) {
+                    publicationStillAllowed(project,
+                        checked,
+                        taskId,
+                        artifactId,
+                        firmware))) {
             events.record("UPSTREAM", project, "AUTO_BUILD_PUBLISHED", null);
         }
     }
@@ -244,6 +253,7 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
     private boolean publicationStillAllowed(String project,
         UpstreamCheckDto checked,
         String taskId,
+        String artifactId,
         String firmware) {
         BuildAutomationDo configuration = automation.selectById(project);
         BuildTaskDo task = taskRecords.findSnapshot(taskId);
@@ -254,6 +264,7 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
                     configuration.getPipelineRevisionId())) &&
             matchesSource(task, checked) &&
             Boolean.TRUE.equals(task.getAutomaticTask()) &&
+            taskRecords.passedReleaseChecks(taskId, artifactId) &&
             isCurrentCandidate(project, checked));
     }
 
@@ -264,8 +275,10 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             Objects.equals(checked.checkedAt(), latest.checkedAt()) &&
             Objects.equals(checked.repository(), latest.repository()) &&
             Objects.equals(checked.credentialId(), latest.credentialId()) &&
-            Objects.equals(checked.candidate().commitSha(), latest.candidate().commitSha()) &&
-            Objects.equals(checked.candidate().source(), latest.candidate().source()) &&
+            Objects.equals(checked.candidate().commitSha(),
+                latest.candidate().commitSha()) &&
+            Objects.equals(checked.candidate().source(),
+                latest.candidate().source()) &&
             Objects.equals(checked.candidate().ref(), latest.candidate().ref()));
     }
 
@@ -274,7 +287,8 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             Objects.equals(task.getRepository(), checked.repository()) &&
             Objects.equals(task.getSource(), checked.candidate().source()) &&
             Objects.equals(task.getRefName(), checked.candidate().ref()) &&
-            Objects.equals(task.getCommitSha(), checked.candidate().commitSha()) &&
+            Objects.equals(task.getCommitSha(),
+                checked.candidate().commitSha()) &&
             Objects.equals(task.getGitCredentialId(), checked.credentialId()));
     }
 

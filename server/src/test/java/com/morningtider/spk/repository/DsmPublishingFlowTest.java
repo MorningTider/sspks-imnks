@@ -36,7 +36,9 @@ import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.impl.PackageStoreImpl;
 import com.morningtider.spk.auth.entity.AdminAccountDo;
 import com.morningtider.spk.auth.mapper.AdminAccountMapper;
+import com.morningtider.spk.build.dto.BuildAutomationDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.scheduling.LocalBuildScheduler;
 import com.morningtider.spk.build.scheduling.PythonBuildExecutor;
@@ -54,6 +56,7 @@ import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
 import com.morningtider.spk.upstream.mapper.UpstreamImportMapper;
 import com.morningtider.spk.upstream.service.GitCredentialService;
+import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
 import com.morningtider.spk.upstream.service.impl.UpstreamAssetImportServiceImpl;
@@ -145,6 +148,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private UpstreamScheduleService upstreamScheduleService;
+
+    @Resource
+    private UpstreamProjectService upstreamProjectService;
 
     @Resource
     private ExternalImportService externalImportService;
@@ -2064,6 +2070,10 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[4].executor").value("test-shell"))
             .andExpect(jsonPath("$.data[4].state").value("FAILED"));
+        verifiesAutomaticPublicationGates(projectId,
+            testPipelineId,
+            session,
+            token);
         stepsPipeline.withArray("stages").remove(2);
 
         jdbcTemplate.update("UPDATE upstream_projects SET deployment_policy = 'CONTAINER_ALLOWED' WHERE id = ?",
@@ -2130,6 +2140,91 @@ class DsmPublishingFlowTest {
             null,
             null,
             null);
+    }
+
+    private void verifiesAutomaticPublicationGates(String projectId,
+        String pipeline,
+        MockHttpSession session,
+        Cookie token) throws Exception {
+        String target = "7.4-90080";
+        UpstreamCheckDto candidate = upstreamProjectService.latestCheck(projectId);
+        List<String> prefix = List.of("claimed:0",
+            "fetch-source:1",
+            "custom-stage-1:2",
+            "custom-stage-2:3");
+        List<List<String>> scenarios = List.of(List.of("custom-stage-3:4", "assemble-spk:5", "upload-spk:7"),
+            List.of("assemble-spk:5", "validate-spk:6", "upload-spk:7"),
+            List.of("custom-stage-3:4",
+                "assemble-spk:5",
+                "validate-spk:6",
+                "upload-spk:7"));
+        try {
+            for (int index = 0; index < scenarios.size(); index++) {
+                String versionBase = "31." + index;
+                buildAutomationService.save(projectId,
+                    new BuildAutomationDto(true,
+                        pipeline,
+                        versionBase,
+                        1,
+                        target,
+                        true,
+                        false),
+                    true);
+                buildAutomationService.queue(projectId, candidate);
+                BuildClaimDto claim = buildTaskService.claim(true,
+                    true,
+                    7,
+                    true,
+                    true,
+                    true,
+                    true);
+                assertNotNull(claim);
+                String version = versionBase + "-1";
+                assertEquals(version, claim.packageVersion());
+                List<String> trace = Stream.concat(prefix.stream(),
+                    scenarios.get(index).stream()).toList();
+                BuildTaskDto successful = buildTaskService.finish(claim.task().id(),
+                    claim.leaseId(),
+                    null,
+                    null,
+                    trace,
+                    null,
+                    null,
+                    null,
+                    new MockMultipartFile("file",
+                        "demo.spk",
+                        "application/octet-stream",
+                        spk(version)));
+                String artifactId = successful.artifactId();
+                assertNotNull(artifactId);
+                String artifactPath = "/api/admin/packages/" + artifactId;
+                SpkArtifactDto artifact = packageStore.find(artifactId, false);
+                buildAutomationService.queue(projectId, candidate);
+                assertEquals("DRAFT",
+                    packageStore.find(artifactId, false).getState());
+                mvc.perform(authenticatedPost(artifactPath + "/runtime-checks",
+                        session,
+                        token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"sha256":"%s","firmware":"%s","result":"PASSED","notes":"自动发布验证门槛"}
+                            """.formatted(artifact.getSha256(), target))).andExpect(status().isOk());
+                buildAutomationService.queue(projectId, candidate);
+                boolean allChecksPassed = index == scenarios.size() - 1;
+                assertEquals(allChecksPassed ? "PUBLISHED" : "DRAFT",
+                    packageStore.find(artifactId, false).getState());
+                if (allChecksPassed) {
+                    mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value(version));
+                    mvc.perform(authenticatedPost(artifactPath + "/unlist",
+                            session,
+                            token)).andExpect(status().isOk());
+                }
+            }
+        } finally {
+            buildAutomationService.save(projectId,
+                new BuildAutomationDto(false, null, null, 1, null, null, null),
+                false);
+        }
     }
 
     private void enqueueBuild(String projectId,

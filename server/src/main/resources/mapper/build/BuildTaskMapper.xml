@@ -126,6 +126,37 @@
             AND phase.stage = ('custom-stage-' || (step.position + 1))
         ORDER BY phase.sequence DESC, phase.position ASC
     </select>
+    <select id="passedReleaseChecks" resultType="boolean">
+        WITH last_attempt AS (
+            SELECT attempt_id, stage
+            FROM spk_build_attempt_phases
+            WHERE task_id = #{id} AND position = -1
+            ORDER BY rowid DESC LIMIT 1
+        )
+        SELECT EXISTS (
+            SELECT 1
+            FROM spk_build_tasks task
+            JOIN spk_build_pipeline_revisions revision ON revision.id = task.pipeline_revision_id
+            CROSS JOIN last_attempt attempt
+            JOIN spk_build_attempt_phases validation
+                ON validation.attempt_id = attempt.attempt_id AND validation.stage = 'validate-spk'
+            WHERE task.id = #{id} AND task.artifact_id = #{artifactId} AND task.state = 'SUCCEEDED'
+              AND attempt.stage = 'attempt-succeeded'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM spk_build_pipeline_stages step
+                  WHERE step.revision_id = revision.id
+                    AND (<include refid="com.morningtider.spk.build.mapper.BuildPipelineMapper.stageExecutor"/>) = 'test-shell'
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM spk_build_attempt_phases checked
+                        WHERE checked.attempt_id = attempt.attempt_id
+                          AND checked.stage = ('custom-stage-' || (step.position + 1))
+                          AND checked.position &lt; validation.position
+                    )
+              )
+        )
+    </select>
     <insert id="startHeartbeat">
         INSERT INTO spk_build_heartbeats (task_id, lease_id, hard_until)
         VALUES (#{id}, #{lease}, #{hardUntil})

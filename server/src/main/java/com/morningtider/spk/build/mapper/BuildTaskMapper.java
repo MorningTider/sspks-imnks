@@ -106,6 +106,17 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
      * @return 最近十次完整时间线
      */
     List<BuildAttemptPhaseDetailDto> listPhases(@Param("id") String id);
+
+    /**
+     * 检查入库产物对应的最后一次成功尝试是否完成项目测试和 SPK 静态校验。
+     *
+     * @param id 任务标识
+     * @param artifactId 本次待发布的产物
+     * @return 所有已配置测试步骤及静态校验均有通过记录
+     */
+    boolean passedReleaseChecks(@Param("id") String id,
+        @Param("artifactId") String artifactId);
+
     /**
      * 保存支持心跳的构建尝试的最长租期。
      *
