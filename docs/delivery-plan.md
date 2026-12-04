@@ -207,3 +207,15 @@
 - 在修正版平台重建 1.0-3，暂时为同一来源追加查询参数刷新 DSM 缓存。DS920+ 显示可更新，Nginx 记录带 `pkg_version=1.0-1&mode=upgrade` 的真实升级下载返回 HTTP 200 和 81,920 字节。DSM 显示已安装和在线版本均为 1.0-3，套件已启动。新版进程启动前校验首装的持久标志和启动记录，确认升级保留数据。开发者、发布人员均显示正确的绝对链接。1.0-3 的 SHA-256 为 `0bbdd3659137cd3e114cf91cd42ecbb2140bfd0460ee2d4c9b130fc5187427f4`。两版均完成完整下载、MD5、SHA-256、ETag 和 HTTP 206 校验。
 - 已在 DSM 恢复单条 `SPK 平台（腾讯云）` 的 HTTPS 根地址并重新打开设置核对。临时验收包已从 NAS 卸载，从公开源撤回，后台保留实机验证记录。
 - 在工作台新建 MoviePilot 原生项目，设置为必须原生。官方 Tag `v3.3.0` 锁定后端提交 `39e6617a975078f17c1ab649cc6afdd6235f9e72`，同版本源码声明前端版本 `v3.3.0`。本项目继续验收构建依赖、组包和真实应用运行。 [官方版本](https://github.com/jxxghp/MoviePilot/releases/tag/v3.3.0)
+
+### MoviePilot 原生构建预检
+
+- 腾讯云构建账号已从源码缓存读到固定的官方 Git 提交。版本对应的官方前端 `dist.zip` 已在云端通过 SHA-256 和 ZIP 完整性检查。SHA-256 为 `044d5f1ac74b1bcd75c18e68d53b3f36668cb9a98d73fd528281466f9d98a52d`。工作台已保存从同一后端提交的 `app.ico` 转出的 256×256 PNG，并回读确认。 [上游前端发布](https://github.com/jxxghp/MoviePilot-Frontend/releases/tag/v3.3.0)
+- 腾讯云构建环境已缓存固定摘要的 manylinux_2_28 amd64 镜像。该镜像自带的 CPython 3.14.10 支持 FTS5，默认未启用 SQLite 动态扩展。用已校验的官方 CPython 源码重新编译 `_sqlite3` 并启用扩展加载后，在本机和腾讯云断网的 amd64 构建容器中运行上游编译脚本和独立复验，均通过两字中文索引检查。 [CPython 编译选项](https://docs.python.org/3.14/using/configure.html#cmdoption-enable-loadable-sqlite-extensions)
+- 按上游要求使用 uv 0.12.5 从未修改的 `uv.lock` 导出标准运行依赖。按目标环境核对 wheel 标签，挑选出 167 个二进制 wheel 和 4 个源码包，已在腾讯云逐个按上游锁文件校验大小和 SHA-256。腾讯云断网构建完成四个源码 wheel，并通过上游完整运行依赖检查。
+- 站点原生扩展与站点数据固定在官方资源提交 `f70966208477f0850a901c775747df3327ace7b8`，自带扩展最高声明 GLIBC 2.14。补齐资源后，腾讯云断网预检成功启动官方后端，`/health/ready` 返回就绪。原生 Web 入口的首页及登录页返回官方前端的相同字节，HTML 的 SHA-256 为 `af846c856d4a9eec3cdf1af1d65e38d5d3f5ecd4dbe1deac26731f8f1baf113e`。 [官方站点资源](https://github.com/jxxghp/MoviePilot-Resources/tree/f70966208477f0850a901c775747df3327ace7b8)
+- 正式 Worker 通过现有只读依赖缓存使用这些输入。原生验收任务 `a5d2717e-3ae9-3d0b-babc-b30f6dbd3226` 以应用运行环境、官方前端和应用目录组装三个步骤入队，由通用组包器生成候选。实机使用独立套件标识和持久目录。
+- `3.3.0-1` 归档验证发现启停脚本漏写产物目录。修正后，腾讯云正式 Worker 任务 `99ac586c-2410-375d-a9c5-20eb02cf0a8a` 生成 `SpkMoviePilotNativeAcceptance` 的 `3.3.0-2` 草稿，大小为 231,157,760 字节，SHA-256 为 `033cc87dc14aaa8428445fd756acfa54b821736546443f6af724b9947580bde5`。从该归档解包，在独立的 Debian amd64 环境通过包内脚本启动、就绪、首页与登录页字节核对、停用及状态码检查。该版本保留为草稿，供 DS920+ 独立验收。
+- Worker 任务 `152aa000-7d2c-3530-9731-50b59abcb508` 生成 `3.3.0-3`。新版启动前只读打开前版的 `config/user.db`，检查 SQLite 完整性和既有表。独立 Linux 预检复用 `3.3.0-2` 的实际数据目录并通过启停及页面校验。`3.3.0-3` 的 SHA-256 为 `5d6011377082636b8cd92068fa7c8a86b9974b165e9796d98ffc21a8ad6395c7`。
+- 正式 SQLite 复核覆盖 45 张表和 261 个字段，均可在 `spk_schema_comments` 查询到中文说明。`PRAGMA quick_check` 返回 `ok`。
+- DS920+ 手动安装 `3.3.0-2` 成功。套件详情显示开发者主页和平台发布地址均为预期绝对链接。DSM 启动失败，在工作台保存失败结果。同一实物 SPK 再用非特权账号在独立 Debian 环境执行，启停和官方页面仍通过。任务 `bccfde6c-5fd3-30f3-87e7-1b943b7d9cfe` 生成诊断修订 `3.3.0-4`，启动失败时从套件自身日志向 DSM 提供错误摘要。其 SHA-256 为 `d8e395649caeec2ddacfb0bc4dc15e49608eadc36616f905c34303fe62bb144a`。

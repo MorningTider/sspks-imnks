@@ -182,7 +182,7 @@ Compose 步骤可直接读取仓库中的清单。也可先用脚本步骤生成
 
 常规步骤配置使用 v4。旧版模板和前置阶段的修订可继续构建。通过「复制到新草稿」可将旧主模板转成普通构建步骤，并保留前后步骤的产物交接。保存修订后先审批，再提交构建任务。
 
-开发者、开发者主页、发布人员和图标在「上游项目」中维护。修改后新建流水线修订，在审批前核对有效的 INFO 和图标来源。部署可通过 `SPK_PUBLISHER_NAME` 设定默认发布人员。原生前台进程可在流水线按启动命令生成启停脚本，并通过 `SPK_DATA_DIR` 传入持久化目录。
+开发者、开发者主页、发布人员和图标在「上游项目」中维护。修改后新建流水线修订，在审批前核对有效的 INFO 和图标来源。部署可通过 `SPK_PUBLISHER_NAME` 设定默认发布人员。原生前台进程可在流水线按启动命令生成启停脚本，并通过 `SPK_DATA_DIR` 传入持久化目录。平台保留最终产物的文件名或目录名。若最终产物为 `app` 目录，启停脚本应从套件安装目录调用 `./app/启动文件`。
 
 可用 `GET /api/admin/builds/projects/{projectId}/pipelines` 查看修订，向同一路径提交 `stages`、`packageStep` 及套件配置创建新修订。每个步骤用 `stepKey` 标识，用 `inputSteps` 引用前序归档。通过 `POST /api/admin/builds/projects/{projectId}/pipelines/{id}/approve` 审批。入队时向 `POST /api/admin/builds` 提交 `projectId`、最近检测到的 `commitSha`、`pipelineRevisionId` 和要写入 SPK 的 `packageVersion`。
 
