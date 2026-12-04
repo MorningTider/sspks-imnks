@@ -113,7 +113,14 @@ if [[ $# -ge 9 ]]; then
         fi
         template_options+=(--mount "type=bind,src=$directory,dst=/stage-inputs/$key,readonly")
     done
-    if [[ -n ${SPK_WORKER_DEPENDENCY_ROOT:-} ]]; then
+    if [[ -n ${SPK_WORKER_STAGE_DEPENDENCIES:-} ]]; then
+        cache_directory=$(realpath "$SPK_WORKER_STAGE_DEPENDENCIES")
+        if [[ ! -d "$cache_directory" || "$cache_directory" != "$(realpath "$checkout")/"* ]]; then
+            echo "The verified dependency archive must be staged within the current attempt." >&2
+            exit 2
+        fi
+        template_options+=(--mount "type=bind,src=$cache_directory,dst=/dependency-cache,readonly")
+    elif [[ -n ${SPK_WORKER_DEPENDENCY_ROOT:-} ]]; then
         cache_root=$(realpath "$SPK_WORKER_DEPENDENCY_ROOT")
         cache_directory="$cache_root/${image##*sha256:}/$6"
         if [[ -e "$cache_directory" ]]; then

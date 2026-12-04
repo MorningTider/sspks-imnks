@@ -12,4 +12,5 @@ public record BuildPipelineStageVo(String name,
     String artifactPath,
     String executor,
     String stepKey,
-    List<String> inputSteps) {}
+    List<String> inputSteps,
+    String dependencyArchiveSha256) {}

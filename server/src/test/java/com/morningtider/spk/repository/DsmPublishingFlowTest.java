@@ -2413,6 +2413,58 @@ class DsmPublishingFlowTest {
             testPipelineId,
             session,
             token);
+
+        first.put("dependencyArchiveSha256", "invalid");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(stepsPipeline.toString())).andExpect(status().isBadRequest());
+        String dependencyDigest = "c".repeat(64);
+        first.put("dependencyArchiveSha256", dependencyDigest);
+        MvcResult createdPinnedPipeline = mvc
+            .perform(authenticatedPost(path, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(stepsPipeline.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.schemaVersion").value(8))
+            .andReturn();
+        String pinnedPipelineId = JsonPath.read(createdPinnedPipeline.getResponse().getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(path + "/" + pinnedPipelineId + "/approve",
+                session,
+                token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.stages[0].dependencyArchiveSha256").value(dependencyDigest))
+            .andExpect(jsonPath("$.data.stages[2].executor").value("test-shell"));
+        mvc.perform(authenticatedPost("/api/admin/builds", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(task
+                        .replace(revision, pinnedPipelineId)
+                        .replace("1.0-2", "1.0-9"))).andExpect(status().isOk());
+        assertNull(buildTaskService.claim(true, true, 7, true, true, true, true));
+        BuildClaimDto pinnedClaim = buildTaskService.claim(true,
+            true,
+            8,
+            true,
+            true,
+            true,
+            true);
+        assertNotNull(pinnedClaim);
+        assertEquals(pinnedPipelineId, pinnedClaim.pipeline().id());
+        assertEquals(dependencyDigest,
+            pinnedClaim.pipeline().stages().getFirst().dependencyArchiveSha256());
+        assertEquals("test-shell",
+            pinnedClaim.pipeline().stages().getLast().executor());
+        buildTaskService.finish(pinnedClaim.task().id(),
+            pinnedClaim.leaseId(),
+            null,
+            "custom-stage-1",
+            List.of("claimed:0", "fetch-source:1", "custom-stage-1:2"),
+            null,
+            null,
+            null,
+            null,
+            null);
+        first.remove("dependencyArchiveSha256");
         stepsPipeline.withArray("stages").remove(2);
 
         jdbcTemplate.update("UPDATE upstream_projects SET deployment_policy = 'CONTAINER_ALLOWED' WHERE id = ?",

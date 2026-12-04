@@ -53,7 +53,8 @@ public record BuildPipelineVo(String id,
                         stage.artifactPath(),
                         stage.executor(),
                         stage.stepKey(),
-                        stage.inputSteps()))
+                        stage.inputSteps(),
+                        stage.dependencyArchiveSha256()))
                 .toList(),
             revision.packageIconSource(),
             revision.packageInfoSource());

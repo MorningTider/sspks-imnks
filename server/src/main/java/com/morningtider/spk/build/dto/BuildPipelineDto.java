@@ -25,6 +25,7 @@ public record BuildPipelineDto(String id,
     public static final int STEP_SCHEMA_VERSION = 4;
     public static final int COMPOSE_INPUT_SCHEMA_VERSION = 5;
     public static final int TEST_STEP_SCHEMA_VERSION = 7;
+    public static final int DEPENDENCY_ARCHIVE_SCHEMA_VERSION = 8;
     public static final int MAX_STEPS = 12;
 
     /**

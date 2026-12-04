@@ -138,7 +138,13 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
         }
         for (int position = 0; position < stages.size(); position++) {
-            mapper.insertStage(revision.id(), position, stages.get(position));
+            BuildPipelineStageDto stage = stages.get(position);
+            mapper.insertStage(revision.id(), position, stage);
+            if (stage.dependencyArchiveSha256() != null) {
+                mapper.insertStageDependency(revision.id(),
+                    position,
+                    stage.dependencyArchiveSha256());
+            }
         }
         return BuildPipelineDto.from(revision, stages);
     }
@@ -194,6 +200,11 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     private int stepSchemaVersion(List<BuildPipelineStageDto> steps) {
         if (steps
                 .stream()
+                .anyMatch(step -> step.dependencyArchiveSha256() != null)) {
+            return BuildPipelineDto.DEPENDENCY_ARCHIVE_SCHEMA_VERSION;
+        }
+        if (steps
+                .stream()
                 .anyMatch(step -> TEST_EXECUTOR.equals(step.executor()))) {
             return BuildPipelineDto.TEST_STEP_SCHEMA_VERSION;
         }
@@ -214,6 +225,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                 !SCRIPT_EXECUTORS.contains(stage.executor()) ||
                 !validScript(stage.command()) ||
                 stage.stepKey() != null ||
+                stage.dependencyArchiveSha256() != null ||
                 !stage.inputSteps().isEmpty()) {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
             }
@@ -230,6 +242,8 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         for (BuildPipelineStageDto step : steps) {
             if (!validStage(step) ||
                 !validStepArtifact(step) ||
+                (step.dependencyArchiveSha256() != null &&
+                    !step.dependencyArchiveSha256().matches("[a-f0-9]{64}")) ||
                 step.stepKey() == null ||
                 !step.stepKey().matches("[a-z][a-z0-9-]{0,31}") ||
                 !seen.add(step.stepKey()) ||

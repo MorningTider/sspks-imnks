@@ -12,10 +12,14 @@ public record BuildPipelineStageDto(String name,
     String artifactPath,
     String executor,
     String stepKey,
-    List<String> inputSteps) {
+    List<String> inputSteps,
+    String dependencyArchiveSha256) {
     public BuildPipelineStageDto {
         command = command == null ? "" : command;
         inputSteps = inputSteps == null ? List.of() : inputSteps;
         executor = executor == null ? "shell" : executor;
+        if (dependencyArchiveSha256 != null && dependencyArchiveSha256.isEmpty()) {
+            dependencyArchiveSha256 = null;
+        }
     }
 }

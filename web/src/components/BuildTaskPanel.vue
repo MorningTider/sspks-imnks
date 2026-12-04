@@ -980,6 +980,10 @@ watch(
                 <p>
                     <code>{{ step.image }}</code>
                 </p>
+                <p v-if="step.dependencyArchiveSha256">
+                    依赖归档 SHA-256
+                    <code>{{ step.dependencyArchiveSha256 }}</code>
+                </p>
                 <p>
                     工作目录 {{ step.workDirectory }}
                     <span v-if="producesArtifact(step)">
@@ -1077,6 +1081,14 @@ watch(
                             v-model.trim="step.workDirectory"
                             maxlength="512"
                             required
+                        />
+                    </label>
+                    <label>
+                        依赖归档 SHA-256（可选）
+                        <input
+                            v-model.trim="step.dependencyArchiveSha256"
+                            maxlength="64"
+                            pattern="[0-9a-f]{64}"
                         />
                     </label>
                     <p v-if="step.executor === 'python-script'" class="muted">

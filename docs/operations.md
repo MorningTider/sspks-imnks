@@ -208,6 +208,10 @@ Compose 步骤可直接读取仓库中的清单。也可先用脚本步骤生成
 
 平台模板使用 Maven、npm、pnpm 和 pip 的离线选项。依赖可随固定摘要的镜像预置，也可由 Worker 部署配置 `SPK_WORKER_DEPENDENCY_ROOT`，按「镜像引用的 64 位 SHA-256／模板名」保存缓存。例如 Maven 放本地仓库文件，npm 放 npm cache，pnpm 放 store，Python 放 wheel 文件。Worker 将匹配目录只读挂入构建容器。Maven、npm 和 pnpm 将其复制到本轮工作目录以供工具写入。缺少依赖时本次构建会失败，管理员可在可信环境补齐缓存后重试。
 
+需要审批后仍能使用同一份依赖时，在可信环境把缓存目录中的内容打成 `.tar.gz`，计算归档的 SHA-256，并以 `archives/<SHA-256>.tar.gz` 发布到 `SPK_WORKER_DEPENDENCY_ROOT` 下。归档根目录使用模板原有的缓存目录布局。实际执行构建的 Worker 或 Java 本地调度账号需要有读取权限。
+
+在对应的流水线步骤填写「依赖归档 SHA-256」并保存、审批修订。预览显示完整摘要，修订使用 v8。在每次执行该步骤前，Worker 校验归档摘要，将解压内容只读挂载到 `/dependency-cache`，并在阶段日志记录实际摘要。归档缺失、损坏或摘要不符时，该步骤失败。更换依赖时，将新归档按新摘要入库并审批新修订。未填写摘要的步骤沿用原有的镜像及模板缓存。API 字段为 `stages[].dependencyArchiveSha256`。
+
 ### Java 本机构建
 
 管理台「构建与上游 → 调度任务」配置上游项目检测和第三方套件源同步。上游的全局触发周期由 `SPK_UPSTREAM_CHECK_CRON` 设置，项目可在菜单中单独设置检测间隔。构建队列由独立的 Java 调度器轮询。

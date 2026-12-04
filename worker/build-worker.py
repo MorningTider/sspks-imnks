@@ -52,6 +52,7 @@ TRUNCATED_LOG = "[Earlier build output omitted]\n"
 STEP_PIPELINE_SCHEMA_VERSION = 4
 PIPELINE_SCHEMA_VERSION = 5
 TEST_PIPELINE_SCHEMA_VERSION = 7
+DEPENDENCY_ARCHIVE_SCHEMA_VERSION = 8
 TEST_STEP_EXECUTOR = "test-shell"
 MAX_ICON_BYTES = 256 * 1024
 MAX_ICON_EDGE = 2048
@@ -89,6 +90,10 @@ class BuildLeaseRevoked(Exception):
     """The current attempt must stop before any result can be reported."""
 
 
+class DependencyArchiveError(ValueError):
+    """The requested dependency archive cannot be mounted safely."""
+
+
 def require_active_attempt():
     cancelled = BUILD_CANCELLED.get()
     if cancelled is not None and cancelled.is_set():
@@ -122,7 +127,7 @@ def run_build_command(command, environment, lock_fd, log_path, timeout=None):
     marker = TRUNCATED_LOG.encode()
     tail_limit = BUILD_LOG_LIMIT - len(marker)
     truncated = False
-    output = bytearray()
+    output = bytearray(log_path.read_bytes() if log_path.is_file() else b"")
     require_active_attempt()
     deadline = None if timeout is None else time.monotonic() + timeout
     with subprocess.Popen(command, env=environment, pass_fds=(lock_fd,), start_new_session=True,
@@ -385,12 +390,91 @@ STEP_EXECUTORS: dict[str, StepExecutor] = {
 }
 
 
+def stage_dependency_directory(workspace, index, digest, environment, deadline):
+    if not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise DependencyArchiveError("Invalid dependency archive SHA-256.")
+    configured = environment.get("SPK_WORKER_DEPENDENCY_ROOT")
+    if not configured:
+        raise DependencyArchiveError("Worker dependency cache is not configured.")
+    root = Path(configured).resolve()
+    archives = (root / "archives").resolve()
+    if not archives.is_relative_to(root):
+        raise DependencyArchiveError("Dependency archives must be inside the configured cache.")
+    source_path = archives / f"{digest}.tar.gz"
+    destination = workspace / f"stage-{index}-dependencies"
+    limit = shutil.disk_usage(workspace).free - minimum_workspace_bytes()
+    checksum = hashlib.sha256()
+    copied = 0
+    try:
+        descriptor = os.open(source_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError as error:
+        raise DependencyArchiveError("The pinned dependency archive is missing.") from error
+    except OSError as error:
+        raise DependencyArchiveError("The pinned dependency archive cannot be opened.") from error
+
+    def require_budget():
+        require_active_attempt()
+        if time.monotonic() >= deadline:
+            raise DependencyArchiveError("The dependency archive exceeded the build deadline.")
+
+    try:
+        with os.fdopen(descriptor, "rb") as source, tempfile.TemporaryFile(dir=workspace) as snapshot:
+            source_stat = os.fstat(source.fileno())
+            if not stat.S_ISREG(source_stat.st_mode):
+                raise DependencyArchiveError("The pinned dependency archive must be a regular file.")
+            if source_stat.st_size > limit:
+                raise DependencyArchiveError("Insufficient space to verify the dependency archive.")
+            while block := source.read(1024 * 1024):
+                require_budget()
+                copied += len(block)
+                if copied > limit:
+                    raise DependencyArchiveError("Insufficient space to verify the dependency archive.")
+                checksum.update(block)
+                snapshot.write(block)
+            if checksum.hexdigest() != digest:
+                raise DependencyArchiveError("Dependency archive SHA-256 mismatch.")
+            snapshot.seek(0)
+            destination.mkdir()
+            remaining = shutil.disk_usage(workspace).free - minimum_workspace_bytes()
+            block_size = os.statvfs(workspace).f_frsize
+
+            def bounded_data(member, path):
+                nonlocal remaining
+                require_budget()
+                entry = tarfile.data_filter(member, path)
+                remaining -= ((max(1, entry.size) + block_size - 1) // block_size) * block_size
+                if remaining < 0:
+                    raise DependencyArchiveError("Insufficient space to extract the dependency archive.")
+                return entry
+
+            with tarfile.open(fileobj=snapshot, mode="r:gz") as archive:
+                archive.extractall(destination, filter=bounded_data)
+    except (OSError, EOFError, tarfile.TarError, zlib.error) as error:
+        raise DependencyArchiveError("The pinned dependency archive could not be read or extracted.") from error
+    return destination
+
+
+def dependency_log(log_path, message):
+    output = (message + "\n").encode()
+    with log_path.open("ab") as log:
+        log.write(output)
+    record_build_output(output)
+
+
 def execute_step(executor, step, workspace, commit, metadata, environment,
                  lock_fd, log_stage, deadline, index, inputs):
     log_stage(f"custom-stage-{index}")
     log_path = workspace / f"custom-stage-{index}.log"
     template, options = executor.prepare(step, workspace, index)
     stage_environment = {**environment, **options}
+    if dependency := step.get("dependencyArchiveSha256"):
+        try:
+            directory = stage_dependency_directory(workspace, index, dependency, environment, deadline)
+        except DependencyArchiveError as error:
+            dependency_log(log_path, str(error))
+            raise
+        stage_environment["SPK_WORKER_STAGE_DEPENDENCIES"] = str(directory)
+        dependency_log(log_path, f"Verified dependency archive SHA-256 {dependency}.")
     test_only = step.get("executor") == TEST_STEP_EXECUTOR
     stage_environment["SPK_WORKER_PAYLOAD_ONLY"] = "1"
     if test_only:
@@ -609,9 +693,15 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         executors = {stage.get("executor", "shell") for stage in stages}
         step_pipeline = schema_version in (
             STEP_PIPELINE_SCHEMA_VERSION, PIPELINE_SCHEMA_VERSION, TEST_PIPELINE_SCHEMA_VERSION,
+            DEPENDENCY_ARCHIVE_SCHEMA_VERSION,
         )
-        if (TEST_STEP_EXECUTOR in executors) != (schema_version == TEST_PIPELINE_SCHEMA_VERSION):
-            raise ValueError("Test steps require pipeline schema version 7")
+        has_dependencies = any(step.get("dependencyArchiveSha256") for step in stages)
+        if has_dependencies != (schema_version == DEPENDENCY_ARCHIVE_SCHEMA_VERSION):
+            raise ValueError("Fixed dependency archives require pipeline schema version 8")
+        has_tests = TEST_STEP_EXECUTOR in executors
+        if (has_tests and schema_version < TEST_PIPELINE_SCHEMA_VERSION
+                or schema_version == TEST_PIPELINE_SCHEMA_VERSION and not has_tests):
+            raise ValueError("Test steps require pipeline schema version 7 or later")
         if not step_pipeline and (
                 schema_version not in (1, 2, 3)
                 or bool(stages) != (schema_version >= 2) or len(stages) > 4
@@ -760,12 +850,16 @@ def remove_interrupted_work(state, scope):
             shutil.rmtree(workspace)
 
 
-def check_workspace_capacity(state):
-    """Keep queued work available when the worker disk is too full."""
+def minimum_workspace_bytes():
     configured = os.environ.get("SPK_WORKER_MIN_FREE_BYTES", str(2 * 1024**3))
     if not re.fullmatch(r"[0-9]{1,19}", configured) or int(configured) < 1:
         raise ValueError("SPK_WORKER_MIN_FREE_BYTES must be a positive byte count")
-    if shutil.disk_usage(state).free < int(configured):
+    return int(configured)
+
+
+def check_workspace_capacity(state):
+    """Keep queued work available when the worker disk is too full."""
+    if shutil.disk_usage(state).free < minimum_workspace_bytes():
         raise RuntimeError("Insufficient free space in the worker workspace; no build task was claimed")
 
 
@@ -796,7 +890,7 @@ def worker_schema_version():
         return 0
     if importlib.util.find_spec("PIL") is None:
         return PIPELINE_SCHEMA_VERSION
-    return TEST_PIPELINE_SCHEMA_VERSION
+    return DEPENDENCY_ARCHIVE_SCHEMA_VERSION
 
 
 def main():

@@ -462,6 +462,16 @@ CREATE TABLE IF NOT EXISTS spk_build_pipeline_stages (
     UNIQUE (revision_id, step_key)
 );
 
+-- 只有显式固定外部依赖归档的步骤在此保存配置。
+CREATE TABLE IF NOT EXISTS spk_build_stage_dependencies (
+    revision_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    PRIMARY KEY (revision_id, position),
+    FOREIGN KEY (revision_id, position) REFERENCES spk_build_pipeline_stages(revision_id, position)
+        ON DELETE CASCADE
+);
+
 -- 调度领取、版本追溯、套件目录及审计的查询索引。
 CREATE INDEX IF NOT EXISTS idx_spk_ai_recipe_calls_project ON spk_ai_recipe_calls(project_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_spk_ai_recipe_repairs_task ON spk_ai_recipe_repairs(task_id);
@@ -838,6 +848,10 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_publication_events', 'actor', '执行操作的账号或自动发布来源'),
     ('spk_publication_events', 'occurred_at', '状态变更时间（UTC）'),
 
+    ('spk_build_stage_dependencies', '', '流水线修订中步骤固定使用的外部依赖归档。'),
+    ('spk_build_stage_dependencies', 'revision_id', '所属流水线修订标识'),
+    ('spk_build_stage_dependencies', 'position', '对应步骤的执行位置'),
+    ('spk_build_stage_dependencies', 'sha256', '依赖归档文件的 SHA-256 摘要'),
     ('spk_build_pipeline_stages', '', '流水线步骤、执行器和归档产物交接配置。'),
     ('spk_build_pipeline_stages', 'revision_id', '所属流水线修订标识'),
     ('spk_build_pipeline_stages', 'position', '步骤在该修订中的执行顺序'),

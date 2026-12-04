@@ -69,6 +69,17 @@ public interface BuildPipelineMapper {
         @Param("stage") BuildPipelineStageDto stage);
 
     /**
+     * 保存已固定到步骤的依赖归档摘要。
+     *
+     * @param revision 修订标识
+     * @param position 步骤位置
+     * @param sha256 归档摘要
+     */
+    void insertStageDependency(@Param("revision") String revision,
+        @Param("position") int position,
+        @Param("sha256") String sha256);
+
+    /**
      * 读取指定修订的执行阶段。
      *
      * @param revision 修订标识

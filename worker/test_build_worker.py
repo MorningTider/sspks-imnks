@@ -1,4 +1,5 @@
 import gzip
+import hashlib
 import importlib.util
 import io
 import os
@@ -7,6 +8,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -104,6 +106,31 @@ class RepositorySpkValidationTest(unittest.TestCase):
                     self.assertIsNone(artifact)
                     self.assertEqual(result["failureStage"], "validate-spk")
                     self.assertNotIn("upload-spk", stages)
+
+
+class DependencyArchiveTest(unittest.TestCase):
+    def test_pinned_archive_requires_an_exact_match(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / "attempt"
+            workspace.mkdir()
+            root = Path(directory) / "cache"
+            archives = root / "archives"
+            archives.mkdir(parents=True)
+            archive_bytes = io.BytesIO()
+            with tarfile.open(fileobj=archive_bytes, mode="w:gz") as archive:
+                write_entry(archive, "input.txt", b"pinned dependency")
+            digest = hashlib.sha256(archive_bytes.getvalue()).hexdigest()
+            archive_file = archives / f"{digest}.tar.gz"
+            environment = {"SPK_WORKER_DEPENDENCY_ROOT": str(root)}
+            with patch.dict(os.environ, {"SPK_WORKER_MIN_FREE_BYTES": "1"}):
+                with self.assertRaisesRegex(worker.DependencyArchiveError, "archive is missing"):
+                    worker.stage_dependency_directory(workspace, 1, digest, environment, time.monotonic() + 20)
+                archive_file.write_bytes(b"different data")
+                with self.assertRaisesRegex(worker.DependencyArchiveError, "SHA-256 mismatch"):
+                    worker.stage_dependency_directory(workspace, 1, digest, environment, time.monotonic() + 20)
+                archive_file.write_bytes(archive_bytes.getvalue())
+                cache = worker.stage_dependency_directory(workspace, 1, digest, environment, time.monotonic() + 20)
+            self.assertEqual((cache / "input.txt").read_bytes(), b"pinned dependency")
 
 
 class BuildCancellationTest(unittest.TestCase):

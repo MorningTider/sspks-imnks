@@ -129,6 +129,7 @@ public class PythonBuildExecutor implements BuildExecutor {
                     case "5" -> 5;
                     case "6" -> 6;
                     case "7" -> 7;
+                    case "8" -> 8;
                     case "0" -> 0;
                     default -> throw new IOException("本机构建预检格式无效");
                 };
