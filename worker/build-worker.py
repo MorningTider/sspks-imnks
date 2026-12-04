@@ -14,7 +14,9 @@ import json
 import os
 import posixpath
 import re
+import select
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -24,6 +26,7 @@ import threading
 import time
 import zlib
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -45,6 +48,39 @@ MAX_ICON_EDGE = 2048
 PACKAGE_ICONS = (("PACKAGE_ICON.PNG", 64), ("PACKAGE_ICON_256.PNG", 256))
 MAX_STEPS = 12
 STEP_KEY = re.compile(r"[a-z][a-z0-9-]{0,31}")
+BUILD_CANCELLED = ContextVar("build_cancelled", default=None)
+
+
+class BuildLeaseRevoked(Exception):
+    """The current attempt must stop before any result can be reported."""
+
+
+def require_active_attempt():
+    cancelled = BUILD_CANCELLED.get()
+    if cancelled is not None and cancelled.is_set():
+        raise BuildLeaseRevoked()
+
+
+def stop_build_process(process):
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
+    with suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=3)
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
+def wait_for_build_process(process, timeout=None):
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        require_active_attempt()
+        remaining = 0.5 if deadline is None else deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        try:
+            return process.wait(timeout=min(0.5, remaining))
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def run_build_command(command, environment, lock_fd, log_path):
@@ -53,16 +89,28 @@ def run_build_command(command, environment, lock_fd, log_path):
     tail_limit = BUILD_LOG_LIMIT - len(marker)
     truncated = False
     output = bytearray()
-    with subprocess.Popen(command, env=environment, pass_fds=(lock_fd,),
+    require_active_attempt()
+    with subprocess.Popen(command, env=environment, pass_fds=(lock_fd,), start_new_session=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
-        while chunk := process.stdout.read1(8192):
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
-            output.extend(chunk)
-            if len(output) > tail_limit:
-                del output[:-tail_limit]
-                truncated = True
-        exit_code = process.wait()
+        try:
+            while True:
+                require_active_attempt()
+                ready, _, _ = select.select([process.stdout], [], [], 0.5)
+                if not ready:
+                    continue
+                chunk = os.read(process.stdout.fileno(), 8192)
+                if not chunk:
+                    break
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+                output.extend(chunk)
+                if len(output) > tail_limit:
+                    del output[:-tail_limit]
+                    truncated = True
+            exit_code = wait_for_build_process(process)
+        except BaseException:
+            stop_build_process(process)
+            raise
     log_path.write_bytes((marker if truncated else b"") + output)
     if exit_code != 0:
         raise subprocess.CalledProcessError(exit_code, command)
@@ -476,19 +524,23 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             "GIT_CONFIG_KEY_0": "http.extraHeader",
             "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
         })
-    subprocess.run(
-        [
-            "git", "-C", str(workspace),
-            "-c", "http.followRedirects=false",
-            "-c", "protocol.allow=never",
-            "-c", f"protocol.{protocol}.allow=always",
-            "fetch", "--no-tags", "--depth=1", remote, commit,
-        ],
-        env=fetch_environment,
-        stderr=subprocess.DEVNULL if access is not None or proxy else None,
-        timeout=90,
-        check=True,
-    )
+    require_active_attempt()
+    fetch_command = [
+        "git", "-C", str(workspace),
+        "-c", "http.followRedirects=false",
+        "-c", "protocol.allow=never",
+        "-c", f"protocol.{protocol}.allow=always",
+        "fetch", "--no-tags", "--depth=1", remote, commit,
+    ]
+    with subprocess.Popen(fetch_command, env=fetch_environment, start_new_session=True,
+                          stderr=subprocess.DEVNULL if access is not None or proxy else None) as fetch:
+        try:
+            exit_code = wait_for_build_process(fetch, timeout=90)
+        except BaseException:
+            stop_build_process(fetch)
+            raise
+        if exit_code != 0:
+            raise subprocess.CalledProcessError(exit_code, fetch_command)
     environment.update(
         (name, os.environ[name])
         for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR", "SPK_WORKER_DEPENDENCY_ROOT")
@@ -639,8 +691,8 @@ def worker_state():
     return state, scope
 
 
-def remove_interrupted_work(state, scope):
-    """Remove containers and workspaces left by an earlier process in this scope."""
+def remove_scoped_containers(scope):
+    """Remove containers belonging to this worker workspace."""
     found = subprocess.run(
         ["docker", "ps", "--all", "--quiet", "--no-trunc",
          "--filter", f"label={CONTAINER_SCOPE_LABEL}={scope}"],
@@ -652,6 +704,11 @@ def remove_interrupted_work(state, scope):
     for container in containers:
         subprocess.run(["docker", "rm", "-f", container],
                        stdout=subprocess.DEVNULL, timeout=15, check=True)
+
+
+def remove_interrupted_work(state, scope):
+    """Remove containers and workspaces left by an earlier process in this scope."""
+    remove_scoped_containers(scope)
     for workspace in state.glob("attempt-*"):
         if workspace.is_dir() and not workspace.is_symlink():
             shutil.rmtree(workspace)
@@ -720,29 +777,49 @@ def run_task(password, workspace, lock_fd):
     lease = claim["leaseId"]
     if not IDENTIFIER.fullmatch(task["id"]) or not IDENTIFIER.fullmatch(lease):
         raise ValueError("Invalid build task or lease identifier")
+    cancelled = threading.Event()
+    token = BUILD_CANCELLED.set(cancelled)
     shutdown = threading.Event()
     heartbeat = None
-    if claim.get("heartbeat"):
-        request(password, f"/{task['id']}/heartbeat", [f"leaseId={lease}"], timeout=8)
-        heartbeat = threading.Thread(
-            target=send_heartbeats, args=(password, task["id"], lease, shutdown), daemon=True,
-        )
-        heartbeat.start()
     try:
+        if claim.get("heartbeat"):
+            request(password, f"/{task['id']}/heartbeat", [f"leaseId={lease}"], timeout=8)
+            heartbeat = threading.Thread(
+                target=send_heartbeats, args=(password, task["id"], lease, shutdown, cancelled), daemon=True,
+            )
+            heartbeat.start()
         run_claimed_task(password, workspace, claim, task, lease, lock_fd)
+    except BuildLeaseRevoked:
+        finish_cancelled_attempt(password, workspace, task, lease)
+    except WorkerApiError as error:
+        if (error.status, error.error_code) != (409, "0040003"):
+            raise
+        finish_cancelled_attempt(password, workspace, task, lease)
     finally:
+        BUILD_CANCELLED.reset(token)
         if heartbeat is not None:
             shutdown.set()
             heartbeat.join(timeout=9)
 
 
-def send_heartbeats(password, task_id, lease, shutdown):
+def finish_cancelled_attempt(password, workspace, task, lease):
+    remove_scoped_containers(workspace.parent.name.removeprefix("sspks-worker-"))
+    try:
+        result = request(password, f"/{task['id']}/finish", [f"leaseId={lease}"])
+        print(f"Build {task['id']} finished as {result['state']}", flush=True)
+    except WorkerApiError as error:
+        if (error.status, error.error_code) != (409, "0040003"):
+            raise
+
+
+def send_heartbeats(password, task_id, lease, shutdown, cancelled):
     """Keep the active attempt alive during subprocess and upload work."""
-    while not shutdown.wait(25):
+    while not shutdown.wait(10):
         try:
             request(password, f"/{task_id}/heartbeat", [f"leaseId={lease}"], timeout=8)
         except WorkerApiError as error:
-            if error.status == 409:
+            if (error.status, error.error_code) == (409, "0040003"):
+                cancelled.set()
                 return
             print(f"Build {task_id} heartbeat rejected (HTTP {error.status})", flush=True)
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -772,6 +849,7 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
         return (time.monotonic_ns() - started) // 1_000_000
 
     def log_stage(stage):
+        require_active_attempt()
         phases.append(f"{stage}:{elapsed_millis()}")
         print(f"Build {task['id']} stage={stage}", flush=True)
 
@@ -803,10 +881,14 @@ def run_local(exchange, workspace, lock_fd):
     if not raw:
         return
     spec = json.loads(raw)
-    artifact, result = execute_attempt(
-        workspace, spec["task"], spec.get("pipeline"), spec.get("packageVersion"),
-        lambda: spec.get("access"), lock_fd, spec.get("packageIcon"),
-    )
+    try:
+        artifact, result = execute_attempt(
+            workspace, spec["task"], spec.get("pipeline"), spec.get("packageVersion"),
+            lambda: spec.get("access"), lock_fd, spec.get("packageIcon"),
+        )
+    except BuildLeaseRevoked:
+        remove_scoped_containers(workspace.parent.name.removeprefix("sspks-worker-"))
+        return
     log_path = stage_log_report(workspace, result["phaseTrace"])
     if log_path is not None:
         log_path.replace(exchange / log_path.name)
@@ -831,6 +913,7 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd):
     log_path = stage_log_report(workspace, phase_trace)
     if log_path is not None:
         fields.append(f"buildLog=@{log_path}")
+    require_active_attempt()
     if artifact is None:
         request(password, route, fields)
         return
@@ -839,6 +922,7 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd):
         try:
             result = request(password, route, upload)
         except subprocess.CalledProcessError as error:
+            require_active_attempt()
             # A dropped transport can hide a successful, idempotent submission.
             print(f"Build {task['id']} upload interrupted: {error.returncode}", flush=True)
             result = request(password, route, upload)
@@ -861,4 +945,7 @@ if __name__ == "__main__":
     if args.local is None:
         main()
     else:
+        cancelled = threading.Event()
+        BUILD_CANCELLED.set(cancelled)
+        signal.signal(signal.SIGTERM, lambda *_: cancelled.set())
         in_worker_workspace(lambda workspace, lock: run_local(args.local, workspace, lock))

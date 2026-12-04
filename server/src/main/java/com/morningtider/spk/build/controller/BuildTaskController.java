@@ -96,10 +96,10 @@ public class BuildTaskController {
     }
 
     /**
-     * 从构建队列取消尚未领取的任务。
+     * 取消排队或正在运行的构建任务。
      *
      * @param id 构建任务标识
-     * @return 已取消的任务
+     * @return 正在取消或已取消的任务
      */
     @PostMapping("/{id}/cancel")
     public Result<BuildTaskVo> cancel(@PathVariable String id) {

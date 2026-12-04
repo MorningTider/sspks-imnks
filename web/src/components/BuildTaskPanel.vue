@@ -174,6 +174,7 @@ function closePhases() {
 const states: Record<BuildState, string> = {
     QUEUED: "排队中",
     RUNNING: "构建中",
+    CANCELLING: "正在取消",
     SUCCEEDED: "成功",
     FAILED: "失败",
     TIMED_OUT: "超时",
@@ -621,9 +622,12 @@ function enqueue() {
 
 function cancel(task: BuildTask) {
     return run(async () => {
-        await updateBuildTask(task.id, "cancel");
+        const updated = await updateBuildTask(task.id, "cancel");
         await refresh();
-        notice.value = "任务已取消。";
+        notice.value =
+            updated?.state === "CANCELLING"
+                ? "已请求取消，等待执行端停止。"
+                : "任务已取消。";
     });
 }
 
@@ -640,6 +644,19 @@ onMounted(() => {
     if (props.initialTrace) void showPhases(props.initialTrace);
     if (props.mode === "submit") void loadSuggestionProviders();
 });
+
+watch(
+    () =>
+        props.mode === "history" &&
+        (historyStateCounts.value.get("CANCELLING") ?? 0) > 0,
+    (cancelling, _, onCleanup) => {
+        if (!cancelling) return;
+        const timer = window.setInterval(() => {
+            void refreshView();
+        }, 3000);
+        onCleanup(() => window.clearInterval(timer));
+    },
+);
 
 watch(
     () => props.mode,
@@ -1409,7 +1426,10 @@ watch(
                                 查看入库套件
                             </button>
                             <button
-                                v-if="task.state === 'QUEUED'"
+                                v-if="
+                                    task.state === 'QUEUED' ||
+                                    task.state === 'RUNNING'
+                                "
                                 class="secondary"
                                 type="button"
                                 :disabled="busy"
@@ -1535,7 +1555,8 @@ watch(
                 </summary>
                 <p>
                     项目测试 · {{ projectTestResult(attempt) }} ／ SPK 静态校验
-                    · {{ staticCheckResult(attempt) }}
+                    ·
+                    {{ staticCheckResult(attempt) }}
                 </p>
                 <table class="phase-table">
                     <thead>

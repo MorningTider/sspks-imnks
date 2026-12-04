@@ -1,9 +1,11 @@
 import gzip
 import importlib.util
 import io
+import os
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -53,8 +55,9 @@ class RepositorySpkValidationTest(unittest.TestCase):
                     Path(command[5]).write_text("b" * 64)
 
                 with patch.object(worker.subprocess, "run"), patch.object(
-                    worker, "run_build_command", complete_build
-                ):
+                    worker.subprocess, "Popen"
+                ) as fetch, patch.object(worker, "run_build_command", complete_build):
+                    fetch.return_value.__enter__.return_value.wait.return_value = 0
                     artifact, result = worker.execute_attempt(
                         workspace, task, None, None, lambda: None, 0
                     )
@@ -69,6 +72,28 @@ class RepositorySpkValidationTest(unittest.TestCase):
                     self.assertIsNone(artifact)
                     self.assertEqual(result["failureStage"], "validate-spk")
                     self.assertNotIn("upload-spk", stages)
+
+
+class BuildCancellationTest(unittest.TestCase):
+    def test_cancel_interrupts_a_silent_process(self):
+        event = threading.Event()
+        token = worker.BUILD_CANCELLED.set(event)
+        timer = threading.Timer(0.1, event.set)
+        try:
+            with tempfile.TemporaryDirectory() as directory, open(os.devnull, "rb") as lock:
+                path = Path(directory) / "completed"
+                timer.start()
+                with self.assertRaises(worker.BuildLeaseRevoked):
+                    worker.run_build_command(
+                        [sys.executable, "-c", "import pathlib, sys, time; time.sleep(3); pathlib.Path(sys.argv[1]).touch()", str(path)],
+                        os.environ,
+                        lock.fileno(),
+                        Path(directory) / "build.log",
+                    )
+                self.assertFalse(path.exists())
+        finally:
+            timer.cancel()
+            worker.BUILD_CANCELLED.reset(token)
 
 
 class ManagedSpkValidationTest(unittest.TestCase):

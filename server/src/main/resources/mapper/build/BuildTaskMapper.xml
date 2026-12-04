@@ -51,12 +51,14 @@
         WHERE id = #{id} AND state = 'QUEUED'
           AND NOT EXISTS (
               SELECT 1 FROM spk_build_tasks
-              WHERE state = 'RUNNING' AND lease_until &gt; #{now}
+              WHERE state IN ('RUNNING', 'CANCELLING') AND lease_until &gt; #{now}
           )
     </update>
     <sql id="visibleTaskState">
         CASE WHEN t.state = 'RUNNING' AND t.lease_until &lt;= #{now}
-             THEN 'TIMED_OUT' ELSE t.state END
+             THEN 'TIMED_OUT'
+             WHEN t.state = 'CANCELLING' AND t.lease_until &lt;= #{now} THEN 'CANCELLED'
+             ELSE t.state END
     </sql>
     <sql id="historyProject">
         <if test="projectId != null">AND t.project_id = #{projectId}</if>
@@ -125,7 +127,7 @@
         FROM spk_build_tasks task
         WHERE task.project_id = #{projectId} AND task.id != #{id}
           AND (task.pipeline_revision_id IS NOT NULL OR task.package_version IS NOT NULL)
-          AND (task.state = 'QUEUED' OR (task.state = 'RUNNING' AND task.lease_until &gt; #{now}))
+          AND (task.state = 'QUEUED' OR (task.state IN ('RUNNING', 'CANCELLING') AND task.lease_until &gt; #{now}))
     </select>
     <insert id="savePhases">
         INSERT INTO spk_build_attempt_phases (attempt_id, task_id, position, stage, elapsed_millis, finished_at)

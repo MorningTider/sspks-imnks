@@ -1,7 +1,13 @@
 import { request } from "./request";
 
 export type BuildState =
-    "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "TIMED_OUT" | "CANCELLED";
+    | "QUEUED"
+    | "RUNNING"
+    | "CANCELLING"
+    | "SUCCEEDED"
+    | "FAILED"
+    | "TIMED_OUT"
+    | "CANCELLED";
 
 export interface BuildTask {
     id: string;

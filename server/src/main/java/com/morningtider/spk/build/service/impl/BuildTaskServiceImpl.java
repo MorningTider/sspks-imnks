@@ -56,6 +56,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     private static final int HISTORY_PAGE_SIZE = 50;
     private static final Set<String> HISTORY_STATES = Set.of("QUEUED",
         "RUNNING",
+        "CANCELLING",
         "SUCCEEDED",
         "FAILED",
         "TIMED_OUT",
@@ -317,6 +318,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 .eq(BuildTaskDo::getState, "RUNNING")
                 .le(BuildTaskDo::getLeaseUntil, now)
                 .set(BuildTaskDo::getState, "TIMED_OUT"));
+        buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
+                .eq(BuildTaskDo::getState, "CANCELLING")
+                .le(BuildTaskDo::getLeaseUntil, now)
+                .set(BuildTaskDo::getState, "CANCELLED"));
         BuildTaskDo task = buildTaskMapper.selectClaimable(platformPipeline,
             spkVersionOverride,
             pipelineSchemaVersion,
@@ -405,6 +410,24 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             task == null ||
             !leaseId.equals(task.getLeaseId())) {
             throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
+        }
+        if (file == null && "CANCELLING".equals(task.getState())) {
+            buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
+                    .eq(BuildTaskDo::getId, id)
+                    .eq(BuildTaskDo::getLeaseId, leaseId)
+                    .eq(BuildTaskDo::getState, "CANCELLING")
+                    .set(BuildTaskDo::getState, "CANCELLED")
+                    .set(BuildTaskDo::getLeaseUntil, null));
+            BuildTaskDo cancelled = buildTaskMapper.findSnapshot(id);
+            if (cancelled == null ||
+                !leaseId.equals(cancelled.getLeaseId()) ||
+                !"CANCELLED".equals(cancelled.getState())) {
+                throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
+            }
+            return BuildTaskDto.from(cancelled);
+        }
+        if (file == null && "CANCELLED".equals(task.getState())) {
+            return BuildTaskDto.from(task);
         }
         if ("SUCCEEDED".equals(task.getState()) ||
             "FAILED".equals(task.getState())) {
@@ -623,7 +646,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                             "CANCELLED")
                         .or(expired ->
                             expired
-                                .eq(BuildTaskDo::getState, "RUNNING")
+                                .in(BuildTaskDo::getState,
+                                    "RUNNING",
+                                    "CANCELLING")
                                 .le(BuildTaskDo::getLeaseUntil,
                                     now.toEpochMilli())))
                 .isNull(BuildTaskDo::getArtifactId)
@@ -679,16 +704,31 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     }
 
     @Override
+    @Transactional
     public BuildTaskDto cancel(String id) {
-        int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
+        long now = Instant.now().toEpochMilli();
+        int queued = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getId, id)
                 .eq(BuildTaskDo::getState, "QUEUED")
                 .set(BuildTaskDo::getState, "CANCELLED"));
+        if (queued == 0) {
+            buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
+                    .eq(BuildTaskDo::getId, id)
+                    .eq(BuildTaskDo::getState, "RUNNING")
+                    .gt(BuildTaskDo::getLeaseUntil, now)
+                    .set(BuildTaskDo::getState, "CANCELLING"));
+        }
         BuildTaskDo task = buildTaskMapper.findSnapshot(id);
         if (task == null) {
             throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
         }
-        if (changed == 0 && !"CANCELLED".equals(task.getState())) {
+        if ("CANCELLING".equals(task.getState()) && task.getLeaseUntil() <= now) {
+            buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
+                    .eq(BuildTaskDo::getId, id)
+                    .set(BuildTaskDo::getState, "CANCELLED"));
+            task.setState("CANCELLED");
+        }
+        if (!List.of("CANCELLING", "CANCELLED").contains(task.getState())) {
             throw new BuildException(BuildErrorCode.BUILD_CANCEL_CONFLICT);
         }
         return BuildTaskDto.from(task);

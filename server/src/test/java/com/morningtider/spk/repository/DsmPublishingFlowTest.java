@@ -2637,7 +2637,7 @@ class DsmPublishingFlowTest {
             "$.data.task.id");
         String failedLease = JsonPath.read(failedClaim.getResponse().getContentAsString(),
             "$.data.leaseId");
-        mvc.perform(post(path + "/" + failedId + "/cancel")
+        mvc.perform(post(path + "/" + firstId + "/cancel")
                 .session(session)
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue()))
@@ -2783,6 +2783,117 @@ class DsmPublishingFlowTest {
         mvc.perform(post(workerPath + "/claim").with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    @Test
+    void runningBuildRequiresCancellationAcknowledgementAndRejectsLateArtifacts() throws Exception {
+        String workerPassword = "0123456789abcdef".repeat(4);
+        String project = "cancellation-fixture";
+        String id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        String next = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        String admin = "/api/admin/builds";
+        String worker = "/api/worker/builds";
+        String insert = """
+        INSERT INTO spk_build_tasks
+            (id, project_id, repository, source, ref_name, commit_sha, image, state, queued_at)
+        VALUES (?, ?, 'https://github.com/example/cancel-fixture', 'BRANCH', 'main',
+            ?, ?, 'QUEUED', ?)
+        """;
+        jdbcTemplate.update(insert,
+            id,
+            project,
+            "a".repeat(40),
+            "sha256:" + "b".repeat(64),
+            "2000-01-01T00:00:00Z");
+        jdbcTemplate.update(insert,
+            next,
+            project,
+            "c".repeat(40),
+            "sha256:" + "b".repeat(64),
+            "2000-01-02T00:00:00Z");
+        try {
+            MockHttpSession session = login();
+            Cookie token = csrfCookie();
+            MvcResult claimed = mvc
+                .perform(post(worker + "/claim")
+                        .param("heartbeat", "true")
+                        .with(httpBasic("spk-worker", workerPassword)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.task.id").value(id))
+                .andReturn();
+            String lease = JsonPath.read(claimed.getResponse().getContentAsString(),
+                "$.data.leaseId");
+            for (int attempt = 0; attempt < 2; attempt++) {
+                mvc.perform(post(admin + "/" + id + "/cancel")
+                        .session(session)
+                        .cookie(token)
+                        .header("X-XSRF-TOKEN", token.getValue()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.state").value("CANCELLING"));
+            }
+            mvc.perform(get(admin + "/history")
+                    .session(session)
+                    .param("projectId", project)
+                    .param("state", "CANCELLING"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(id))
+                .andExpect(jsonPath("$.data.total").value(1));
+            mvc.perform(post(admin + "/" + id + "/retry")
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())).andExpect(status().isConflict());
+            mvc.perform(post(worker + "/claim").with(httpBasic("spk-worker", workerPassword)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+            mvc.perform(post(worker + "/" + id + "/heartbeat")
+                    .param("leaseId", lease)
+                    .with(httpBasic("spk-worker", workerPassword)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0040003"));
+            mvc.perform(multipart(worker + "/" + id + "/finish")
+                    .file(new MockMultipartFile("file",
+                            "late.spk",
+                            "application/octet-stream",
+                            new byte[] { 42 }))
+                    .param("leaseId", lease)
+                    .with(httpBasic("spk-worker", workerPassword)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0040003"));
+            for (int attempt = 0; attempt < 2; attempt++) {
+                mvc.perform(post(worker + "/" + id + "/finish")
+                        .param("leaseId", lease)
+                        .with(httpBasic("spk-worker", workerPassword)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.state").value("CANCELLED"))
+                    .andExpect(jsonPath("$.data.artifactId").isEmpty());
+            }
+            mvc.perform(post(worker + "/claim").with(httpBasic("spk-worker", workerPassword)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.task.id").value(next));
+            mvc.perform(post(admin + "/" + next + "/cancel")
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.state").value("CANCELLING"));
+            jdbcTemplate.update("UPDATE spk_build_tasks SET lease_until = 0 WHERE id = ?",
+                next);
+            mvc.perform(get(admin + "/history")
+                    .session(session)
+                    .param("projectId", project)
+                    .param("state", "CANCELLED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(2));
+            mvc.perform(post(admin + "/" + next + "/retry")
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.state").value("QUEUED"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE project_id = ?",
+                project);
+        }
     }
 
     @Test

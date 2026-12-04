@@ -111,8 +111,8 @@ public class LocalBuildScheduler {
                     log.warn("本机构建租约续期失败，任务 {}", task);
                 }
             },
-            25,
-            25,
+            10,
+            10,
             TimeUnit.SECONDS);
         try {
             GitRepositoryAccessDto access;
@@ -150,6 +150,25 @@ public class LocalBuildScheduler {
                     result.actualImagePlatform(),
                     result.log(),
                     null);
+            }
+        } catch (BuildException failure) {
+            if (!BuildErrorCode.BUILD_LEASE_LOST.getCode().equals(failure.getErrorCode())) {
+                throw failure;
+            }
+            try {
+                tasks.finish(task,
+                    lease,
+                    null,
+                    null,
+                    List.of(),
+                    null,
+                    null,
+                    null,
+                    null);
+            } catch (BuildException expired) {
+                if (!BuildErrorCode.BUILD_LEASE_LOST.getCode().equals(expired.getErrorCode())) {
+                    throw expired;
+                }
             }
         } finally {
             renewal.cancel(false);

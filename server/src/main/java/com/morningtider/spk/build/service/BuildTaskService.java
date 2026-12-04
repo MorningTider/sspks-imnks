@@ -135,10 +135,10 @@ public interface BuildTaskService {
     BuildTaskDto retry(String id);
 
     /**
-     * 取消仍在排队的任务。
+     * 取消排队或正在运行的构建任务。
      *
      * @param id 构建任务标识
-     * @return 已取消的任务
+     * @return 正在取消或已取消的任务
      */
     BuildTaskDto cancel(String id);
     /**

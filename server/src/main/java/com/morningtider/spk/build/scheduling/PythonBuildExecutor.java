@@ -127,6 +127,7 @@ public class PythonBuildExecutor implements BuildExecutor {
                     case "4" -> 4;
                     case "5" -> 5;
                     case "6" -> 6;
+                    case "7" -> 7;
                     case "0" -> 0;
                     default -> throw new IOException("本机构建预检格式无效");
                 };
@@ -155,7 +156,7 @@ public class PythonBuildExecutor implements BuildExecutor {
                             access));
                 }
                 if (!helper.waitFor(19, TimeUnit.MINUTES)) {
-                    cancel();
+                    terminate(helper);
                     return null;
                 }
                 Path report = exchange.resolve("result.json");
@@ -190,7 +191,7 @@ public class PythonBuildExecutor implements BuildExecutor {
 
         @Override
         public void cancel() {
-            terminate(helper);
+            helper.destroy();
         }
 
         @Override
@@ -204,7 +205,7 @@ public class PythonBuildExecutor implements BuildExecutor {
             } finally {
                 try {
                     if (helper.isAlive()) {
-                        cancel();
+                        terminate(helper);
                     }
                 } finally {
                     FileSystemUtils.deleteRecursively(exchange);
