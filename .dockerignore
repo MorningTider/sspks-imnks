@@ -1,0 +1,17 @@
+# The image contains the API and web application.
+**
+!server/
+!server/pom.xml
+!server/src/
+!server/src/**
+!web/
+!web/index.html
+!web/package.json
+!web/package-lock.json
+!web/vite.config.js
+!web/public/
+!web/public/**
+!web/src/
+!web/src/**
+!deploy/
+!deploy/Dockerfile

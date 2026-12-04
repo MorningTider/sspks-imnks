@@ -1,0 +1,2813 @@
+package com.morningtider.spk.repository;
+
+import static org.hamcrest.Matchers.contains;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withResourceNotFound;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withTooManyRequests;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.jayway.jsonpath.JsonPath;
+import com.morningtider.spk.ai.entity.AiProviderDo;
+import com.morningtider.spk.ai.mapper.AiProviderMapper;
+import com.morningtider.spk.ai.service.impl.AiProviderServiceImpl;
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkFileVerification;
+import com.morningtider.spk.artifact.exception.ArtifactException;
+import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.service.impl.PackageStoreImpl;
+import com.morningtider.spk.auth.entity.AdminAccountDo;
+import com.morningtider.spk.auth.mapper.AdminAccountMapper;
+import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.scheduling.LocalBuildExecutor;
+import com.morningtider.spk.build.service.BuildAutomationService;
+import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.platform.service.PlatformEventService;
+import com.morningtider.spk.source.component.ExternalCatalogClient;
+import com.morningtider.spk.source.service.ExternalCatalogService;
+import com.morningtider.spk.source.service.ExternalImportService;
+import com.morningtider.spk.upstream.component.GithubAssetDownloader;
+import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.entity.UpstreamImportDo;
+import com.morningtider.spk.upstream.mapper.UpstreamImportMapper;
+import com.morningtider.spk.upstream.service.GitCredentialService;
+import com.morningtider.spk.upstream.service.UpstreamScheduleService;
+import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
+import com.morningtider.spk.upstream.service.impl.UpstreamAssetImportServiceImpl;
+import jakarta.annotation.Resource;
+import jakarta.servlet.http.Cookie;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.crypto.factory.PasswordEncoderFactories;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestExecutionListeners;
+import org.springframework.test.context.support.DependencyInjectionTestExecutionListener;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.client.ExpectedCount;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.RestClient;
+
+@SpringBootTest(properties = {
+        "platform.admin-password=local-test-password",
+        "SPK_AI_MASTER_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "platform.repository-base-url=https://spk.example",
+        "platform.private-package-ids=bookorbit-native",
+        "platform.upstream.check-cron=-",
+        "platform.upstream.check-zone=UTC",
+        "SPK_EXTERNAL_CATALOG_HOSTS=saved-catalog.example",
+        "SPK_EXTERNAL_SOURCE_MASTER_KEY=" +
+            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "SPK_GIT_CREDENTIAL_MASTER_KEY=" +
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "SPK_WORKER_PASSWORD=" +
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    })
+@AutoConfigureMockMvc
+@TestExecutionListeners(DependencyInjectionTestExecutionListener.class)
+class DsmPublishingFlowTest {
+
+    private static final byte[] ICON = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAmUlEQVR4nO3QMREAIBDAsNeAOSTgXwHIyECH7L3OOvv+bHSA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AHaAwJx8aUlCh4YAAAAAElFTkSuQmCC");
+
+    @TempDir
+    static Path directory;
+
+    @Resource
+    private MockMvc mvc;
+
+    @Resource
+    private PlatformEventService platformEvents;
+
+    @Resource
+    private PackageStore packageStore;
+
+    @Resource
+    private PackageStoreImpl packageStoreImpl;
+
+    @Resource
+    private UpstreamScheduleService upstreamScheduleService;
+
+    @Resource
+    private ExternalImportService externalImportService;
+
+    @Resource
+    private ExternalCatalogService externalCatalogService;
+
+    @Resource
+    private ObjectMapper objectMapper;
+
+    @Resource
+    private JdbcTemplate jdbcTemplate;
+
+    @Resource
+    private PlatformTransactionManager transactionManager;
+
+    @Resource
+    private BuildAutomationService buildAutomationService;
+
+    @Resource
+    private BuildTaskService buildTaskService;
+
+    @Resource
+    private GitCredentialService gitCredentialService;
+
+    @Resource
+    private GithubUpstreamVersionService github;
+
+    @Resource
+    private UpstreamAssetImportServiceImpl assetImports;
+
+    @Resource
+    private UpstreamImportMapper upstreamImportMapper;
+
+    @Resource
+    private AiProviderMapper aiProviderMapper;
+
+    @Resource
+    private AdminAccountMapper adminAccountMapper;
+
+    @Resource
+    private AiProviderServiceImpl aiProviderService;
+
+    @DynamicPropertySource
+    static void configureStorage(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url",
+            () -> "jdbc:sqlite:" + directory.resolve("test.db"));
+        registry.add("platform.storage", () ->
+            directory.resolve("artifacts").toString());
+    }
+
+    @Test
+    void sqliteReadersUseSnapshotsWhileWritesWaitForTheLatestState() throws Exception {
+        assertEquals("wal",
+            jdbcTemplate.queryForObject("PRAGMA journal_mode", String.class));
+        assertEquals(5000,
+            jdbcTemplate.queryForObject("PRAGMA busy_timeout", Integer.class));
+        jdbcTemplate.execute("CREATE TABLE connection_pool_probe (value INTEGER NOT NULL)");
+        jdbcTemplate.update("INSERT INTO connection_pool_probe VALUES (0)");
+        TransactionTemplate write = new TransactionTemplate(transactionManager);
+        TransactionTemplate read = new TransactionTemplate(transactionManager);
+        read.setReadOnly(true);
+        CountDownLatch writerHasUpdated = new CountDownLatch(1);
+        CountDownLatch releaseWriter = new CountDownLatch(1);
+        try (ExecutorService threads = Executors.newFixedThreadPool(3)) {
+            Future<?> writer = threads.submit(() ->
+                write.executeWithoutResult(status -> {
+                    jdbcTemplate.update("UPDATE connection_pool_probe SET value = 1");
+                    writerHasUpdated.countDown();
+                    awaitPoolProbe(releaseWriter);
+                }));
+            Future<Integer> nextWriter;
+            try {
+                assertTrue(writerHasUpdated.await(2, TimeUnit.SECONDS));
+                CountDownLatch nextWriterStarting = new CountDownLatch(1);
+                nextWriter = threads.submit(() -> {
+                    nextWriterStarting.countDown();
+                    return write.execute(status -> {
+                        int value = jdbcTemplate.queryForObject("SELECT value FROM connection_pool_probe",
+                            Integer.class);
+                        jdbcTemplate.update("UPDATE connection_pool_probe SET value = ?",
+                            value + 1);
+                        return value;
+                    });
+                });
+                assertTrue(nextWriterStarting.await(2, TimeUnit.SECONDS));
+                Future<Integer> reader = threads.submit(() ->
+                    read.execute(status ->
+                        jdbcTemplate.queryForObject("SELECT value FROM connection_pool_probe",
+                            Integer.class)));
+                assertEquals(0, reader.get(2, TimeUnit.SECONDS));
+            } finally {
+                releaseWriter.countDown();
+            }
+            writer.get(3, TimeUnit.SECONDS);
+            assertEquals(1, nextWriter.get(3, TimeUnit.SECONDS));
+            assertEquals(2,
+                jdbcTemplate.queryForObject("SELECT value FROM connection_pool_probe",
+                    Integer.class));
+        } finally {
+            jdbcTemplate.execute("DROP TABLE connection_pool_probe");
+        }
+    }
+
+    private static void awaitPoolProbe(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(4, TimeUnit.SECONDS));
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(exception);
+        }
+    }
+
+    @Test
+    void rejectsResultIfLeaseExpiresWhilePackageIsStaged() throws Exception {
+        String id = "lease-expires-during-upload";
+        insertLeasedTask(id);
+        MockMultipartFile upload = new MockMultipartFile("file",
+            spk("1.0-1", id)) {
+            @Override
+            public void transferTo(Path target) throws IOException {
+                super.transferTo(target);
+                jdbcTemplate.update("UPDATE spk_build_tasks SET lease_until = 0 WHERE id = ?",
+                    id);
+            }
+        };
+        try {
+            assertThrows(BuildException.class, () ->
+                buildTaskService.finish(id,
+                    "lease",
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    upload));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_artifacts WHERE package_id = ?",
+                    Integer.class,
+                    id));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE id = ?", id);
+        }
+    }
+
+    @Test
+    void rollsBackArtifactFileIfTaskAssociationFails() throws Exception {
+        String id = "failed-artifact-association";
+        insertLeasedTask(id);
+        jdbcTemplate.execute("""
+            CREATE TRIGGER reject_test_artifact BEFORE UPDATE OF artifact_id ON spk_build_tasks
+            WHEN NEW.id = 'failed-artifact-association'
+            BEGIN SELECT RAISE(ABORT, 'test: artifact association refused'); END
+            """);
+        Path storage = directory.resolve("artifacts");
+        List<Path> original;
+        try (Stream<Path> files = Files.list(storage)) {
+            original = files.sorted().toList();
+        }
+        try {
+            MockMultipartFile upload = new MockMultipartFile("file",
+                spk("1.0-1", id));
+            assertThrows(DataAccessException.class, () ->
+                buildTaskService.finish(id,
+                    "lease",
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    upload));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_artifacts WHERE package_id = ?",
+                    Integer.class,
+                    id));
+            assertEquals("RUNNING",
+                jdbcTemplate.queryForObject("SELECT state FROM spk_build_tasks WHERE id = ?",
+                    String.class,
+                    id));
+            try (Stream<Path> files = Files.list(storage)) {
+                assertEquals(original, files.sorted().toList());
+            }
+        } finally {
+            jdbcTemplate.execute("DROP TRIGGER reject_test_artifact");
+            jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE id = ?", id);
+        }
+    }
+
+    @Test
+    void listsSavedMetadataAndFiltersReviewQueueWithoutReadingTheFile() throws Exception {
+        String name = "saved-package-metadata";
+        SpkArtifactDto original = packageStore.upload(new MockMultipartFile("file", spk("1.0-1", name)));
+        Path file = directory
+            .resolve("artifacts")
+            .resolve(original.getId() + ".spk");
+        Path relocated = directory.resolve("metadata-test.spk");
+        Files.move(file, relocated);
+        try {
+            MockHttpSession session = login();
+            mvc.perform(get("/api/admin/packages/page")
+                    .session(session)
+                    .param("pageSize", "1")
+                    .param("queue", "review"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(original.getId()))
+                .andExpect(jsonPath("$.data.items[0].description").value("用于群晖验收"))
+                .andExpect(jsonPath("$.data.items[0].maintainer").value("SPK Platform"))
+                .andExpect(jsonPath("$.data.items[0].sources[0]").value("MANUAL"));
+            mvc.perform(get("/api/admin/packages/versions")
+                    .session(session)
+                    .param("packageId", name))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(original.getId()));
+            mvc.perform(get("/api/admin/packages/" + original.getId() + "/compatibility").session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.minimumDsm").value("7.0-40000"));
+        } finally {
+            Files.deleteIfExists(relocated);
+            jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id = ?",
+                original.getId());
+        }
+    }
+
+    @Test
+    void rejectsPublicationIfFileChangesAfterVerification() throws Exception {
+        String name = "file-changed-after-verification";
+        SpkArtifactDto original = packageStore.upload(new MockMultipartFile("file", spk("1.0-1", name)));
+        try {
+            packageStore.state(original.getId(), "APPROVED", "test");
+            SpkFileVerification verification = packageStore.verifyFile(original.getId());
+            Files.writeString(verification.file(), "changed");
+            assertThrows(ArtifactException.class, () ->
+                packageStore.publish(verification, "test"));
+            assertEquals("APPROVED",
+                packageStore.find(original.getId(), false).getState());
+        } finally {
+            Files.deleteIfExists(directory
+                    .resolve("artifacts")
+                    .resolve(original.getId() + ".spk"));
+            jdbcTemplate.update("DELETE FROM spk_publication_events WHERE artifact_id = ?",
+                original.getId());
+            jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id = ?",
+                original.getId());
+        }
+    }
+
+    @Test
+    void localExecutorClaimsAndStoresPackageWithoutWorkerHttp() throws Exception {
+        String id = "java-executor-fixture";
+        insertQueuedLocalTask(id);
+        Path root = Files.createTempDirectory(directory, "local-executor-");
+        Path tools = Files.createDirectory(root.resolve("tools"));
+        Files.write(tools.resolve("fixture.spk"), spk("1.0-1", id));
+        Files.writeString(tools.resolve("build-worker.py"),
+            """
+            set -eu
+            exchange="$2"
+            printf '2' > "$exchange/.ready"
+            mv "$exchange/.ready" "$exchange/ready"
+            task=$(cat)
+            printf '%s' "$task" | grep -q '"id":"java-executor-fixture"'
+            cp "$(dirname "$0")/fixture.spk" "$exchange/package.spk"
+            printf 'local build output' > "$exchange/build.log"
+            printf '%s' '{"phaseTrace":["claimed:0","fetch-source:1","build-spk:2","upload-spk:3"]}' > "$exchange/result.json"
+            """);
+        LocalBuildExecutor executor = localExecutor(root, tools);
+        String artifactId = null;
+        try {
+            ReflectionTestUtils.invokeMethod(executor, "runOnce");
+            assertEquals("SUCCEEDED",
+                jdbcTemplate.queryForObject("SELECT state FROM spk_build_tasks WHERE id = ?",
+                    String.class,
+                    id));
+            artifactId = jdbcTemplate.queryForObject("SELECT artifact_id FROM spk_build_tasks WHERE id = ?",
+                String.class,
+                id);
+            assertNotNull(artifactId);
+            assertEquals("DRAFT",
+                packageStore.find(artifactId, false).getState());
+            assertEquals("local build output",
+                buildTaskService.logs(id).getFirst().output());
+            assertEquals(List.of("claimed", "fetch-source", "build-spk", "upload-spk"),
+                buildTaskService
+                    .phases(id)
+                    .stream()
+                    .map(phase -> phase.stage())
+                    .toList());
+            try (Stream<Path> files = Files.list(root.resolve("state"))) {
+                assertEquals(0, files.count());
+            }
+        } finally {
+            executor.stop();
+            deleteQueuedLocalTask(id);
+            if (artifactId != null) {
+                jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id = ?",
+                    artifactId);
+                Files.deleteIfExists(directory.resolve("artifacts").resolve(artifactId + ".spk"));
+            }
+        }
+    }
+
+    @Test
+    void localExecutorLeavesTaskQueuedWhenBuildToolsAreUnavailable() throws Exception {
+        String id = "java-executor-unavailable";
+        insertQueuedLocalTask(id);
+        Path root = Files.createTempDirectory(directory,
+            "local-executor-unavailable-");
+        Path tools = Files.createDirectory(root.resolve("tools"));
+        Files.writeString(tools.resolve("build-worker.py"), "exit 1\n");
+        LocalBuildExecutor executor = localExecutor(root, tools);
+        try {
+            ReflectionTestUtils.invokeMethod(executor, "runOnce");
+            assertEquals("QUEUED",
+                jdbcTemplate.queryForObject("SELECT state FROM spk_build_tasks WHERE id = ?",
+                    String.class,
+                    id));
+        } finally {
+            executor.stop();
+            deleteQueuedLocalTask(id);
+        }
+    }
+
+    @Test
+    void localExecutorReportsFailedStageAndLog() throws Exception {
+        String id = "java-executor-build-error";
+        insertQueuedLocalTask(id);
+        Path root = Files.createTempDirectory(directory,
+            "local-executor-error-");
+        Path tools = Files.createDirectory(root.resolve("tools"));
+        Files.writeString(tools.resolve("build-worker.py"),
+            """
+            set -eu
+            exchange="$2"
+            printf '2' > "$exchange/.ready"
+            mv "$exchange/.ready" "$exchange/ready"
+            cat >/dev/null
+            printf 'build command failed' > "$exchange/build.log"
+            printf '%s' '{"phaseTrace":["claimed:0","fetch-source:1","build-spk:2"],"failureStage":"build-spk"}' > "$exchange/result.json"
+            """);
+        LocalBuildExecutor executor = localExecutor(root, tools);
+        try {
+            ReflectionTestUtils.invokeMethod(executor, "runOnce");
+            assertEquals("FAILED",
+                jdbcTemplate.queryForObject("SELECT state FROM spk_build_tasks WHERE id = ?",
+                    String.class,
+                    id));
+            assertEquals("build-spk",
+                jdbcTemplate.queryForObject("SELECT failure_stage FROM spk_build_failures WHERE task_id = ?",
+                    String.class,
+                    id));
+            assertEquals("build command failed",
+                buildTaskService.logs(id).getFirst().output());
+        } finally {
+            executor.stop();
+            jdbcTemplate.update("DELETE FROM spk_build_failures WHERE task_id = ?",
+                id);
+            deleteQueuedLocalTask(id);
+        }
+    }
+
+    private LocalBuildExecutor localExecutor(Path root,
+        Path tools) throws IOException {
+        LocalBuildExecutor executor = new LocalBuildExecutor();
+        ReflectionTestUtils.setField(executor, "tasks", buildTaskService);
+        ReflectionTestUtils.setField(executor, "objectMapper", objectMapper);
+        ReflectionTestUtils.setField(executor, "toolsDirectory", tools);
+        ReflectionTestUtils.setField(executor,
+            "stateDirectory",
+            Files.createDirectory(root.resolve("state")));
+        ReflectionTestUtils.setField(executor, "python", "/bin/sh");
+        return executor;
+    }
+
+    private void insertQueuedLocalTask(String id) {
+        jdbcTemplate.update("""
+            INSERT INTO spk_build_tasks
+                (id, project_id, repository, source, ref_name, commit_sha, image, state, queued_at)
+            VALUES (?, 'local-fixture', 'https://github.com/example/test', 'BRANCH', 'main', 'sha', 'image', 'QUEUED', ?)
+            """,
+            id,
+            "2000-01-01T00:00:00Z");
+    }
+
+    private void deleteQueuedLocalTask(String id) {
+        jdbcTemplate.update("DELETE FROM spk_build_attempt_phases WHERE task_id = ?",
+            id);
+        jdbcTemplate.update("DELETE FROM spk_build_attempt_logs WHERE task_id = ?",
+            id);
+        jdbcTemplate.update("DELETE FROM spk_build_heartbeats WHERE task_id = ?",
+            id);
+        jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE id = ?", id);
+    }
+
+    private void insertLeasedTask(String id) {
+        jdbcTemplate.update("""
+            INSERT INTO spk_build_tasks
+                (id, project_id, repository, source, ref_name, commit_sha, image, state, queued_at, lease_id, lease_until)
+            VALUES (?, 'test', 'https://github.com/example/test', 'BRANCH', 'main', 'sha', 'image', 'RUNNING', ?, 'lease', ?)
+            """,
+            id,
+            Instant.now().toString(),
+            Instant.now().plusSeconds(60).toEpochMilli());
+    }
+
+    @Test
+    void previewsOnlyExpiredDraftsWithoutPublicationOrOtherReferences() throws Exception {
+        String path = "/api/admin/packages/retention-candidates";
+        MockHttpSession session = login();
+        String insert = """
+        INSERT INTO spk_artifacts
+            (id, package_id, version, arch, display_name, sha256, size_bytes, state, created_at)
+        VALUES (?, ?, '1.0-1', 'noarch', ?, ?, 1, ?, ?)
+        """;
+        for (String id : List.of("expired-draft",
+            "recent-draft",
+            "released-artifact",
+            "referenced-draft")) {
+            String state = "released-artifact".equals(id)
+                ? "PUBLISHED"
+                : "DRAFT";
+            String createdAt = "recent-draft".equals(id)
+                ? Instant.now().toString()
+                : "2000-01-01T00:00:00Z";
+            jdbcTemplate.update(insert,
+                id,
+                id,
+                id,
+                "a".repeat(64),
+                state,
+                createdAt);
+        }
+        jdbcTemplate.update("""
+            INSERT INTO spk_publication_events
+                (id, artifact_id, previous_state, new_state, actor, occurred_at)
+            VALUES ('retention-reference', 'referenced-draft', 'PUBLISHED', 'DRAFT', 'admin', '2000-01-01T00:00:00Z')
+            """);
+        Path archivedFile = directory.resolve("artifacts/expired-draft.spk");
+        Path indexFile = archivedFile.resolveSibling("expired-draft.spk.dsm-v1.json");
+        Files.writeString(archivedFile, "fixture");
+        Files.writeString(indexFile, "{}");
+        try {
+            mvc.perform(get(path).param("minimumAgeDays", "90")).andExpect(status().isUnauthorized());
+            mvc.perform(get(path).session(session).param("minimumAgeDays", "0")).andExpect(status().isBadRequest());
+            mvc.perform(get(path).session(session).param("minimumAgeDays", "90"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value("expired-draft"));
+            assertEquals("DRAFT",
+                jdbcTemplate.queryForObject("SELECT state FROM spk_artifacts WHERE id = 'expired-draft'",
+                    String.class));
+            Cookie csrf = csrfCookie();
+            String packagesPath = "/api/admin/packages/";
+            mvc.perform(post(packagesPath + "referenced-draft/archive")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .param("minimumAgeDays", "90")).andExpect(status().isConflict());
+            mvc.perform(post(packagesPath + "expired-draft/archive")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .param("minimumAgeDays", "90")).andExpect(status().isOk());
+            mvc.perform(get(path).session(session).param("minimumAgeDays", "90")).andExpect(jsonPath("$.data").isEmpty());
+            mvc.perform(post(packagesPath + "expired-draft/publish")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isConflict());
+            mvc.perform(post(packagesPath + "expired-draft/restore")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isOk());
+            mvc.perform(get(packagesPath + "expired-draft/publication-history").session(session)).andExpect(jsonPath("$.data.length()").value(2));
+            mvc.perform(get(path).session(session).param("minimumAgeDays", "90")).andExpect(jsonPath("$.data[0].id").value("expired-draft"));
+            String artifactPath = packagesPath + "expired-draft";
+            mvc.perform(post(artifactPath + "/archive")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .param("minimumAgeDays", "90")).andExpect(status().isOk());
+            mvc.perform(post(artifactPath + "/purge")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isConflict());
+            assertTrue(Files.exists(archivedFile));
+            jdbcTemplate.update("UPDATE spk_publication_events SET occurred_at = '2000-01-01T00:00:00Z' WHERE artifact_id = 'expired-draft'");
+            mvc.perform(post(artifactPath + "/restore")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0010009"));
+            Files.delete(indexFile);
+            Files.createDirectory(indexFile);
+            Path blockedIndex = Files.writeString(indexFile.resolve("fixture"),
+                "injected failure");
+            try {
+                mvc.perform(post(artifactPath + "/purge")
+                        .session(session)
+                        .cookie(csrf)
+                        .header("X-XSRF-TOKEN", csrf.getValue()))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.errorCode").value("0010011"));
+                assertFalse(Files.exists(archivedFile));
+                assertEquals("PURGING",
+                    jdbcTemplate.queryForObject("SELECT state FROM spk_artifacts WHERE id = 'expired-draft'",
+                        String.class));
+            } finally {
+                Files.deleteIfExists(blockedIndex);
+            }
+            for (int attempt = 0; attempt < 2; attempt++) {
+                mvc.perform(post(artifactPath + "/purge")
+                        .session(session)
+                        .cookie(csrf)
+                        .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isOk());
+            }
+            assertFalse(Files.exists(archivedFile));
+            assertFalse(Files.exists(indexFile));
+            assertEquals("PURGED",
+                jdbcTemplate.queryForObject("SELECT state FROM spk_artifacts WHERE id = 'expired-draft'",
+                    String.class));
+            mvc.perform(get(artifactPath + "/publication-history").session(session)).andExpect(jsonPath("$.data.length()").value(5));
+        } finally {
+            Files.deleteIfExists(archivedFile);
+            Files.deleteIfExists(indexFile);
+            jdbcTemplate.update("DELETE FROM spk_publication_events WHERE artifact_id IN ('referenced-draft','expired-draft')");
+            jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id IN ('expired-draft','recent-draft','released-artifact','referenced-draft')");
+        }
+    }
+
+    @Test
+    void reportsEffectiveDeploymentSettingsOnlyToAdministrators() throws Exception {
+        String path = "/api/admin/platform/settings";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).session(login()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.publicBaseUrl").value("https://spk.example"))
+            .andExpect(jsonPath("$.data.storageDirectory").value(directory.resolve("artifacts").toString()))
+            .andExpect(jsonPath("$.data.maxFileBytes").value(1073741824))
+            .andExpect(jsonPath("$.data.maxRequestBytes").value(1073741824));
+    }
+
+    @Test
+    void savesGitCredentialAndDisablesItWithoutReturningTheSecret() throws Exception {
+        String path = "/api/admin/upstream/git-credentials";
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String secret = "test-only-git-token";
+        ObjectNode draft = objectMapper
+            .createObjectNode()
+            .put("name", "Private Git fixture")
+            .put("origin", "https://Git.Example:443/")
+            .put("username", "builder")
+            .put("enabled", true)
+            .put("secret", secret);
+
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        byte[] created = mvc
+            .perform(post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.origin").value("https://git.example"))
+            .andExpect(jsonPath("$.data.secret").doesNotExist())
+            .andReturn()
+            .getResponse()
+            .getContentAsByteArray();
+
+        String id = objectMapper
+            .readTree(created)
+            .path("data")
+            .path("id")
+            .asText();
+        String query =
+            "SELECT encrypted_secret FROM upstream_git_credentials WHERE id = ?";
+        String encrypted = jdbcTemplate.queryForObject(query, String.class, id);
+        assertNotNull(encrypted);
+        assertFalse(encrypted.contains(secret));
+        String matchingRepository = "https://git.example:443/team/private.git";
+        assertTrue(secret.equals(gitCredentialService.resolve(id, matchingRepository).secret()));
+        ServiceException mismatch = assertThrows(ServiceException.class, () ->
+            gitCredentialService.resolve(id,
+                "https://git.example:8443/team/private.git"));
+        assertEquals("0030018", mismatch.getErrorCode());
+
+        String taskId = "private-git-fixture";
+        String lease = "private-git-fixture-lease";
+        jdbcTemplate.update("""
+            INSERT INTO spk_build_tasks
+                (id, project_id, repository, source, ref_name, commit_sha, image, state, queued_at, lease_id, lease_until)
+            VALUES (?, ?, ?, 'BRANCH', 'main', ?, ?, 'RUNNING', ?, ?, ?)
+            """,
+            taskId,
+            "private-git-project",
+            "https://github.com/example/private.git",
+            "a".repeat(40),
+            "sha256:" + "b".repeat(64),
+            Instant.now().toString(),
+            lease,
+            Instant.now().plusSeconds(120).toEpochMilli());
+        try {
+            ObjectNode github = draft
+                .deepCopy()
+                .put("name", "GitHub worker credential")
+                .put("origin", "https://github.com");
+            byte[] workerCredential = mvc
+                .perform(post(path)
+                        .session(session)
+                        .cookie(token)
+                        .header("X-XSRF-TOKEN", token.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(github.toString()))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsByteArray();
+            String workerCredentialId = objectMapper
+                .readTree(workerCredential)
+                .path("data")
+                .path("id")
+                .asText();
+            jdbcTemplate.update("UPDATE spk_build_tasks SET https_git_required = 1, git_credential_id = ? WHERE id = ?",
+                workerCredentialId,
+                taskId);
+            String accessPath = "/api/worker/builds/" + taskId + "/git-access";
+            mvc.perform(post(accessPath).session(session).param("leaseId", lease)).andExpect(status().isUnauthorized());
+            mvc.perform(post(accessPath)
+                    .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4)))
+                    .param("leaseId", "invalid")).andExpect(status().isConflict());
+            byte[] authorization = mvc
+                .perform(post(accessPath)
+                        .with(httpBasic("spk-worker",
+                                "0123456789abcdef".repeat(4)))
+                        .param("leaseId", lease))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsByteArray();
+            assertTrue(secret.equals(objectMapper
+                        .readTree(authorization)
+                        .path("data")
+                        .path("secret")
+                        .asText()));
+        } finally {
+            jdbcTemplate.update("UPDATE spk_build_tasks SET https_git_required = 0, git_credential_id = NULL WHERE id = ?",
+                taskId);
+            jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE id = ?",
+                taskId);
+        }
+
+        draft.remove("secret");
+        draft.put("enabled", false);
+        mvc.perform(put(path + "/" + id)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.enabled").value(false))
+            .andExpect(jsonPath("$.data.secret").doesNotExist());
+        assertEquals(encrypted,
+            jdbcTemplate.queryForObject(query, String.class, id));
+    }
+
+    @Test
+    void savesThirdPartySourceForReuseWithoutFetchingIt() throws Exception {
+        String path = "/api/admin/sources/configurations";
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String draft = """
+        {"name":"DS920+ fixture","url":"https://saved-catalog.example/repository","firmware":"7.4-90080"}
+        """;
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.replace("saved-catalog.example",
+                        "denied-catalog.example")))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0060004"));
+        MvcResult saved = mvc
+            .perform(authenticatedPost(path, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft
+                            .strip()
+                            .replace("}",
+                                ",\"token\":\"fixture-catalog-token\"}")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.token").doesNotExist())
+            .andExpect(jsonPath("$.data.firmware").value("7.4-90080"))
+            .andReturn();
+        String id = JsonPath.read(saved.getResponse().getContentAsString(),
+            "$.data.id");
+        String matrix = path + "/" + id + "/matrix";
+        mvc.perform(get(matrix).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].firmware").value("7.4-90080"));
+        String targets = """
+        [{"unique":"synology_geminilake_920+","arch":"geminilake","firmware":"7.3-81180"},
+         {"unique":"synology_geminilake_920+","arch":"geminilake","firmware":"7.2-72806"}]
+        """;
+        mvc.perform(put(matrix)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(targets))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(2));
+        mvc.perform(put(matrix)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(targets.replace("7.2-72806", "6.2-72806"))).andExpect(status().isBadRequest());
+        mvc.perform(get(matrix).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].firmware").value("7.3-81180"))
+            .andExpect(jsonPath("$.data[1].firmware").value("7.2-72806"));
+        String query =
+            "SELECT ciphertext FROM spk_external_source_tokens WHERE source_id = ?";
+        String ciphertext = jdbcTemplate.queryForObject(query,
+            String.class,
+            id);
+        assertNotNull(ciphertext);
+        assertFalse(ciphertext.contains("fixture-catalog-token"));
+        mvc.perform(put(path + "/" + id)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.replace("7.4-90080", "7.2-72806")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.id").value(id));
+        mvc.perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].url").value("https://saved-catalog.example/repository"))
+            .andExpect(jsonPath("$.data[0].firmware").value("7.2-72806"))
+            .andExpect(jsonPath("$.data[0].token").doesNotExist());
+        assertEquals(ciphertext,
+            jdbcTemplate.queryForObject(query, String.class, id));
+        mvc.perform(put(path + "/" + id)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.replace("/repository", "/different"))).andExpect(status().isOk());
+        assertEquals(0,
+            jdbcTemplate.queryForObject("SELECT count(*) FROM spk_external_source_tokens WHERE source_id = ?",
+                Integer.class,
+                id));
+        mvc.perform(authenticatedPost(path + "/missing/fetch", session, token))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.errorCode").value("0060009"));
+    }
+
+    @Test
+    void exposesOnlyWebhookDeliveryStatusToAdministrators() throws Exception {
+        String path = "/api/admin/platform/webhook";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).session(login()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.enabled").value(false))
+            .andExpect(jsonPath("$.data.deliveries.length()").value(0))
+            .andExpect(jsonPath("$.data.destination").doesNotExist())
+            .andExpect(jsonPath("$.data.token").doesNotExist());
+    }
+
+    @Test
+    void keepsRestrictedPackagesOutOfPublicPublishingAndDownloads() throws Exception {
+        byte[] bytes = spk("3.11.0-10095", "bookorbit-native");
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        MvcResult response = mvc
+            .perform(multipart("/api/admin/packages")
+                    .file(new MockMultipartFile("file",
+                            "bookorbit-private.spk",
+                            "application/octet-stream",
+                            bytes))
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.public_release_blocked").value(true))
+            .andReturn();
+        String id = JsonPath.read(response.getResponse().getContentAsString(),
+            "$.data.id");
+        String route = "/api/admin/packages/" + id;
+        try {
+            mvc.perform(authenticatedPost(route + "/approve", session, token)).andExpect(status().isOk());
+            mvc.perform(authenticatedPost(route + "/publish", session, token))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0010018"));
+            jdbcTemplate.update("UPDATE spk_artifacts SET state = 'PUBLISHED' WHERE id = ?",
+                id);
+            mvc.perform(get("/api/public/packages")).andExpect(jsonPath("$.data[?(@.package_id == 'bookorbit-native')]").isEmpty());
+            mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[?(@.package == 'bookorbit-native')]").isEmpty());
+            mvc.perform(get("/downloads/" + id + ".spk")).andExpect(status().isNotFound());
+            mvc.perform(get("/downloads/" + id + "/icon.png")).andExpect(status().isNotFound());
+            mvc.perform(get(route + "/runtime-checks/file").session(session))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(bytes));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_publication_events WHERE artifact_id = ?",
+                id);
+            jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id = ?", id);
+        }
+    }
+
+    @Test
+    void verifiesDraftBytesPrivatelyAndRecordsAnOperatorAttestation() throws Exception {
+        byte[] spk = spk("14.83-1");
+        MockHttpSession session = login();
+        Cookie csrf = csrfCookie();
+        MvcResult uploaded = mvc
+            .perform(multipart("/api/admin/packages")
+                    .file(new MockMultipartFile("file",
+                            "private-spk.spk",
+                            "application/octet-stream",
+                            spk))
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue()))
+            .andExpect(status().isOk())
+            .andReturn();
+        JsonNode artifact = objectMapper
+            .readTree(uploaded.getResponse().getContentAsByteArray())
+            .path("data");
+        String id = artifact.path("id").asText();
+        String path = "/api/admin/packages/" + id + "/runtime-checks";
+        mvc.perform(get(path + "/file")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/downloads/" + id + ".spk")).andExpect(status().isNotFound());
+        MvcResult file = mvc
+            .perform(get(path + "/file").session(session))
+            .andExpect(status().isOk())
+            .andExpect(content().bytes(spk))
+            .andReturn();
+        assertEquals("no-store", file.getResponse().getHeader("Cache-Control"));
+        mvc.perform(get(path).session(session)).andExpect(jsonPath("$.data.length()").value(0));
+        String body = """
+        {"sha256":"%s","firmware":"7.4-90080","result":"FAILED","notes":"隔离验收测试记录"}
+        """;
+        mvc.perform(authenticatedPost(path, session, csrf)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body.formatted("0".repeat(64))))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010017"));
+        mvc.perform(authenticatedPost(path, session, csrf)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body.formatted(artifact.path("sha256").asText())))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.result").value("FAILED"))
+            .andExpect(jsonPath("$.data.actor").value("admin"));
+        mvc.perform(get(path).session(session))
+            .andExpect(jsonPath("$.data.length()").value(1))
+            .andExpect(jsonPath("$.data[0].sha256").value(artifact.path("sha256").asText()));
+        mvc.perform(get("/downloads/" + id + ".spk")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void publishesDownloadsAndWithdrawsAnUploadedPackage() throws Exception {
+        MockHttpSession session = login();
+        Cookie writeToken = csrfCookie();
+        byte[] spk = spk("1.0-1");
+
+        MockHttpServletResponse uploaded = mvc
+            .perform(multipart("/api/admin/packages")
+                    .file(new MockMultipartFile("file",
+                            "demo.spk",
+                            "application/octet-stream",
+                            spk))
+                    .session(session)
+                    .cookie(writeToken)
+                    .header("X-XSRF-TOKEN", writeToken.getValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("DRAFT"))
+            .andReturn()
+            .getResponse();
+        JsonNode result = objectMapper.readTree(uploaded.getContentAsByteArray());
+        String id = result.path("data").path("id").asText();
+        String listedArtifact = "$.data[?(@.id == '" + id + "')]";
+        mvc.perform(get("/api/admin/packages").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath(listedArtifact + ".maintainer").value(contains("SPK Platform")))
+            .andExpect(jsonPath(listedArtifact + ".description").value(contains("用于群晖验收")))
+            .andExpect(jsonPath(listedArtifact + ".sources[0]").value(contains("MANUAL")))
+            .andExpect(jsonPath(listedArtifact + ".created_at").isNotEmpty());
+        Path index = directory
+            .resolve("artifacts")
+            .resolve(id + ".spk.dsm-v1.json");
+        assertFalse(Files.exists(index));
+        Files.writeString(index, "broken");
+        FileTime indexTime = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
+        Files.setLastModifiedTime(index, indexTime);
+        String compatibility = "/api/admin/packages/" + id + "/compatibility";
+        mvc.perform(get(compatibility)).andExpect(status().isUnauthorized());
+        mvc.perform(get(compatibility).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.minimumDsm").value("7.0-40000"))
+            .andExpect(jsonPath("$.data.maintainer").value("SPK Platform"))
+            .andExpect(jsonPath("$.data.description").value("用于群晖验收"));
+        assertEquals(indexTime, Files.getLastModifiedTime(index));
+        mvc.perform(get("/api/admin/packages").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath(listedArtifact + ".description").value(contains("用于群晖验收")));
+        assertEquals("broken", Files.readString(index));
+        String category = "/api/admin/packages/" + id + "/category";
+        mvc.perform(put(category)
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())
+                .param("category", "  系统工具  ")).andExpect(status().isOk());
+        mvc.perform(get("/api/public/packages")).andExpect(jsonPath("$.data").isEmpty());
+        String download = "/downloads/" + id + ".spk";
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
+        mvc.perform(get(download)).andExpect(status().isNotFound());
+        mvc.perform(get("/downloads/" + id + "/icon.png")).andExpect(status().isNotFound());
+
+        String adminArtifact = "/api/admin/packages/" + id;
+        mvc.perform(post(adminArtifact + "/publish")
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue()))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010013"));
+        Path reviewFile = directory.resolve("artifacts").resolve(id + ".spk");
+        byte[] modified = spk.clone();
+        modified[modified.length - 1] ^= 1;
+        try {
+            Files.write(reviewFile, modified);
+            mvc.perform(post(adminArtifact + "/approve")
+                    .session(session)
+                    .cookie(writeToken)
+                    .header("X-XSRF-TOKEN", writeToken.getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0010014"));
+            Files.delete(reviewFile);
+            mvc.perform(post(adminArtifact + "/approve")
+                    .session(session)
+                    .cookie(writeToken)
+                    .header("X-XSRF-TOKEN", writeToken.getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0010014"));
+        } finally {
+            Files.write(reviewFile, spk);
+        }
+        mvc.perform(post(adminArtifact + "/approve")
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isOk());
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
+        try {
+            Files.write(reviewFile, modified);
+            mvc.perform(post(adminArtifact + "/publish")
+                    .session(session)
+                    .cookie(writeToken)
+                    .header("X-XSRF-TOKEN", writeToken.getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0010014"));
+            mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
+        } finally {
+            Files.write(reviewFile, spk);
+        }
+        mvc.perform(post("/api/admin/packages/" + id + "/publish")
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isOk());
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].link").value("https://spk.example" + download));
+        String compatibleCatalog = "/api/public/packages/ds920-plus";
+        mvc.perform(get(compatibleCatalog))
+            .andExpect(jsonPath("$.data[0].id").value(id))
+            .andExpect(jsonPath("$.data[0].category").value("系统工具"));
+        mvc.perform(get("/api/public/packages")).andExpect(jsonPath("$.data[0].category").value("系统工具"));
+        mvc.perform(put(category)
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())
+                .param("category", "")).andExpect(status().isOk());
+        mvc.perform(get("/api/public/packages")).andExpect(jsonPath("$.data[0].category").isEmpty());
+        mvc.perform(get(compatibleCatalog).param("firmware", "7.2-72806")).andExpect(jsonPath("$.data[0].id").value(id));
+        mvc.perform(get(compatibleCatalog).param("firmware", "7.0-39999")).andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(get(compatibleCatalog).param("firmware", "invalid")).andExpect(status().isBadRequest());
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].thumbnail[0]").value("https://spk.example/downloads/" + id + "/icon.png"));
+        mvc.perform(dsmQuery().param("language", "CHS"))
+            .andExpect(jsonPath("$.packages[0].dname").value("验收套件"))
+            .andExpect(jsonPath("$.packages[0].desc").value("用于群晖验收"));
+        mvc.perform(dsmQuery().param("language", "jpn"))
+            .andExpect(jsonPath("$.packages[0].dname").value("Acceptance"))
+            .andExpect(jsonPath("$.packages[0].desc").value("Install verification"));
+        mvc.perform(post("/repository")
+                .servletPath("/repository")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .formField("unique", "synology_geminilake_920+")
+                .formField("arch", "geminilake")
+                .formField("major", "7")
+                .formField("minor", "4")
+                .formField("build", "90080"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.packages[0].version").value("1.0-1"));
+        mvc.perform(dsmQuery())
+            .andExpect(jsonPath("$.packages[0].maintainer").value("SPK Platform"))
+            .andExpect(jsonPath("$.packages[0].changelog").value("Updated &lt;metadata&gt;"))
+            .andExpect(jsonPath("$.packages[0].qinst").value(true))
+            .andExpect(jsonPath("$.packages[0].start").value(false))
+            .andExpect(jsonPath("$.packages[0].silent_upgrade").value(false));
+        ObjectNode oldIndex = (ObjectNode) objectMapper.readTree(index.toFile());
+        oldIndex.remove("iconAvailable");
+        objectMapper.writeValue(index.toFile(), oldIndex);
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].thumbnail[0]").value("https://spk.example/downloads/" + id + "/icon.png"));
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].package").value("demo"));
+        mvc.perform(get(download))
+            .andExpect(status().isOk())
+            .andExpect(content().bytes(spk));
+        mvc.perform(get("/downloads/" + id + "/icon.png"))
+            .andExpect(status().isOk())
+            .andExpect(content().contentType(MediaType.IMAGE_PNG))
+            .andExpect(content().bytes(ICON));
+        mvc.perform(get(download).header("Range", "bytes=0-15")).andExpect(status().isPartialContent());
+        mvc.perform(get(download).header("Range", "bytes=16-31")).andExpect(status().isPartialContent());
+        mvc.perform(get(download).header("Range", "bytes=" + spk.length + "-")).andExpect(status().isRequestedRangeNotSatisfiable());
+        mvc.perform(head(download)).andExpect(status().isOk());
+        String statistics =
+            "/api/admin/packages/" + id + "/download-statistics";
+        mvc.perform(get(statistics)).andExpect(status().isUnauthorized());
+        mvc.perform(get(statistics).session(session)).andExpect(jsonPath("$.data.count").value(2));
+
+        MockHttpServletResponse updateUpload = mvc
+            .perform(multipart("/api/admin/packages")
+                    .file(new MockMultipartFile("file",
+                            "demo-update.spk",
+                            "application/octet-stream",
+                            spk("1.0-98")))
+                    .session(session)
+                    .cookie(writeToken)
+                    .header("X-XSRF-TOKEN", writeToken.getValue()))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse();
+        String updateId = objectMapper
+            .readTree(updateUpload.getContentAsByteArray())
+            .path("data")
+            .path("id")
+            .asText();
+        String updatePath = "/api/admin/packages/" + updateId;
+        mvc.perform(authenticatedPost(updatePath + "/approve", session, writeToken)).andExpect(status().isOk());
+        mvc.perform(authenticatedPost(updatePath + "/publish", session, writeToken)).andExpect(status().isOk());
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-98"));
+        String offer = "/api/admin/repository/ds920-plus/demo/offered-version";
+        mvc.perform(get(offer)).andExpect(status().isUnauthorized());
+        mvc.perform(get(offer).session(session))
+            .andExpect(jsonPath("$.data.configured").value(true))
+            .andExpect(jsonPath("$.data.version").value("1.0-98"));
+        mvc.perform(authenticatedPost(adminArtifact + "/unlist", session, writeToken)).andExpect(status().isOk());
+        String rollback = "/api/admin/repository/ds920-plus/demo/rollback";
+        mvc.perform(authenticatedPost(rollback, session, writeToken)
+                .param("artifactId", id)
+                .param("expectedVersion", "1.0-97"))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010019"));
+        mvc.perform(get(offer).session(session)).andExpect(jsonPath("$.data.automaticPublicationPaused").value(false));
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-98"));
+        mvc.perform(authenticatedPost(rollback, session, writeToken)
+                .param("artifactId", id)
+                .param("expectedVersion", "1.0-98"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.version").value("1.0-1"))
+            .andExpect(jsonPath("$.data.automaticPublicationPaused").value(true));
+        mvc.perform(get(offer).session(session))
+            .andExpect(jsonPath("$.data.version").value("1.0-1"))
+            .andExpect(jsonPath("$.data.automaticPublicationPaused").value(true));
+        mvc.perform(dsmQuery())
+            .andExpect(jsonPath("$.packages[0].version").value("1.0-1"))
+            .andExpect(jsonPath("$.packages[0].link").value("https://spk.example" + download));
+        mvc.perform(get("/downloads/" + updateId + ".spk")).andExpect(status().isNotFound());
+        mvc.perform(get(download))
+            .andExpect(status().isOk())
+            .andExpect(content().bytes(spk));
+
+        jdbcTemplate.update("UPDATE spk_artifacts SET state='APPROVED' WHERE id=?",
+            updateId);
+        String digest = jdbcTemplate.queryForObject("SELECT sha256 FROM spk_artifacts WHERE id=?",
+            String.class,
+            updateId);
+        mvc.perform(authenticatedPost(updatePath + "/runtime-checks",
+                session,
+                writeToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"sha256":"%s","firmware":"7.4-90080","result":"PASSED","notes":"回退暂停流程测试"}
+                    """.formatted(digest))).andExpect(status().isOk());
+        assertFalse(packageStore.publishVerified(updateId,
+                "7.4-90080",
+                "upstream-build-sync",
+                () -> true));
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-1"));
+        String resume =
+            "/api/admin/repository/ds920-plus/demo/resume-auto-publication";
+        mvc.perform(post(resume)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isUnauthorized());
+        mvc.perform(post(resume).session(session)).andExpect(status().isForbidden());
+        assertTrue(packageStore.automaticPublicationPaused("demo"));
+        mvc.perform(authenticatedPost(resume, session, writeToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.automaticPublicationPaused").value(false));
+        assertTrue(packageStore.publishVerified(updateId,
+                "7.4-90080",
+                "upstream-build-sync",
+                () -> true));
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-98"));
+        mvc.perform(authenticatedPost(updatePath + "/unlist", session, writeToken)).andExpect(status().isOk());
+
+        mvc.perform(post(adminArtifact + "/unlist")
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isOk());
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
+        mvc.perform(get(download)).andExpect(status().isNotFound());
+        try {
+            Files.delete(reviewFile);
+            mvc.perform(post(adminArtifact + "/publish")
+                    .session(session)
+                    .cookie(writeToken)
+                    .header("X-XSRF-TOKEN", writeToken.getValue()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0010014"));
+            mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
+            mvc.perform(get(download)).andExpect(status().isNotFound());
+        } finally {
+            Files.write(reviewFile, spk);
+        }
+        mvc.perform(post(adminArtifact + "/publish")
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isOk());
+        mvc.perform(post("/api/admin/packages/" + id + "/withdraw")
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isOk());
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages").isEmpty());
+        mvc.perform(get(download)).andExpect(status().isNotFound());
+        mvc.perform(get("/downloads/" + id + "/icon.png")).andExpect(status().isNotFound());
+        String history = "/api/admin/packages/" + id + "/publication-history";
+        mvc.perform(get(history)).andExpect(status().isUnauthorized());
+        mvc.perform(get(history).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(7))
+            .andExpect(jsonPath("$.data[0].newState").value("WITHDRAWN"))
+            .andExpect(jsonPath("$.data[1].actor").value("admin"));
+        assertEquals("admin",
+            jdbcTemplate.queryForObject("SELECT actor FROM spk_publication_events WHERE artifact_id = ? AND previous_state = 'APPROVED' AND new_state = 'PUBLISHED'",
+                String.class,
+                id));
+        assertEquals(1,
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_publication_events WHERE artifact_id = ? AND previous_state = 'PUBLISHED' AND new_state = 'WITHDRAWN'",
+                Integer.class,
+                id));
+    }
+
+    @Test
+    void savesAndUpdatesProjectConfigurationForAuthenticatedAdministrator() throws Exception {
+        String path = "/api/admin/upstream/projects";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path + "/schedule-status")).andExpect(status().isUnauthorized());
+        MockHttpSession session = login();
+        mvc.perform(get(path + "/schedule-status").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.enabled").value(false))
+            .andExpect(jsonPath("$.data.cron").doesNotExist())
+            .andExpect(jsonPath("$.data.zone").value("UTC"));
+        Cookie token = csrfCookie();
+        mvc.perform(post(path + "/missing/candidate")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.errorCode").value("0030006"));
+        String original = """
+        {"name":"BookOrbit","repository":"https://github.com/MorningTider/bookorbit",
+        "source":"FALLBACK","refName":"v1","fallbackBranch":"codex/bookorbit-custom","releaseAssetSuffix":".spk"}
+        """;
+        MockHttpServletResponse created = mvc
+            .perform(post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(original))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.fallbackBranch").value("codex/bookorbit-custom"))
+            .andExpect(jsonPath("$.data.releaseAssetSuffix").value(".spk"))
+            .andExpect(jsonPath("$.data.deploymentPolicy").value("NATIVE_PREFERRED"))
+            .andReturn()
+            .getResponse();
+        String id = objectMapper
+            .readTree(created.getContentAsByteArray())
+            .path("data")
+            .path("id")
+            .asText();
+        String schedule = path + "/" + id + "/schedule";
+        mvc.perform(get(schedule).session(session)).andExpect(jsonPath("$.data.intervalMinutes").value(0));
+        mvc.perform(put(schedule)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .param("intervalMinutes", "30"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.intervalMinutes").value(30));
+        assertTrue(upstreamScheduleService.claim(id, 1000));
+        mvc.perform(get(schedule).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.nextCheckAt").value(1801000));
+        assertFalse(upstreamScheduleService.claim(id, 1800999));
+        assertTrue(upstreamScheduleService.claim(id, 1801000));
+        mvc.perform(put(schedule)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .param("intervalMinutes", "10081")).andExpect(status().isBadRequest());
+        mvc.perform(put(schedule)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .param("intervalMinutes", "0")).andExpect(jsonPath("$.data.intervalMinutes").value(0));
+        assertTrue(upstreamScheduleService.claim(id, 1801000));
+        checkSavedCandidate(path + "/" + id + "/candidate", session);
+        enqueueBuild(id, session, token);
+        saveAndApprovePipeline(id, session, token);
+        ObjectNode updated = (ObjectNode) objectMapper.readTree(original);
+        updated.put("source", "RELEASE");
+        updated.put("deploymentPolicy", "NATIVE_ONLY");
+        mvc.perform(put(path + "/" + id)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(updated.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.refName").value(""))
+            .andExpect(jsonPath("$.data.deploymentPolicy").value("NATIVE_ONLY"));
+        mvc.perform(get(path + "/" + id + "/candidate").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].id").value(id))
+            .andExpect(jsonPath("$.data[0].source").value("RELEASE"));
+        importSavedAsset(path + "/" + id + "/import", session);
+        updated.put("includePrereleases", true);
+        updated.put("releaseTagPrefix", "server-");
+        mvc.perform(put(path + "/" + id)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(updated.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.includePrereleases").value(true))
+            .andExpect(jsonPath("$.data.releaseTagPrefix").value("server-"));
+        mvc.perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].includePrereleases").value(true))
+            .andExpect(jsonPath("$.data[0].releaseTagPrefix").value("server-"));
+        mvc.perform(get(path + "/" + id + "/candidate").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    private void verifiesDefaultVersionRetryConflict(String task,
+        MockHttpSession session,
+        Cookie token) throws Exception {
+        String builds = "/api/admin/builds";
+        ObjectNode inferred = (ObjectNode) objectMapper.readTree(task);
+        inferred.remove("packageVersion");
+        MvcResult inferredTask = mvc
+            .perform(authenticatedPost(builds, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(inferred.toString()))
+            .andExpect(status().isOk())
+            .andReturn();
+        String id = JsonPath.read(inferredTask.getResponse().getContentAsString(),
+            "$.data.id");
+        String inferredPath = builds + "/" + id;
+        mvc.perform(authenticatedPost(inferredPath + "/cancel", session, token)).andExpect(jsonPath("$.data.state").value("CANCELLED"));
+
+        ObjectNode explicit = inferred
+            .deepCopy()
+            .put("packageVersion", "1.0-1");
+        MvcResult occupyingTask = mvc
+            .perform(authenticatedPost(builds, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(explicit.toString()))
+            .andExpect(status().isOk())
+            .andReturn();
+        String occupyingId = JsonPath.read(occupyingTask.getResponse().getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(inferredPath + "/retry", session, token))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040014"));
+
+        mvc.perform(authenticatedPost(builds + "/" + occupyingId + "/cancel",
+                session,
+                token)).andExpect(jsonPath("$.data.state").value("CANCELLED"));
+        mvc.perform(authenticatedPost(inferredPath + "/retry", session, token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("QUEUED"));
+        mvc.perform(authenticatedPost(inferredPath + "/cancel", session, token)).andExpect(jsonPath("$.data.state").value("CANCELLED"));
+    }
+
+    private MockHttpServletRequestBuilder authenticatedPost(String path,
+        MockHttpSession session,
+        Cookie token) {
+        return post(path)
+            .session(session)
+            .cookie(token)
+            .header("X-XSRF-TOKEN", token.getValue());
+    }
+
+    private void saveAndApprovePipeline(String projectId,
+        MockHttpSession session,
+        Cookie token) throws Exception {
+        String path = "/api/admin/builds/projects/" + projectId + "/pipelines";
+        String request = """
+        {"template":"python","image":"sha256:%s","workDirectory":".",
+         "artifactPath":"dist","packageInfo":"package=\\\"demo\\\"\\nversion=\\\"1.0-1\\\"\\narch=\\\"geminilake\\\"\\nos_min_ver=\\\"7.0-40000\\\"\\ndescription=\\\"Fixture\\\"\\nmaintainer=\\\"Acceptance\\\"","serviceScript":"#!/bin/sh","preUpgrade":"#!/bin/sh\\nexit 0"}
+        """.formatted("a".repeat(64));
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(request.replace("{\"template\"",
+                        "{\"schemaVersion\":999,\"template\"")))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040009"));
+        mvc.perform(post(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(request.replace("geminilake", "armv8")))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040009"));
+        mvc.perform(post(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(request.replace("7.0-40000", "7.0-39999")))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040013"));
+        MvcResult created = mvc
+            .perform(post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(request))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.approvedBy").isEmpty())
+            .andExpect(jsonPath("$.data.schemaVersion").value(1))
+            .andReturn();
+        String revision = JsonPath.read(created.getResponse().getContentAsString(),
+            "$.data.id");
+        String task = """
+        {"projectId":"%s","commitSha":"0123456789abcdef0123456789abcdef01234567",
+         "pipelineRevisionId":"%s","packageVersion":"1.0-2"}
+        """.formatted(projectId, revision);
+        mvc.perform(post("/api/admin/builds")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(task))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040011"));
+        mvc.perform(post(path + "/" + revision + "/approve")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.approvedBy").value("admin"));
+        MvcResult enqueued = mvc
+            .perform(post("/api/admin/builds")
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(task))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.pipelineRevisionId").value(revision))
+            .andExpect(jsonPath("$.data.image").value("sha256:" + "a".repeat(64)))
+            .andReturn();
+        String enqueuedId = JsonPath.read(enqueued.getResponse().getContentAsString(),
+            "$.data.id");
+        verifiesDefaultVersionRetryConflict(task, session, token);
+        for (String action : List.of("cancel", "retry")) {
+            mvc.perform(post("/api/admin/builds/" + enqueuedId + "/" + action)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.pipelineRevisionId").value(revision))
+                .andExpect(jsonPath("$.data.packageVersion").value("1.0-2"));
+        }
+        mvc.perform(post("/api/worker/builds/claim").with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(post("/api/worker/builds/claim")
+                .param("platformPipeline", "true")
+                .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(post("/api/worker/builds/claim")
+                .param("platformPipeline", "true")
+                .param("spkVersionOverride", "true")
+                .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isEmpty());
+        MvcResult claimed = mvc
+            .perform(post("/api/worker/builds/claim")
+                    .param("platformPipeline", "true")
+                    .param("spkVersionOverride", "true")
+                    .param("upgradeHooks", "true")
+                    .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.pipelineRevisionId").value(revision))
+            .andExpect(jsonPath("$.data.pipeline.id").value(revision))
+            .andExpect(jsonPath("$.data.pipeline.schemaVersion").value(1))
+            .andExpect(jsonPath("$.data.pipeline.artifactPath").value("dist"))
+            .andExpect(jsonPath("$.data.pipeline.preUpgrade").value("#!/bin/sh\nexit 0"))
+            .andExpect(jsonPath("$.data.packageVersion").value("1.0-2"))
+            .andExpect(jsonPath("$.data.pipeline.approvedBy").value("admin"))
+            .andReturn();
+        String claimBody = claimed.getResponse().getContentAsString();
+        String taskId = JsonPath.read(claimBody, "$.data.task.id");
+        String leaseId = JsonPath.read(claimBody, "$.data.leaseId");
+        String finish = "/api/worker/builds/" + taskId + "/finish";
+        mvc.perform(multipart(finish)
+                .file(new MockMultipartFile("file",
+                        "wrong.spk",
+                        "application/octet-stream",
+                        spk("1.0-91")))
+                .param("leaseId", leaseId)
+                .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010015"));
+        assertEquals(0,
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_artifacts WHERE version = '1.0-91'",
+                Integer.class));
+        MvcResult finished = mvc
+            .perform(multipart(finish)
+                    .file(new MockMultipartFile("file",
+                            "correct.spk",
+                            "application/octet-stream",
+                            spk("1.0-2")))
+                    .param("leaseId", leaseId)
+                    .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("SUCCEEDED"))
+            .andReturn();
+        String artifactId = JsonPath.read(finished.getResponse().getContentAsString(),
+            "$.data.artifactId");
+        assertArtifactListMetadata(session, artifactId, "BUILD");
+        mvc.perform(get("/api/admin/builds/artifacts/" + artifactId).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].pipelineRevisionId").value(revision))
+            .andExpect(jsonPath("$.data[0].packageVersion").value("1.0-2"));
+        mvc.perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].id").value(revision))
+            .andExpect(jsonPath("$.data[0].template").value("python"))
+            .andExpect(jsonPath("$.data[0].approvedBy").value("admin"));
+
+        ObjectNode staged = (ObjectNode) objectMapper.readTree(request);
+        staged.put("schemaVersion", 2);
+        ObjectNode stage = staged.putArray("stages").addObject();
+        stage.put("name", "准备 Maven 依赖");
+        stage.put("image", "sha256:" + "a".repeat(64));
+        stage.put("workDirectory", ".");
+        stage.put("artifactPath", "prepared");
+        stage.put("command", "mkdir -p prepared");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(staged.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.stages[0].name").value("准备 Maven 依赖"));
+
+        stage.put("name", "准备\n伪造日志");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(staged.toString()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040009"));
+    }
+
+    private void enqueueBuild(String projectId,
+        MockHttpSession session,
+        Cookie token) throws Exception {
+        String path = "/api/admin/builds";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        String image = "sha256:" + "a".repeat(64);
+        String request = """
+        {"projectId":"%s","commitSha":"%s","image":"%s"}
+        """.formatted(projectId, commit, image);
+        String firstId = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            MvcResult result = mvc
+                .perform(post(path)
+                        .session(session)
+                        .cookie(token)
+                        .header("X-XSRF-TOKEN", token.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(request))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.commitSha").value(commit))
+                .andExpect(jsonPath("$.data.repository").value("https://github.com/MorningTider/bookorbit"))
+                .andExpect(jsonPath("$.data.state").value("QUEUED"))
+                .andReturn();
+            String id = JsonPath.read(result.getResponse().getContentAsString(),
+                "$.data.id");
+            if (firstId == null) {
+                firstId = id;
+            } else {
+                assertEquals(firstId, id);
+            }
+        }
+        mvc.perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(1));
+        mvc.perform(post(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(request.replace(commit, "b".repeat(40))))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040002"));
+        String workerPath = "/api/worker/builds";
+        String workerPassword = "0123456789abcdef".repeat(4);
+        mvc.perform(post(workerPath + "/claim").session(session)).andExpect(status().isUnauthorized());
+        mvc.perform(post(workerPath + "/claim").with(httpBasic("admin", "local-test-password"))).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).with(httpBasic("spk-worker", workerPassword))).andExpect(status().isUnauthorized());
+        MvcResult claimed = mvc
+            .perform(post(workerPath + "/claim")
+                    .param("heartbeat", "true")
+                    .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.id").value(firstId))
+            .andExpect(jsonPath("$.data.task.state").value("RUNNING"))
+            .andReturn();
+        String leaseId = JsonPath.read(claimed.getResponse().getContentAsString(),
+            "$.data.leaseId");
+        mvc.perform(post(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(request.replace(image, "sha256:" + "c".repeat(64)))).andExpect(status().isOk());
+        mvc.perform(post(workerPath + "/claim").with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isEmpty());
+        String heartbeat = workerPath + "/" + firstId + "/heartbeat";
+        mvc.perform(post(heartbeat).param("leaseId", leaseId).session(session)).andExpect(status().isUnauthorized());
+        mvc.perform(post(heartbeat)
+                .param("leaseId", "invalid")
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isConflict());
+        long hardUntil = Instant.now().toEpochMilli() + 45000;
+        jdbcTemplate.update("UPDATE spk_build_heartbeats SET hard_until = ? WHERE task_id = ?",
+            hardUntil,
+            firstId);
+        mvc.perform(post(heartbeat)
+                .param("leaseId", leaseId)
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isOk());
+        assertEquals(hardUntil,
+            jdbcTemplate.queryForObject("SELECT lease_until FROM spk_build_tasks WHERE id = ?",
+                Long.class,
+                firstId));
+        assertNotNull(jdbcTemplate.queryForObject("SELECT heartbeat_at FROM spk_build_heartbeats WHERE task_id = ?",
+                Long.class,
+                firstId));
+        String finish = workerPath + "/" + firstId + "/finish";
+        mvc.perform(post(finish)
+                .param("leaseId", "invalid")
+                .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040003"));
+        mvc.perform(post(finish)
+                .param("leaseId", leaseId)
+                .param("recipeSha256", "invalid")
+                .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040007"));
+        mvc.perform(post(finish)
+                .param("leaseId", leaseId)
+                .param("phaseTrace", "claimed:4", "fetch-source:3")
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isBadRequest());
+        mvc.perform(multipart(finish)
+                .file(new MockMultipartFile("file",
+                        "build.spk",
+                        "application/octet-stream",
+                        spk("9.0-1")))
+                .param("leaseId", leaseId)
+                .param("actualImageId", "sha256:" + "0".repeat(64))
+                .param("actualImagePlatform", "linux/amd64")
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isBadRequest());
+        String recipeDigest = "b".repeat(64);
+        MvcResult finished = mvc
+            .perform(multipart(finish)
+                    .file(new MockMultipartFile("file",
+                            "build.spk",
+                            "application/octet-stream",
+                            spk("9.0-1")))
+                    .file(new MockMultipartFile("buildLog",
+                            "build.log",
+                            "text/plain",
+                            "fixture build output\n".getBytes(StandardCharsets.UTF_8)))
+                    .param("leaseId", leaseId)
+                    .param("recipeSha256", recipeDigest)
+                    .param("actualImageId", image)
+                    .param("actualImagePlatform", "linux/amd64")
+                    .param("phaseTrace",
+                        "claimed:0",
+                        "fetch-source:3",
+                        "build-spk:50",
+                        "assemble-spk:85",
+                        "validate-spk:100",
+                        "upload-spk:110")
+                    .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("SUCCEEDED"))
+            .andExpect(jsonPath("$.data.artifactId").isNotEmpty())
+            .andReturn();
+        String artifactId = JsonPath.read(finished.getResponse().getContentAsString(),
+            "$.data.artifactId");
+        mvc.perform(post(heartbeat)
+                .param("leaseId", leaseId)
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isConflict());
+        String tracePath = path + "/" + firstId + "/phases";
+        mvc.perform(get(tracePath)).andExpect(status().isUnauthorized());
+        MvcResult trace = mvc
+            .perform(get(tracePath).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[*].stage").value(contains("claimed",
+                        "fetch-source",
+                        "build-spk",
+                        "assemble-spk",
+                        "validate-spk",
+                        "upload-spk")))
+            .andExpect(jsonPath("$.data[5].elapsedMillis").value(110))
+            .andExpect(jsonPath("$.data[0].leaseId").doesNotExist())
+            .andReturn();
+        String attemptId = JsonPath.read(trace.getResponse().getContentAsString(),
+            "$.data[0].attemptId");
+        String logsPath = path + "/" + firstId + "/logs";
+        mvc.perform(get(logsPath)).andExpect(status().isUnauthorized());
+        mvc.perform(get(logsPath).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(1))
+            .andExpect(jsonPath("$.data[0].attemptId").value(attemptId))
+            .andExpect(jsonPath("$.data[0].output").value("fixture build output\n"));
+        String origins = path + "/artifacts/" + artifactId;
+        mvc.perform(get(origins)).andExpect(status().isUnauthorized());
+        mvc.perform(get(origins).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(1))
+            .andExpect(jsonPath("$.data[0].id").value(firstId))
+            .andExpect(jsonPath("$.data[0].commitSha").value(commit))
+            .andExpect(jsonPath("$.data[0].image").value(image))
+            .andExpect(jsonPath("$.data[0].actualImageId").value(image))
+            .andExpect(jsonPath("$.data[0].actualImagePlatform").value("linux/amd64"))
+            .andExpect(jsonPath("$.data[0].recipeSha256").value(recipeDigest));
+        mvc.perform(post(path + "/" + firstId + "/retry")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())).andExpect(status().isConflict());
+        MvcResult failedClaim = mvc
+            .perform(post(workerPath + "/claim").with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isOk())
+            .andReturn();
+        String failedId = JsonPath.read(failedClaim.getResponse().getContentAsString(),
+            "$.data.task.id");
+        String failedLease = JsonPath.read(failedClaim.getResponse().getContentAsString(),
+            "$.data.leaseId");
+        mvc.perform(post(path + "/" + failedId + "/cancel")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040006"));
+        String failedFinish = workerPath + "/" + failedId + "/finish";
+        mvc.perform(multipart(failedFinish)
+                .file(new MockMultipartFile("file",
+                        "invalid.spk",
+                        "application/octet-stream",
+                        new byte[] { 42 }))
+                .param("leaseId", failedLease)
+                .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0010001"));
+        mvc.perform(post(failedFinish)
+                .param("leaseId", failedLease)
+                .param("failureStage", "unexpected-stage")
+                .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040008"));
+        mvc.perform(post(failedFinish)
+                .param("leaseId", failedLease)
+                .param("failureStage", "assemble-spk")
+                .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("FAILED"));
+        String failureStagePath =
+            "$.data[?(@.id == '" + failedId + "')].failureStage";
+        MvcResult failedTasks = mvc
+            .perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andReturn();
+        assertEquals(List.of("assemble-spk"),
+            JsonPath.read(failedTasks.getResponse().getContentAsString(),
+                failureStagePath));
+        mvc.perform(post(path + "/" + failedId + "/retry")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("QUEUED"))
+            .andExpect(jsonPath("$.data.commitSha").value(commit));
+        mvc.perform(post(failedFinish)
+                .param("leaseId", failedLease)
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isConflict());
+        MvcResult claimedRetry = mvc
+            .perform(post(workerPath + "/claim").with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.id").value(failedId))
+            .andReturn();
+        String retryLease = JsonPath.read(claimedRetry.getResponse().getContentAsString(),
+            "$.data.leaseId");
+        mvc.perform(post(failedFinish)
+                .param("leaseId", retryLease)
+                .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("FAILED"));
+        MvcResult legacyWorkerTasks = mvc
+            .perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andReturn();
+        List<String> stageAfterRetry = JsonPath.read(legacyWorkerTasks.getResponse().getContentAsString(),
+            failureStagePath);
+        assertEquals(1, stageAfterRetry.size());
+        assertEquals(null, stageAfterRetry.getFirst());
+        mvc.perform(post(path + "/" + failedId + "/retry")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())).andExpect(status().isOk());
+        mvc.perform(post(workerPath + "/claim").with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.id").value(failedId));
+        assertEquals(1,
+            jdbcTemplate.update("UPDATE spk_build_tasks SET lease_until = 0 WHERE id = ?",
+                failedId));
+        MvcResult expiredTasks = mvc
+            .perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andReturn();
+        assertEquals(List.of("TIMED_OUT"),
+            JsonPath.read(expiredTasks.getResponse().getContentAsString(),
+                "$.data[?(@.id == '" + failedId + "')].state"));
+        mvc.perform(post(path + "/" + failedId + "/retry")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("QUEUED"));
+        mvc.perform(post(path + "/" + failedId + "/cancel")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("CANCELLED"));
+        mvc.perform(post(workerPath + "/claim").with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isEmpty());
+    }
+
+    @Test
+    void showsAiConfigurationWithoutExposingCredentialReference() throws Exception {
+        String path = "/api/admin/ai/providers";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        MockHttpSession session = login();
+        Cookie credentialToken = csrfCookie();
+        mvc.perform(put(path + "/{name}", "Test Provider")
+                .session(session)
+                .cookie(credentialToken)
+                .header("X-XSRF-TOKEN", credentialToken.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"baseUrl":"https://models.example","model":"fixture-model","timeoutSeconds":10,"enabled":true}
+                    """)).andExpect(status().isOk());
+        mvc.perform(get(path).session(login()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].name").value("Test Provider"))
+            .andExpect(jsonPath("$.data[0].model").value("fixture-model"))
+            .andExpect(jsonPath("$.data[0].credentialConfigured").value(false))
+            .andExpect(jsonPath("$.data[0].apiKeyEnv").doesNotExist());
+        Cookie token = csrfCookie();
+        mvc.perform(post(path + "/{name}/check", "Test Provider")
+                .session(login())
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0050003"));
+        mvc.perform(put(path + "/{name}", "Test Provider")
+                .session(session)
+                .cookie(credentialToken)
+                .header("X-XSRF-TOKEN", credentialToken.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"baseUrl":"https://models.example","model":"fixture-model","timeoutSeconds":10,
+                     "enabled":true,"apiKey":"fixture-credential"}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.credentialConfigured").value(true))
+            .andExpect(jsonPath("$.data.apiKey").doesNotExist());
+        String encrypted = aiProviderMapper
+            .selectById("Test Provider")
+            .getEncryptedKey();
+        assertNotNull(encrypted);
+        assertEquals(false, encrypted.contains("fixture-credential"));
+        String edit = """
+        {"baseUrl":"https://models.example","model":"updated-model","timeoutSeconds":15,"enabled":false}
+        """;
+        mvc.perform(put(path + "/{name}", "Test Provider")
+                .session(session)
+                .cookie(credentialToken)
+                .header("X-XSRF-TOKEN", credentialToken.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(edit.replace("models.example", "other.example")))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0050007"));
+        mvc.perform(put(path + "/{name}", "Test Provider")
+                .session(session)
+                .cookie(credentialToken)
+                .header("X-XSRF-TOKEN", credentialToken.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(edit))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.enabled").value(false))
+            .andExpect(jsonPath("$.data.model").value("updated-model"))
+            .andExpect(jsonPath("$.data.credentialConfigured").value(true));
+        assertEquals(encrypted,
+            aiProviderMapper.selectById("Test Provider").getEncryptedKey());
+        mvc.perform(post(path + "/{name}/check", "Test Provider")
+                .session(session)
+                .cookie(credentialToken)
+                .header("X-XSRF-TOKEN", credentialToken.getValue()))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0050006"));
+    }
+
+    @Test
+    void rejectsStaleAiProviderUpdatesAfterAnotherSave() {
+        AiProviderDo previous = new AiProviderDo();
+        previous.setName("Z Concurrency Fixture");
+        previous.setBaseUrl("https://models.example");
+        previous.setModel("initial");
+        previous.setTimeoutSeconds(10);
+        previous.setEnabled(true);
+        aiProviderMapper.insert(previous);
+
+        AiProviderDo attempted = aiProviderMapper.selectById(previous.getName());
+        attempted.setBaseUrl("https://other.example");
+        AiProviderDo updated = aiProviderMapper.selectById(previous.getName());
+        updated.setEncryptedKey("ciphertext-fixture");
+        aiProviderMapper.updateById(updated);
+
+        ServiceException conflict = assertThrows(ServiceException.class, () ->
+            ReflectionTestUtils.invokeMethod(aiProviderService,
+                "updateProvider",
+                previous,
+                attempted));
+        assertEquals("0050008", conflict.getErrorCode());
+        AiProviderDo stored = aiProviderMapper.selectById(previous.getName());
+        assertEquals("https://models.example", stored.getBaseUrl());
+        assertEquals("ciphertext-fixture", stored.getEncryptedKey());
+    }
+
+    @Test
+    void changesPersistedAdminPasswordAndEndsCurrentSession() throws Exception {
+        String username = "password-fixture";
+        String previousPassword = "previous-test-password";
+        String newPassword = "replacement-test-password";
+        AdminAccountDo account = new AdminAccountDo();
+        account.setUsername(username);
+        account.setPasswordHash(PasswordEncoderFactories.createDelegatingPasswordEncoder().encode(previousPassword));
+        adminAccountMapper.insert(account);
+        MockHttpSession session = (MockHttpSession) mvc
+            .perform(adminLogin(username, previousPassword))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getRequest()
+            .getSession(false);
+        assertNotNull(session);
+        Cookie token = csrfCookie();
+        mvc.perform(post("/api/admin/password")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"currentPassword":"previous-test-password","newPassword":"replacement-test-password"}
+                    """)).andExpect(status().isOk());
+        assertEquals(true, session.isInvalid());
+        mvc.perform(adminLogin(username, previousPassword))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.errorCode").value("0020009"));
+        mvc.perform(adminLogin(username, newPassword))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.code").value("0"));
+    }
+
+    private MockHttpServletRequestBuilder adminLogin(String username,
+        String password) throws Exception {
+        Cookie token = csrfCookie();
+        return post("/api/login")
+            .cookie(token)
+            .header("X-XSRF-TOKEN", token.getValue())
+            .param("username", username)
+            .param("password", password);
+    }
+
+    @Test
+    void previewsExternalDsmCatalogWithoutDownloadingPackages() throws Exception {
+        String catalog = """
+        {"packages":[{"package":"sample","version":"1.0-1","dname":"Sample","size":42,
+         "link":"https://packages.example/sample.spk","md5":"0123456789abcdef0123456789abcdef"}]}
+        """;
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String path = "/api/admin/sources/preview";
+        mvc.perform(multipart(path)
+                .file(new MockMultipartFile("catalog",
+                        "index.json",
+                        "application/json",
+                        catalog.getBytes(StandardCharsets.UTF_8)))
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].packageId").value("sample"))
+            .andExpect(jsonPath("$.data[0].version").value("1.0-1"))
+            .andExpect(jsonPath("$.data[0].downloadUrl").value("https://packages.example/sample.spk"));
+        mvc.perform(multipart(path)
+                .file(new MockMultipartFile("catalog",
+                        "index.json",
+                        "application/json",
+                        catalog
+                            .replace("https://packages.example/sample.spk",
+                                "file:///tmp/sample.spk")
+                            .getBytes(StandardCharsets.UTF_8)))
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0060001"));
+    }
+
+    @Test
+    void importsOnlyExternalPackagesMatchingTheSelectedCatalogEntry() throws Exception {
+        byte[] bytes = spk("12.0-1");
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(bytes));
+        String catalog = """
+        {"packages":[{"package":"demo","version":"12.0-1","size":%d,
+         "link":"https://packages.example/demo.spk?signature=fixture","md5":"%s"}]}
+        """.formatted(bytes.length, digest);
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        MockMultipartFile file = new MockMultipartFile("file",
+            "demo.spk",
+            "application/octet-stream",
+            bytes);
+        for (String mismatch : List.of(catalog.replace(digest, "0123456789abcdef0123456789abcdef"),
+            catalog.replace("12.0-1", "12.0-2"),
+            catalog.replace("\"size\":" + bytes.length,
+                "\"size\":" + (bytes.length + 1)))) {
+            mvc.perform(multipart("/api/admin/sources/import")
+                    .file(file)
+                    .file(new MockMultipartFile("catalog",
+                            mismatch.getBytes(StandardCharsets.UTF_8)))
+                    .param("index", "0")
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0060003"));
+        }
+        MockHttpServletRequestBuilder upload = multipart("/api/admin/sources/import")
+            .file(file)
+            .file(new MockMultipartFile("catalog",
+                    catalog.getBytes(StandardCharsets.UTF_8)))
+            .param("index", "0")
+            .session(session)
+            .cookie(token)
+            .header("X-XSRF-TOKEN", token.getValue());
+        MvcResult imported = mvc
+            .perform(upload)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.version").value("12.0-1"))
+            .andExpect(jsonPath("$.data.state").value("DRAFT"))
+            .andReturn();
+        JsonNode artifact = objectMapper
+            .readTree(imported.getResponse().getContentAsString())
+            .path("data");
+        mvc.perform(upload).andExpect(jsonPath("$.data.id").value(artifact.path("id").asText()));
+        assertArtifactListMetadata(session,
+            artifact.path("id").asText(),
+            "EXTERNAL");
+        String sourcesPath =
+            "/api/admin/sources/artifacts/" + artifact.path("id").asText();
+        mvc.perform(get(sourcesPath)).andExpect(status().isUnauthorized());
+        mvc.perform(get(sourcesPath).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(1))
+            .andExpect(jsonPath("$.data[0].sourceUrl").value("https://packages.example/demo.spk"))
+            .andExpect(jsonPath("$.data[0].md5").value(digest))
+            .andExpect(jsonPath("$.data[0].sha256").value(artifact.path("sha256").asText()));
+    }
+
+    @Test
+    void importsRemotePackageAfterRedistributionConfirmation() throws Exception {
+        byte[] contents = spk("13.0-1");
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(contents));
+        byte[] manifest = """
+        {"packages":[{"package":"demo","version":"13.0-1","size":%d,
+         "link":"https://assets.example/demo.spk","md5":"%s"}]}
+        """
+            .formatted(contents.length, digest)
+            .getBytes(StandardCharsets.UTF_8);
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String path = "/api/admin/sources/import-remote";
+        MockMultipartFile catalog = new MockMultipartFile("catalog", manifest);
+        mvc.perform(multipart(path)
+                .file(catalog)
+                .param("index", "0")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0060007"));
+        mvc.perform(multipart(path)
+                .file(catalog)
+                .param("index", "0")
+                .param("redistributionConfirmed", "true")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0060004"));
+
+        Object original = ReflectionTestUtils.getField(externalImportService,
+            "externalCatalogClient");
+        ReflectionTestUtils.setField(externalImportService,
+            "externalCatalogClient",
+            new ExternalCatalogClient() {
+                @Override
+                public void download(URI uri,
+                    Path target,
+                    Long expectedSize,
+                    String bearer) {
+                    assertNull(bearer);
+                    assertEquals("https://assets.example/demo.spk",
+                        uri.toString());
+                    assertEquals(contents.length, expectedSize.longValue());
+                    try {
+                        Files.write(target, contents);
+                    } catch (IOException exception) {
+                        throw new UncheckedIOException(exception);
+                    }
+                }
+            });
+        try {
+            mvc.perform(multipart(path)
+                    .file(catalog)
+                    .param("index", "0")
+                    .param("redistributionConfirmed", "true")
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value("13.0-1"))
+                .andExpect(jsonPath("$.data.state").value("DRAFT"));
+        } finally {
+            ReflectionTestUtils.setField(externalImportService,
+                "externalCatalogClient",
+                original);
+        }
+    }
+
+    @Test
+    void importsPrivateSameOriginPackageAfterRecheckingCatalog() throws Exception {
+        byte[] contents = spk("13.0-2");
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(contents));
+        MockHttpSession session = login();
+        Cookie csrf = csrfCookie();
+        String path = "/api/admin/sources/configurations";
+        MvcResult saved = mvc
+            .perform(authenticatedPost(path, session, csrf)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"name":"Z private suite","url":"https://saved-catalog.example/private",
+                        "firmware":"7.4-90080","token":"fixture-private-token"}
+                        """))
+            .andExpect(status().isOk())
+            .andReturn();
+        String id = JsonPath.read(saved.getResponse().getContentAsString(),
+            "$.data.id");
+        String endpoint = path + "/" + id + "/import-authenticated";
+        String selection = """
+        {"index":0,"packageId":"demo","version":"13.0-2","md5":"%s"}
+        """.formatted(digest);
+        String[] assetHost = { "assets.example" };
+        int[] downloads = { 0 };
+        URI[] lastQuery = { null };
+        String[] expectedBearer = { "fixture-private-token" };
+        ExternalCatalogClient fakeOrigin = new ExternalCatalogClient() {
+            @Override
+            public byte[] fetch(URI uri, String bearer) {
+                lastQuery[0] = uri;
+                assertEquals("saved-catalog.example", uri.getHost());
+                assertEquals("fixture-private-token", bearer);
+                return """
+                {"packages":[{"package":"demo","version":"13.0-2","size":%d,
+                "link":"https://%s/demo.spk","md5":"%s"}]}
+                """
+                    .formatted(contents.length, assetHost[0], digest)
+                    .getBytes(StandardCharsets.UTF_8);
+            }
+
+            @Override
+            public void download(URI uri,
+                Path target,
+                Long expectedSize,
+                String bearer) {
+                downloads[0]++;
+                assertEquals("https://saved-catalog.example/demo.spk",
+                    uri.toString());
+                assertEquals(expectedBearer[0], bearer);
+                assertEquals(contents.length, expectedSize.longValue());
+                try {
+                    Files.write(target, contents);
+                } catch (IOException exception) {
+                    throw new UncheckedIOException(exception);
+                }
+            }
+        };
+        Object oldCatalogClient = ReflectionTestUtils.getField(externalCatalogService,
+            "externalCatalogClient");
+        Object oldImportClient = ReflectionTestUtils.getField(externalImportService,
+            "externalCatalogClient");
+        ReflectionTestUtils.setField(externalCatalogService,
+            "externalCatalogClient",
+            fakeOrigin);
+        ReflectionTestUtils.setField(externalImportService,
+            "externalCatalogClient",
+            fakeOrigin);
+        try {
+            mvc.perform(authenticatedPost(endpoint, session, csrf)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(selection))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0060007"));
+            mvc.perform(authenticatedPost(endpoint, session, csrf)
+                    .param("redistributionConfirmed", "true")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(selection))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0060015"));
+            assetHost[0] = "saved-catalog.example";
+            mvc.perform(authenticatedPost(endpoint, session, csrf)
+                    .param("redistributionConfirmed", "true")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(selection.replace("13.0-2", "13.0-1")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0060014"));
+            assertEquals(0, downloads[0]);
+            mvc.perform(authenticatedPost(endpoint, session, csrf)
+                    .param("redistributionConfirmed", "true")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(selection))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value("13.0-2"))
+                .andExpect(jsonPath("$.data.state").value("DRAFT"));
+            assertEquals(1, downloads[0]);
+
+            String matrixEndpoint = path + "/" + id + "/matrix/import";
+            String matrixSelection = """
+            {"target":{"unique":"synology_geminilake_920+","arch":"geminilake","firmware":"7.2-72806"},
+            "packageId":"demo","version":"13.0-2","md5":"%s","size":%d,
+            "redistributionConfirmed":true,"useDownloadToken":false}
+            """.formatted(digest, contents.length);
+            mvc.perform(authenticatedPost(matrixEndpoint, session, csrf)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(matrixSelection.replace(digest, "bb".repeat(16))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0060014"));
+            assertEquals(1, downloads[0]);
+            expectedBearer[0] = null;
+            mvc.perform(authenticatedPost(matrixEndpoint, session, csrf)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(matrixSelection))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value("13.0-2"))
+                .andExpect(jsonPath("$.data.state").value("DRAFT"));
+            assertTrue(lastQuery[0].getRawQuery().contains("build=72806"));
+            assertEquals(2, downloads[0]);
+        } finally {
+            ReflectionTestUtils.setField(externalCatalogService,
+                "externalCatalogClient",
+                oldCatalogClient);
+            ReflectionTestUtils.setField(externalImportService,
+                "externalCatalogClient",
+                oldImportClient);
+        }
+    }
+
+    private void checkSavedCandidate(String path,
+        MockHttpSession session) throws Exception {
+        String api = "https://api.github.com/repos/MorningTider/bookorbit";
+        String sha = "0123456789abcdef0123456789abcdef01234567";
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder).build();
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess("{\"tag_name\":\"v2.0.0\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(api + "/git/ref/tags/v2.0.0"))
+            .andRespond(withSuccess("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                        sha +
+                        "\"}}",
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withTooManyRequests().header("Retry-After", "0"));
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess("{\"tag_name\":\"v2.0.0\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(api + "/git/ref/tags/v2.0.0"))
+            .andRespond(withSuccess("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                        sha +
+                        "\"}}",
+                    MediaType.APPLICATION_JSON));
+
+        String movedTagSha = "f".repeat(40);
+        for (int check = 0; check < 2; check++) {
+            upstream
+                .expect(requestTo(api + "/releases/latest"))
+                .andRespond(withSuccess("{\"tag_name\":\"v2.0.0\"}",
+                        MediaType.APPLICATION_JSON));
+            upstream.expect(requestTo(api + "/git/ref/tags/v2.0.0")).andRespond(withSuccess("""
+                    {"object":{"type":"commit","sha":"%s"}}
+                    """.formatted(movedTagSha),
+                    MediaType.APPLICATION_JSON));
+        }
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess("{\"tag_name\":\"v2.0.0\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(api + "/git/ref/tags/v2.0.0")).andRespond(withSuccess("""
+                {"object":{"type":"commit","sha":"%s"}}
+                """.formatted(sha),
+                MediaType.APPLICATION_JSON));
+
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withResourceNotFound());
+        upstream
+            .expect(requestTo(api))
+            .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(api + "/git/ref/tags/v1"))
+            .andRespond(withResourceNotFound());
+        upstream
+            .expect(requestTo(api + "/git/ref/heads/codex%2Fbookorbit-custom"))
+            .andRespond(withResourceNotFound());
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess("{\"tag_name\":\"v2.0.0\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(api + "/git/ref/tags/v2.0.0")).andRespond(withSuccess("""
+                {"object":{"type":"commit","sha":"%s"}}
+                """.formatted(sha),
+                MediaType.APPLICATION_JSON));
+
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess("{\"tag_name\":\"v1.9.0\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(api + "/git/ref/tags/v1.9.0")).andRespond(withSuccess("""
+                {"object":{"type":"commit","sha":"%s"}}
+                """.formatted(movedTagSha),
+                MediaType.APPLICATION_JSON));
+
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess("{\"tag_name\":\"v2.0.0\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(api + "/git/ref/tags/v2.0.0")).andRespond(withSuccess("""
+                {"object":{"type":"commit","sha":"%s"}}
+                """.formatted(sha),
+                MediaType.APPLICATION_JSON));
+
+        Cookie token = csrfCookie();
+        Object original = ReflectionTestUtils.getField(github, "client");
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        try {
+            mvc.perform(post(path)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())).andExpect(status().isUnauthorized());
+            mvc.perform(post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .param("source", "BRANCH"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.source").value("RELEASE"))
+                .andExpect(jsonPath("$.data.commitSha").value(sha))
+                .andExpect(jsonPath("$.data.change").value("FIRST_SEEN"));
+            mvc.perform(post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue()))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.errorCode").value("0030003"));
+            mvc.perform(post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.change").value("UNCHANGED"));
+            String projectId = path.split("/")[5];
+            jdbcTemplate.update("""
+                INSERT OR REPLACE INTO spk_build_automation
+                    (project_id, pipeline_revision_id, version_base, next_revision, enabled)
+                VALUES (?, 'fixture-revision', '1.0', 1, TRUE)
+                """,
+                projectId);
+            buildAutomationService.queue(projectId,
+                new UpstreamCheckDto(new UpstreamCandidateDto("BRANCH", "main", sha),
+                    "UNCHANGED",
+                    null));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_build_automation_runs WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.change").value("COMMIT_CHANGED"))
+                .andExpect(jsonPath("$.data.commitSha").value(movedTagSha));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT enabled FROM spk_build_automation WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.change").value("UNCHANGED"));
+            mvc.perform(get(path).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.commitSha").value(movedTagSha))
+                .andExpect(jsonPath("$.data.checkedAt").isNotEmpty());
+            String events = "/api/admin/platform/events";
+            mvc.perform(get(events)).andExpect(status().isUnauthorized());
+            MvcResult history = mvc
+                .perform(get(events).session(session).param("category", "UPSTREAM"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.outcome == 'FIRST_SEEN')]").isNotEmpty())
+                .andExpect(jsonPath("$.data[?(@.outcome == 'AUTO_BUILD_PAUSED')].outcome").value(contains("AUTO_BUILD_PAUSED")))
+                .andExpect(jsonPath("$.data[?(@.outcome == 'COMMIT_CHANGED')].outcome").value(contains("COMMIT_CHANGED")))
+                .andExpect(jsonPath("$.data[?(@.errorCode == '0030003')]").isNotEmpty())
+                .andExpect(jsonPath("$.data[?(@.category != 'UPSTREAM')]").isEmpty())
+                .andExpect(jsonPath("$.data[0].occurredAt").isNumber())
+                .andExpect(jsonPath("$.data[0].read").value(false))
+                .andReturn();
+            String eventId = JsonPath.read(history.getResponse().getContentAsString(),
+                "$.data[0].id");
+            String payload = """
+            {"events":[{"id":"%s","category":"UPSTREAM"}]}
+            """.formatted(eventId);
+            mvc.perform(authenticatedPost(events + "/read", session, token)
+                    .param("category", "UPSTREAM")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(payload)).andExpect(status().isOk());
+            mvc.perform(get(events).session(session).param("category", "UPSTREAM"))
+                .andExpect(jsonPath("$.data[0].read").value(true))
+                .andExpect(jsonPath("$.data[1].read").value(false));
+            assertTrue(platformEvents
+                    .recent("UPSTREAM", "other-admin")
+                    .stream()
+                    .noneMatch(event -> event.read()));
+            String failuresPath = path.replaceFirst("/candidate$", "/failures");
+            mvc.perform(get(failuresPath)).andExpect(status().isUnauthorized());
+            mvc.perform(get(failuresPath).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].errorCode").value("0030003"))
+                .andExpect(jsonPath("$.data[0].occurredAt").isNotEmpty());
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.change").value("COMMIT_CHANGED"))
+                .andExpect(jsonPath("$.data.commitSha").value(sha));
+            jdbcTemplate.update("UPDATE spk_build_automation SET enabled = TRUE WHERE project_id = ?",
+                projectId);
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.change").value("NO_CANDIDATE"));
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.change").value("FIRST_SEEN"))
+                .andExpect(jsonPath("$.data.commitSha").value(sha));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT enabled FROM spk_build_automation WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_build_automation_runs WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            jdbcTemplate.update("UPDATE spk_build_automation SET enabled = TRUE WHERE project_id = ?",
+                projectId);
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.ref").value("v1.9.0"))
+                .andExpect(jsonPath("$.data.change").value("VERSION_DECREASED"));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT enabled FROM spk_build_automation WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_build_automation_runs WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            mvc.perform(get(events).session(session).param("category", "UPSTREAM")).andExpect(jsonPath("$.data[?(@.outcome == 'VERSION_DECREASED')]").isNotEmpty());
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.change").value("REFERENCE_CHANGED"))
+                .andExpect(jsonPath("$.data.commitSha").value(sha));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT enabled FROM spk_build_automation WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", original);
+        }
+    }
+
+    private void importSavedAsset(String path,
+        MockHttpSession session) throws Exception {
+        byte[] bytes = spk("2.0-1");
+        String digest =
+            "sha256:" +
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        String api = "https://api.github.com/repos/MorningTider/bookorbit";
+        String release = """
+        {"tag_name":"v2","assets":[{"name":"demo.spk","size":%d,"digest":"%s",
+        "browser_download_url":"https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk"},
+        {"name":"readme.zip","size":128,
+        "browser_download_url":"https://github.com/MorningTider/bookorbit/releases/download/v2/readme.zip"}]}
+        """.formatted(bytes.length, digest);
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder)
+            .ignoreExpectOrder(true)
+            .build();
+        upstream
+            .expect(ExpectedCount.twice(), requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess(release, MediaType.APPLICATION_JSON));
+        upstream
+            .expect(ExpectedCount.twice(), requestTo(api + "/git/ref/tags/v2"))
+            .andRespond(withSuccess("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                        commit +
+                        "\"}}",
+                    MediaType.APPLICATION_JSON));
+
+        String replacement = "sha256:" + "d".repeat(64);
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess(release.replace(digest, replacement),
+                    MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(api + "/git/ref/tags/v2")).andRespond(withSuccess("""
+                {"object":{"type":"commit","sha":"%s"}}
+                """.formatted(commit),
+                MediaType.APPLICATION_JSON));
+
+        Object originalClient = ReflectionTestUtils.getField(github, "client");
+        Object originalDownloader = ReflectionTestUtils.getField(assetImports,
+            "downloader");
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        ReflectionTestUtils.setField(assetImports,
+            "downloader",
+            new GithubAssetDownloader() {
+                @Override
+                public void download(UpstreamAssetDto asset,
+                    Path target) throws IOException {
+                    Files.write(target, bytes);
+                }
+            });
+        try {
+            Cookie token = csrfCookie();
+            String requestBody = """
+            {"commitSha":"%s","name":"demo.spk","digest":"%s"}
+            """.formatted(commit, digest);
+            MvcResult response = mvc
+                .perform(post(path)
+                        .session(session)
+                        .cookie(token)
+                        .header("X-XSRF-TOKEN", token.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(requestBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value("2.0-1"))
+                .andExpect(jsonPath("$.data.state").value("DRAFT"))
+                .andReturn();
+            String artifactId = JsonPath.read(response.getResponse().getContentAsString(),
+                "$.data.id");
+            mvc.perform(post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(requestBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(artifactId));
+            UpstreamImportDo imported = upstreamImportMapper.selectOne(Wrappers.lambdaQuery(UpstreamImportDo.class).eq(UpstreamImportDo::getArtifactId,
+                    artifactId));
+            assertEquals("v2", imported.getReleaseTag());
+            assertEquals(commit, imported.getCommitSha());
+            assertEquals(digest.substring("sha256:".length()),
+                imported.getSha256());
+            assertEquals("https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk",
+                imported.getDownloadUrl());
+            String candidatePath = path.replaceFirst("/import$", "/candidate");
+            String projectId = path.split("/")[5];
+            jdbcTemplate.update("UPDATE spk_build_automation SET enabled = TRUE WHERE project_id = ?",
+                projectId);
+            mvc.perform(post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(requestBody))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0030009"));
+            mvc.perform(get(candidatePath).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.assets.length()").value(1))
+                .andExpect(jsonPath("$.data.assets[0].name").value("demo.spk"))
+                .andExpect(jsonPath("$.data.assets[0].digest").value(replacement));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT enabled FROM spk_build_automation WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            mvc.perform(get("/api/admin/platform/events")
+                    .session(session)
+                    .param("category", "UPSTREAM")).andExpect(jsonPath("$.data[?(@.outcome == 'RELEASE_ASSETS_CHANGED')]").isNotEmpty());
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", originalClient);
+            ReflectionTestUtils.setField(assetImports,
+                "downloader",
+                originalDownloader);
+        }
+    }
+
+    private MockHttpSession login() throws Exception {
+        Cookie loginToken = csrfCookie();
+        MockHttpSession session = (MockHttpSession) mvc
+            .perform(post("/api/login")
+                    .cookie(loginToken)
+                    .header("X-XSRF-TOKEN", loginToken.getValue())
+                    .param("username", "admin")
+                    .param("password", "local-test-password"))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getRequest()
+            .getSession(false);
+        assertNotNull(session);
+        return session;
+    }
+
+    private Cookie csrfCookie() throws Exception {
+        Cookie cookie = mvc
+            .perform(get("/api/public/csrf"))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getCookie("XSRF-TOKEN");
+        assertNotNull(cookie);
+        return cookie;
+    }
+
+    private MockHttpServletRequestBuilder dsmQuery() {
+        return get("/repository")
+            .param("unique", "synology_geminilake_920+")
+            .param("arch", "geminilake")
+            .param("major", "7")
+            .param("minor", "4")
+            .param("build", "90080")
+            .param("package_update_channel", "beta");
+    }
+
+    private void assertArtifactListMetadata(MockHttpSession session,
+        String artifactId,
+        String source) throws Exception {
+        String row = "$.data[?(@.id == '" + artifactId + "')]";
+        mvc.perform(get("/api/admin/packages").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath(row + ".sources[0]").value(contains(source)))
+            .andExpect(jsonPath(row + ".maintainer").value(contains("SPK Platform")))
+            .andExpect(jsonPath(row + ".description").value(contains("用于群晖验收")))
+            .andExpect(jsonPath(row + ".created_at").isNotEmpty());
+    }
+
+    private byte[] spk(String version) throws IOException {
+        return spk(version, "demo");
+    }
+
+    private byte[] spk(String version, String packageId) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(output)) {
+            byte[] info = """
+            package="%s"
+            version="%s"
+            arch="geminilake"
+            os_min_ver="7.0-40000"
+            displayname="Acceptance"
+            displayname_chs="验收套件"
+            description="Install verification"
+            description_chs="用于群晖验收"
+            maintainer="SPK Platform"
+            changelog="Updated <metadata>"
+            qinst="yes"
+            startable="no"
+            """
+                .formatted(packageId, version)
+                .getBytes(StandardCharsets.UTF_8);
+            entry(tar, "INFO", info);
+            entry(tar, "PACKAGE_ICON.PNG", ICON);
+            entry(tar, "package.tgz", new byte[] { 0 });
+        }
+        return output.toByteArray();
+    }
+
+    private void entry(TarArchiveOutputStream tar,
+        String name,
+        byte[] data) throws IOException {
+        TarArchiveEntry entry = new TarArchiveEntry(name);
+        entry.setSize(data.length);
+        tar.putArchiveEntry(entry);
+        tar.write(data);
+        tar.closeArchiveEntry();
+    }
+}

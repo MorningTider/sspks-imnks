@@ -1,0 +1,222 @@
+# SPK 平台运行与部署
+
+JDK 21、Maven，Spring Boot 3.5.16；Vue 3 + Vite。旧站地址由新版 Nginx 兼容路由接管。
+
+## 本地运行
+
+在 server 目录设置 `SPK_ADMIN_SETUP_TOKEN` 为随机 64 位十六进制令牌，再执行 `mvn spring-boot:run`，端口 8090。通过管理工作台注册首个账号。
+在 web 目录执行 `npm ci` 和 `npm run dev`，使用 Vite 显示的地址查看公开套件目录，点击「管理工作台」进入 `/#admin`。
+
+首期数据库使用 SQLite，默认文件为 `server/data/platform.db`，可通过 `DATABASE_URL` 指定其他 SQLite 文件。应用启动时按 `PRAGMA user_version` 执行 `server/src/main/resources/db/migration` 中的版本化迁移。现有 SQLite 文件会在事务内升级。PostgreSQL 和 MySQL 归入后续的「适配多数据源」需求。
+
+SQLite 默认启用 WAL，连接池上限为 4，可用 `SPK_DB_POOL_SIZE` 调整。读查询可与写事务并发，多个写事务仍排队，锁等待上限为 5 秒。数据库需放在运行平台的本地文件系统。使用 `jdbc:sqlite::memory:` 的独立内存库时，请将连接池上限设为 1。
+
+管理台提供注册、登录与登出、账号审计、套件管理、第三方源预览和导入、上游版本检测、构建任务及 AI 服务配置。网页套件目录支持搜索、DS920+ 兼容性筛选和已发布版本下载。各项能力与验收状态见 [功能与实施清单](feature-checklist.md)。
+
+管理员可在工作台上传第三方套件源的 DSM 目录 JSON，预览后选择有 MD5 的条目并上传对应的本地 SPK。后端校验 MD5、目录声明的文件大小（如有）、SPK 包名和版本。新套件导入为草稿，后续在安装包管理中发布。
+
+管理台也可按 DS920+ 和指定 DSM 构建号读取远程目录。部署时用 `SPK_EXTERNAL_CATALOG_HOSTS` 配置逗号分隔的可信主机，默认留空。远程读取仅使用 HTTPS 标准端口，拒绝重定向，读取的目录可配合本地 SPK 导入。管理员确认具备再分发权限后，也可以选择由服务器下载 SPK。直接下载主机由 `SPK_EXTERNAL_PACKAGE_HOSTS` 单独配置，使用 HTTPS 标准端口且拒绝重定向。 如需通过代理访问第三方目录和 SPK，可在平台环境中设置 `SPK_EXTERNAL_HTTPS_PROXY=http://proxy.example.com:3128`。连接仍校验目标主机和 HTTPS 证书。文件大小上限为 1 GiB，校验通过后保存为草稿。
+
+私有目录支持 Bearer Token。部署环境设置 `SPK_EXTERNAL_SOURCE_MASTER_KEY` 为独立的 64 位小写十六进制密钥，然后在管理台保存套件源和令牌。更新配置时留空保留令牌，修改 URL 时需重新填写，也可勾选清除令牌。服务端向绑定的 HTTPS 目录发送令牌。导入时可勾选让服务端为同源 SPK 下载使用该令牌。服务端重新读取已保存目录，核对所选套件、版本和 MD5，再请求目录声明的下载地址。文件主机仍须列入 `SPK_EXTERNAL_PACKAGE_HOSTS`，下载不跟随重定向。
+
+## 系统设置
+
+管理台「系统设置」显示生效的公开源前缀、安装包目录和上传上限。部署可通过 `SPK_PUBLIC_BASE_URL`、`SPK_STORAGE`、`SPK_MAX_UPLOAD_FILE_SIZE` 和 `SPK_MAX_UPLOAD_REQUEST_SIZE` 配置，修改后重启服务。单文件和单次请求上限默认均为 1 GiB。调整为大文件上传时，单次请求上限还需容纳 multipart 请求开销。
+
+在「系统设置」可预览并归档超期且无引用的草稿。归档保留原安装包和操作记录。需要再次发布时，先在「套件管理」恢复为草稿。恢复期由 `SPK_ARCHIVE_RECOVERY_DAYS` 配置，默认 30 天。期满后，管理员可以手动清理原 SPK 和派生索引。清理会再次核对引用，保留套件记录及操作历史，失败后可以重试。
+
+## DSM 7 套件源预览
+
+设置 `SPK_PUBLIC_BASE_URL` 为 NAS 可以访问的平台地址，例如 `https://spk.example`。DSM 源路径为 `/repository`。接口当前面向 DS920+（geminilake），对稳定和 Beta 查询均提供稳定版套件，按 SPK 的 `os_min_ver`、`os_max_ver` 与机型范围筛选，每个套件返回最高兼容版本。缺少有效最低 DSM 声明的安装包仍可通过网页下载。
+
+首次查询时，为已发布的 SPK 读取 INFO、计算 MD5 并验证 SHA-256。索引作为可重建的 JSON 文件保存在 SPK 旁边，后续请求直接复用。目录可返回本地化名称、简介和图标链接。DS920+ 已用生命周期验收包验证安装、升级、启动、停止及升级后数据保留。各托管模板与 Compose 的实机结果见交付清单。
+
+在「套件记录」核对兼容声明并审核草稿，通过后才能发布。下架后可直接重新发布，撤回后须重新审核。所有状态变更在同一数据库事务中记录管理账号、前后状态和时间。重复提交同一状态不增加审计记录。管理员可在安装包列表点击「套件记录」查看发布历史、下载请求数和第三方来源。
+
+### 管理端常用接口
+
+管理接口需要管理员会话。先读取 `GET /api/public/csrf` 并保存会话相关 Cookie，向 `POST /api/login` 提交表单字段 `username` 和 `password`。登录及后续写操作按 `GET /api/public/csrf` 返回的 `headerName` 和 `token` 设置验证请求头。
+
+| 功能 | 方法和路径 | 参数或返回值 |
+| --- | --- | --- |
+| 安装包列表 | `GET /api/admin/packages` | 套件、版本、来源、维护者、描述和入库时间 |
+| 发布历史 | `GET /api/admin/packages/{id}/publication-history` | 指定安装包的操作记录 |
+| 当前供源 | `GET /api/admin/repository/ds920-plus/{packageId}/offered-version` | 当前兼容版本和自动发布暂停状态 |
+| 回退供源 | `POST /api/admin/repository/ds920-plus/{packageId}/rollback` | 表单字段 `artifactId` 为目标历史安装包，`expectedVersion` 为刚查询到的供源版本 |
+| 恢复自动发布 | `POST /api/admin/repository/ds920-plus/{packageId}/resume-auto-publication` | 恢复后续定时任务使用的既有发布规则 |
+| 上游调度状态 | `GET /api/admin/upstream/projects/schedule-status` | 启用状态、Cron 和时区 |
+| 项目检测周期 | `GET /api/admin/upstream/projects/{id}/schedule` | 分钟值和下次可检测时间，时间为 Unix 毫秒 |
+| 修改项目周期 | `PUT /api/admin/upstream/projects/{id}/schedule` | 表单字段 `intervalMinutes`，填 0 跟随平台 |
+
+回退成功会暂停该套件的自动发布。如果当前供源版本在确认期间发生了变化，接口返回 HTTP 409。重新查询供源版本后可再次提交。回退影响套件源后续提供的版本，NAS 已安装的版本仍需独立处理。
+
+## Docker Compose 部署
+
+在仓库根目录创建权限为 0600 的 `.env`，设置 `SPK_ADMIN_SETUP_TOKEN` 和 `SPK_PUBLIC_BASE_URL`。运行 `docker compose up -d --build`，用 `docker compose ps` 检查状态。容器内置前端和 API，默认仅绑定宿主机的 `127.0.0.1:8090`。对 NAS 提供服务时，在 HTTPS 反向代理中将独立站点转发到该端口，套件源为公开站点的 `/repository`。
+
+Compose 默认项目名沿用原 `platform`，数据卷名称为 `platform_platform-data`。已有实例若通过 `-p` 或 `COMPOSE_PROJECT_NAME` 指定了项目名，升级时沿用原值。已有 `.env` 配置放在仓库根目录，或使用 `--env-file` 指向原配置。容器镜像从仓库根目录取前后端源码，构建定义位于 [deploy/Dockerfile](../deploy/Dockerfile)。
+
+SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷备份时先停止平台容器，再备份该卷。升级前保留当前镜像和数据卷备份。恢复时先解包到独立空卷，使用原镜像启动，再核对账号、发布记录、DSM 目录和下载文件摘要，最后切换。
+
+## Java 21 与 systemd 部署
+
+如果构建机无法拉取容器基础镜像，可在本地分别运行 Maven `package` 和前端 `npm run build`，将 Spring Boot JAR 和前端 `dist` 放到服务器的 `/opt/sspks-platform/platform.jar` 与 `/opt/sspks-platform/web/`。创建专用系统账号 `sspks-platform`，安装 `deploy/sspks-platform.service`，在权限为 0600 的 `/etc/sspks-platform.env` 配置首次注册令牌和公开地址，再启用 systemd 服务。
+
+`deploy/nginx-public-source.conf` 可包含在 Nginx 的站点配置内，提供 `/spk-platform/repository` 与 `/spk-platform/downloads/` 两条公开路径。此时 `SPK_PUBLIC_BASE_URL` 应包含 `/spk-platform` 前缀。管理端通过 SSH 转发访问本机 8090 端口。运行数据在 `/var/lib/sspks-platform/data`，升级前应备份。
+
+公网套件源可用 Python 3.9 或更新版本验证。运行 `python3 deploy/verify-dsm-source.py <套件源地址> <套件标识> <预期版本> --dsm-minor 4 --dsm-build 90080`，按实际 DSM 修改次版本与构建号。验证覆盖目录版本、完整下载的大小和 MD5，HEAD 和下载响应的 ETag 一致性，以及匹配 ETag 时的 HTTP 206 响应。传入 `--expected-sha256` 可将完整下载与已批准的 SPK 摘要进行核对。如套件中心启用了 Beta 渠道，传入 `--channel beta` 复现其查询。安装和升级需在套件中心验收。实机版本核对后，可设置 `SPK_TARGET_DSM`，例如 `7.4-90080`，供健康接口显示。此值描述部署目标，目录兼容性仍按 DSM 请求参数计算。
+
+### SQLite 配置示例
+
+首次部署可按下列格式填写 `/etc/sspks-platform.env`。将示例域名替换成 NAS 可访问的正式源地址，将注册令牌占位符替换成 `openssl rand -hex 32` 的输出。已有实例使用原环境配置和 SQLite 数据库。
+
+```ini
+SPK_PUBLIC_BASE_URL=https://spk.example/spk-platform
+SPK_TARGET_DSM=7.4-90080
+DATABASE_URL=jdbc:sqlite:/var/lib/sspks-platform/data/platform.db
+SPK_STORAGE=/var/lib/sspks-platform/data/artifacts
+SPK_ADMIN_SETUP_TOKEN=<随机注册令牌>
+```
+
+首次启动前创建数据目录并交给 `sspks-platform` 系统账号。空库使用注册令牌从浏览器创建首个管理员，也可改用不少于 12 字符的 `ADMIN_PASSWORD` 在启动时创建。已有管理员时服务继续使用 SQLite 内保存的账号。
+
+### 已有 systemd 实例升级
+
+SQLite 第 2 版结构将 13 张一对一表并入主表。回退至迁移前的应用版本时，应用文件与迁移前的数据库结构需要配套恢复。
+
+在构建机安装 JDK 21、Maven、Node.js、npm 和 `shasum` 后，运行 `bash deploy/package-systemd.sh /path/to/output-directory`。脚本从当前 Git 提交提取源码，运行后端测试并构建前端，生成带提交号和 SHA-256 清单的部署包，其中还包含 systemd 单元、升级脚本、正式源和验收源的 Nginx 配置、旧站导入工具及套件源校验脚本。请先提交要发布的变更。
+
+使用可信发布包，包内应包含 `platform.jar`、`web.tar.gz`、`revision` 和 `SHA256SUMS`。升级前备份 SQLite 数据和套件文件，再在服务器上以管理员权限执行 `bash deploy/upgrade-systemd.sh /path/to/release.tar.gz`。脚本校验产物，等待 Worker 空闲，替换应用文件，并验证健康接口、新前端入口及浏览器实际下载的入口脚本 SHA-256。新版发布包同时包含 `build-worker.py`、`build-spk.sh`、`build-application.sh` 和 `package-spk.py`，升级时一起安装。Nginx 配置由部署者在对应站点引入。启动失败时恢复上一版 JAR、前端和 Worker 脚本。数据库和套件文件由升级前的数据备份单独恢复。 健康接口和前端校验通过后，脚本更新 `/opt/sspks-platform/revision`。若升级前 Worker 定时器正在运行，脚本会恢复定时器，确认启动成功后才结束升级。恢复定时器失败会回退应用文件和版本标识，再尝试启动原定时器。首次使用该版本升级脚本的旧实例可能尚无此文件。
+
+正式切换前暂停写入并等待 Worker 空闲，然后备份 SQLite、对应的套件目录、当前版本文件与部署环境配置。SQLite 可用在线备份 API 取得一致副本，归档后校验摘要。需要恢复数据时，先将同一备份解包到独立目录，用旧版 JAR 在回环端口启动。核对 SQLite 完整性、非清理状态套件的文件大小和摘要、发布历史及 DS920+ 下载。恢复到正式目录前停止平台与 Worker，并保留当前目录以便核对切换期间产生的记录。
+
+### 升级已有 Worker 的日志配置
+
+应用升级脚本会替换 Worker 程序。已有实例的 systemd 单元由部署者维护。若现有单元未将标准输出和标准错误写入 journal，可运行 `sudo systemctl edit sspks-build-worker.service`，设置以下覆盖项：
+
+```ini
+[Service]
+StandardOutput=journal
+StandardError=journal
+```
+
+运行 `sudo systemctl daemon-reload`，并用 `systemctl show sspks-build-worker.service -p StandardOutput -p StandardError` 核对两个值都为 `journal`。配置在定时器下一次启动 Worker 时生效。
+
+### 按任务查询构建输出
+
+新版本 Worker 将构建进程输出的末尾最多 256 KiB 随任务结果回传，超出时标记为已截断。管理员可在「构建任务记录 → 阶段时间线」按尝试查看正文，或调用 `GET /api/admin/builds/{id}/logs`。每个任务保留最近十份回传日志。旧版 Worker 的输出及完整日志仍可通过服务器 journal 查询。
+
+管理台的「构建任务记录 → 阶段时间线」可查看固定提交、镜像、配方和每次尝试的阶段耗时。systemd Worker 每次运行最多领取一个任务，将阶段标记和继承的子进程输出写入服务器日志。按任务 ID 找到对应的 systemd 调用 ID，再读取该次运行的输出。任务重试时可能有多个调用 ID。
+
+```bash
+task_id='<构建任务 ID>'
+sudo journalctl -u sspks-build-worker.service -o json --no-pager |
+    jq -r --arg marker "Build ${task_id} stage=claimed" \
+        'select(.MESSAGE == $marker) | ._SYSTEMD_INVOCATION_ID // empty' |
+    sort -u
+
+sudo journalctl -u sspks-build-worker.service \
+    _SYSTEMD_INVOCATION_ID='<选定的调用 ID>' --no-pager
+```
+
+带凭证的 Git 操作会抑制子进程错误输出，避免写入凭证。构建输出的保留期由服务器 journald 配置决定。
+
+Worker 在领任务之前会清理上次异常退出遗留的构建容器和临时目录。清理按同一安装目录、运行账号和状态目录确定范围。同一范围只允许一个 Worker 进程持有工作锁。被中断的任务仍按平台租约超时，管理员可在任务历史中重试。 清理后，Worker 会检查工作目录所在文件系统的可用空间，默认至少 2 GiB，可用 `SPK_WORKER_MIN_FREE_BYTES` 调整。低于阈值时任务继续排队。
+
+### 平台事件 Webhook
+
+默认关闭。设置 `SPK_WEBHOOK_URL` 为受信 HTTPS 接收地址，并用 `SPK_WEBHOOK_CATEGORIES` 指定逗号分隔的 `UPSTREAM`、`EXTERNAL` 或 `PACKAGE`。可在部署环境中设置 `SPK_WEBHOOK_TOKEN` 作为 Bearer 令牌。启用后，新事件以 JSON POST 投递，字段为事件 ID、分类、对象 ID、结果、业务错误码及毫秒时间戳。请求携带 `Idempotency-Key`，接收方可据此去重。临时错误最多尝试三次，投递状态保存在 SQLite。
+
+在部署环境配置逗号分隔的 `SPK_WEBHOOK_ALLOWED_HOSTS` 后，管理员可在「平台事件 → Webhook 投递状态」配置最多 10 个独立通道。设置 `SPK_WEBHOOK_MASTER_KEY` 为独立的 64 位小写十六进制密钥可加密保存通道令牌。变更接收 URL 会清除旧令牌并隔离旧投递。停用通道会暂停后续投递，保存配置不会发送测试消息。
+
+### 第三方套件源定时发现
+
+部署时设置 `SPK_EXTERNAL_SOURCE_SYNC_CRON` 启用轮询，例如 `0 * * * * *` 每分钟轮询一次。管理台在套件源的「定时发现」中设置独立间隔，填 0 停用。发现使用已保存的 DSM 目标矩阵，并在套件源页面报告目录变化、变体减少、认证错误和限流。失败会保留上次成功结果作为下一次比较基准。默认只发现目录变化，也可以从合并预览手动导入。对有权再分发的套件，可按套件标识和目标架构配置「自动下载待审」。规则仅选择最新的数字版本，保存为草稿，后续由管理员审核和发布。同版本出现不同校验信息时暂停该规则的下载并报告异常。变更套件源 URL 后需要重新确认规则。
+
+对于明确启用自动发布的 DS920+ 同步规则，配置必须通过验证的 DSM 构建号，并将该目标加入已保存矩阵。候选包先保存为草稿。管理员下载安装到测试 NAS 后，在版本详情填写结果。后续同步仅在同源目录仍提供同一变体、对应 SHA-256 在指定构建号的最新记录为通过时自动发布。撤回和下架的版本须由管理员决定是否恢复。
+
+### 上游定时检测
+
+默认关闭。设置 `SPK_UPSTREAM_CHECK_CRON` 为 Spring 六段 cron 表达式即可启用，例如 `0 0 */6 * * *` 每 6 小时检查一次。通过 `SPK_UPSTREAM_CHECK_ZONE` 指定时区，默认为 UTC。检测按顺序处理已保存项目，沿用手动检测的成功记录。项目可设置 1 至 10080 分钟的独立间隔，填 0 跟随平台。自定义间隔到期后，在下一次平台定时轮询时执行。手动检测仍可随时触发。GitHub 限流时结束本轮并等待下次调度。默认只记录候选与变化。保存项目后可在「上游处理策略」启用构建待审，选择已审批流水线和 SPK 基础版本及下一个修订号。下次定时检测会将当前固定提交入队，按项目、流水线修订和提交去重。修改仓库、来源、引用或关联 Git 凭证会停用该策略，已入队任务继续按原输入执行。 如果另行选择「通过 DS920+ 实机验证后发布」，需确认再分发权限并指定 DSM 构建号。平台会在定时检测仍指向最近一次自动构建的固定提交时，按该 SPK 摘要和指定构建号的最新实机验证结果决定是否审核发布。
+
+上游项目可选「自动发现最高稳定 Tag」。可填写固定前缀，例如 `synology-`。前缀后识别 `v1.2.3`、`1.2.3` 和带数字修订号的 `v1.2.3-r4`，按数字比较并解析为固定提交。预览最多读取 10 页，每页 100 条，达到扫描上限时提示改用指定 Tag。
+
+### 导入旧站 SQLite 套件索引
+
+在部署机用 Python 3.9 或更高版本在解压的部署包目录中运行 `python3 import-legacy.py /var/www/spk`，先检查旧索引引用的文件、大小、MD5 和 SPK 元数据。先对旧站的一致备份执行检查，再用同一备份追加 `--apply` 并输入新平台管理员密码。导入会重新检查所有文件，全部通过后才登录并上传。默认访问本机 8090，可用 `--port` 指定实际端口。
+
+导入走平台的上传、校验和去重流程，新记录保存为草稿。同一文件重复导入会返回已有记录。逐项核对结果后，可在管理端选择发布。
+
+旧 PHP 站迁移验收通过后，可在原监听地址的 Nginx server 块使用 `deploy/nginx-legacy-source.conf`。原根路径及 `/index.php` 的 DSM 查询转至新版目录，浏览器仍通过根路径打开公开目录。部署前在独立监听端口核对原地址格式、完整下载和分段下载，再切换正式监听配置。回退时恢复已备份的旧 server 块。
+
+### 按固定提交运行本地构建
+
+Linux 构建节点可以用专用非 root Worker 账号运行 `worker/build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK`。管理员预先准备可信的本地 Git checkout 和支持 linux/amd64 的构建镜像，并提供完整提交 SHA，以及镜像仓库摘要或离线导入后核对的完整镜像 ID。使用无根 Docker 时，容器 UID 0 映射到专用宿主 Worker 的非 root UID，容器仍禁用 capabilities 和提权。该提交内的 `.spk/build.sh` 接收一个输出路径参数，负责将 SPK 写入该路径。构建脚本可以用 `/tmp` 暂存中间文件。
+
+Worker 将指定提交归档后只读挂载到容器。任务关闭网络，限制 CPU、内存和进程数，最长等待 15 分钟。依赖需预置于镜像或源码归档中。构建目录应位于有磁盘配额的独立节点，只执行已审核配方。产物须通过平台的上传校验和发布审核。该命令可由管理员手动运行，也由下文的自动 Worker 调用。
+
+登录后可用 `GET /api/admin/builds` 查看最近 50 条构建任务。向同一路径提交 `projectId`、`commitSha` 和 `image` 可将项目最近检测到的固定提交加入队列。相同构建输入复用同一任务。当前 API 持久化任务为 `QUEUED`，后续由 Worker 领取执行。
+
+Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配置 `SPK_WORKER_PASSWORD`，值为随机生成的 64 位小写十六进制字符串。账号固定为 `spk-worker`，配置留空时该账号不可用。公开 Nginx 路由仅暴露套件源与下载，Worker API 经本机回环地址访问，默认端口为 8090。预览或验收实例使用其他本机端口时，在 Worker 环境设置 `SPK_WORKER_API_PORT`。
+
+`POST /api/worker/builds/claim` 返回最早排队的任务。支持心跳的 Worker 使用 90 秒滚动租约，总执行窗口最长 20 分钟。旧 Worker 沿用原有 20 分钟租约。 `POST /api/worker/builds/{id}/finish` 接收 `leaseId`，成功时附带 `file`，失败时省略文件。成功产物经过标准 SPK 上传检查并关联到任务。下一次领取会把过期运行任务标为超时。
+
+### 构建依赖缓存
+
+托管构建配方通过管理台保存为单独的流水线修订。可用 `GET /api/admin/builds/projects/{projectId}/pipelines` 查看历史，向同一路径提交模板、固定镜像、工作目录、产物路径、SPK 元数据及服务脚本保存新修订。检查这些字段后，通过 `POST /api/admin/builds/projects/{projectId}/pipelines/{id}/approve` 审批。入队时向 `POST /api/admin/builds` 提交 `projectId`、最近检测到的 `commitSha`、`pipelineRevisionId` 和需要写入 SPK 的 `packageVersion`。例如 Maven 的产物路径可设为 `target/app.jar`，Python 可设为 `dist`，Node.js 按项目实际产物指定。
+
+流水线可以配置最多四个前置阶段。每个阶段使用自己的固定镜像、工作目录、Bash 命令和归档路径。阶段按配置顺序在独立的断网容器中执行。归档在下一阶段中以只读方式挂载到 `/stage-input`，变量 `SPK_STAGE_INPUT` 提供同一路径。最后的 Maven、npm、pnpm 或 Python 模板也可以读取上一阶段归档。含前置阶段的修订使用 v2 格式，仅由声明支持 v2 的 Worker 领取。 Worker 在执行任何阶段命令前检查所有固定镜像是否已在本机准备，缺失或架构不符时将镜像和原因记入构建日志。 容器创建后会在对应阶段的构建日志记录实际镜像 ID、实际平台和配方声明的镜像引用。
+
+平台模板使用 Maven、npm、pnpm 和 pip 的离线选项。依赖可随固定摘要的镜像预置，也可由 Worker 部署配置 `SPK_WORKER_DEPENDENCY_ROOT`，按「镜像引用的 64 位 SHA-256／模板名」保存缓存。例如 Maven 放本地仓库文件，npm 放 npm cache，pnpm 放 store，Python 放 wheel 文件。Worker 将匹配目录只读挂入构建容器。Maven、npm 和 pnpm 将其复制到本轮工作目录以供工具写入。缺少依赖时本次构建会失败，管理员可在可信环境补齐缓存后重试。
+
+### Java 本机构建
+
+Linux 单机部署可设置 `SPK_LOCAL_BUILD_ENABLED=true`。Java 每 15 秒检查一次队列，空闲时最多执行一个任务，并在构建期间续租。执行器使用已审批的流水线和固定源码提交，沿用现有的 Docker 构建与 SPK 组包脚本。阶段、日志和产物由 Java 写回平台，成功产物入库为草稿。
+
+systemd 发布包已将构建工具安装到默认目录 `/opt/sspks-platform`。从源码试跑时，可以把 `SPK_LOCAL_BUILD_TOOLS` 指向仓库的 `worker/` 绝对路径。默认从 `PATH` 查找 `python3`，也可用 `SPK_LOCAL_BUILD_PYTHON` 指定解释器。托管流水线需要 Python 支持 `tarfile.data_filter`。构建状态目录默认为 `./data/local-build`，可通过 `SPK_LOCAL_BUILD_STATE` 指定，目录需由平台运行账号独占。
+
+启用前让平台运行账号访问自己的无根 Docker，并准备固定摘要的构建镜像。平台服务默认用 `ProtectHome=true` 隐藏 `/run/user`。如果 Docker 套接字在该目录下，可以用 `systemctl edit sspks-platform.service` 添加以下覆盖，把 `1234` 换成平台账号的实际 UID。[systemd ProtectHome 说明](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#ProtectHome=)
+
+```ini
+[Service]
+ProtectHome=tmpfs
+BindReadOnlyPaths=/run/user/1234
+```
+
+在 `/etc/sspks-platform.env` 配置 `DOCKER_HOST=unix:///run/user/1234/docker.sock`、`XDG_RUNTIME_DIR=/run/user/1234` 和该模式的开关。Git 代理、证书、镜像和缓存沿用现有构建变量。等待外部 Worker 结束当前任务后停用 `sspks-build-worker.timer`，再重启平台。使用 `journalctl -u sspks-platform.service` 查看执行器诊断。常规 Compose 部署可继续配合外部 Worker。
+
+### 自动执行 Worker
+
+托管模板的 Worker 需要支持 `tarfile.data_filter` 的 Python，例如 Debian 13 的 Python 3.13。Worker 先在断网容器产出应用归档，再在独立的组包阶段安全展开归档并使用已审批的 DSM 元数据组装 SPK。阶段时间线分别记录构建、组包和静态校验。原有仓库脚本仍可直接生成 SPK。
+
+通过 systemd 发布包安装 Worker，或将 [worker/](../worker/) 的构建脚本和图标安装到 `/opt/sspks-platform/`。安装 `deploy/sspks-build-worker.service` 及同名 timer。使用专用 `sspks-worker` 系统账号运行。把与后端一致的 Worker 密码写入 root 专有的 `/etc/sspks-worker-password`（0600），再在 `/etc/sspks-worker.env` 配置 `DOCKER_HOST=unix:///run/user/<实际 UID>/docker.sock` 和 `XDG_RUNTIME_DIR=/run/user/<实际 UID>`。准备所需固定镜像后启用 timer。Worker 在领取前检查运行账号、构建脚本和 Docker 服务，Docker 不可用时任务继续排队。每次运行仅领取一个任务，直接从公开 GitHub 获取固定提交，将生成的 SPK 回传为草稿产物。
+
+平台的 HTTPS Git 版本检测和 Worker 源码拉取均支持部署变量 `SPK_GIT_HTTPS_PROXY`，可在平台和 Worker 的环境文件中分别配置，例如 `http://proxy.example.com:3128`。代理配置仅传给 HTTPS Git 子进程，Worker 的本机 API、镜像构建和断网容器均继续使用原有路径。代理如需认证，把配置放在受保护的服务环境文件中。
+
+腾讯云无法稳定连接 GitHub Git 服务时，可以在 Worker 环境中配置 `SPK_WORKER_MIRROR_DIRECTORY`。管理员将可信仓库的 bare 镜像保存为 `<仓库 URL 的 SHA-256>.git`，并向 Worker 提供只读权限。镜像包含任务固定提交时优先从本地获取，否则继续使用 GitHub HTTPS。上游版本检测仍使用项目配置的 GitHub API。
+
+管理员可以向 `POST /api/admin/builds/{id}/retry` 提交重试。接口保留原仓库、提交和镜像，将失败或超时且无关联产物的任务重新排队。旧租约随重试失效。
+
+构建来源详情显示升级后 Worker 回传的 `.spk/build.sh` SHA-256。部署 Worker 时一起更新 `build-worker.py` 与 `build-spk.sh`。旧 Worker 仍可回传 SPK，历史任务没有配方摘要时只展示已有的来源字段。
+
+### AI 服务部署配置
+
+登录管理工作台后，选择侧栏的「AI 配置」管理服务及测试连接。管理员也可使用 `GET /api/admin/ai/providers` 查看配置，使用 `PUT /api/admin/ai/providers/{name}` 保存服务地址、模型、超时和启用状态。部署时通过 `SPK_AI_MASTER_KEY` 提供 64 位小写十六进制随机主密钥。API Key 仅随保存请求写入，密文保存在数据库。已有密钥的服务修改地址时须同时提供用于新地址的密钥。用 `POST /api/admin/ai/providers/{name}/check` 检查所选模型，接口仅查询服务的 `/models`。
+
+通过同一服务配置的 `POST /api/admin/ai/providers/{name}/check-json` 和 `POST /api/admin/ai/providers/{name}/check-tools` 分别检查 JSON 响应和工具调用格式。两项检查使用固定测试请求。工具检查只核对返回的工具名及参数。
+
+在「提交构建」选中已检测提交的项目，通过「AI 候选配方」选择模型服务并补充必要信息。平台发送固定提交的静态分析和补充说明。可另外保存项目的首选及备用服务顺序，配置每日调用上限（按 UTC 计日）和单次输出令牌上限，每次尝试均计入预算。手动选择服务时，单次生成上限为 1600 个输出令牌。原生建议可带入新修订编辑区，固定镜像由管理员填写，套件信息和脚本需要检查后单独保存、审批及入队。
+
+管理员密码以哈希保存在 `spk_admin_accounts`。新部署设置随机 64 位十六进制 `SPK_ADMIN_SETUP_TOKEN`，启动后在管理工作台注册首个账号，该账号获得管理员角色。首个账号注册后，其他用户仍可从同一个入口注册，系统赋予普通用户角色。既有部署可继续使用数据库账号，初始化环境变量不会重置已有密码。旧部署需要兼容原环境变量时，空库还可由 `ADMIN_USER` 与 `ADMIN_PASSWORD` 初始化账号。
+
+角色组和菜单授权留作后续扩展。后续由角色加入角色组，组关联系统和菜单权限。当前系统使用管理员角色保护管理接口，未开放角色组管理。
+
+### HTTPS Git 项目检测
+
+GitHub 公开项目继续使用 GitHub API。绑定凭证的项目和其他 HTTPS Git 仓库可以检测指定分支或 Tag。服务端需要 `/usr/bin/git`，容器镜像包含该依赖。通过 `SPK_GIT_ALLOWED_ORIGINS` 配置允许访问的 HTTPS 来源，多个来源用逗号分隔，默认是 `https://github.com`。来源包含主机及非默认端口，不带路径。Git 请求禁止重定向。使用内部证书机构时，可在平台和 Worker 的运行环境中分别将 `SPK_GIT_CA_FILE` 指向可读取的 PEM CA 证书文件，Git 继续验证服务器证书和主机名。使用 Compose 时，通过部署覆盖文件将 CA 证书以只读方式挂载到容器，并将 `SPK_GIT_CA_FILE` 设为容器中的路径。
+
+凭证加密使用 `SPK_GIT_CREDENTIAL_MASTER_KEY`，请配置独立生成的 64 位小写十六进制密钥并纳入部署备份。管理员可在上游项目页面选择凭证，然后预览或保存配置。项目保存接口通过 `credentialId` 绑定凭证。升级时请同时更新平台与 Worker。Worker 使用有效任务租约向本机 API 获取凭证，凭证只传给 Git 拉取进程。
+
+### 私有验收套件
+
+在部署环境中设置 `SPK_PRIVATE_PACKAGE_IDS`，用逗号分隔需要限制公开发布的包标识。BookOrbit 私有验收使用 `SPK_PRIVATE_PACKAGE_IDS=bookorbit-native`。受限套件可入库、审核和供管理员下载验收。平台拒绝手动及自动公开发布，并从公开目录、DSM 源与公共下载接口排除该包标识。

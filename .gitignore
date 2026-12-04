@@ -16,3 +16,9 @@
 /SECURITY_REVIEW.md
 /outputs/
 /.idea/
+
+# Local build outputs and platform data.
+/server/target/
+/server/data/
+/web/node_modules/
+/web/dist/

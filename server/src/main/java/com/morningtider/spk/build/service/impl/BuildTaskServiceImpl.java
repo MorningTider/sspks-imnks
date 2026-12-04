@@ -1,0 +1,583 @@
+package com.morningtider.spk.build.service.impl;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.morningtider.spk.artifact.dto.PreparedSpk;
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.support.InvalidSpkException;
+import com.morningtider.spk.artifact.support.SpkInspector;
+import com.morningtider.spk.build.dto.BuildAttemptLogDto;
+import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
+import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildPipelineDto;
+import com.morningtider.spk.build.dto.BuildTaskDto;
+import com.morningtider.spk.build.entity.BuildPipelineDo;
+import com.morningtider.spk.build.entity.BuildTaskDo;
+import com.morningtider.spk.build.exception.BuildErrorCode;
+import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.mapper.BuildPipelineMapper;
+import com.morningtider.spk.build.mapper.BuildTaskMapper;
+import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
+import com.morningtider.spk.upstream.service.GitCredentialService;
+import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import com.morningtider.spk.upstream.service.impl.HttpsGitVersionLookup;
+import jakarta.annotation.Resource;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import org.springframework.dao.DataAccessException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.multipart.MultipartFile;
+
+/**
+ * 为已检测的候选保存可重复读取的构建输入。
+ */
+@Service
+public class BuildTaskServiceImpl implements BuildTaskService {
+
+    private static final Pattern COMMIT = Pattern.compile("[0-9a-f]{40}");
+    private static final Pattern IMAGE = Pattern.compile("([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}");
+
+    @Resource
+    private BuildTaskMapper buildTaskMapper;
+
+    @Resource
+    private TransactionTemplate transactionTemplate;
+
+    @Resource
+    private PackageStore packageStore;
+
+    @Resource
+    private UpstreamProjectService upstreamProjectService;
+
+    @Resource
+    private GitCredentialService gitCredentials;
+
+    @Resource
+    private HttpsGitVersionLookup httpsGitLookup;
+
+    @Resource
+    private BuildPipelineMapper pipelineMapper;
+
+    @Resource
+    private UpstreamProjectMapper projects;
+
+    @Override
+    @Transactional
+    public BuildTaskDto enqueue(String projectId,
+        String commitSha,
+        String image,
+        String pipelineRevisionId,
+        String packageVersion) {
+        return enqueue(projectId,
+            commitSha,
+            image,
+            pipelineRevisionId,
+            packageVersion,
+            false);
+    }
+
+    @Override
+    @Transactional
+    public BuildTaskDto enqueueForAutomation(String projectId,
+        String commitSha,
+        String pipelineRevisionId,
+        String packageVersion) {
+        return enqueue(projectId,
+            commitSha,
+            null,
+            pipelineRevisionId,
+            packageVersion,
+            true);
+    }
+
+    private BuildTaskDto enqueue(String projectId,
+        String commitSha,
+        String image,
+        String pipelineRevisionId,
+        String packageVersion,
+        boolean automatic) {
+        if (packageVersion != null &&
+            (pipelineRevisionId == null ||
+                packageVersion.length() > 64 ||
+                !packageVersion.matches("[0-9]+(?:[._-][0-9]+)+"))) {
+            throw new BuildException(BuildErrorCode.BUILD_PACKAGE_VERSION_INVALID);
+        }
+        BuildPipelineDo revision = null;
+        if (pipelineRevisionId != null) {
+            revision = pipelineMapper.findRevision(projectId,
+                pipelineRevisionId);
+            if (revision == null || revision.approvedBy() == null) {
+                throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
+            }
+            if ("compose".equals(revision.template()) &&
+                !"CONTAINER_ALLOWED".equals(projects.deploymentPolicy(projectId))) {
+                throw new BuildException(BuildErrorCode.BUILD_COMPOSE_CONFIGURATION_REQUIRED);
+            }
+            image = revision.image();
+        }
+        if (projectId == null ||
+            projectId.isBlank() ||
+            commitSha == null ||
+            !COMMIT.matcher(commitSha).matches() ||
+            image == null ||
+            image.length() > 512 ||
+            !IMAGE.matcher(image).matches()) {
+            throw new BuildException(BuildErrorCode.BUILD_INPUT);
+        }
+        UpstreamCheckDto check = upstreamProjectService.latestCheck(projectId);
+        if (check == null || !commitSha.equals(check.candidate().commitSha())) {
+            throw new BuildException(BuildErrorCode.BUILD_CANDIDATE_CHANGED);
+        }
+        UpstreamCandidateDto candidate = check.candidate();
+        String identity = String.join("\n",
+            projectId,
+            check.repository(),
+            candidate.source(),
+            candidate.ref(),
+            commitSha,
+            image);
+        if (pipelineRevisionId != null) {
+            identity += "\n" + pipelineRevisionId;
+        }
+        if (packageVersion != null) {
+            identity += "\n" + packageVersion;
+        }
+        if (check.credentialId() != null) {
+            identity += "\ncredential:" + check.credentialId();
+        }
+        BuildTaskDo task = new BuildTaskDo();
+        task.setId(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
+        task.setProjectId(projectId);
+        task.setRepository(check.repository());
+        task.setSource(candidate.source());
+        task.setRefName(candidate.ref());
+        task.setCommitSha(commitSha);
+        task.setImage(image);
+        task.setState("QUEUED");
+        task.setPipelineRevisionId(pipelineRevisionId);
+        task.setPackageVersion(packageVersion);
+        task.setAutomaticTask(automatic);
+        task.setGitCredentialId(check.credentialId());
+        task.setHttpsGitRequired(check.credentialId() != null ||
+                !check.repository().matches("https://github[.]com/[^/]+/[^/]+"));
+        Instant now = Instant.now();
+        task.setQueuedAt(now.toString());
+        if (revision != null) {
+            BuildTaskDo existing = buildTaskMapper.findSnapshot(task.getId());
+            if (existing != null) {
+                return BuildTaskDto.from(existing);
+            }
+            requireAvailableVersion(projectId,
+                packageVersion,
+                task.getId(),
+                now);
+        }
+        try {
+            buildTaskMapper.insert(task);
+        } catch (DataAccessException exception) {
+            BuildTaskDo existing = buildTaskMapper.findSnapshot(task.getId());
+            if (existing == null) {
+                throw exception;
+            }
+            return BuildTaskDto.from(existing);
+        }
+        return BuildTaskDto.from(task);
+    }
+
+    @Override
+    public List<BuildTaskDto> recent() {
+        return buildTaskMapper
+            .selectRecent(Instant.now().toEpochMilli())
+            .stream()
+            .map(BuildTaskDto::from)
+            .toList();
+    }
+
+    @Override
+    public List<BuildTaskDto> findByArtifact(String artifactId) {
+        return buildTaskMapper
+            .findByArtifact(artifactId)
+            .stream()
+            .map(BuildTaskDto::from)
+            .toList();
+    }
+
+    @Override
+    public boolean hasQueued() {
+        return buildTaskMapper.exists(Wrappers.lambdaQuery(BuildTaskDo.class).eq(BuildTaskDo::getState,
+                "QUEUED"));
+    }
+
+    @Override
+    @Transactional
+    public BuildClaimDto claim(boolean platformPipeline,
+        boolean spkVersionOverride,
+        int pipelineSchemaVersion,
+        boolean upgradeHooks,
+        boolean httpsGit,
+        boolean heartbeat,
+        boolean composePipeline) {
+        long now = Instant.now().toEpochMilli();
+        buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
+                .eq(BuildTaskDo::getState, "RUNNING")
+                .le(BuildTaskDo::getLeaseUntil, now)
+                .set(BuildTaskDo::getState, "TIMED_OUT"));
+        BuildTaskDo task = buildTaskMapper.selectClaimable(platformPipeline,
+            spkVersionOverride,
+            pipelineSchemaVersion,
+            upgradeHooks,
+            httpsGit,
+            composePipeline);
+        if (task == null) {
+            return null;
+        }
+
+        BuildPipelineDo pipeline = platformPipeline
+            ? pipelineMapper.findTaskRevision(task.getId())
+            : null;
+        String lease = UUID.randomUUID().toString();
+        long hardUntil = now + Duration.ofMinutes(20).toMillis();
+        long until = heartbeat
+            ? now + Duration.ofSeconds(90).toMillis()
+            : hardUntil;
+        int claimed = buildTaskMapper.claimQueued(task.getId(),
+            lease,
+            until,
+            now);
+        if (claimed == 0) {
+            return null;
+        }
+        if (heartbeat) {
+            buildTaskMapper.startHeartbeat(task.getId(), lease, hardUntil);
+        }
+        task.setState("RUNNING");
+        return new BuildClaimDto(BuildTaskDto.from(task),
+            lease,
+            until,
+            pipeline == null
+                ? null
+                : BuildPipelineDto.from(pipeline,
+                      pipelineMapper.findStages(pipeline.id())),
+            pipeline == null ? null : task.getPackageVersion());
+    }
+
+    @Override
+    @Transactional
+    public void heartbeat(String id, String leaseId) {
+        long now = Instant.now().toEpochMilli();
+        long until = now + Duration.ofSeconds(90).toMillis();
+        if (buildTaskMapper.renewLease(id, leaseId, now, until) != 1) {
+            throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
+        }
+        buildTaskMapper.markHeartbeat(id, leaseId, now);
+    }
+
+    @Override
+    public GitRepositoryAccessDto gitAccess(String id, String leaseId) {
+        BuildTaskDo task = buildTaskMapper.findSnapshot(id);
+        if (task == null ||
+            leaseId == null ||
+            !leaseId.equals(task.getLeaseId()) ||
+            !"RUNNING".equals(task.getState()) ||
+            task.getLeaseUntil() <= Instant.now().toEpochMilli()) {
+            throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
+        }
+        String credential = task.getGitCredentialId();
+        if (credential != null ||
+            !task.getRepository().startsWith("https://github.com/")) {
+            httpsGitLookup.validate(task.getRepository(),
+                task.getSource(),
+                task.getRefName());
+        }
+        return credential == null
+            ? null
+            : gitCredentials.resolve(credential, task.getRepository());
+    }
+
+    @Override
+    public BuildTaskDto finish(String id,
+        String leaseId,
+        String recipeSha256,
+        String failureStage,
+        List<String> phaseTrace,
+        String actualImageId,
+        String actualImagePlatform,
+        MultipartFile buildLog,
+        MultipartFile file) throws Exception {
+        BuildTaskDo task = buildTaskMapper.findSnapshot(id);
+        if (leaseId == null ||
+            task == null ||
+            !leaseId.equals(task.getLeaseId())) {
+            throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
+        }
+        if ("SUCCEEDED".equals(task.getState()) ||
+            "FAILED".equals(task.getState())) {
+            return BuildTaskDto.from(task);
+        }
+        if (!"RUNNING".equals(task.getState()) ||
+            task.getLeaseUntil() <= Instant.now().toEpochMilli()) {
+            throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
+        }
+
+        if (recipeSha256 != null &&
+            (file == null || !recipeSha256.matches("[a-f0-9]{64}"))) {
+            throw new BuildException(BuildErrorCode.BUILD_RECIPE_DIGEST_INVALID);
+        }
+        if (failureStage != null &&
+            (file != null ||
+                !failureStage.matches("fetch-source|custom-stage-[1-4]|check-image|build-spk|assemble-spk|validate-spk|read-recipe-digest|upload-spk"))) {
+            throw new BuildException(BuildErrorCode.BUILD_FAILURE_STAGE_INVALID);
+        }
+        if ((actualImageId != null &&
+                !actualImageId.matches("sha256:[0-9a-f]{64}")) ||
+            (actualImagePlatform != null &&
+                (actualImageId == null ||
+                    !"linux/amd64".equals(actualImagePlatform))) ||
+            (file != null &&
+                actualImageId != null &&
+                task.getImage().startsWith("sha256:") &&
+                !task.getImage().equals(actualImageId))) {
+            throw new BuildException(BuildErrorCode.BUILD_IMAGE_EVIDENCE_INVALID);
+        }
+        List<BuildAttemptPhaseDto> phases = parsePhases(phaseTrace,
+            failureStage,
+            file != null);
+        if (buildLog != null &&
+            (buildLog.getSize() > 262144 || phases.isEmpty())) {
+            throw new BuildException(BuildErrorCode.BUILD_INPUT);
+        }
+        String output =
+            buildLog == null
+                ? null
+                : new String(buildLog.getBytes(), StandardCharsets.UTF_8);
+        try (PreparedSpk prepared = file == null
+                ? null
+                : packageStore.prepare(file, task.getPackageVersion())) {
+            return transactionTemplate.execute(status -> {
+                int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
+                        .eq(BuildTaskDo::getId, id)
+                        .eq(BuildTaskDo::getState, "RUNNING")
+                        .eq(BuildTaskDo::getLeaseId, leaseId)
+                        .gt(BuildTaskDo::getLeaseUntil,
+                            Instant.now().toEpochMilli())
+                        .set(BuildTaskDo::getState,
+                            prepared == null ? "FAILED" : "SUCCEEDED")
+                        .set(recipeSha256 != null,
+                            BuildTaskDo::getRecipeSha256,
+                            recipeSha256));
+                if (changed == 0) {
+                    BuildTaskDo previous = buildTaskMapper.findSnapshot(id);
+                    if (previous != null &&
+                        leaseId.equals(previous.getLeaseId()) &&
+                        List.of("SUCCEEDED", "FAILED").contains(previous.getState())) {
+                        return BuildTaskDto.from(previous);
+                    }
+                    throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
+                }
+                if (prepared != null) {
+                    SpkArtifactDto artifact = packageStore.storePrepared(prepared);
+                    buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
+                            .eq(BuildTaskDo::getId, id)
+                            .set(BuildTaskDo::getArtifactId, artifact.getId()));
+                }
+                if (failureStage != null) {
+                    buildTaskMapper.saveFailureStage(id, leaseId, failureStage);
+                }
+                if (!phases.isEmpty()) {
+                    buildTaskMapper.savePhases(id, phases);
+                }
+                if (output != null) {
+                    buildTaskMapper.saveLog(id,
+                        phases.getFirst().attemptId(),
+                        output);
+                    buildTaskMapper.pruneLogs(id);
+                }
+                if (actualImageId != null) {
+                    buildTaskMapper.saveImageEvidence(id,
+                        leaseId,
+                        actualImageId,
+                        actualImagePlatform);
+                }
+                return BuildTaskDto.from(buildTaskMapper.findSnapshot(id));
+            });
+        }
+    }
+
+    @Override
+    public List<BuildAttemptPhaseDto> phases(String id) {
+        if (buildTaskMapper.findSnapshot(id) == null) {
+            throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
+        }
+        return buildTaskMapper.listPhases(id);
+    }
+
+    @Override
+    public List<BuildAttemptLogDto> logs(String id) {
+        if (buildTaskMapper.findSnapshot(id) == null) {
+            throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
+        }
+        return buildTaskMapper.listLogs(id);
+    }
+
+    private List<BuildAttemptPhaseDto> parsePhases(List<String> trace,
+        String failureStage,
+        boolean success) {
+        if (trace == null || trace.isEmpty()) {
+            return List.of();
+        }
+        List<String> stages = List.of("claimed",
+            "fetch-source",
+            "custom-stage-1",
+            "custom-stage-2",
+            "custom-stage-3",
+            "custom-stage-4",
+            "build-spk",
+            "check-image",
+            "assemble-spk",
+            "validate-spk",
+            "read-recipe-digest",
+            "upload-spk");
+        if (trace.size() > stages.size()) {
+            throw invalidTrace();
+        }
+        List<BuildAttemptPhaseDto> parsed = new ArrayList<>();
+        String attempt = UUID.randomUUID().toString();
+        String finished = Instant.now().toString();
+        int previous = -1;
+        long elapsed = 0;
+        for (String item : trace) {
+            if (item == null || !item.matches("[a-z0-9-]{1,24}:[0-9]{1,8}")) {
+                throw invalidTrace();
+            }
+            String[] parts = item.split(":", 2);
+            int rank = stages.indexOf(parts[0]);
+            long millis = Long.parseLong(parts[1]);
+            if (rank <= previous ||
+                millis < elapsed ||
+                (parsed.isEmpty() && rank != 0)) {
+                throw invalidTrace();
+            }
+            parsed.add(new BuildAttemptPhaseDto(attempt,
+                    parsed.size(),
+                    parts[0],
+                    millis,
+                    finished));
+            previous = rank;
+            elapsed = millis;
+        }
+        if ((success && previous != stages.size() - 1) ||
+            (failureStage != null &&
+                !failureStage.equals(parsed.getLast().stage()))) {
+            throw invalidTrace();
+        }
+        return parsed;
+    }
+
+    private BuildException invalidTrace() {
+        return new BuildException(BuildErrorCode.BUILD_PHASE_TRACE_INVALID);
+    }
+
+    @Override
+    @Transactional
+    public BuildTaskDto retry(String id) {
+        Instant now = Instant.now();
+        BuildTaskDo current = buildTaskMapper.findSnapshot(id);
+        if (current == null) {
+            throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
+        }
+        requireAvailableVersion(current.getProjectId(),
+            effectiveVersion(current),
+            id,
+            now);
+        int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
+                .eq(BuildTaskDo::getId, id)
+                .and(eligible ->
+                    eligible
+                        .in(BuildTaskDo::getState,
+                            "FAILED",
+                            "TIMED_OUT",
+                            "CANCELLED")
+                        .or(expired ->
+                            expired
+                                .eq(BuildTaskDo::getState, "RUNNING")
+                                .le(BuildTaskDo::getLeaseUntil,
+                                    now.toEpochMilli())))
+                .isNull(BuildTaskDo::getArtifactId)
+                .set(BuildTaskDo::getState, "QUEUED")
+                .set(BuildTaskDo::getQueuedAt, now.toString())
+                .set(BuildTaskDo::getLeaseId, null)
+                .set(BuildTaskDo::getLeaseUntil, null));
+        BuildTaskDo task = buildTaskMapper.findSnapshot(id);
+        if (task == null) {
+            throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
+        }
+        if (changed == 0) {
+            throw new BuildException(BuildErrorCode.BUILD_RETRY_CONFLICT);
+        }
+        buildTaskMapper.clearAutomaticTask(id);
+        return BuildTaskDto.from(task);
+    }
+
+    private void requireAvailableVersion(String projectId,
+        String version,
+        String id,
+        Instant now) {
+        if (version != null &&
+            buildTaskMapper
+                .findActiveProjectTasks(projectId, id, now.toEpochMilli())
+                .stream()
+                .map(this::effectiveVersion)
+                .anyMatch(version::equals)) {
+            throw new BuildException(BuildErrorCode.BUILD_PACKAGE_VERSION_BUSY);
+        }
+    }
+
+    private String effectiveVersion(BuildTaskDo task) {
+        if (task.getPackageVersion() != null ||
+            task.getPipelineRevisionId() == null) {
+            return task.getPackageVersion();
+        }
+        return effectiveVersion(null,
+            pipelineMapper.findRevision(task.getProjectId(),
+                task.getPipelineRevisionId()));
+    }
+
+    private String effectiveVersion(String override, BuildPipelineDo revision) {
+        if (override != null || revision == null) {
+            return override;
+        }
+        try {
+            return SpkInspector.inspectInfo(revision.packageInfo()).get("version");
+        } catch (InvalidSpkException exception) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID,
+                exception);
+        }
+    }
+
+    @Override
+    public BuildTaskDto cancel(String id) {
+        int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
+                .eq(BuildTaskDo::getId, id)
+                .eq(BuildTaskDo::getState, "QUEUED")
+                .set(BuildTaskDo::getState, "CANCELLED"));
+        BuildTaskDo task = buildTaskMapper.findSnapshot(id);
+        if (task == null) {
+            throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
+        }
+        if (changed == 0 && !"CANCELLED".equals(task.getState())) {
+            throw new BuildException(BuildErrorCode.BUILD_CANCEL_CONFLICT);
+        }
+        return BuildTaskDto.from(task);
+    }
+}
