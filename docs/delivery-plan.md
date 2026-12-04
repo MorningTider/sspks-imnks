@@ -222,6 +222,17 @@
 - 通过 DSM 手动更新到诊断修订时，套件自身报告 `MoviePilot readiness check timed out`。Python 版本探针通过，进程保留到就绪检查超时。根因需要继续核对套件启动日志。已获授权准备只读单次诊断，DSM 要求重新输入帐户密码，诊断任务尚未保存。
 - 重新读取腾讯云私有草稿的同一份 `3.3.0-4` 并核对 SHA-256。在只读、断网的 manylinux_2_28 amd64 容器中，以非特权账号和每轮全新的应用状态运行原包启停脚本。内存上限为 512 MiB 时，1 核配额首次就绪耗时 24 秒，0.25 核配额耗时 121 秒。两轮均通过 `/health/ready`，首页与官方前端字节一致，停用后状态码为 3。脚本使用 60 轮探测，每轮时间还受探测耗时影响。此项是隔离 Linux 证据，DS920+ 上的失败阶段仍需读取该套件自己的启动日志。
 
+
+### MoviePilot CPU 与 DSM 工具链复验
+
+- 从正式草稿重新校验 `3.3.0-4` 的 SHA-256。包内 274 个 ELF 文件均为小端 x86-64。11 个文件需要 GLIBC 2.28 符号，未发现更高版本要求。
+- 使用群晖官方 DSM 7.4 Gemini Lake 工具链环境归档，MD5 校验通过。归档的 sysroot 为 DSM 7.4 构建 90074，glibc 为 2.36。在腾讯云隔离环境，用该 sysroot 的动态加载器和 libc 启动 `3.3.0-4` 的包内 Python。19.1 秒就绪，首页和登录页与官方前端摘要一致，SQLite `quick_check` 返回 `ok`。DS920+ 实机版本为 7.4-90080 Update 2。 [Synology DSM 7.4 工具链归档](https://archive.synology.com/download/ToolChain/toolkit/7.4)
+- 用 QEMU 的 Denverton-v3 用户态 CPU 模型执行同一版本的应用。CPUID 探针确认有 SSE4.2、无 AVX 或 AVX2。隔离环境首次就绪 162.6 秒，复用同一 SQLite 目录重新启动后 154.5 秒就绪。两次均校验官方前端摘要和数据库完整性。Denverton-v3 是兼容性模拟，计时不代表 DS920+ 实机表现。 [Synology DS920+ 规格](https://www.synology.com/en-ro/store/Refurbished%20DS920%2B%20with%20Plus%20Series%20HDD) · [Intel J4125 指令集规格](https://www.intel.com/content/www/us/en/products/sku/197305/intel-celeron-processor-j4125-4m-cache-up-to-2-70-ghz/specifications.html)
+- 以相同的官方工具链运行库、0.25 核配额和空数据目录对比两份载荷。原始载荷 68.6 秒就绪，构建时生成校验源文件哈希的 Python 字节码后 33.4 秒就绪。两次均验证官方页面摘要和 SQLite。该单组对比用于决定新候选的构建配置。
+
+- 腾讯云正式流水线修订 `46b1bab1-34a9-4f02-99cd-d440619d0144` 从同一上游提交生成 `3.3.0-5` 私有草稿。构建任务 `3580f8a6-de6e-3589-bbbd-a0e7e9df5ca0`，产物标识 `a9d7ce27-5f3a-46df-89aa-ec673ce17313`，SHA-256 为 `c134f709a199d9379e76de692acc3368769e420aa009f8f88163a00c208ee34e`，大小为 295,751,680 字节。组包产物包含 23,806 个哈希校验式 Python 字节码文件。复用平台启停脚本生成器，就绪窗口为 240 秒，单个持续探测进程记录连接异常类别、HTTP 状态和就绪时点。包仍是 DSM 原生运行，已核对架构、开发者与发布人员链接和两种图标。
+- 腾讯云断网环境从实际两份 SPK 解包，用同一持久目录从 `3.3.0-4` 切换到 `3.3.0-5`。1 核配额下原版 24.5 秒就绪，新版沿用数据及空数据首启均为 12.1 秒。官方首页与登录页摘要、启停、原应用表、验收记录和 SQLite 完整性检查均通过。该草稿未发布至正式目录。MoviePilot 在 DS920+ 上的启动原因及新版实机验收仍待 DSM 完成账号身份验证后继续。
+
 ## 仓库脚本产物静态校验
 
 - `beb4d3217d054700a2eb124e4b5711cbb3503f95` 将仓库脚本产物纳入 Worker 的 `validate-spk` 阶段。腾讯云隔离验收用同一本地 Git 裸镜像的两次固定提交，在实际 rootless Docker amd64 容器中出包。正常产物与配方摘要进入上传阶段，损坏产物以 `BadGzipFile` 结束在静态校验阶段。两个结果均在隔离验收中读取。
