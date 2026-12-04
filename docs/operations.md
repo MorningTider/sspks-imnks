@@ -9,6 +9,15 @@ JDK 21、Maven，Spring Boot 3.5.16；Vue 3 + Vite。旧站地址由新版 Nginx
 
 首期数据库使用 SQLite，默认文件为 `server/data/platform.db`，可通过 `DATABASE_URL` 指定其他 SQLite 文件。应用启动时执行 `server/src/main/resources/db/schema.sql`，按当前表结构初始化空库。测试环境从旧版切换时使用新的 SQLite 文件。PostgreSQL 和 MySQL 归入后续的「适配多数据源」需求。
 
+表用途和字段含义以中文保存在 SQLite 的 `spk_schema_comments` 表中。表说明的 `column_name` 为空字符串。支持 SQL 查询的数据库工具均可读取。下方查询显示安装包表的说明。
+
+```sql
+SELECT column_name, description
+FROM spk_schema_comments
+WHERE table_name = 'spk_artifacts'
+ORDER BY column_name;
+```
+
 SQLite 默认启用 WAL，连接池上限为 4，可用 `SPK_DB_POOL_SIZE` 调整。读查询可与写事务并发，多个写事务仍排队，锁等待上限为 5 秒。数据库需放在运行平台的本地文件系统。使用 `jdbc:sqlite::memory:` 的独立内存库时，请将连接池上限设为 1。
 
 管理台提供注册、登录与登出、账号审计、套件管理、第三方源预览和导入、上游版本检测、构建任务及 AI 服务配置。网页套件目录支持搜索、DS920+ 兼容性筛选和已发布版本下载。各项能力与验收状态见 [功能与实施清单](feature-checklist.md)。

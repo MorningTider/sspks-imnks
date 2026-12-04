@@ -195,6 +195,30 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    void storesChineseCommentsForEverySqliteTableAndColumn() {
+        assertEquals(0,
+            jdbcTemplate.queryForObject("""
+                WITH expected(table_name, column_name) AS (
+                    SELECT name, '' FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                    UNION ALL
+                    SELECT tables.name, columns.name
+                    FROM sqlite_schema tables, pragma_table_xinfo(tables.name) columns
+                    WHERE tables.type = 'table' AND tables.name NOT LIKE 'sqlite_%'
+                )
+                SELECT count(*) FROM expected
+                LEFT JOIN spk_schema_comments USING (table_name, column_name)
+                WHERE description IS NULL OR description NOT GLOB '*[一-龥]*'
+                """,
+                Integer.class));
+        assertEquals("安装包文件大小（字节）",
+            jdbcTemplate.queryForObject("""
+                SELECT description FROM spk_schema_comments
+                WHERE table_name = 'spk_artifacts' AND column_name = 'size_bytes'
+                """,
+                String.class));
+    }
+
+    @Test
     void sqliteReadersUseSnapshotsWhileWritesWaitForTheLatestState() throws Exception {
         assertEquals("wal",
             jdbcTemplate.queryForObject("PRAGMA journal_mode", String.class));
