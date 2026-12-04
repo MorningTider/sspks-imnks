@@ -9,8 +9,13 @@ interface CatalogArtifact {
     version: string;
     arch: string;
     category: string | null;
+    maintainer: string | null;
+    description: string | null;
 }
 
+const requestedPackage = new URLSearchParams(window.location.search).get(
+    "package",
+);
 const artifacts = ref<CatalogArtifact[]>([]);
 const query = ref("");
 const model = ref("");
@@ -38,6 +43,7 @@ const packages = computed(() => {
     const search = query.value.trim().toLowerCase();
     const groups = new Map<string, CatalogArtifact[]>();
     for (const item of artifacts.value) {
+        if (requestedPackage && item.package_id !== requestedPackage) continue;
         if (category.value && item.category !== category.value) continue;
         const searchable = [
             item.display_name,
@@ -88,6 +94,7 @@ onMounted(loadCatalog);
             <h1>套件目录</h1>
             <a href="#admin">管理工作台</a>
         </header>
+        <p v-if="requestedPackage"><a href="./">查看全部套件</a></p>
 
         <label class="catalog-search">
             搜索套件
@@ -138,7 +145,7 @@ onMounted(loadCatalog);
         </div>
         <p v-else-if="!packages.size" class="empty">
             {{
-                query.trim() || model || category
+                query.trim() || model || category || requestedPackage
                     ? "没有匹配的套件。"
                     : "暂无已发布的套件。"
             }}
@@ -170,6 +177,10 @@ onMounted(loadCatalog);
                 }}<template v-if="versions[0].category">
                     · {{ versions[0].category }}</template
                 >
+            </p>
+            <p v-if="versions[0].description">{{ versions[0].description }}</p>
+            <p v-if="versions[0].maintainer">
+                开发者 {{ versions[0].maintainer }}
             </p>
             <table>
                 <thead>

@@ -59,6 +59,7 @@ import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
 import com.morningtider.spk.upstream.service.impl.UpstreamAssetImportServiceImpl;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.Cookie;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -78,6 +79,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+import javax.imageio.ImageIO;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.Test;
@@ -1557,6 +1559,121 @@ class DsmPublishingFlowTest {
             .session(session)
             .cookie(token)
             .header("X-XSRF-TOKEN", token.getValue());
+    }
+
+    @Test
+    void fixesProjectAttributionAndIconInEachApprovedRevision() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(24, 12, BufferedImage.TYPE_INT_ARGB),
+            "png",
+            png);
+        String upload = Base64.getEncoder().encodeToString(png.toByteArray());
+
+        String projectsPath = "/api/admin/upstream/projects";
+        ObjectNode project = objectMapper
+            .createObjectNode()
+            .put("name", "Metadata fixture")
+            .put("repository", "https://github.com/example/metadata")
+            .put("source", "BRANCH")
+            .put("refName", "main");
+        project
+            .putObject("packageMetadata")
+            .put("developer", "Upstream Team")
+            .put("developerUrl", "https://example.org/app")
+            .put("publisher", "SPK publisher")
+            .put("iconUpload", upload)
+            .put("iconPath", "assets/alternate.png");
+        String projectId = JsonPath.read(mvc
+                .perform(authenticatedPost(projectsPath, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(project.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.packageMetadata.developer").value("Upstream Team"))
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        String pipelinePath =
+            "/api/admin/builds/projects/" + projectId + "/pipelines";
+        String rawInfo = """
+        package="metadata-demo"
+        version="1.0-1"
+        arch="geminilake"
+        os_min_ver="7.0-40000"
+        description="Metadata fixture"
+        """;
+        ObjectNode recipe = objectMapper
+            .createObjectNode()
+            .put("template", "python")
+            .put("image", "sha256:" + "a".repeat(64))
+            .put("workDirectory", ".")
+            .put("artifactPath", "dist")
+            .put("serviceScript", "#!/bin/sh")
+            .put("packageInfo",
+                rawInfo + "install_dep_packages=\"ContainerManager>=1432\"\n");
+        try {
+            mvc.perform(authenticatedPost(pipelinePath, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(recipe.toString()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0040020"));
+            recipe.put("packageInfo", rawInfo);
+            MvcResult created = mvc
+                .perform(authenticatedPost(pipelinePath, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(recipe.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.packageInfoSource").value(rawInfo))
+                .andExpect(jsonPath("$.data.packageIconSource").value("UPLOAD"))
+                .andReturn();
+            String revision = JsonPath.read(created.getResponse().getContentAsString(),
+                "$.data.id");
+            String originalInfo = JsonPath.read(created.getResponse().getContentAsString(),
+                "$.data.packageInfo");
+            assertTrue(originalInfo.contains("maintainer='Upstream Team'"));
+            assertTrue(originalInfo.contains("maintainer_url='https://example.org/app'"));
+            assertTrue(originalInfo.contains("distributor='SPK publisher'"));
+            assertTrue(originalInfo.contains("distributor_url='https://spk.example/?package=metadata-demo'"));
+            assertEquals("base64:" + upload,
+                jdbcTemplate.queryForObject("SELECT package_icon FROM spk_build_pipeline_revisions WHERE id = ?",
+                    String.class,
+                    revision));
+
+            project.putObject("packageMetadata");
+            mvc.perform(put(projectsPath + "/" + projectId)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(project.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.packageMetadata.iconUpload").value(""));
+            mvc.perform(authenticatedPost(pipelinePath + "/" + revision + "/approve",
+                    session,
+                    token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.packageIconSource").value("UPLOAD"))
+                .andExpect(jsonPath("$.data.packageInfo").value(originalInfo));
+            MvcResult next = mvc
+                .perform(authenticatedPost(pipelinePath, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(recipe.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.packageIconSource").isEmpty())
+                .andReturn();
+            String fallbackInfo = JsonPath.read(next.getResponse().getContentAsString(),
+                "$.data.packageInfo");
+            assertTrue(fallbackInfo.contains("maintainer='Metadata fixture'"));
+            assertTrue(fallbackInfo.contains("maintainer_url='https://github.com/example/metadata'"));
+            assertTrue(fallbackInfo.contains("distributor='SPK 平台'"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_build_pipeline_revisions WHERE project_id = ?",
+                projectId);
+            jdbcTemplate.update("DELETE FROM upstream_projects WHERE id = ?",
+                projectId);
+        }
     }
 
     private void saveAndApprovePipeline(String projectId,

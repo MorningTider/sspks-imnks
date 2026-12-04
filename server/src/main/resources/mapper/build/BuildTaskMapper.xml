@@ -5,7 +5,7 @@
     <select id="findSnapshot" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
                t.image, t.state, t.queued_at, t.lease_id, t.lease_until, t.artifact_id, t.git_credential_id,
-               t.pipeline_revision_id, t.package_version, a.version AS artifact_version,
+               t.pipeline_revision_id, t.package_version, t.automatic_task, a.version AS artifact_version,
                f.failure_stage, t.recipe_sha256, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform
         FROM spk_build_tasks t
         LEFT JOIN spk_artifacts a ON a.id = t.artifact_id
@@ -17,9 +17,15 @@
         SELECT t.* FROM spk_build_tasks t
         LEFT JOIN spk_build_pipeline_revisions r ON r.id = t.pipeline_revision_id
         WHERE t.state = 'QUEUED'
+          AND (t.automatic_task = 0 OR EXISTS (
+              SELECT 1 FROM spk_build_automation a
+              WHERE a.project_id = t.project_id AND a.enabled = 1
+                AND a.pipeline_revision_id = t.pipeline_revision_id
+          ))
           <if test="!platformPipeline">AND t.pipeline_revision_id IS NULL</if>
           <if test="!spkVersionOverride">AND t.package_version IS NULL</if>
           AND (r.id IS NULL OR r.schema_version &lt;= #{pipelineSchemaVersion})
+          <if test="pipelineSchemaVersion &lt; 6">AND r.package_icon IS NULL</if>
           <if test="!composePipeline">AND COALESCE(r.template, '') != 'compose'</if>
           AND (COALESCE(r.template, '') != 'compose' OR EXISTS (
               SELECT 1 FROM upstream_projects p

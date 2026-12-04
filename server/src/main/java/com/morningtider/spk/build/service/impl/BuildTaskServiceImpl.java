@@ -20,6 +20,7 @@ import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.BuildAttemptLogCodec;
+import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
@@ -274,7 +275,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 ? null
                 : BuildPipelineDto.from(pipeline,
                       pipelineMapper.findStages(pipeline.id())),
-            pipeline == null ? null : task.getPackageVersion());
+            pipeline == null ? null : task.getPackageVersion(),
+            pipeline == null ? null : pipeline.packageIcon());
     }
 
     @Override
@@ -341,7 +343,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         if (failureStage != null &&
             (file != null ||
-                !failureStage.matches("fetch-source|custom-stage-(?:[1-9]|1[0-2])|check-image|build-spk|assemble-spk|validate-spk|read-recipe-digest|upload-spk"))) {
+                !failureStage.matches("fetch-source|prepare-icon|custom-stage-(?:[1-9]|1[0-2])|check-image|build-spk|assemble-spk|validate-spk|read-recipe-digest|upload-spk"))) {
             throw new BuildException(BuildErrorCode.BUILD_FAILURE_STAGE_INVALID);
         }
         if ((actualImageId != null &&
@@ -362,6 +364,18 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         try (PreparedSpk prepared = file == null
                 ? null
                 : packageStore.prepare(file, effectiveVersion(task))) {
+            if (prepared != null && task.getPipelineRevisionId() != null) {
+                BuildPipelineDo revision = pipelineMapper.findTaskRevision(id);
+                if (revision == null) {
+                    throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
+                }
+                if (!"compose".equals(revision.template())) {
+                    BuildPackageInfo.requireNativeDependencies(prepared.info());
+                    if (SpkInspector.hasDockerResource(prepared.file())) {
+                        throw new BuildException(BuildErrorCode.BUILD_NATIVE_CONTAINER_DEPENDENCY);
+                    }
+                }
+            }
             return transactionTemplate.execute(status -> {
                 int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                         .eq(BuildTaskDo::getId, id)
@@ -447,7 +461,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             endElapsed = Long.parseLong(last.substring("attempt-end:".length()));
             trace = trace.subList(0, trace.size() - 1);
         }
-        List<String> stages = new ArrayList<>(List.of("claimed", "fetch-source"));
+        List<String> stages = new ArrayList<>(List.of("claimed", "fetch-source", "prepare-icon"));
         for (int index = 1; index <= BuildPipelineDto.MAX_STEPS; index++) {
             stages.add("custom-stage-" + index);
         }

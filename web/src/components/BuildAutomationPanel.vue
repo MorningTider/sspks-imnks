@@ -150,7 +150,9 @@ async function save() {
                         <option :value="true">只保留最新待构建候选</option>
                     </select>
                 </label>
-                <p>修改仓库、版本来源、关联凭证或部署策略会暂停自动构建。</p>
+                <p>
+                    仓库、版本来源、关联凭证或部署策略变更时，平台会暂停自动构建和发布，取消尚未开始的自动任务。已开始的任务完成后交人工审核。
+                </p>
             </template>
             <template v-if="mode === 'PUBLISH'">
                 <label>

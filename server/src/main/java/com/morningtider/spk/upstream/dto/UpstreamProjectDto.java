@@ -13,4 +13,5 @@ public record UpstreamProjectDto(String id,
     String deploymentPolicy,
     Boolean includePrereleases,
     String releaseTagPrefix,
-    String releaseAssetSuffix) {}
+    String releaseAssetSuffix,
+    ProjectPackageMetadata packageMetadata) {}

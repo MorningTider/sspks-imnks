@@ -72,7 +72,13 @@ public enum UpstreamErrorCode implements ServiceCode {
         "Git 仓库来源未在服务器配置中启用"),
     GIT_REPOSITORY_LOOKUP_FAILED("0030022",
         HttpStatus.BAD_GATEWAY,
-        "无法查询 Git 仓库，请检查地址和访问权限");
+        "无法查询 Git 仓库，请检查地址和访问权限"),
+    PACKAGE_METADATA_INVALID("0030023",
+        HttpStatus.BAD_REQUEST,
+        "请检查套件署名、公开链接或仓库内图标路径"),
+    PACKAGE_ICON_INVALID("0030024",
+        HttpStatus.BAD_REQUEST,
+        "套件图标须为边长不超过 2048 像素、大小不超过 256 KiB 的 PNG 或 JPEG");
 
     private final String code;
     private final HttpStatus status;

@@ -39,7 +39,12 @@ CREATE TABLE IF NOT EXISTS upstream_projects (
     fallback_branch VARCHAR(255) NOT NULL,
     deployment_policy TEXT NOT NULL DEFAULT 'NATIVE_PREFERRED' CHECK (deployment_policy IN ('NATIVE_PREFERRED', 'NATIVE_ONLY', 'CONTAINER_ALLOWED')),
     include_prereleases INTEGER NOT NULL DEFAULT 0 CHECK (include_prereleases IN (0, 1)),
-    release_asset_suffix TEXT
+    release_asset_suffix TEXT,
+    package_developer TEXT,
+    package_developer_url TEXT,
+    package_publisher TEXT,
+    package_icon_path TEXT,
+    package_icon_upload TEXT
 );
 
 -- 上游项目最近一次成功检测的候选。
@@ -222,7 +227,9 @@ CREATE TABLE IF NOT EXISTS spk_build_pipeline_revisions (
     schema_version INTEGER NOT NULL DEFAULT 1 CHECK (schema_version > 0),
     pre_upgrade TEXT,
     post_upgrade TEXT,
-    package_step TEXT
+    package_step TEXT,
+    package_icon TEXT,
+    package_info_source TEXT
 );
 
 -- 按 HTTPS 来源绑定的加密 Git 凭证。
@@ -499,6 +506,11 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('upstream_projects', 'deployment_policy', '应用的原生或容器部署策略'),
     ('upstream_projects', 'include_prereleases', '是否纳入预发布版本，1 表示纳入'),
     ('upstream_projects', 'release_asset_suffix', '匹配 Release 附件的文件名后缀'),
+    ('upstream_projects', 'package_developer', '写入 SPK 的可选开发者名称'),
+    ('upstream_projects', 'package_developer_url', '公开的上游开发者网页'),
+    ('upstream_projects', 'package_publisher', '覆盖平台默认值的发布人员名称'),
+    ('upstream_projects', 'package_icon_path', '固定 Git 提交内的图标相对路径'),
+    ('upstream_projects', 'package_icon_upload', '上传 PNG 或 JPEG 图标的 Base64 内容'),
 
     ('upstream_observations', '', '上游项目最近一次成功检测的候选版本。'),
     ('upstream_observations', 'id', '上游项目标识'),
@@ -546,7 +558,7 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_build_tasks', 'pipeline_revision_id', '入队时选定且已审批的流水线修订标识'),
     ('spk_build_tasks', 'package_version', '要写入 SPK INFO 的版本号'),
     ('spk_build_tasks', 'recipe_sha256', '仓库自带构建脚本的 SHA-256 摘要'),
-    ('spk_build_tasks', 'automatic_task', '是否由自动构建策略入队，1 表示是'),
+    ('spk_build_tasks', 'automatic_task', '是否仍由自动构建策略管理，1 表示是'),
     ('spk_build_tasks', 'https_git_required', '是否需要支持 HTTPS Git 取码的执行端，1 表示需要'),
     ('spk_build_tasks', 'git_credential_id', '入队时绑定的 Git 凭证标识'),
 
@@ -637,6 +649,8 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_build_pipeline_revisions', 'work_directory', '主模板或组包来源步骤的源码相对工作目录'),
     ('spk_build_pipeline_revisions', 'artifact_path', '主模板或组包来源步骤的产物相对路径'),
     ('spk_build_pipeline_revisions', 'package_info', '组包时使用的 SPK INFO 内容'),
+    ('spk_build_pipeline_revisions', 'package_icon', '创建流水线修订时固定的图标内容或仓库路径'),
+    ('spk_build_pipeline_revisions', 'package_info_source', '未合并项目署名前的流水线 INFO 草稿，用于复制修订'),
     ('spk_build_pipeline_revisions', 'service_script', '写入套件的 DSM 启停脚本'),
     ('spk_build_pipeline_revisions', 'approved_by', '审批该修订的平台账号，空值表示待审批'),
     ('spk_build_pipeline_revisions', 'schema_version', '构建执行端识别的流水线配置格式版本'),

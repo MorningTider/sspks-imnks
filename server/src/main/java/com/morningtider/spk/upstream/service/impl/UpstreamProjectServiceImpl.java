@@ -4,12 +4,12 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.morningtider.spk.build.entity.BuildAutomationDo;
-import com.morningtider.spk.build.mapper.BuildAutomationMapper;
+import com.morningtider.spk.build.service.impl.BuildAutomationRevocation;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
+import com.morningtider.spk.upstream.dto.ProjectPackageMetadata;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
@@ -28,6 +28,7 @@ import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamVersionService;
+import com.morningtider.spk.upstream.support.ProjectPackageMetadataValidator;
 import jakarta.annotation.Resource;
 import java.time.Instant;
 import java.util.Comparator;
@@ -52,7 +53,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     private UpstreamProjectMapper projects;
 
     @Resource
-    private BuildAutomationMapper buildAutomation;
+    private BuildAutomationRevocation buildRevocation;
 
     @Resource
     private UpstreamProjectCredentialMapper projectCredentials;
@@ -151,6 +152,21 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         project.setSource(source);
         project.setRefName(ref);
         project.setFallbackBranch("FALLBACK".equals(source) ? branch : "");
+        if (draft.packageMetadata() != null) {
+            ProjectPackageMetadata metadata =
+                ProjectPackageMetadataValidator.validate(draft.packageMetadata());
+            project.setPackageDeveloper(metadata.developer());
+            project.setPackageDeveloperUrl(metadata.developerUrl());
+            project.setPackagePublisher(metadata.publisher());
+            project.setPackageIconPath(metadata.iconPath());
+            project.setPackageIconUpload(metadata.iconUpload());
+        } else if (previous != null) {
+            project.setPackageDeveloper(previous.getPackageDeveloper());
+            project.setPackageDeveloperUrl(previous.getPackageDeveloperUrl());
+            project.setPackagePublisher(previous.getPackagePublisher());
+            project.setPackageIconPath(previous.getPackageIconPath());
+            project.setPackageIconUpload(previous.getPackageIconUpload());
+        }
         if (id == null) {
             projects.insert(project);
         } else if (projects.updateById(project) != 1) {
@@ -192,7 +208,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 (deploymentPolicy != null &&
                     !deploymentPolicy.equals(Objects.requireNonNullElse(previousPolicy,
                             "NATIVE_PREFERRED"))))) {
-            pauseBuildAutomation(id);
+            buildRevocation.pause(id);
         }
         return toDto(project);
     }
@@ -399,12 +415,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                     !previous.getCommitSha().isEmpty()) ||
                 ("COMMIT_CHANGED".equals(change) &&
                     !"BRANCH".equals(candidate.source())))) {
-            if (pauseBuildAutomation(project.getId())) {
-                platformEvents.record("UPSTREAM",
-                    project.getId(),
-                    "AUTO_BUILD_PAUSED",
-                    null);
-            }
+            buildRevocation.pause(project.getId());
         }
         UpstreamObservationDo next = new UpstreamObservationDo();
         next.setId(project.getId());
@@ -425,7 +436,11 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 !previous.getCommitSha().isEmpty())) {
             platformEvents.record("UPSTREAM", project.getId(), change, null);
         }
-        return new UpstreamCheckDto(candidate, change, next.getCheckedAt());
+        return new UpstreamCheckDto(candidate,
+            change,
+            next.getCheckedAt(),
+            project.getRepository(),
+            credential);
     }
 
     private List<UpstreamAssetDto> readAssets(String snapshot) {
@@ -457,14 +472,6 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
                 exception);
         }
-    }
-
-    private boolean pauseBuildAutomation(String projectId) {
-        return (buildAutomation.update(null,
-                Wrappers.lambdaUpdate(BuildAutomationDo.class)
-                    .eq(BuildAutomationDo::getProjectId, projectId)
-                    .eq(BuildAutomationDo::isEnabled, true)
-                    .set(BuildAutomationDo::isEnabled, false)) != 0);
     }
 
     private boolean isFastForward(String repository,
@@ -566,6 +573,11 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             projects.deploymentPolicy(project.getId()),
             Boolean.TRUE.equals(projects.includePrereleases(project.getId())),
             "RELEASE".equals(project.getSource()) ? project.getRefName() : "",
-            clean(projects.releaseAssetSuffix(project.getId())));
+            clean(projects.releaseAssetSuffix(project.getId())),
+            new ProjectPackageMetadata(clean(project.getPackageDeveloper()),
+                clean(project.getPackageDeveloperUrl()),
+                clean(project.getPackagePublisher()),
+                clean(project.getPackageIconPath()),
+                clean(project.getPackageIconUpload())));
     }
 }

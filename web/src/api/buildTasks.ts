@@ -98,6 +98,8 @@ export interface PipelineRevision extends Omit<PipelineDraft, "packageStep"> {
     id: string;
     approvedBy: string | null;
     schemaVersion: number;
+    packageIconSource?: string | null;
+    packageInfoSource?: string | null;
 }
 
 interface Candidate {

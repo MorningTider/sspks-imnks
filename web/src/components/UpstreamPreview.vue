@@ -32,6 +32,15 @@ interface Project {
     includePrereleases?: boolean;
     releaseTagPrefix?: string;
     releaseAssetSuffix?: string;
+    packageMetadata?: PackageMetadata;
+}
+
+interface PackageMetadata {
+    developer: string;
+    developerUrl: string;
+    publisher: string;
+    iconPath: string;
+    iconUpload: string;
 }
 
 interface GitCredentialOption {
@@ -121,6 +130,73 @@ const fallbackBranch = ref("");
 const deploymentPolicy = ref("NATIVE_PREFERRED");
 const includePrereleases = ref(false);
 const releaseAssetSuffix = ref("");
+const packageMetadata = ref<PackageMetadata>(emptyPackageMetadata());
+const iconInput = ref<HTMLInputElement | null>(null);
+const iconError = ref("");
+const readingIcon = ref(false);
+let iconRevision = 0;
+const iconPreview = computed(() => {
+    const upload = packageMetadata.value.iconUpload;
+    if (!upload) return "";
+    const mime = upload.startsWith("/9j/") ? "image/jpeg" : "image/png";
+    return "data:" + mime + ";base64," + upload;
+});
+
+function emptyPackageMetadata(): PackageMetadata {
+    return {
+        developer: "",
+        developerUrl: "",
+        publisher: "",
+        iconPath: "",
+        iconUpload: "",
+    };
+}
+
+function resetIconInput() {
+    iconRevision++;
+    readingIcon.value = false;
+    iconError.value = "";
+    if (iconInput.value) iconInput.value.value = "";
+}
+
+function removeIcon() {
+    resetIconInput();
+    packageMetadata.value.iconUpload = "";
+}
+
+async function uploadIcon(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    resetIconInput();
+    if (!file) return;
+    if (
+        file.size === 0 ||
+        file.size > 256 * 1024 ||
+        !["image/png", "image/jpeg"].includes(file.type)
+    ) {
+        iconError.value = "请选择不超过 256 KiB 的 PNG 或 JPEG 图标。";
+        return;
+    }
+    const revision = iconRevision;
+    readingIcon.value = true;
+    try {
+        const data = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result));
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+        });
+        if (revision === iconRevision) {
+            packageMetadata.value.iconUpload = data.slice(
+                data.indexOf(",") + 1,
+            );
+        }
+    } catch {
+        if (revision === iconRevision) iconError.value = "无法读取图标文件。";
+    } finally {
+        if (revision === iconRevision) readingIcon.value = false;
+    }
+}
 const supportsReleaseOptions = computed(
     () =>
         repository.value.trim().startsWith("https://github.com/") &&
@@ -309,6 +385,11 @@ async function selectProject() {
     fallbackBranch.value = selected?.fallbackBranch ?? "";
     deploymentPolicy.value = selected?.deploymentPolicy ?? "NATIVE_PREFERRED";
     includePrereleases.value = selected?.includePrereleases ?? false;
+    resetIconInput();
+    packageMetadata.value = {
+        ...emptyPackageMetadata(),
+        ...selected?.packageMetadata,
+    };
     candidate.value = null;
     error.value = "";
     failures.value = [];
@@ -350,6 +431,7 @@ async function saveProject() {
                     releaseAssetSuffix: supportsReleaseOptions.value
                         ? releaseAssetSuffix.value.trim()
                         : "",
+                    packageMetadata: packageMetadata.value,
                 }),
             },
         );
@@ -540,6 +622,79 @@ onMounted(loadCredentials);
                     <option value="CONTAINER_ALLOWED">允许容器运行</option>
                 </select>
             </label>
+            <fieldset class="package-metadata">
+                <legend>套件信息（可选）</legend>
+                <label>
+                    开发者
+                    <input
+                        v-model.trim="packageMetadata.developer"
+                        maxlength="120"
+                    />
+                </label>
+                <label>
+                    开发者主页
+                    <input
+                        v-model.trim="packageMetadata.developerUrl"
+                        type="url"
+                        maxlength="2048"
+                        placeholder="默认采用公开上游仓库地址"
+                    />
+                </label>
+                <label>
+                    发布人员
+                    <input
+                        v-model.trim="packageMetadata.publisher"
+                        maxlength="120"
+                        placeholder="默认采用平台发布者名称"
+                    />
+                </label>
+                <label>
+                    上游图标路径
+                    <input
+                        v-model.trim="packageMetadata.iconPath"
+                        maxlength="512"
+                        placeholder="例如 assets/icon.png"
+                    />
+                </label>
+                <div class="package-icon">
+                    <label>
+                        上传 SPK 图标
+                        <input
+                            ref="iconInput"
+                            type="file"
+                            accept="image/png,image/jpeg"
+                            :disabled="busy"
+                            @change="uploadIcon"
+                        />
+                    </label>
+                    <small
+                        >PNG 或 JPEG，最大 256
+                        KiB。上传图标优先于上游图标。</small
+                    >
+                    <p v-if="iconError" class="error" role="alert">
+                        {{ iconError }}
+                    </p>
+                    <div v-if="iconPreview" class="icon-preview">
+                        <img
+                            :src="iconPreview"
+                            width="64"
+                            height="64"
+                            alt="SPK 图标预览"
+                        />
+                        <button
+                            type="button"
+                            class="secondary"
+                            :disabled="busy"
+                            @click="removeIcon"
+                        >
+                            清除上传图标
+                        </button>
+                    </div>
+                </div>
+                <small class="package-metadata-note"
+                    >发布人员链接指向平台的套件下载页。保存后，新建流水线修订时应用这些设置。</small
+                >
+            </fieldset>
             <div class="project-actions">
                 <button type="submit" :disabled="busy || invalidCredential">
                     {{ busy ? "查询中…" : "预览当前配置" }}
@@ -547,7 +702,9 @@ onMounted(loadCredentials);
                 <button
                     type="button"
                     class="secondary"
-                    :disabled="busy || invalidCredential || !name.trim()"
+                    :disabled="
+                        busy || readingIcon || invalidCredential || !name.trim()
+                    "
                     @click="saveProject"
                 >
                     保存项目
@@ -675,6 +832,32 @@ onMounted(loadCredentials);
 .preview-form label {
     display: grid;
     gap: 6px;
+}
+.package-metadata {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+    gap: 16px;
+    min-width: 0;
+    padding: 16px;
+    border: 1px solid #ccd8df;
+    border-radius: 8px;
+}
+.package-icon,
+.package-metadata-note {
+    grid-column: 1 / -1;
+}
+.package-icon input {
+    max-width: 100%;
+}
+.icon-preview {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 8px;
+}
+.icon-preview img {
+    object-fit: contain;
 }
 .project-actions {
     grid-column: 1 / -1;

@@ -44,6 +44,6 @@ public class UpstreamVersionController {
             , @RequestParam(defaultValue = "false") boolean includePrereleases
             , @RequestParam(defaultValue = "") String releaseTagPrefix
             , @RequestParam(defaultValue = "") String releaseAssetSuffix) {
-        return ResultUtils.success(UpstreamCandidateVo.from(projects.preview(new UpstreamProjectDto(null, null, repository, source, ref, fallbackBranch, credentialId, null, includePrereleases, releaseTagPrefix, releaseAssetSuffix))));
+        return ResultUtils.success(UpstreamCandidateVo.from(projects.preview(new UpstreamProjectDto(null, null, repository, source, ref, fallbackBranch, credentialId, null, includePrereleases, releaseTagPrefix, releaseAssetSuffix, null))));
     }
 }

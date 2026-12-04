@@ -126,6 +126,7 @@ public class PythonBuildExecutor implements BuildExecutor {
                     case "3" -> 3;
                     case "4" -> 4;
                     case "5" -> 5;
+                    case "6" -> 6;
                     case "0" -> 0;
                     default -> throw new IOException("本机构建预检格式无效");
                 };
@@ -150,6 +151,7 @@ public class PythonBuildExecutor implements BuildExecutor {
                         new LocalBuildInput(claim.task(),
                             claim.pipeline(),
                             claim.packageVersion(),
+                            claim.packageIcon(),
                             access));
                 }
                 if (!helper.waitFor(19, TimeUnit.MINUTES)) {
@@ -240,6 +242,7 @@ public class PythonBuildExecutor implements BuildExecutor {
     private record LocalBuildInput(BuildTaskDto task,
         BuildPipelineDto pipeline,
         String packageVersion,
+        String packageIcon,
         GitRepositoryAccessDto access) {}
 
     private record ToolReport(String recipeSha256,

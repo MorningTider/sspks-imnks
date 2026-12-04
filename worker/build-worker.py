@@ -8,6 +8,8 @@ import base64
 import fcntl
 import gzip
 import hashlib
+import importlib.util
+import io
 import json
 import os
 import re
@@ -34,6 +36,10 @@ BUILD_LOG_LIMIT = 262144
 TRUNCATED_LOG = "[Earlier build output omitted]\n"
 STEP_PIPELINE_SCHEMA_VERSION = 4
 PIPELINE_SCHEMA_VERSION = 5
+ICON_WORKER_SCHEMA_VERSION = 6
+MAX_ICON_BYTES = 256 * 1024
+MAX_ICON_EDGE = 2048
+PACKAGE_ICONS = (("PACKAGE_ICON.PNG", 64), ("PACKAGE_ICON_256.PNG", 256))
 MAX_STEPS = 12
 STEP_KEY = re.compile(r"[a-z][a-z0-9-]{0,31}")
 
@@ -95,7 +101,57 @@ def stage_log_report(workspace, phase_trace):
     return report
 
 
-def validate_managed_spk(artifact, metadata):
+def read_source_icon(workspace, commit, path, environment):
+    git = ["git", "-C", str(workspace), "--literal-pathspecs"]
+    entry = subprocess.check_output(
+        [*git, "ls-tree", "-z", commit, "--", path], env=environment, timeout=10,
+    )
+    header, separator, _ = entry.partition(b"\t")
+    if not separator or not re.fullmatch(rb"100(?:644|755) blob [a-f0-9]{40}", header):
+        raise ValueError("The selected icon must be a regular file in the source commit")
+    blob = header.rsplit(b" ", 1)[1].decode("ascii")
+    size = int(subprocess.check_output(
+        [*git, "cat-file", "-s", blob], env=environment, timeout=10,
+    ))
+    if not 0 < size <= MAX_ICON_BYTES:
+        raise ValueError("The source icon exceeds 256 KiB or is empty")
+    return subprocess.check_output(
+        [*git, "cat-file", "blob", blob], env=environment, timeout=10,
+    )
+
+
+def write_package_icons(icon, workspace, commit, environment, metadata):
+    """Produce both DSM icon sizes from an approved upload or a fixed Git blob."""
+    from PIL import Image, ImageOps
+
+    if icon.startswith("base64:"):
+        encoded = icon.removeprefix("base64:")
+        if len(encoded) > (MAX_ICON_BYTES + 2) // 3 * 4:
+            raise ValueError("The uploaded icon exceeds 256 KiB")
+        image_bytes = base64.b64decode(encoded, validate=True)
+    else:
+        image_bytes = read_source_icon(workspace, commit, icon, environment)
+    if not 0 < len(image_bytes) <= MAX_ICON_BYTES:
+        raise ValueError("The icon exceeds 256 KiB or is empty")
+    try:
+        source_image = Image.open(io.BytesIO(image_bytes), formats=["PNG", "JPEG"])
+    except Image.DecompressionBombError as error:
+        raise ValueError("The icon exceeds 2048 pixels") from error
+    with source_image as source:
+        if max(source.size) > MAX_ICON_EDGE:
+            raise ValueError("The icon exceeds 2048 pixels")
+        rgba = ImageOps.exif_transpose(source).convert("RGBA")
+        for filename, side in PACKAGE_ICONS:
+            resized = ImageOps.contain(rgba, (side, side), Image.Resampling.LANCZOS)
+            canvas = Image.new("RGBA", (side, side))
+            canvas.paste(resized, ((side - resized.width) // 2, (side - resized.height) // 2))
+            destination = metadata / filename
+            canvas.save(destination, "PNG", optimize=True)
+            if destination.stat().st_size > MAX_ICON_BYTES:
+                canvas.quantize(method=Image.Quantize.FASTOCTREE).save(destination, "PNG", optimize=True)
+
+
+def validate_managed_spk(artifact, metadata, native):
     """Check the assembled archive and its payload without extracting or executing files."""
     with tarfile.open(artifact, "r:") as package:
         for name in ("INFO", "scripts/start-stop-status", "package.tgz"):
@@ -107,6 +163,13 @@ def validate_managed_spk(artifact, metadata):
         resource = metadata / "conf" / "resource"
         if resource.is_file() and package.extractfile("conf/resource").read() != resource.read_bytes():
             raise ValueError("SPK resource differs from the configured DSM resource")
+        if native and "conf/resource" in package.getnames():
+            if "docker-project" in json.load(package.extractfile("conf/resource")):
+                raise ValueError("A native SPK cannot declare a Docker project")
+        for name, _ in PACKAGE_ICONS:
+            icon = metadata / name
+            if icon.is_file() and package.extractfile(name).read() != icon.read_bytes():
+                raise ValueError("SPK icon differs from the approved icon")
         if not package.getmember("scripts/start-stop-status").mode & 0o111:
             raise ValueError("SPK service script is not executable")
         with gzip.GzipFile(fileobj=package.extractfile("package.tgz")) as compressed:
@@ -325,7 +388,7 @@ def request(password, route, fields=(), timeout=90):
     return result["data"]
 
 
-def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=None, access=None):
+def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=None, access=None, package_icon=None):
     """Fetch the exact source snapshot and produce the SPK."""
     repository = task["repository"]
     commit = task["commitSha"]
@@ -424,6 +487,9 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         scripts = metadata / "scripts"
         scripts.mkdir(parents=True)
         info = pipeline["packageInfo"]
+        if pipeline["template"] != "compose" and re.search(
+                r"(?im)^[ \t]*install_dep_packages[ \t]*=[^\r\n]*\b(?:Docker|ContainerManager)\b", info):
+            raise ValueError("A native SPK cannot depend on Docker or Container Manager")
         if package_version is not None:
             if not re.fullmatch(r"[0-9]+(?:[._-][0-9]+)+", package_version):
                 raise ValueError("Invalid SPK version in build task")
@@ -431,6 +497,9 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             if count != 1:
                 raise ValueError("The approved INFO must define exactly one version")
         (metadata / "INFO").write_text(info, encoding="utf-8")
+        if package_icon:
+            log_stage("prepare-icon")
+            write_package_icons(package_icon, workspace, commit, environment, metadata)
         service = scripts / "start-stop-status"
         service.write_text(pipeline["serviceScript"], encoding="utf-8")
         service.chmod(0o755)
@@ -492,7 +561,7 @@ def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, 
         environment, lock_fd, artifact.parent / "assemble-spk.log",
     )
     log_stage("validate-spk")
-    validate_managed_spk(artifact, metadata)
+    validate_managed_spk(artifact, metadata, pipeline["template"] != "compose")
 
 
 def check_build_environment():
@@ -577,6 +646,14 @@ def supports_pipeline():
     )
 
 
+def worker_schema_version():
+    if not supports_pipeline():
+        return 0
+    if importlib.util.find_spec("PIL") is None:
+        return PIPELINE_SCHEMA_VERSION
+    return ICON_WORKER_SCHEMA_VERSION
+
+
 def main():
     """Run one task and report its SPK or failure."""
     credential = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "worker-password"
@@ -589,9 +666,10 @@ def main():
 def run_task(password, workspace, lock_fd):
     """Claim a task only after the filesystem workspace is available."""
     capabilities = ["httpsGit=true", "heartbeat=true"]
-    if supports_pipeline():
+    schema = worker_schema_version()
+    if schema:
         capabilities.extend(("platformPipeline=true", "spkVersionOverride=true", "upgradeHooks=true",
-                             f"pipelineSchemaVersion={PIPELINE_SCHEMA_VERSION}", "composePipeline=true"))
+                             f"pipelineSchemaVersion={schema}", "composePipeline=true"))
     claim = request(password, "/claim", capabilities)
     if claim is None:
         return
@@ -643,7 +721,7 @@ def image_evidence(workspace):
     return fields
 
 
-def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd):
+def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon=None):
     """Run the same build stages for either the local executor or HTTP worker."""
     started = time.monotonic_ns()
     phases = []
@@ -659,7 +737,7 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
     try:
         log_stage("fetch-source")
         access = fetch_access()
-        artifact, digest = build(task, workspace, log_stage, lock_fd, pipeline, package_version, access)
+        artifact, digest = build(task, workspace, log_stage, lock_fd, pipeline, package_version, access, package_icon)
     except (OSError, EOFError, ValueError, tarfile.TarError, subprocess.SubprocessError, WorkerApiError) as error:
         stage = phases[-1].split(":")[0]
         diagnostic = f"Build {task['id']} stage={stage} failed ({type(error).__name__})"
@@ -676,7 +754,7 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
 def run_local(exchange, workspace, lock_fd):
     """Accept an in-process Java task over stdin and return files to that caller."""
     ready = exchange / ".ready"
-    ready.write_text(str(PIPELINE_SCHEMA_VERSION) if supports_pipeline() else "0", encoding="utf-8")
+    ready.write_text(str(worker_schema_version()), encoding="utf-8")
     ready.replace(exchange / "ready")
     raw = sys.stdin.buffer.read()
     if not raw:
@@ -684,7 +762,7 @@ def run_local(exchange, workspace, lock_fd):
     spec = json.loads(raw)
     artifact, result = execute_attempt(
         workspace, spec["task"], spec.get("pipeline"), spec.get("packageVersion"),
-        lambda: spec.get("access"), lock_fd,
+        lambda: spec.get("access"), lock_fd, spec.get("packageIcon"),
     )
     log_path = stage_log_report(workspace, result["phaseTrace"])
     if log_path is not None:
@@ -700,7 +778,7 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd):
     fields = [f"leaseId={lease}"]
     artifact, result = execute_attempt(
         workspace, task, claim.get("pipeline"), claim.get("packageVersion"),
-        lambda: request(password, f"/{task['id']}/git-access", fields), lock_fd,
+        lambda: request(password, f"/{task['id']}/git-access", fields), lock_fd, claim.get("packageIcon"),
     )
     phase_trace = result.pop("phaseTrace")
     for phase in phase_trace:

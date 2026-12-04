@@ -7,4 +7,5 @@ public record BuildClaimDto(BuildTaskDto task,
     String leaseId,
     long leaseUntil,
     BuildPipelineDto pipeline,
-    String packageVersion) {}
+    String packageVersion,
+    String packageIcon) {}

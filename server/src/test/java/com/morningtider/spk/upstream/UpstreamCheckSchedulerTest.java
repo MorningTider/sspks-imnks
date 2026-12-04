@@ -46,7 +46,8 @@ class UpstreamCheckSchedulerTest {
                             "NATIVE_PREFERRED",
                             false,
                             "",
-                            ""))
+                            "",
+                            null))
                     .toList();
             }
 

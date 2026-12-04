@@ -5,15 +5,16 @@
     <insert id="insertRevision">
         INSERT INTO spk_build_pipeline_revisions (
             id, project_id, template, image, work_directory, artifact_path, package_info, service_script,
-            pre_upgrade, post_upgrade, package_step, schema_version
+            pre_upgrade, post_upgrade, package_step, schema_version, package_icon, package_info_source
         )
         SELECT #{id}, #{projectId}, #{template}, #{image}, #{workDirectory}, #{artifactPath}, #{packageInfo}, #{serviceScript},
-            #{preUpgrade}, #{postUpgrade}, #{packageStep}, #{schemaVersion}
+            #{preUpgrade}, #{postUpgrade}, #{packageStep}, #{schemaVersion}, #{packageIcon}, #{packageInfoSource}
         WHERE EXISTS (SELECT 1 FROM upstream_projects WHERE id = #{projectId})
     </insert>
     <sql id="revisionColumns">
         p.id, p.project_id, p.template, p.image, p.work_directory, p.artifact_path, p.package_info,
-        p.service_script, p.approved_by, p.pre_upgrade, p.post_upgrade, p.package_step, p.schema_version
+        p.service_script, p.approved_by, p.pre_upgrade, p.post_upgrade, p.package_step, p.schema_version,
+        p.package_icon, p.package_info_source
     </sql>
     <select id="findRevisions" resultType="com.morningtider.spk.build.entity.BuildPipelineDo">
         SELECT <include refid="revisionColumns"/>

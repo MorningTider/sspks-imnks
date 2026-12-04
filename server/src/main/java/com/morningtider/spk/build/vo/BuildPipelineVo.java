@@ -19,7 +19,9 @@ public record BuildPipelineVo(String id,
     String postUpgrade,
     String packageStep,
     Integer schemaVersion,
-    List<BuildPipelineStageVo> stages) {
+    List<BuildPipelineStageVo> stages,
+    String packageIconSource,
+    String packageInfoSource) {
     /**
      * 转换流水线修订。
      *
@@ -52,6 +54,8 @@ public record BuildPipelineVo(String id,
                         stage.executor(),
                         stage.stepKey(),
                         stage.inputSteps()))
-                .toList());
+                .toList(),
+            revision.packageIconSource(),
+            revision.packageInfoSource());
     }
 }

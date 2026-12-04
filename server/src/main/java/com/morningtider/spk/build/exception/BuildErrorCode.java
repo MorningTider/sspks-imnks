@@ -63,7 +63,10 @@ public enum BuildErrorCode implements ServiceCode {
         "自动发布需要有效的 DSM 构建号和再分发授权"),
     BUILD_COMPOSE_CONFIGURATION_REQUIRED("0040019",
         HttpStatus.BAD_REQUEST,
-        "Compose 流水线要求项目允许容器运行、提供 Compose 文件，并声明 ContainerManager>=1432 依赖");
+        "Compose 流水线要求项目允许容器运行、提供 Compose 文件，并声明 ContainerManager>=1432 依赖"),
+    BUILD_NATIVE_CONTAINER_DEPENDENCY("0040020",
+        HttpStatus.BAD_REQUEST,
+        "原生 SPK 的 INFO 不可依赖 Docker 或 Container Manager");
 
     private final String code;
     private final HttpStatus status;

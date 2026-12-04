@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.vo;
 
+import com.morningtider.spk.upstream.dto.ProjectPackageMetadata;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 
 /**
@@ -15,7 +16,8 @@ public record UpstreamProjectVo(String id,
     String deploymentPolicy,
     Boolean includePrereleases,
     String releaseTagPrefix,
-    String releaseAssetSuffix) {
+    String releaseAssetSuffix,
+    ProjectPackageMetadata packageMetadata) {
     /**
      * 转换业务层项目配置。
      *
@@ -33,7 +35,8 @@ public record UpstreamProjectVo(String id,
             project.deploymentPolicy(),
             project.includePrereleases(),
             project.releaseTagPrefix(),
-            project.releaseAssetSuffix());
+            project.releaseAssetSuffix(),
+            project.packageMetadata());
     }
 
     /**
@@ -52,6 +55,7 @@ public record UpstreamProjectVo(String id,
             deploymentPolicy,
             includePrereleases,
             releaseTagPrefix,
-            releaseAssetSuffix);
+            releaseAssetSuffix,
+            packageMetadata);
     }
 }

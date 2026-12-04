@@ -19,4 +19,9 @@ public class UpstreamProjectDo {
     private String source;
     private String refName;
     private String fallbackBranch;
+    private String packageDeveloper;
+    private String packageDeveloperUrl;
+    private String packagePublisher;
+    private String packageIconPath;
+    private String packageIconUpload;
 }

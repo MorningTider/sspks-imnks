@@ -44,7 +44,7 @@ const outcomes: Record<string, string> = {
     AUTO_BUILD_QUEUED: "自动构建已入队",
     AUTO_BUILD_SUPERSEDED: "旧候选已从自动队列取消",
     AUTO_BUILD_BASELINE_RECORDED: "已记录首次候选，等待后续变更",
-    AUTO_BUILD_PAUSED: "上游引用变化，自动构建已暂停",
+    AUTO_BUILD_PAUSED: "自动构建和发布已暂停",
     BRANCH_REWRITTEN: "分支历史已改写",
     VERSION_DECREASED: "上游候选版本退回",
     RELEASE_ASSETS_CHANGED: "发行附件已变更",

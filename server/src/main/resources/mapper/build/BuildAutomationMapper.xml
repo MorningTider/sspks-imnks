@@ -21,7 +21,7 @@
         WHERE project_id = #{project} AND pipeline_revision_id = #{pipeline} AND commit_sha = #{commit}
     </select>
     <insert id="saveRun">
-        INSERT INTO spk_build_automation_runs (project_id, pipeline_revision_id, commit_sha, task_id)
+        INSERT OR REPLACE INTO spk_build_automation_runs (project_id, pipeline_revision_id, commit_sha, task_id)
         VALUES (#{project}, #{pipeline}, #{commit}, #{task})
     </insert>
     <select id="latestRun" resultType="string">
@@ -38,6 +38,15 @@
     <update id="disablePublish">
         UPDATE spk_build_automation SET publish_firmware = NULL WHERE project_id = #{project}
     </update>
+    <update id="pauseProject">
+        UPDATE spk_build_automation
+        SET enabled = 0, publish_firmware = NULL
+        WHERE project_id = #{project} AND (enabled = 1 OR publish_firmware IS NOT NULL)
+    </update>
+    <update id="revokeAutomaticTasks">
+        UPDATE spk_build_tasks SET automatic_task = 0
+        WHERE project_id = #{project} AND automatic_task = 1
+    </update>
     <select id="keepLatestQueued" resultType="boolean">
         SELECT keep_latest FROM spk_build_automation WHERE project_id = #{project}
     </select>
@@ -48,7 +57,7 @@
         UPDATE spk_build_tasks
         SET state = 'CANCELLED'
         WHERE project_id = #{project}
-          AND id != #{task}
+          <if test="task != null">AND id != #{task}</if>
           AND state = 'QUEUED'
           AND automatic_task = 1
     </update>

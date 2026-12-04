@@ -32,6 +32,7 @@ import {
     type RecipeCall,
     type RecipePolicy,
 } from "../api/buildTasks";
+import { nativeServiceScript } from "../utils/nativeServiceScript";
 
 const props = defineProps<{
     mode: "submit" | "history";
@@ -43,6 +44,7 @@ const failureStages: Record<string, string> = {
     claimed: "领取任务",
     "fetch-source": "拉取源码",
     "check-image": "检查构建镜像",
+    "prepare-icon": "准备 SPK 图标",
     "build-spk": "执行构建",
     "assemble-spk": "组装 SPK",
     "validate-spk": "静态校验 SPK",
@@ -222,6 +224,21 @@ const packageSource = computed(() =>
 );
 const busy = ref(false);
 const error = ref("");
+const nativeStartCommand = ref("");
+const nativeDataDirectory = ref("");
+
+function generateNativeServiceScript() {
+    error.value = "";
+    try {
+        draft.value.serviceScript = nativeServiceScript(
+            nativeStartCommand.value,
+            nativeDataDirectory.value,
+        );
+    } catch (failure) {
+        error.value =
+            failure instanceof Error ? failure.message : "无法生成启停脚本。";
+    }
+}
 const notice = ref("");
 const providers = ref<AiProvider[]>([]);
 const suggestionProvider = ref("");
@@ -279,6 +296,8 @@ function loadCandidate() {
     revisions.value = [];
     revisionId.value = "";
     draft.value = emptyDraft();
+    nativeStartCommand.value = "";
+    nativeDataDirectory.value = "";
     suggestion.value = null;
     suggestionNotes.value = "";
     failedTaskId.value = "";
@@ -436,7 +455,7 @@ function copyRevision() {
     if (!item) return;
     const stages = editableSteps(item);
     draft.value = {
-        packageInfo: item.packageInfo,
+        packageInfo: item.packageInfoSource ?? item.packageInfo,
         serviceScript: item.serviceScript,
         preUpgrade: item.preUpgrade,
         postUpgrade: item.postUpgrade,
@@ -854,6 +873,14 @@ onMounted(() => {
             </details>
             <details open>
                 <summary>套件 INFO 与启停脚本</summary>
+                <p>
+                    套件图标 ·
+                    {{
+                        revision.packageIconSource === "UPLOAD"
+                            ? "项目上传"
+                            : revision.packageIconSource || "平台默认图标"
+                    }}
+                </p>
                 <pre>{{ revision.packageInfo }}</pre>
                 <pre>{{ revision.serviceScript }}</pre>
                 <template v-if="revision.preUpgrade">
@@ -1032,12 +1059,40 @@ onMounted(() => {
                     >套件 INFO
                     <textarea
                         v-model="draft.packageInfo"
-                        placeholder="必填：package、version、arch、os_min_ver、description、maintainer"
+                        placeholder="必填：package、version、arch、os_min_ver、description。署名读取上游项目配置。"
                         required
                         maxlength="16384"
                         rows="5"
                     ></textarea>
                 </label>
+                <details
+                    v-if="packageSource && packageSource.executor !== 'compose'"
+                >
+                    <summary>按启动命令生成 DSM 启停脚本</summary>
+                    <label>
+                        前台启动命令
+                        <input
+                            v-model="nativeStartCommand"
+                            placeholder='例如 ./bin/start --data "$SPK_DATA_DIR"'
+                            maxlength="2048"
+                        />
+                    </label>
+                    <label>
+                        持久化子目录（可选）
+                        <input
+                            v-model.trim="nativeDataDirectory"
+                            placeholder="默认 data"
+                            maxlength="256"
+                        />
+                    </label>
+                    <button
+                        type="button"
+                        class="secondary"
+                        @click="generateNativeServiceScript"
+                    >
+                        生成启停脚本
+                    </button>
+                </details>
                 <label
                     >DSM 启停脚本
                     <textarea

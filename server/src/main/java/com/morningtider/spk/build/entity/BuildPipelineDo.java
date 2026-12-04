@@ -15,4 +15,8 @@ public record BuildPipelineDo(String id,
     String preUpgrade,
     String postUpgrade,
     String packageStep,
-    Integer schemaVersion) {}
+    Integer schemaVersion,
+    String packageIcon,
+    String packageInfoSource) {
+    public static final String UPLOADED_ICON_PREFIX = "base64:";
+}

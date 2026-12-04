@@ -36,7 +36,7 @@ SQLite 默认启用 WAL，连接池上限为 4，可用 `SPK_DB_POOL_SIZE` 调�
 
 ## DSM 7 套件源预览
 
-设置 `SPK_PUBLIC_BASE_URL` 为 NAS 可以访问的平台地址，例如 `https://spk.example`。DSM 源路径为 `/repository`。接口当前面向 DS920+（geminilake），对稳定和 Beta 查询均提供稳定版套件，按 SPK 的 `os_min_ver`、`os_max_ver` 与机型范围筛选，每个套件返回最高兼容版本。缺少有效最低 DSM 声明的安装包仍可通过网页下载。
+设置 `SPK_PUBLIC_BASE_URL` 为 NAS 可以访问的平台地址，例如 `https://spk.example`。使用统一 HTTPS 入口时，DSM 套件源填写站点根地址。后端 DSM 接口路径为 `/repository`。接口当前面向 DS920+（geminilake），对稳定和 Beta 查询均提供稳定版套件，按 SPK 的 `os_min_ver`、`os_max_ver` 与机型范围筛选，每个套件返回最高兼容版本。缺少有效最低 DSM 声明的安装包仍可通过网页下载。
 
 首次查询时，为已发布的 SPK 读取 INFO、计算 MD5 并验证 SHA-256。索引作为可重建的 JSON 文件保存在 SPK 旁边，后续请求直接复用。目录可返回本地化名称、简介和图标链接。DS920+ 已用生命周期验收包验证安装、升级、启动、停止及升级后数据保留。各托管模板与 Compose 的实机结果见交付清单。
 
@@ -61,7 +61,7 @@ SQLite 默认启用 WAL，连接池上限为 4，可用 `SPK_DB_POOL_SIZE` 调�
 
 ## Docker Compose 部署
 
-在仓库根目录创建权限为 0600 的 `.env`，设置 `SPK_ADMIN_SETUP_TOKEN` 和 `SPK_PUBLIC_BASE_URL`。运行 `docker compose up -d --build`，用 `docker compose ps` 检查状态。容器内置前端和 API，默认仅绑定宿主机的 `127.0.0.1:8090`。对 NAS 提供服务时，在 HTTPS 反向代理中将独立站点转发到该端口，套件源为公开站点的 `/repository`。
+在仓库根目录创建权限为 0600 的 `.env`，设置 `SPK_ADMIN_SETUP_TOKEN` 和 `SPK_PUBLIC_BASE_URL`。运行 `docker compose up -d --build`，用 `docker compose ps` 检查状态。容器内置前端和 API，默认仅绑定宿主机的 `127.0.0.1:8090`。对 NAS 提供服务时，使用 [Nginx HTTPS 站点示例](../deploy/nginx-platform-https.conf) 将公开站点转发到该端口，套件源填写公开站点根地址。
 
 Compose 默认项目名沿用原 `platform`，数据卷名称为 `platform_platform-data`。已有实例若通过 `-p` 或 `COMPOSE_PROJECT_NAME` 指定了项目名，升级时沿用原值。已有 `.env` 配置放在仓库根目录，或使用 `--env-file` 指向原配置。容器镜像从仓库根目录取前后端源码，构建定义位于 [deploy/Dockerfile](../deploy/Dockerfile)。
 
@@ -71,7 +71,11 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 
 如果构建机无法拉取容器基础镜像，可在本地分别运行 Maven `package` 和前端 `npm run build`，将 Spring Boot JAR 和前端 `dist` 放到服务器的 `/opt/sspks-platform/platform.jar` 与 `/opt/sspks-platform/web/`。创建专用系统账号 `sspks-platform`，安装 `deploy/sspks-platform.service`，在权限为 0600 的 `/etc/sspks-platform.env` 配置首次注册令牌和公开地址，再启用 systemd 服务。
 
-`deploy/nginx-public-source.conf` 可包含在 Nginx 的站点配置内，提供 `/spk-platform/repository` 与 `/spk-platform/downloads/` 两条公开路径。此时 `SPK_PUBLIC_BASE_URL` 应包含 `/spk-platform` 前缀。管理端通过 SSH 转发访问本机 8090 端口。运行数据在 `/var/lib/sspks-platform/data`，升级前应备份。
+使用 [Nginx HTTPS 站点示例](../deploy/nginx-platform-https.conf)，将示例站点名称和证书路径换成部署环境的实际值。在云安全组放行 TCP 443，平台服务监听本机 8090。工作台位于 HTTPS 站点的 `/#admin`，`SPK_PUBLIC_BASE_URL` 填该站点的 HTTPS 根地址。证书需配置自动续期和续期后重载 Nginx。
+
+浏览器和群晖共用 HTTPS 站点根地址。浏览器直接访问时显示套件目录。带 DSM 查询参数的请求、DSM 的表单请求和请求 JSON 的客户端会得到 DSM 套件数据。原 `/repository` 也可继续访问。
+
+`deploy/nginx-public-source.conf` 可继续在原站点提供 `/spk-platform/repository` 和 `/spk-platform/downloads/`，用于兼容已配置的群晖。确认 HTTPS 目录和下载从公网可达后，再切换 `SPK_PUBLIC_BASE_URL`，这样旧源返回的下载地址才不会指向尚不可达的新入口。运行数据位于 `/var/lib/sspks-platform/data`。
 
 公网套件源可用 Python 3.9 或更新版本验证。运行 `python3 deploy/verify-dsm-source.py <套件源地址> <套件标识> <预期版本> --dsm-minor 4 --dsm-build 90080`，按实际 DSM 修改次版本与构建号。验证覆盖目录版本、完整下载的大小和 MD5，HEAD 和下载响应的 ETag 一致性，以及匹配 ETag 时的 HTTP 206 响应。传入 `--expected-sha256` 可将完整下载与已批准的 SPK 摘要进行核对。如套件中心启用了 Beta 渠道，传入 `--channel beta` 复现其查询。安装和升级需在套件中心验收。实机版本核对后，可设置 `SPK_TARGET_DSM`，例如 `7.4-90080`，供健康接口显示。此值描述部署目标，目录兼容性仍按 DSM 请求参数计算。
 
@@ -80,7 +84,7 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 首次部署可按下列格式填写 `/etc/sspks-platform.env`。将示例域名替换成 NAS 可访问的正式源地址，将注册令牌占位符替换成 `openssl rand -hex 32` 的输出。已有实例使用原环境配置和 SQLite 数据库。
 
 ```ini
-SPK_PUBLIC_BASE_URL=https://spk.example/spk-platform
+SPK_PUBLIC_BASE_URL=https://spk.example
 SPK_TARGET_DSM=7.4-90080
 DATABASE_URL=jdbc:sqlite:/var/lib/sspks-platform/data/platform.db
 SPK_STORAGE=/var/lib/sspks-platform/data/artifacts
@@ -178,6 +182,8 @@ Compose 步骤可直接读取仓库中的清单。也可先用脚本步骤生成
 
 常规步骤配置使用 v4。旧版模板和前置阶段的修订可继续构建。通过「复制到新草稿」可将旧主模板转成普通构建步骤，并保留前后步骤的产物交接。保存修订后先审批，再提交构建任务。
 
+开发者、开发者主页、发布人员和图标在「上游项目」中维护。修改后新建流水线修订，在审批前核对有效的 INFO 和图标来源。部署可通过 `SPK_PUBLISHER_NAME` 设定默认发布人员。原生前台进程可在流水线按启动命令生成启停脚本，并通过 `SPK_DATA_DIR` 传入持久化目录。
+
 可用 `GET /api/admin/builds/projects/{projectId}/pipelines` 查看修订，向同一路径提交 `stages`、`packageStep` 及套件配置创建新修订。每个步骤用 `stepKey` 标识，用 `inputSteps` 引用前序归档。通过 `POST /api/admin/builds/projects/{projectId}/pipelines/{id}/approve` 审批。入队时向 `POST /api/admin/builds` 提交 `projectId`、最近检测到的 `commitSha`、`pipelineRevisionId` 和要写入 SPK 的 `packageVersion`。
 
 平台模板使用 Maven、npm、pnpm 和 pip 的离线选项。依赖可随固定摘要的镜像预置，也可由 Worker 部署配置 `SPK_WORKER_DEPENDENCY_ROOT`，按「镜像引用的 64 位 SHA-256／模板名」保存缓存。例如 Maven 放本地仓库文件，npm 放 npm cache，pnpm 放 store，Python 放 wheel 文件。Worker 将匹配目录只读挂入构建容器。Maven、npm 和 pnpm 将其复制到本轮工作目录以供工具写入。缺少依赖时本次构建会失败，管理员可在可信环境补齐缓存后重试。
@@ -202,7 +208,7 @@ BindReadOnlyPaths=/run/user/1234
 
 ### 自动执行 Worker
 
-托管模板的 Worker 需要支持 `tarfile.data_filter` 的 Python，例如 Debian 13 的 Python 3.13。Worker 先在断网容器产出应用归档，再在独立的组包阶段安全展开归档并使用已审批的 DSM 元数据组装 SPK。阶段时间线分别记录构建、组包和静态校验。原有仓库脚本仍可直接生成 SPK。
+托管模板的 Worker 需要支持 `tarfile.data_filter` 的 Python，例如 Debian 13 的 Python 3.13。配置项目图标时，运行执行器的 Python 还需安装 Pillow，例如 Debian 的 `python3-pil`。Worker 先在断网容器产出应用归档，再在独立的组包阶段安全展开归档并使用已审批的 DSM 元数据组装 SPK。阶段时间线分别记录构建、组包和静态校验。原有仓库脚本仍可直接生成 SPK。
 
 在「构建记录 → 阶段时间线」可以展开单个阶段的输出。状态和耗时按尝试保存，历史记录缺少结束时间时显示为空。HTTP 上传阶段的耗时当前无独立计时。每次尝试最多回传 256 KiB 日志，超出时各阶段保留输出尾部并标记省略。部署版 HTTP Worker 的完整命令输出可通过 `journalctl -u sspks-build-worker.service` 查看。
 

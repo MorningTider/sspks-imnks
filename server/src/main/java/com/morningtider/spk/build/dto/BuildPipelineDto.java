@@ -19,7 +19,9 @@ public record BuildPipelineDto(String id,
     String postUpgrade,
     String packageStep,
     Integer schemaVersion,
-    List<BuildPipelineStageDto> stages) {
+    List<BuildPipelineStageDto> stages,
+    String packageIconSource,
+    String packageInfoSource) {
     public static final int STEP_SCHEMA_VERSION = 4;
     public static final int COMPOSE_INPUT_SCHEMA_VERSION = 5;
     public static final int MAX_STEPS = 12;
@@ -46,6 +48,14 @@ public record BuildPipelineDto(String id,
             revision.postUpgrade(),
             revision.packageStep(),
             revision.schemaVersion(),
-            stages);
+            stages,
+            revision.packageIcon() == null
+                ? null
+                : revision
+                        .packageIcon()
+                        .startsWith(BuildPipelineDo.UPLOADED_ICON_PREFIX)
+                  ? "UPLOAD"
+                  : revision.packageIcon(),
+            revision.packageInfoSource());
     }
 }

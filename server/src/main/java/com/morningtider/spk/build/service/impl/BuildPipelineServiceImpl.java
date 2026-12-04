@@ -9,6 +9,9 @@ import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.service.BuildPipelineService;
+import com.morningtider.spk.build.support.BuildPackageInfo;
+import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
+import com.morningtider.spk.upstream.mapper.UpstreamProjectCredentialMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
 import jakarta.annotation.Resource;
 import java.util.Arrays;
@@ -20,6 +23,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -46,6 +50,15 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
 
     @Resource
     private UpstreamProjectMapper projects;
+
+    @Resource
+    private UpstreamProjectCredentialMapper projectCredentials;
+
+    @Value("${platform.publisher-name}")
+    private String publisherName;
+
+    @Value("${platform.repository-base-url}")
+    private String publicBaseUrl;
 
     @Transactional
     @Override
@@ -87,10 +100,19 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             !validText(request.serviceScript())) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
-        validateCompose(projectId,
+        UpstreamProjectDo project = projects.selectById(projectId);
+        if (project == null) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
+        }
+        String packageInfo = BuildPackageInfo.withAttribution(request.packageInfo(),
+            project,
+            projectCredentials.selectById(projectId) != null,
+            publisherName,
+            publicBaseUrl);
+        validateDeployment(projectId,
             template,
             artifactPath,
-            validateMetadata(request.packageInfo(), request.serviceScript()));
+            validateMetadata(packageInfo, request.serviceScript()));
         validateUpgradeScript(request.preUpgrade());
         validateUpgradeScript(request.postUpgrade());
         BuildPipelineDo revision = new BuildPipelineDo(UUID.randomUUID().toString(),
@@ -99,13 +121,15 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             image,
             workDirectory,
             artifactPath,
-            request.packageInfo(),
+            packageInfo,
             request.serviceScript(),
             null,
             request.preUpgrade(),
             request.postUpgrade(),
             request.packageStep(),
-            schemaVersion);
+            schemaVersion,
+            packageIcon(project),
+            request.packageInfo());
         if (mapper.insertRevision(revision) != 1) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
         }
@@ -131,7 +155,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         if (revision == null) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
         }
-        validateCompose(projectId,
+        validateDeployment(projectId,
             revision.template(),
             revision.artifactPath(),
             validateMetadata(revision.packageInfo(), revision.serviceScript()));
@@ -257,11 +281,21 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             image.matches("([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}"));
     }
 
-    private void validateCompose(String project,
+    private String packageIcon(UpstreamProjectDo project) {
+        String upload = project.getPackageIconUpload();
+        if (upload != null && !upload.isBlank()) {
+            return BuildPipelineDo.UPLOADED_ICON_PREFIX + upload;
+        }
+        String path = project.getPackageIconPath();
+        return path == null || path.isBlank() ? null : path;
+    }
+
+    private void validateDeployment(String project,
         String template,
         String artifact,
         Map<String, String> info) {
         if (!"compose".equals(template)) {
+            BuildPackageInfo.requireNativeDependencies(info);
             return;
         }
         if (!"CONTAINER_ALLOWED".equals(projects.deploymentPolicy(project)) ||

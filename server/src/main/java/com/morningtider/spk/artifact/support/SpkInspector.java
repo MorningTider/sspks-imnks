@@ -1,5 +1,7 @@
 package com.morningtider.spk.artifact.support;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -25,6 +27,43 @@ public final class SpkInspector {
     private static final long PNG_SIGNATURE = 0x89504e470d0a1a0aL;
     private static final int PNG_IHDR = 0x49484452;
     private static final int MAX_ICON_BYTES = 256 * 1024;
+    private static final JsonMapper RESOURCE_JSON = new JsonMapper();
+
+    /**
+     * 检查套件根目录中的 DSM 资源声明是否请求 Docker 项目。
+     *
+     * @param file 已完成归档路径检查的安装包
+     * @return 含 Docker 项目声明时返回真
+     * @throws IOException 无法读取归档或 DSM 资源时抛出
+     */
+    public static boolean hasDockerResource(Path file) throws IOException {
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(Files.newInputStream(file))) {
+            for (TarArchiveEntry entry;
+                (entry = tar.getNextEntry()) != null;
+
+            ) {
+                if (!Path.of(entry.getName())
+                        .normalize()
+                        .toString()
+                        .equals("conf/resource")) {
+                    continue;
+                }
+                if (!entry.isFile() ||
+                    entry.getSize() <= 0 ||
+                    entry.getSize() > 65536) {
+                    throw new InvalidSpkException("DSM 资源声明无效");
+                }
+                JsonNode resource = RESOURCE_JSON.readTree(tar.readNBytes((int) entry.getSize()));
+                if (resource == null || !resource.isObject()) {
+                    throw new InvalidSpkException("DSM 资源声明无效");
+                }
+                if (resource.has("docker-project")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 
     /**
      * 从 SPK 读取有限大小的根目录 PNG 图标。

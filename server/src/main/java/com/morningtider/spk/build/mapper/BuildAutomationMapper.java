@@ -99,11 +99,33 @@ public interface BuildAutomationMapper extends BaseMapper<BuildAutomationDo> {
      */
     void disablePublish(@Param("project") String project);
 
+    /**
+     * 暂停自动构建及发布。
+     *
+     * @param project 项目标识
+     * @return 发生变化的配置数
+     */
+    int pauseProject(@Param("project") String project);
+
+    /**
+     * 撤销项目现有任务的自动发布资格。
+     *
+     * @param project 项目标识
+     */
+    void revokeAutomaticTasks(@Param("project") String project);
+
     Boolean keepLatestQueued(@Param("project") String project);
 
     void saveQueuePolicy(@Param("project") String project,
         @Param("keepLatest") boolean keepLatest);
 
+    /**
+     * 取消尚未领取的自动任务。
+     *
+     * @param project 项目标识
+     * @param task 需要保留的任务，可为空
+     * @return 已取消的任务数
+     */
     int supersedeQueued(@Param("project") String project,
         @Param("task") String task);
 }

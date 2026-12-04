@@ -18,6 +18,7 @@ import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import jakarta.annotation.Resource;
+import java.util.Objects;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -50,6 +51,9 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
     private BuildTaskMapper taskRecords;
 
     @Resource
+    private BuildAutomationRevocation revocations;
+
+    @Resource
     private UpstreamProjectService upstream;
 
     @Resource
@@ -72,11 +76,7 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         BuildAutomationDto current = settings(project);
         BuildAutomationDo row = automation.selectById(project);
         if (!input.enabled()) {
-            if (row != null) {
-                row.setEnabled(false);
-                automation.updateById(row);
-            }
-            automation.disablePublish(project);
+            revocations.pause(project);
             return new BuildAutomationDto(false,
                 current.pipelineRevisionId(),
                 current.versionBase(),
@@ -111,6 +111,12 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             throw new BuildException(BuildErrorCode.BUILD_AUTOMATION_PUBLISH_INVALID);
         }
         boolean creating = row == null;
+        if (!creating &&
+            (!current.enabled() ||
+                !input.pipelineRevisionId().equals(current.pipelineRevisionId()) ||
+                !input.versionBase().equals(current.versionBase()))) {
+            revocations.revokeTasks(project);
+        }
         if (creating) {
             row = new BuildAutomationDo();
             row.setProjectId(project);
@@ -179,7 +185,10 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         String run = automation.findRun(project,
             row.getPipelineRevisionId(),
             commit);
-        if (run != null) {
+        BuildTaskDo existing = run == null ? null : taskRecords.findSnapshot(run);
+        if (matchesSource(existing, checked) &&
+            existing.getPackageVersion() != null &&
+            existing.getPackageVersion().startsWith(row.getVersionBase() + "-")) {
             return run.equals(automation.latestRun(project, row.getPipelineRevisionId()))
                 ? run
                 : null;
@@ -214,7 +223,8 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             return;
         }
         BuildTaskDo task = taskRecords.findSnapshot(taskId);
-        if (task == null ||
+        if (!matchesSource(task, checked) ||
+            !Boolean.TRUE.equals(task.getAutomaticTask()) ||
             !"SUCCEEDED".equals(task.getState()) ||
             task.getArtifactId() == null) {
             return;
@@ -236,11 +246,14 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         String taskId,
         String firmware) {
         BuildAutomationDo configuration = automation.selectById(project);
+        BuildTaskDo task = taskRecords.findSnapshot(taskId);
         return (configuration != null &&
             configuration.isEnabled() &&
             firmware.equals(automation.publishFirmware(project)) &&
             taskId.equals(automation.latestRun(project,
                     configuration.getPipelineRevisionId())) &&
+            matchesSource(task, checked) &&
+            Boolean.TRUE.equals(task.getAutomaticTask()) &&
             isCurrentCandidate(project, checked));
     }
 
@@ -248,12 +261,21 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         UpstreamCheckDto checked) {
         UpstreamCheckDto latest = upstream.latestCheck(project);
         return (latest != null &&
-            checked
-                .candidate()
-                .commitSha()
-                .equals(latest.candidate().commitSha()) &&
-            checked.candidate().source().equals(latest.candidate().source()) &&
-            checked.candidate().ref().equals(latest.candidate().ref()));
+            Objects.equals(checked.checkedAt(), latest.checkedAt()) &&
+            Objects.equals(checked.repository(), latest.repository()) &&
+            Objects.equals(checked.credentialId(), latest.credentialId()) &&
+            Objects.equals(checked.candidate().commitSha(), latest.candidate().commitSha()) &&
+            Objects.equals(checked.candidate().source(), latest.candidate().source()) &&
+            Objects.equals(checked.candidate().ref(), latest.candidate().ref()));
+    }
+
+    private boolean matchesSource(BuildTaskDo task, UpstreamCheckDto checked) {
+        return (task != null &&
+            Objects.equals(task.getRepository(), checked.repository()) &&
+            Objects.equals(task.getSource(), checked.candidate().source()) &&
+            Objects.equals(task.getRefName(), checked.candidate().ref()) &&
+            Objects.equals(task.getCommitSha(), checked.candidate().commitSha()) &&
+            Objects.equals(task.getGitCredentialId(), checked.credentialId()));
     }
 
     private void requireProject(String project) {
