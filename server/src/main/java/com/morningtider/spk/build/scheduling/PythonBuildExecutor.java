@@ -1,0 +1,246 @@
+package com.morningtider.spk.build.scheduling;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildPipelineDto;
+import com.morningtider.spk.build.dto.BuildTaskDto;
+import com.morningtider.spk.build.support.LocalBuildFile;
+import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.Resource;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
+import org.springframework.util.FileSystemUtils;
+import org.springframework.web.multipart.MultipartFile;
+
+/**
+ * 调用 Python 构建工具，处理预检、进程生命周期与私有交换目录。
+ */
+@Component
+@ConditionalOnProperty(name = "platform.local-build.enabled",
+    havingValue = "true")
+public class PythonBuildExecutor implements BuildExecutor {
+
+    private static final Set<String> BUILD_ENVIRONMENT = Set.of("PATH",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "DOCKER_HOST",
+        "DOCKER_CONFIG",
+        "XDG_RUNTIME_DIR",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "SPK_GIT_HTTPS_PROXY",
+        "SPK_GIT_CA_FILE",
+        "SPK_WORKER_DEPENDENCY_ROOT",
+        "SPK_WORKER_MIRROR_DIRECTORY",
+        "SPK_WORKER_MIN_FREE_BYTES");
+
+    @Resource
+    private ObjectMapper objectMapper;
+
+    @Value("${platform.local-build.tools-directory}")
+    private Path toolsDirectory;
+
+    @Value("${platform.local-build.state-directory}")
+    private Path stateDirectory;
+
+    @Value("${platform.local-build.python}")
+    private String python;
+
+    /**
+     * 创建与构建工具共用的私有状态目录。
+     *
+     * @throws IOException 创建目录失败
+     */
+    @PostConstruct
+    public void initialize() throws IOException {
+        Files.createDirectories(stateDirectory);
+    }
+
+    @Override
+    public Session prepare() throws IOException, InterruptedException {
+        Path exchange = Files.createTempDirectory(stateDirectory.toAbsolutePath(),
+            "result-");
+        Process helper = null;
+        boolean ready = false;
+        try {
+            helper = startTool(exchange);
+            Integer schema = readySchema(helper, exchange);
+            if (schema == null) {
+                return null;
+            }
+            ready = true;
+            return new PythonBuildSession(helper,
+                exchange,
+                schema,
+                objectMapper);
+        } finally {
+            if (!ready) {
+                try {
+                    if (helper != null) {
+                        terminate(helper);
+                    }
+                } finally {
+                    FileSystemUtils.deleteRecursively(exchange);
+                }
+            }
+        }
+    }
+
+    private Process startTool(Path exchange) throws IOException {
+        ProcessBuilder command = new ProcessBuilder(python,
+            toolsDirectory
+                .toAbsolutePath()
+                .resolve("build-worker.py")
+                .toString(),
+            "--local",
+            exchange.toString());
+        Map<String, String> environment = command.environment();
+        environment.keySet().retainAll(BUILD_ENVIRONMENT);
+        environment.put("TMPDIR", stateDirectory.toAbsolutePath().toString());
+        command
+            .redirectOutput(ProcessBuilder.Redirect.INHERIT)
+            .redirectErrorStream(true);
+        return command.start();
+    }
+
+    private Integer readySchema(Process helper, Path exchange)
+        throws IOException, InterruptedException
+    {
+        Path ready = exchange.resolve("ready");
+        for (int attempt = 0; attempt < 250; attempt++) {
+            if (Files.isRegularFile(ready, LinkOption.NOFOLLOW_LINKS)) {
+                return switch (Files.readString(ready)) {
+                    case "2" -> 2;
+                    case "3" -> 3;
+                    case "4" -> 4;
+                    case "0" -> 0;
+                    default -> throw new IOException("本机构建预检格式无效");
+                };
+            }
+            if (helper.waitFor(100, TimeUnit.MILLISECONDS)) {
+                break;
+            }
+        }
+        return null;
+    }
+
+    private record PythonBuildSession(Process helper,
+        Path exchange,
+        int schemaVersion,
+        ObjectMapper objectMapper) implements Session {
+        @Override
+        public Result execute(BuildClaimDto claim,
+            GitRepositoryAccessDto access) throws InterruptedException {
+            try {
+                try (OutputStream input = helper.getOutputStream()) {
+                    objectMapper.writeValue(input,
+                        new LocalBuildInput(claim.task(),
+                            claim.pipeline(),
+                            claim.packageVersion(),
+                            access));
+                }
+                if (!helper.waitFor(19, TimeUnit.MINUTES)) {
+                    cancel();
+                    return null;
+                }
+                Path report = exchange.resolve("result.json");
+                if (helper.exitValue() != 0 ||
+                    !Files.isRegularFile(report, LinkOption.NOFOLLOW_LINKS)) {
+                    return null;
+                }
+                ToolReport result = objectMapper.readValue(report.toFile(),
+                    ToolReport.class);
+                MultipartFile log = file(exchange.resolve("build.log"));
+                MultipartFile artifact =
+                    result.failureStage() == null
+                        ? file(exchange.resolve("package.spk"))
+                        : null;
+                if (artifact == null && result.failureStage() == null) {
+                    return null;
+                }
+                return new Result(result.recipeSha256(),
+                    result.failureStage(),
+                    result.phaseTrace(),
+                    result.actualImageId(),
+                    result.actualImagePlatform(),
+                    log,
+                    artifact);
+            } catch (IOException failure) {
+                return null;
+            }
+        }
+
+        @Override
+        public void cancel() {
+            terminate(helper);
+        }
+
+        @Override
+        public void close() throws IOException, InterruptedException {
+            try {
+                // 无任务时用 EOF 让工具释放本地锁。
+                helper.getOutputStream().close();
+                if (helper.isAlive()) {
+                    helper.waitFor(2, TimeUnit.SECONDS);
+                }
+            } finally {
+                try {
+                    if (helper.isAlive()) {
+                        cancel();
+                    }
+                } finally {
+                    FileSystemUtils.deleteRecursively(exchange);
+                }
+            }
+        }
+    }
+
+    private static MultipartFile file(Path path) throws IOException {
+        return Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+            ? new LocalBuildFile(path, Files.size(path))
+            : null;
+    }
+
+    private static void terminate(Process helper) {
+        List<ProcessHandle> children = helper.descendants().toList();
+        children.reversed().forEach(ProcessHandle::destroy);
+        helper.destroy();
+        try {
+            helper.waitFor(2, TimeUnit.SECONDS);
+        } catch (InterruptedException interruption) {
+            Thread.currentThread().interrupt();
+        } finally {
+            children
+                .reversed()
+                .stream()
+                .filter(ProcessHandle::isAlive)
+                .forEach(ProcessHandle::destroyForcibly);
+            if (helper.isAlive()) {
+                helper.destroyForcibly();
+            }
+        }
+    }
+
+    private record LocalBuildInput(BuildTaskDto task,
+        BuildPipelineDto pipeline,
+        String packageVersion,
+        GitRepositoryAccessDto access) {}
+
+    private record ToolReport(String recipeSha256,
+        String failureStage,
+        List<String> phaseTrace,
+        String actualImageId,
+        String actualImagePlatform) {}
+}

@@ -28,7 +28,13 @@ export interface BuildProject {
     name: string;
 }
 
+export type PipelineTemplate = "maven" | "npm" | "pnpm" | "python" | "compose";
+export type StepExecutor = PipelineTemplate | "shell" | "python-script";
+
 export interface PipelineStage {
+    executor: StepExecutor;
+    stepKey?: string | null;
+    inputSteps?: string[];
     name: string;
     image: string;
     workDirectory: string;
@@ -39,7 +45,7 @@ export interface PipelineStage {
 export interface RecipeSuggestion {
     model: string;
     deploymentMode: "NATIVE" | "CONTAINER" | "UNDETERMINED";
-    template: PipelineDraft["template"] | null;
+    template: PipelineTemplate | null;
     workDirectory: string | null;
     artifactPath: string | null;
     packageInfo: string | null;
@@ -74,10 +80,7 @@ export interface RecipePolicy {
 }
 
 export interface PipelineDraft {
-    template: "maven" | "npm" | "pnpm" | "python" | "compose";
-    image: string;
-    workDirectory: string;
-    artifactPath: string;
+    packageStep: string;
     packageInfo: string;
     serviceScript: string;
     preUpgrade?: string | null;
@@ -85,7 +88,12 @@ export interface PipelineDraft {
     stages: PipelineStage[];
 }
 
-export interface PipelineRevision extends PipelineDraft {
+export interface PipelineRevision extends Omit<PipelineDraft, "packageStep"> {
+    packageStep?: string | null;
+    template: StepExecutor;
+    image: string;
+    workDirectory: string;
+    artifactPath: string;
     id: string;
     approvedBy: string | null;
     schemaVersion: number;

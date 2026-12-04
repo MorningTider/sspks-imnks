@@ -17,8 +17,12 @@ public record BuildPipelineDto(String id,
     String approvedBy,
     String preUpgrade,
     String postUpgrade,
+    String packageStep,
     Integer schemaVersion,
     List<BuildPipelineStageDto> stages) {
+    public static final int STEP_SCHEMA_VERSION = 4;
+    public static final int MAX_STEPS = 12;
+
     /**
      * 转换流水线修订。
      *
@@ -39,6 +43,7 @@ public record BuildPipelineDto(String id,
             revision.approvedBy(),
             revision.preUpgrade(),
             revision.postUpgrade(),
+            revision.packageStep(),
             revision.schemaVersion(),
             stages);
     }

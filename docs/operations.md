@@ -163,13 +163,19 @@ Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配�
 
 ### 构建依赖缓存
 
-托管构建配方通过管理台保存为单独的流水线修订。可用 `GET /api/admin/builds/projects/{projectId}/pipelines` 查看历史，向同一路径提交模板、固定镜像、工作目录、产物路径、SPK 元数据及服务脚本保存新修订。检查这些字段后，通过 `POST /api/admin/builds/projects/{projectId}/pipelines/{id}/approve` 审批。入队时向 `POST /api/admin/builds` 提交 `projectId`、最近检测到的 `commitSha`、`pipelineRevisionId` 和需要写入 SPK 的 `packageVersion`。例如 Maven 的产物路径可设为 `target/app.jar`，Python 可设为 `dist`，Node.js 按项目实际产物指定。
+在「构建与上游 → 提交构建」选择项目和「平台流水线」，进入「项目流水线 → 新建修订」。每个修订保存一到十二个有序构建步骤，每步选择 Shell、Python 3 脚本、Maven、npm、pnpm、Python wheel 或 Compose，填写固定镜像、工作目录和归档产物路径。脚本步骤填写脚本内容，Python 3 脚本的镜像须包含 Bash 和 Python 3。
 
-流水线可以配置最多四个前置阶段。每个阶段使用自己的固定镜像、工作目录、Bash 命令和归档路径。阶段按配置顺序在独立的断网容器中执行。归档在下一阶段中以只读方式挂载到 `/stage-input`，变量 `SPK_STAGE_INPUT` 提供同一路径。最后的 Maven、npm、pnpm 或 Python 模板也可以读取上一阶段归档。含前置阶段的修订使用 v2 格式，仅由声明支持 v2 的 Worker 领取。 Worker 在执行任何阶段命令前检查所有固定镜像是否已在本机准备，缺失或架构不符时将镜像和原因记入构建日志。 容器创建后会在对应阶段的构建日志记录实际镜像 ID、实际平台和配方声明的镜像引用。
+步骤可选择任意前序步骤作为输入。产物以只读方式挂载到 `/stage-inputs/<步骤标识>`。仅选一个输入时，也可通过 `/stage-input` 或环境变量 `SPK_STAGE_INPUT` 读取。所有步骤按列表顺序在独立的断网容器内执行。「SPK 打包来源」指定提供部署物的步骤，平台使用该步骤的归档和修订中的 DSM 配置组装、校验并保存 SPK 草稿。可用单个 Shell 步骤生成部署目录并直接打包。
+
+新版步骤配置使用 v4。旧版模板和前置阶段的修订可继续构建。通过「复制到新草稿」可将旧主模板转成普通构建步骤，并保留前后步骤的产物交接。保存修订后先审批，再提交构建任务。
+
+可用 `GET /api/admin/builds/projects/{projectId}/pipelines` 查看修订，向同一路径提交 `stages`、`packageStep` 及套件配置创建新修订。每个步骤用 `stepKey` 标识，用 `inputSteps` 引用前序归档。通过 `POST /api/admin/builds/projects/{projectId}/pipelines/{id}/approve` 审批。入队时向 `POST /api/admin/builds` 提交 `projectId`、最近检测到的 `commitSha`、`pipelineRevisionId` 和要写入 SPK 的 `packageVersion`。
 
 平台模板使用 Maven、npm、pnpm 和 pip 的离线选项。依赖可随固定摘要的镜像预置，也可由 Worker 部署配置 `SPK_WORKER_DEPENDENCY_ROOT`，按「镜像引用的 64 位 SHA-256／模板名」保存缓存。例如 Maven 放本地仓库文件，npm 放 npm cache，pnpm 放 store，Python 放 wheel 文件。Worker 将匹配目录只读挂入构建容器。Maven、npm 和 pnpm 将其复制到本轮工作目录以供工具写入。缺少依赖时本次构建会失败，管理员可在可信环境补齐缓存后重试。
 
 ### Java 本机构建
+
+管理台「构建与上游 → 调度任务」配置上游项目检测和第三方套件源同步。上游的全局触发周期由 `SPK_UPSTREAM_CHECK_CRON` 设置，项目可在菜单中单独设置检测间隔。构建队列由独立的 Java 调度器轮询。
 
 Linux 单机部署可设置 `SPK_LOCAL_BUILD_ENABLED=true`。Java 每 15 秒检查一次队列，空闲时最多执行一个任务，并在构建期间续租。执行器使用已审批的流水线和固定源码提交，沿用现有的 Docker 构建与 SPK 组包脚本。阶段、日志和产物由 Java 写回平台，成功产物入库为草稿。
 

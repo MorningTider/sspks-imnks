@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 4 && $# -ne 5 && $# -ne 9 ]]; then
-    echo "Usage: build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK [RECIPE_DIGEST_FILE [TEMPLATE WORK_DIRECTORY ARTIFACT_PATH DSM_METADATA_DIRECTORY]]" >&2
+if [[ $# -ne 4 && $# -ne 5 ]] && (( $# < 9 || ($# - 9) % 2 != 0 )); then
+    echo "Usage: build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK [RECIPE_DIGEST_FILE [TEMPLATE WORK_DIRECTORY ARTIFACT_PATH DSM_METADATA_DIRECTORY [INPUT_STEP INPUT_DIRECTORY]...]]" >&2
     exit 2
 fi
 
@@ -65,7 +65,7 @@ template_options=()
 container_directory=/source
 entrypoint=/bin/sh
 build_command=(/source/.spk/build.sh /output/package.spk)
-if [[ $# -eq 9 ]]; then
+if [[ $# -ge 9 ]]; then
     if [[ -n "$recipe_digest_file" ]]; then
         echo "Platform templates require a pipeline revision for provenance." >&2
         exit 2
@@ -84,7 +84,10 @@ if [[ $# -eq 9 ]]; then
         maven|npm|pnpm|python|compose) ;;
         custom)
             test -f "${SPK_WORKER_STAGE_COMMAND:?Missing stage command}"
-            template_options+=(--mount "type=bind,src=$SPK_WORKER_STAGE_COMMAND,dst=/stage-command,readonly")
+            template_options+=(
+                --env "SPK_STAGE_EXECUTOR=${SPK_WORKER_STAGE_EXECUTOR:-shell}"
+                --mount "type=bind,src=$SPK_WORKER_STAGE_COMMAND,dst=/stage-command,readonly"
+            )
             ;;
         *) echo "Unknown application build template." >&2; exit 2 ;;
     esac
@@ -92,6 +95,16 @@ if [[ $# -eq 9 ]]; then
         test -d "$SPK_WORKER_STAGE_INPUT"
         template_options+=(--env SPK_STAGE_INPUT=/stage-input --mount "type=bind,src=$SPK_WORKER_STAGE_INPUT,dst=/stage-input,readonly")
     fi
+    inputs=("$@")
+    for ((index = 9; index < ${#inputs[@]}; index += 2)); do
+        key=${inputs[index]}
+        directory=${inputs[index + 1]}
+        if [[ ! "$key" =~ ^[a-z][a-z0-9-]{0,31}$ || ! -d "$directory" ]]; then
+            echo "Invalid pipeline input mount." >&2
+            exit 2
+        fi
+        template_options+=(--mount "type=bind,src=$directory,dst=/stage-inputs/$key,readonly")
+    done
     if [[ -n ${SPK_WORKER_DEPENDENCY_ROOT:-} ]]; then
         cache_root=$(realpath "$SPK_WORKER_DEPENDENCY_ROOT")
         cache_directory="$cache_root/${image##*sha256:}/$6"
@@ -186,7 +199,7 @@ if [[ "$result" != 'false 0' ]]; then
 fi
 
 artifact="$job/output/package.spk"
-if [[ $# -eq 9 ]]; then
+if [[ $# -ge 9 ]]; then
     if [[ -L "$job/output/payload" ]]; then
         echo "The build output directory must not be a symlink." >&2
         exit 1

@@ -17,6 +17,7 @@ public record BuildPipelineVo(String id,
     String approvedBy,
     String preUpgrade,
     String postUpgrade,
+    String packageStep,
     Integer schemaVersion,
     List<BuildPipelineStageVo> stages) {
     /**
@@ -37,6 +38,7 @@ public record BuildPipelineVo(String id,
             revision.approvedBy(),
             revision.preUpgrade(),
             revision.postUpgrade(),
+            revision.packageStep(),
             revision.schemaVersion(),
             revision
                 .stages()
@@ -46,7 +48,10 @@ public record BuildPipelineVo(String id,
                         stage.image(),
                         stage.workDirectory(),
                         stage.command(),
-                        stage.artifactPath()))
+                        stage.artifactPath(),
+                        stage.executor(),
+                        stage.stepKey(),
+                        stage.inputSteps()))
                 .toList());
     }
 }

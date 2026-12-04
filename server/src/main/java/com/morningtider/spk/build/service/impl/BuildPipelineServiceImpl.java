@@ -12,6 +12,8 @@ import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
 import jakarta.annotation.Resource;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -26,7 +28,10 @@ import org.springframework.transaction.annotation.Transactional;
 public class BuildPipelineServiceImpl implements BuildPipelineService {
 
     private static final int TEMPLATE_SCHEMA_VERSION = 1;
-    private static final int CUSTOM_STAGE_SCHEMA_VERSION = 2;
+    private static final int SHELL_STAGE_SCHEMA_VERSION = 2;
+    private static final int PYTHON_STAGE_SCHEMA_VERSION = 3;
+    private static final Set<String> SCRIPT_EXECUTORS = Set.of("shell",
+        "python");
     private static final Set<String> TEMPLATES = Set.of("maven",
         "npm",
         "pnpm",
@@ -43,38 +48,59 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     @Override
     public BuildPipelineDto create(String projectId, BuildPipelineDto request) {
         List<BuildPipelineStageDto> stages = request.stages();
-        int schemaVersion = stages.isEmpty()
-            ? TEMPLATE_SCHEMA_VERSION
-            : CUSTOM_STAGE_SCHEMA_VERSION;
+        BuildPipelineStageDto packageStep =
+            request.packageStep() == null
+                ? null
+                : validateSteps(stages, request.packageStep());
+        if (packageStep == null) {
+            validateLegacyStages(stages);
+        }
+        int schemaVersion =
+            packageStep == null
+                ? legacySchemaVersion(stages)
+                : BuildPipelineDto.STEP_SCHEMA_VERSION;
+        String template =
+            packageStep == null ? request.template() : packageStep.executor();
+        String image =
+            packageStep == null ? request.image() : packageStep.image();
+        String workDirectory =
+            packageStep == null
+                ? request.workDirectory()
+                : packageStep.workDirectory();
+        String artifactPath =
+            packageStep == null
+                ? request.artifactPath()
+                : packageStep.artifactPath();
+
         if ((request.schemaVersion() != null &&
                 request.schemaVersion() != schemaVersion) ||
-            request.template() == null ||
-            !TEMPLATES.contains(request.template()) ||
-            !validImage(request.image()) ||
-            !validPath(request.workDirectory()) ||
-            !validPath(request.artifactPath()) ||
+            (packageStep == null &&
+                (template == null || !TEMPLATES.contains(template))) ||
+            !validImage(image) ||
+            !validPath(workDirectory) ||
+            !validPath(artifactPath) ||
             !validText(request.packageInfo()) ||
             !validText(request.serviceScript())) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
-        validateStages(stages);
         validateCompose(projectId,
-            request.template(),
-            request.artifactPath(),
+            template,
+            artifactPath,
             validateMetadata(request.packageInfo(), request.serviceScript()));
         validateUpgradeScript(request.preUpgrade());
         validateUpgradeScript(request.postUpgrade());
         BuildPipelineDo revision = new BuildPipelineDo(UUID.randomUUID().toString(),
             projectId,
-            request.template(),
-            request.image(),
-            request.workDirectory(),
-            request.artifactPath(),
+            template,
+            image,
+            workDirectory,
+            artifactPath,
             request.packageInfo(),
             request.serviceScript(),
             null,
             request.preUpgrade(),
             request.postUpgrade(),
+            request.packageStep(),
             schemaVersion);
         if (mapper.insertRevision(revision) != 1) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
@@ -107,7 +133,12 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             validateMetadata(revision.packageInfo(), revision.serviceScript()));
         validateUpgradeScript(revision.preUpgrade());
         validateUpgradeScript(revision.postUpgrade());
-        validateStages(mapper.findStages(id));
+        List<BuildPipelineStageDto> steps = mapper.findStages(id);
+        if (revision.packageStep() == null) {
+            validateLegacyStages(steps);
+        } else {
+            validateSteps(steps, revision.packageStep());
+        }
         mapper.approve(projectId, id, actor);
         return toDto(mapper.findRevision(projectId, id));
     }
@@ -117,24 +148,79 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             mapper.findStages(revision.id()));
     }
 
-    private void validateStages(List<BuildPipelineStageDto> stages) {
+    private int legacySchemaVersion(List<BuildPipelineStageDto> stages) {
+        if (stages.isEmpty()) {
+            return TEMPLATE_SCHEMA_VERSION;
+        }
+        return stages
+            .stream()
+            .allMatch(stage -> "shell".equals(stage.executor()))
+            ? SHELL_STAGE_SCHEMA_VERSION
+            : PYTHON_STAGE_SCHEMA_VERSION;
+    }
+
+    private void validateLegacyStages(List<BuildPipelineStageDto> stages) {
         if (stages.size() > 4) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
         for (BuildPipelineStageDto stage : stages) {
-            if (stage == null ||
-                stage.name() == null ||
-                stage.name().isBlank() ||
-                stage.name().length() > 40 ||
-                !stage.name().matches("[\\p{L}\\p{M}\\p{N} _-]+") ||
-                !validImage(stage.image()) ||
-                !validPath(stage.workDirectory()) ||
-                !validPath(stage.artifactPath()) ||
-                !validText(stage.command()) ||
-                stage.command().indexOf('\r') >= 0) {
+            if (!validStage(stage) ||
+                !SCRIPT_EXECUTORS.contains(stage.executor()) ||
+                !validScript(stage.command()) ||
+                stage.stepKey() != null ||
+                !stage.inputSteps().isEmpty()) {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
             }
         }
+    }
+
+    private BuildPipelineStageDto validateSteps(List<BuildPipelineStageDto> steps,
+        String packageStep) {
+        if (steps.isEmpty() || steps.size() > BuildPipelineDto.MAX_STEPS) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+        }
+        Map<String, BuildPipelineStageDto> previous = new HashMap<>();
+        for (BuildPipelineStageDto step : steps) {
+            if (!validStage(step) ||
+                step.stepKey() == null ||
+                !step.stepKey().matches("[a-z][a-z0-9-]{0,31}") ||
+                previous.containsKey(step.stepKey()) ||
+                !previous.keySet().containsAll(step.inputSteps()) ||
+                new HashSet<>(step.inputSteps()).size() !=
+                    step.inputSteps().size()) {
+                throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+            }
+            boolean script =
+                "shell".equals(step.executor()) ||
+                "python-script".equals(step.executor());
+            if (script
+                    ? !validScript(step.command())
+                    : !TEMPLATES.contains(step.executor()) ||
+                          !step.command().isEmpty()) {
+                throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+            }
+            previous.put(step.stepKey(), step);
+        }
+        BuildPipelineStageDto selected = previous.get(packageStep);
+        if (selected == null) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+        }
+        return selected;
+    }
+
+    private boolean validStage(BuildPipelineStageDto stage) {
+        return (stage != null &&
+            stage.name() != null &&
+            !stage.name().isBlank() &&
+            stage.name().length() <= 40 &&
+            stage.name().matches("[\\p{L}\\p{M}\\p{N} _-]+") &&
+            validImage(stage.image()) &&
+            validPath(stage.workDirectory()) &&
+            validPath(stage.artifactPath()));
+    }
+
+    private boolean validScript(String command) {
+        return validText(command) && command.indexOf('\r') < 0;
     }
 
     private boolean validImage(String image) {

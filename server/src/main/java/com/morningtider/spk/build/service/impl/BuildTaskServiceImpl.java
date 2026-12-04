@@ -336,7 +336,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         if (failureStage != null &&
             (file != null ||
-                !failureStage.matches("fetch-source|custom-stage-[1-4]|check-image|build-spk|assemble-spk|validate-spk|read-recipe-digest|upload-spk"))) {
+                !failureStage.matches("fetch-source|custom-stage-(?:[1-9]|1[0-2])|check-image|build-spk|assemble-spk|validate-spk|read-recipe-digest|upload-spk"))) {
             throw new BuildException(BuildErrorCode.BUILD_FAILURE_STAGE_INVALID);
         }
         if ((actualImageId != null &&
@@ -436,18 +436,16 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (trace == null || trace.isEmpty()) {
             return List.of();
         }
-        List<String> stages = List.of("claimed",
-            "fetch-source",
-            "custom-stage-1",
-            "custom-stage-2",
-            "custom-stage-3",
-            "custom-stage-4",
-            "build-spk",
-            "check-image",
-            "assemble-spk",
-            "validate-spk",
-            "read-recipe-digest",
-            "upload-spk");
+        List<String> stages = new ArrayList<>(List.of("claimed", "fetch-source"));
+        for (int index = 1; index <= BuildPipelineDto.MAX_STEPS; index++) {
+            stages.add("custom-stage-" + index);
+        }
+        stages.addAll(List.of("build-spk",
+                "check-image",
+                "assemble-spk",
+                "validate-spk",
+                "read-recipe-digest",
+                "upload-spk"));
         if (trace.size() > stages.size()) {
             throw invalidTrace();
         }

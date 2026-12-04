@@ -40,10 +40,10 @@ public class BuildPipelineController {
             , @RequestBody BuildPipelineRequest request) {
         BuildPipelineDto draft = new BuildPipelineDto(null,
             projectId, request.template(), request.image(), request.workDirectory(),
-            request.artifactPath(), request.packageInfo(), request.serviceScript(), null, request.preUpgrade(), request.postUpgrade(), request.schemaVersion(),
+            request.artifactPath(), request.packageInfo(), request.serviceScript(), null, request.preUpgrade(), request.postUpgrade(), request.packageStep(), request.schemaVersion(),
             request.stages() == null ? List.of() : request.stages().stream().map(stage -> stage == null ? null :
                 new BuildPipelineStageDto(stage.name(), stage.image(), stage.workDirectory(), stage.command(),
-                    stage.artifactPath())).toList());
+                    stage.artifactPath(), stage.executor(), stage.stepKey(), stage.inputSteps())).toList());
         return ResultUtils.success(BuildPipelineVo.from(pipelineService.create(projectId, draft)));
     }
 

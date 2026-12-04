@@ -1,10 +1,15 @@
 package com.morningtider.spk.build.vo;
 
+import java.util.List;
+
 /**
- * 自定义构建阶段及其归档输出配置。
+ * 构建步骤及其输入和归档输出配置。
  */
 public record BuildPipelineStageVo(String name,
     String image,
     String workDirectory,
     String command,
-    String artifactPath) {}
+    String artifactPath,
+    String executor,
+    String stepKey,
+    List<String> inputSteps) {}

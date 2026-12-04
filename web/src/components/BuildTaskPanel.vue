@@ -23,6 +23,8 @@ import {
     type BuildState,
     type BuildTask,
     type PipelineDraft,
+    type PipelineStage,
+    type StepExecutor,
     type PipelineRevision,
     type RecipeSuggestion,
     type RecipeRepair,
@@ -39,10 +41,6 @@ const emit = defineEmits<{ openArtifact: [id: string] }>();
 const failureStages: Record<string, string> = {
     claimed: "领取任务",
     "fetch-source": "拉取源码",
-    "custom-stage-1": "自定义阶段 1",
-    "custom-stage-2": "自定义阶段 2",
-    "custom-stage-3": "自定义阶段 3",
-    "custom-stage-4": "自定义阶段 4",
     "check-image": "检查构建镜像",
     "build-spk": "执行构建",
     "assemble-spk": "组装 SPK",
@@ -50,6 +48,28 @@ const failureStages: Record<string, string> = {
     "read-recipe-digest": "读取配方摘要",
     "upload-spk": "上传套件",
 };
+
+function phaseLabel(stage: string) {
+    const step = /^custom-stage-(\d+)$/.exec(stage);
+    return step ? `构建步骤 ${step[1]}` : (failureStages[stage] ?? stage);
+}
+
+const executorLabels: Record<StepExecutor, string> = {
+    shell: "Shell (Bash)",
+    "python-script": "Python 3 脚本",
+    maven: "Maven",
+    npm: "npm",
+    pnpm: "pnpm",
+    python: "Python wheel",
+    compose: "Compose",
+};
+
+type StepDraft = PipelineStage & { stepKey: string; inputSteps: string[] };
+type PipelineEditor = PipelineDraft & { stages: StepDraft[] };
+
+function runsScript(executor: StepExecutor) {
+    return executor === "shell" || executor === "python-script";
+}
 
 const selectedTrace = ref<BuildTask>();
 const traceDialog = ref<HTMLDialogElement>();
@@ -162,19 +182,32 @@ const revision = computed(() =>
     revisions.value.find((item) => item.id === revisionId.value),
 );
 
-function emptyDraft(): PipelineDraft {
+function newStep(stepKey: string): StepDraft {
     return {
-        template: "maven",
+        stepKey,
+        executor: "maven",
+        inputSteps: [],
+        name: "",
         image: "",
         workDirectory: ".",
+        command: "",
         artifactPath: "",
-        packageInfo: "",
-        serviceScript: "",
-        stages: [],
     };
 }
 
-const draft = ref<PipelineDraft>(emptyDraft());
+function emptyDraft(): PipelineEditor {
+    return {
+        packageStep: "step-1",
+        packageInfo: "",
+        serviceScript: "",
+        stages: [newStep("step-1")],
+    };
+}
+
+const draft = ref<PipelineEditor>(emptyDraft());
+const packageSource = computed(() =>
+    draft.value.stages.find((step) => step.stepKey === draft.value.packageStep),
+);
 const busy = ref(false);
 const error = ref("");
 const notice = ref("");
@@ -341,61 +374,114 @@ function applySuggestion() {
         revisionId.value = repair.value.originalRevisionId;
         copyRevision();
     }
-    draft.value = {
-        ...draft.value,
-        template: result.template ?? draft.value.template,
-        workDirectory: result.workDirectory ?? draft.value.workDirectory,
-        artifactPath: result.artifactPath ?? draft.value.artifactPath,
-        packageInfo: result.packageInfo ?? draft.value.packageInfo,
-        serviceScript: result.serviceScript ?? draft.value.serviceScript,
-    };
+    const step = packageSource.value;
+    if (step) {
+        if (result.template) {
+            step.executor = result.template;
+            step.command = "";
+        }
+        step.workDirectory = result.workDirectory ?? step.workDirectory;
+        step.artifactPath = result.artifactPath ?? step.artifactPath;
+    }
+    draft.value.packageInfo = result.packageInfo ?? draft.value.packageInfo;
+    draft.value.serviceScript =
+        result.serviceScript ?? draft.value.serviceScript;
     notice.value = "建议已带入编辑区。请核对镜像、套件配置和脚本后保存草稿。";
 }
 
+function editableSteps(item: PipelineRevision): StepDraft[] {
+    if (item.packageStep) {
+        return item.stages.map((step) => ({
+            ...step,
+            stepKey: step.stepKey ?? "",
+            inputSteps: [...(step.inputSteps ?? [])],
+        }));
+    }
+    const steps: StepDraft[] = item.stages.map((stage, index) => ({
+        ...stage,
+        stepKey: `step-${index + 1}`,
+        inputSteps: index > 0 ? [`step-${index}`] : [],
+        executor: stage.executor === "python" ? "python-script" : "shell",
+    }));
+    steps.push({
+        ...newStep(`step-${steps.length + 1}`),
+        name: "构建部署物",
+        executor: item.template,
+        image: item.image,
+        workDirectory: item.workDirectory,
+        artifactPath: item.artifactPath,
+        inputSteps: steps.length ? [`step-${steps.length}`] : [],
+    });
+    return steps;
+}
+
+const selectedSteps = computed(() =>
+    revision.value ? editableSteps(revision.value) : [],
+);
+
 function copyRevision() {
-    if (!revision.value) return;
-    const {
-        template,
-        image,
-        workDirectory,
-        artifactPath,
-        packageInfo,
-        serviceScript,
-        preUpgrade,
-        postUpgrade,
-        stages,
-    } = revision.value;
+    const item = revision.value;
+    if (!item) return;
+    const stages = editableSteps(item);
     draft.value = {
-        template,
-        image,
-        workDirectory,
-        artifactPath,
-        packageInfo,
-        serviceScript,
-        preUpgrade,
-        postUpgrade,
-        stages: (stages ?? []).map((stage) => ({ ...stage })),
+        packageInfo: item.packageInfo,
+        serviceScript: item.serviceScript,
+        preUpgrade: item.preUpgrade,
+        postUpgrade: item.postUpgrade,
+        packageStep: item.packageStep ?? stages[stages.length - 1].stepKey,
+        stages,
     };
 }
 
 function addStage() {
-    draft.value.stages.push({
-        name: "",
-        image: "",
-        workDirectory: ".",
-        command: "",
-        artifactPath: "",
-    });
+    const existing = new Set(draft.value.stages.map((step) => step.stepKey));
+    let index = 1;
+    while (existing.has(`step-${index}`)) index++;
+    const step = newStep(`step-${index}`);
+    step.executor = "shell";
+    draft.value.stages.push(step);
+    if (!draft.value.packageStep) draft.value.packageStep = step.stepKey;
 }
 
 function removeStage(index: number) {
-    draft.value.stages.splice(index, 1);
+    const [removed] = draft.value.stages.splice(index, 1);
+    for (const step of draft.value.stages) {
+        step.inputSteps = step.inputSteps.filter(
+            (key) => key !== removed.stepKey,
+        );
+    }
+    if (draft.value.packageStep === removed.stepKey) {
+        draft.value.packageStep =
+            draft.value.stages.length === 1
+                ? draft.value.stages[0].stepKey
+                : "";
+    }
+}
+
+function canMoveStage(index: number, offset: -1 | 1) {
+    const next = index + offset;
+    const steps = draft.value.stages;
+    if (next < 0 || next >= steps.length) return false;
+    const first = steps[Math.min(index, next)];
+    const second = steps[Math.max(index, next)];
+    return !second.inputSteps.includes(first.stepKey);
+}
+
+function moveStage(index: number, offset: -1 | 1) {
+    if (!canMoveStage(index, offset)) return;
+    const steps = draft.value.stages;
+    const next = index + offset;
+    [steps[index], steps[next]] = [steps[next], steps[index]];
 }
 
 function saveRevision() {
     return run(async () => {
         const created = await createPipeline(selected.value, {
             ...draft.value,
+            stages: draft.value.stages.map((step) => ({
+                ...step,
+                command: runsScript(step.executor) ? step.command : "",
+            })),
             preUpgrade: draft.value.preUpgrade || null,
             postUpgrade: draft.value.postUpgrade || null,
         });
@@ -484,7 +570,8 @@ onMounted(() => {
                         :key="item.id"
                         :value="item.id"
                     >
-                        {{ item.template }} · {{ item.id.slice(0, 8) }} ·
+                        {{ executorLabels[item.template] }} ·
+                        {{ item.id.slice(0, 8) }} ·
                         {{ item.approvedBy ? "已审批" : "草稿" }}
                     </option>
                 </select>
@@ -724,23 +811,34 @@ onMounted(() => {
                 </span>
                 <span v-else> · 待审批</span>
             </p>
-            <p>
-                {{ revision.template }} · {{ revision.workDirectory }} ·
-                {{ revision.artifactPath }}
-            </p>
-            <p>
-                <code>{{ revision.image }}</code>
-            </p>
-            <details v-for="(stage, index) in revision.stages" :key="index">
-                <summary>{{ index + 1 }}. {{ stage.name }}</summary>
+            <details v-for="(step, index) in selectedSteps" :key="step.stepKey">
+                <summary>
+                    {{ index + 1 }}. {{ step.name }} ·
+                    {{ executorLabels[step.executor] }}
+                    <span
+                        v-if="
+                            step.stepKey ===
+                            (revision.packageStep ??
+                                selectedSteps[selectedSteps.length - 1]
+                                    ?.stepKey)
+                        "
+                    >
+                        · SPK 打包来源
+                    </span>
+                </summary>
                 <p>
-                    <code>{{ stage.image }}</code>
+                    <code>{{ step.image }}</code>
                 </p>
                 <p>
-                    工作目录 {{ stage.workDirectory }} · 归档
-                    {{ stage.artifactPath }}
+                    工作目录 {{ step.workDirectory }} · 归档
+                    {{ step.artifactPath }}
+                    <span v-if="step.inputSteps.length">
+                        · 输入 {{ step.inputSteps.join("、") }}</span
+                    >
                 </p>
-                <pre class="build-output">{{ stage.command }}</pre>
+                <pre v-if="runsScript(step.executor)" class="build-output">{{
+                    step.command
+                }}</pre>
             </details>
             <details open>
                 <summary>套件 INFO 与启停脚本</summary>
@@ -776,96 +874,137 @@ onMounted(() => {
             <h3>新建修订</h3>
             <fieldset class="build-fields" :disabled="busy">
                 <fieldset
-                    v-for="(stage, index) in draft.stages"
-                    :key="index"
-                    class="build-fields"
+                    v-for="(step, index) in draft.stages"
+                    :key="step.stepKey"
+                    class="build-fields pipeline-step"
                 >
-                    <legend>自定义阶段 {{ index + 1 }}</legend>
+                    <legend>构建步骤 {{ index + 1 }}</legend>
                     <label
-                        >阶段名称<input
-                            v-model.trim="stage.name"
+                        >步骤名称
+                        <input
+                            v-model.trim="step.name"
                             maxlength="40"
                             required
-                    /></label>
+                        />
+                    </label>
                     <label
-                        >固定构建镜像<input
-                            v-model.trim="stage.image"
+                        >执行器
+                        <select v-model="step.executor">
+                            <option
+                                v-for="(label, key) in executorLabels"
+                                :key="key"
+                                :value="key"
+                            >
+                                {{ label }}
+                            </option>
+                        </select>
+                    </label>
+                    <label
+                        >固定构建镜像
+                        <input
+                            v-model.trim="step.image"
                             maxlength="512"
                             required
-                    /></label>
+                        />
+                    </label>
                     <label
-                        >工作目录<input
-                            v-model.trim="stage.workDirectory"
+                        >工作目录
+                        <input
+                            v-model.trim="step.workDirectory"
                             maxlength="512"
                             required
-                    /></label>
-                    <label
-                        >执行命令<textarea
-                            v-model="stage.command"
+                        />
+                    </label>
+                    <p v-if="step.executor === 'python-script'" class="muted">
+                        固定镜像须包含 Bash 和 Python 3。
+                    </p>
+                    <label v-if="runsScript(step.executor)"
+                        >脚本内容
+                        <textarea
+                            v-model="step.command"
                             maxlength="16384"
                             rows="4"
                             required
                         />
                     </label>
                     <label
-                        >归档产物路径<input
-                            v-model.trim="stage.artifactPath"
+                        >归档产物路径
+                        <input
+                            v-model.trim="step.artifactPath"
                             maxlength="512"
                             required
-                    /></label>
-                    <button
-                        type="button"
-                        class="secondary"
-                        @click="removeStage(index)"
-                    >
-                        移除此阶段
-                    </button>
+                        />
+                    </label>
+                    <fieldset v-if="index > 0" class="build-fields">
+                        <legend>读取前序产物</legend>
+                        <label
+                            v-for="source in draft.stages.slice(0, index)"
+                            :key="source.stepKey"
+                            class="input-reference"
+                        >
+                            <input
+                                type="checkbox"
+                                v-model="step.inputSteps"
+                                :value="source.stepKey"
+                            />
+                            {{ source.name || source.stepKey }}
+                            <code>/stage-inputs/{{ source.stepKey }}</code>
+                        </label>
+                    </fieldset>
+                    <div class="action-row">
+                        <button
+                            type="button"
+                            class="secondary"
+                            :disabled="!canMoveStage(index, -1)"
+                            @click="moveStage(index, -1)"
+                        >
+                            上移
+                        </button>
+                        <button
+                            type="button"
+                            class="secondary"
+                            :disabled="!canMoveStage(index, 1)"
+                            @click="moveStage(index, 1)"
+                        >
+                            下移
+                        </button>
+                        <button
+                            type="button"
+                            class="secondary"
+                            :disabled="draft.stages.length === 1"
+                            @click="removeStage(index)"
+                        >
+                            移除此步骤
+                        </button>
+                    </div>
                 </fieldset>
                 <button
-                    v-if="draft.stages.length < 4"
+                    v-if="draft.stages.length < 12"
                     type="button"
                     class="secondary"
                     @click="addStage"
                 >
-                    添加前置阶段
+                    添加构建步骤
                 </button>
-                <p v-if="draft.stages.length">
-                    按列表顺序执行。上一阶段归档以只读方式挂载到
-                    <code>/stage-input</code>。
-                </p>
                 <label
-                    >构建模板
-                    <select v-model="draft.template">
-                        <option value="maven">Java · Maven</option>
-                        <option value="npm">Node.js · npm</option>
-                        <option value="pnpm">Node.js · pnpm</option>
-                        <option value="python">Python · wheel</option>
-                        <option value="compose">Compose · 容器运行</option>
+                    >SPK 打包来源
+                    <select v-model="draft.packageStep" required>
+                        <option value="" disabled>选择提供部署物的步骤</option>
+                        <option
+                            v-for="(step, index) in draft.stages"
+                            :key="step.stepKey"
+                            :value="step.stepKey"
+                        >
+                            {{ index + 1 }}.
+                            {{ step.name || executorLabels[step.executor] }}
+                        </option>
                     </select>
                 </label>
-                <p v-if="draft.template === 'compose'">
+                <p v-if="packageSource?.executor === 'compose'">
                     项目需允许容器运行。产物路径填写 Compose 文件，INFO 声明
-                    ContainerManager&gt;=1432。 DSM
+                    ContainerManager&gt;=1432。DSM
                     管理容器启停，套件脚本负责应用准备和状态检查。
                 </p>
-                <label
-                    >固定构建镜像
-                    <input v-model.trim="draft.image" required maxlength="512"
-                /></label>
-                <label
-                    >工作目录
-                    <input
-                        v-model.trim="draft.workDirectory"
-                        required
-                        maxlength="512"
-                /></label>
-                <label
-                    >产物路径
-                    <input
-                        v-model.trim="draft.artifactPath"
-                        required
-                        maxlength="512"
-                /></label>
                 <label
                     >套件 INFO
                     <textarea
@@ -1001,10 +1140,10 @@ onMounted(() => {
                             <small
                                 v-if="
                                     task.failureStage &&
-                                    failureStages[task.failureStage]
+                                    phaseLabel(task.failureStage)
                                 "
                             >
-                                {{ failureStages[task.failureStage] }}失败
+                                {{ phaseLabel(task.failureStage) }}失败
                             </small>
                         </td>
                         <td>
@@ -1114,7 +1253,7 @@ onMounted(() => {
                 </summary>
                 <ol>
                     <li v-for="phase in attempt" :key="phase.position">
-                        {{ failureStages[phase.stage] }} · +{{
+                        {{ phaseLabel(phase.stage) }} · +{{
                             (phase.elapsedMillis / 1000).toFixed(2)
                         }}
                         秒
@@ -1192,6 +1331,27 @@ pre {
 .build-trace::backdrop {
     background: rgb(9 30 37 / 48%);
 }
+.pipeline-step {
+    min-inline-size: 0;
+    border: 1px solid var(--line, #d8e4e6);
+    border-radius: 8px;
+    padding: 12px 14px;
+}
+.pipeline-step legend {
+    padding-inline: 5px;
+}
+.build-fields .input-reference {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+}
+.action-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
 .build-image {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Claim and execute one SPK build on a dedicated worker account."""
 
+from __future__ import annotations
+
 import argparse
 import base64
 import fcntl
@@ -17,7 +19,9 @@ import tarfile
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 from urllib.parse import urlsplit
 
 INSTALL_DIR = Path(__file__).resolve().parent
@@ -26,6 +30,9 @@ COMMIT = re.compile(r"[a-f0-9]{40}")
 IDENTIFIER = re.compile(r"[a-f0-9-]{36}")
 CONTAINER_SCOPE_LABEL = "com.morningtider.sspks.worker"
 BUILD_LOG_LIMIT = 262144
+PIPELINE_SCHEMA_VERSION = 4
+MAX_STEPS = 12
+STEP_KEY = re.compile(r"[a-z][a-z0-9-]{0,31}")
 
 
 def run_build_command(command, environment, lock_fd, log_path, append=False, heading=None):
@@ -132,27 +139,96 @@ def check_pipeline_images(images, environment, workspace, log_stage):
         raise subprocess.CalledProcessError(43, command)
 
 
-def run_custom_stages(stages, workspace, commit, metadata, environment, lock_fd, log_stage, deadline):
+class StepExecutor(Protocol):
+    """Translate a step into the template and environment for its container."""
+
+    def prepare(self, step, workspace, index):
+        ...
+
+
+@dataclass(frozen=True)
+class TemplateStepExecutor:
+    template: str
+
+    def prepare(self, step, workspace, index):
+        return self.template, {}
+
+
+@dataclass(frozen=True)
+class ScriptStepExecutor:
+    interpreter: str
+
+    def prepare(self, step, workspace, index):
+        script = workspace / f"stage-{index}.script"
+        script.write_text(step["command"], encoding="utf-8")
+        return "custom", {
+            "SPK_WORKER_STAGE_COMMAND": str(script),
+            "SPK_WORKER_STAGE_EXECUTOR": self.interpreter,
+        }
+
+
+STEP_EXECUTORS: dict[str, StepExecutor] = {
+    "shell": ScriptStepExecutor("shell"),
+    "python-script": ScriptStepExecutor("python"),
+    **{template: TemplateStepExecutor(template) for template in ("maven", "npm", "pnpm", "python", "compose")},
+}
+
+
+def execute_step(executor, step, workspace, commit, metadata, environment,
+                 lock_fd, log_stage, deadline, index, inputs):
+    log_stage(f"custom-stage-{index}")
     log_path = workspace / "build.log"
+    template, options = executor.prepare(step, workspace, index)
+    stage_environment = {**environment, **options}
+    stage_environment["SPK_WORKER_PAYLOAD_ONLY"] = "1"
+    stage_environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / f"stage-{index}-image-evidence")
+    if len(inputs) == 1:
+        stage_environment["SPK_WORKER_STAGE_INPUT"] = str(next(iter(inputs.values())))
+    archive_path = workspace / f"stage-{index}.tar"
+    mounts = [argument for key, path in inputs.items() for argument in (key, str(path))]
+    set_build_timeout(stage_environment, deadline)
+    run_build_command(
+        [str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, step["image"], str(archive_path),
+         "", template, step["workDirectory"], step["artifactPath"], str(metadata), *mounts],
+        stage_environment, lock_fd, log_path, append=log_path.is_file(), heading=step["name"],
+    )
+    output = workspace / f"stage-{index}-output"
+    output.mkdir()
+    with tarfile.open(archive_path, "r:") as archive:
+        archive.extractall(output, filter="data")
+    archive_path.unlink()
+    return output
+
+
+def run_pipeline_steps(stages, package_step, workspace, commit, metadata, environment,
+                       lock_fd, log_stage, deadline):
+    if not 1 <= len(stages) <= MAX_STEPS:
+        raise ValueError("Invalid pipeline step count")
+    exports = {}
     for index, stage in enumerate(stages, start=1):
-        log_stage(f"custom-stage-{index}")
-        stage_script = workspace / f"stage-{index}.sh"
-        stage_script.write_text(stage["command"], encoding="utf-8")
-        archive_path = workspace / f"stage-{index}.tar"
-        stage_environment = environment.copy()
-        stage_environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / f"stage-{index}-image-evidence")
-        stage_environment["SPK_WORKER_STAGE_COMMAND"] = str(stage_script)
-        set_build_timeout(stage_environment, deadline)
-        run_build_command(
-            [str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, stage["image"], str(archive_path),
-             "", "custom", stage["workDirectory"], stage["artifactPath"], str(metadata)],
-            stage_environment, lock_fd, log_path, append=log_path.is_file(), heading=stage["name"],
+        key = stage["stepKey"]
+        if not STEP_KEY.fullmatch(key) or key in exports:
+            raise ValueError("Invalid or duplicate pipeline step key")
+        input_keys = stage["inputSteps"]
+        if len(set(input_keys)) != len(input_keys) or not exports.keys() >= set(input_keys):
+            raise ValueError("Pipeline step references an unavailable input")
+        inputs = {source: exports[source] for source in input_keys}
+        executor = STEP_EXECUTORS.get(stage["executor"])
+        if executor is None:
+            raise ValueError("Unsupported pipeline step executor")
+        exports[key] = execute_step(
+            executor, stage, workspace, commit, metadata, environment, lock_fd, log_stage, deadline, index, inputs,
         )
-        stage_output = workspace / f"stage-{index}-output"
-        stage_output.mkdir()
-        with tarfile.open(archive_path, "r:") as archive:
-            archive.extractall(stage_output, filter="data")
-        environment["SPK_WORKER_STAGE_INPUT"] = str(stage_output)
+    return exports[package_step], workspace / f"stage-{list(exports).index(package_step) + 1}-image-evidence"
+
+
+def run_custom_stages(stages, workspace, commit, metadata, environment, lock_fd, log_stage, deadline):
+    for index, stage in enumerate(stages, start=1):
+        script_type = "python-script" if stage.get("executor") == "python" else "shell"
+        output = execute_step(
+            STEP_EXECUTORS[script_type], stage, workspace, commit, metadata, environment, lock_fd, log_stage, deadline, index, {},
+        )
+        environment["SPK_WORKER_STAGE_INPUT"] = str(output)
 
 
 class WorkerApiError(RuntimeError):
@@ -301,7 +377,13 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     if pipeline is not None:
         schema_version = pipeline.get("schemaVersion", 1)
         stages = pipeline.get("stages") or []
-        if schema_version not in (1, 2) or bool(stages) != (schema_version == 2) or len(stages) > 4:
+        executors = {stage.get("executor", "shell") for stage in stages}
+        step_pipeline = schema_version == PIPELINE_SCHEMA_VERSION
+        if not step_pipeline and (
+                schema_version not in (1, 2, 3)
+                or bool(stages) != (schema_version >= 2) or len(stages) > 4
+                or not executors.issubset({"shell", "python"})
+                or ("python" in executors) != (schema_version == 3)):
             raise ValueError("Unsupported pipeline schema version")
         if pipeline["id"] != task["pipelineRevisionId"] or pipeline["image"] != task["image"]:
             raise ValueError("Pipeline revision does not match the claimed task")
@@ -324,12 +406,24 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
                 hook = scripts / filename
                 hook.write_text(pipeline[field], encoding="utf-8")
                 hook.chmod(0o755)
+        if stages:
+            check_pipeline_images([stage["image"] for stage in stages] + [task["image"]],
+                                  environment, workspace, log_stage)
+        if step_pipeline:
+            selected = next((stage for stage in stages if stage["stepKey"] == pipeline["packageStep"]), None)
+            if selected is None or selected["image"] != pipeline["image"] or selected["executor"] != pipeline["template"]:
+                raise ValueError("Packaging step does not match the claimed task")
+            payload, evidence = run_pipeline_steps(
+                stages, pipeline["packageStep"], workspace, commit, metadata, environment,
+                lock_fd, log_stage, deadline,
+            )
+            evidence.replace(workspace / "image-evidence")
+            log_stage("assemble-spk")
+            assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd, log_path)
+            return artifact, None
         command.extend(("", pipeline["template"], pipeline["workDirectory"],
                         pipeline["artifactPath"], str(metadata)))
         environment["SPK_WORKER_PAYLOAD_ONLY"] = "1"
-        if stages:
-            images = [stage["image"] for stage in stages] + [task["image"]]
-            check_pipeline_images(images, environment, workspace, log_stage)
         run_custom_stages(stages, workspace, commit, metadata, environment, lock_fd, log_stage, deadline)
     else:
         if task.get("pipelineRevisionId"):
@@ -351,17 +445,21 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         payload.mkdir()
         with tarfile.open(build_output, "r:") as archive:
             archive.extractall(payload, filter="data")
-        if pipeline["template"] == "compose":
-            configure_compose_project(payload, metadata, pipeline["artifactPath"])
-        run_build_command(
-            [sys.executable, str(INSTALL_DIR / "package-spk.py"), str(payload), str(metadata), str(artifact)],
-            environment, lock_fd, log_path, append=True,
-        )
-        log_stage("validate-spk")
-        validate_managed_spk(artifact, metadata)
+        assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd, log_path)
         return artifact, None
     log_stage("read-recipe-digest")
     return artifact, recipe_digest.read_text().strip()
+
+
+def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd, log_path):
+    if pipeline["template"] == "compose":
+        configure_compose_project(payload, metadata, pipeline["artifactPath"])
+    run_build_command(
+        [sys.executable, str(INSTALL_DIR / "package-spk.py"), str(payload), str(metadata), str(artifact)],
+        environment, lock_fd, log_path, append=True,
+    )
+    log_stage("validate-spk")
+    validate_managed_spk(artifact, metadata)
 
 
 def check_build_environment():
@@ -460,7 +558,7 @@ def run_task(password, workspace, lock_fd):
     capabilities = ["httpsGit=true", "heartbeat=true"]
     if supports_pipeline():
         capabilities.extend(("platformPipeline=true", "spkVersionOverride=true", "upgradeHooks=true",
-                             "pipelineSchemaVersion=2", "composePipeline=true"))
+                             f"pipelineSchemaVersion={PIPELINE_SCHEMA_VERSION}", "composePipeline=true"))
     claim = request(password, "/claim", capabilities)
     if claim is None:
         return
@@ -537,7 +635,7 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
 def run_local(exchange, workspace, lock_fd):
     """Accept an in-process Java task over stdin and return files to that caller."""
     ready = exchange / ".ready"
-    ready.write_text("2" if supports_pipeline() else "0", encoding="utf-8")
+    ready.write_text(str(PIPELINE_SCHEMA_VERSION) if supports_pipeline() else "0", encoding="utf-8")
     ready.replace(exchange / "ready")
     raw = sys.stdin.buffer.read()
     if not raw:

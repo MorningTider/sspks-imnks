@@ -36,8 +36,10 @@ import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.impl.PackageStoreImpl;
 import com.morningtider.spk.auth.entity.AdminAccountDo;
 import com.morningtider.spk.auth.mapper.AdminAccountMapper;
+import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.exception.BuildException;
-import com.morningtider.spk.build.scheduling.LocalBuildExecutor;
+import com.morningtider.spk.build.scheduling.LocalBuildScheduler;
+import com.morningtider.spk.build.scheduling.PythonBuildExecutor;
 import com.morningtider.spk.build.service.BuildAutomationService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.common.component.ServiceException;
@@ -409,7 +411,7 @@ class DsmPublishingFlowTest {
             printf 'local build output' > "$exchange/build.log"
             printf '%s' '{"phaseTrace":["claimed:0","fetch-source:1","build-spk:2","upload-spk:3"]}' > "$exchange/result.json"
             """);
-        LocalBuildExecutor executor = localExecutor(root, tools);
+        LocalBuildScheduler executor = localExecutor(root, tools);
         String artifactId = null;
         try {
             ReflectionTestUtils.invokeMethod(executor, "runOnce");
@@ -453,7 +455,7 @@ class DsmPublishingFlowTest {
             "local-executor-unavailable-");
         Path tools = Files.createDirectory(root.resolve("tools"));
         Files.writeString(tools.resolve("build-worker.py"), "exit 1\n");
-        LocalBuildExecutor executor = localExecutor(root, tools);
+        LocalBuildScheduler executor = localExecutor(root, tools);
         try {
             ReflectionTestUtils.invokeMethod(executor, "runOnce");
             assertEquals("QUEUED",
@@ -483,7 +485,7 @@ class DsmPublishingFlowTest {
             printf 'build command failed' > "$exchange/build.log"
             printf '%s' '{"phaseTrace":["claimed:0","fetch-source:1","build-spk:2"],"failureStage":"build-spk"}' > "$exchange/result.json"
             """);
-        LocalBuildExecutor executor = localExecutor(root, tools);
+        LocalBuildScheduler executor = localExecutor(root, tools);
         try {
             ReflectionTestUtils.invokeMethod(executor, "runOnce");
             assertEquals("FAILED",
@@ -504,16 +506,21 @@ class DsmPublishingFlowTest {
         }
     }
 
-    private LocalBuildExecutor localExecutor(Path root,
+    private LocalBuildScheduler localExecutor(Path root,
         Path tools) throws IOException {
-        LocalBuildExecutor executor = new LocalBuildExecutor();
+        LocalBuildScheduler executor = new LocalBuildScheduler();
+        PythonBuildExecutor buildExecutor = new PythonBuildExecutor();
         ReflectionTestUtils.setField(executor, "tasks", buildTaskService);
-        ReflectionTestUtils.setField(executor, "objectMapper", objectMapper);
-        ReflectionTestUtils.setField(executor, "toolsDirectory", tools);
-        ReflectionTestUtils.setField(executor,
+        ReflectionTestUtils.setField(executor, "buildExecutor", buildExecutor);
+        ReflectionTestUtils.setField(buildExecutor,
+            "objectMapper",
+            objectMapper);
+        ReflectionTestUtils.setField(buildExecutor, "toolsDirectory", tools);
+        ReflectionTestUtils.setField(buildExecutor,
             "stateDirectory",
-            Files.createDirectory(root.resolve("state")));
-        ReflectionTestUtils.setField(executor, "python", "/bin/sh");
+            root.resolve("state"));
+        ReflectionTestUtils.setField(buildExecutor, "python", "/bin/sh");
+        buildExecutor.initialize();
         return executor;
     }
 
@@ -1630,7 +1637,9 @@ class DsmPublishingFlowTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(staged.toString()))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.stages[0].name").value("准备 Maven 依赖"));
+            .andExpect(jsonPath("$.data.stages[0].name").value("准备 Maven 依赖"))
+            .andExpect(jsonPath("$.data.schemaVersion").value(2))
+            .andExpect(jsonPath("$.data.stages[0].executor").value("shell"));
 
         stage.put("name", "准备\n伪造日志");
         mvc.perform(authenticatedPost(path, session, token)
@@ -1638,6 +1647,140 @@ class DsmPublishingFlowTest {
                 .content(staged.toString()))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.errorCode").value("0040009"));
+
+        staged.remove("schemaVersion");
+        stage.put("name", "准备资源");
+        stage.put("executor", "unknown");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(staged.toString()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040009"));
+
+        stage.put("executor", "python");
+        stage.put("command",
+            "from pathlib import Path\nPath('prepared').mkdir()");
+        MvcResult pythonRevision = mvc
+            .perform(authenticatedPost(path, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(staged.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.schemaVersion").value(3))
+            .andExpect(jsonPath("$.data.stages[0].executor").value("python"))
+            .andReturn();
+        String pythonId = JsonPath.read(pythonRevision.getResponse().getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(path + "/" + pythonId + "/approve",
+                session,
+                token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.stages[0].executor").value("python"));
+        mvc.perform(authenticatedPost("/api/admin/builds", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(task.replace(revision, pythonId).replace("1.0-2", "1.0-3")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("QUEUED"));
+
+        assertNull(buildTaskService.claim(true, true, 2, true, true, true, true));
+        BuildClaimDto pythonClaim = buildTaskService.claim(true,
+            true,
+            3,
+            true,
+            true,
+            true,
+            true);
+        assertNotNull(pythonClaim);
+        assertEquals(pythonId, pythonClaim.pipeline().id());
+        assertEquals("python",
+            pythonClaim.pipeline().stages().getFirst().executor());
+        buildTaskService.finish(pythonClaim.task().id(),
+            pythonClaim.leaseId(),
+            null,
+            "custom-stage-1",
+            List.of("claimed:0", "fetch-source:0", "custom-stage-1:0"),
+            null,
+            null,
+            null,
+            null);
+
+        ObjectNode stepsPipeline = (ObjectNode) objectMapper.readTree(request);
+        stepsPipeline.remove(List.of("template", "image", "workDirectory", "artifactPath"));
+        stepsPipeline.put("packageStep", "assemble");
+        ObjectNode first = stepsPipeline.putArray("stages").addObject();
+        first.put("stepKey", "resources");
+        first.put("name", "准备资源");
+        first.put("executor", "shell");
+        first.put("command", "mkdir -p prepared");
+        first.put("image", "sha256:" + "a".repeat(64));
+        first.put("workDirectory", ".");
+        first.put("artifactPath", "prepared");
+        ObjectNode second = first.deepCopy();
+        second.put("stepKey", "assemble");
+        second.put("name", "生成部署目录");
+        second.put("executor", "python-script");
+        second.put("command", "from pathlib import Path\nPath('dist').mkdir()");
+        second.put("artifactPath", "dist");
+        second.put("image", "sha256:" + "b".repeat(64));
+        stepsPipeline.withArray("stages").add(second);
+
+        second.putArray("inputSteps").add("assemble");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(stepsPipeline.toString()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040009"));
+        second.putArray("inputSteps").add("resources");
+        stepsPipeline.put("packageStep", "missing");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(stepsPipeline.toString())).andExpect(status().isBadRequest());
+
+        stepsPipeline.put("packageStep", "assemble");
+        MvcResult createdSteps = mvc
+            .perform(authenticatedPost(path, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(stepsPipeline.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.schemaVersion").value(4))
+            .andExpect(jsonPath("$.data.image").value("sha256:" + "b".repeat(64)))
+            .andReturn();
+        String stepsId = JsonPath.read(createdSteps.getResponse().getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(path + "/" + stepsId + "/approve", session, token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.packageStep").value("assemble"))
+            .andExpect(jsonPath("$.data.stages[1].inputSteps[0]").value("resources"));
+        mvc.perform(authenticatedPost("/api/admin/builds", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(task.replace(revision, stepsId).replace("1.0-2", "1.0-4")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("QUEUED"));
+
+        assertNull(buildTaskService.claim(true, true, 3, true, true, true, true));
+        BuildClaimDto stepClaim = buildTaskService.claim(true,
+            true,
+            4,
+            true,
+            true,
+            true,
+            true);
+        assertNotNull(stepClaim);
+        assertEquals(stepsId, stepClaim.pipeline().id());
+        assertEquals("assemble", stepClaim.pipeline().packageStep());
+        assertEquals(List.of("resources"),
+            stepClaim.pipeline().stages().getLast().inputSteps());
+        buildTaskService.finish(stepClaim.task().id(),
+            stepClaim.leaseId(),
+            null,
+            "custom-stage-2",
+            List.of("claimed:0",
+                "fetch-source:1",
+                "custom-stage-1:2",
+                "custom-stage-2:3"),
+            null,
+            null,
+            null,
+            null);
     }
 
     private void enqueueBuild(String projectId,

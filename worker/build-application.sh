@@ -31,7 +31,11 @@ case "$template" in
         fi
         ;;
     custom)
-        /bin/bash -e /stage-command
+        case "${SPK_STAGE_EXECUTOR:-shell}" in
+            shell) /bin/bash -e /stage-command ;;
+            python) python3 /stage-command ;;
+            *) echo "Unknown custom script executor." >&2; exit 2 ;;
+        esac
         ;;
     maven)
         arguments=(--batch-mode --offline)

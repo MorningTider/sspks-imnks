@@ -5,15 +5,15 @@
     <insert id="insertRevision">
         INSERT INTO spk_build_pipeline_revisions (
             id, project_id, template, image, work_directory, artifact_path, package_info, service_script,
-            pre_upgrade, post_upgrade, schema_version
+            pre_upgrade, post_upgrade, package_step, schema_version
         )
         SELECT #{id}, #{projectId}, #{template}, #{image}, #{workDirectory}, #{artifactPath}, #{packageInfo}, #{serviceScript},
-            #{preUpgrade}, #{postUpgrade}, #{schemaVersion}
+            #{preUpgrade}, #{postUpgrade}, #{packageStep}, #{schemaVersion}
         WHERE EXISTS (SELECT 1 FROM upstream_projects WHERE id = #{projectId})
     </insert>
     <sql id="revisionColumns">
         p.id, p.project_id, p.template, p.image, p.work_directory, p.artifact_path, p.package_info,
-        p.service_script, p.approved_by, p.pre_upgrade, p.post_upgrade, p.schema_version
+        p.service_script, p.approved_by, p.pre_upgrade, p.post_upgrade, p.package_step, p.schema_version
     </sql>
     <select id="findRevisions" resultType="com.morningtider.spk.build.entity.BuildPipelineDo">
         SELECT <include refid="revisionColumns"/>
@@ -41,12 +41,26 @@
     </update>
     <insert id="insertStage">
         INSERT INTO spk_build_pipeline_stages
-            (revision_id, position, name, image, work_directory, command, artifact_path)
+            (revision_id, position, name, image, work_directory, command, artifact_path, executor, step_key, input_steps)
         VALUES (#{revision}, #{position}, #{stage.name}, #{stage.image},
-            #{stage.workDirectory}, #{stage.command}, #{stage.artifactPath})
+            #{stage.workDirectory}, #{stage.command}, #{stage.artifactPath}, #{stage.executor}, #{stage.stepKey},
+            #{stage.inputSteps,typeHandler=com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler})
     </insert>
-    <select id="findStages" resultType="com.morningtider.spk.build.dto.BuildPipelineStageDto">
-        SELECT name, image, work_directory, command, artifact_path
+    <resultMap id="pipelineStage" type="com.morningtider.spk.build.dto.BuildPipelineStageDto">
+        <constructor>
+            <arg name="name" column="name" javaType="java.lang.String"/>
+            <arg name="image" column="image" javaType="java.lang.String"/>
+            <arg name="workDirectory" column="work_directory" javaType="java.lang.String"/>
+            <arg name="command" column="command" javaType="java.lang.String"/>
+            <arg name="artifactPath" column="artifact_path" javaType="java.lang.String"/>
+            <arg name="executor" column="executor" javaType="java.lang.String"/>
+            <arg name="stepKey" column="step_key" javaType="java.lang.String"/>
+            <arg name="inputSteps" column="input_steps" javaType="java.util.List"
+                 typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        </constructor>
+    </resultMap>
+    <select id="findStages" resultMap="pipelineStage">
+        SELECT name, image, work_directory, command, artifact_path, executor, step_key, input_steps
         FROM spk_build_pipeline_stages WHERE revision_id = #{revision} ORDER BY position
     </select>
 </mapper>

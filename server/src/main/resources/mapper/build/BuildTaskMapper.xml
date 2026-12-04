@@ -17,9 +17,7 @@
         WHERE t.state = 'QUEUED'
           <if test="!platformPipeline">AND t.pipeline_revision_id IS NULL</if>
           <if test="!spkVersionOverride">AND t.package_version IS NULL</if>
-          <if test="pipelineSchemaVersion &lt; 2">
-              AND NOT EXISTS (SELECT 1 FROM spk_build_pipeline_stages s WHERE s.revision_id = r.id)
-          </if>
+          AND (r.id IS NULL OR r.schema_version &lt;= #{pipelineSchemaVersion})
           <if test="!composePipeline">AND COALESCE(r.template, '') != 'compose'</if>
           AND (COALESCE(r.template, '') != 'compose' OR EXISTS (
               SELECT 1 FROM upstream_projects p

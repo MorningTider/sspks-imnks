@@ -14,4 +14,5 @@ public record BuildPipelineDo(String id,
     String approvedBy,
     String preUpgrade,
     String postUpgrade,
+    String packageStep,
     Integer schemaVersion) {}

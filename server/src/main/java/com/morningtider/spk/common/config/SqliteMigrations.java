@@ -23,7 +23,9 @@ public class SqliteMigrations {
 
     private static final List<String> MIGRATIONS = List.of("classpath:db/migration/V001__baseline.sql",
         "classpath:db/migration/V002__consolidate_platform.sql",
-        "classpath:db/migration/V003__artifact_metadata.sql");
+        "classpath:db/migration/V003__artifact_metadata.sql",
+        "classpath:db/migration/V004__build_stage_executor.sql",
+        "classpath:db/migration/V005__pipeline_steps.sql");
 
     @Resource
     private DataSource dataSource;

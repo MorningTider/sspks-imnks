@@ -1,0 +1,69 @@
+package com.morningtider.spk.build.scheduling;
+
+import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
+import java.io.IOException;
+import java.util.List;
+import org.springframework.web.multipart.MultipartFile;
+
+/**
+ * 本机构建执行器。调度器通过预检获知可领取的任务类型。
+ */
+public interface BuildExecutor {
+    /**
+     * 预检构建环境并准备一次执行。
+     *
+     * @return 执行会话，预检未完成时为 null
+     * @throws IOException 无法启动构建工具
+     * @throws InterruptedException 等待预检时被中断
+     */
+    public Session prepare() throws IOException, InterruptedException;
+
+    /**
+     * 单次构建会话。执行结果中的文件在会话关闭前有效。
+     */
+    public interface Session extends AutoCloseable {
+        /**
+         * 查询本次执行使用的流水线协议版本。
+         *
+         * @return 最高支持版本，0 表示只支持仓库配方
+         */
+        public int schemaVersion();
+
+        /**
+         * 执行已领取的构建任务。
+         *
+         * @param claim 任务及审批修订
+         * @param access 本次源代码访问凭证
+         * @return 执行报告，工具无法提供报告时为 null
+         * @throws InterruptedException 等待构建时被中断
+         */
+        public Result execute(BuildClaimDto claim,
+            GitRepositoryAccessDto access) throws InterruptedException;
+
+        /**
+         * 从租约续期线程请求停止构建。
+         */
+        public void cancel();
+
+        /**
+         * 停止构建工具并释放单次执行资源。
+         *
+         * @throws IOException 清理执行资源失败
+         * @throws InterruptedException 等待工具退出时被中断
+         */
+        @Override
+        public void close() throws IOException, InterruptedException;
+    }
+
+    /**
+     * 构建工具回传的阶段记录、镜像证据和输出文件。
+     */
+    public record Result(String recipeSha256,
+        String failureStage,
+        List<String> phaseTrace,
+        String actualImageId,
+        String actualImagePlatform,
+        MultipartFile log,
+        MultipartFile artifact) {}
+}

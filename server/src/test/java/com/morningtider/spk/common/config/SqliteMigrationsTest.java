@@ -74,7 +74,7 @@ class SqliteMigrationsTest {
         jdbc.execute("INSERT INTO spk_build_automation_release VALUES ('project', '7.2-64570')");
 
         migrate(dataSource);
-        assertEquals(3,
+        assertEquals(5,
             jdbc.queryForObject("PRAGMA user_version", Integer.class));
         assertEquals(44, tableCount(jdbc));
         assertEquals(List.of("CONTAINER_ALLOWED|1|.spk", "NATIVE_PREFERRED|0|"),
@@ -110,8 +110,8 @@ class SqliteMigrationsTest {
         assertEquals("PUBLISHED",
             jdbc.queryForObject("SELECT new_state FROM spk_publication_events",
                 String.class));
-        assertEquals("build",
-            jdbc.queryForObject("SELECT name FROM spk_build_pipeline_stages",
+        assertEquals("build|shell",
+            jdbc.queryForObject("SELECT name || '|' || executor FROM spk_build_pipeline_stages",
                 String.class));
         try (Connection connection = dataSource.getConnection();
             Statement statement = connection.createStatement()) {
