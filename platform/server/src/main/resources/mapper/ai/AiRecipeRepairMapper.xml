@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.ai.mapper.AiRecipeRepairMapper">
+    <insert id="reserve">
+        INSERT INTO spk_ai_recipe_repairs (id, task_id, revision_id, started_at, status)
+        SELECT #{id}, #{taskId}, #{revision}, #{startedAt}, 'RUNNING'
+        FROM spk_build_tasks WHERE id = #{taskId} AND state = 'FAILED'
+            AND (SELECT COUNT(*) FROM spk_ai_recipe_repairs WHERE task_id = #{taskId}) &lt; #{maxAttempts}
+    </insert>
+    <update id="finish">
+        UPDATE spk_ai_recipe_repairs SET status = #{status}, changes = #{changes}
+        WHERE id = #{id} AND status = 'RUNNING'
+    </update>
+    <select id="count" resultType="int">
+        SELECT COUNT(*) FROM spk_ai_recipe_repairs WHERE task_id = #{taskId}
+    </select>
+    <select id="list" resultType="com.morningtider.spk.ai.dto.AiRecipeRepairRecordDto">
+        SELECT r.id, r.revision_id AS originalRevisionId, r.started_at AS startedAt,
+            r.status, COALESCE(r.changes, '{}') AS changes
+        FROM spk_ai_recipe_repairs r JOIN spk_build_tasks t ON t.id = r.task_id
+        WHERE t.project_id = #{project} AND t.id = #{taskId}
+        ORDER BY r.started_at DESC, r.id DESC
+    </select>
+</mapper>

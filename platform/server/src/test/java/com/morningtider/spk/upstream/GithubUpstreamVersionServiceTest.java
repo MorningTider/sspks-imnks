@@ -93,6 +93,62 @@ class GithubUpstreamVersionServiceTest {
     }
 
     @Test
+    void releasePrefixSelectsHighestMatchingStableVersion() {
+        upstream
+            .expect(requestTo(API + "/releases?per_page=100&page=1"))
+            .andRespond(withSuccess("""
+                    [
+                      {"tag_name":"client-v90.0.0"},
+                      {"tag_name":"server-v2.0.0-rc.1","prerelease":true},
+                      {"tag_name":"server-v1.10.0"},
+                      {"tag_name":"server-v1.9.0"}
+                    ]
+                    """,
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(API + "/git/ref/tags/server-v1.10.0"))
+            .andRespond(withSuccess("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                        SHA +
+                        "\"}}",
+                    MediaType.APPLICATION_JSON));
+        UpstreamCandidateDto result = service.preview(REPO,
+            "RELEASE",
+            "server-",
+            "");
+        assertEquals("server-v1.10.0", result.ref());
+        assertEquals(SHA, result.commitSha());
+        upstream.verify();
+    }
+
+    @Test
+    void includesPrereleasesByTagVersionAndSkipsDrafts() {
+        upstream
+            .expect(requestTo(API + "/releases?per_page=100&page=1"))
+            .andRespond(withSuccess("""
+                    [
+                      {"tag_name":"v99.0.0","draft":true},
+                      {"tag_name":"v1.3.0"},
+                      {"tag_name":"v2.0.0-rc.2","prerelease":true},
+                      {"tag_name":"v2.0.0-rc.10","prerelease":true}
+                    ]
+                    """,
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(API + "/git/ref/tags/v2.0.0-rc.10"))
+            .andRespond(withSuccess("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                        SHA +
+                        "\"}}",
+                    MediaType.APPLICATION_JSON));
+        UpstreamCandidateDto result = service.previewWithPrereleases(REPO,
+            "RELEASE",
+            "",
+            "");
+        assertEquals("v2.0.0-rc.10", result.ref());
+        assertEquals(SHA, result.commitSha());
+        upstream.verify();
+    }
+
+    @Test
     void distinguishesMissingReleaseFromRateLimiting() {
         upstream
             .expect(requestTo(API + "/releases/latest"))

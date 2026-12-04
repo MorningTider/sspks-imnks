@@ -9,4 +9,8 @@ public record UpstreamProjectDto(String id,
     String source,
     String refName,
     String fallbackBranch,
-    String credentialId) {}
+    String credentialId,
+    String deploymentPolicy,
+    Boolean includePrereleases,
+    String releaseTagPrefix,
+    String releaseAssetSuffix) {}

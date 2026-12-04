@@ -2,14 +2,18 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.artifact.mapper.SpkArtifactMapper">
-    <select id="sources" resultType="string">
-        SELECT 'MANUAL' WHERE EXISTS (SELECT 1 FROM spk_manual_uploads WHERE artifact_id = #{id})
-        UNION ALL
-        SELECT 'BUILD' WHERE EXISTS (SELECT 1 FROM spk_build_tasks WHERE artifact_id = #{id})
-        UNION ALL
-        SELECT 'UPSTREAM' WHERE EXISTS (SELECT 1 FROM upstream_imports WHERE artifact_id = #{id})
-        UNION ALL
-        SELECT 'EXTERNAL' WHERE EXISTS (SELECT 1 FROM spk_external_imports WHERE artifact_id = #{id})
+    <select id="sources" resultType="com.morningtider.spk.artifact.mapper.SpkArtifactMapper$Source">
+        SELECT artifact_id AS artifactId, kind
+        FROM (
+            SELECT artifact_id, 'MANUAL' AS kind, 1 AS position FROM spk_manual_uploads
+            UNION ALL
+            SELECT DISTINCT artifact_id, 'BUILD', 2 FROM spk_build_tasks WHERE artifact_id IS NOT NULL
+            UNION ALL
+            SELECT DISTINCT artifact_id, 'UPSTREAM', 3 FROM upstream_imports
+            UNION ALL
+            SELECT DISTINCT artifact_id, 'EXTERNAL', 4 FROM spk_external_imports
+        )
+        ORDER BY artifact_id, position
     </select>
     <insert id="recordManualUpload">
         INSERT INTO spk_manual_uploads (artifact_id) VALUES (#{id})
@@ -56,4 +60,15 @@
           AND <include refid="latestArchiveTime"/> &lt;= julianday(#{cutoff})
           AND <include refid="unreferencedArtifact"/>
     </update>
+    <select id="automaticPublicationHold" resultType="int">
+        SELECT COUNT(*) FROM spk_automatic_publication_holds WHERE package_id = #{package}
+    </select>
+    <insert id="holdAutomaticPublication">
+        INSERT INTO spk_automatic_publication_holds (package_id, held_by, held_at)
+        VALUES (#{package}, #{actor}, #{heldAt})
+        ON CONFLICT (package_id) DO UPDATE SET held_by = excluded.held_by, held_at = excluded.held_at
+    </insert>
+    <delete id="clearAutomaticPublicationHold">
+        DELETE FROM spk_automatic_publication_holds WHERE package_id = #{package}
+    </delete>
 </mapper>

@@ -503,6 +503,12 @@ td small {
     }
 }
 
+.package-review-filter {
+    display: grid;
+    gap: 4px;
+    width: min(100%, 16rem);
+    margin: 0 0 14px;
+}
 .package-table-container {
     container-type: inline-size;
 }

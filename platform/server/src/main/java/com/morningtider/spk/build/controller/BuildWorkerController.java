@@ -34,19 +34,23 @@ public class BuildWorkerController {
      *
      * @param platformPipeline Worker 是否支持平台管理的流水线
      * @param spkVersionOverride Worker 是否支持任务指定的 SPK 版本
+     * @param pipelineSchemaVersion Worker 支持的最高流水线格式版本
      * @param upgradeHooks Worker 是否支持自定义升级脚本
      * @param httpsGit Worker 是否支持通用 HTTPS Git 拉取
      * @param heartbeat Worker 是否支持短租约心跳
+     * @param composePipeline Worker 是否支持 Compose 流水线
      * @return 任务与租约，队列为空时返回空数据
      */
     // prettier-ignore
     @PostMapping("/claim")
     public Result<BuildClaimVo> claim(@RequestParam(defaultValue = "false") boolean platformPipeline
             , @RequestParam(defaultValue = "false") boolean spkVersionOverride
+            , @RequestParam(defaultValue = "1") int pipelineSchemaVersion
             , @RequestParam(defaultValue = "false") boolean upgradeHooks
             , @RequestParam(defaultValue = "false") boolean httpsGit
-            , @RequestParam(defaultValue = "false") boolean heartbeat) {
-        BuildClaimDto claim = buildTaskService.claim(platformPipeline, spkVersionOverride, upgradeHooks, httpsGit, heartbeat);
+            , @RequestParam(defaultValue = "false") boolean heartbeat
+            , @RequestParam(defaultValue = "false") boolean composePipeline) {
+        BuildClaimDto claim = buildTaskService.claim(platformPipeline, spkVersionOverride, pipelineSchemaVersion, upgradeHooks, httpsGit, heartbeat, composePipeline);
         return ResultUtils.success(claim == null
                 ? null
                 : new BuildClaimVo(BuildTaskVo.from(claim.task()),
@@ -97,6 +101,7 @@ public class BuildWorkerController {
      * @param actualImageId Docker 实际镜像 ID，旧 Worker 可省略
      * @param actualImagePlatform Docker 报告的平台，可为空
      * @param recipeSha256 配方摘要，旧 Worker 可省略
+     * @param buildLog 受限大小的构建输出，可为空
      * @param file 成功时上传的 SPK，失败时省略
      * @return 已结束的任务
      * @throws Exception 产物校验或存储失败
@@ -110,7 +115,8 @@ public class BuildWorkerController {
             , @RequestParam(required = false) List<String> phaseTrace
             , @RequestParam(required = false) String actualImageId
             , @RequestParam(required = false) String actualImagePlatform
+            , @RequestParam(required = false) MultipartFile buildLog
             , @RequestParam(required = false) MultipartFile file) throws Exception {
-        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, leaseId, recipeSha256, failureStage, phaseTrace, actualImageId, actualImagePlatform, file)));
+        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, leaseId, recipeSha256, failureStage, phaseTrace, actualImageId, actualImagePlatform, buildLog, file)));
     }
 }

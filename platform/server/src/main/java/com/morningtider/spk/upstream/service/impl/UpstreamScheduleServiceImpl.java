@@ -22,10 +22,15 @@ public class UpstreamScheduleServiceImpl implements UpstreamScheduleService {
     private UpstreamScheduleMapper upstreamScheduleMapper;
 
     @Override
-    public int interval(String id) {
+    public Schedule schedule(String id) {
         requireProject(id);
         UpstreamScheduleDo schedule = upstreamScheduleMapper.selectById(id);
-        return schedule == null ? 0 : schedule.getIntervalMinutes();
+        return schedule == null
+            ? new Schedule(0, null)
+            : new Schedule(schedule.getIntervalMinutes(),
+                  schedule.getNextCheckAt() == 0
+                      ? null
+                      : schedule.getNextCheckAt());
     }
 
     @Override

@@ -63,6 +63,10 @@ fi
 expected_asset=$(grep -oE 'assets/index-[^" ]+\.js' "$rollback_dir/incoming/new-web/index.html")
 test -s "$rollback_dir/incoming/new-web/$expected_asset"
 expected_asset_hash=$(sha256sum < "$rollback_dir/incoming/new-web/$expected_asset")
+install -m 644 "$incoming/revision" "$rollback_dir/next-revision"
+if [[ -f revision ]]; then
+    cp -p revision "$rollback_dir/previous-revision"
+fi
 
 timer_was_active=false
 if systemctl is-active --quiet "$timer_unit"; then
@@ -70,6 +74,8 @@ if systemctl is-active --quiet "$timer_unit"; then
 fi
 platform_stopped=false
 worker_swap_started=false
+revision_swapped=false
+timer_restored=false
 completed=false
 
 finish() {
@@ -97,6 +103,13 @@ finish() {
                 fi
             done
         fi
+        if [[ "$revision_swapped" == true ]]; then
+            if [[ -f "$rollback_dir/previous-revision" ]]; then
+                mv -f "$rollback_dir/previous-revision" revision || rollback_ok=false
+            else
+                rm -f revision || rollback_ok=false
+            fi
+        fi
         systemctl start "$platform_unit" || rollback_ok=false
         if [[ "$rollback_ok" == true ]]; then
             echo "Release failed. Restored previous application files from $rollback_dir" >&2
@@ -105,8 +118,11 @@ finish() {
             status=1
         fi
     fi
-    if [[ "$timer_was_active" == true ]]; then
-        systemctl start "$timer_unit" || status=1
+    if [[ "$timer_was_active" == true && "$timer_restored" == false ]]; then
+        if ! systemctl start "$timer_unit"; then
+            echo "Could not restore $timer_unit. Inspect systemd for its startup error." >&2
+            status=1
+        fi
     fi
     exit "$status"
 }
@@ -159,8 +175,17 @@ for ((attempt=0; attempt<30; attempt++)); do
         | grep -Fq "$expected_asset" &&
         served_asset_hash=$(curl --noproxy '*' -fsS --max-time 5 "http://127.0.0.1:8090/$expected_asset" | sha256sum) &&
         [[ "$served_asset_hash" == "$expected_asset_hash" ]]; then
+        mv -f "$rollback_dir/next-revision" revision
+        revision_swapped=true
+        if [[ "$timer_was_active" == true ]]; then
+            if ! systemctl start "$timer_unit"; then
+                echo "The build worker timer did not restart. Reverting the release." >&2
+                exit 1
+            fi
+            timer_restored=true
+        fi
         completed=true
-        echo "Platform release $(cat "$rollback_dir/incoming/revision") is healthy."
+        echo "Platform release $(cat revision) is healthy."
         echo "Previous application files: $rollback_dir"
         exit 0
     fi

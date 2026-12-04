@@ -18,7 +18,9 @@ import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkArtifactDoService;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
+import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
+import com.morningtider.spk.repository.component.DsmArtifactIndex;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import jakarta.annotation.PostConstruct;
@@ -33,9 +35,11 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
@@ -58,6 +62,9 @@ public class PackageStoreImpl implements PackageStore {
     private SpkArtifactDoService artifactService;
 
     @Resource
+    private DsmArtifactIndex artifactIndex;
+
+    @Resource
     private SpkPublicationEventMapper publicationEvents;
 
     @Resource
@@ -72,13 +79,20 @@ public class PackageStoreImpl implements PackageStore {
     @Resource
     private TransactionTemplate transactionTemplate;
 
+    @Resource
+    private PlatformEventService platformEvents;
+
     @Value("${platform.archive-recovery-days}")
     private int archiveRecoveryDays;
 
     @Value("${platform.storage}")
     private String storageDirectory;
 
+    @Value("${platform.private-package-ids:}")
+    private String configuredPrivatePackages;
+
     private Path storage;
+    private Set<String> privatePackages;
 
     /**
      * 启动时确认安装包存储目录可用。
@@ -89,6 +103,15 @@ public class PackageStoreImpl implements PackageStore {
     public void initializeStorage() throws IOException {
         if (archiveRecoveryDays < 1 || archiveRecoveryDays > 3650) {
             throw new ArtifactException(ArtifactErrorCode.SPK_RECOVERY_WINDOW_INVALID);
+        }
+        privatePackages = Arrays.stream(configuredPrivatePackages.split(","))
+            .map(String::strip)
+            .filter(id -> !id.isEmpty())
+            .collect(Collectors.toUnmodifiableSet());
+        if (privatePackages
+                .stream()
+                .anyMatch(id -> !id.matches("[A-Za-z0-9_.-]{1,128}"))) {
+            throw new IllegalArgumentException("SPK_PRIVATE_PACKAGE_IDS must contain comma-separated package identifiers");
         }
         storage = Path.of(storageDirectory).toAbsolutePath();
         Files.createDirectories(storage);
@@ -107,11 +130,15 @@ public class PackageStoreImpl implements PackageStore {
         return artifactService
             .lambdaQuery()
             .eq(publishedOnly, SpkArtifactDo::getState, "PUBLISHED")
+            .notIn(publishedOnly && !privatePackages.isEmpty(),
+                SpkArtifactDo::getPackageId,
+                privatePackages)
             .orderByDesc(SpkArtifactDo::getCreatedAt)
             .list()
             .stream()
             .map(record -> {
                 SpkArtifactDto artifact = SpkArtifactDto.from(record);
+                artifact.setPublicReleaseBlocked(privatePackages.contains(record.getPackageId()));
                 artifact.setCategory(categories.get(artifact.getPackageId()));
                 return artifact;
             })
@@ -121,13 +148,18 @@ public class PackageStoreImpl implements PackageStore {
     @Override
     public List<SpkArtifactDto> listForAdmin() {
         List<SpkArtifactDto> artifacts = list(false);
+        Map<String, List<String>> sources = artifactMapper
+            .sources()
+            .stream()
+            .collect(Collectors.groupingBy(SpkArtifactMapper.Source::artifactId,
+                    Collectors.mapping(SpkArtifactMapper.Source::kind,
+                        Collectors.toList())));
         for (SpkArtifactDto artifact : artifacts) {
-            artifact.setSources(artifactMapper.sources(artifact.getId()));
+            artifact.setSources(sources.getOrDefault(artifact.getId(), List.of()));
             try {
-                Map<String, String> info = SpkInspector.inspect(storage.resolve(artifact.getId() + ".spk"));
+                Map<String, String> info = artifactInfo(artifact);
                 artifact.setMaintainer(info.get("maintainer"));
-                artifact.setDescription(info.getOrDefault("description_chs",
-                        info.get("description")));
+                artifact.setDescription(packageDescription(info));
             } catch (IOException exception) {
                 // 已清理或无法读取的安装包仍保留在后台列表中。
             }
@@ -248,10 +280,14 @@ public class PackageStoreImpl implements PackageStore {
     public SpkArtifactDto find(String id, boolean published) {
         SpkArtifactDo artifact = artifactService.getById(id);
         if (artifact == null ||
-            (published && !"PUBLISHED".equals(artifact.getState()))) {
+            (published &&
+                (!"PUBLISHED".equals(artifact.getState()) ||
+                    privatePackages.contains(artifact.getPackageId())))) {
             throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
         }
-        return SpkArtifactDto.from(artifact);
+        SpkArtifactDto result = SpkArtifactDto.from(artifact);
+        result.setPublicReleaseBlocked(privatePackages.contains(artifact.getPackageId()));
+        return result;
     }
 
     @Override
@@ -349,7 +385,9 @@ public class PackageStoreImpl implements PackageStore {
     public boolean publishVerified(String id, String firmware, String actor) {
         return Boolean.TRUE.equals(transactionTemplate.execute(transaction -> {
                 SpkArtifactDto artifact = find(id, false);
-                if (!List.of("DRAFT", "APPROVED").contains(artifact.getState())) {
+                if (artifact.isPublicReleaseBlocked() ||
+                    automaticPublicationPaused(artifact.getPackageId()) ||
+                    !List.of("DRAFT", "APPROVED").contains(artifact.getState())) {
                     return false;
                 }
                 SpkRuntimeCheckDo latest = runtimeChecks.selectOne(Wrappers.lambdaQuery(SpkRuntimeCheckDo.class)
@@ -368,6 +406,46 @@ public class PackageStoreImpl implements PackageStore {
             }));
     }
 
+    @Override
+    public boolean automaticPublicationPaused(String packageId) {
+        return artifactMapper.automaticPublicationHold(packageId) != 0;
+    }
+
+    @Override
+    @Transactional
+    public void pauseAutomaticPublication(String packageId, String actor) {
+        artifactMapper.holdAutomaticPublication(packageId,
+            actor,
+            Instant.now().toString());
+        platformEvents.record("PACKAGE",
+            packageId,
+            "AUTO_PUBLICATION_HELD",
+            null);
+    }
+
+    @Override
+    @Transactional
+    public void resumeAutomaticPublication(String packageId) {
+        if (artifactMapper.clearAutomaticPublicationHold(packageId) != 0) {
+            platformEvents.record("PACKAGE",
+                packageId,
+                "AUTO_PUBLICATION_RESUMED",
+                null);
+        }
+    }
+
+    private Map<String, String> artifactInfo(SpkArtifactDto artifact) throws IOException {
+        return artifactIndex
+            .read(storage.resolve(artifact.getId() + ".spk"),
+                artifact.getSha256())
+            .info();
+    }
+
+    private String packageDescription(Map<String, String> info) {
+        String localized = info.getOrDefault("description_chs", "");
+        return localized.isBlank() ? info.get("description") : localized;
+    }
+
     private void verifyArtifactFile(SpkArtifactDto artifact) {
         Path path = storage.resolve(artifact.getId() + ".spk");
         try {
@@ -383,6 +461,9 @@ public class PackageStoreImpl implements PackageStore {
 
     private void transition(String id, String state, String actor) {
         SpkArtifactDto artifact = find(id, false);
+        if ("PUBLISHED".equals(state) && artifact.isPublicReleaseBlocked()) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_PRIVATE_PACKAGE);
+        }
         String previous = artifact.getState();
         if (previous.equals(state)) {
             return;
@@ -463,16 +544,16 @@ public class PackageStoreImpl implements PackageStore {
 
     @Override
     public SpkCompatibilityDto compatibility(String id) {
-        find(id, false);
+        SpkArtifactDto artifact = find(id, false);
         try {
-            Map<String, String> info = SpkInspector.inspect(storage.resolve(id + ".spk"));
+            Map<String, String> info = artifactInfo(artifact);
             return new SpkCompatibilityDto(info.get("os_min_ver"),
                 info.get("os_max_ver"),
                 info.get("model"),
                 info.get("exclude_model"),
                 info.get("exclude_arch"),
                 info.get("maintainer"),
-                info.getOrDefault("description_chs", info.get("description")));
+                packageDescription(info));
         } catch (IOException exception) {
             throw new ArtifactException(ArtifactErrorCode.SPK_METADATA_UNAVAILABLE,
                 exception);

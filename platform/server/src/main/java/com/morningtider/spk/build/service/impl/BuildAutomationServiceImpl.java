@@ -56,7 +56,7 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         requireProject(project);
         BuildAutomationDo row = automation.selectById(project);
         return row == null
-            ? new BuildAutomationDto(false, null, null, 1, null)
+            ? new BuildAutomationDto(false, null, null, 1, null, true, false)
             : toDto(row);
     }
 
@@ -77,7 +77,9 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
                 current.pipelineRevisionId(),
                 current.versionBase(),
                 current.nextRevision(),
-                null);
+                null,
+                current.buildFirstCandidate(),
+                current.keepLatestQueued());
         }
         if (input.pipelineRevisionId() == null ||
             input.versionBase() == null ||
@@ -94,6 +96,10 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             input.pipelineRevisionId());
         if (pipeline == null || pipeline.approvedBy() == null) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
+        }
+        if ("compose".equals(pipeline.template()) &&
+            !"CONTAINER_ALLOWED".equals(projects.deploymentPolicy(project))) {
+            throw new BuildException(BuildErrorCode.BUILD_COMPOSE_CONFIGURATION_REQUIRED);
         }
         if (input.publishFirmware() != null &&
             (!redistributionConfirmed ||
@@ -114,10 +120,22 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         } else {
             automation.updateById(row);
         }
+        boolean buildFirst =
+            input.buildFirstCandidate() == null
+                ? current.buildFirstCandidate()
+                : input.buildFirstCandidate();
+        if (buildFirst) {
+            automation.clearBaseline(project);
+        } else if (!current.enabled() || current.buildFirstCandidate()) {
+            automation.resetBaseline(project);
+        }
         if (input.publishFirmware() == null) {
             automation.disablePublish(project);
         } else {
             automation.enablePublish(project, input.publishFirmware());
+        }
+        if (input.keepLatestQueued() != null) {
+            automation.saveQueuePolicy(project, input.keepLatestQueued());
         }
         return toDto(row);
     }
@@ -135,6 +153,18 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             !isCurrentCandidate(project, checked)) {
             return;
         }
+        String baseline = automation.baseline(project);
+        if ("".equals(baseline)) {
+            automation.recordBaseline(project, commit);
+            events.record("UPSTREAM",
+                project,
+                "AUTO_BUILD_BASELINE_RECORDED",
+                null);
+            return;
+        }
+        if (commit.equals(baseline)) {
+            return;
+        }
         String run = automation.findRun(project,
             row.getPipelineRevisionId(),
             commit);
@@ -148,15 +178,18 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             throw new BuildException(BuildErrorCode.BUILD_AUTOMATION_INVALID);
         }
         String version = row.getVersionBase() + "-" + row.getNextRevision();
-        BuildTaskDto task = tasks.enqueue(project,
+        BuildTaskDto task = tasks.enqueueForAutomation(project,
             commit,
-            null,
             row.getPipelineRevisionId(),
             version);
         automation.saveRun(project,
             row.getPipelineRevisionId(),
             commit,
             task.id());
+        if (Boolean.TRUE.equals(automation.keepLatestQueued(project)) &&
+            automation.supersedeQueued(project, task.id()) > 0) {
+            events.record("UPSTREAM", project, "AUTO_BUILD_SUPERSEDED", null);
+        }
         row.setNextRevision(row.getNextRevision() + 1);
         automation.updateById(row);
         events.record("UPSTREAM", project, "AUTO_BUILD_QUEUED", null);
@@ -210,6 +243,8 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             row.getNextRevision(),
             row.isEnabled()
                 ? automation.publishFirmware(row.getProjectId())
-                : null);
+                : null,
+            automation.baseline(row.getProjectId()) == null,
+            Boolean.TRUE.equals(automation.keepLatestQueued(row.getProjectId())));
     }
 }

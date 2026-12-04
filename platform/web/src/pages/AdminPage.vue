@@ -26,6 +26,8 @@ const user = ref(null),
 const fileInput = ref(null);
 const uploadResults = ref([]);
 const history = ref(null);
+const initialBuildTrace = ref(null);
+const offeredVersion = ref(null);
 const versionDetails = ref(null);
 let versionTrigger = null;
 const sourceLabels = {
@@ -47,11 +49,29 @@ const loginNotice = ref("");
 const registrationAvailable = ref(false);
 const showRegistration = ref(false);
 const section = ref("packages");
+const reviewFilter = ref("");
+const awaitingReview = computed(() =>
+    items.value.filter(
+        (item) => item.state === "DRAFT" || item.state === "WITHDRAWN",
+    ),
+);
+const awaitingPublication = computed(() =>
+    items.value.filter(
+        (item) => item.state === "APPROVED" && !item.public_release_blocked,
+    ),
+);
+const packageRows = computed(() => {
+    if (section.value !== "reviews") return items.value;
+    if (reviewFilter.value === "review") return awaitingReview.value;
+    if (reviewFilter.value === "publish") return awaitingPublication.value;
+    return [...awaitingReview.value, ...awaitingPublication.value];
+});
 const menuGroups = [
     {
         title: "套件发布",
         items: [
             { id: "packages", label: "安装包列表" },
+            { id: "reviews", label: "发布审批" },
             { id: "upload", label: "上传安装包" },
             { id: "sources", label: "第三方套件源" },
         ],
@@ -60,6 +80,7 @@ const menuGroups = [
         title: "构建与上游",
         items: [
             { id: "upstream", label: "上游项目" },
+            { id: "schedules", label: "调度任务" },
             { id: "git-credentials", label: "Git 凭证" },
             { id: "builds", label: "提交构建" },
             { id: "build-history", label: "构建任务记录" },
@@ -88,9 +109,10 @@ const activeTitle = computed(
 );
 
 function showSection(id) {
+    initialBuildTrace.value = null;
     section.value = id;
     error.value = "";
-    if (id === "packages") run(refresh);
+    if (id === "packages" || id === "reviews") run(refresh);
 }
 
 function openRegistration() {
@@ -112,9 +134,11 @@ function resetSessionView(notice) {
     user.value = null;
     password.value = "";
     section.value = "packages";
+    reviewFilter.value = "";
     items.value = [];
     selected.value = [];
     uploadResults.value = [];
+    initialBuildTrace.value = null;
     closeHistory();
     error.value = "";
     loginNotice.value = notice;
@@ -132,6 +156,7 @@ function logout() {
 }
 
 async function openBuildArtifact(id) {
+    initialBuildTrace.value = null;
     section.value = "packages";
     await run(refresh);
     if (error.value) return;
@@ -166,10 +191,12 @@ function showHistory(item, event) {
                 ).catch(() => null),
                 listArtifactBuilds(item.id),
             ]);
+        offeredVersion.value = null;
         categoryInput.value = item.category ?? "";
         history.value = {
             id: item.id,
             packageId: item.package_id,
+            public_release_blocked: item.public_release_blocked,
             state: item.state,
             name: item.display_name || item.package_id,
             version: item.version,
@@ -207,12 +234,86 @@ function saveCategory() {
     });
 }
 
-function closeHistory() {
+function closeHistory(restoreFocus = true) {
     versionDetails.value?.close();
     history.value = null;
+    offeredVersion.value = null;
     const trigger = versionTrigger;
     versionTrigger = null;
-    nextTick(() => trigger?.focus());
+    if (restoreFocus) nextTick(() => trigger?.focus());
+}
+
+function openBuildTrace(build) {
+    closeHistory(false);
+    initialBuildTrace.value = build;
+    section.value = "build-history";
+}
+
+function checkOfferedVersion() {
+    const record = history.value;
+    return run(async () => {
+        const version = await request(
+            "/api/admin/repository/ds920-plus/" +
+                encodeURIComponent(record.packageId) +
+                "/offered-version",
+        );
+        if (history.value === record) offeredVersion.value = version;
+    });
+}
+
+function rollbackHistory() {
+    const record = history.value;
+    const expectedVersion = offeredVersion.value?.version;
+    if (
+        !expectedVersion ||
+        !window.confirm(
+            `将 DS920+ 套件源从 ${expectedVersion} 回退到 ${record.version}？系统会下架更高的兼容版本，并暂停本套件的自动发布。`,
+        )
+    )
+        return;
+    return run(async () => {
+        const route =
+            "/api/admin/repository/ds920-plus/" +
+            encodeURIComponent(record.packageId);
+        const result = await request(route + "/rollback", {
+            method: "POST",
+            body: new URLSearchParams({
+                artifactId: record.id,
+                expectedVersion,
+            }),
+        });
+        await refresh();
+        if (history.value !== record) return;
+        record.state =
+            items.value.find((item) => item.id === record.id)?.state ??
+            record.state;
+        offeredVersion.value = result;
+        const events = await request(
+            "/api/admin/packages/" +
+                encodeURIComponent(record.id) +
+                "/publication-history",
+        );
+        if (history.value === record) record.events = events ?? [];
+    });
+}
+
+function resumeAutomaticPublication() {
+    const record = history.value;
+    if (
+        !window.confirm(
+            "恢复已配置的自动发布规则？后续通过验证的新版可能替换当前供源版本。",
+        )
+    )
+        return;
+    return run(async () => {
+        const route =
+            "/api/admin/repository/ds920-plus/" +
+            encodeURIComponent(record.packageId);
+        const result = await request(route + "/resume-auto-publication", {
+            method: "POST",
+        });
+        if (history.value === record) offeredVersion.value = result;
+    });
 }
 
 function publishHistory() {
@@ -492,9 +593,14 @@ function stateLabel(state) {
                 v-else-if="section === 'upstream'"
                 @imported="run(refresh)"
             />
+            <template v-else-if="section === 'schedules'">
+                <UpstreamPreview key="upstream-schedules" scheduling />
+                <ExternalCatalogPanel key="source-schedules" scheduling />
+            </template>
             <BuildTaskPanel
                 v-else-if="section === 'builds' || section === 'build-history'"
                 :mode="section === 'builds' ? 'submit' : 'history'"
+                :initial-trace="initialBuildTrace"
                 @open-artifact="openBuildArtifact"
             />
             <template v-else-if="section === 'upload'">
@@ -545,14 +651,39 @@ function stateLabel(state) {
                     </p>
                 </section>
             </template>
-            <template v-else-if="section === 'packages'">
+            <template
+                v-else-if="section === 'packages' || section === 'reviews'"
+            >
                 <section class="card">
                     <div class="section-head">
-                        <h2>安装包</h2>
-                        <span>{{ items.length }} 个版本</span>
+                        <h2>
+                            {{
+                                section === "reviews" ? "待处理版本" : "安装包"
+                            }}
+                        </h2>
+                        <span>{{ packageRows.length }} 个版本</span>
                     </div>
-                    <p v-if="!items.length" class="empty">
-                        还没有安装包，上传第一个 SPK 开始管理。
+                    <label
+                        v-if="section === 'reviews'"
+                        class="package-review-filter"
+                    >
+                        审批状态
+                        <select v-model="reviewFilter">
+                            <option value="">全部待处理</option>
+                            <option value="review">
+                                待审核（{{ awaitingReview.length }}）
+                            </option>
+                            <option value="publish">
+                                待发布（{{ awaitingPublication.length }}）
+                            </option>
+                        </select>
+                    </label>
+                    <p v-if="!packageRows.length" class="empty">
+                        {{
+                            section === "reviews"
+                                ? "没有符合条件的待处理版本。"
+                                : "还没有安装包，上传第一个 SPK 开始管理。"
+                        }}
                     </p>
                     <div v-else class="package-table-container">
                         <table class="package-table">
@@ -570,7 +701,7 @@ function stateLabel(state) {
                                 </tr>
                             </thead>
                             <tbody>
-                                <tr v-for="item in items" :key="item.id">
+                                <tr v-for="item in packageRows" :key="item.id">
                                     <td data-label="套件">
                                         <strong>{{
                                             item.display_name
@@ -632,6 +763,10 @@ function stateLabel(state) {
                                             :data-state="item.state"
                                             >{{ stateLabel(item.state) }}</span
                                         >
+                                        <small
+                                            v-if="item.public_release_blocked"
+                                            >仅管理员可用</small
+                                        >
                                     </td>
                                     <td data-label="操作">
                                         <div class="row-actions">
@@ -650,7 +785,10 @@ function stateLabel(state) {
                                                     item.state === 'UNLISTED'
                                                 "
                                                 @click="publish(item)"
-                                                :disabled="busy"
+                                                :disabled="
+                                                    busy ||
+                                                    item.public_release_blocked
+                                                "
                                             >
                                                 发布</button
                                             ><button
@@ -667,9 +805,13 @@ function stateLabel(state) {
                                                     item.state === 'PUBLISHED'
                                                 "
                                                 :href="
-                                                    '/downloads/' +
-                                                    item.id +
-                                                    '.spk'
+                                                    item.public_release_blocked
+                                                        ? '/api/admin/packages/' +
+                                                          item.id +
+                                                          '/runtime-checks/file'
+                                                        : '/downloads/' +
+                                                          item.id +
+                                                          '.spk'
                                                 "
                                                 class="button-link secondary"
                                                 >下载</a
@@ -769,16 +911,71 @@ function stateLabel(state) {
                             >
                                 <h3 id="publication-heading">套件源版本回退</h3>
                                 <p>
-                                    发布目标旧版，再下架较新的版本。套件源提供仍在发布的最高兼容版本，已安装的
+                                    选择已审核的旧版，查询当前供源版本后即可回退。已安装的
                                     NAS 套件需单独降级。
                                 </p>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="busy"
+                                    @click="checkOfferedVersion"
+                                >
+                                    查看 DS920+ 当前供源版本
+                                </button>
+                                <p v-if="offeredVersion" role="status">
+                                    DSM 7.4-90080 ·
+                                    {{
+                                        offeredVersion.configured
+                                            ? offeredVersion.version ||
+                                              "暂无兼容发布版本"
+                                            : "尚未配置公开套件源地址"
+                                    }}
+                                </p>
+                                <template
+                                    v-if="
+                                        offeredVersion?.automaticPublicationPaused
+                                    "
+                                >
+                                    <p>此套件的自动发布已暂停。</p>
+                                    <button
+                                        type="button"
+                                        class="secondary"
+                                        :disabled="busy"
+                                        @click="resumeAutomaticPublication"
+                                    >
+                                        恢复自动发布
+                                    </button>
+                                </template>
+                                <p v-if="history.public_release_blocked">
+                                    当前部署限制此套件公开发布。
+                                </p>
+                                <button
+                                    v-if="
+                                        offeredVersion?.version &&
+                                        offeredVersion.version !==
+                                            history.version &&
+                                        [
+                                            'APPROVED',
+                                            'UNLISTED',
+                                            'PUBLISHED',
+                                        ].includes(history.state) &&
+                                        !history.public_release_blocked
+                                    "
+                                    type="button"
+                                    :disabled="busy"
+                                    @click="rollbackHistory"
+                                >
+                                    回退供源到此版本
+                                </button>
                                 <button
                                     v-if="
                                         history.state === 'APPROVED' ||
                                         history.state === 'UNLISTED'
                                     "
                                     type="button"
-                                    :disabled="busy"
+                                    :disabled="
+                                        busy || history.public_release_blocked
+                                    "
                                     @click="publishHistory"
                                 >
                                     发布此版本
@@ -972,6 +1169,13 @@ function stateLabel(state) {
                                     <p class="source-value">
                                         构建任务 <code>{{ build.id }}</code>
                                     </p>
+                                    <button
+                                        type="button"
+                                        class="secondary"
+                                        @click="openBuildTrace(build)"
+                                    >
+                                        查看构建时间线
+                                    </button>
                                     <div v-if="build.pipelineRevisionId">
                                         流水线修订
                                         <code>{{

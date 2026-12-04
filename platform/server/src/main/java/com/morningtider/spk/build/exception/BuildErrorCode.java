@@ -60,7 +60,10 @@ public enum BuildErrorCode implements ServiceCode {
         "自动构建版本或修订号无效"),
     BUILD_AUTOMATION_PUBLISH_INVALID("0040018",
         HttpStatus.BAD_REQUEST,
-        "自动发布需要有效的 DSM 构建号和再分发授权");
+        "自动发布需要有效的 DSM 构建号和再分发授权"),
+    BUILD_COMPOSE_CONFIGURATION_REQUIRED("0040019",
+        HttpStatus.BAD_REQUEST,
+        "Compose 流水线要求项目允许容器运行、提供 Compose 文件，并声明 ContainerManager>=1432 依赖");
 
     private final String code;
     private final HttpStatus status;

@@ -2,6 +2,20 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.build.mapper.BuildAutomationMapper">
+    <select id="baseline" resultType="string">
+        SELECT commit_sha FROM spk_build_automation_baseline WHERE project_id = #{project}
+    </select>
+    <insert id="resetBaseline">
+        INSERT INTO spk_build_automation_baseline (project_id, commit_sha) VALUES (#{project}, '')
+        ON CONFLICT (project_id) DO UPDATE SET commit_sha = excluded.commit_sha
+    </insert>
+    <update id="recordBaseline">
+        UPDATE spk_build_automation_baseline SET commit_sha = #{commit}
+        WHERE project_id = #{project} AND commit_sha = ''
+    </update>
+    <delete id="clearBaseline">
+        DELETE FROM spk_build_automation_baseline WHERE project_id = #{project}
+    </delete>
     <select id="findRun" resultType="string">
         SELECT task_id FROM spk_build_automation_runs
         WHERE project_id = #{project} AND pipeline_revision_id = #{pipeline} AND commit_sha = #{commit}
@@ -25,4 +39,19 @@
     <delete id="disablePublish">
         DELETE FROM spk_build_automation_release WHERE project_id = #{project}
     </delete>
+    <select id="keepLatestQueued" resultType="boolean">
+        SELECT keep_latest FROM spk_build_automation_queue WHERE project_id = #{project}
+    </select>
+    <insert id="saveQueuePolicy">
+        INSERT INTO spk_build_automation_queue (project_id, keep_latest) VALUES (#{project}, #{keepLatest})
+        ON CONFLICT (project_id) DO UPDATE SET keep_latest = excluded.keep_latest
+    </insert>
+    <update id="supersedeQueued">
+        UPDATE spk_build_tasks
+        SET state = 'CANCELLED'
+        WHERE project_id = #{project}
+          AND id != #{task}
+          AND state = 'QUEUED'
+          AND id IN (SELECT task_id FROM spk_build_automatic_tasks)
+    </update>
 </mapper>

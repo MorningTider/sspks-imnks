@@ -14,6 +14,8 @@ const redistributionConfirmed = ref(false);
 const pipeline = ref("");
 const versionBase = ref("");
 const nextRevision = ref<number | "">(1);
+const buildFirstCandidate = ref(true);
+const keepLatestQueued = ref(false);
 const busy = ref(false);
 const loaded = ref(false);
 const error = ref("");
@@ -37,6 +39,8 @@ onMounted(async () => {
             pipeline.value = settings.pipelineRevisionId ?? "";
             versionBase.value = settings.versionBase ?? "";
             nextRevision.value = settings.nextRevision;
+            buildFirstCandidate.value = settings.buildFirstCandidate ?? true;
+            keepLatestQueued.value = settings.keepLatestQueued ?? false;
             loaded.value = true;
         }
     } catch (failure) {
@@ -67,6 +71,8 @@ async function save() {
             pipelineRevisionId: pipeline.value || null,
             versionBase: versionBase.value || null,
             nextRevision: nextRevision.value || 0,
+            buildFirstCandidate: buildFirstCandidate.value,
+            keepLatestQueued: keepLatestQueued.value,
         });
         if (saved) {
             nextRevision.value = saved.nextRevision;
@@ -130,9 +136,21 @@ async function save() {
                         :disabled="busy"
                     />
                 </label>
-                <p>
-                    启用后，下次定时检测会处理当前候选。修改仓库、版本来源或关联凭证会暂停自动构建。
-                </p>
+                <label>
+                    首次检测
+                    <select v-model="buildFirstCandidate" :disabled="busy">
+                        <option :value="true">构建当前候选</option>
+                        <option :value="false">记录为基准，等待后续变更</option>
+                    </select>
+                </label>
+                <label>
+                    自动排队策略
+                    <select v-model="keepLatestQueued" :disabled="busy">
+                        <option :value="false">保留全部候选</option>
+                        <option :value="true">只保留最新待构建候选</option>
+                    </select>
+                </label>
+                <p>修改仓库、版本来源、关联凭证或部署策略会暂停自动构建。</p>
             </template>
             <template v-if="mode === 'PUBLISH'">
                 <label>

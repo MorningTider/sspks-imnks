@@ -13,4 +13,5 @@ public record BuildPipelineDo(String id,
     String serviceScript,
     String approvedBy,
     String preUpgrade,
-    String postUpgrade) {}
+    String postUpgrade,
+    Integer schemaVersion) {}

@@ -25,4 +25,23 @@ public interface DsmRepositoryService {
      * @return 与筛选条件相符的安装包版本
      */
     List<SpkArtifactDto> listCompatible(String firmware);
+
+    /** 查询指定套件在目标 DSM 目录实际选中的版本。 */
+    String offeredVersion(String firmware, String packageId);
+
+    /**
+     * 原子恢复目标版本，并下架会遮盖它的更高版本。
+     *
+     * @param firmware 目标 DSM 版本
+     * @param packageId 套件标识
+     * @param artifactId 回退目标安装包
+     * @param expectedVersion 操作者确认的当前供源版本
+     * @param actor 操作者账号
+     * @return 回退后实际供源版本
+     */
+    String rollback(String firmware,
+        String packageId,
+        String artifactId,
+        String expectedVersion,
+        String actor);
 }

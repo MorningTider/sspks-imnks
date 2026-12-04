@@ -24,6 +24,15 @@ prepare_cache() {
 }
 
 case "$template" in
+    compose)
+        if [[ ! -f "$artifact" || -L "$artifact" ]]; then
+            echo "The Compose artifact must be a regular file." >&2
+            exit 1
+        fi
+        ;;
+    custom)
+        /bin/bash -e /stage-command
+        ;;
     maven)
         arguments=(--batch-mode --offline)
         if [[ -d /dependency-cache ]]; then

@@ -33,6 +33,7 @@ deployment_files=(
     sspks-build-worker.service
     sspks-build-worker.timer
     nginx-public-source.conf
+    nginx-legacy-source.conf
     nginx-acceptance-source.conf
     verify-dsm-source.py
     import-legacy.py

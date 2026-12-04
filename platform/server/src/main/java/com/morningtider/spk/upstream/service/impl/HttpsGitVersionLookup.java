@@ -10,9 +10,11 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -27,11 +29,38 @@ import org.springframework.stereotype.Service;
 @Service
 public class HttpsGitVersionLookup {
 
+    static final List<String> CONTAINER_BUILD_FILES = List.of("Dockerfile",
+        "Containerfile");
+    static final List<String> COMPOSE_FILES = List.of("compose.yaml",
+        "compose.yml",
+        "docker-compose.yaml",
+        "docker-compose.yml");
+
+    private static final List<String> BUILD_FILES = java.util.stream.Stream.of(List.of("pom.xml",
+            "mvnw",
+            "package.json",
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "pyproject.toml",
+            "setup.py",
+            "requirements.txt",
+            "go.mod",
+            "Cargo.toml",
+            ".spk/build.sh"),
+        CONTAINER_BUILD_FILES,
+        COMPOSE_FILES)
+        .flatMap(List::stream)
+        .toList();
+
     @Value("${SPK_GIT_ALLOWED_ORIGINS:https://github.com}")
     private String allowedOrigins;
 
     @Value("${SPK_GIT_CA_FILE:}")
     private String caFile;
+
+    @Value("${SPK_GIT_HTTPS_PROXY:}")
+    private String httpsProxy;
 
     /**
      * 校验 Git 仓库地址和版本来源。
@@ -213,13 +242,7 @@ public class HttpsGitVersionLookup {
                 requireSuccess(result);
                 return true;
             } finally {
-                try (Stream<Path> paths = Files.walk(directory)) {
-                    for (Path path : paths
-                        .sorted(Comparator.reverseOrder())
-                        .toList()) {
-                        Files.delete(path);
-                    }
-                }
+                deleteTemporaryRepository(directory);
             }
         } catch (IOException exception) {
             throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
@@ -229,15 +252,140 @@ public class HttpsGitVersionLookup {
         }
     }
 
+    /**
+     * 检查固定提交中已知的构建入口，不检出或执行源码。
+     *
+     * @param repository 已保存的仓库地址
+     * @param commit 已检测的提交 SHA
+     * @param access 仓库认证信息，可为空
+     * @return 提交中的构建入口路径
+     */
+    public BuildFiles buildFiles(String repository,
+        String commit,
+        GitRepositoryAccessDto access) {
+        validate(repository, "BRANCH", "analysis");
+        if (!commit.matches("[a-f0-9]{40}")) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+        }
+        try {
+            Path directory = Files.createTempDirectory("sspks-git-analysis-");
+            try {
+                requireSuccess(runGit(directory,
+                        null,
+                        "init",
+                        "--bare",
+                        "--quiet",
+                        "--template="));
+                requireSuccess(runGit(directory,
+                        null,
+                        "remote",
+                        "add",
+                        "analysis",
+                        repository));
+                requireSuccess(runGit(directory,
+                        access,
+                        "fetch",
+                        "--quiet",
+                        "--depth=1",
+                        "--filter=blob:none",
+                        "--no-tags",
+                        "--no-recurse-submodules",
+                        "--",
+                        "analysis",
+                        commit));
+                requireSuccess(runGit(directory,
+                        null,
+                        "merge-base",
+                        "--is-ancestor",
+                        commit,
+                        "FETCH_HEAD"));
+                List<String> arguments = new ArrayList<>(List.of("ls-tree", "--full-tree", "-z", commit, "--"));
+                arguments.addAll(BUILD_FILES);
+                Path output = directory.resolve("build-files");
+                requireSuccess(runGit(directory,
+                        null,
+                        output,
+                        arguments.toArray(String[]::new)));
+                List<String> names = Arrays.stream(Files.readString(output).split("\\x00"))
+                    .filter(entry ->
+                            entry.startsWith("100644 blob ") ||
+                            entry.startsWith("100755 blob "))
+                    .map(entry -> entry.substring(entry.indexOf('\t') + 1))
+                    .filter(BUILD_FILES::contains)
+                    .toList();
+                Map<String, String> manifests = new HashMap<>();
+                for (String name : List.of("package.json",
+                    "pom.xml",
+                    "requirements.txt",
+                    "pyproject.toml")) {
+                    if (names.contains(name)) {
+                        String contents = readManifest(directory,
+                            commit,
+                            name,
+                            output,
+                            access);
+                        if (contents != null) manifests.put(name, contents);
+                    }
+                }
+                return new BuildFiles(names, Map.copyOf(manifests));
+            } finally {
+                deleteTemporaryRepository(directory);
+            }
+        } catch (IOException exception) {
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        }
+    }
+
+    private String readManifest(Path directory,
+        String commit,
+        String name,
+        Path output,
+        GitRepositoryAccessDto access) throws IOException, InterruptedException {
+        String blob = commit + ":" + name;
+        if (runGit(directory, access, output, "cat-file", "-s", blob) != 0) {
+            return null;
+        }
+        String size = Files.readString(output).strip();
+        if (!size.matches("[0-9]{1,5}") || Integer.parseInt(size) > 65536) {
+            return null;
+        }
+        return runGit(directory, access, output, "cat-file", "blob", blob) == 0
+            ? new String(Files.readAllBytes(output), StandardCharsets.UTF_8)
+            : null;
+    }
+
+    public record BuildFiles(List<String> names,
+        Map<String, String> manifests) {}
+
+    private void deleteTemporaryRepository(Path directory) throws IOException {
+        try (Stream<Path> paths = Files.walk(directory)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
+    }
+
     private int runGit(Path directory,
         GitRepositoryAccessDto access,
+        String... arguments) throws IOException, InterruptedException {
+        return runGit(directory, access, null, arguments);
+    }
+
+    private int runGit(Path directory,
+        GitRepositoryAccessDto access,
+        Path output,
         String... arguments) throws IOException, InterruptedException {
         ProcessBuilder command = new ProcessBuilder("/usr/bin/git",
             "-c",
             "http.followRedirects=false");
         command.command().addAll(List.of(arguments));
         command.directory(directory.toFile());
-        command.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        command.redirectOutput(output == null
+                ? ProcessBuilder.Redirect.DISCARD
+                : ProcessBuilder.Redirect.to(output.toFile()));
         command.redirectError(ProcessBuilder.Redirect.DISCARD);
         configure(command, access);
         Process process = command.start();
@@ -269,6 +417,9 @@ public class HttpsGitVersionLookup {
         environment.put("GIT_CONFIG_GLOBAL", "/dev/null");
         environment.put("GIT_TERMINAL_PROMPT", "0");
         environment.put("GIT_ALLOW_PROTOCOL", "https");
+        if (!httpsProxy.isBlank()) {
+            environment.put("https_proxy", httpsProxy);
+        }
         if (!caFile.isBlank()) {
             environment.put("GIT_SSL_CAINFO", caFile);
         }

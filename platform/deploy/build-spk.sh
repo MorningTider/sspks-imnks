@@ -81,9 +81,17 @@ if [[ $# -eq 9 ]]; then
     source_mount="type=bind,src=$job/source,dst=/source"
     template_options=(--env HOME=/tmp --mount "type=bind,src=$script_dir/build-application.sh,dst=/build-application.sh,readonly")
     case "$6" in
-        maven|npm|pnpm|python) ;;
+        maven|npm|pnpm|python|compose) ;;
+        custom)
+            test -f "${SPK_WORKER_STAGE_COMMAND:?Missing stage command}"
+            template_options+=(--mount "type=bind,src=$SPK_WORKER_STAGE_COMMAND,dst=/stage-command,readonly")
+            ;;
         *) echo "Unknown application build template." >&2; exit 2 ;;
     esac
+    if [[ -n ${SPK_WORKER_STAGE_INPUT:-} ]]; then
+        test -d "$SPK_WORKER_STAGE_INPUT"
+        template_options+=(--env SPK_STAGE_INPUT=/stage-input --mount "type=bind,src=$SPK_WORKER_STAGE_INPUT,dst=/stage-input,readonly")
+    fi
     if [[ -n ${SPK_WORKER_DEPENDENCY_ROOT:-} ]]; then
         cache_root=$(realpath "$SPK_WORKER_DEPENDENCY_ROOT")
         cache_directory="$cache_root/${image##*sha256:}/$6"
@@ -153,11 +161,17 @@ if [[ -n ${SPK_WORKER_IMAGE_EVIDENCE:-} ]]; then
         exit 43
     fi
     (set -o noclobber; printf '%s\n%s\n' "$actual_image" "$actual_platform" > "$SPK_WORKER_IMAGE_EVIDENCE")
+    printf 'Build container image: %s (%s); requested: %s\n' "$actual_image" "$actual_platform" "$image" >&2
 fi
 
 # 正常超时或收到终止信号时，退出处理会删除构建容器。
 docker start "$container" >/dev/null
-deadline=$((SECONDS + 900))
+build_seconds=${SPK_WORKER_BUILD_SECONDS:-900}
+if [[ ! $build_seconds =~ ^[1-9][0-9]{0,2}$ ]] || (( build_seconds > 900 )); then
+    echo "Invalid build timeout." >&2
+    exit 1
+fi
+deadline=$((SECONDS + build_seconds))
 while (( SECONDS < deadline )); do
     result=$(docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' "$container")
     if [[ "$result" != 'true 0' ]]; then
@@ -165,9 +179,9 @@ while (( SECONDS < deadline )); do
     fi
     sleep 1
 done
+docker logs "$container" >&2 || true
 if [[ "$result" != 'false 0' ]]; then
-    docker logs --tail 30 "$container" >&2 || true
-    echo "Build container failed or exceeded 900 seconds: $result" >&2
+    echo "Build container failed or exceeded $build_seconds seconds: $result" >&2
     exit 1
 fi
 
@@ -177,12 +191,16 @@ if [[ $# -eq 9 ]]; then
         echo "The build output directory must not be a symlink." >&2
         exit 1
     fi
-    artifact="$job/platform-package.spk"
-    # 由 Worker 将此退出码回报为 SPK 组装失败。
-    python3 "$script_dir/package-spk.py" "$job/output/payload" "$9" "$artifact" || exit 42
+    if [[ ${SPK_WORKER_PAYLOAD_ONLY:-} == 1 ]]; then
+        artifact="$job/application-payload.tar"
+        tar -cf "$artifact" -C "$job/output/payload" .
+    else
+        artifact="$job/platform-package.spk"
+        python3 "$script_dir/package-spk.py" "$job/output/payload" "$9" "$artifact" || exit 42
+    fi
 fi
 if [[ ! -f "$artifact" || -L "$artifact" || ! -s "$artifact" ]]; then
-    echo "The build must produce a regular, nonempty package.spk." >&2
+    echo "The build must produce a regular, nonempty artifact." >&2
     exit 1
 fi
 

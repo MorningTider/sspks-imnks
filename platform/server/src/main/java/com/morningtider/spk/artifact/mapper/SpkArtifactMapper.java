@@ -12,12 +12,21 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
     /**
-     * 查询已记录的安装包来源。
+     * 一次查询管理列表所需的安装包来源。
      *
-     * @param id 安装包标识
-     * @return 来源类型列表
+     * @return 去重后的安装包与来源类型
      */
-    List<String> sources(@Param("id") String id);
+    List<Source> sources();
+
+    record Source(String artifactId, String kind) {}
+
+    int automaticPublicationHold(@Param("package") String packageId);
+
+    void holdAutomaticPublication(@Param("package") String packageId,
+        @Param("actor") String actor,
+        @Param("heldAt") String heldAt);
+
+    int clearAutomaticPublicationHold(@Param("package") String packageId);
 
     /**
      * 记录管理员手动上传的来源。

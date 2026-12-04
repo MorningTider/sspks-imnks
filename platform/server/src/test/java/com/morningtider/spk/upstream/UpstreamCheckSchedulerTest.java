@@ -42,7 +42,11 @@ class UpstreamCheckSchedulerTest {
                             "RELEASE",
                             "",
                             "",
-                            null))
+                            null,
+                            "NATIVE_PREFERRED",
+                            false,
+                            "",
+                            ""))
                     .toList();
             }
 
@@ -81,7 +85,7 @@ class UpstreamCheckSchedulerTest {
             "upstreamScheduleService",
             new UpstreamScheduleService() {
                 @Override
-                public int interval(String id) {
+                public Schedule schedule(String id) {
                     throw new AssertionError("调度只需要领取检测");
                 }
 

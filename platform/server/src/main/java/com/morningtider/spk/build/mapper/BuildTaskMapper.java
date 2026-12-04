@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.morningtider.spk.build.dto.BuildAttemptLogDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import java.util.List;
@@ -19,6 +20,10 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
      * @return 任务快照，不存在时返回空
      */
     BuildTaskDo findSnapshot(@Param("id") String id);
+
+    void recordAutomaticTask(@Param("id") String id);
+
+    void clearAutomaticTask(@Param("id") String id);
 
     /**
      * 保存任务固定的 SPK 版本。
@@ -191,4 +196,29 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
         @Param("lease") String lease,
         @Param("imageId") String imageId,
         @Param("imagePlatform") String imagePlatform);
+    /**
+     * 保存构建尝试输出。
+     *
+     * @param id 任务标识
+     * @param attempt 尝试标识
+     * @param output 构建输出文本
+     */
+    void saveLog(@Param("id") String id,
+        @Param("attempt") String attempt,
+        @Param("output") String output);
+
+    /**
+     * 仅保留该任务最近十份输出。
+     *
+     * @param id 任务标识
+     */
+    void pruneLogs(@Param("id") String id);
+
+    /**
+     * 查询该任务最近的构建输出。
+     *
+     * @param id 任务标识
+     * @return 从新到旧的输出
+     */
+    List<BuildAttemptLogDto> listLogs(@Param("id") String id);
 }

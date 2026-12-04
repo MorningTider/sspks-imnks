@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.ai.mapper.AiRecipeCallMapper">
+    <insert id="reserve">
+        INSERT INTO spk_ai_recipe_calls (id, project_id, commit_sha, provider, model, started_at,
+            elapsed_millis, status)
+        SELECT #{call.id}, #{project}, #{call.commitSha}, #{call.provider}, #{call.model}, #{call.startedAt},
+            0, 'RUNNING'
+        WHERE #{dailyCalls} IS NULL OR (
+            SELECT COUNT(*) FROM spk_ai_recipe_calls
+            WHERE project_id = #{project} AND started_at &gt;= #{dayStart}
+        ) &lt; #{dailyCalls}
+    </insert>
+    <update id="finish">
+        UPDATE spk_ai_recipe_calls SET elapsed_millis = #{call.elapsedMillis}, status = #{call.status},
+            error_code = #{call.errorCode}, prompt_tokens = #{call.promptTokens},
+            completion_tokens = #{call.completionTokens}
+        WHERE id = #{call.id} AND status = 'RUNNING'
+    </update>
+    <select id="policy" resultType="com.morningtider.spk.ai.entity.AiRecipePolicyDo">
+        SELECT provider_order, daily_calls, max_output_tokens FROM spk_ai_recipe_policies
+        WHERE project_id = #{project}
+    </select>
+    <insert id="savePolicy">
+        INSERT INTO spk_ai_recipe_policies (project_id, provider_order, daily_calls, max_output_tokens)
+        SELECT #{project}, #{policy.providerOrder}, #{policy.dailyCalls}, #{policy.maxOutputTokens}
+        WHERE EXISTS (SELECT 1 FROM upstream_projects WHERE id = #{project})
+        ON CONFLICT (project_id) DO UPDATE SET provider_order = excluded.provider_order,
+            daily_calls = excluded.daily_calls, max_output_tokens = excluded.max_output_tokens
+    </insert>
+    <delete id="clearPolicy">
+        DELETE FROM spk_ai_recipe_policies WHERE project_id = #{project}
+    </delete>
+    <select id="recent" resultType="com.morningtider.spk.ai.dto.AiRecipeCallDto">
+        SELECT id, commit_sha, provider, model, started_at, elapsed_millis, status,
+            error_code, prompt_tokens, completion_tokens
+        FROM spk_ai_recipe_calls WHERE project_id = #{project}
+        ORDER BY started_at DESC, id DESC LIMIT 50
+    </select>
+</mapper>

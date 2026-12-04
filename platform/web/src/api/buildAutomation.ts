@@ -6,6 +6,8 @@ export interface BuildAutomation {
     versionBase: string | null;
     nextRevision: number;
     publishFirmware: string | null;
+    buildFirstCandidate: boolean;
+    keepLatestQueued: boolean;
 }
 
 function automationPath(project: string) {

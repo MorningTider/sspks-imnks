@@ -6,4 +6,12 @@ package com.morningtider.spk.upstream.dto;
 public record UpstreamAssetDto(String name,
     long size,
     String digest,
-    String downloadUrl) {}
+    String downloadUrl,
+    String revision) {
+    public UpstreamAssetDto(String name,
+        long size,
+        String digest,
+        String downloadUrl) {
+        this(name, size, digest, downloadUrl, "");
+    }
+}

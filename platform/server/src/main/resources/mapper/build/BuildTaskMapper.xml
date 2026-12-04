@@ -128,4 +128,25 @@
         VALUES (#{id}, #{lease}, #{imageId}, #{imagePlatform})
         ON CONFLICT (task_id, lease_id) DO NOTHING
     </insert>
+    <insert id="saveLog">
+        INSERT INTO spk_build_attempt_logs (task_id, attempt_id, output)
+        VALUES (#{id}, #{attempt}, #{output})
+    </insert>
+    <delete id="pruneLogs">
+        DELETE FROM spk_build_attempt_logs
+        WHERE task_id = #{id} AND rowid NOT IN (
+            SELECT rowid FROM spk_build_attempt_logs
+            WHERE task_id = #{id} ORDER BY rowid DESC LIMIT 10
+        )
+    </delete>
+    <select id="listLogs" resultType="com.morningtider.spk.build.dto.BuildAttemptLogDto">
+        SELECT attempt_id, output FROM spk_build_attempt_logs
+        WHERE task_id = #{id} ORDER BY rowid DESC LIMIT 10
+    </select>
+    <insert id="recordAutomaticTask">
+        INSERT INTO spk_build_automatic_tasks (task_id) VALUES (#{id})
+    </insert>
+    <delete id="clearAutomaticTask">
+        DELETE FROM spk_build_automatic_tasks WHERE task_id = #{id}
+    </delete>
 </mapper>

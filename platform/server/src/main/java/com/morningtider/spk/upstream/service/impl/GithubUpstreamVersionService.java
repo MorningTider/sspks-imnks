@@ -35,6 +35,8 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     private static final int TAG_PAGE_LIMIT = 10;
     private static final Pattern STABLE_VERSION = Pattern.compile("v?([0-9]+)[.]([0-9]+)[.]([0-9]+)(?:-r([0-9]+))?");
 
+    private static final Pattern RELEASE_VERSION = Pattern.compile("v?([0-9]+)[.]([0-9]+)[.]([0-9]+)(?:-([A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*))?(?:[+][A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*)?");
+
     private final RestClient client = githubClient();
     private final AtomicReference<Instant> retryAt = new AtomicReference<>(Instant.EPOCH);
 
@@ -44,13 +46,29 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             , String source
             , String ref
             , String fallbackBranch) {
+        return preview(repository, source, ref, fallbackBranch, false);
+    }
+
+    @Override
+    public UpstreamCandidateDto previewWithPrereleases(String repository,
+        String source,
+        String ref,
+        String fallbackBranch) {
+        return preview(repository, source, ref, fallbackBranch, true);
+    }
+
+    private UpstreamCandidateDto preview(String repository,
+        String source,
+        String ref,
+        String fallbackBranch,
+        boolean includePrereleases) {
         validate(repository, source, ref, fallbackBranch);
         Matcher address = REPOSITORY.matcher(repository.strip());
         address.matches();
         String owner = address.group(1);
         String repo = address.group(2).replaceFirst("[.]git$", "");
         return switch (source) {
-            case "RELEASE" -> release(owner, repo);
+            case "RELEASE" -> release(owner, repo, ref, includePrereleases);
             case "LATEST_TAG" -> latestTag(owner, repo, ref);
             case "TAG" -> new UpstreamCandidateDto(source,
                 ref,
@@ -58,7 +76,11 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             case "BRANCH" -> new UpstreamCandidateDto(source,
                 ref,
                 resolve(owner, repo, "heads", ref));
-            case "FALLBACK" -> fallback(owner, repo, ref, fallbackBranch);
+            case "FALLBACK" -> fallback(owner,
+                repo,
+                ref,
+                fallbackBranch,
+                includePrereleases);
             default -> throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
         };
     }
@@ -78,7 +100,11 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
         }
         switch (source) {
-            case "RELEASE" -> { }
+            case "RELEASE" -> {
+                if (!ref.isEmpty() && !ref.matches("[a-zA-Z0-9_.-]{1,80}")) {
+                    throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+                }
+            }
             case "TAG", "BRANCH" -> requireRef(ref);
             case "LATEST_TAG" -> {
                 if (!ref.isBlank() && !ref.matches("[a-zA-Z0-9_.-]{1,80}")) {
@@ -165,7 +191,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         throw new UpstreamException(UpstreamErrorCode.UPSTREAM_TAG_SCAN_LIMIT);
     }
 
-    private VersionTag versionTag(String name, String prefix) {
+    private static VersionTag versionTag(String name, String prefix) {
         if (name.length() > 255 || !name.startsWith(prefix)) {
             return null;
         }
@@ -186,6 +212,11 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         List<BigInteger> version) implements Comparable<VersionTag> {
         @Override
         public int compareTo(VersionTag other) {
+            int order = compareNumbers(other);
+            return order == 0 ? name.compareTo(other.name) : order;
+        }
+
+        private int compareNumbers(VersionTag other) {
             for (int index = 0; index < version.size(); index++) {
                 int order = version
                     .get(index)
@@ -194,11 +225,135 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                     return order;
                 }
             }
-            return name.compareTo(other.name);
+            return 0;
         }
     }
 
-    private UpstreamCandidateDto release(String owner, String repo) {
+    private JsonNode highestRelease(String owner,
+        String repo,
+        String prefix,
+        boolean includePrereleases) {
+        JsonNode selected = null;
+        ReleaseVersion best = null;
+        for (int page = 1; page <= TAG_PAGE_LIMIT; page++) {
+            JsonNode releases = getPayload(JsonNodeType.ARRAY,
+                "/repos/{owner}/{repo}/releases?per_page={perPage}&page={page}",
+                owner,
+                repo,
+                TAGS_PER_PAGE,
+                page);
+            if (releases == null) {
+                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_NOT_FOUND);
+            }
+            for (JsonNode candidate : releases) {
+                String tag = candidate.path("tag_name").asText();
+                boolean prerelease = candidate.path("prerelease").asBoolean();
+                if (!tag.startsWith(prefix) ||
+                    candidate.path("draft").asBoolean() ||
+                    (prerelease && !includePrereleases)) {
+                    continue;
+                }
+                ReleaseVersion version = releaseVersion(tag.substring(prefix.length()),
+                    prerelease);
+                if (version == null) {
+                    continue;
+                }
+                if (best == null || version.compareTo(best) > 0) {
+                    best = version;
+                    selected = candidate;
+                }
+            }
+            if (releases.size() < TAGS_PER_PAGE) {
+                return selected;
+            }
+        }
+        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+    }
+
+    private static ReleaseVersion releaseVersion(String tag,
+        boolean prerelease) {
+        if (tag.length() > 255) {
+            return null;
+        }
+        Matcher match = RELEASE_VERSION.matcher(tag);
+        if (!match.matches()) {
+            return null;
+        }
+        String suffix = match.group(4);
+        return new ReleaseVersion(List.of(new BigInteger(match.group(1)),
+                new BigInteger(match.group(2)),
+                new BigInteger(match.group(3))),
+            suffix == null ? List.of() : List.of(suffix.split("[.]")),
+            prerelease);
+    }
+
+    static boolean isVersionDecrease(String source,
+        String prefix,
+        String previous,
+        String next) {
+        if ("RELEASE".equals(source)) {
+            if (!previous.startsWith(prefix) || !next.startsWith(prefix)) {
+                return false;
+            }
+            ReleaseVersion before = releaseVersion(previous.substring(prefix.length()),
+                false);
+            ReleaseVersion after = releaseVersion(next.substring(prefix.length()),
+                false);
+            return (before != null && after != null && after.compareTo(before) < 0);
+        }
+        if ("TAG".equals(source)) {
+            VersionTag before = versionTag(previous, prefix);
+            VersionTag after = versionTag(next, prefix);
+            return (before != null &&
+                after != null &&
+                after.compareNumbers(before) < 0);
+        }
+        return false;
+    }
+
+    private record ReleaseVersion(List<BigInteger> numbers,
+        List<String> suffix,
+        boolean prerelease) implements Comparable<ReleaseVersion> {
+        @Override
+        public int compareTo(ReleaseVersion other) {
+            for (int index = 0; index < numbers.size(); index++) {
+                int result = numbers
+                    .get(index)
+                    .compareTo(other.numbers.get(index));
+                if (result != 0) return result;
+            }
+            boolean stable = suffix.isEmpty() && !prerelease;
+            boolean otherStable = other.suffix.isEmpty() && !other.prerelease;
+            if (stable != otherStable) return Boolean.compare(stable,
+                otherStable);
+            for (int index = 0;
+                index < Math.min(suffix.size(), other.suffix.size());
+                index++) {
+                String left = suffix.get(index);
+                String right = other.suffix.get(index);
+                boolean leftNumeric = left.matches("[0-9]+");
+                boolean rightNumeric = right.matches("[0-9]+");
+                int result =
+                    leftNumeric && rightNumeric
+                        ? new BigInteger(left).compareTo(new BigInteger(right))
+                        : leftNumeric != rightNumeric
+                          ? Boolean.compare(rightNumeric, leftNumeric)
+                          : left.compareTo(right);
+                if (result != 0) return result;
+            }
+            return Integer.compare(suffix.size(), other.suffix.size());
+        }
+    }
+
+    private UpstreamCandidateDto release(String owner,
+        String repo,
+        String prefix,
+        boolean includePrereleases) {
+        if (includePrereleases || !prefix.isEmpty()) {
+            return releaseCandidate(owner,
+                repo,
+                highestRelease(owner, repo, prefix, includePrereleases));
+        }
         JsonNode release = get("/repos/{owner}/{repo}/releases/latest",
             owner,
             repo);
@@ -206,6 +361,15 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             if (get("/repos/{owner}/{repo}", owner, repo) == null) {
                 throw new UpstreamException(UpstreamErrorCode.UPSTREAM_NOT_FOUND);
             }
+            return new UpstreamCandidateDto("RELEASE", null, null);
+        }
+        return releaseCandidate(owner, repo, release);
+    }
+
+    private UpstreamCandidateDto releaseCandidate(String owner,
+        String repo,
+        JsonNode release) {
+        if (release == null) {
             return new UpstreamCandidateDto("RELEASE", null, null);
         }
         String tag = release.path("tag_name").asText();
@@ -235,7 +399,9 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             result.add(new UpstreamAssetDto(name,
                     size,
                     asset.path("digest").asText(null),
-                    url));
+                    url,
+                    asset.path("id").asText("") +
+                        asset.path("updated_at").asText("")));
         }
         return List.copyOf(result);
     }
@@ -247,8 +413,9 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     private UpstreamCandidateDto fallback(String owner
             , String repo
             , String tag
-            , String branch) {
-        UpstreamCandidateDto formalRelease = release(owner, repo);
+            , String branch
+            , boolean includePrereleases) {
+        UpstreamCandidateDto formalRelease = release(owner, repo, "", includePrereleases);
         if (formalRelease.commitSha() != null) {
             return formalRelease;
         }

@@ -13,14 +13,20 @@
         INSERT INTO spk_build_pipeline_upgrade_hooks (revision_id, pre_upgrade, post_upgrade)
         VALUES (#{id}, #{preUpgrade}, #{postUpgrade})
     </insert>
+    <insert id="insertSchemaVersion">
+        INSERT INTO spk_build_pipeline_schema_versions (revision_id, schema_version)
+        VALUES (#{id}, #{schemaVersion})
+    </insert>
     <sql id="revisionColumns">
         p.id, p.project_id, p.template, p.image, p.work_directory, p.artifact_path, p.package_info,
-        p.service_script, p.approved_by, h.pre_upgrade, h.post_upgrade
+        p.service_script, p.approved_by, h.pre_upgrade, h.post_upgrade,
+        COALESCE(v.schema_version, 1) AS schema_version
     </sql>
     <select id="findRevisions" resultType="com.morningtider.spk.build.entity.BuildPipelineDo">
         SELECT <include refid="revisionColumns"/>
         FROM spk_build_pipeline_revisions p
         LEFT JOIN spk_build_pipeline_upgrade_hooks h ON h.revision_id = p.id
+        LEFT JOIN spk_build_pipeline_schema_versions v ON v.revision_id = p.id
         WHERE p.project_id = #{projectId}
         ORDER BY p.rowid DESC
         LIMIT 50
@@ -29,12 +35,14 @@
         SELECT <include refid="revisionColumns"/>
         FROM spk_build_pipeline_revisions p
         LEFT JOIN spk_build_pipeline_upgrade_hooks h ON h.revision_id = p.id
+        LEFT JOIN spk_build_pipeline_schema_versions v ON v.revision_id = p.id
         WHERE p.project_id = #{projectId} AND p.id = #{id}
     </select>
     <select id="findTaskRevision" resultType="com.morningtider.spk.build.entity.BuildPipelineDo">
         SELECT <include refid="revisionColumns"/>
         FROM spk_build_pipeline_revisions p
         LEFT JOIN spk_build_pipeline_upgrade_hooks h ON h.revision_id = p.id
+        LEFT JOIN spk_build_pipeline_schema_versions v ON v.revision_id = p.id
         WHERE p.id = (
             SELECT pipeline_revision_id FROM spk_build_task_pipelines WHERE task_id = #{taskId}
         )
@@ -44,4 +52,14 @@
         SET approved_by = #{actor}
         WHERE project_id = #{projectId} AND id = #{id} AND approved_by IS NULL
     </update>
+    <insert id="insertStage">
+        INSERT INTO spk_build_pipeline_stages
+            (revision_id, position, name, image, work_directory, command, artifact_path)
+        VALUES (#{revision}, #{position}, #{stage.name}, #{stage.image},
+            #{stage.workDirectory}, #{stage.command}, #{stage.artifactPath})
+    </insert>
+    <select id="findStages" resultType="com.morningtider.spk.build.dto.BuildPipelineStageDto">
+        SELECT name, image, work_directory, command, artifact_path
+        FROM spk_build_pipeline_stages WHERE revision_id = #{revision} ORDER BY position
+    </select>
 </mapper>

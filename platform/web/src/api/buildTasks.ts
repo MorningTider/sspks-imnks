@@ -5,6 +5,7 @@ export type BuildState =
 
 export interface BuildTask {
     id: string;
+    projectId: string;
     repository: string;
     source: string;
     refName: string;
@@ -27,8 +28,53 @@ export interface BuildProject {
     name: string;
 }
 
+export interface PipelineStage {
+    name: string;
+    image: string;
+    workDirectory: string;
+    command: string;
+    artifactPath: string;
+}
+
+export interface RecipeSuggestion {
+    model: string;
+    deploymentMode: "NATIVE" | "CONTAINER" | "UNDETERMINED";
+    template: PipelineDraft["template"] | null;
+    workDirectory: string | null;
+    artifactPath: string | null;
+    packageInfo: string | null;
+    serviceScript: string | null;
+    summary: string;
+}
+
+export interface RecipeRepair {
+    suggestion: RecipeSuggestion;
+    originalRevisionId: string;
+    changedFields: string[];
+    remaining: number;
+}
+
+export interface RecipeCall {
+    id: string;
+    commitSha: string;
+    provider: string;
+    model: string;
+    startedAt: number;
+    elapsedMillis: number;
+    status: "RUNNING" | "SUCCEEDED" | "FAILED";
+    errorCode: string | null;
+    promptTokens: number | null;
+    completionTokens: number | null;
+}
+
+export interface RecipePolicy {
+    providers: string[];
+    dailyCalls: number;
+    maxOutputTokens: number;
+}
+
 export interface PipelineDraft {
-    template: "maven" | "npm" | "pnpm" | "python";
+    template: "maven" | "npm" | "pnpm" | "python" | "compose";
     image: string;
     workDirectory: string;
     artifactPath: string;
@@ -36,11 +82,13 @@ export interface PipelineDraft {
     serviceScript: string;
     preUpgrade?: string | null;
     postUpgrade?: string | null;
+    stages: PipelineStage[];
 }
 
 export interface PipelineRevision extends PipelineDraft {
     id: string;
     approvedBy: string | null;
+    schemaVersion: number;
 }
 
 interface Candidate {
@@ -49,6 +97,74 @@ interface Candidate {
 
 const buildsPath = "/api/admin/builds";
 const projectsPath = "/api/admin/upstream/projects";
+
+export function recipePolicy(project: string, settings?: RecipePolicy) {
+    return request<RecipePolicy>(
+        projectsPath + "/" + encodeURIComponent(project) + "/recipe-policy",
+        settings && {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(settings),
+        },
+    );
+}
+
+export function listRecipeCalls(project: string) {
+    return request<RecipeCall[]>(
+        projectsPath + "/" + encodeURIComponent(project) + "/recipe-calls",
+    );
+}
+
+export function suggestRecipe(
+    project: string,
+    commitSha: string,
+    provider: string | null,
+    notes: string,
+) {
+    return request<RecipeSuggestion>(
+        projectsPath + "/" + encodeURIComponent(project) + "/recipe-suggestion",
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ commitSha, provider, notes }),
+        },
+    );
+}
+
+export function repairRecipe(
+    project: string,
+    taskId: string,
+    commitSha: string,
+    provider: string | null,
+    excerpt: string,
+) {
+    return request<RecipeRepair>(
+        projectsPath + "/" + encodeURIComponent(project) + "/recipe-repair",
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ taskId, commitSha, provider, excerpt }),
+        },
+    );
+}
+
+export interface RecipeRepairRecord {
+    id: string;
+    originalRevisionId: string;
+    startedAt: number;
+    status: "RUNNING" | "FAILED" | "NO_CHANGES" | "SUGGESTED";
+    changes: Record<string, { before: string | null; after: string }>;
+}
+
+export function listRecipeRepairs(project: string, taskId: string) {
+    return request<RecipeRepairRecord[]>(
+        projectsPath +
+            "/" +
+            encodeURIComponent(project) +
+            "/recipe-repairs/" +
+            encodeURIComponent(taskId),
+    );
+}
 
 export function listBuildTasks() {
     return request<BuildTask[]>(buildsPath);
@@ -138,5 +254,11 @@ export interface BuildAttemptPhase {
 export function listBuildPhases(id: string) {
     return request<BuildAttemptPhase[]>(
         "/api/admin/builds/" + encodeURIComponent(id) + "/phases",
+    );
+}
+
+export function listBuildLogs(id: string) {
+    return request<{ attemptId: string; output: string }[]>(
+        buildsPath + "/" + encodeURIComponent(id) + "/logs",
     );
 }

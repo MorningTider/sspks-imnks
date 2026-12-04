@@ -11,6 +11,37 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface BuildAutomationMapper extends BaseMapper<BuildAutomationDo> {
     /**
+     * 读取首次观测的基准提交。
+     *
+     * @param project 项目标识
+     * @return 不设基准时为空引用，等待首次观测时为空字符串
+     */
+    String baseline(@Param("project") String project);
+
+    /**
+     * 将项目置为等待首次观测。
+     *
+     * @param project 项目标识
+     */
+    void resetBaseline(@Param("project") String project);
+
+    /**
+     * 保存尚未记录的基准提交。
+     *
+     * @param project 项目标识
+     * @param commit 已观测的提交 SHA
+     */
+    void recordBaseline(@Param("project") String project,
+        @Param("commit") String commit);
+
+    /**
+     * 关闭仅记录首次候选的策略。
+     *
+     * @param project 项目标识
+     */
+    void clearBaseline(@Param("project") String project);
+
+    /**
      * 查询固定提交是否已按此修订处理。
      *
      * @param project 项目标识
@@ -67,4 +98,12 @@ public interface BuildAutomationMapper extends BaseMapper<BuildAutomationDo> {
      * @param project 项目标识
      */
     void disablePublish(@Param("project") String project);
+
+    Boolean keepLatestQueued(@Param("project") String project);
+
+    void saveQueuePolicy(@Param("project") String project,
+        @Param("keepLatest") boolean keepLatest);
+
+    int supersedeQueued(@Param("project") String project,
+        @Param("task") String task);
 }

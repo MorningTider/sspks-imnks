@@ -3,12 +3,56 @@ package com.morningtider.spk.ai.service;
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
 import com.morningtider.spk.ai.dto.AiProviderDto;
 import com.morningtider.spk.ai.dto.AiProviderSettingsDto;
+import com.morningtider.spk.ai.dto.AiRecipeCallDto;
+import com.morningtider.spk.ai.dto.AiRecipePolicyDto;
+import com.morningtider.spk.ai.dto.AiRecipeSuggestionDto;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import java.util.List;
 
 /**
  * 检查已配置模型服务及模型是否可用。
  */
 public interface AiProviderService {
+    /**
+     * 读取项目的候选配方策略。
+     *
+     * @param project 项目标识
+     * @return 已保存的策略，未配置时为空
+     */
+    AiRecipePolicyDto recipePolicy(String project);
+
+    /**
+     * 保存项目策略，空服务顺序用于清除配置。
+     *
+     * @param project 项目标识
+     * @param policy 有序服务和预算
+     * @return 更新后的策略
+     */
+    AiRecipePolicyDto saveRecipePolicy(String project,
+        AiRecipePolicyDto policy);
+
+    /**
+     * 为已分析的固定提交生成单次候选配方建议。
+     *
+     * @param project 项目标识
+     * @param provider 已配置的服务名称
+     * @param analysis 当前提交的静态分析
+     * @param notes 管理员补充的项目说明，可为空
+     * @return 待管理员核对的建议
+     */
+    AiRecipeSuggestionDto suggestRecipe(String project,
+        String provider,
+        UpstreamAnalysisDto analysis,
+        String notes);
+
+    /**
+     * 查看项目最近的配方模型调用。
+     *
+     * @param project 项目标识
+     * @return 调用状态、模型和令牌用量
+     */
+    List<AiRecipeCallDto> recipeCalls(String project);
+
     /**
      * 读取服务的模型列表并检查配置的模型。
      *

@@ -8,4 +8,6 @@ public record BuildAutomationRequest(boolean enabled,
     String versionBase,
     long nextRevision,
     String publishFirmware,
-    boolean redistributionConfirmed) {}
+    boolean redistributionConfirmed,
+    Boolean buildFirstCandidate,
+    Boolean keepLatestQueued) {}

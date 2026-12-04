@@ -144,6 +144,9 @@ public class SecurityConfiguration {
             context.securityContextRepository(accountSecurityContextRepository()))
             .csrf(csrf ->
                 csrf
+                    .ignoringRequestMatchers(request ->
+                            "POST".equals(request.getMethod()) &&
+                            "/repository".equals(request.getServletPath()))
                     .csrfTokenRepository(accountCsrfTokenRepository())
                     .csrfTokenRequestHandler(handler))
             .authorizeHttpRequests(auth ->

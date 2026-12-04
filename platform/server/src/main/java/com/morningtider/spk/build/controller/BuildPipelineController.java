@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.controller;
 
 import com.morningtider.spk.build.dto.BuildPipelineDto;
+import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.vo.BuildPipelineRequest;
 import com.morningtider.spk.build.vo.BuildPipelineVo;
@@ -39,7 +40,10 @@ public class BuildPipelineController {
             , @RequestBody BuildPipelineRequest request) {
         BuildPipelineDto draft = new BuildPipelineDto(null,
             projectId, request.template(), request.image(), request.workDirectory(),
-            request.artifactPath(), request.packageInfo(), request.serviceScript(), null, request.preUpgrade(), request.postUpgrade());
+            request.artifactPath(), request.packageInfo(), request.serviceScript(), null, request.preUpgrade(), request.postUpgrade(), request.schemaVersion(),
+            request.stages() == null ? List.of() : request.stages().stream().map(stage -> stage == null ? null :
+                new BuildPipelineStageDto(stage.name(), stage.image(), stage.workDirectory(), stage.command(),
+                    stage.artifactPath())).toList());
         return ResultUtils.success(BuildPipelineVo.from(pipelineService.create(projectId, draft)));
     }
 

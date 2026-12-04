@@ -3,6 +3,7 @@ import BuildAutomationPanel from "./BuildAutomationPanel.vue";
 import { computed, onMounted, ref, watch } from "vue";
 import { request } from "../api/request";
 
+const props = defineProps<{ scheduling?: boolean }>();
 const emit = defineEmits<{ imported: [] }>();
 
 interface Asset {
@@ -29,6 +30,10 @@ interface Project {
     refName: string;
     fallbackBranch: string;
     credentialId: string | null;
+    deploymentPolicy?: string;
+    includePrereleases?: boolean;
+    releaseTagPrefix?: string;
+    releaseAssetSuffix?: string;
 }
 
 interface GitCredentialOption {
@@ -36,6 +41,19 @@ interface GitCredentialOption {
     name: string;
     origin: string;
     enabled: boolean;
+}
+
+interface RepositoryAnalysis {
+    commitSha: string;
+    evidence: string[];
+    templates: string[];
+    containerBuildFiles: string[];
+    composeFiles: string[];
+    existingRecipe: boolean;
+    nodeDependencies?: string[];
+    mavenDependencies?: string[];
+    pythonDependencies?: string[];
+    unknowns: string[];
 }
 
 interface CheckFailure {
@@ -53,6 +71,8 @@ const changeLabels: Record<string, string> = {
     UNCHANGED: "提交未变",
     REFERENCE_CHANGED: "来源或引用已变",
     BRANCH_REWRITTEN: "分支历史已改写",
+    VERSION_DECREASED: "上游候选版本退回",
+    RELEASE_ASSETS_CHANGED: "发行附件已变更",
     COMMIT_CHANGED: "提交已变",
     NO_CANDIDATE: "未发现候选",
 };
@@ -63,9 +83,30 @@ const name = ref("");
 const repository = ref("");
 const source = ref("RELEASE");
 const gitRef = ref("");
+const releasePrefix = ref("");
 const credentialId = ref("");
 const credentials = ref<GitCredentialOption[]>([]);
 const credentialError = ref("");
+const repositoryOrigin = computed(() => {
+    try {
+        const url = new URL(repository.value.trim());
+        return url.protocol === "https:" ? url.origin : "";
+    } catch {
+        return "";
+    }
+});
+const selectedCredential = computed(() =>
+    credentials.value.find(
+        (credential) => credential.id === credentialId.value,
+    ),
+);
+const invalidCredential = computed(
+    () =>
+        !!selectedCredential.value &&
+        (!selectedCredential.value.enabled ||
+            (!!repositoryOrigin.value &&
+                selectedCredential.value.origin !== repositoryOrigin.value)),
+);
 const useGitHubRelease = computed(
     () =>
         !credentialId.value &&
@@ -79,14 +120,63 @@ watch(useGitHubRelease, (supported) => {
     }
 });
 const fallbackBranch = ref("");
+const deploymentPolicy = ref("NATIVE_PREFERRED");
+const includePrereleases = ref(false);
+const releaseAssetSuffix = ref("");
+const supportsReleaseOptions = computed(
+    () =>
+        repository.value.trim().startsWith("https://github.com/") &&
+        !credentialId.value &&
+        (source.value === "RELEASE" || source.value === "FALLBACK"),
+);
 const intervalMinutes = ref(0);
 const scheduleNotice = ref("");
 const scheduleLoaded = ref(false);
+const nextCheckAt = ref<number | null>(null);
+type ProjectSchedule = { intervalMinutes: number; nextCheckAt?: number | null };
+const platformSchedule = ref<{
+    enabled: boolean;
+    cron: string | null;
+    zone: string;
+}>();
+const platformScheduleError = ref("");
 const candidate = ref<Candidate | null>(null);
+const analysis = ref<RepositoryAnalysis | null>(null);
+const analysisError = ref("");
 const detectedProjectId = ref("");
 const importResult = ref("");
 const busy = ref(false);
 const error = ref("");
+
+watch([selectedId, candidate], () => {
+    analysis.value = null;
+    analysisError.value = "";
+});
+
+async function analyzeCandidate() {
+    const id = selectedId.value;
+    const commit = candidate.value?.commitSha;
+    if (!id || !commit || busy.value) return;
+    busy.value = true;
+    analysisError.value = "";
+    analysis.value = null;
+    try {
+        analysis.value = await request<RepositoryAnalysis>(
+            "/api/admin/upstream/projects/" +
+                encodeURIComponent(id) +
+                "/analysis",
+            {
+                method: "POST",
+                body: new URLSearchParams({ commitSha: commit }),
+            },
+        );
+    } catch (failure) {
+        analysisError.value =
+            failure instanceof Error ? failure.message : "无法分析此提交。";
+    } finally {
+        busy.value = false;
+    }
+}
 
 const releaseWithoutSpk = computed(() => {
     const result = candidate.value;
@@ -120,9 +210,15 @@ function preview() {
         repository: repository.value.trim(),
         source: source.value,
         ref: source.value === "RELEASE" ? "" : gitRef.value.trim(),
+        releaseTagPrefix:
+            source.value === "RELEASE" ? releasePrefix.value.trim() : "",
         fallbackBranch:
             source.value === "FALLBACK" ? fallbackBranch.value.trim() : "",
     });
+    if (supportsReleaseOptions.value && includePrereleases.value)
+        params.set("includePrereleases", "true");
+    if (supportsReleaseOptions.value)
+        params.set("releaseAssetSuffix", releaseAssetSuffix.value.trim());
     if (credentialId.value) params.set("credentialId", credentialId.value);
     return fetchCandidate("/api/admin/upstream/preview?" + params.toString());
 }
@@ -219,11 +315,10 @@ function schedulePath(id: string) {
 
 async function loadSchedule(id: string) {
     try {
-        const schedule = await request<{ intervalMinutes: number }>(
-            schedulePath(id),
-        );
+        const schedule = await request<ProjectSchedule>(schedulePath(id));
         if (selectedId.value === id && schedule) {
             intervalMinutes.value = schedule.intervalMinutes;
+            nextCheckAt.value = schedule.nextCheckAt ?? null;
             scheduleLoaded.value = true;
         }
     } catch (failure) {
@@ -240,12 +335,13 @@ async function saveSchedule() {
     busy.value = true;
     scheduleNotice.value = "";
     try {
-        await request(schedulePath(id), {
+        const schedule = await request<ProjectSchedule>(schedulePath(id), {
             method: "PUT",
             body: new URLSearchParams({
                 intervalMinutes: String(intervalMinutes.value),
             }),
         });
+        nextCheckAt.value = schedule?.nextCheckAt ?? null;
         scheduleNotice.value = "检测周期已保存。";
     } catch (failure) {
         scheduleNotice.value =
@@ -263,24 +359,28 @@ async function selectProject() {
     repository.value = selected?.repository ?? "";
     source.value = selected?.source ?? "RELEASE";
     credentialId.value = selected?.credentialId ?? "";
-    gitRef.value = selected?.refName ?? "";
+    gitRef.value =
+        selected?.source === "RELEASE" ? "" : (selected?.refName ?? "");
+    releasePrefix.value = selected?.releaseTagPrefix ?? "";
+    releaseAssetSuffix.value = selected?.releaseAssetSuffix ?? "";
     fallbackBranch.value = selected?.fallbackBranch ?? "";
+    deploymentPolicy.value = selected?.deploymentPolicy ?? "NATIVE_PREFERRED";
+    includePrereleases.value = selected?.includePrereleases ?? false;
     scheduleLoaded.value = false;
     scheduleNotice.value = "";
     candidate.value = null;
     error.value = "";
     failures.value = [];
     failureHistoryError.value = "";
-    if (selected) {
+    if (selected && props.scheduling) {
+        await loadSchedule(selected.id);
+    } else if (selected) {
         await fetchCandidate(
             "/api/admin/upstream/projects/" +
                 encodeURIComponent(selected.id) +
                 "/candidate",
         );
-        await Promise.all([
-            loadFailures(selected.id),
-            loadSchedule(selected.id),
-        ]);
+        await loadFailures(selected.id);
     }
 }
 
@@ -299,9 +399,18 @@ async function saveProject() {
                     name: name.value,
                     repository: repository.value,
                     source: source.value,
-                    refName: gitRef.value,
+                    refName: source.value === "RELEASE" ? "" : gitRef.value,
+                    releaseTagPrefix:
+                        source.value === "RELEASE" ? releasePrefix.value : "",
                     fallbackBranch: fallbackBranch.value,
                     credentialId: credentialId.value || null,
+                    deploymentPolicy: deploymentPolicy.value,
+                    includePrereleases:
+                        supportsReleaseOptions.value &&
+                        includePrereleases.value,
+                    releaseAssetSuffix: supportsReleaseOptions.value
+                        ? releaseAssetSuffix.value.trim()
+                        : "",
                 }),
             },
         );
@@ -333,12 +442,31 @@ async function loadCredentials() {
 }
 
 onMounted(loadProjects);
-onMounted(loadCredentials);
+onMounted(async () => {
+    if (!props.scheduling) return loadCredentials();
+    try {
+        platformSchedule.value = await request(
+            "/api/admin/upstream/projects/schedule-status",
+        );
+    } catch {
+        platformScheduleError.value = "无法读取平台调度状态。";
+    }
+});
 </script>
 
 <template>
     <section class="card">
-        <h2>选择项目</h2>
+        <h2>{{ props.scheduling ? "上游项目调度" : "选择项目" }}</h2>
+        <template v-if="props.scheduling">
+            <p v-if="platformSchedule?.enabled">
+                平台调度已启用 · <code>{{ platformSchedule.cron }}</code> ·
+                {{ platformSchedule.zone }}
+            </p>
+            <p v-else-if="platformSchedule">平台调度已关闭，仍可手动检测。</p>
+            <p v-else-if="platformScheduleError" role="status">
+                {{ platformScheduleError }}
+            </p>
+        </template>
         <div class="project-selector">
             <label>
                 已保存项目
@@ -347,7 +475,9 @@ onMounted(loadCredentials);
                     :disabled="busy"
                     @change="selectProject"
                 >
-                    <option value="">新建项目</option>
+                    <option value="">
+                        {{ props.scheduling ? "选择项目" : "新建项目" }}
+                    </option>
                     <option
                         v-for="project in projects"
                         :key="project.id"
@@ -358,7 +488,7 @@ onMounted(loadCredentials);
                 </select>
             </label>
             <button
-                v-if="selectedId"
+                v-if="selectedId && !props.scheduling"
                 type="button"
                 class="secondary"
                 :disabled="busy"
@@ -367,8 +497,49 @@ onMounted(loadCredentials);
                 检测已保存版本
             </button>
         </div>
+        <form
+            v-if="props.scheduling && selectedId"
+            @submit.prevent="saveSchedule"
+            class="project-selector schedule-form"
+        >
+            <label>
+                项目检测间隔（分钟）
+                <input
+                    v-model.number="intervalMinutes"
+                    type="number"
+                    min="0"
+                    max="10080"
+                    required
+                    :disabled="busy || !scheduleLoaded"
+                />
+            </label>
+            <button
+                type="submit"
+                class="secondary"
+                :disabled="busy || !scheduleLoaded"
+            >
+                保存检测周期
+            </button>
+            <p>
+                填 0
+                时每轮检测。自定义间隔到期后，在下一轮平台调度执行。平台调度关闭时仍可手动检测。
+            </p>
+            <p v-if="scheduleLoaded && nextCheckAt">
+                本地时间
+                {{ new Date(nextCheckAt).toLocaleString() }} 起可再次检测。
+            </p>
+            <p v-if="scheduleNotice" role="status">{{ scheduleNotice }}</p>
+        </form>
+        <BuildAutomationPanel
+            v-if="props.scheduling && selectedId"
+            :key="selectedId"
+            :project-id="selectedId"
+        />
+        <p v-if="props.scheduling && error" class="error" role="alert">
+            {{ error }}
+        </p>
     </section>
-    <section class="card">
+    <section v-if="!props.scheduling" class="card">
         <h2>{{ selectedId ? "编辑项目" : "新建项目" }}</h2>
         <form class="preview-form" @submit.prevent="preview">
             <label>
@@ -381,7 +552,7 @@ onMounted(loadCredentials);
                     v-model="repository"
                     required
                     type="url"
-                    placeholder="https://github.com/owner/repository"
+                    placeholder="https://git.example.com/团队/仓库.git"
                 />
             </label>
             <label>
@@ -392,12 +563,30 @@ onMounted(loadCredentials);
                         v-for="credential in credentials"
                         :key="credential.id"
                         :value="credential.id"
-                        :disabled="!credential.enabled"
+                        :disabled="
+                            !credential.enabled ||
+                            (!!repositoryOrigin &&
+                                credential.origin !== repositoryOrigin)
+                        "
                     >
                         {{ credential.name }} · {{ credential.origin
-                        }}{{ credential.enabled ? "" : "（已停用）" }}
+                        }}{{
+                            !credential.enabled
+                                ? "（已停用）"
+                                : repositoryOrigin &&
+                                    credential.origin !== repositoryOrigin
+                                  ? "（来源不匹配）"
+                                  : ""
+                        }}
                     </option>
                 </select>
+                <small v-if="credentialId || !useGitHubRelease">
+                    私仓请选择与仓库主机及端口匹配的 HTTPS 凭证，并指定分支或
+                    Tag。
+                </small>
+                <small v-if="invalidCredential" role="status"
+                    >请选择启用且与仓库来源匹配的凭证。</small
+                >
                 <small v-if="credentialError" role="alert">{{
                     credentialError
                 }}</small>
@@ -418,7 +607,15 @@ onMounted(loadCredentials);
                     </option>
                 </select>
             </label>
-            <label v-if="source !== 'RELEASE'">
+            <label v-if="source === 'RELEASE'">
+                Release Tag 前缀（可选）
+                <input
+                    v-model="releasePrefix"
+                    maxlength="80"
+                    placeholder="例如 server-"
+                />
+            </label>
+            <label v-else>
                 {{
                     source === "BRANCH"
                         ? "分支名称"
@@ -443,51 +640,43 @@ onMounted(loadCredentials);
                     maxlength="255"
                 />
             </label>
+            <label v-if="supportsReleaseOptions">
+                Release 范围
+                <select v-model="includePrereleases">
+                    <option :value="false">仅正式版</option>
+                    <option :value="true">包含预发布版</option>
+                </select>
+            </label>
+            <label v-if="supportsReleaseOptions">
+                SPK 附件后缀（可选）
+                <input
+                    v-model="releaseAssetSuffix"
+                    maxlength="128"
+                    placeholder="例如 -geminilake.spk"
+                />
+            </label>
+            <label>
+                部署策略
+                <select v-model="deploymentPolicy">
+                    <option value="NATIVE_PREFERRED">原生优先</option>
+                    <option value="NATIVE_ONLY">必须原生</option>
+                    <option value="CONTAINER_ALLOWED">允许容器运行</option>
+                </select>
+            </label>
             <div class="project-actions">
-                <button type="submit" :disabled="busy">
+                <button type="submit" :disabled="busy || invalidCredential">
                     {{ busy ? "查询中…" : "预览当前配置" }}
                 </button>
                 <button
                     type="button"
                     class="secondary"
-                    :disabled="busy || !name.trim()"
+                    :disabled="busy || invalidCredential || !name.trim()"
                     @click="saveProject"
                 >
                     保存项目
                 </button>
             </div>
         </form>
-        <form
-            v-if="selectedId"
-            @submit.prevent="saveSchedule"
-            class="project-selector schedule-form"
-        >
-            <label>
-                项目检测间隔（分钟）
-                <input
-                    v-model.number="intervalMinutes"
-                    type="number"
-                    min="0"
-                    max="10080"
-                    required
-                    :disabled="busy || !scheduleLoaded"
-                />
-            </label>
-            <button
-                type="submit"
-                class="secondary"
-                :disabled="busy || !scheduleLoaded"
-            >
-                保存检测周期
-            </button>
-            <p>填 0 跟随平台。自定义间隔由平台定时轮询执行。</p>
-            <p v-if="scheduleNotice" role="status">{{ scheduleNotice }}</p>
-        </form>
-        <BuildAutomationPanel
-            v-if="selectedId"
-            :key="selectedId"
-            :project-id="selectedId"
-        />
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="candidate" role="status">
             <template v-if="candidate.commitSha">
@@ -508,6 +697,47 @@ onMounted(loadCredentials);
         <p v-if="releaseWithoutSpk">
             此正式 Release 未提供可直接下载的 SPK 附件。
         </p>
+        <button
+            v-if="selectedId && candidate?.commitSha && candidate.checkedAt"
+            type="button"
+            class="secondary"
+            :disabled="busy"
+            @click="analyzeCandidate"
+        >
+            分析当前提交
+        </button>
+        <p v-if="analysisError" class="error" role="alert">
+            {{ analysisError }}
+        </p>
+        <section v-if="analysis">
+            <h3>仓库分析</h3>
+            <p>
+                提交 <code>{{ analysis.commitSha }}</code>
+            </p>
+            <p>构建文件：{{ analysis.evidence.join("、") || "未识别" }}</p>
+            <p>候选模板：{{ analysis.templates.join("、") || "待人工确认" }}</p>
+            <p v-if="analysis.containerBuildFiles?.length">
+                容器镜像定义 {{ analysis.containerBuildFiles.join("、") }}
+            </p>
+            <p v-if="analysis.composeFiles?.length">
+                Compose 运行配置 {{ analysis.composeFiles.join("、") }}
+            </p>
+            <p v-if="analysis.existingRecipe">发现仓库自带的 SPK 配方。</p>
+            <p v-if="analysis.nodeDependencies?.length">
+                Node.js 声明的依赖 {{ analysis.nodeDependencies.join("、") }}
+            </p>
+            <p v-if="analysis.mavenDependencies?.length">
+                Maven 声明的依赖 {{ analysis.mavenDependencies.join("、") }}
+            </p>
+            <p v-if="analysis.pythonDependencies?.length">
+                Python 声明的依赖 {{ analysis.pythonDependencies.join("、") }}
+            </p>
+            <ul>
+                <li v-for="unknown in analysis.unknowns" :key="unknown">
+                    {{ unknown }}
+                </li>
+            </ul>
+        </section>
         <ul v-if="candidate?.assets?.length">
             <li v-for="asset in candidate.assets" :key="asset.downloadUrl">
                 <a

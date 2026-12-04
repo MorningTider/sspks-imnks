@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.service;
 
+import com.morningtider.spk.build.dto.BuildAttemptLogDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
@@ -27,6 +28,11 @@ public interface BuildTaskService {
         String pipelineRevisionId,
         String packageVersion);
 
+    BuildTaskDto enqueueForAutomation(String projectId,
+        String commitSha,
+        String pipelineRevisionId,
+        String packageVersion);
+
     /**
      * 查询最近的构建任务。
      *
@@ -47,16 +53,20 @@ public interface BuildTaskService {
      *
      * @param platformPipeline Worker 是否支持平台管理的流水线
      * @param spkVersionOverride Worker 是否支持任务指定的 SPK 版本
+     * @param pipelineSchemaVersion Worker 支持的最高流水线格式版本
      * @param upgradeHooks Worker 是否支持自定义升级脚本
      * @param httpsGit Worker 是否支持通用 HTTPS Git 拉取
      * @param heartbeat Worker 是否支持短租约心跳
+     * @param composePipeline Worker 是否支持 Compose 流水线
      * @return 构建任务及租约，队列为空时返回空
      */
     BuildClaimDto claim(boolean platformPipeline,
         boolean spkVersionOverride,
+        int pipelineSchemaVersion,
         boolean upgradeHooks,
         boolean httpsGit,
-        boolean heartbeat);
+        boolean heartbeat,
+        boolean composePipeline);
 
     /**
      * 为支持心跳且仍有效的租约续期。
@@ -85,6 +95,7 @@ public interface BuildTaskService {
      * @param actualImageId Docker 实际镜像 ID，旧 Worker 可省略
      * @param actualImagePlatform Docker 报告的镜像平台，可为空
      * @param recipeSha256 实际执行的配方摘要，旧 Worker 可省略
+     * @param buildLog 构建输出，可为空
      * @param file 成功构建的 SPK，失败时为空
      * @return 已结束的任务
      * @throws Exception 产物无法校验或保存时抛出
@@ -96,6 +107,7 @@ public interface BuildTaskService {
         List<String> phaseTrace,
         String actualImageId,
         String actualImagePlatform,
+        MultipartFile buildLog,
         MultipartFile file) throws Exception;
 
     /**
@@ -120,4 +132,11 @@ public interface BuildTaskService {
      * @return 最近的尝试阶段
      */
     List<BuildAttemptPhaseDto> phases(String id);
+    /**
+     * 查询构建任务最近的执行输出。
+     *
+     * @param id 构建任务标识
+     * @return 按尝试区分的输出
+     */
+    List<BuildAttemptLogDto> logs(String id);
 }

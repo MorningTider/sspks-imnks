@@ -117,6 +117,15 @@ public interface PackageStore {
      */
     boolean publishVerified(String id, String firmware, String actor);
 
+    /** 查询套件是否因供源回退而暂停自动发布。 */
+    boolean automaticPublicationPaused(String packageId);
+
+    /** 在供源回退事务内暂停该套件的自动发布。 */
+    void pauseAutomaticPublication(String packageId, String actor);
+
+    /** 管理员复核后恢复原自动发布策略。 */
+    void resumeAutomaticPublication(String packageId);
+
     /**
      * 获取已发布安装包的文件路径。
      *

@@ -31,6 +31,11 @@ public interface UpstreamVersionService {
             , String ref
             , String fallbackBranch);
 
+    UpstreamCandidateDto previewWithPrereleases(String repository,
+        String source,
+        String ref,
+        String fallbackBranch);
+
     /**
      * 本地校验项目配置，不访问 GitHub。
      *

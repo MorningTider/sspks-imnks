@@ -1,19 +1,35 @@
 package com.morningtider.spk.upstream.controller;
 
+import com.morningtider.spk.ai.dto.AiRecipePolicyDto;
+import com.morningtider.spk.ai.dto.AiRecipeRepairDto;
+import com.morningtider.spk.ai.dto.AiRecipeRepairRecordDto;
+import com.morningtider.spk.ai.dto.AiRecipeSuggestionDto;
+import com.morningtider.spk.ai.service.AiProviderService;
+import com.morningtider.spk.ai.service.AiRecipeRepairService;
+import com.morningtider.spk.ai.vo.AiRecipeCallVo;
+import com.morningtider.spk.ai.vo.AiRecipePolicyVo;
+import com.morningtider.spk.ai.vo.AiRecipeRepairVo;
+import com.morningtider.spk.ai.vo.AiRecipeSuggestionVo;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.service.UpstreamAnalysisService;
 import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
+import com.morningtider.spk.upstream.vo.UpstreamAnalysisVo;
 import com.morningtider.spk.upstream.vo.UpstreamAssetImportRequest;
 import com.morningtider.spk.upstream.vo.UpstreamCandidateVo;
 import com.morningtider.spk.upstream.vo.UpstreamFailureVo;
 import com.morningtider.spk.upstream.vo.UpstreamProjectVo;
+import com.morningtider.spk.upstream.vo.UpstreamRecipeRepairRequest;
+import com.morningtider.spk.upstream.vo.UpstreamRecipeSuggestionRequest;
 import com.morningtider.spk.upstream.vo.UpstreamScheduleVo;
 import jakarta.annotation.Resource;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -30,6 +46,21 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/admin/upstream/projects")
 public class UpstreamProjectController {
 
+    @Value("${platform.upstream.check-cron}")
+    private String checkCron;
+
+    @Value("${platform.upstream.check-zone}")
+    private String checkZone;
+
+    /** 返回后台实际使用的上游检测周期和时区。 */
+    @GetMapping("/schedule-status")
+    public Result<ScheduleStatus> scheduleStatus() {
+        boolean enabled = !"-".equals(checkCron);
+        return ResultUtils.success(new ScheduleStatus(enabled, enabled ? checkCron : null, checkZone));
+    }
+
+    public record ScheduleStatus(boolean enabled, String cron, String zone) {}
+
     @Resource
     private UpstreamProjectService projects;
 
@@ -38,6 +69,15 @@ public class UpstreamProjectController {
 
     @Resource
     private UpstreamScheduleService upstreamScheduleService;
+
+    @Resource
+    private UpstreamAnalysisService analysis;
+
+    @Resource
+    private AiProviderService aiProviders;
+
+    @Resource
+    private AiRecipeRepairService aiRepairs;
 
     /**
      * 查询已保存的版本来源配置。
@@ -82,7 +122,10 @@ public class UpstreamProjectController {
      */
     @GetMapping("/{id}/schedule")
     public Result<UpstreamScheduleVo> schedule(@PathVariable String id) {
-        return ResultUtils.success(new UpstreamScheduleVo(upstreamScheduleService.interval(id)));
+        UpstreamScheduleService.Schedule schedule =
+            upstreamScheduleService.schedule(id);
+        return ResultUtils.success(new UpstreamScheduleVo(schedule.intervalMinutes(),
+                schedule.nextCheckAt()));
     }
 
     /**
@@ -96,7 +139,8 @@ public class UpstreamProjectController {
     @PutMapping("/{id}/schedule")
     public Result<UpstreamScheduleVo> updateSchedule(@PathVariable String id
             , @RequestParam int intervalMinutes) {
-        return ResultUtils.success(new UpstreamScheduleVo(upstreamScheduleService.setInterval(id, intervalMinutes)));
+        upstreamScheduleService.setInterval(id, intervalMinutes);
+        return schedule(id);
     }
 
     /**
@@ -120,6 +164,145 @@ public class UpstreamProjectController {
     public Result<UpstreamCandidateVo> latestCandidate(@PathVariable String id) {
         UpstreamCheckDto result = projects.latestCheck(id);
         return ResultUtils.success(result == null ? null : UpstreamCandidateVo.from(result));
+    }
+
+    /**
+     * 分析已保存项目的固定提交。
+     *
+     * @param id 项目标识
+     * @param commitSha 管理员当前查看的提交
+     * @return 构建入口、可选模板和未知配置
+     */
+    @PostMapping("/{id}/analysis")
+    public Result<UpstreamAnalysisVo> analyze(@PathVariable String id,
+        @RequestParam String commitSha) {
+        UpstreamAnalysisDto result = analysis.analyze(id, commitSha);
+        return ResultUtils.success(new UpstreamAnalysisVo(result.commitSha(),
+                result.evidence(),
+                result.templates(),
+                result.containerManifest(),
+                result.containerBuildFiles(),
+                result.composeFiles(),
+                result.existingRecipe(),
+                result.nodeDependencies(),
+                result.mavenDependencies(),
+                result.pythonDependencies(),
+                result.unknowns()));
+    }
+
+    /**
+     * 根据固定提交和管理员说明请求候选配方。
+     *
+     * @param id 项目标识
+     * @param input 提交、模型服务及人工补充
+     * @return 可供人工检查的配方建议
+     */
+    @PostMapping("/{id}/recipe-suggestion")
+    public Result<AiRecipeSuggestionVo> suggestRecipe(@PathVariable String id,
+        @RequestBody UpstreamRecipeSuggestionRequest input) {
+        AiRecipeSuggestionDto result = aiProviders.suggestRecipe(id,
+            input.provider(),
+            analysis.analyze(id, input.commitSha()),
+            input.notes());
+        return ResultUtils.success(toSuggestionVo(result));
+    }
+
+    /**
+     * 根据失败的流水线任务生成候选修复。
+     *
+     * @param id 项目标识
+     * @param input 失败任务和管理员选定的日志
+     * @return 待审核的建议、原修订和剩余次数
+     */
+    @PostMapping("/{id}/recipe-repair")
+    public Result<AiRecipeRepairVo> repairRecipe(@PathVariable String id,
+        @RequestBody UpstreamRecipeRepairRequest input) {
+        AiRecipeRepairDto result = aiRepairs.repair(id,
+            input.taskId(),
+            input.commitSha(),
+            input.provider(),
+            input.excerpt());
+        return ResultUtils.success(new AiRecipeRepairVo(toSuggestionVo(result.suggestion()),
+                result.originalRevisionId(),
+                result.changedFields(),
+                result.remaining()));
+    }
+
+    @GetMapping("/{id}/recipe-repairs/{taskId}")
+    public Result<List<AiRecipeRepairRecordDto>> recipeRepairHistory(@PathVariable String id,
+        @PathVariable String taskId) {
+        return ResultUtils.success(aiRepairs.history(id, taskId));
+    }
+
+    private AiRecipeSuggestionVo toSuggestionVo(AiRecipeSuggestionDto result) {
+        return new AiRecipeSuggestionVo(result.model(),
+            result.deploymentMode(),
+            result.template(),
+            result.workDirectory(),
+            result.artifactPath(),
+            result.packageInfo(),
+            result.serviceScript(),
+            result.summary());
+    }
+
+    /**
+     * 查看项目已结束的候选配方模型调用。
+     *
+     * @param id 项目标识
+     * @return 最近的调用状态和令牌用量
+     */
+    @GetMapping("/{id}/recipe-calls")
+    public Result<List<AiRecipeCallVo>> recipeCalls(@PathVariable String id) {
+        return ResultUtils.success(aiProviders
+                .recipeCalls(id)
+                .stream()
+                .map(call ->
+                    new AiRecipeCallVo(call.id(),
+                        call.commitSha(),
+                        call.provider(),
+                        call.model(),
+                        call.startedAt(),
+                        call.elapsedMillis(),
+                        call.status(),
+                        call.errorCode(),
+                        call.promptTokens(),
+                        call.completionTokens()))
+                .toList());
+    }
+
+    /**
+     * 查询项目的候选配方模型策略。
+     *
+     * @param id 项目标识
+     * @return 服务顺序与预算
+     */
+    @GetMapping("/{id}/recipe-policy")
+    public Result<AiRecipePolicyVo> recipePolicy(@PathVariable String id) {
+        return ResultUtils.success(toRecipePolicyVo(aiProviders.recipePolicy(id)));
+    }
+
+    /**
+     * 保存项目的候选配方模型顺序与预算。
+     *
+     * @param id 项目标识
+     * @param input 有序服务与预算
+     * @return 保存后的项目策略
+     */
+    @PutMapping("/{id}/recipe-policy")
+    public Result<AiRecipePolicyVo> saveRecipePolicy(@PathVariable String id,
+        @RequestBody AiRecipePolicyVo input) {
+        return ResultUtils.success(toRecipePolicyVo(aiProviders.saveRecipePolicy(id,
+                    new AiRecipePolicyDto(input.providers(),
+                        input.dailyCalls(),
+                        input.maxOutputTokens()))));
+    }
+
+    private AiRecipePolicyVo toRecipePolicyVo(AiRecipePolicyDto policy) {
+        return policy == null
+            ? null
+            : new AiRecipePolicyVo(policy.providers(),
+                  policy.dailyCalls(),
+                  policy.maxOutputTokens());
     }
 
     /**

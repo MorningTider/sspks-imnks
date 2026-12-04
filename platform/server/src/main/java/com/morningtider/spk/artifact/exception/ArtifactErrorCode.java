@@ -57,7 +57,13 @@ public enum ArtifactErrorCode implements ServiceCode {
         "请填写有效的 DSM 构建号、验证结果和实机记录"),
     SPK_RUNTIME_CHECK_DIGEST_CHANGED("0010017",
         HttpStatus.CONFLICT,
-        "验证记录的 SHA-256 与安装包不一致");
+        "验证记录的 SHA-256 与安装包不一致"),
+    SPK_PRIVATE_PACKAGE("0010018",
+        HttpStatus.CONFLICT,
+        "此套件仅供管理员验收，当前部署禁止公开发布"),
+    SPK_ROLLBACK_INVALID("0010019",
+        HttpStatus.CONFLICT,
+        "请确认当前供源版本，并选择已审核、兼容 DS920+ 的更旧版本");
 
     private final String code;
     private final HttpStatus status;

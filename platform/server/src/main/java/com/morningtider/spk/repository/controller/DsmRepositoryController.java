@@ -1,5 +1,8 @@
 package com.morningtider.spk.repository.controller;
 
+import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
+import com.morningtider.spk.artifact.exception.ArtifactException;
+import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
@@ -7,9 +10,14 @@ import com.morningtider.spk.repository.service.DsmRepositoryService;
 import com.morningtider.spk.repository.vo.DsmRepositoryVo;
 import jakarta.annotation.Resource;
 import jakarta.validation.constraints.Pattern;
+import java.security.Principal;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -21,6 +29,9 @@ public class DsmRepositoryController {
 
     @Resource
     private DsmRepositoryService repositoryService;
+
+    @Resource
+    private PackageStore packages;
 
     @Value("${platform.repository-base-url}")
     private String baseUrl;
@@ -38,7 +49,7 @@ public class DsmRepositoryController {
      * @return DSM 原生套件列表
      */
     // prettier-ignore
-    @GetMapping("/repository")
+    @RequestMapping(path = "/repository", method = {RequestMethod.GET, RequestMethod.POST})
     public DsmRepositoryVo catalog(@RequestParam(defaultValue = "") String unique
             , @RequestParam(defaultValue = "") String arch
             , @RequestParam(defaultValue = "") String major
@@ -70,4 +81,56 @@ public class DsmRepositoryController {
                 .map(SpkArtifactVo::from)
                 .toList());
     }
+
+    @GetMapping("/api/admin/repository/ds920-plus/{packageId}/offered-version")
+    public Result<OfferedVersion> offeredVersion(@PathVariable @Pattern(regexp = "[A-Za-z0-9_.-]{1,128}") String packageId) {
+        boolean configured = !baseUrl.isBlank();
+        return ResultUtils.success(new OfferedVersion(configured,
+                configured
+                    ? repositoryService.offeredVersion("7.4-90080", packageId)
+                    : null,
+                packages.automaticPublicationPaused(packageId)));
+    }
+
+    /**
+     * 将指定 DS920+ 套件切回经审核的历史版本。
+     *
+     * @param packageId 套件标识
+     * @param artifactId 目标安装包记录
+     * @param expectedVersion 管理员确认的当前供源版本
+     * @param principal 已登录管理员
+     * @return 切换后的供源版本
+     */
+    @PostMapping("/api/admin/repository/ds920-plus/{packageId}/rollback")
+    public Result<OfferedVersion> rollback(@PathVariable @Pattern(regexp = "[A-Za-z0-9_.-]{1,128}") String packageId,
+        @RequestParam String artifactId,
+        @RequestParam String expectedVersion,
+        Principal principal) {
+        if (baseUrl.isBlank()) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
+        }
+        return ResultUtils.success(new OfferedVersion(true,
+                repositoryService.rollback("7.4-90080",
+                    packageId,
+                    artifactId,
+                    expectedVersion,
+                    principal.getName()),
+                true));
+    }
+
+    /**
+     * 解除供源回退产生的自动发布暂停。
+     *
+     * @param packageId 套件标识
+     * @return 恢复后的当前供源信息
+     */
+    @PostMapping("/api/admin/repository/ds920-plus/{packageId}/resume-auto-publication")
+    public Result<OfferedVersion> resumeAutomaticPublication(@PathVariable @Pattern(regexp = "[A-Za-z0-9_.-]{1,128}") String packageId) {
+        packages.resumeAutomaticPublication(packageId);
+        return offeredVersion(packageId);
+    }
+
+    public record OfferedVersion(boolean configured,
+        String version,
+        boolean automaticPublicationPaused) {}
 }

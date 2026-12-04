@@ -3,6 +3,7 @@
 
 import base64
 import fcntl
+import gzip
 import hashlib
 import json
 import os
@@ -10,6 +11,8 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -21,6 +24,134 @@ REPOSITORY_PATH = re.compile(r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?")
 COMMIT = re.compile(r"[a-f0-9]{40}")
 IDENTIFIER = re.compile(r"[a-f0-9-]{36}")
 CONTAINER_SCOPE_LABEL = "com.morningtider.sspks.worker"
+BUILD_LOG_LIMIT = 262144
+
+
+def run_build_command(command, environment, lock_fd, log_path, append=False, heading=None):
+    """Stream output to the journal while retaining a bounded tail for the task record."""
+    marker = b"[Earlier build output omitted]\n"
+    tail_limit = BUILD_LOG_LIMIT - len(marker)
+    previous = log_path.read_bytes() if append else b""
+    truncated = previous.startswith(marker)
+    output = bytearray(previous.removeprefix(marker))
+    if heading:
+        output.extend(f"\n--- {heading} ---\n".encode())
+    with subprocess.Popen(command, env=environment, pass_fds=(lock_fd,),
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+        while chunk := process.stdout.read1(8192):
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+            output.extend(chunk)
+            if len(output) > tail_limit:
+                del output[:-tail_limit]
+                truncated = True
+        exit_code = process.wait()
+    if len(output) > tail_limit:
+        del output[:-tail_limit]
+        truncated = True
+    log_path.write_bytes((marker if truncated else b"") + output)
+    if exit_code != 0:
+        raise subprocess.CalledProcessError(exit_code, command)
+
+
+def validate_managed_spk(artifact, metadata):
+    """Check the assembled archive and its payload without extracting or executing files."""
+    with tarfile.open(artifact, "r:") as package:
+        for name in ("INFO", "scripts/start-stop-status", "package.tgz"):
+            entries = [entry for entry in package.getmembers() if entry.name == name]
+            if len(entries) != 1 or not entries[0].isfile() or entries[0].size == 0:
+                raise ValueError(f"Invalid SPK entry: {name}")
+        if package.extractfile("INFO").read() != (metadata / "INFO").read_bytes():
+            raise ValueError("SPK INFO differs from the approved package metadata")
+        resource = metadata / "conf" / "resource"
+        if resource.is_file() and package.extractfile("conf/resource").read() != resource.read_bytes():
+            raise ValueError("SPK resource differs from the configured DSM resource")
+        if not package.getmember("scripts/start-stop-status").mode & 0o111:
+            raise ValueError("SPK service script is not executable")
+        with gzip.GzipFile(fileobj=package.extractfile("package.tgz")) as compressed:
+            with tarfile.open(fileobj=compressed, mode="r|") as payload:
+                contains_file = False
+                for entry in payload:
+                    contains_file |= entry.isfile()
+                if not contains_file:
+                    raise ValueError("SPK payload contains no regular application files")
+            while compressed.read(65536):
+                pass  # Check the gzip trailer even when the tar end marker was already reached.
+
+
+def configure_compose_project(payload, metadata, artifact_path):
+    """Let DSM's Container Manager resource worker own the Compose lifecycle."""
+    info = (metadata / "INFO").read_text(encoding="utf-8")
+    names = re.findall(r"""(?m)^[ \t]*package[ \t]*=[ \t]*(["'])([A-Za-z0-9_.-]{1,128})\1[ \t]*$""", info)
+    if len(names) != 1:
+        raise ValueError("Compose requires a single valid package identifier")
+    project_id = hashlib.sha256(names[0][1].lower().encode()).hexdigest()[:24]
+    compose = payload / Path(artifact_path).name
+    if compose.is_symlink() or not compose.is_file():
+        raise ValueError("The Compose payload must contain its regular application file")
+    project = payload / "compose"
+    project.mkdir()
+    compose.rename(project / "compose.yaml")
+    config = metadata / "conf"
+    config.mkdir()
+    resource = {
+        "docker-project": {
+            "projects": [{
+                "name": f"sspks-{project_id}",
+                "path": "compose",
+                "build_params": {"build": False},
+            }],
+        },
+    }
+    (config / "resource").write_text(json.dumps(resource) + "\n", encoding="utf-8")
+
+
+def set_build_timeout(environment, deadline):
+    remaining = int(deadline - time.monotonic())
+    if remaining < 1:
+        raise ValueError("The pipeline exceeded its container build time budget")
+    environment["SPK_WORKER_BUILD_SECONDS"] = str(remaining)
+
+
+def check_pipeline_images(images, environment, workspace, log_stage):
+    """Reject a missing stage image before any pipeline command runs."""
+    for image in dict.fromkeys(images):
+        command = ["docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image]
+        try:
+            result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            reason = "Docker image inspection timed out"
+        else:
+            platform = result.stdout.strip()
+            if result.returncode == 0 and platform in ("linux/amd64", "/"):
+                continue
+            reason = "unavailable locally" if result.returncode else f"platform {platform}; expected linux/amd64"
+        log_stage("check-image")
+        (workspace / "build.log").write_text(f"Pinned image {image}: {reason}.\n", encoding="utf-8")
+        raise subprocess.CalledProcessError(43, command)
+
+
+def run_custom_stages(stages, workspace, commit, metadata, environment, lock_fd, log_stage, deadline):
+    log_path = workspace / "build.log"
+    for index, stage in enumerate(stages, start=1):
+        log_stage(f"custom-stage-{index}")
+        stage_script = workspace / f"stage-{index}.sh"
+        stage_script.write_text(stage["command"], encoding="utf-8")
+        archive_path = workspace / f"stage-{index}.tar"
+        stage_environment = environment.copy()
+        stage_environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / f"stage-{index}-image-evidence")
+        stage_environment["SPK_WORKER_STAGE_COMMAND"] = str(stage_script)
+        set_build_timeout(stage_environment, deadline)
+        run_build_command(
+            [str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, stage["image"], str(archive_path),
+             "", "custom", stage["workDirectory"], stage["artifactPath"], str(metadata)],
+            stage_environment, lock_fd, log_path, append=log_path.is_file(), heading=stage["name"],
+        )
+        stage_output = workspace / f"stage-{index}-output"
+        stage_output.mkdir()
+        with tarfile.open(archive_path, "r:") as archive:
+            archive.extractall(stage_output, filter="data")
+        environment["SPK_WORKER_STAGE_INPUT"] = str(stage_output)
 
 
 class WorkerApiError(RuntimeError):
@@ -124,6 +255,9 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
 
     subprocess.run(["git", "init", "--quiet", str(workspace)], env=environment, check=True)
     fetch_environment = environment.copy()
+    proxy = os.environ.get("SPK_GIT_HTTPS_PROXY") if protocol == "https" else None
+    if proxy:
+        fetch_environment["https_proxy"] = proxy
     ca_file = os.environ.get("SPK_GIT_CA_FILE")
     if ca_file and protocol == "https":
         fetch_environment["GIT_SSL_CAINFO"] = ca_file
@@ -143,7 +277,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             "fetch", "--no-tags", "--depth=1", remote, commit,
         ],
         env=fetch_environment,
-        stderr=subprocess.DEVNULL if access is not None else None,
+        stderr=subprocess.DEVNULL if access is not None or proxy else None,
         timeout=90,
         check=True,
     )
@@ -155,13 +289,19 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     environment["TMPDIR"] = str(workspace)
     environment["SPK_WORKER_CONTAINER_SCOPE"] = workspace.parent.name.removeprefix("sspks-worker-")
     environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / "image-evidence")
-    log_stage("build-spk")
+    deadline = time.monotonic() + 900
     artifact = workspace / "package.spk"
+    log_path = workspace / "build.log"
     recipe_digest = workspace / "recipe.sha256"
+    build_output = workspace / "application-payload.tar" if pipeline is not None else artifact
     command = [
-        str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, task["image"], str(artifact),
+        str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, task["image"], str(build_output),
     ]
     if pipeline is not None:
+        schema_version = pipeline.get("schemaVersion", 1)
+        stages = pipeline.get("stages") or []
+        if schema_version not in (1, 2) or bool(stages) != (schema_version == 2) or len(stages) > 4:
+            raise ValueError("Unsupported pipeline schema version")
         if pipeline["id"] != task["pipelineRevisionId"] or pipeline["image"] != task["image"]:
             raise ValueError("Pipeline revision does not match the claimed task")
         metadata = workspace / "dsm-metadata"
@@ -185,12 +325,19 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
                 hook.chmod(0o755)
         command.extend(("", pipeline["template"], pipeline["workDirectory"],
                         pipeline["artifactPath"], str(metadata)))
+        environment["SPK_WORKER_PAYLOAD_ONLY"] = "1"
+        if stages:
+            images = [stage["image"] for stage in stages] + [task["image"]]
+            check_pipeline_images(images, environment, workspace, log_stage)
+        run_custom_stages(stages, workspace, commit, metadata, environment, lock_fd, log_stage, deadline)
     else:
         if task.get("pipelineRevisionId"):
             raise ValueError("Missing pipeline revision for the claimed task")
         command.append(str(recipe_digest))
+    log_stage("build-spk")
+    set_build_timeout(environment, deadline)
     try:
-        subprocess.run(command, env=environment, check=True, pass_fds=(lock_fd,))
+        run_build_command(command, environment, lock_fd, log_path, append=log_path.is_file())
     except subprocess.CalledProcessError as error:
         if error.returncode == 43:
             log_stage("check-image")
@@ -198,6 +345,19 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             log_stage("assemble-spk")
         raise
     if pipeline is not None:
+        log_stage("assemble-spk")
+        payload = workspace / "application-payload"
+        payload.mkdir()
+        with tarfile.open(build_output, "r:") as archive:
+            archive.extractall(payload, filter="data")
+        if pipeline["template"] == "compose":
+            configure_compose_project(payload, metadata, pipeline["artifactPath"])
+        run_build_command(
+            [sys.executable, str(INSTALL_DIR / "package-spk.py"), str(payload), str(metadata), str(artifact)],
+            environment, lock_fd, log_path, append=True,
+        )
+        log_stage("validate-spk")
+        validate_managed_spk(artifact, metadata)
         return artifact, None
     log_stage("read-recipe-digest")
     return artifact, recipe_digest.read_text().strip()
@@ -285,11 +445,13 @@ def main():
 
 def run_task(password, workspace, lock_fd):
     """Claim a task only after the filesystem workspace is available."""
-    supports_pipeline = all((INSTALL_DIR / name).is_file()
-                            for name in ("build-application.sh", "package-spk.py"))
+    supports_pipeline = hasattr(tarfile, "data_filter") and all(
+        (INSTALL_DIR / name).is_file() for name in ("build-application.sh", "package-spk.py")
+    )
     capabilities = ["httpsGit=true", "heartbeat=true"]
     if supports_pipeline:
-        capabilities.extend(("platformPipeline=true", "spkVersionOverride=true", "upgradeHooks=true"))
+        capabilities.extend(("platformPipeline=true", "spkVersionOverride=true", "upgradeHooks=true",
+                             "pipelineSchemaVersion=2", "composePipeline=true"))
     claim = request(password, "/claim", capabilities)
     if claim is None:
         return
@@ -349,6 +511,11 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd):
     stage = "claimed"
     started = time.monotonic_ns()
     phases = []
+    log_path = workspace / "build.log"
+
+    def result_fields():
+        log_fields = [f"buildLog=@{log_path}"] if log_path.is_file() else []
+        return [*fields, *phases, *image_evidence(workspace), *log_fields]
 
     def log_stage(next_stage):
         nonlocal stage
@@ -363,12 +530,12 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd):
         artifact, recipe_sha256 = build(
             task, workspace, log_stage, lock_fd, claim.get("pipeline"), claim.get("packageVersion"), access,
         )
-    except (OSError, ValueError, subprocess.SubprocessError, WorkerApiError) as error:
+    except (OSError, EOFError, ValueError, tarfile.TarError, subprocess.SubprocessError, WorkerApiError) as error:
         print(f"Build {task['id']} stage={stage} failed ({type(error).__name__})", flush=True)
-        request(password, route, [*fields, *phases, *image_evidence(workspace), f"failureStage={stage}"])
+        request(password, route, [*result_fields(), f"failureStage={stage}"])
         return
     log_stage("upload-spk")
-    upload = [*fields, *phases, *image_evidence(workspace), f"file=@{artifact}"]
+    upload = [*result_fields(), f"file=@{artifact}"]
     if recipe_sha256 is not None:
         upload.append(f"recipeSha256={recipe_sha256}")
     try:
@@ -382,7 +549,7 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd):
         if not error.rejects_artifact():
             raise
         print(f"Build {task['id']} artifact rejected: {error}", flush=True)
-        request(password, route, [*fields, *phases, *image_evidence(workspace), f"failureStage={stage}"])
+        request(password, route, [*result_fields(), f"failureStage={stage}"])
         return
     if result["state"] != "SUCCEEDED":
         raise RuntimeError(f"Build {task['id']} finished as {result['state']}")

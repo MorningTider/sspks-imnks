@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.mapper;
 
+import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
@@ -10,6 +11,13 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface BuildPipelineMapper {
+    /**
+     * 保存新流水线修订所用的配置格式版本。
+     *
+     * @param revision 流水线修订
+     */
+    void insertSchemaVersion(BuildPipelineDo revision);
+
     /**
      * 保存新修订的自定义升级脚本。
      *
@@ -63,4 +71,22 @@ public interface BuildPipelineMapper {
     void approve(@Param("projectId") String projectId
             , @Param("id") String id
             , @Param("actor") String actor);
+    /**
+     * 保存一个已验证的自定义阶段。
+     *
+     * @param revision 修订标识
+     * @param position 执行顺序
+     * @param stage 阶段配置
+     */
+    void insertStage(@Param("revision") String revision,
+        @Param("position") int position,
+        @Param("stage") BuildPipelineStageDto stage);
+
+    /**
+     * 读取指定修订的执行阶段。
+     *
+     * @param revision 修订标识
+     * @return 按执行顺序排列的阶段
+     */
+    List<BuildPipelineStageDto> findStages(@Param("revision") String revision);
 }

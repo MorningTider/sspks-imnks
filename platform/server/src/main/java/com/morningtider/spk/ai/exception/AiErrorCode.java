@@ -37,7 +37,25 @@ public enum AiErrorCode implements ServiceCode {
         "AI 服务未能完成 JSON 输出检查"),
     AI_TOOL_PROBE_FAILED("0050011",
         HttpStatus.BAD_GATEWAY,
-        "AI 服务未能完成工具调用检查");
+        "AI 服务未能完成工具调用检查"),
+    AI_RECIPE_SUGGESTION_INVALID("0050012",
+        HttpStatus.BAD_GATEWAY,
+        "AI 未返回有效的配方建议"),
+    AI_RECIPE_NOTES_INVALID("0050013",
+        HttpStatus.BAD_REQUEST,
+        "补充说明最多 2000 字符"),
+    AI_RECIPE_POLICY_INVALID("0050014",
+        HttpStatus.BAD_REQUEST,
+        "模型备用顺序或配方预算无效"),
+    AI_RECIPE_BUDGET_EXHAUSTED("0050015",
+        HttpStatus.TOO_MANY_REQUESTS,
+        "此项目的 AI 调用已达到当日预算"),
+    AI_RECIPE_REPAIR_INVALID("0050016",
+        HttpStatus.BAD_REQUEST,
+        "请选择当前提交的失败流水线任务并填写日志片段"),
+    AI_RECIPE_REPAIR_LIMIT("0050017",
+        HttpStatus.CONFLICT,
+        "无法继续生成修复建议，请转人工检查任务状态与修复次数");
 
     private final String code;
     private final HttpStatus status;

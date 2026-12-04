@@ -22,6 +22,19 @@ const busy = ref(false);
 const error = ref("");
 const notice = ref("");
 
+const providerPresets = {
+    DeepSeek: "https://api.deepseek.com",
+    OpenRouter: "https://openrouter.ai/api/v1",
+};
+
+function applyPreset(name: keyof typeof providerPresets) {
+    if (form.value.baseUrl !== providerPresets[name]) {
+        form.value.baseUrl = providerPresets[name];
+        form.value.apiKey = "";
+    }
+    form.value.name ||= name;
+}
+
 function newForm(): ProviderForm {
     return {
         name: "",
@@ -226,6 +239,21 @@ onMounted(() => run(refresh));
     <form class="card provider-form" @submit.prevent="save">
         <h2>{{ editing ? "编辑服务" : "新增服务" }}</h2>
         <fieldset :disabled="busy">
+            <div
+                v-if="!editing"
+                class="provider-actions"
+                aria-label="常用兼容服务"
+            >
+                <button
+                    v-for="(_, name) in providerPresets"
+                    :key="name"
+                    type="button"
+                    class="secondary"
+                    @click="applyPreset(name)"
+                >
+                    {{ name }}
+                </button>
+            </div>
             <label
                 >服务名称<input
                     v-model.trim="form.name"

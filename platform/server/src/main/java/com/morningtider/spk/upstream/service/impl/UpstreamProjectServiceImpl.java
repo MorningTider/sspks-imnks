@@ -1,12 +1,16 @@
 package com.morningtider.spk.upstream.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.entity.BuildAutomationDo;
 import com.morningtider.spk.build.mapper.BuildAutomationMapper;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
+import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamFailureDto;
@@ -26,11 +30,14 @@ import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamVersionService;
 import jakarta.annotation.Resource;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 持久化可复用的仓库配置。
@@ -68,6 +75,12 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     @Resource
     private PlatformEventService platformEvents;
 
+    @Resource
+    private ObjectMapper objectMapper;
+
+    @Resource
+    private TransactionTemplate transactions;
+
     @Override
     public List<UpstreamProjectDto> list() {
         return projects
@@ -87,10 +100,42 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         String source = clean(draft.source());
         String ref = clean(draft.refName());
         String branch = clean(draft.fallbackBranch());
+        UpstreamProjectDo previous =
+            id == null ? null : projects.selectById(id);
+        if ("RELEASE".equals(source)) {
+            ref =
+                draft.releaseTagPrefix() == null &&
+                previous != null &&
+                source.equals(previous.getSource())
+                    ? previous.getRefName()
+                    : clean(draft.releaseTagPrefix());
+        }
         if (name.isEmpty() || name.length() > 120) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_NAME);
         }
+        String deploymentPolicy = draft.deploymentPolicy();
+        if (deploymentPolicy != null &&
+            !deploymentPolicy.matches("NATIVE_PREFERRED|NATIVE_ONLY|CONTAINER_ALLOWED")) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+        }
         String credential = clean(draft.credentialId());
+        boolean previousPrereleases =
+            id != null && Boolean.TRUE.equals(projects.includePrereleases(id));
+        boolean includePrereleases =
+            draft.includePrereleases() == null
+                ? previousPrereleases
+                : draft.includePrereleases();
+        String previousSuffix =
+            id == null ? "" : clean(projects.releaseAssetSuffix(id));
+        String assetSuffix =
+            draft.releaseAssetSuffix() == null
+                ? previousSuffix
+                : clean(draft.releaseAssetSuffix()).toLowerCase(Locale.ROOT);
+        requireReleaseSupport(repository,
+            source,
+            credential,
+            includePrereleases,
+            assetSuffix);
         if (usesHttpsGit(repository, credential.isEmpty() ? null : credential)) {
             httpsGit.validate(repository, source, ref);
         } else {
@@ -104,14 +149,22 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         project.setName(name);
         project.setRepository(repository);
         project.setSource(source);
-        project.setRefName("RELEASE".equals(source) ? "" : ref);
+        project.setRefName(ref);
         project.setFallbackBranch("FALLBACK".equals(source) ? branch : "");
-        UpstreamProjectDo previous =
-            id == null ? null : projects.selectById(id);
         if (id == null) {
             projects.insert(project);
         } else if (projects.updateById(project) != 1) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_NOT_FOUND);
+        }
+        if (includePrereleases != previousPrereleases) {
+            projects.savePrereleasePolicy(project.getId(), includePrereleases);
+        }
+        if (!assetSuffix.equals(previousSuffix)) {
+            projects.saveReleaseAssetSuffix(project.getId(), assetSuffix);
+        }
+        String previousPolicy = projects.deploymentPolicy(project.getId());
+        if (deploymentPolicy != null) {
+            projects.saveDeploymentPolicy(project.getId(), deploymentPolicy);
         }
         String previousCredential = credentialId(project.getId());
         String nextCredential = credential.isEmpty() ? null : credential;
@@ -133,7 +186,12 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 !previous
                     .getFallbackBranch()
                     .equals(project.getFallbackBranch()) ||
-                !Objects.equals(previousCredential, nextCredential))) {
+                !Objects.equals(previousCredential, nextCredential) ||
+                includePrereleases != previousPrereleases ||
+                !assetSuffix.equals(previousSuffix) ||
+                (deploymentPolicy != null &&
+                    !deploymentPolicy.equals(Objects.requireNonNullElse(previousPolicy,
+                            "NATIVE_PREFERRED"))))) {
             pauseBuildAutomation(id);
         }
         return toDto(project);
@@ -145,6 +203,16 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         String source = clean(draft.source());
         String ref = clean(draft.refName());
         String credential = clean(draft.credentialId());
+        boolean includePrereleases = Boolean.TRUE.equals(draft.includePrereleases());
+        if ("RELEASE".equals(source)) {
+            ref = clean(draft.releaseTagPrefix());
+        }
+        String assetSuffix = clean(draft.releaseAssetSuffix()).toLowerCase(Locale.ROOT);
+        requireReleaseSupport(repository,
+            source,
+            credential,
+            includePrereleases,
+            assetSuffix);
         if (usesHttpsGit(repository, credential.isEmpty() ? null : credential)) {
             httpsGit.validate(repository, source, ref);
             return httpsGit.lookup(repository,
@@ -154,10 +222,23 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                     ? null
                     : gitCredentials.resolve(credential, repository));
         }
-        return versions.preview(repository,
-            source,
-            ref,
-            clean(draft.fallbackBranch()));
+        String branch = clean(draft.fallbackBranch());
+        UpstreamCandidateDto candidate = includePrereleases
+            ? versions.previewWithPrereleases(repository, source, ref, branch)
+            : versions.preview(repository, source, ref, branch);
+        if (assetSuffix.isEmpty()) {
+            return candidate;
+        }
+        List<UpstreamAssetDto> matching = candidate
+            .assets()
+            .stream()
+            .filter(asset ->
+                asset.name().toLowerCase(Locale.ROOT).endsWith(assetSuffix))
+            .toList();
+        return new UpstreamCandidateDto(candidate.source(),
+            candidate.ref(),
+            candidate.commitSha(),
+            matching);
     }
 
     /**
@@ -168,8 +249,14 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         UpstreamProjectDo project = findProject(id);
         String credential = credentialId(id);
         try {
-            UpstreamCandidateDto candidate = preview(toDto(project, credential));
-            return observe(project, candidate, credential);
+            UpstreamProjectDto settings = toDto(project, credential);
+            UpstreamCandidateDto candidate = preview(settings);
+            return transactions.execute(status ->
+                observe(project,
+                    candidate,
+                    credential,
+                    Boolean.TRUE.equals(settings.includePrereleases()),
+                    settings.releaseAssetSuffix()));
         } catch (ServiceException exception) {
             recordFailure(id, exception);
             throw exception;
@@ -188,7 +275,10 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             gitCredentials.resolve(credential, project.getRepository());
         }
         if (observation == null ||
-            !configurationOf(project, credential).equals(observation.getConfiguration())) {
+            !configurationOf(project,
+                credential,
+                Boolean.TRUE.equals(projects.includePrereleases(id)),
+                clean(projects.releaseAssetSuffix(id))).equals(observation.getConfiguration())) {
             return null;
         }
         UpstreamCandidateDto candidate = new UpstreamCandidateDto(observation.getSource(),
@@ -197,7 +287,8 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 : observation.getRefName(),
             observation.getCommitSha().isEmpty()
                 ? null
-                : observation.getCommitSha());
+                : observation.getCommitSha(),
+            readAssets(observations.assetSnapshot(id)));
         return new UpstreamCheckDto(candidate,
             null,
             observation.getCheckedAt(),
@@ -255,14 +346,30 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
      */
     private synchronized UpstreamCheckDto observe(UpstreamProjectDo project,
         UpstreamCandidateDto candidate,
-        String credential) {
+        String credential,
+        boolean includePrereleases,
+        String assetSuffix) {
         if (!Objects.equals(credential, credentialId(project.getId())) ||
+            !assetSuffix.equals(clean(projects.releaseAssetSuffix(project.getId()))) ||
+            includePrereleases !=
+                Boolean.TRUE.equals(projects.includePrereleases(project.getId())) ||
             !project.equals(projects.selectById(project.getId()))) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
         }
-        String configuration = configurationOf(project, credential);
+        String configuration = configurationOf(project,
+            credential,
+            includePrereleases,
+            assetSuffix);
         UpstreamObservationDo previous = observations.selectById(project.getId());
         String change = classify(candidate, previous, configuration);
+        String previousAssets = observations.assetSnapshot(project.getId());
+        String currentAssets = writeAssets(candidate.assets());
+        if ("UNCHANGED".equals(change) &&
+            "RELEASE".equals(candidate.source()) &&
+            previousAssets != null &&
+            !previousAssets.equals(currentAssets)) {
+            change = "RELEASE_ASSETS_CHANGED";
+        }
         if ("COMMIT_CHANGED".equals(change) &&
             "BRANCH".equals(candidate.source()) &&
             !isFastForward(project.getRepository(),
@@ -271,10 +378,25 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 previous.getCommitSha())) {
             change = "BRANCH_REWRITTEN";
         }
+        if ("REFERENCE_CHANGED".equals(change) &&
+            candidate.source().equals(previous.getSource()) &&
+            GithubUpstreamVersionService.isVersionDecrease(candidate.source(),
+                "RELEASE".equals(project.getSource()) ||
+                    "LATEST_TAG".equals(project.getSource())
+                    ? project.getRefName()
+                    : "",
+                previous.getRefName(),
+                candidate.ref())) {
+            change = "VERSION_DECREASED";
+        }
         if (previous != null &&
             (("REFERENCE_CHANGED".equals(change) &&
                 !candidate.source().equals(previous.getSource())) ||
                 "BRANCH_REWRITTEN".equals(change) ||
+                "VERSION_DECREASED".equals(change) ||
+                "RELEASE_ASSETS_CHANGED".equals(change) ||
+                ("NO_CANDIDATE".equals(change) &&
+                    !previous.getCommitSha().isEmpty()) ||
                 ("COMMIT_CHANGED".equals(change) &&
                     !"BRANCH".equals(candidate.source())))) {
             if (pauseBuildAutomation(project.getId())) {
@@ -296,6 +418,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         } else {
             observations.updateById(next);
         }
+        observations.saveAssetSnapshot(project.getId(), currentAssets);
         if (!"UNCHANGED".equals(change) &&
             (!"NO_CANDIDATE".equals(change) ||
                 previous == null ||
@@ -303,6 +426,37 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             platformEvents.record("UPSTREAM", project.getId(), change, null);
         }
         return new UpstreamCheckDto(candidate, change, next.getCheckedAt());
+    }
+
+    private List<UpstreamAssetDto> readAssets(String snapshot) {
+        if (snapshot == null) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(snapshot,
+                new TypeReference<List<UpstreamAssetDto>>() {});
+        } catch (JsonProcessingException exception) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
+                exception);
+        }
+    }
+
+    private String writeAssets(List<UpstreamAssetDto> assets) {
+        List<UpstreamAssetDto> ordered = assets
+            .stream()
+            .sorted(Comparator.comparing(UpstreamAssetDto::name)
+                    .thenComparing(UpstreamAssetDto::downloadUrl)
+                    .thenComparing(UpstreamAssetDto::digest,
+                        Comparator.nullsFirst(Comparator.naturalOrder()))
+                    .thenComparingLong(UpstreamAssetDto::size)
+                    .thenComparing(UpstreamAssetDto::revision))
+            .toList();
+        try {
+            return objectMapper.writeValueAsString(ordered);
+        } catch (JsonProcessingException exception) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
+                exception);
+        }
     }
 
     private boolean pauseBuildAutomation(String projectId) {
@@ -347,15 +501,40 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     }
 
     private String configurationOf(UpstreamProjectDo project,
-        String credential) {
+        String credential,
+        boolean includePrereleases,
+        String assetSuffix) {
         String configuration = String.join("\n",
             project.getRepository(),
             project.getSource(),
             project.getRefName(),
             project.getFallbackBranch());
+        if (!assetSuffix.isEmpty()) {
+            configuration += "\nasset-suffix=" + assetSuffix;
+        }
+        if (includePrereleases) {
+            return configuration + "\ninclude-prereleases";
+        }
         return credential == null
             ? configuration
             : configuration + "\n" + credential;
+    }
+
+    private void requireReleaseSupport(String repository,
+        String source,
+        String credential,
+        boolean includePrereleases,
+        String assetSuffix) {
+        if ((includePrereleases || !assetSuffix.isEmpty()) &&
+            (!credential.isEmpty() ||
+                usesHttpsGit(repository, null) ||
+                !("RELEASE".equals(source) || "FALLBACK".equals(source)))) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+        }
+        if (!assetSuffix.isEmpty() &&
+            !assetSuffix.matches("[a-z0-9._-]{0,124}[.]spk")) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+        }
     }
 
     private boolean usesHttpsGit(String repository, String credential) {
@@ -381,8 +560,12 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             project.getName(),
             project.getRepository(),
             project.getSource(),
-            project.getRefName(),
+            "RELEASE".equals(project.getSource()) ? "" : project.getRefName(),
             project.getFallbackBranch(),
-            credential);
+            credential,
+            projects.deploymentPolicy(project.getId()),
+            Boolean.TRUE.equals(projects.includePrereleases(project.getId())),
+            "RELEASE".equals(project.getSource()) ? project.getRefName() : "",
+            clean(projects.releaseAssetSuffix(project.getId())));
     }
 }

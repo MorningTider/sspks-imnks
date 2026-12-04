@@ -11,7 +11,11 @@ public record UpstreamProjectVo(String id,
     String source,
     String refName,
     String fallbackBranch,
-    String credentialId) {
+    String credentialId,
+    String deploymentPolicy,
+    Boolean includePrereleases,
+    String releaseTagPrefix,
+    String releaseAssetSuffix) {
     /**
      * 转换业务层项目配置。
      *
@@ -25,7 +29,11 @@ public record UpstreamProjectVo(String id,
             project.source(),
             project.refName(),
             project.fallbackBranch(),
-            project.credentialId());
+            project.credentialId(),
+            project.deploymentPolicy(),
+            project.includePrereleases(),
+            project.releaseTagPrefix(),
+            project.releaseAssetSuffix());
     }
 
     /**
@@ -40,6 +48,10 @@ public record UpstreamProjectVo(String id,
             source,
             refName,
             fallbackBranch,
-            credentialId);
+            credentialId,
+            deploymentPolicy,
+            includePrereleases,
+            releaseTagPrefix,
+            releaseAssetSuffix);
     }
 }

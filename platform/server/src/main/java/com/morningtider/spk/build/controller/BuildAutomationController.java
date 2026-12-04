@@ -49,7 +49,9 @@ public class BuildAutomationController {
             request.pipelineRevisionId(),
             request.versionBase(),
             request.nextRevision(),
-            request.publishFirmware());
+            request.publishFirmware(),
+            request.buildFirstCandidate(),
+            request.keepLatestQueued());
         return ResultUtils.success(toVo(automation.save(project,
                     input,
                     request.redistributionConfirmed())));
@@ -60,6 +62,8 @@ public class BuildAutomationController {
             dto.pipelineRevisionId(),
             dto.versionBase(),
             dto.nextRevision(),
-            dto.publishFirmware());
+            dto.publishFirmware(),
+            dto.buildFirstCandidate(),
+            dto.keepLatestQueued());
     }
 }

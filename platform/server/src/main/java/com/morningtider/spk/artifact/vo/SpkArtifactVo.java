@@ -68,6 +68,7 @@ public class SpkArtifactVo {
     private String maintainer;
     private String description;
     private List<String> sources;
+    private boolean publicReleaseBlocked;
 
     /**
      * 将数据记录转换为独立的接口响应对象。

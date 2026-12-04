@@ -5,6 +5,7 @@ import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
 import com.morningtider.spk.artifact.support.SpkInspector;
+import com.morningtider.spk.build.dto.BuildAttemptLogDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
@@ -19,6 +20,7 @@ import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.impl.HttpsGitVersionLookup;
@@ -66,6 +68,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     @Resource
     private BuildPipelineMapper pipelineMapper;
 
+    @Resource
+    private UpstreamProjectMapper projects;
+
     @Override
     @Transactional
     public BuildTaskDto enqueue(String projectId,
@@ -73,6 +78,34 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String image,
         String pipelineRevisionId,
         String packageVersion) {
+        return enqueue(projectId,
+            commitSha,
+            image,
+            pipelineRevisionId,
+            packageVersion,
+            false);
+    }
+
+    @Override
+    @Transactional
+    public BuildTaskDto enqueueForAutomation(String projectId,
+        String commitSha,
+        String pipelineRevisionId,
+        String packageVersion) {
+        return enqueue(projectId,
+            commitSha,
+            null,
+            pipelineRevisionId,
+            packageVersion,
+            true);
+    }
+
+    private BuildTaskDto enqueue(String projectId,
+        String commitSha,
+        String image,
+        String pipelineRevisionId,
+        String packageVersion,
+        boolean automatic) {
         if (packageVersion != null &&
             (pipelineRevisionId == null ||
                 packageVersion.length() > 64 ||
@@ -85,6 +118,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 pipelineRevisionId);
             if (revision == null || revision.approvedBy() == null) {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
+            }
+            if ("compose".equals(revision.template()) &&
+                !"CONTAINER_ALLOWED".equals(projects.deploymentPolicy(projectId))) {
+                throw new BuildException(BuildErrorCode.BUILD_COMPOSE_CONFIGURATION_REQUIRED);
             }
             image = revision.image();
         }
@@ -148,6 +185,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             }
             return BuildTaskDto.from(existing);
         }
+        if (automatic) {
+            buildTaskMapper.recordAutomaticTask(task.getId());
+        }
         if (pipelineRevisionId != null) {
             buildTaskMapper.bindPipeline(task.getId(), pipelineRevisionId);
             task.setPipelineRevisionId(pipelineRevisionId);
@@ -186,9 +226,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     @Transactional
     public BuildClaimDto claim(boolean platformPipeline,
         boolean spkVersionOverride,
+        int pipelineSchemaVersion,
         boolean upgradeHooks,
         boolean httpsGit,
-        boolean heartbeat) {
+        boolean heartbeat,
+        boolean composePipeline) {
         long now = Instant.now().toEpochMilli();
         buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getState, "RUNNING")
@@ -200,6 +242,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                     "SELECT 1 FROM spk_build_task_pipelines WHERE task_id = spk_build_tasks.id")
                 .notExists(!spkVersionOverride,
                     "SELECT 1 FROM spk_build_task_package_versions WHERE task_id = spk_build_tasks.id")
+                .notExists(pipelineSchemaVersion < 2,
+                    "SELECT 1 FROM spk_build_task_pipelines p JOIN spk_build_pipeline_stages s ON s.revision_id = p.pipeline_revision_id WHERE p.task_id = spk_build_tasks.id")
+                .notExists(!composePipeline,
+                    "SELECT 1 FROM spk_build_task_pipelines p JOIN spk_build_pipeline_revisions r ON r.id = p.pipeline_revision_id WHERE p.task_id = spk_build_tasks.id AND r.template = 'compose'")
+                .notExists("SELECT 1 FROM spk_build_task_pipelines p JOIN spk_build_pipeline_revisions r ON r.id = p.pipeline_revision_id LEFT JOIN upstream_deployment_policies policy ON policy.project_id = r.project_id WHERE p.task_id = spk_build_tasks.id AND r.template = 'compose' AND COALESCE(policy.policy, '') != 'CONTAINER_ALLOWED'")
                 .notExists(!upgradeHooks,
                     "SELECT 1 FROM spk_build_task_pipelines p JOIN spk_build_pipeline_upgrade_hooks h ON h.revision_id = p.pipeline_revision_id WHERE p.task_id = spk_build_tasks.id")
                 .notExists(!httpsGit,
@@ -236,7 +283,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         return new BuildClaimDto(BuildTaskDto.from(task),
             lease,
             until,
-            pipeline == null ? null : BuildPipelineDto.from(pipeline),
+            pipeline == null
+                ? null
+                : BuildPipelineDto.from(pipeline,
+                      pipelineMapper.findStages(pipeline.id())),
             pipeline == null
                 ? null
                 : buildTaskMapper.findPackageVersion(task.getId()));
@@ -283,6 +333,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         List<String> phaseTrace,
         String actualImageId,
         String actualImagePlatform,
+        MultipartFile buildLog,
         MultipartFile file) throws Exception {
         BuildTaskDo task = buildTaskMapper.findSnapshot(id);
         if (leaseId == null ||
@@ -305,7 +356,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         if (failureStage != null &&
             (file != null ||
-                !failureStage.matches("fetch-source|check-image|build-spk|assemble-spk|read-recipe-digest|upload-spk"))) {
+                !failureStage.matches("fetch-source|custom-stage-[1-4]|check-image|build-spk|assemble-spk|validate-spk|read-recipe-digest|upload-spk"))) {
             throw new BuildException(BuildErrorCode.BUILD_FAILURE_STAGE_INVALID);
         }
         if ((actualImageId != null &&
@@ -322,6 +373,14 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         List<BuildAttemptPhaseDto> phases = parsePhases(phaseTrace,
             failureStage,
             file != null);
+        if (buildLog != null &&
+            (buildLog.getSize() > 262144 || phases.isEmpty())) {
+            throw new BuildException(BuildErrorCode.BUILD_INPUT);
+        }
+        String output =
+            buildLog == null
+                ? null
+                : new String(buildLog.getBytes(), StandardCharsets.UTF_8);
         SpkArtifactDto artifact =
             file == null
                 ? null
@@ -346,6 +405,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             }
             if (changed == 1 && !phases.isEmpty()) {
                 buildTaskMapper.savePhases(id, phases);
+            }
+            if (changed == 1 && output != null) {
+                buildTaskMapper.saveLog(id,
+                    phases.getFirst().attemptId(),
+                    output);
+                buildTaskMapper.pruneLogs(id);
             }
             if (changed == 1 && actualImageId != null) {
                 buildTaskMapper.saveImageEvidence(id,
@@ -372,6 +437,14 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         return buildTaskMapper.listPhases(id);
     }
 
+    @Override
+    public List<BuildAttemptLogDto> logs(String id) {
+        if (buildTaskMapper.findSnapshot(id) == null) {
+            throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
+        }
+        return buildTaskMapper.listLogs(id);
+    }
+
     private List<BuildAttemptPhaseDto> parsePhases(List<String> trace,
         String failureStage,
         boolean success) {
@@ -380,9 +453,14 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         List<String> stages = List.of("claimed",
             "fetch-source",
+            "custom-stage-1",
+            "custom-stage-2",
+            "custom-stage-3",
+            "custom-stage-4",
             "build-spk",
             "check-image",
             "assemble-spk",
+            "validate-spk",
             "read-recipe-digest",
             "upload-spk");
         if (trace.size() > stages.size()) {
@@ -394,7 +472,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         int previous = -1;
         long elapsed = 0;
         for (String item : trace) {
-            if (item == null || !item.matches("[a-z-]{1,24}:[0-9]{1,8}")) {
+            if (item == null || !item.matches("[a-z0-9-]{1,24}:[0-9]{1,8}")) {
                 throw invalidTrace();
             }
             String[] parts = item.split(":", 2);
@@ -462,6 +540,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (changed == 0) {
             throw new BuildException(BuildErrorCode.BUILD_RETRY_CONFLICT);
         }
+        buildTaskMapper.clearAutomaticTask(id);
         return BuildTaskDto.from(task);
     }
 

@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withResourceNotFound;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withTooManyRequests;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -28,6 +29,7 @@ import com.jayway.jsonpath.JsonPath;
 import com.morningtider.spk.ai.entity.AiProviderDo;
 import com.morningtider.spk.ai.mapper.AiProviderMapper;
 import com.morningtider.spk.ai.service.impl.AiProviderServiceImpl;
+import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.auth.entity.AdminAccountDo;
 import com.morningtider.spk.auth.mapper.AdminAccountMapper;
 import com.morningtider.spk.build.service.BuildAutomationService;
@@ -55,6 +57,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.Base64;
@@ -88,6 +91,9 @@ import org.springframework.web.client.RestClient;
         "platform.admin-password=local-test-password",
         "SPK_AI_MASTER_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "platform.repository-base-url=https://spk.example",
+        "platform.private-package-ids=bookorbit-native",
+        "platform.upstream.check-cron=-",
+        "platform.upstream.check-zone=UTC",
         "SPK_EXTERNAL_CATALOG_HOSTS=saved-catalog.example",
         "SPK_EXTERNAL_SOURCE_MASTER_KEY=" +
             "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -110,6 +116,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private PlatformEventService platformEvents;
+
+    @Resource
+    private PackageStore packageStore;
 
     @Resource
     private UpstreamScheduleService upstreamScheduleService;
@@ -525,6 +534,47 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    void keepsRestrictedPackagesOutOfPublicPublishingAndDownloads() throws Exception {
+        byte[] bytes = spk("3.11.0-10095", "bookorbit-native");
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        MvcResult response = mvc
+            .perform(multipart("/api/admin/packages")
+                    .file(new MockMultipartFile("file",
+                            "bookorbit-private.spk",
+                            "application/octet-stream",
+                            bytes))
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.public_release_blocked").value(true))
+            .andReturn();
+        String id = JsonPath.read(response.getResponse().getContentAsString(),
+            "$.data.id");
+        String route = "/api/admin/packages/" + id;
+        try {
+            mvc.perform(authenticatedPost(route + "/approve", session, token)).andExpect(status().isOk());
+            mvc.perform(authenticatedPost(route + "/publish", session, token))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0010018"));
+            jdbcTemplate.update("UPDATE spk_artifacts SET state = 'PUBLISHED' WHERE id = ?",
+                id);
+            mvc.perform(get("/api/public/packages")).andExpect(jsonPath("$.data[?(@.package_id == 'bookorbit-native')]").isEmpty());
+            mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[?(@.package == 'bookorbit-native')]").isEmpty());
+            mvc.perform(get("/downloads/" + id + ".spk")).andExpect(status().isNotFound());
+            mvc.perform(get("/downloads/" + id + "/icon.png")).andExpect(status().isNotFound());
+            mvc.perform(get(route + "/runtime-checks/file").session(session))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(bytes));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_publication_events WHERE artifact_id = ?",
+                id);
+            jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id = ?", id);
+        }
+    }
+
+    @Test
     void verifiesDraftBytesPrivatelyAndRecordsAnOperatorAttestation() throws Exception {
         byte[] spk = spk("14.83-1");
         MockHttpSession session = login();
@@ -602,6 +652,12 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath(listedArtifact + ".description").value(contains("用于群晖验收")))
             .andExpect(jsonPath(listedArtifact + ".sources[0]").value(contains("MANUAL")))
             .andExpect(jsonPath(listedArtifact + ".created_at").isNotEmpty());
+        Path index = directory
+            .resolve("artifacts")
+            .resolve(id + ".spk.dsm-v1.json");
+        assertTrue(Files.isRegularFile(index));
+        FileTime indexTime = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
+        Files.setLastModifiedTime(index, indexTime);
         String compatibility = "/api/admin/packages/" + id + "/compatibility";
         mvc.perform(get(compatibility)).andExpect(status().isUnauthorized());
         mvc.perform(get(compatibility).session(session))
@@ -609,6 +665,15 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.minimumDsm").value("7.0-40000"))
             .andExpect(jsonPath("$.data.maintainer").value("SPK Platform"))
             .andExpect(jsonPath("$.data.description").value("用于群晖验收"));
+        assertEquals(indexTime, Files.getLastModifiedTime(index));
+        Files.writeString(index, "broken");
+        mvc.perform(get("/api/admin/packages").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath(listedArtifact + ".description").value(contains("用于群晖验收")));
+        assertTrue(objectMapper
+                .readTree(index.toFile())
+                .path("iconAvailable")
+                .asBoolean());
         String category = "/api/admin/packages/" + id + "/category";
         mvc.perform(put(category)
                 .session(session)
@@ -692,16 +757,22 @@ class DsmPublishingFlowTest {
         mvc.perform(dsmQuery().param("language", "jpn"))
             .andExpect(jsonPath("$.packages[0].dname").value("Acceptance"))
             .andExpect(jsonPath("$.packages[0].desc").value("Install verification"));
+        mvc.perform(post("/repository")
+                .servletPath("/repository")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .formField("unique", "synology_geminilake_920+")
+                .formField("arch", "geminilake")
+                .formField("major", "7")
+                .formField("minor", "4")
+                .formField("build", "90080"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.packages[0].version").value("1.0-1"));
         mvc.perform(dsmQuery())
             .andExpect(jsonPath("$.packages[0].maintainer").value("SPK Platform"))
             .andExpect(jsonPath("$.packages[0].changelog").value("Updated &lt;metadata&gt;"))
             .andExpect(jsonPath("$.packages[0].qinst").value(true))
             .andExpect(jsonPath("$.packages[0].start").value(false))
             .andExpect(jsonPath("$.packages[0].silent_upgrade").value(false));
-        Path index = directory
-            .resolve("artifacts")
-            .resolve(id + ".spk.dsm-v1.json");
-        assertTrue(Files.isRegularFile(index));
         ObjectNode oldIndex = (ObjectNode) objectMapper.readTree(index.toFile());
         oldIndex.remove("iconAvailable");
         objectMapper.writeValue(index.toFile(), oldIndex);
@@ -744,7 +815,29 @@ class DsmPublishingFlowTest {
         mvc.perform(authenticatedPost(updatePath + "/approve", session, writeToken)).andExpect(status().isOk());
         mvc.perform(authenticatedPost(updatePath + "/publish", session, writeToken)).andExpect(status().isOk());
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-98"));
-        mvc.perform(authenticatedPost(updatePath + "/unlist", session, writeToken)).andExpect(status().isOk());
+        String offer = "/api/admin/repository/ds920-plus/demo/offered-version";
+        mvc.perform(get(offer)).andExpect(status().isUnauthorized());
+        mvc.perform(get(offer).session(session))
+            .andExpect(jsonPath("$.data.configured").value(true))
+            .andExpect(jsonPath("$.data.version").value("1.0-98"));
+        mvc.perform(authenticatedPost(adminArtifact + "/unlist", session, writeToken)).andExpect(status().isOk());
+        String rollback = "/api/admin/repository/ds920-plus/demo/rollback";
+        mvc.perform(authenticatedPost(rollback, session, writeToken)
+                .param("artifactId", id)
+                .param("expectedVersion", "1.0-97"))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010019"));
+        mvc.perform(get(offer).session(session)).andExpect(jsonPath("$.data.automaticPublicationPaused").value(false));
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-98"));
+        mvc.perform(authenticatedPost(rollback, session, writeToken)
+                .param("artifactId", id)
+                .param("expectedVersion", "1.0-98"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.version").value("1.0-1"))
+            .andExpect(jsonPath("$.data.automaticPublicationPaused").value(true));
+        mvc.perform(get(offer).session(session))
+            .andExpect(jsonPath("$.data.version").value("1.0-1"))
+            .andExpect(jsonPath("$.data.automaticPublicationPaused").value(true));
         mvc.perform(dsmQuery())
             .andExpect(jsonPath("$.packages[0].version").value("1.0-1"))
             .andExpect(jsonPath("$.packages[0].link").value("https://spk.example" + download));
@@ -752,6 +845,38 @@ class DsmPublishingFlowTest {
         mvc.perform(get(download))
             .andExpect(status().isOk())
             .andExpect(content().bytes(spk));
+
+        jdbcTemplate.update("UPDATE spk_artifacts SET state='APPROVED' WHERE id=?",
+            updateId);
+        String digest = jdbcTemplate.queryForObject("SELECT sha256 FROM spk_artifacts WHERE id=?",
+            String.class,
+            updateId);
+        mvc.perform(authenticatedPost(updatePath + "/runtime-checks",
+                session,
+                writeToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"sha256":"%s","firmware":"7.4-90080","result":"PASSED","notes":"回退暂停流程测试"}
+                    """.formatted(digest))).andExpect(status().isOk());
+        assertFalse(packageStore.publishVerified(updateId,
+                "7.4-90080",
+                "upstream-build-sync"));
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-1"));
+        String resume =
+            "/api/admin/repository/ds920-plus/demo/resume-auto-publication";
+        mvc.perform(post(resume)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())).andExpect(status().isUnauthorized());
+        mvc.perform(post(resume).session(session)).andExpect(status().isForbidden());
+        assertTrue(packageStore.automaticPublicationPaused("demo"));
+        mvc.perform(authenticatedPost(resume, session, writeToken))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.automaticPublicationPaused").value(false));
+        assertTrue(packageStore.publishVerified(updateId,
+                "7.4-90080",
+                "upstream-build-sync"));
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-98"));
+        mvc.perform(authenticatedPost(updatePath + "/unlist", session, writeToken)).andExpect(status().isOk());
 
         mvc.perform(post(adminArtifact + "/unlist")
                 .session(session)
@@ -787,7 +912,7 @@ class DsmPublishingFlowTest {
         mvc.perform(get(history)).andExpect(status().isUnauthorized());
         mvc.perform(get(history).session(session))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.length()").value(5))
+            .andExpect(jsonPath("$.data.length()").value(7))
             .andExpect(jsonPath("$.data[0].newState").value("WITHDRAWN"))
             .andExpect(jsonPath("$.data[1].actor").value("admin"));
         assertEquals("admin",
@@ -804,7 +929,13 @@ class DsmPublishingFlowTest {
     void savesAndUpdatesProjectConfigurationForAuthenticatedAdministrator() throws Exception {
         String path = "/api/admin/upstream/projects";
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path + "/schedule-status")).andExpect(status().isUnauthorized());
         MockHttpSession session = login();
+        mvc.perform(get(path + "/schedule-status").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.enabled").value(false))
+            .andExpect(jsonPath("$.data.cron").doesNotExist())
+            .andExpect(jsonPath("$.data.zone").value("UTC"));
         Cookie token = csrfCookie();
         mvc.perform(post(path + "/missing/candidate")
                 .session(session)
@@ -814,7 +945,7 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.errorCode").value("0030006"));
         String original = """
         {"name":"BookOrbit","repository":"https://github.com/MorningTider/bookorbit",
-        "source":"FALLBACK","refName":"v1","fallbackBranch":"codex/bookorbit-custom"}
+        "source":"FALLBACK","refName":"v1","fallbackBranch":"codex/bookorbit-custom","releaseAssetSuffix":".spk"}
         """;
         MockHttpServletResponse created = mvc
             .perform(post(path)
@@ -825,6 +956,8 @@ class DsmPublishingFlowTest {
                     .content(original))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.fallbackBranch").value("codex/bookorbit-custom"))
+            .andExpect(jsonPath("$.data.releaseAssetSuffix").value(".spk"))
+            .andExpect(jsonPath("$.data.deploymentPolicy").value("NATIVE_PREFERRED"))
             .andReturn()
             .getResponse();
         String id = objectMapper
@@ -842,6 +975,9 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.intervalMinutes").value(30));
         assertTrue(upstreamScheduleService.claim(id, 1000));
+        mvc.perform(get(schedule).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.nextCheckAt").value(1801000));
         assertFalse(upstreamScheduleService.claim(id, 1800999));
         assertTrue(upstreamScheduleService.claim(id, 1801000));
         mvc.perform(put(schedule)
@@ -858,15 +994,18 @@ class DsmPublishingFlowTest {
         checkSavedCandidate(path + "/" + id + "/candidate", session);
         enqueueBuild(id, session, token);
         saveAndApprovePipeline(id, session, token);
-        String updated = original.replace("FALLBACK", "RELEASE");
+        ObjectNode updated = (ObjectNode) objectMapper.readTree(original);
+        updated.put("source", "RELEASE");
+        updated.put("deploymentPolicy", "NATIVE_ONLY");
         mvc.perform(put(path + "/" + id)
                 .session(session)
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue())
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(updated))
+                .content(updated.toString()))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.refName").value(""));
+            .andExpect(jsonPath("$.data.refName").value(""))
+            .andExpect(jsonPath("$.data.deploymentPolicy").value("NATIVE_ONLY"));
         mvc.perform(get(path + "/" + id + "/candidate").session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data").isEmpty());
@@ -875,6 +1014,24 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data[0].id").value(id))
             .andExpect(jsonPath("$.data[0].source").value("RELEASE"));
         importSavedAsset(path + "/" + id + "/import", session);
+        updated.put("includePrereleases", true);
+        updated.put("releaseTagPrefix", "server-");
+        mvc.perform(put(path + "/" + id)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(updated.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.includePrereleases").value(true))
+            .andExpect(jsonPath("$.data.releaseTagPrefix").value("server-"));
+        mvc.perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].includePrereleases").value(true))
+            .andExpect(jsonPath("$.data[0].releaseTagPrefix").value("server-"));
+        mvc.perform(get(path + "/" + id + "/candidate").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isEmpty());
     }
 
     private void verifiesDefaultVersionRetryConflict(String task,
@@ -936,6 +1093,12 @@ class DsmPublishingFlowTest {
          "artifactPath":"dist","packageInfo":"package=\\\"demo\\\"\\nversion=\\\"1.0-1\\\"\\narch=\\\"geminilake\\\"\\nos_min_ver=\\\"7.0-40000\\\"\\ndescription=\\\"Fixture\\\"\\nmaintainer=\\\"Acceptance\\\"","serviceScript":"#!/bin/sh","preUpgrade":"#!/bin/sh\\nexit 0"}
         """.formatted("a".repeat(64));
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(request.replace("{\"template\"",
+                        "{\"schemaVersion\":999,\"template\"")))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040009"));
         mvc.perform(post(path)
                 .session(session)
                 .cookie(token)
@@ -961,6 +1124,7 @@ class DsmPublishingFlowTest {
                     .content(request))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.approvedBy").isEmpty())
+            .andExpect(jsonPath("$.data.schemaVersion").value(1))
             .andReturn();
         String revision = JsonPath.read(created.getResponse().getContentAsString(),
             "$.data.id");
@@ -1028,6 +1192,7 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.task.pipelineRevisionId").value(revision))
             .andExpect(jsonPath("$.data.pipeline.id").value(revision))
+            .andExpect(jsonPath("$.data.pipeline.schemaVersion").value(1))
             .andExpect(jsonPath("$.data.pipeline.artifactPath").value("dist"))
             .andExpect(jsonPath("$.data.pipeline.preUpgrade").value("#!/bin/sh\nexit 0"))
             .andExpect(jsonPath("$.data.packageVersion").value("1.0-2"))
@@ -1062,6 +1227,7 @@ class DsmPublishingFlowTest {
             .andReturn();
         String artifactId = JsonPath.read(finished.getResponse().getContentAsString(),
             "$.data.artifactId");
+        assertArtifactListMetadata(session, artifactId, "BUILD");
         mvc.perform(get("/api/admin/builds/artifacts/" + artifactId).session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].pipelineRevisionId").value(revision))
@@ -1071,6 +1237,27 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data[0].id").value(revision))
             .andExpect(jsonPath("$.data[0].template").value("python"))
             .andExpect(jsonPath("$.data[0].approvedBy").value("admin"));
+
+        ObjectNode staged = (ObjectNode) objectMapper.readTree(request);
+        staged.put("schemaVersion", 2);
+        ObjectNode stage = staged.putArray("stages").addObject();
+        stage.put("name", "准备 Maven 依赖");
+        stage.put("image", "sha256:" + "a".repeat(64));
+        stage.put("workDirectory", ".");
+        stage.put("artifactPath", "prepared");
+        stage.put("command", "mkdir -p prepared");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(staged.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.stages[0].name").value("准备 Maven 依赖"));
+
+        stage.put("name", "准备\n伪造日志");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(staged.toString()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040009"));
     }
 
     private void enqueueBuild(String projectId,
@@ -1191,6 +1378,10 @@ class DsmPublishingFlowTest {
                             "build.spk",
                             "application/octet-stream",
                             spk("9.0-1")))
+                    .file(new MockMultipartFile("buildLog",
+                            "build.log",
+                            "text/plain",
+                            "fixture build output\n".getBytes(StandardCharsets.UTF_8)))
                     .param("leaseId", leaseId)
                     .param("recipeSha256", recipeDigest)
                     .param("actualImageId", image)
@@ -1199,6 +1390,8 @@ class DsmPublishingFlowTest {
                         "claimed:0",
                         "fetch-source:3",
                         "build-spk:50",
+                        "assemble-spk:85",
+                        "validate-spk:100",
                         "upload-spk:110")
                     .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
@@ -1212,14 +1405,27 @@ class DsmPublishingFlowTest {
                 .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isConflict());
         String tracePath = path + "/" + firstId + "/phases";
         mvc.perform(get(tracePath)).andExpect(status().isUnauthorized());
-        mvc.perform(get(tracePath).session(session))
+        MvcResult trace = mvc
+            .perform(get(tracePath).session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[*].stage").value(contains("claimed",
                         "fetch-source",
                         "build-spk",
+                        "assemble-spk",
+                        "validate-spk",
                         "upload-spk")))
-            .andExpect(jsonPath("$.data[3].elapsedMillis").value(110))
-            .andExpect(jsonPath("$.data[0].leaseId").doesNotExist());
+            .andExpect(jsonPath("$.data[5].elapsedMillis").value(110))
+            .andExpect(jsonPath("$.data[0].leaseId").doesNotExist())
+            .andReturn();
+        String attemptId = JsonPath.read(trace.getResponse().getContentAsString(),
+            "$.data[0].attemptId");
+        String logsPath = path + "/" + firstId + "/logs";
+        mvc.perform(get(logsPath)).andExpect(status().isUnauthorized());
+        mvc.perform(get(logsPath).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(1))
+            .andExpect(jsonPath("$.data[0].attemptId").value(attemptId))
+            .andExpect(jsonPath("$.data[0].output").value("fixture build output\n"));
         String origins = path + "/artifacts/" + artifactId;
         mvc.perform(get(origins)).andExpect(status().isUnauthorized());
         mvc.perform(get(origins).session(session))
@@ -1573,6 +1779,9 @@ class DsmPublishingFlowTest {
             .readTree(imported.getResponse().getContentAsString())
             .path("data");
         mvc.perform(upload).andExpect(jsonPath("$.data.id").value(artifact.path("id").asText()));
+        assertArtifactListMetadata(session,
+            artifact.path("id").asText(),
+            "EXTERNAL");
         String sourcesPath =
             "/api/admin/sources/artifacts/" + artifact.path("id").asText();
         mvc.perform(get(sourcesPath)).andExpect(status().isUnauthorized());
@@ -1790,9 +1999,10 @@ class DsmPublishingFlowTest {
         MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder).build();
         upstream
             .expect(requestTo(api + "/releases/latest"))
-            .andRespond(withSuccess("{\"tag_name\":\"v2\"}", MediaType.APPLICATION_JSON));
+            .andRespond(withSuccess("{\"tag_name\":\"v2.0.0\"}",
+                    MediaType.APPLICATION_JSON));
         upstream
-            .expect(requestTo(api + "/git/ref/tags/v2"))
+            .expect(requestTo(api + "/git/ref/tags/v2.0.0"))
             .andRespond(withSuccess("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
                         sha +
                         "\"}}",
@@ -1802,9 +2012,10 @@ class DsmPublishingFlowTest {
             .andRespond(withTooManyRequests().header("Retry-After", "0"));
         upstream
             .expect(requestTo(api + "/releases/latest"))
-            .andRespond(withSuccess("{\"tag_name\":\"v2\"}", MediaType.APPLICATION_JSON));
+            .andRespond(withSuccess("{\"tag_name\":\"v2.0.0\"}",
+                    MediaType.APPLICATION_JSON));
         upstream
-            .expect(requestTo(api + "/git/ref/tags/v2"))
+            .expect(requestTo(api + "/git/ref/tags/v2.0.0"))
             .andRespond(withSuccess("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
                         sha +
                         "\"}}",
@@ -1814,17 +2025,57 @@ class DsmPublishingFlowTest {
         for (int check = 0; check < 2; check++) {
             upstream
                 .expect(requestTo(api + "/releases/latest"))
-                .andRespond(withSuccess("{\"tag_name\":\"v2\"}",
+                .andRespond(withSuccess("{\"tag_name\":\"v2.0.0\"}",
                         MediaType.APPLICATION_JSON));
-            upstream.expect(requestTo(api + "/git/ref/tags/v2")).andRespond(withSuccess("""
+            upstream.expect(requestTo(api + "/git/ref/tags/v2.0.0")).andRespond(withSuccess("""
                     {"object":{"type":"commit","sha":"%s"}}
                     """.formatted(movedTagSha),
                     MediaType.APPLICATION_JSON));
         }
         upstream
             .expect(requestTo(api + "/releases/latest"))
-            .andRespond(withSuccess("{\"tag_name\":\"v2\"}", MediaType.APPLICATION_JSON));
-        upstream.expect(requestTo(api + "/git/ref/tags/v2")).andRespond(withSuccess("""
+            .andRespond(withSuccess("{\"tag_name\":\"v2.0.0\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(api + "/git/ref/tags/v2.0.0")).andRespond(withSuccess("""
+                {"object":{"type":"commit","sha":"%s"}}
+                """.formatted(sha),
+                MediaType.APPLICATION_JSON));
+
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withResourceNotFound());
+        upstream
+            .expect(requestTo(api))
+            .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(api + "/git/ref/tags/v1"))
+            .andRespond(withResourceNotFound());
+        upstream
+            .expect(requestTo(api + "/git/ref/heads/codex%2Fbookorbit-custom"))
+            .andRespond(withResourceNotFound());
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess("{\"tag_name\":\"v2.0.0\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(api + "/git/ref/tags/v2.0.0")).andRespond(withSuccess("""
+                {"object":{"type":"commit","sha":"%s"}}
+                """.formatted(sha),
+                MediaType.APPLICATION_JSON));
+
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess("{\"tag_name\":\"v1.9.0\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(api + "/git/ref/tags/v1.9.0")).andRespond(withSuccess("""
+                {"object":{"type":"commit","sha":"%s"}}
+                """.formatted(movedTagSha),
+                MediaType.APPLICATION_JSON));
+
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess("{\"tag_name\":\"v2.0.0\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(api + "/git/ref/tags/v2.0.0")).andRespond(withSuccess("""
                 {"object":{"type":"commit","sha":"%s"}}
                 """.formatted(sha),
                 MediaType.APPLICATION_JSON));
@@ -1927,6 +2178,46 @@ class DsmPublishingFlowTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.change").value("COMMIT_CHANGED"))
                 .andExpect(jsonPath("$.data.commitSha").value(sha));
+            jdbcTemplate.update("UPDATE spk_build_automation SET enabled = TRUE WHERE project_id = ?",
+                projectId);
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.change").value("NO_CANDIDATE"));
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.change").value("FIRST_SEEN"))
+                .andExpect(jsonPath("$.data.commitSha").value(sha));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT enabled FROM spk_build_automation WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_build_automation_runs WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            jdbcTemplate.update("UPDATE spk_build_automation SET enabled = TRUE WHERE project_id = ?",
+                projectId);
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.ref").value("v1.9.0"))
+                .andExpect(jsonPath("$.data.change").value("VERSION_DECREASED"));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT enabled FROM spk_build_automation WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_build_automation_runs WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            mvc.perform(get(events).session(session).param("category", "UPSTREAM")).andExpect(jsonPath("$.data[?(@.outcome == 'VERSION_DECREASED')]").isNotEmpty());
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.change").value("REFERENCE_CHANGED"))
+                .andExpect(jsonPath("$.data.commitSha").value(sha));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT enabled FROM spk_build_automation WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
             upstream.verify();
         } finally {
             ReflectionTestUtils.setField(github, "client", original);
@@ -1943,7 +2234,9 @@ class DsmPublishingFlowTest {
         String api = "https://api.github.com/repos/MorningTider/bookorbit";
         String release = """
         {"tag_name":"v2","assets":[{"name":"demo.spk","size":%d,"digest":"%s",
-        "browser_download_url":"https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk"}]}
+        "browser_download_url":"https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk"},
+        {"name":"readme.zip","size":128,
+        "browser_download_url":"https://github.com/MorningTider/bookorbit/releases/download/v2/readme.zip"}]}
         """.formatted(bytes.length, digest);
         RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
         MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder)
@@ -1958,6 +2251,16 @@ class DsmPublishingFlowTest {
                         commit +
                         "\"}}",
                     MediaType.APPLICATION_JSON));
+
+        String replacement = "sha256:" + "d".repeat(64);
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess(release.replace(digest, replacement),
+                    MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(api + "/git/ref/tags/v2")).andRespond(withSuccess("""
+                {"object":{"type":"commit","sha":"%s"}}
+                """.formatted(commit),
+                MediaType.APPLICATION_JSON));
 
         Object originalClient = ReflectionTestUtils.getField(github, "client");
         Object originalDownloader = ReflectionTestUtils.getField(assetImports,
@@ -2006,6 +2309,30 @@ class DsmPublishingFlowTest {
                 imported.getSha256());
             assertEquals("https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk",
                 imported.getDownloadUrl());
+            String candidatePath = path.replaceFirst("/import$", "/candidate");
+            String projectId = path.split("/")[5];
+            jdbcTemplate.update("UPDATE spk_build_automation SET enabled = TRUE WHERE project_id = ?",
+                projectId);
+            mvc.perform(post(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(requestBody))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0030009"));
+            mvc.perform(get(candidatePath).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.assets.length()").value(1))
+                .andExpect(jsonPath("$.data.assets[0].name").value("demo.spk"))
+                .andExpect(jsonPath("$.data.assets[0].digest").value(replacement));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT enabled FROM spk_build_automation WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
+            mvc.perform(get("/api/admin/platform/events")
+                    .session(session)
+                    .param("category", "UPSTREAM")).andExpect(jsonPath("$.data[?(@.outcome == 'RELEASE_ASSETS_CHANGED')]").isNotEmpty());
             upstream.verify();
         } finally {
             ReflectionTestUtils.setField(github, "client", originalClient);
@@ -2052,11 +2379,27 @@ class DsmPublishingFlowTest {
             .param("package_update_channel", "beta");
     }
 
+    private void assertArtifactListMetadata(MockHttpSession session,
+        String artifactId,
+        String source) throws Exception {
+        String row = "$.data[?(@.id == '" + artifactId + "')]";
+        mvc.perform(get("/api/admin/packages").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath(row + ".sources[0]").value(contains(source)))
+            .andExpect(jsonPath(row + ".maintainer").value(contains("SPK Platform")))
+            .andExpect(jsonPath(row + ".description").value(contains("用于群晖验收")))
+            .andExpect(jsonPath(row + ".created_at").isNotEmpty());
+    }
+
     private byte[] spk(String version) throws IOException {
+        return spk(version, "demo");
+    }
+
+    private byte[] spk(String version, String packageId) throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(output)) {
             byte[] info = """
-            package="demo"
+            package="%s"
             version="%s"
             arch="geminilake"
             os_min_ver="7.0-40000"
@@ -2069,7 +2412,7 @@ class DsmPublishingFlowTest {
             qinst="yes"
             startable="no"
             """
-                .formatted(version)
+                .formatted(packageId, version)
                 .getBytes(StandardCharsets.UTF_8);
             entry(tar, "INFO", info);
             entry(tar, "PACKAGE_ICON.PNG", ICON);

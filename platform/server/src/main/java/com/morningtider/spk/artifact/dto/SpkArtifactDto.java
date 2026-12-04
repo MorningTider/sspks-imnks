@@ -64,6 +64,7 @@ public class SpkArtifactDto {
     private String maintainer;
     private String description;
     private List<String> sources;
+    private boolean publicReleaseBlocked;
 
     /**
      * 将数据记录转换为业务层传输对象。

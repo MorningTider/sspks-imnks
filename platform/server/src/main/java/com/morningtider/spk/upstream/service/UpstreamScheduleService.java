@@ -5,12 +5,14 @@ package com.morningtider.spk.upstream.service;
  */
 public interface UpstreamScheduleService {
     /**
-     * 获取项目单独配置的检测间隔。
+     * 获取项目单独配置的检测间隔和下次可检测时间。
      *
      * @param id 项目标识
-     * @return 分钟数，零表示跟随平台
+     * @return 当前检测周期及到期时间
      */
-    int interval(String id);
+    Schedule schedule(String id);
+
+    record Schedule(int intervalMinutes, Long nextCheckAt) {}
 
     /**
      * 设置项目检测周期。

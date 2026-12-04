@@ -7,4 +7,6 @@ public record BuildAutomationDto(boolean enabled,
     String pipelineRevisionId,
     String versionBase,
     long nextRevision,
-    String publishFirmware) {}
+    String publishFirmware,
+    Boolean buildFirstCandidate,
+    Boolean keepLatestQueued) {}

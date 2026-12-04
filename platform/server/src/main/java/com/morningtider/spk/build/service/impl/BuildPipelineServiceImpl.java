@@ -3,11 +3,13 @@ package com.morningtider.spk.build.service.impl;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
+import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.service.BuildPipelineService;
+import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
 import jakarta.annotation.Resource;
 import java.util.Arrays;
 import java.util.List;
@@ -23,31 +25,43 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class BuildPipelineServiceImpl implements BuildPipelineService {
 
+    private static final int TEMPLATE_SCHEMA_VERSION = 1;
+    private static final int CUSTOM_STAGE_SCHEMA_VERSION = 2;
     private static final Set<String> TEMPLATES = Set.of("maven",
         "npm",
         "pnpm",
-        "python");
+        "python",
+        "compose");
 
     @Resource
     private BuildPipelineMapper mapper;
 
+    @Resource
+    private UpstreamProjectMapper projects;
+
     @Transactional
     @Override
     public BuildPipelineDto create(String projectId, BuildPipelineDto request) {
-        if (request.template() == null ||
+        List<BuildPipelineStageDto> stages = request.stages();
+        int schemaVersion = stages.isEmpty()
+            ? TEMPLATE_SCHEMA_VERSION
+            : CUSTOM_STAGE_SCHEMA_VERSION;
+        if ((request.schemaVersion() != null &&
+                request.schemaVersion() != schemaVersion) ||
+            request.template() == null ||
             !TEMPLATES.contains(request.template()) ||
-            request.image() == null ||
-            request.image().length() > 512 ||
-            !request
-                .image()
-                .matches("([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}") ||
+            !validImage(request.image()) ||
             !validPath(request.workDirectory()) ||
             !validPath(request.artifactPath()) ||
             !validText(request.packageInfo()) ||
             !validText(request.serviceScript())) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
-        validateMetadata(request.packageInfo(), request.serviceScript());
+        validateStages(stages);
+        validateCompose(projectId,
+            request.template(),
+            request.artifactPath(),
+            validateMetadata(request.packageInfo(), request.serviceScript()));
         validateUpgradeScript(request.preUpgrade());
         validateUpgradeScript(request.postUpgrade());
         BuildPipelineDo revision = new BuildPipelineDo(UUID.randomUUID().toString(),
@@ -60,14 +74,19 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             request.serviceScript(),
             null,
             request.preUpgrade(),
-            request.postUpgrade());
+            request.postUpgrade(),
+            schemaVersion);
         if (mapper.insertRevision(revision) != 1) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
+        }
+        mapper.insertSchemaVersion(revision);
+        for (int position = 0; position < stages.size(); position++) {
+            mapper.insertStage(revision.id(), position, stages.get(position));
         }
         if (revision.preUpgrade() != null || revision.postUpgrade() != null) {
             mapper.insertUpgradeHooks(revision);
         }
-        return BuildPipelineDto.from(revision);
+        return BuildPipelineDto.from(revision, stages);
     }
 
     @Override
@@ -75,7 +94,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         return mapper
             .findRevisions(projectId)
             .stream()
-            .map(BuildPipelineDto::from)
+            .map(this::toDto)
             .toList();
     }
 
@@ -86,14 +105,65 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         if (revision == null) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
         }
-        validateMetadata(revision.packageInfo(), revision.serviceScript());
+        validateCompose(projectId,
+            revision.template(),
+            revision.artifactPath(),
+            validateMetadata(revision.packageInfo(), revision.serviceScript()));
         validateUpgradeScript(revision.preUpgrade());
         validateUpgradeScript(revision.postUpgrade());
+        validateStages(mapper.findStages(id));
         mapper.approve(projectId, id, actor);
-        return BuildPipelineDto.from(mapper.findRevision(projectId, id));
+        return toDto(mapper.findRevision(projectId, id));
     }
 
-    private void validateMetadata(String packageInfo, String serviceScript) {
+    private BuildPipelineDto toDto(BuildPipelineDo revision) {
+        return BuildPipelineDto.from(revision,
+            mapper.findStages(revision.id()));
+    }
+
+    private void validateStages(List<BuildPipelineStageDto> stages) {
+        if (stages.size() > 4) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+        }
+        for (BuildPipelineStageDto stage : stages) {
+            if (stage == null ||
+                stage.name() == null ||
+                stage.name().isBlank() ||
+                stage.name().length() > 40 ||
+                !stage.name().matches("[\\p{L}\\p{M}\\p{N} _-]+") ||
+                !validImage(stage.image()) ||
+                !validPath(stage.workDirectory()) ||
+                !validPath(stage.artifactPath()) ||
+                !validText(stage.command()) ||
+                stage.command().indexOf('\r') >= 0) {
+                throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+            }
+        }
+    }
+
+    private boolean validImage(String image) {
+        return (image != null &&
+            image.length() <= 512 &&
+            image.matches("([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}"));
+    }
+
+    private void validateCompose(String project,
+        String template,
+        String artifact,
+        Map<String, String> info) {
+        if (!"compose".equals(template)) {
+            return;
+        }
+        if (!"CONTAINER_ALLOWED".equals(projects.deploymentPolicy(project)) ||
+            !artifact.matches("(?:.*/)?(?:docker-)?compose[.]ya?ml") ||
+            !Arrays.stream(info.getOrDefault("install_dep_packages", "").split("\\s*:\\s*")).anyMatch(dependency ->
+                dependency.equals("ContainerManager>=1432"))) {
+            throw new BuildException(BuildErrorCode.BUILD_COMPOSE_CONFIGURATION_REQUIRED);
+        }
+    }
+
+    private Map<String, String> validateMetadata(String packageInfo,
+        String serviceScript) {
         Map<String, String> info;
         try {
             info = SpkInspector.inspectInfo(packageInfo);
@@ -109,6 +179,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         if (!serviceScript.startsWith("#!/") || serviceScript.indexOf('\r') >= 0) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
+        return info;
     }
 
     private void validateUpgradeScript(String script) {

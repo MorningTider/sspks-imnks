@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.vo;
 
 import com.morningtider.spk.build.dto.BuildPipelineDto;
+import java.util.List;
 
 /**
  * 平台保存的流水线修订及审批状态。
@@ -15,7 +16,9 @@ public record BuildPipelineVo(String id,
     String serviceScript,
     String approvedBy,
     String preUpgrade,
-    String postUpgrade) {
+    String postUpgrade,
+    Integer schemaVersion,
+    List<BuildPipelineStageVo> stages) {
     /**
      * 转换流水线修订。
      *
@@ -33,6 +36,17 @@ public record BuildPipelineVo(String id,
             revision.serviceScript(),
             revision.approvedBy(),
             revision.preUpgrade(),
-            revision.postUpgrade());
+            revision.postUpgrade(),
+            revision.schemaVersion(),
+            revision
+                .stages()
+                .stream()
+                .map(stage ->
+                    new BuildPipelineStageVo(stage.name(),
+                        stage.image(),
+                        stage.workDirectory(),
+                        stage.command(),
+                        stage.artifactPath()))
+                .toList());
     }
 }

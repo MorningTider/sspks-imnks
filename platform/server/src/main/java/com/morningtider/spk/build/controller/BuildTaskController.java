@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.controller;
 
 import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.build.vo.BuildAttemptLogVo;
 import com.morningtider.spk.build.vo.BuildAttemptPhaseVo;
 import com.morningtider.spk.build.vo.BuildTaskRequest;
 import com.morningtider.spk.build.vo.BuildTaskVo;
@@ -104,6 +105,22 @@ public class BuildTaskController {
                         phase.stage(),
                         phase.elapsedMillis(),
                         phase.finishedAt()))
+                .toList());
+    }
+
+    /**
+     * 查询指定构建任务最近的执行输出。
+     *
+     * @param id 任务标识
+     * @return 按尝试区分的输出文本
+     */
+    @GetMapping("/{id}/logs")
+    public Result<List<BuildAttemptLogVo>> logs(@PathVariable String id) {
+        return ResultUtils.success(buildTaskService
+                .logs(id)
+                .stream()
+                .map(log ->
+                    new BuildAttemptLogVo(log.attemptId(), log.output()))
                 .toList());
     }
 }

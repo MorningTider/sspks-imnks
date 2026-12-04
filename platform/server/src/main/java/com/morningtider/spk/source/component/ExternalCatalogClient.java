@@ -8,7 +8,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URI;
+import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -38,6 +41,34 @@ public class ExternalCatalogClient {
 
     @Value("${SPK_EXTERNAL_PACKAGE_HOSTS:}")
     private String packageHosts;
+
+    private Proxy proxy;
+
+    @Value("${SPK_EXTERNAL_HTTPS_PROXY:}")
+    void configureProxy(String address) {
+        if (address.isBlank()) {
+            return;
+        }
+        String message = "SPK_EXTERNAL_HTTPS_PROXY 必须为 http://主机:端口";
+        URI uri;
+        try {
+            uri = URI.create(address);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException(message);
+        }
+        if (!"http".equals(uri.getScheme()) ||
+            uri.getHost() == null ||
+            uri.getPort() < 1 ||
+            uri.getPort() > 65535 ||
+            uri.getRawUserInfo() != null ||
+            uri.getRawQuery() != null ||
+            uri.getRawFragment() != null ||
+            !uri.getRawPath().isEmpty()) {
+            throw new IllegalArgumentException(message);
+        }
+        proxy = new Proxy(Proxy.Type.HTTP,
+            InetSocketAddress.createUnresolved(uri.getHost(), uri.getPort()));
+    }
 
     /**
      * 获取目录快照，限制响应大小、读取时间和访问主机。
@@ -146,9 +177,8 @@ public class ExternalCatalogClient {
     }
 
     HttpURLConnection connect(URI uri, String mediaType) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) uri
-            .toURL()
-            .openConnection();
+        URL url = uri.toURL();
+        HttpURLConnection connection = (HttpURLConnection) (proxy == null ? url.openConnection() : url.openConnection(proxy));
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(4000);
         connection.setReadTimeout(4000);
