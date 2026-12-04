@@ -172,6 +172,11 @@
 - MoviePilot v3.1.0 固定提交为 `0a7368bce8d28f60ee795b38da0ac7a844c7e085`。源码中的 Dockerfile 在 `docker/`，该版本未携带 Compose 清单。平台 v5 先运行 Shell 生成独立验收清单，再由 Compose 步骤引用归档，使用官方 `linux/amd64` 镜像摘要 `sha256:7bb7c68783699995e76b6408555a8e8864f29adb221e834941c0efbb893cbca6`。 [上游发布版本](https://github.com/jxxghp/MoviePilot/releases/tag/v3.1.0) · [官方镜像摘要](https://github.com/jxxghp/MoviePilot/pkgs/container/moviepilot)
 - 使用本地临时平台的管理员接口完成固定提交检测、审批、队列、构建和组包，构建日志及阶段可读。独立供源提供两版 `SpkMoviePilotComposeAcceptance`，完整下载与 MD5、SHA-256、ETag 和 HTTP 206 均通过。1.0-1 SHA-256 为 `5d3c7af037ee788199c97ef1369aa1d09e0b8a92501e9c32a397859efa894cda`，1.0-2 为 `d7fa04a4d5ccd245b25119d00095311c1d5b664448e6394d251901531a9410c2`。下架 1.0-2 后目录重新提供 1.0-1。平台 Worker 使用已准备的本地 Git 镜像读取固定提交；本机 Git 分析进程直连上游 HTTPS 超时。源码结构另由固定提交的 Git 树核对。DS920+ 实机尚未安装这两版验收包。
 
+- 固定的 MoviePilot `linux/amd64` 镜像在本机断网容器中两次启动，并通过 HTTP 读取 MoviePilot 前端。停止并重建容器后使用同一临时配置卷，验证卷内标记保留。
+- 腾讯云测试服务已部署构建版本 `563f49ccaabf`。65 项后端测试通过，平台健康、前端入口、Worker 定时器和 v5 能力核对通过，账号、项目、构建及套件记录数量保持一致。
+- 在新版本上用模拟 HTTPS 模型运行 Maven、npm、Python 和 MoviePilot 四个固定样例。MoviePilot 使用原始固定提交的本地 HTTPS Git 镜像，静态分析识别到 `docker/Dockerfile`。四项建议契约均通过，输入和输出用量均记录为模拟的 80／20 token；模型调用记录耗时分别为 134、6、4、5 毫秒。一次畸形响应被拒绝并记录失败，不产生配方或构建。四项候选均保留人工审批，真实模型成功率与费用待用已配置的服务测量。
+- 在与当前 BookOrbit 工作区隔离的固定 Tag 检出中复验 r10095 的 `--plan`。源码及私用载荷身份校验通过；正式分发计划仍被上游发行清单的公开就绪条件拒绝，未产生构建产物。
+
 ### DS920+ 待验收包校验值
 
 三种原生模板使用腾讯云独立模板验收源已入库的六份 SPK，已逐份核对文件和 SQLite 中的 SHA-256。Compose 使用 DSM 专用的两份本地 SPK，要求 DSM 7.4-90080 或更高及 ContainerManager 构建 1432 或更高。实机结果见上方各项记录。
