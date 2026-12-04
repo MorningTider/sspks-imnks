@@ -3,6 +3,7 @@ package com.morningtider.spk.artifact.controller;
 import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkDownloadService;
+import com.morningtider.spk.artifact.vo.SpkArtifactPageVo;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.artifact.vo.SpkCompatibilityVo;
 import com.morningtider.spk.artifact.vo.SpkDownloadStatisticsVo;
@@ -139,6 +140,37 @@ public class SpkArtifactAdminController {
             .map(SpkArtifactVo::from)
             .toList();
         return ResultUtils.success(artifacts);
+    }
+
+    /**
+     * 查询后台安装包或审批队列的一页。
+     *
+     * @param page 页码，从 1 开始
+     * @param pageSize 每页数量
+     * @param queue 审批队列筛选
+     * @return 当前页及记录数
+     */
+    @GetMapping("/page")
+    public Result<SpkArtifactPageVo> page(@RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "25") int pageSize,
+        @RequestParam(defaultValue = "") String queue) {
+        return ResultUtils.success(SpkArtifactPageVo.from(packages.pageForAdmin(page, pageSize, queue)));
+    }
+
+    /** 读取指定套件的版本历史。 */
+    @GetMapping("/versions")
+    public Result<List<SpkArtifactVo>> versions(@RequestParam String packageId) {
+        return ResultUtils.success(packages
+                .versionsForAdmin(packageId)
+                .stream()
+                .map(SpkArtifactVo::from)
+                .toList());
+    }
+
+    /** 读取单个安装包。 */
+    @GetMapping("/{id}")
+    public Result<SpkArtifactVo> artifact(@PathVariable String id) {
+        return ResultUtils.success(SpkArtifactVo.from(packages.adminArtifact(id)));
     }
 
     /**

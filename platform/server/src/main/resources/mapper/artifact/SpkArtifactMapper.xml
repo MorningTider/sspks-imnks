@@ -2,23 +2,66 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.artifact.mapper.SpkArtifactMapper">
+    <sql id="sourceIds">
+        <if test="ids != null">
+            AND artifact_id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        </if>
+    </sql>
     <select id="sources" resultType="com.morningtider.spk.artifact.mapper.SpkArtifactMapper$Source">
         SELECT artifact_id AS artifactId, kind
         FROM (
-            SELECT artifact_id, 'MANUAL' AS kind, 1 AS position FROM spk_manual_uploads
+            SELECT artifact_id, 'MANUAL' AS kind, 1 AS position
+            FROM (SELECT id AS artifact_id FROM spk_artifacts WHERE manual_upload = 1)
+            WHERE 1 = 1 <include refid="sourceIds"/>
             UNION ALL
             SELECT DISTINCT artifact_id, 'BUILD', 2 FROM spk_build_tasks WHERE artifact_id IS NOT NULL
+            <include refid="sourceIds"/>
             UNION ALL
-            SELECT DISTINCT artifact_id, 'UPSTREAM', 3 FROM upstream_imports
+            SELECT DISTINCT artifact_id, 'UPSTREAM', 3 FROM upstream_imports WHERE 1 = 1
+            <include refid="sourceIds"/>
             UNION ALL
-            SELECT DISTINCT artifact_id, 'EXTERNAL', 4 FROM spk_external_imports
+            SELECT DISTINCT artifact_id, 'EXTERNAL', 4 FROM spk_external_imports WHERE 1 = 1
+            <include refid="sourceIds"/>
         )
         ORDER BY artifact_id, position
     </select>
-    <insert id="recordManualUpload">
-        INSERT INTO spk_manual_uploads (artifact_id) VALUES (#{id})
-        ON CONFLICT (artifact_id) DO NOTHING
-    </insert>
+    <sql id="pendingPublication">
+        state = 'APPROVED'
+        <if test="!privateIds.isEmpty()">
+            AND package_id NOT IN
+            <foreach collection="privateIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+        </if>
+    </sql>
+    <sql id="adminFilter">
+        <where>
+            <choose>
+                <when test="queue == 'review'">state IN ('DRAFT', 'WITHDRAWN')</when>
+                <when test="queue == 'publish'"><include refid="pendingPublication"/></when>
+                <when test="queue == 'pending'">
+                    state IN ('DRAFT', 'WITHDRAWN') OR (<include refid="pendingPublication"/>)
+                </when>
+            </choose>
+        </where>
+    </sql>
+    <select id="countAdmin" resultType="long">
+        SELECT COUNT(*) FROM spk_artifacts <include refid="adminFilter"/>
+    </select>
+    <select id="pageAdmin" resultType="com.morningtider.spk.artifact.entity.SpkArtifactDo">
+        SELECT * FROM spk_artifacts <include refid="adminFilter"/>
+        ORDER BY created_at DESC, id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <update id="recordMetadata">
+        UPDATE spk_artifacts
+        SET maintainer = #{info.maintainer}, description = #{info.description},
+            minimum_dsm = #{info.minimumDsm}, maximum_dsm = #{info.maximumDsm},
+            models = #{info.models}, excluded_models = #{info.excludedModels},
+            excluded_architectures = #{info.excludedArchitectures}, metadata_recorded = 1
+        WHERE id = #{id} AND sha256 = #{sha256} AND metadata_recorded = 0
+    </update>
+    <update id="recordManualUpload">
+        UPDATE spk_artifacts SET manual_upload = 1 WHERE id = #{id}
+    </update>
     <sql id="eligibleForRetention">
         a.state = 'DRAFT'
           AND julianday(a.created_at) &lt; julianday(#{before})

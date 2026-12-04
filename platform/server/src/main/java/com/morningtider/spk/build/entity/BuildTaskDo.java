@@ -26,17 +26,17 @@ public class BuildTaskDo {
     private Long leaseUntil;
     private String leaseId;
     private String artifactId;
+    private Boolean automaticTask;
+    private Boolean httpsGitRequired;
+    private String gitCredentialId;
 
-    @TableField(exist = false)
     private String recipeSha256;
 
     @TableField(exist = false)
     private String failureStage;
 
-    @TableField(exist = false)
     private String pipelineRevisionId;
 
-    @TableField(exist = false)
     private String packageVersion;
 
     @TableField(exist = false)

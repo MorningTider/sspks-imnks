@@ -1,6 +1,7 @@
 package com.morningtider.spk.repository.service.impl;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
@@ -15,12 +16,13 @@ import java.math.BigInteger;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.util.HtmlUtils;
 
 /**
@@ -40,6 +42,9 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     @Resource
     private DsmArtifactIndex artifactIndex;
 
+    @Resource
+    private TransactionTemplate transactionTemplate;
+
     /**
      * 每个套件仅返回与目标兼容的最高版本。
      */
@@ -48,7 +53,8 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         String baseUrl,
         String language) {
         Map<String, Candidate> latest = new LinkedHashMap<>();
-        for (Candidate candidate : findCompatible(firmware, null)) {
+        for (Candidate candidate : findCompatible(firmware,
+            packages.list(true))) {
             latest.merge(candidate.artifact().getPackageId(),
                 candidate,
                 this::latestVersion);
@@ -63,7 +69,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
 
     @Override
     public List<SpkArtifactDto> listCompatible(String firmware) {
-        return findCompatible(firmware, null)
+        return findCompatible(firmware, packages.list(true))
             .stream()
             .map(Candidate::artifact)
             .toList();
@@ -71,7 +77,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
 
     @Override
     public String offeredVersion(String firmware, String packageId) {
-        return findCompatible(firmware, packageId)
+        return findCompatible(firmware, packages.publishedVersions(packageId))
             .stream()
             .reduce(this::latestVersion)
             .map(candidate -> candidate.artifact().getVersion())
@@ -79,7 +85,6 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     }
 
     @Override
-    @Transactional
     public String rollback(String firmware,
         String packageId,
         String artifactId,
@@ -92,7 +97,8 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
             !target.getVersion().matches(PACKAGE_VERSION)) {
             throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
         }
-        List<Candidate> candidates = findCompatible(firmware, packageId);
+        List<SpkArtifactDto> published = packages.publishedVersions(packageId);
+        List<Candidate> candidates = findCompatible(firmware, published);
         Candidate current = candidates
             .stream()
             .reduce(this::latestVersion)
@@ -104,9 +110,11 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
                 targetVersion) <= 0) {
             throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
         }
+        SpkFileVerification verification = packages.verifyFile(artifactId);
+        DsmArtifactIndex.Entry index;
         try {
-            DsmArtifactIndex.Entry index = artifactIndex.read(packages.verificationFile(artifactId),
-                target.getSha256());
+            index = artifactIndex.read(verification.file(),
+                verification.sha256());
             if (!compatible(index.info(), dsmParts(firmware))) {
                 throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
             }
@@ -115,26 +123,50 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
                 exception);
         }
 
-        packages.state(artifactId, "PUBLISHED", actor);
+        List<Candidate> remaining = new ArrayList<>();
+        remaining.add(new Candidate(target, index));
         for (Candidate candidate : candidates) {
-            SpkArtifactDto artifact = candidate.artifact();
-            if (compare(packageParts(artifact.getVersion()), targetVersion) > 0) {
-                packages.state(artifact.getId(), "UNLISTED", actor);
+            if (!artifactId.equals(candidate.artifact().getId()) &&
+                compare(packageParts(candidate.artifact().getVersion()),
+                    targetVersion) <= 0) {
+                remaining.add(candidate);
             }
         }
-        packages.pauseAutomaticPublication(packageId, actor);
-        return offeredVersion(firmware, packageId);
+        Comparator<Candidate> catalogOrder = Comparator.comparing((Candidate candidate) -> candidate.artifact().getCreatedAt(),
+            Comparator.reverseOrder()).thenComparing(candidate -> candidate.artifact().getId(),
+            Comparator.reverseOrder());
+        String offeredVersion = remaining
+            .stream()
+            .sorted(catalogOrder)
+            .reduce(this::latestVersion)
+            .orElseThrow()
+            .artifact()
+            .getVersion();
+        return transactionTemplate.execute(transaction -> {
+            if (!published.equals(packages.publishedVersions(packageId))) {
+                throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
+            }
+            packages.publish(verification, actor);
+            for (Candidate candidate : candidates) {
+                SpkArtifactDto artifact = candidate.artifact();
+                if (compare(packageParts(artifact.getVersion()),
+                        targetVersion) > 0) {
+                    packages.state(artifact.getId(), "UNLISTED", actor);
+                }
+            }
+            packages.pauseAutomaticPublication(packageId, actor);
+            return offeredVersion;
+        });
     }
 
-    private List<Candidate> findCompatible(String firmware, String packageId) {
+    private List<Candidate> findCompatible(String firmware,
+        List<SpkArtifactDto> published) {
         List<BigInteger> target = firmware.isBlank()
             ? List.of()
             : dsmParts(firmware);
         List<Candidate> matches = new ArrayList<>();
-        for (SpkArtifactDto artifact : packages.list(true)) {
-            if ((packageId != null &&
-                    !packageId.equals(artifact.getPackageId())) ||
-                !artifact.getVersion().matches(PACKAGE_VERSION)) {
+        for (SpkArtifactDto artifact : published) {
+            if (!artifact.getVersion().matches(PACKAGE_VERSION)) {
                 continue;
             }
             try {

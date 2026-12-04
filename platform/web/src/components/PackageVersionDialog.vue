@@ -1,0 +1,527 @@
+<script setup>
+import { onMounted, ref } from "vue";
+import {
+    getAdminArtifact,
+    getAdminPackageVersions,
+} from "../api/adminPackages";
+import { listArtifactBuilds } from "../api/buildTasks";
+import { getExternalImportSources } from "../api/externalSources";
+import { stateLabel } from "../api/artifactState";
+import { request } from "../api/request";
+import RuntimeChecksPanel from "./RuntimeChecksPanel.vue";
+
+const props = defineProps({ artifact: { type: Object, required: true } });
+const emit = defineEmits(["close", "changed", "open-build"]);
+const versionDetails = ref(null);
+const history = ref(null);
+const error = ref("");
+const busy = ref(false);
+const packageVersions = ref([]);
+const categoryInput = ref("");
+const offeredVersion = ref(null);
+
+async function run(work) {
+    if (busy.value) return;
+    error.value = "";
+    busy.value = true;
+    try {
+        await work();
+    } catch (failure) {
+        error.value = failure instanceof Error ? failure.message : "操作失败";
+    } finally {
+        busy.value = false;
+    }
+}
+
+onMounted(() => {
+    versionDetails.value.showModal();
+    showHistory(props.artifact);
+});
+
+function showHistory(item) {
+    return run(() => loadHistory(item));
+}
+
+async function loadHistory(item) {
+    const [events, sources, downloads, compatibility, builds, versions] =
+        await Promise.all([
+            request(
+                "/api/admin/packages/" +
+                    encodeURIComponent(item.id) +
+                    "/publication-history",
+            ),
+            getExternalImportSources(item.id),
+            request(
+                "/api/admin/packages/" +
+                    encodeURIComponent(item.id) +
+                    "/download-statistics",
+            ),
+            request(
+                "/api/admin/packages/" +
+                    encodeURIComponent(item.id) +
+                    "/compatibility",
+            ).catch(() => null),
+            listArtifactBuilds(item.id),
+            getAdminPackageVersions(item.package_id),
+        ]);
+    packageVersions.value = versions ?? [];
+    offeredVersion.value = null;
+    categoryInput.value = item.category ?? "";
+    history.value = {
+        id: item.id,
+        packageId: item.package_id,
+        public_release_blocked: item.public_release_blocked,
+        state: item.state,
+        name: item.display_name || item.package_id,
+        version: item.version,
+        sha256: item.sha256,
+        events: events ?? [],
+        sources: sources ?? [],
+        downloadCount: downloads?.count ?? 0,
+        compatibility,
+        builds: builds ?? [],
+    };
+}
+
+function saveCategory() {
+    const record = history.value;
+    const category = categoryInput.value.trim();
+    return run(async () => {
+        await request(
+            "/api/admin/packages/" +
+                encodeURIComponent(record.id) +
+                "/category",
+            {
+                method: "PUT",
+                body: new URLSearchParams({ category }),
+            },
+        );
+        packageVersions.value = packageVersions.value.map((item) => ({
+            ...item,
+            category,
+        }));
+        emit("changed");
+        categoryInput.value = category;
+    });
+}
+
+function closeHistory() {
+    emit("close");
+}
+
+function openBuildTrace(build) {
+    emit("open-build", build);
+}
+
+function checkOfferedVersion() {
+    const record = history.value;
+    return run(async () => {
+        const version = await request(
+            "/api/admin/repository/ds920-plus/" +
+                encodeURIComponent(record.packageId) +
+                "/offered-version",
+        );
+        if (history.value === record) offeredVersion.value = version;
+    });
+}
+
+function rollbackHistory() {
+    const record = history.value;
+    const expectedVersion = offeredVersion.value?.version;
+    if (
+        !expectedVersion ||
+        !window.confirm(
+            `将 DS920+ 套件源从 ${expectedVersion} 回退到 ${record.version}？系统会下架更高的兼容版本，并暂停本套件的自动发布。`,
+        )
+    )
+        return;
+    return run(async () => {
+        const route =
+            "/api/admin/repository/ds920-plus/" +
+            encodeURIComponent(record.packageId);
+        const result = await request(route + "/rollback", {
+            method: "POST",
+            body: new URLSearchParams({
+                artifactId: record.id,
+                expectedVersion,
+            }),
+        });
+        emit("changed");
+        if (history.value !== record) return;
+        const [current, versions] = await Promise.all([
+            getAdminArtifact(record.id),
+            getAdminPackageVersions(record.packageId),
+        ]);
+        if (history.value !== record) return;
+        record.state = current?.state ?? record.state;
+        packageVersions.value = versions ?? [];
+        offeredVersion.value = result;
+        const events = await request(
+            "/api/admin/packages/" +
+                encodeURIComponent(record.id) +
+                "/publication-history",
+        );
+        if (history.value === record) record.events = events ?? [];
+    });
+}
+
+function resumeAutomaticPublication() {
+    const record = history.value;
+    if (
+        !window.confirm(
+            "恢复已配置的自动发布规则？后续通过验证的新版可能替换当前供源版本。",
+        )
+    )
+        return;
+    return run(async () => {
+        const route =
+            "/api/admin/repository/ds920-plus/" +
+            encodeURIComponent(record.packageId);
+        const result = await request(route + "/resume-auto-publication", {
+            method: "POST",
+        });
+        if (history.value === record) offeredVersion.value = result;
+    });
+}
+
+function publishHistory() {
+    return changePublication("publish");
+}
+
+function unlistHistory() {
+    if (!window.confirm("下架此版本？套件源将改为提供仍在发布的最高兼容版本。"))
+        return;
+    return changePublication("unlist");
+}
+
+function changePublication(action) {
+    return run(async () => {
+        await request(
+            "/api/admin/packages/" +
+                encodeURIComponent(history.value.id) +
+                "/" +
+                action,
+            { method: "POST" },
+        );
+        emit("changed");
+        emit("close");
+    });
+}
+
+function approveHistory() {
+    return changePublication("approve");
+}
+</script>
+
+<template>
+    <dialog
+        ref="versionDetails"
+        class="card version-dialog"
+        aria-labelledby="history-title"
+        @cancel.prevent="closeHistory"
+    >
+        <div class="section-head">
+            <h2 id="history-title">
+                {{
+                    history
+                        ? history.name + " " + history.version + " 的版本详情"
+                        : "版本详情"
+                }}
+            </h2>
+            <button
+                type="button"
+                class="secondary"
+                autofocus
+                @click="closeHistory"
+            >
+                关闭
+            </button>
+        </div>
+        <p v-if="!history && error" class="error" role="alert">{{ error }}</p>
+        <p v-else-if="!history" role="status">正在读取版本详情…</p>
+        <div v-if="history" class="version-dialog-body">
+            <div class="version-controls">
+                <section aria-labelledby="versions-heading">
+                    <h3 id="versions-heading">历史版本</h3>
+                    <ul class="version-list">
+                        <li
+                            v-for="version in packageVersions"
+                            :key="version.id"
+                        >
+                            <button
+                                type="button"
+                                class="secondary version-option"
+                                :aria-pressed="version.id === history.id"
+                                :disabled="busy"
+                                @click="showHistory(version)"
+                            >
+                                <strong>{{ version.version }}</strong>
+                                <span>{{ version.arch }}</span>
+                                <span>{{ stateLabel(version.state) }}</span>
+                            </button>
+                        </li>
+                    </ul>
+                </section>
+                <section
+                    class="version-publication"
+                    aria-labelledby="publication-heading"
+                >
+                    <h3 id="publication-heading">套件源版本回退</h3>
+                    <p>
+                        选择已审核的旧版，查询当前供源版本后即可回退。已安装的
+                        NAS 套件需单独降级。
+                    </p>
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="busy"
+                        @click="checkOfferedVersion"
+                    >
+                        查看 DS920+ 当前供源版本
+                    </button>
+                    <p v-if="offeredVersion" role="status">
+                        DSM 7.4-90080 ·
+                        {{
+                            offeredVersion.configured
+                                ? offeredVersion.version || "暂无兼容发布版本"
+                                : "尚未配置公开套件源地址"
+                        }}
+                    </p>
+                    <template v-if="offeredVersion?.automaticPublicationPaused">
+                        <p>此套件的自动发布已暂停。</p>
+                        <button
+                            type="button"
+                            class="secondary"
+                            :disabled="busy"
+                            @click="resumeAutomaticPublication"
+                        >
+                            恢复自动发布
+                        </button>
+                    </template>
+                    <p v-if="history.public_release_blocked">
+                        当前部署限制此套件公开发布。
+                    </p>
+                    <button
+                        v-if="
+                            offeredVersion?.version &&
+                            offeredVersion.version !== history.version &&
+                            ['APPROVED', 'UNLISTED', 'PUBLISHED'].includes(
+                                history.state,
+                            ) &&
+                            !history.public_release_blocked
+                        "
+                        type="button"
+                        :disabled="busy"
+                        @click="rollbackHistory"
+                    >
+                        回退供源到此版本
+                    </button>
+                    <button
+                        v-if="
+                            history.state === 'APPROVED' ||
+                            history.state === 'UNLISTED'
+                        "
+                        type="button"
+                        :disabled="busy || history.public_release_blocked"
+                        @click="publishHistory"
+                    >
+                        发布此版本
+                    </button>
+                    <button
+                        v-if="history.state === 'PUBLISHED'"
+                        type="button"
+                        class="secondary"
+                        :disabled="busy"
+                        @click="unlistHistory"
+                    >
+                        下架此版本
+                    </button>
+                </section>
+            </div>
+            <p v-if="error" class="error" role="alert">
+                {{ error }}
+            </p>
+            <form class="version-category" @submit.prevent="saveCategory">
+                <label
+                    >套件分类<input
+                        v-model="categoryInput"
+                        maxlength="40"
+                        :disabled="busy"
+                /></label>
+                <button type="submit" class="secondary" :disabled="busy">
+                    保存分类
+                </button>
+            </form>
+            <section class="version-section" v-if="history.compatibility">
+                <h3>DSM 兼容声明</h3>
+                <dl class="version-facts">
+                    <dt>最低 DSM 版本</dt>
+                    <dd>
+                        {{ history.compatibility.minimumDsm || "未声明" }}
+                    </dd>
+                    <dt>最高 DSM 版本</dt>
+                    <dd>
+                        {{ history.compatibility.maximumDsm || "未声明" }}
+                    </dd>
+                    <dt v-if="history.compatibility.models">指定机型</dt>
+                    <dd v-if="history.compatibility.models">
+                        {{ history.compatibility.models }}
+                    </dd>
+                    <dt v-if="history.compatibility.excludedModels">
+                        排除机型
+                    </dt>
+                    <dd v-if="history.compatibility.excludedModels">
+                        {{ history.compatibility.excludedModels }}
+                    </dd>
+                    <dt v-if="history.compatibility.excludedArchitectures">
+                        排除架构
+                    </dt>
+                    <dd v-if="history.compatibility.excludedArchitectures">
+                        {{ history.compatibility.excludedArchitectures }}
+                    </dd>
+                    <dt v-if="history.compatibility.maintainer">维护者</dt>
+                    <dd v-if="history.compatibility.maintainer">
+                        {{ history.compatibility.maintainer }}
+                    </dd>
+                    <dt v-if="history.compatibility.description">套件说明</dt>
+                    <dd v-if="history.compatibility.description">
+                        {{ history.compatibility.description }}
+                    </dd>
+                </dl>
+            </section>
+            <p v-else>无法读取 DSM 兼容声明。</p>
+            <RuntimeChecksPanel
+                :key="history.id"
+                :artifact-id="history.id"
+                :sha256="history.sha256"
+                :state="history.state"
+            />
+            <div class="version-activity">
+                <h3>状态变更</h3>
+                <span>下载请求 {{ history.downloadCount }} 次</span>
+            </div>
+            <p v-if="!history.events.length" class="version-empty">
+                暂无状态变更记录。
+            </p>
+            <table v-else class="version-events">
+                <thead>
+                    <tr>
+                        <th>状态变更</th>
+                        <th>操作人</th>
+                        <th>时间（UTC）</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="(event, index) in history.events" :key="index">
+                        <td>
+                            {{ stateLabel(event.previousState) }} →
+                            {{ stateLabel(event.newState) }}
+                        </td>
+                        <td>{{ event.actor }}</td>
+                        <td>
+                            <time :datetime="event.occurredAt">{{
+                                event.occurredAt
+                            }}</time>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+            <div
+                class="version-review"
+                v-if="
+                    history.state === 'DRAFT' || history.state === 'WITHDRAWN'
+                "
+            >
+                <button type="button" :disabled="busy" @click="approveHistory">
+                    审核通过
+                </button>
+            </div>
+            <section
+                v-if="history.builds.length"
+                class="version-section version-provenance"
+            >
+                <h3>构建来源</h3>
+                <ul>
+                    <li v-for="build in history.builds" :key="build.id">
+                        <p class="source-value">
+                            {{ build.repository }} ·
+                            {{ build.source }}
+                            {{ build.refName }}
+                        </p>
+                        <p class="source-value">
+                            提交 <code>{{ build.commitSha }}</code>
+                        </p>
+                        <p class="source-value">
+                            配置镜像 <code>{{ build.image }}</code>
+                        </p>
+                        <p v-if="build.actualImageId" class="source-value">
+                            实际镜像 ID
+                            <code>{{ build.actualImageId }}</code>
+                            <span v-if="build.actualImagePlatform">
+                                ·
+                                {{ build.actualImagePlatform }}</span
+                            >
+                        </p>
+                        <p class="source-value">
+                            构建任务 <code>{{ build.id }}</code>
+                        </p>
+                        <button
+                            type="button"
+                            class="secondary"
+                            @click="openBuildTrace(build)"
+                        >
+                            查看构建时间线
+                        </button>
+                        <div v-if="build.pipelineRevisionId">
+                            流水线修订
+                            <code>{{ build.pipelineRevisionId }}</code>
+                        </div>
+                        <div v-if="build.packageVersion">
+                            锁定的 SPK 版本
+                            <code>{{ build.packageVersion }}</code>
+                        </div>
+                        <p v-if="build.recipeSha256" class="source-value">
+                            配方 SHA-256
+                            <code>{{ build.recipeSha256 }}</code>
+                        </p>
+                    </li>
+                </ul>
+            </section>
+            <section
+                v-if="history.sources.length"
+                class="version-section version-provenance"
+            >
+                <h3>第三方来源</h3>
+                <ul>
+                    <li
+                        v-for="source in history.sources"
+                        :key="source.sourceUrl"
+                    >
+                        <p class="source-value">
+                            {{ source.sourceUrl }}
+                        </p>
+                        <p>
+                            首次导入
+                            {{
+                                new Date(source.importedAt).toLocaleString(
+                                    "zh-CN",
+                                )
+                            }}
+                        </p>
+                        <p class="source-value">
+                            MD5 <code>{{ source.md5 }}</code>
+                        </p>
+                        <p class="source-value">
+                            SHA-256 <code>{{ source.sha256 }}</code>
+                        </p>
+                    </li>
+                </ul>
+            </section>
+        </div>
+    </dialog>
+</template>
+<style scoped>
+.source-value {
+    overflow-wrap: anywhere;
+}
+</style>

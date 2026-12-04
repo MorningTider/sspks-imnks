@@ -29,10 +29,16 @@ import com.jayway.jsonpath.JsonPath;
 import com.morningtider.spk.ai.entity.AiProviderDo;
 import com.morningtider.spk.ai.mapper.AiProviderMapper;
 import com.morningtider.spk.ai.service.impl.AiProviderServiceImpl;
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkFileVerification;
+import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.service.impl.PackageStoreImpl;
 import com.morningtider.spk.auth.entity.AdminAccountDo;
 import com.morningtider.spk.auth.mapper.AdminAccountMapper;
+import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.service.BuildAutomationService;
+import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
@@ -63,12 +69,19 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -85,6 +98,8 @@ import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
 
 @SpringBootTest(properties = {
@@ -121,6 +136,9 @@ class DsmPublishingFlowTest {
     private PackageStore packageStore;
 
     @Resource
+    private PackageStoreImpl packageStoreImpl;
+
+    @Resource
     private UpstreamScheduleService upstreamScheduleService;
 
     @Resource
@@ -136,7 +154,13 @@ class DsmPublishingFlowTest {
     private JdbcTemplate jdbcTemplate;
 
     @Resource
+    private PlatformTransactionManager transactionManager;
+
+    @Resource
     private BuildAutomationService buildAutomationService;
+
+    @Resource
+    private BuildTaskService buildTaskService;
 
     @Resource
     private GitCredentialService gitCredentialService;
@@ -165,6 +189,215 @@ class DsmPublishingFlowTest {
             () -> "jdbc:sqlite:" + directory.resolve("test.db"));
         registry.add("platform.storage", () ->
             directory.resolve("artifacts").toString());
+    }
+
+    @Test
+    void sqliteReadersUseSnapshotsWhileWritesWaitForTheLatestState() throws Exception {
+        assertEquals("wal",
+            jdbcTemplate.queryForObject("PRAGMA journal_mode", String.class));
+        assertEquals(5000,
+            jdbcTemplate.queryForObject("PRAGMA busy_timeout", Integer.class));
+        jdbcTemplate.execute("CREATE TABLE connection_pool_probe (value INTEGER NOT NULL)");
+        jdbcTemplate.update("INSERT INTO connection_pool_probe VALUES (0)");
+        TransactionTemplate write = new TransactionTemplate(transactionManager);
+        TransactionTemplate read = new TransactionTemplate(transactionManager);
+        read.setReadOnly(true);
+        CountDownLatch writerHasUpdated = new CountDownLatch(1);
+        CountDownLatch releaseWriter = new CountDownLatch(1);
+        try (ExecutorService threads = Executors.newFixedThreadPool(3)) {
+            Future<?> writer = threads.submit(() ->
+                write.executeWithoutResult(status -> {
+                    jdbcTemplate.update("UPDATE connection_pool_probe SET value = 1");
+                    writerHasUpdated.countDown();
+                    awaitPoolProbe(releaseWriter);
+                }));
+            Future<Integer> nextWriter;
+            try {
+                assertTrue(writerHasUpdated.await(2, TimeUnit.SECONDS));
+                CountDownLatch nextWriterStarting = new CountDownLatch(1);
+                nextWriter = threads.submit(() -> {
+                    nextWriterStarting.countDown();
+                    return write.execute(status -> {
+                        int value = jdbcTemplate.queryForObject("SELECT value FROM connection_pool_probe",
+                            Integer.class);
+                        jdbcTemplate.update("UPDATE connection_pool_probe SET value = ?",
+                            value + 1);
+                        return value;
+                    });
+                });
+                assertTrue(nextWriterStarting.await(2, TimeUnit.SECONDS));
+                Future<Integer> reader = threads.submit(() ->
+                    read.execute(status ->
+                        jdbcTemplate.queryForObject("SELECT value FROM connection_pool_probe",
+                            Integer.class)));
+                assertEquals(0, reader.get(2, TimeUnit.SECONDS));
+            } finally {
+                releaseWriter.countDown();
+            }
+            writer.get(3, TimeUnit.SECONDS);
+            assertEquals(1, nextWriter.get(3, TimeUnit.SECONDS));
+            assertEquals(2,
+                jdbcTemplate.queryForObject("SELECT value FROM connection_pool_probe",
+                    Integer.class));
+        } finally {
+            jdbcTemplate.execute("DROP TABLE connection_pool_probe");
+        }
+    }
+
+    private static void awaitPoolProbe(CountDownLatch latch) {
+        try {
+            assertTrue(latch.await(4, TimeUnit.SECONDS));
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(exception);
+        }
+    }
+
+    @Test
+    void rejectsResultIfLeaseExpiresWhilePackageIsStaged() throws Exception {
+        String id = "lease-expires-during-upload";
+        insertLeasedTask(id);
+        MockMultipartFile upload = new MockMultipartFile("file",
+            spk("1.0-1", id)) {
+            @Override
+            public void transferTo(Path target) throws IOException {
+                super.transferTo(target);
+                jdbcTemplate.update("UPDATE spk_build_tasks SET lease_until = 0 WHERE id = ?",
+                    id);
+            }
+        };
+        try {
+            assertThrows(BuildException.class, () ->
+                buildTaskService.finish(id,
+                    "lease",
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    upload));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_artifacts WHERE package_id = ?",
+                    Integer.class,
+                    id));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE id = ?", id);
+        }
+    }
+
+    @Test
+    void rollsBackArtifactFileIfTaskAssociationFails() throws Exception {
+        String id = "failed-artifact-association";
+        insertLeasedTask(id);
+        jdbcTemplate.execute("""
+            CREATE TRIGGER reject_test_artifact BEFORE UPDATE OF artifact_id ON spk_build_tasks
+            WHEN NEW.id = 'failed-artifact-association'
+            BEGIN SELECT RAISE(ABORT, 'test: artifact association refused'); END
+            """);
+        Path storage = directory.resolve("artifacts");
+        List<Path> original;
+        try (Stream<Path> files = Files.list(storage)) {
+            original = files.sorted().toList();
+        }
+        try {
+            MockMultipartFile upload = new MockMultipartFile("file",
+                spk("1.0-1", id));
+            assertThrows(DataAccessException.class, () ->
+                buildTaskService.finish(id,
+                    "lease",
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    upload));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_artifacts WHERE package_id = ?",
+                    Integer.class,
+                    id));
+            assertEquals("RUNNING",
+                jdbcTemplate.queryForObject("SELECT state FROM spk_build_tasks WHERE id = ?",
+                    String.class,
+                    id));
+            try (Stream<Path> files = Files.list(storage)) {
+                assertEquals(original, files.sorted().toList());
+            }
+        } finally {
+            jdbcTemplate.execute("DROP TRIGGER reject_test_artifact");
+            jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE id = ?", id);
+        }
+    }
+
+    @Test
+    void listsSavedMetadataAndFiltersReviewQueueWithoutReadingTheFile() throws Exception {
+        String name = "saved-package-metadata";
+        SpkArtifactDto original = packageStore.upload(new MockMultipartFile("file", spk("1.0-1", name)));
+        Path file = directory
+            .resolve("artifacts")
+            .resolve(original.getId() + ".spk");
+        Path relocated = directory.resolve("metadata-test.spk");
+        Files.move(file, relocated);
+        try {
+            MockHttpSession session = login();
+            mvc.perform(get("/api/admin/packages/page")
+                    .session(session)
+                    .param("pageSize", "1")
+                    .param("queue", "review"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value(original.getId()))
+                .andExpect(jsonPath("$.data.items[0].description").value("用于群晖验收"))
+                .andExpect(jsonPath("$.data.items[0].maintainer").value("SPK Platform"))
+                .andExpect(jsonPath("$.data.items[0].sources[0]").value("MANUAL"));
+            mvc.perform(get("/api/admin/packages/versions")
+                    .session(session)
+                    .param("packageId", name))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(original.getId()));
+            mvc.perform(get("/api/admin/packages/" + original.getId() + "/compatibility").session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.minimumDsm").value("7.0-40000"));
+        } finally {
+            Files.deleteIfExists(relocated);
+            jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id = ?",
+                original.getId());
+        }
+    }
+
+    @Test
+    void rejectsPublicationIfFileChangesAfterVerification() throws Exception {
+        String name = "file-changed-after-verification";
+        SpkArtifactDto original = packageStore.upload(new MockMultipartFile("file", spk("1.0-1", name)));
+        try {
+            packageStore.state(original.getId(), "APPROVED", "test");
+            SpkFileVerification verification = packageStore.verifyFile(original.getId());
+            Files.writeString(verification.file(), "changed");
+            assertThrows(ArtifactException.class, () ->
+                packageStore.publish(verification, "test"));
+            assertEquals("APPROVED",
+                packageStore.find(original.getId(), false).getState());
+        } finally {
+            Files.deleteIfExists(directory
+                    .resolve("artifacts")
+                    .resolve(original.getId() + ".spk"));
+            jdbcTemplate.update("DELETE FROM spk_publication_events WHERE artifact_id = ?",
+                original.getId());
+            jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id = ?",
+                original.getId());
+        }
+    }
+
+    private void insertLeasedTask(String id) {
+        jdbcTemplate.update("""
+            INSERT INTO spk_build_tasks
+                (id, project_id, repository, source, ref_name, commit_sha, image, state, queued_at, lease_id, lease_until)
+            VALUES (?, 'test', 'https://github.com/example/test', 'BRANCH', 'main', 'sha', 'image', 'RUNNING', ?, 'lease', ?)
+            """,
+            id,
+            Instant.now().toString(),
+            Instant.now().plusSeconds(60).toEpochMilli());
     }
 
     @Test
@@ -386,9 +619,9 @@ class DsmPublishingFlowTest {
                 .path("data")
                 .path("id")
                 .asText();
-            jdbcTemplate.update("INSERT INTO spk_build_task_git_sources VALUES (?, ?)",
-                taskId,
-                workerCredentialId);
+            jdbcTemplate.update("UPDATE spk_build_tasks SET https_git_required = 1, git_credential_id = ? WHERE id = ?",
+                workerCredentialId,
+                taskId);
             String accessPath = "/api/worker/builds/" + taskId + "/git-access";
             mvc.perform(post(accessPath).session(session).param("leaseId", lease)).andExpect(status().isUnauthorized());
             mvc.perform(post(accessPath)
@@ -409,7 +642,7 @@ class DsmPublishingFlowTest {
                         .path("secret")
                         .asText()));
         } finally {
-            jdbcTemplate.update("DELETE FROM spk_build_task_git_sources WHERE task_id = ?",
+            jdbcTemplate.update("UPDATE spk_build_tasks SET https_git_required = 0, git_credential_id = NULL WHERE id = ?",
                 taskId);
             jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE id = ?",
                 taskId);
@@ -655,7 +888,8 @@ class DsmPublishingFlowTest {
         Path index = directory
             .resolve("artifacts")
             .resolve(id + ".spk.dsm-v1.json");
-        assertTrue(Files.isRegularFile(index));
+        assertFalse(Files.exists(index));
+        Files.writeString(index, "broken");
         FileTime indexTime = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
         Files.setLastModifiedTime(index, indexTime);
         String compatibility = "/api/admin/packages/" + id + "/compatibility";
@@ -666,14 +900,10 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.maintainer").value("SPK Platform"))
             .andExpect(jsonPath("$.data.description").value("用于群晖验收"));
         assertEquals(indexTime, Files.getLastModifiedTime(index));
-        Files.writeString(index, "broken");
         mvc.perform(get("/api/admin/packages").session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath(listedArtifact + ".description").value(contains("用于群晖验收")));
-        assertTrue(objectMapper
-                .readTree(index.toFile())
-                .path("iconAvailable")
-                .asBoolean());
+        assertEquals("broken", Files.readString(index));
         String category = "/api/admin/packages/" + id + "/category";
         mvc.perform(put(category)
                 .session(session)
@@ -860,7 +1090,8 @@ class DsmPublishingFlowTest {
                     """.formatted(digest))).andExpect(status().isOk());
         assertFalse(packageStore.publishVerified(updateId,
                 "7.4-90080",
-                "upstream-build-sync"));
+                "upstream-build-sync",
+                () -> true));
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-1"));
         String resume =
             "/api/admin/repository/ds920-plus/demo/resume-auto-publication";
@@ -874,7 +1105,8 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.automaticPublicationPaused").value(false));
         assertTrue(packageStore.publishVerified(updateId,
                 "7.4-90080",
-                "upstream-build-sync"));
+                "upstream-build-sync",
+                () -> true));
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-98"));
         mvc.perform(authenticatedPost(updatePath + "/unlist", session, writeToken)).andExpect(status().isOk());
 

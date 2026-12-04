@@ -79,12 +79,8 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         if (mapper.insertRevision(revision) != 1) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
         }
-        mapper.insertSchemaVersion(revision);
         for (int position = 0; position < stages.size(); position++) {
             mapper.insertStage(revision.id(), position, stages.get(position));
-        }
-        if (revision.preUpgrade() != null || revision.postUpgrade() != null) {
-            mapper.insertUpgradeHooks(revision);
         }
         return BuildPipelineDto.from(revision, stages);
     }

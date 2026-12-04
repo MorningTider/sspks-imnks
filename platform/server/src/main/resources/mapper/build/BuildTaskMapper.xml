@@ -4,27 +4,34 @@
 <mapper namespace="com.morningtider.spk.build.mapper.BuildTaskMapper">
     <select id="findSnapshot" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
-               t.image, t.state, t.queued_at, t.lease_id, t.lease_until, t.artifact_id,
-               p.pipeline_revision_id, v.package_version, f.failure_stage, d.recipe_sha256, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform
+               t.image, t.state, t.queued_at, t.lease_id, t.lease_until, t.artifact_id, t.git_credential_id,
+               t.pipeline_revision_id, t.package_version, f.failure_stage, t.recipe_sha256, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform
         FROM spk_build_tasks t
         LEFT JOIN spk_build_image_evidence e ON e.task_id = t.id AND e.lease_id = t.lease_id
-        LEFT JOIN spk_build_task_pipelines p ON p.task_id = t.id
-        LEFT JOIN spk_build_task_package_versions v ON v.task_id = t.id
         LEFT JOIN spk_build_failures f ON f.task_id = t.id AND f.lease_id = t.lease_id
-        LEFT JOIN spk_build_recipe_digests d ON d.task_id = t.id
         WHERE t.id = #{id}
     </select>
-    <insert id="savePackageVersion">
-        INSERT INTO spk_build_task_package_versions (task_id, package_version)
-        VALUES (#{id}, #{version})
-    </insert>
-    <select id="findPackageVersion" resultType="string">
-        SELECT package_version FROM spk_build_task_package_versions WHERE task_id = #{id}
+    <select id="selectClaimable" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
+        SELECT t.* FROM spk_build_tasks t
+        LEFT JOIN spk_build_pipeline_revisions r ON r.id = t.pipeline_revision_id
+        WHERE t.state = 'QUEUED'
+          <if test="!platformPipeline">AND t.pipeline_revision_id IS NULL</if>
+          <if test="!spkVersionOverride">AND t.package_version IS NULL</if>
+          <if test="pipelineSchemaVersion &lt; 2">
+              AND NOT EXISTS (SELECT 1 FROM spk_build_pipeline_stages s WHERE s.revision_id = r.id)
+          </if>
+          <if test="!composePipeline">AND COALESCE(r.template, '') != 'compose'</if>
+          AND (COALESCE(r.template, '') != 'compose' OR EXISTS (
+              SELECT 1 FROM upstream_projects p
+              WHERE p.id = r.project_id AND p.deployment_policy = 'CONTAINER_ALLOWED'
+          ))
+          <if test="!upgradeHooks">AND r.pre_upgrade IS NULL AND r.post_upgrade IS NULL</if>
+          <if test="!httpsGit">
+              AND t.https_git_required = 0
+          </if>
+        ORDER BY t.queued_at, t.id
+        LIMIT 1
     </select>
-    <insert id="bindPipeline">
-        INSERT INTO spk_build_task_pipelines (task_id, pipeline_revision_id)
-        VALUES (#{id}, #{revisionId})
-    </insert>
     <update id="claimQueued">
         UPDATE spk_build_tasks
         SET state = 'RUNNING', lease_id = #{leaseId}, lease_until = #{until}
@@ -39,12 +46,10 @@
                t.image,
                CASE WHEN t.state = 'RUNNING' AND t.lease_until &lt;= #{now}
                     THEN 'TIMED_OUT' ELSE t.state END AS state,
-               t.queued_at, t.artifact_id, f.failure_stage, p.pipeline_revision_id, v.package_version, h.heartbeat_at, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform
+               t.queued_at, t.artifact_id, f.failure_stage, t.pipeline_revision_id, t.package_version, h.heartbeat_at, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform
         FROM spk_build_tasks t
         LEFT JOIN spk_build_image_evidence e ON e.task_id = t.id AND e.lease_id = t.lease_id
         LEFT JOIN spk_build_failures f ON f.task_id = t.id AND f.lease_id = t.lease_id
-        LEFT JOIN spk_build_task_pipelines p ON p.task_id = t.id
-        LEFT JOIN spk_build_task_package_versions v ON v.task_id = t.id
         LEFT JOIN spk_build_heartbeats h ON h.task_id = t.id AND h.lease_id = t.lease_id
         ORDER BY t.queued_at DESC, t.id DESC
         LIMIT 50
@@ -57,33 +62,18 @@
     </insert>
     <select id="findByArtifact" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
-               t.image, t.state, t.queued_at, t.artifact_id, r.recipe_sha256, p.pipeline_revision_id, v.package_version, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform
+               t.image, t.state, t.queued_at, t.artifact_id, t.recipe_sha256, t.pipeline_revision_id, t.package_version, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform
         FROM spk_build_tasks t
         LEFT JOIN spk_build_image_evidence e ON e.task_id = t.id AND e.lease_id = t.lease_id
-        LEFT JOIN spk_build_recipe_digests r ON r.task_id = t.id
-        LEFT JOIN spk_build_task_pipelines p ON p.task_id = t.id
-        LEFT JOIN spk_build_task_package_versions v ON v.task_id = t.id
         WHERE t.artifact_id = #{artifactId} AND t.state = 'SUCCEEDED'
         ORDER BY t.queued_at DESC, t.id DESC
         LIMIT 50
     </select>
-    <insert id="saveRecipeDigest">
-        INSERT INTO spk_build_recipe_digests (task_id, recipe_sha256)
-        VALUES (#{id}, #{recipeSha256})
-    </insert>
-    <insert id="bindGitSource">
-        INSERT INTO spk_build_task_git_sources (task_id, credential_id)
-        VALUES (#{id}, #{credentialId,jdbcType=VARCHAR})
-    </insert>
-    <select id="findGitCredential" resultType="string">
-        SELECT credential_id FROM spk_build_task_git_sources WHERE task_id = #{id}
-    </select>
     <select id="findActiveProjectTasks" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
-        SELECT task.id, task.project_id, pipeline.pipeline_revision_id, version.package_version
+        SELECT task.id, task.project_id, task.pipeline_revision_id, task.package_version
         FROM spk_build_tasks task
-        JOIN spk_build_task_pipelines pipeline ON pipeline.task_id = task.id
-        LEFT JOIN spk_build_task_package_versions version ON version.task_id = task.id
         WHERE task.project_id = #{projectId} AND task.id != #{id}
+          AND task.pipeline_revision_id IS NOT NULL
           AND (task.state = 'QUEUED' OR (task.state = 'RUNNING' AND task.lease_until &gt; #{now}))
     </select>
     <insert id="savePhases">
@@ -143,10 +133,7 @@
         SELECT attempt_id, output FROM spk_build_attempt_logs
         WHERE task_id = #{id} ORDER BY rowid DESC LIMIT 10
     </select>
-    <insert id="recordAutomaticTask">
-        INSERT INTO spk_build_automatic_tasks (task_id) VALUES (#{id})
-    </insert>
-    <delete id="clearAutomaticTask">
-        DELETE FROM spk_build_automatic_tasks WHERE task_id = #{id}
-    </delete>
+    <update id="clearAutomaticTask">
+        UPDATE spk_build_tasks SET automatic_task = 0 WHERE id = #{id}
+    </update>
 </mapper>

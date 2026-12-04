@@ -1,8 +1,11 @@
 package com.morningtider.spk.artifact.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.morningtider.spk.artifact.dto.PreparedSpk;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkArtifactPageDto;
 import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
+import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
 import com.morningtider.spk.artifact.entity.SpkPackageCategoryDo;
@@ -30,6 +33,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -39,12 +43,20 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -54,6 +66,8 @@ import org.springframework.web.multipart.MultipartFile;
  */
 @Service
 public class PackageStoreImpl implements PackageStore {
+
+    private static final Logger LOG = LoggerFactory.getLogger(PackageStoreImpl.class);
 
     @Resource
     private PlatformWebhookService webhook;
@@ -122,24 +136,50 @@ public class PackageStoreImpl implements PackageStore {
      */
     @Override
     public List<SpkArtifactDto> list(boolean publishedOnly) {
-        Map<String, String> categories = packageCategories
-            .selectList(null)
+        return list(publishedOnly, null);
+    }
+
+    @Override
+    public List<SpkArtifactDto> publishedVersions(String packageId) {
+        return list(true, packageId);
+    }
+
+    private List<SpkArtifactDto> list(boolean publishedOnly, String packageId) {
+        return toArtifacts(artifactService
+                .lambdaQuery()
+                .eq(publishedOnly, SpkArtifactDo::getState, "PUBLISHED")
+                .eq(packageId != null, SpkArtifactDo::getPackageId, packageId)
+                .notIn(publishedOnly && !privatePackages.isEmpty(),
+                    SpkArtifactDo::getPackageId,
+                    privatePackages)
+                .orderByDesc(SpkArtifactDo::getCreatedAt)
+                .orderByDesc(SpkArtifactDo::getId)
+                .list());
+    }
+
+    private List<SpkArtifactDto> toArtifacts(List<SpkArtifactDo> rows) {
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        List<String> packageIds = rows
+            .stream()
+            .map(SpkArtifactDo::getPackageId)
+            .distinct()
+            .toList();
+        List<SpkPackageCategoryDo> rowsWithCategories =
+            packageIds.size() <= 100
+                ? packageCategories.selectByIds(packageIds)
+                : packageCategories.selectList(null);
+        Map<String, String> categories = rowsWithCategories
             .stream()
             .collect(Collectors.toMap(SpkPackageCategoryDo::getPackageId,
                     SpkPackageCategoryDo::getCategory));
-        return artifactService
-            .lambdaQuery()
-            .eq(publishedOnly, SpkArtifactDo::getState, "PUBLISHED")
-            .notIn(publishedOnly && !privatePackages.isEmpty(),
-                SpkArtifactDo::getPackageId,
-                privatePackages)
-            .orderByDesc(SpkArtifactDo::getCreatedAt)
-            .list()
+        return rows
             .stream()
             .map(record -> {
                 SpkArtifactDto artifact = SpkArtifactDto.from(record);
                 artifact.setPublicReleaseBlocked(privatePackages.contains(record.getPackageId()));
-                artifact.setCategory(categories.get(artifact.getPackageId()));
+                artifact.setCategory(categories.get(record.getPackageId()));
                 return artifact;
             })
             .toList();
@@ -147,22 +187,70 @@ public class PackageStoreImpl implements PackageStore {
 
     @Override
     public List<SpkArtifactDto> listForAdmin() {
-        List<SpkArtifactDto> artifacts = list(false);
+        return withSources(list(false), null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public SpkArtifactPageDto pageForAdmin(int page,
+        int pageSize,
+        String queue) {
+        if (page < 1 ||
+            pageSize < 1 ||
+            pageSize > 100 ||
+            !List.of("", "pending", "review", "publish").contains(queue)) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_PAGE_INVALID);
+        }
+        List<String> privateIds = List.copyOf(privatePackages);
+        long reviewing = artifactMapper.countAdmin("review", privateIds);
+        long publishing = artifactMapper.countAdmin("publish", privateIds);
+        long total = switch (queue) {
+            case "review" -> reviewing;
+            case "publish" -> publishing;
+            case "pending" -> reviewing + publishing;
+            default -> artifactMapper.countAdmin("", privateIds);
+        };
+        int currentPage = (int) Math.min(page,
+            Math.max(1, (total + pageSize - 1) / pageSize));
+        List<SpkArtifactDto> items = toArtifacts(artifactMapper.pageAdmin(queue,
+                privateIds,
+                (long) (currentPage - 1) * pageSize,
+                pageSize));
+        return new SpkArtifactPageDto(withSources(items,
+                items.stream().map(SpkArtifactDto::getId).toList()),
+            total,
+            currentPage,
+            pageSize,
+            reviewing,
+            publishing);
+    }
+
+    @Override
+    public SpkArtifactDto adminArtifact(String id) {
+        SpkArtifactDto artifact = find(id, false);
+        SpkPackageCategoryDo category = packageCategories.selectById(artifact.getPackageId());
+        artifact.setCategory(category == null ? null : category.getCategory());
+        return withSources(List.of(artifact), List.of(id)).getFirst();
+    }
+
+    @Override
+    public List<SpkArtifactDto> versionsForAdmin(String packageId) {
+        return list(false, packageId);
+    }
+
+    private List<SpkArtifactDto> withSources(List<SpkArtifactDto> artifacts,
+        List<String> ids) {
+        if (artifacts.isEmpty()) {
+            return artifacts;
+        }
         Map<String, List<String>> sources = artifactMapper
-            .sources()
+            .sources(ids)
             .stream()
             .collect(Collectors.groupingBy(SpkArtifactMapper.Source::artifactId,
                     Collectors.mapping(SpkArtifactMapper.Source::kind,
                         Collectors.toList())));
         for (SpkArtifactDto artifact : artifacts) {
             artifact.setSources(sources.getOrDefault(artifact.getId(), List.of()));
-            try {
-                Map<String, String> info = artifactInfo(artifact);
-                artifact.setMaintainer(info.get("maintainer"));
-                artifact.setDescription(packageDescription(info));
-            } catch (IOException exception) {
-                // 已清理或无法读取的安装包仍保留在后台列表中。
-            }
         }
         return artifacts;
     }
@@ -172,20 +260,25 @@ public class PackageStoreImpl implements PackageStore {
      */
     @Override
     public SpkArtifactDto upload(MultipartFile file) throws Exception {
-        SpkArtifactDto artifact = upload(file, null);
-        artifactMapper.recordManualUpload(artifact.getId());
-        return artifact;
+        try (PreparedSpk prepared = prepare(file, null)) {
+            return transactionTemplate.execute(status -> {
+                SpkArtifactDto artifact = storePrepared(prepared);
+                artifactMapper.recordManualUpload(artifact.getId());
+                return artifact;
+            });
+        }
     }
 
     @Override
-    public SpkArtifactDto upload(MultipartFile file,
+    public PreparedSpk prepare(MultipartFile file,
         String expectedVersion) throws Exception {
         Path temp = Files.createTempFile(storage, "upload-", ".tmp");
         try {
             file.transferTo(temp);
-            return store(temp, null, expectedVersion);
-        } finally {
+            return inspect(temp, null, expectedVersion);
+        } catch (Exception failure) {
             Files.deleteIfExists(temp);
+            throw failure;
         }
     }
 
@@ -195,15 +288,17 @@ public class PackageStoreImpl implements PackageStore {
         Path temp = Files.createTempFile(storage, "import-", ".tmp");
         try {
             Files.copy(file, temp, StandardCopyOption.REPLACE_EXISTING);
-            return store(temp, expectedSha256, null);
+            PreparedSpk prepared = inspect(temp, expectedSha256, null);
+            return transactionTemplate.execute(status ->
+                storePrepared(prepared));
         } finally {
             Files.deleteIfExists(temp);
         }
     }
 
-    private SpkArtifactDto store(Path temp,
+    private PreparedSpk inspect(Path temp,
         String expectedSha256,
-        String expectedVersion) throws Exception {
+        String expectedVersion) throws IOException, NoSuchAlgorithmException {
         Map<String, String> info;
         try {
             info = SpkInspector.inspect(temp);
@@ -219,47 +314,75 @@ public class PackageStoreImpl implements PackageStore {
         if (expectedSha256 != null && !expectedSha256.equalsIgnoreCase(sha)) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
         }
-        String id = UUID.randomUUID().toString();
-        synchronized (this) {
-            SpkArtifactDo existing = artifactService
-                .lambdaQuery()
-                .eq(SpkArtifactDo::getPackageId, info.get("package"))
-                .eq(SpkArtifactDo::getVersion, info.get("version"))
-                .eq(SpkArtifactDo::getArch, info.get("arch"))
-                .one();
-            if (existing != null) {
-                if ("PURGING".equals(existing.getState()) ||
-                    "PURGED".equals(existing.getState())) {
-                    throw new ArtifactException(ArtifactErrorCode.SPK_VERSION_CONFLICT);
-                }
-                if (existing.getSha256().equals(sha)) {
-                    if ("ARCHIVED".equals(existing.getState())) {
-                        throw new ArtifactException(ArtifactErrorCode.SPK_ARCHIVED);
-                    }
-                    return SpkArtifactDto.from(existing);
-                }
+        return new PreparedSpk(temp, info, sha, Files.size(temp));
+    }
+
+    @Override
+    public SpkArtifactDto storePrepared(PreparedSpk prepared) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("保存安装包需要数据库事务");
+        }
+        Map<String, String> info = prepared.info();
+        SpkArtifactDo existing = artifactService
+            .lambdaQuery()
+            .eq(SpkArtifactDo::getPackageId, info.get("package"))
+            .eq(SpkArtifactDo::getVersion, info.get("version"))
+            .eq(SpkArtifactDo::getArch, info.get("arch"))
+            .one();
+        if (existing != null) {
+            if (!existing.getSha256().equals(prepared.sha256()) ||
+                List.of("PURGING", "PURGED").contains(existing.getState())) {
                 throw new ArtifactException(ArtifactErrorCode.SPK_VERSION_CONFLICT);
             }
-            Path target = storage.resolve(id + ".spk");
-            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE);
-            try {
-                SpkArtifactDo artifact = new SpkArtifactDo();
-                artifact.setId(id);
-                artifact.setPackageId(info.get("package"));
-                artifact.setVersion(info.get("version"));
-                artifact.setArch(info.get("arch"));
-                artifact.setDisplayName(info.getOrDefault("displayname", info.get("package")));
-                artifact.setSha256(sha);
-                artifact.setSizeBytes(Files.size(target));
-                artifact.setState("DRAFT");
-                artifact.setCreatedAt(Instant.now().toString());
-                artifactService.save(artifact);
-            } catch (RuntimeException failure) {
-                Files.deleteIfExists(target);
-                throw failure;
+            if ("ARCHIVED".equals(existing.getState())) {
+                throw new ArtifactException(ArtifactErrorCode.SPK_ARCHIVED);
             }
+            if (!Boolean.TRUE.equals(existing.getMetadataRecorded())) {
+                artifactMapper.recordMetadata(existing.getId(),
+                    existing.getSha256(),
+                    SpkCompatibilityDto.fromInfo(info));
+                return find(existing.getId(), false);
+            }
+            return SpkArtifactDto.from(existing);
         }
-        return find(id, false);
+
+        SpkArtifactDo artifact = new SpkArtifactDo();
+        artifact.setId(UUID.randomUUID().toString());
+        artifact.setPackageId(info.get("package"));
+        artifact.setVersion(info.get("version"));
+        artifact.setArch(info.get("arch"));
+        artifact.setDisplayName(info.getOrDefault("displayname", info.get("package")));
+        artifact.setSha256(prepared.sha256());
+        artifact.setSizeBytes(prepared.size());
+        artifact.setState("DRAFT");
+        artifact.setCreatedAt(Instant.now().toString());
+        artifactService.save(artifact);
+        artifactMapper.recordMetadata(artifact.getId(),
+            artifact.getSha256(),
+            SpkCompatibilityDto.fromInfo(info));
+
+        Path target = storage.resolve(artifact.getId() + ".spk");
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status == STATUS_ROLLED_BACK) {
+                        try {
+                            Files.deleteIfExists(target);
+                        } catch (IOException failure) {
+                            LOG.warn("无法清理未提交的安装包 {}",
+                                artifact.getId(),
+                                failure);
+                        }
+                    }
+                }
+            });
+        try {
+            Files.move(prepared.file(), target, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException exception) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_READ_FAILED,
+                exception);
+        }
+        return find(artifact.getId(), false);
     }
 
     private String sha256(Path file)
@@ -367,43 +490,72 @@ public class PackageStoreImpl implements PackageStore {
      */
     @Override
     public void state(String id, String state, String actor) {
-        if ("APPROVED".equals(state)) {
-            SpkArtifactDto artifact = find(id, false);
-            if (state.equals(artifact.getState())) {
-                return;
-            }
-            if (!canTransition(artifact.getState(), state)) {
-                throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
-            }
-            verifyArtifactFile(artifact);
+        SpkArtifactDto artifact = find(id, false);
+        if (state.equals(artifact.getState())) {
+            return;
         }
-        transactionTemplate.executeWithoutResult(status ->
-            transition(id, state, actor));
+        requireTransition(artifact, state);
+        SpkFileVerification verification = List.of("APPROVED",
+            "PUBLISHED").contains(state)
+            ? verifyArtifactFile(artifact)
+            : null;
+        transactionTemplate.executeWithoutResult(status -> {
+            SpkArtifactDto current = find(id, false);
+            if (verification != null) {
+                requireVerification(current, verification);
+            }
+            transition(current, state, actor);
+        });
     }
 
     @Override
-    public boolean publishVerified(String id, String firmware, String actor) {
+    public boolean publishVerified(String id,
+        String firmware,
+        String actor,
+        BooleanSupplier stillAllowed) {
+        SpkArtifactDto artifact = find(id, false);
+        if (!canPublishAutomatically(artifact, firmware)) {
+            return false;
+        }
+        SpkFileVerification verification = verifyArtifactFile(artifact);
         return Boolean.TRUE.equals(transactionTemplate.execute(transaction -> {
-                SpkArtifactDto artifact = find(id, false);
-                if (artifact.isPublicReleaseBlocked() ||
-                    automaticPublicationPaused(artifact.getPackageId()) ||
-                    !List.of("DRAFT", "APPROVED").contains(artifact.getState())) {
+                SpkArtifactDto current = find(id, false);
+                if (!stillAllowed.getAsBoolean() ||
+                    !canPublishAutomatically(current, firmware)) {
                     return false;
                 }
-                SpkRuntimeCheckDo latest = runtimeChecks.selectOne(Wrappers.lambdaQuery(SpkRuntimeCheckDo.class)
-                        .eq(SpkRuntimeCheckDo::getArtifactId, id)
-                        .eq(SpkRuntimeCheckDo::getSha256, artifact.getSha256())
-                        .eq(SpkRuntimeCheckDo::getFirmware, firmware)
-                        .last("ORDER BY rowid DESC LIMIT 1"));
-                if (latest == null || !"PASSED".equals(latest.getResult())) {
-                    return false;
+                requireVerification(current, verification);
+                if ("DRAFT".equals(current.getState())) {
+                    transition(current, "APPROVED", actor);
+                    current.setState("APPROVED");
                 }
-                if ("DRAFT".equals(artifact.getState())) {
-                    transition(id, "APPROVED", actor);
-                }
-                transition(id, "PUBLISHED", actor);
+                transition(current, "PUBLISHED", actor);
                 return true;
             }));
+    }
+
+    private boolean canPublishAutomatically(SpkArtifactDto artifact,
+        String firmware) {
+        if (artifact.isPublicReleaseBlocked() ||
+            !List.of("DRAFT", "APPROVED").contains(artifact.getState()) ||
+            automaticPublicationPaused(artifact.getPackageId())) {
+            return false;
+        }
+        SpkRuntimeCheckDo latest = runtimeChecks.selectOne(Wrappers.lambdaQuery(SpkRuntimeCheckDo.class)
+                .eq(SpkRuntimeCheckDo::getArtifactId, artifact.getId())
+                .eq(SpkRuntimeCheckDo::getSha256, artifact.getSha256())
+                .eq(SpkRuntimeCheckDo::getFirmware, firmware)
+                .last("ORDER BY rowid DESC LIMIT 1"));
+        return latest != null && "PASSED".equals(latest.getResult());
+    }
+
+    @Override
+    public void publish(SpkFileVerification verification, String actor) {
+        transactionTemplate.executeWithoutResult(status -> {
+            SpkArtifactDto artifact = find(verification.id(), false);
+            requireVerification(artifact, verification);
+            transition(artifact, "PUBLISHED", actor);
+        });
     }
 
     @Override
@@ -441,42 +593,110 @@ public class PackageStoreImpl implements PackageStore {
             .info();
     }
 
-    private String packageDescription(Map<String, String> info) {
-        String localized = info.getOrDefault("description_chs", "");
-        return localized.isBlank() ? info.get("description") : localized;
+    /**
+     * 启动后为仍可读取的旧安装包补录元数据，读取文件期间释放数据库连接。
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    public void backfillMetadata() {
+        String cursor = "";
+        while (true) {
+            List<SpkArtifactDo> batch = artifactService
+                .lambdaQuery()
+                .eq(SpkArtifactDo::getMetadataRecorded, false)
+                .gt(SpkArtifactDo::getId, cursor)
+                .notIn(SpkArtifactDo::getState, "PURGING", "PURGED")
+                .orderByAsc(SpkArtifactDo::getId)
+                .last("LIMIT 100")
+                .list();
+            if (batch.isEmpty()) {
+                return;
+            }
+            for (SpkArtifactDo artifact : batch) {
+                try {
+                    SpkCompatibilityDto info = SpkCompatibilityDto.fromInfo(artifactInfo(SpkArtifactDto.from(artifact)));
+                    artifactMapper.recordMetadata(artifact.getId(),
+                        artifact.getSha256(),
+                        info);
+                } catch (IOException exception) {
+                    LOG.debug("旧安装包元数据暂不可读 {}", artifact.getId());
+                }
+            }
+            cursor = batch.getLast().getId();
+        }
     }
 
-    private void verifyArtifactFile(SpkArtifactDto artifact) {
+    @Override
+    public SpkFileVerification verifyFile(String id) {
+        SpkArtifactDto artifact = find(id, false);
+        if (List.of("ARCHIVED", "PURGING", "PURGED").contains(artifact.getState())) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
+        }
+        return verifyArtifactFile(artifact);
+    }
+
+    private SpkFileVerification verifyArtifactFile(SpkArtifactDto artifact) {
         Path path = storage.resolve(artifact.getId() + ".spk");
         try {
-            if (Files.size(path) != artifact.getSizeBytes() ||
+            BasicFileAttributes before = Files.readAttributes(path,
+                BasicFileAttributes.class);
+            if (!before.isRegularFile() ||
+                before.size() != artifact.getSizeBytes() ||
                 !artifact.getSha256().equals(sha256(path))) {
                 throw new ArtifactException(ArtifactErrorCode.SPK_REVIEW_FILE_INVALID);
             }
+            SpkFileVerification verification = new SpkFileVerification(artifact.getId(),
+                path,
+                artifact.getSha256(),
+                before);
+            requireVerification(artifact, verification);
+            return verification;
         } catch (IOException | NoSuchAlgorithmException exception) {
             throw new ArtifactException(ArtifactErrorCode.SPK_REVIEW_FILE_INVALID,
                 exception);
         }
     }
 
-    private void transition(String id, String state, String actor) {
-        SpkArtifactDto artifact = find(id, false);
+    private void requireVerification(SpkArtifactDto artifact,
+        SpkFileVerification verification) {
+        BasicFileAttributes before = verification.attributes();
+        try {
+            BasicFileAttributes now = Files.readAttributes(verification.file(),
+                BasicFileAttributes.class);
+            if (!artifact.getSha256().equals(verification.sha256()) ||
+                artifact.getSizeBytes() != before.size() ||
+                now.size() != before.size() ||
+                !now.lastModifiedTime().equals(before.lastModifiedTime()) ||
+                !Objects.equals(now.fileKey(), before.fileKey())) {
+                throw new ArtifactException(ArtifactErrorCode.SPK_REVIEW_FILE_INVALID);
+            }
+        } catch (IOException exception) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_REVIEW_FILE_INVALID,
+                exception);
+        }
+    }
+
+    private void requireTransition(SpkArtifactDto artifact, String state) {
         if ("PUBLISHED".equals(state) && artifact.isPublicReleaseBlocked()) {
             throw new ArtifactException(ArtifactErrorCode.SPK_PRIVATE_PACKAGE);
         }
-        String previous = artifact.getState();
-        if (previous.equals(state)) {
-            return;
-        }
-        if (!canTransition(previous, state)) {
+        if (!state.equals(artifact.getState()) &&
+            !canTransition(artifact.getState(), state)) {
             ArtifactErrorCode error =
-                "PUBLISHED".equals(state) && "DRAFT".equals(previous)
+                "PUBLISHED".equals(state) && "DRAFT".equals(artifact.getState())
                     ? ArtifactErrorCode.SPK_REVIEW_REQUIRED
                     : ArtifactErrorCode.SPK_STATE_CONFLICT;
             throw new ArtifactException(error);
         }
-        if ("PUBLISHED".equals(state)) {
-            verifyArtifactFile(artifact);
+    }
+
+    private void transition(SpkArtifactDto artifact,
+        String state,
+        String actor) {
+        requireTransition(artifact, state);
+        String id = artifact.getId();
+        String previous = artifact.getState();
+        if (previous.equals(state)) {
+            return;
         }
         if ("ARCHIVED".equals(previous) &&
             artifactMapper.recoverable(id, archiveRecoveryCutoff()) != 1) {
@@ -534,26 +754,20 @@ public class PackageStoreImpl implements PackageStore {
 
     @Override
     public Path verificationFile(String id) {
-        SpkArtifactDto artifact = find(id, false);
-        if (List.of("ARCHIVED", "PURGING", "PURGED").contains(artifact.getState())) {
-            throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
-        }
-        verifyArtifactFile(artifact);
-        return storage.resolve(id + ".spk");
+        return verifyFile(id).file();
     }
 
     @Override
     public SpkCompatibilityDto compatibility(String id) {
-        SpkArtifactDto artifact = find(id, false);
+        SpkArtifactDo artifact = artifactService.getById(id);
+        if (artifact == null) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
+        }
+        if (Boolean.TRUE.equals(artifact.getMetadataRecorded())) {
+            return SpkCompatibilityDto.from(artifact);
+        }
         try {
-            Map<String, String> info = artifactInfo(artifact);
-            return new SpkCompatibilityDto(info.get("os_min_ver"),
-                info.get("os_max_ver"),
-                info.get("model"),
-                info.get("exclude_model"),
-                info.get("exclude_arch"),
-                info.get("maintainer"),
-                packageDescription(info));
+            return SpkCompatibilityDto.fromInfo(artifactInfo(SpkArtifactDto.from(artifact)));
         } catch (IOException exception) {
             throw new ArtifactException(ArtifactErrorCode.SPK_METADATA_UNAVAILABLE,
                 exception);

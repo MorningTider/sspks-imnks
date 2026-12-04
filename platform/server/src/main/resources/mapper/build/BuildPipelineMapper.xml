@@ -4,29 +4,20 @@
 <mapper namespace="com.morningtider.spk.build.mapper.BuildPipelineMapper">
     <insert id="insertRevision">
         INSERT INTO spk_build_pipeline_revisions (
-            id, project_id, template, image, work_directory, artifact_path, package_info, service_script
+            id, project_id, template, image, work_directory, artifact_path, package_info, service_script,
+            pre_upgrade, post_upgrade, schema_version
         )
-        SELECT #{id}, #{projectId}, #{template}, #{image}, #{workDirectory}, #{artifactPath}, #{packageInfo}, #{serviceScript}
+        SELECT #{id}, #{projectId}, #{template}, #{image}, #{workDirectory}, #{artifactPath}, #{packageInfo}, #{serviceScript},
+            #{preUpgrade}, #{postUpgrade}, #{schemaVersion}
         WHERE EXISTS (SELECT 1 FROM upstream_projects WHERE id = #{projectId})
-    </insert>
-    <insert id="insertUpgradeHooks">
-        INSERT INTO spk_build_pipeline_upgrade_hooks (revision_id, pre_upgrade, post_upgrade)
-        VALUES (#{id}, #{preUpgrade}, #{postUpgrade})
-    </insert>
-    <insert id="insertSchemaVersion">
-        INSERT INTO spk_build_pipeline_schema_versions (revision_id, schema_version)
-        VALUES (#{id}, #{schemaVersion})
     </insert>
     <sql id="revisionColumns">
         p.id, p.project_id, p.template, p.image, p.work_directory, p.artifact_path, p.package_info,
-        p.service_script, p.approved_by, h.pre_upgrade, h.post_upgrade,
-        COALESCE(v.schema_version, 1) AS schema_version
+        p.service_script, p.approved_by, p.pre_upgrade, p.post_upgrade, p.schema_version
     </sql>
     <select id="findRevisions" resultType="com.morningtider.spk.build.entity.BuildPipelineDo">
         SELECT <include refid="revisionColumns"/>
         FROM spk_build_pipeline_revisions p
-        LEFT JOIN spk_build_pipeline_upgrade_hooks h ON h.revision_id = p.id
-        LEFT JOIN spk_build_pipeline_schema_versions v ON v.revision_id = p.id
         WHERE p.project_id = #{projectId}
         ORDER BY p.rowid DESC
         LIMIT 50
@@ -34,17 +25,13 @@
     <select id="findRevision" resultType="com.morningtider.spk.build.entity.BuildPipelineDo">
         SELECT <include refid="revisionColumns"/>
         FROM spk_build_pipeline_revisions p
-        LEFT JOIN spk_build_pipeline_upgrade_hooks h ON h.revision_id = p.id
-        LEFT JOIN spk_build_pipeline_schema_versions v ON v.revision_id = p.id
         WHERE p.project_id = #{projectId} AND p.id = #{id}
     </select>
     <select id="findTaskRevision" resultType="com.morningtider.spk.build.entity.BuildPipelineDo">
         SELECT <include refid="revisionColumns"/>
         FROM spk_build_pipeline_revisions p
-        LEFT JOIN spk_build_pipeline_upgrade_hooks h ON h.revision_id = p.id
-        LEFT JOIN spk_build_pipeline_schema_versions v ON v.revision_id = p.id
         WHERE p.id = (
-            SELECT pipeline_revision_id FROM spk_build_task_pipelines WHERE task_id = #{taskId}
+            SELECT pipeline_revision_id FROM spk_build_tasks WHERE id = #{taskId}
         )
     </select>
     <update id="approve">

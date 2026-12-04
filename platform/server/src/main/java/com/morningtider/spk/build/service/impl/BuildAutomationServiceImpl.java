@@ -20,6 +20,7 @@ import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 对已启用项目分配递增 SPK 构建修订号，并将草稿构建入队。
@@ -50,6 +51,9 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
 
     @Resource
     private UpstreamProjectService upstream;
+
+    @Resource
+    private TransactionTemplate transactionTemplate;
 
     @Override
     public BuildAutomationDto settings(String project) {
@@ -141,17 +145,24 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
     }
 
     @Override
-    @Transactional
     public void queue(String project, UpstreamCheckDto checked) {
+        String run = transactionTemplate.execute(status ->
+            queueOrFindLatest(project, checked));
+        if (run != null) {
+            tryPublish(project, checked, run);
+        }
+    }
+
+    private String queueOrFindLatest(String project, UpstreamCheckDto checked) {
         String commit = checked.candidate().commitSha();
         if (commit == null) {
-            return;
+            return null;
         }
         BuildAutomationDo row = automation.selectById(project);
         if (row == null ||
             !row.isEnabled() ||
             !isCurrentCandidate(project, checked)) {
-            return;
+            return null;
         }
         String baseline = automation.baseline(project);
         if ("".equals(baseline)) {
@@ -160,19 +171,18 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
                 project,
                 "AUTO_BUILD_BASELINE_RECORDED",
                 null);
-            return;
+            return null;
         }
         if (commit.equals(baseline)) {
-            return;
+            return null;
         }
         String run = automation.findRun(project,
             row.getPipelineRevisionId(),
             commit);
         if (run != null) {
-            if (run.equals(automation.latestRun(project, row.getPipelineRevisionId()))) {
-                tryPublish(project, checked, run);
-            }
-            return;
+            return run.equals(automation.latestRun(project, row.getPipelineRevisionId()))
+                ? run
+                : null;
         }
         if (row.getNextRevision() > 999999999) {
             throw new BuildException(BuildErrorCode.BUILD_AUTOMATION_INVALID);
@@ -193,6 +203,7 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         row.setNextRevision(row.getNextRevision() + 1);
         automation.updateById(row);
         events.record("UPSTREAM", project, "AUTO_BUILD_QUEUED", null);
+        return null;
     }
 
     private void tryPublish(String project,
@@ -213,9 +224,24 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         }
         if (packages.publishVerified(task.getArtifactId(),
                 firmware,
-                "upstream-build-sync")) {
+                "upstream-build-sync",
+                () ->
+                    publicationStillAllowed(project, checked, taskId, firmware))) {
             events.record("UPSTREAM", project, "AUTO_BUILD_PUBLISHED", null);
         }
+    }
+
+    private boolean publicationStillAllowed(String project,
+        UpstreamCheckDto checked,
+        String taskId,
+        String firmware) {
+        BuildAutomationDo configuration = automation.selectById(project);
+        return (configuration != null &&
+            configuration.isEnabled() &&
+            firmware.equals(automation.publishFirmware(project)) &&
+            taskId.equals(automation.latestRun(project,
+                    configuration.getPipelineRevisionId())) &&
+            isCurrentCandidate(project, checked));
     }
 
     private boolean isCurrentCandidate(String project,

@@ -9,12 +9,6 @@ import {
     fetchSavedExternalCatalog,
     importSavedExternalPackage,
     importExternalMatrixPackage,
-    externalSourceSync,
-    listExternalDraftRules,
-    saveExternalDraftRule,
-    deleteExternalDraftRule,
-    type ExternalDraftRule,
-    type ExternalSourceSync,
     queryExternalCatalogMatrix,
     loadExternalCatalogMatrix,
     saveExternalCatalogMatrix,
@@ -24,8 +18,6 @@ import {
     type ExternalPackage,
     type ExternalSourceConfiguration,
 } from "../api/externalSources";
-
-const props = defineProps<{ scheduling?: boolean }>();
 
 const file = ref<File>();
 const sourceUrl = ref("");
@@ -109,151 +101,13 @@ async function importMatrixSelection() {
     }
 }
 
-const syncState = ref<ExternalSourceSync>();
-const syncInterval = ref<number | "">(0);
-const syncError = ref("");
-const syncNotice = ref("");
-const syncLabels = {
-    FIRST: "首次发现",
-    UNCHANGED: "目录无变化",
-    CHANGED: "目录已变化",
-    FAILED: "发现失败",
-};
-const syncErrors: Record<string, string> = {
-    "0060005": "远程目录不可用",
-    "0060011": "凭证密钥不可用",
-    "0060012": "套件源拒绝访问，请检查凭证",
-    "0060017": "套件源已限流",
-};
-
-async function loadSync(interval?: number) {
-    const id = selectedConfiguration.value;
-    syncError.value = "";
-    syncNotice.value = "";
-    if (!id) return;
-    try {
-        syncState.value = (await externalSourceSync(id, interval)) ?? undefined;
-        syncInterval.value = syncState.value?.intervalMinutes ?? 0;
-        if (interval !== undefined) syncNotice.value = "发现计划已保存。";
-    } catch (failure) {
-        syncError.value =
-            failure instanceof Error
-                ? failure.message
-                : "无法读取或保存发现计划。";
-    }
-}
-
-async function saveSync() {
-    if (busy.value || importing.value || syncInterval.value === "") return;
-    busy.value = true;
-    try {
-        await loadSync(syncInterval.value);
-    } finally {
-        busy.value = false;
-    }
-}
-
-async function refreshSync() {
-    if (busy.value || importing.value) return;
-    busy.value = true;
-    try {
-        await Promise.all([loadSync(), loadRules()]);
-    } finally {
-        busy.value = false;
-    }
-}
-
-const draftRules = ref<ExternalDraftRule[]>([]);
-const rulePackage = ref("");
-const ruleArch = ref("");
-const ruleToken = ref(false);
-const ruleAutoPublish = ref(false);
-const ruleFirmware = ref("");
-const ruleConsent = ref(false);
-const ruleMessage = ref("");
-const ruleError = ref("");
-
-async function loadRules() {
-    const id = selectedConfiguration.value;
-    if (!id) return;
-    try {
-        draftRules.value = (await listExternalDraftRules(id)) ?? [];
-    } catch (failure) {
-        ruleError.value =
-            failure instanceof Error ? failure.message : "无法读取规则。";
-    }
-}
-
-async function saveDraftRule() {
-    if (!ruleConsent.value || busy.value || importing.value) return;
-    await changeDraftRules(async (id) => {
-        await saveExternalDraftRule(id, {
-            packageId: rulePackage.value,
-            arch: ruleArch.value,
-            useDownloadToken: ruleToken.value,
-            publishFirmware:
-                ruleAutoPublish.value && ruleArch.value === "geminilake"
-                    ? ruleFirmware.value
-                    : null,
-        });
-        rulePackage.value = "";
-        ruleArch.value = "";
-        ruleToken.value = false;
-        ruleAutoPublish.value = false;
-        ruleFirmware.value = "";
-        ruleConsent.value = false;
-        ruleMessage.value = "下载待审规则已保存。";
-    });
-}
-
-async function removeDraftRule(rule: ExternalDraftRule) {
-    await changeDraftRules(async (id) => {
-        await deleteExternalDraftRule(id, rule.id);
-        ruleMessage.value = "规则已移除。";
-    });
-}
-
-async function changeDraftRules(operation: (id: string) => Promise<void>) {
-    const id = selectedConfiguration.value;
-    if (!id || busy.value || importing.value) return;
-    busy.value = true;
-    ruleError.value = "";
-    ruleMessage.value = "";
-    try {
-        await operation(id);
-        await loadRules();
-    } catch (failure) {
-        ruleError.value =
-            failure instanceof Error ? failure.message : "无法保存规则。";
-    } finally {
-        busy.value = false;
-    }
-}
-
 async function restoreMatrix() {
     resetMatrix();
-    syncState.value = undefined;
-    draftRules.value = [];
-    rulePackage.value = "";
-    ruleArch.value = "";
-    ruleToken.value = false;
-    ruleAutoPublish.value = false;
-    ruleFirmware.value = "";
-    ruleConsent.value = false;
-    ruleMessage.value = "";
-    ruleError.value = "";
-    syncInterval.value = 0;
-    syncNotice.value = "";
-    syncError.value = "";
     const id = selectedConfiguration.value;
     if (!id) return;
     busy.value = true;
     try {
-        const [saved] = await Promise.all([
-            loadExternalCatalogMatrix(id),
-            props.scheduling ? loadSync() : undefined,
-            props.scheduling ? loadRules() : undefined,
-        ]);
+        const saved = await loadExternalCatalogMatrix(id);
         if (saved) matrixTargets.value = saved;
     } catch (failure) {
         matrixError.value =
@@ -514,9 +368,7 @@ async function importPackage(remote: boolean) {
 
 <template>
     <form class="card" @submit.prevent="fetchCatalog">
-        <h2>
-            {{ props.scheduling ? "第三方套件源调度" : "读取远程 DSM 套件源" }}
-        </h2>
+        <h2>读取远程 DSM 套件源</h2>
         <label class="catalog-picker">
             已保存的套件源
             <select
@@ -524,9 +376,7 @@ async function importPackage(remote: boolean) {
                 :disabled="busy || importing"
                 @change="loadSelectedConfiguration"
             >
-                <option value="">
-                    {{ props.scheduling ? "选择套件源" : "新建或临时读取" }}
-                </option>
+                <option value="">新建或临时读取</option>
                 <option
                     v-for="item in configurations"
                     :key="item.id"
@@ -536,69 +386,67 @@ async function importPackage(remote: boolean) {
                 </option>
             </select>
         </label>
-        <template v-if="!props.scheduling">
-            <label class="catalog-picker">
-                套件源名称
-                <input
-                    v-model.trim="sourceName"
-                    maxlength="120"
-                    placeholder="保存时填写"
-                    :disabled="busy || importing"
-                />
-            </label>
-            <label class="catalog-picker">
-                套件源 HTTPS 地址
-                <input
-                    v-model.trim="sourceUrl"
-                    type="url"
-                    maxlength="2048"
-                    required
-                    :disabled="busy || importing"
-                />
-            </label>
-            <label class="catalog-picker">
-                DS920+ 的 DSM 版本
-                <input
-                    v-model.trim="firmware"
-                    pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
-                    placeholder="如 7.2-72806"
-                    required
-                    :disabled="busy || importing"
-                />
-            </label>
-            <label class="catalog-picker">
-                目录 Bearer Token（可选）
-                <input
-                    v-model.trim="sourceToken"
-                    type="password"
-                    autocomplete="new-password"
-                    maxlength="4096"
-                    placeholder="留空保留，修改地址时需重新填写"
-                    :disabled="busy || importing || clearToken"
-                />
-            </label>
-            <label v-if="selectedConfiguration">
-                <input
-                    v-model="clearToken"
-                    type="checkbox"
-                    :disabled="busy || importing"
-                />
-                保存时清除目录令牌
-            </label>
-            <button type="submit" :disabled="busy || importing">
-                读取远程目录
-            </button>
-            <button
-                type="button"
-                class="secondary"
-                :disabled="
-                    busy || importing || !sourceName || !sourceUrl || !firmware
-                "
-                @click="saveConfiguration"
-            >
-                保存套件源
-            </button>
-        </template>
+        <label class="catalog-picker">
+            套件源名称
+            <input
+                v-model.trim="sourceName"
+                maxlength="120"
+                placeholder="保存时填写"
+                :disabled="busy || importing"
+            />
+        </label>
+        <label class="catalog-picker">
+            套件源 HTTPS 地址
+            <input
+                v-model.trim="sourceUrl"
+                type="url"
+                maxlength="2048"
+                required
+                :disabled="busy || importing"
+            />
+        </label>
+        <label class="catalog-picker">
+            DS920+ 的 DSM 版本
+            <input
+                v-model.trim="firmware"
+                pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
+                placeholder="如 7.2-72806"
+                required
+                :disabled="busy || importing"
+            />
+        </label>
+        <label class="catalog-picker">
+            目录 Bearer Token（可选）
+            <input
+                v-model.trim="sourceToken"
+                type="password"
+                autocomplete="new-password"
+                maxlength="4096"
+                placeholder="留空保留，修改地址时需重新填写"
+                :disabled="busy || importing || clearToken"
+            />
+        </label>
+        <label v-if="selectedConfiguration">
+            <input
+                v-model="clearToken"
+                type="checkbox"
+                :disabled="busy || importing"
+            />
+            保存时清除目录令牌
+        </label>
+        <button type="submit" :disabled="busy || importing">
+            读取远程目录
+        </button>
+        <button
+            type="button"
+            class="secondary"
+            :disabled="
+                busy || importing || !sourceName || !sourceUrl || !firmware
+            "
+            @click="saveConfiguration"
+        >
+            保存套件源
+        </button>
         <p v-if="configurationError" class="error" role="alert">
             {{ configurationError }}
         </p>
@@ -606,148 +454,7 @@ async function importPackage(remote: boolean) {
             {{ configurationNotice }}
         </p>
     </form>
-    <details v-if="props.scheduling && selectedConfiguration" class="card">
-        <summary>定时发现</summary>
-        <form class="sync-plan" @submit.prevent="saveSync">
-            <label class="catalog-picker">
-                发现间隔（分钟）
-                <input
-                    v-model.number="syncInterval"
-                    type="number"
-                    min="0"
-                    max="10080"
-                    required
-                    :disabled="busy || importing"
-                />
-            </label>
-            <p>
-                填 0 停用，启用时至少 5
-                分钟。已确认的下载待审规则也按此间隔执行。
-            </p>
-            <div class="row-actions">
-                <button type="submit" :disabled="busy || importing">
-                    保存发现计划
-                </button>
-                <button
-                    type="button"
-                    class="secondary"
-                    :disabled="busy || importing"
-                    @click="refreshSync"
-                >
-                    刷新状态
-                </button>
-            </div>
-        </form>
-        <p v-if="syncNotice" role="status">{{ syncNotice }}</p>
-        <p v-if="syncError" role="alert" class="error">{{ syncError }}</p>
-        <p v-if="syncState?.outcome">
-            {{ syncLabels[syncState.outcome] }} · 上次成功目录
-            {{ syncState.variantCount }} 个变体
-            <template v-if="syncState.errorCode">
-                ·
-                {{
-                    syncErrors[syncState.errorCode] ?? syncState.errorCode
-                }}</template
-            >
-            <template v-else-if="syncState.removedCount">
-                · 减少 {{ syncState.removedCount }} 个变体</template
-            >
-        </p>
-        <p v-if="syncState?.checkedAt">
-            上次检查 {{ new Date(syncState.checkedAt).toLocaleString() }}
-        </p>
-    </details>
-    <details v-if="props.scheduling && selectedConfiguration" class="card">
-        <summary>自动下载待审</summary>
-        <form class="sync-plan" @submit.prevent="saveDraftRule">
-            <label class="catalog-picker"
-                >套件标识
-                <input
-                    v-model.trim="rulePackage"
-                    required
-                    maxlength="128"
-                    :disabled="busy || importing"
-                />
-            </label>
-            <label class="catalog-picker"
-                >矩阵目标架构
-                <input
-                    v-model.trim="ruleArch"
-                    required
-                    maxlength="32"
-                    placeholder="geminilake"
-                    :disabled="busy || importing"
-                />
-            </label>
-            <label class="download-credential">
-                <input
-                    v-model="ruleToken"
-                    type="checkbox"
-                    :disabled="busy || importing"
-                />
-                同源文件下载使用套件源令牌
-            </label>
-            <label class="download-credential">
-                <input
-                    v-model="ruleConsent"
-                    type="checkbox"
-                    required
-                    :disabled="busy || importing"
-                />
-                我确认有权再分发该套件的后续版本
-            </label>
-            <label class="download-credential">
-                <input
-                    v-model="ruleAutoPublish"
-                    type="checkbox"
-                    :disabled="busy || importing || ruleArch !== 'geminilake'"
-                />
-                DS920+ 验证通过后自动发布
-            </label>
-            <label
-                v-if="ruleAutoPublish && ruleArch === 'geminilake'"
-                class="catalog-picker"
-            >
-                必须通过验证的 DSM 构建号
-                <input
-                    v-model.trim="ruleFirmware"
-                    required
-                    placeholder="7.4-90080"
-                    pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
-                    :disabled="busy || importing"
-                />
-            </label>
-            <button type="submit" :disabled="busy || importing || !ruleConsent">
-                保存同步规则
-            </button>
-        </form>
-        <p v-if="ruleMessage" role="status">{{ ruleMessage }}</p>
-        <p v-if="ruleError" class="error" role="alert">{{ ruleError }}</p>
-        <ul v-if="draftRules.length">
-            <li v-for="rule in draftRules" :key="rule.id" class="row-actions">
-                <span
-                    >{{ rule.packageId }} · {{ rule.arch }} ·
-                    {{
-                        rule.active
-                            ? (rule.lastVersion ?? "等待首次导入")
-                            : "源地址已变更，请重新确认"
-                    }}
-                    <template v-if="rule.active && rule.publishFirmware">
-                        · DSM {{ rule.publishFirmware }} 验证通过后自动发布
-                    </template>
-                </span>
-                <button
-                    type="button"
-                    class="secondary"
-                    :disabled="busy || importing"
-                    @click="removeDraftRule(rule)"
-                >
-                    移除规则
-                </button>
-            </li>
-        </ul>
-    </details>
-    <details v-if="!props.scheduling && selectedConfiguration" class="card">
+    <details v-if="selectedConfiguration" class="card">
         <summary>按 DSM 目标矩阵预览</summary>
         <form @submit.prevent="queryMatrix">
             <fieldset
@@ -907,7 +614,7 @@ async function importPackage(remote: boolean) {
             </button>
         </form>
     </details>
-    <form v-if="!props.scheduling" class="card" @submit.prevent="preview">
+    <form class="card" @submit.prevent="preview">
         <h2>预览第三方套件目录</h2>
         <p>上传套件源返回的 DSM 目录 JSON，核对包名、版本和校验值。</p>
         <label class="catalog-picker"
@@ -924,10 +631,10 @@ async function importPackage(remote: boolean) {
             {{ busy ? "正在读取…" : "预览目录" }}
         </button>
     </form>
-    <p v-if="!props.scheduling && error" class="error" role="alert">
+    <p v-if="error" class="error" role="alert">
         {{ error }}
     </p>
-    <section v-if="!props.scheduling && items" class="card">
+    <section v-if="items" class="card">
         <div class="section-head">
             <h2>预览结果</h2>
             <span>{{ items.length }} 个条目</span>
@@ -1023,12 +730,6 @@ async function importPackage(remote: boolean) {
 </template>
 
 <style scoped>
-.sync-plan {
-    margin-top: 12px;
-}
-.sync-plan .catalog-picker {
-    max-width: 16rem;
-}
 .matrix-import {
     margin-top: 16px;
 }

@@ -1,11 +1,15 @@
 package com.morningtider.spk.artifact.service;
 
+import com.morningtider.spk.artifact.dto.PreparedSpk;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkArtifactPageDto;
 import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
+import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.common.component.ServiceException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
@@ -20,12 +24,24 @@ public interface PackageStore {
      */
     List<SpkArtifactDto> list(boolean publishedOnly);
 
+    /** 查询一个套件的全部公开版本。 */
+    List<SpkArtifactDto> publishedVersions(String packageId);
+
     /**
      * 查询含维护者、描述和来源的管理端列表。
      *
      * @return 安装包列表
      */
     List<SpkArtifactDto> listForAdmin();
+
+    /** 分页查询后台列表或审批队列。 */
+    SpkArtifactPageDto pageForAdmin(int page, int pageSize, String queue);
+
+    /** 查询安装包详情，供后台直接打开构建产物。 */
+    SpkArtifactDto adminArtifact(String id);
+
+    /** 查询指定套件的历史安装包。 */
+    List<SpkArtifactDto> versionsForAdmin(String packageId);
 
     /**
      * 校验并暂存上传的安装包。
@@ -38,15 +54,23 @@ public interface PackageStore {
     SpkArtifactDto upload(MultipartFile file) throws Exception;
 
     /**
-     * 校验并保存构建任务产出的指定版本安装包。
+     * 在事务外暂存并检查 Worker 回传的 SPK。
      *
-     * @param file Worker 上传的文件
-     * @param expectedVersion 任务锁定的版本，为空时沿用上传文件声明
-     * @return 已持久化的安装包
-     * @throws Exception 安装包校验或读取失败
+     * @param file Worker 上传件
+     * @param expectedVersion 任务锁定版本，可为空
+     * @return 须由调用方关闭的暂存包
+     * @throws Exception 暂存或校验失败时抛出
      */
-    SpkArtifactDto upload(MultipartFile file,
+    PreparedSpk prepare(MultipartFile file,
         String expectedVersion) throws Exception;
+
+    /**
+     * 在当前事务中入库已校验的暂存包。
+     *
+     * @param prepared 已校验的暂存包
+     * @return 已保存或内容相同的现有产物
+     */
+    SpkArtifactDto storePrepared(PreparedSpk prepared);
 
     /**
      * 将已暂存的 SPK 文件写入草稿仓库。
@@ -113,9 +137,19 @@ public interface PackageStore {
      * @param id 安装包标识
      * @param firmware 必须通过的 DS920+ DSM 构建号
      * @param actor 记录到发布历史的执行方
+     * @param stillAllowed 提交事务内复查调用方的自动发布策略
      * @return 本次是否发布了安装包
      */
-    boolean publishVerified(String id, String firmware, String actor);
+    boolean publishVerified(String id,
+        String firmware,
+        String actor,
+        BooleanSupplier stillAllowed);
+
+    /** 读取并校验 SPK，返回发布提交时用于复查的文件快照。 */
+    SpkFileVerification verifyFile(String id);
+
+    /** 在发布事务中复查已验证的文件并更新发布状态。 */
+    void publish(SpkFileVerification verification, String actor);
 
     /** 查询套件是否因供源回退而暂停自动发布。 */
     boolean automaticPublicationPaused(String packageId);

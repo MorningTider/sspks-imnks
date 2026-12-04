@@ -21,36 +21,19 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
      */
     BuildTaskDo findSnapshot(@Param("id") String id);
 
-    void recordAutomaticTask(@Param("id") String id);
+    /**
+     * 查询兼容当前 Worker 能力的最早排队任务。
+     *
+     * @return 可领取的任务，队列为空时返回空
+     */
+    BuildTaskDo selectClaimable(@Param("platformPipeline") boolean platformPipeline,
+        @Param("spkVersionOverride") boolean spkVersionOverride,
+        @Param("pipelineSchemaVersion") int pipelineSchemaVersion,
+        @Param("upgradeHooks") boolean upgradeHooks,
+        @Param("httpsGit") boolean httpsGit,
+        @Param("composePipeline") boolean composePipeline);
 
     void clearAutomaticTask(@Param("id") String id);
-
-    /**
-     * 保存任务固定的 SPK 版本。
-     *
-     * @param id 任务标识
-     * @param version SPK 版本
-     */
-    void savePackageVersion(@Param("id") String id,
-        @Param("version") String version);
-
-    /**
-     * 读取任务固定的 SPK 版本。
-     *
-     * @param id 任务标识
-     * @return SPK 版本，无覆盖时返回空
-     */
-    String findPackageVersion(@Param("id") String id);
-
-    /**
-     * 将任务绑定到已审批的流水线修订。
-     *
-     * @param id 任务标识
-     * @param revisionId 流水线修订标识
-     */
-    // prettier-ignore
-    void bindPipeline(@Param("id") String id
-            , @Param("revisionId") String revisionId);
 
     /**
      * 仅在没有有效运行租约时领取排队任务。
@@ -94,33 +77,6 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
      * @return 最近 50 条成功构建记录
      */
     List<BuildTaskDo> findByArtifact(@Param("artifactId") String artifactId);
-
-    /**
-     * 保存成功任务实际执行的配方摘要。
-     *
-     * @param id 任务标识
-     * @param recipeSha256 配方 SHA-256
-     */
-    // prettier-ignore
-    void saveRecipeDigest(@Param("id") String id
-            , @Param("recipeSha256") String recipeSha256);
-
-    /**
-     * 固定任务拉取 Git 源码的凭证引用。
-     *
-     * @param id 任务标识
-     * @param credentialId 凭证标识，公开 HTTPS 仓库可为空
-     */
-    void bindGitSource(@Param("id") String id,
-        @Param("credentialId") String credentialId);
-
-    /**
-     * 查询任务入队时绑定的 Git 凭证。
-     *
-     * @param id 任务标识
-     * @return 凭证引用
-     */
-    String findGitCredential(@Param("id") String id);
 
     /**
      * 查询同一项目的其他排队和有效租约任务。

@@ -63,7 +63,10 @@ public enum ArtifactErrorCode implements ServiceCode {
         "此套件仅供管理员验收，当前部署禁止公开发布"),
     SPK_ROLLBACK_INVALID("0010019",
         HttpStatus.CONFLICT,
-        "请确认当前供源版本，并选择已审核、兼容 DS920+ 的更旧版本");
+        "请确认当前供源版本，并选择已审核、兼容 DS920+ 的更旧版本"),
+    SPK_PAGE_INVALID("0010020",
+        HttpStatus.BAD_REQUEST,
+        "页码、每页数量或审批队列无效");
 
     private final String code;
     private final HttpStatus status;

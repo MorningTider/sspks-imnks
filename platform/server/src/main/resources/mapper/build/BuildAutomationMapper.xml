@@ -30,28 +30,26 @@
         ORDER BY rowid DESC LIMIT 1
     </select>
     <select id="publishFirmware" resultType="string">
-        SELECT firmware FROM spk_build_automation_release WHERE project_id = #{project}
+        SELECT publish_firmware FROM spk_build_automation WHERE project_id = #{project}
     </select>
-    <insert id="enablePublish">
-        INSERT INTO spk_build_automation_release (project_id, firmware) VALUES (#{project}, #{firmware})
-        ON CONFLICT (project_id) DO UPDATE SET firmware = excluded.firmware
-    </insert>
-    <delete id="disablePublish">
-        DELETE FROM spk_build_automation_release WHERE project_id = #{project}
-    </delete>
+    <update id="enablePublish">
+        UPDATE spk_build_automation SET publish_firmware = #{firmware} WHERE project_id = #{project}
+    </update>
+    <update id="disablePublish">
+        UPDATE spk_build_automation SET publish_firmware = NULL WHERE project_id = #{project}
+    </update>
     <select id="keepLatestQueued" resultType="boolean">
-        SELECT keep_latest FROM spk_build_automation_queue WHERE project_id = #{project}
+        SELECT keep_latest FROM spk_build_automation WHERE project_id = #{project}
     </select>
-    <insert id="saveQueuePolicy">
-        INSERT INTO spk_build_automation_queue (project_id, keep_latest) VALUES (#{project}, #{keepLatest})
-        ON CONFLICT (project_id) DO UPDATE SET keep_latest = excluded.keep_latest
-    </insert>
+    <update id="saveQueuePolicy">
+        UPDATE spk_build_automation SET keep_latest = #{keepLatest} WHERE project_id = #{project}
+    </update>
     <update id="supersedeQueued">
         UPDATE spk_build_tasks
         SET state = 'CANCELLED'
         WHERE project_id = #{project}
           AND id != #{task}
           AND state = 'QUEUED'
-          AND id IN (SELECT task_id FROM spk_build_automatic_tasks)
+          AND automatic_task = 1
     </update>
 </mapper>

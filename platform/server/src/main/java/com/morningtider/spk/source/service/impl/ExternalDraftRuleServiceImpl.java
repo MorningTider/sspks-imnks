@@ -239,21 +239,20 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
         ExternalReleaseRuleDo release,
         String version,
         String md5) {
-        transactionTemplate.executeWithoutResult(transaction -> {
-            ExternalDraftRuleDo current = rules.selectById(rule.getId());
-            ExternalReleaseRuleDo policy = releases.selectById(rule.getId());
-            if (current != null &&
-                policy != null &&
-                rule.getSourceUrl().equals(current.getSourceUrl()) &&
-                version.equals(current.getLastVersion()) &&
-                md5.equalsIgnoreCase(current.getLastMd5()) &&
-                release.getFirmware().equals(policy.getFirmware()) &&
-                release.getArtifactId().equals(policy.getArtifactId())) {
-                packages.publishVerified(policy.getArtifactId(),
-                    policy.getFirmware(),
-                    "external-source-sync");
-            }
-        });
+        packages.publishVerified(release.getArtifactId(),
+            release.getFirmware(),
+            "external-source-sync",
+            () -> {
+                ExternalDraftRuleDo current = rules.selectById(rule.getId());
+                ExternalReleaseRuleDo policy = releases.selectById(rule.getId());
+                return (current != null &&
+                    policy != null &&
+                    rule.getSourceUrl().equals(current.getSourceUrl()) &&
+                    version.equals(current.getLastVersion()) &&
+                    md5.equalsIgnoreCase(current.getLastMd5()) &&
+                    release.getFirmware().equals(policy.getFirmware()) &&
+                    release.getArtifactId().equals(policy.getArtifactId()));
+            });
     }
 
     private int compare(String left, String right) {

@@ -9,12 +9,18 @@ server:
 spring:
   sql:
     init:
-      mode: always
+      mode: never
   datasource:
     url: ${DATABASE_URL:jdbc:sqlite:./data/platform.db}
     driver-class-name: org.sqlite.JDBC
     hikari:
-      maximum-pool-size: 1
+      maximum-pool-size: ${SPK_DB_POOL_SIZE:4}
+      minimum-idle: 1
+      connection-init-sql: PRAGMA foreign_keys = ON
+      data-source-properties:
+        busy_timeout: 5000
+        journal_mode: WAL
+        synchronous: FULL
   servlet:
     multipart:
       max-file-size: ${SPK_MAX_UPLOAD_FILE_SIZE:1GB}

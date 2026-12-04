@@ -1,6 +1,7 @@
 package com.morningtider.spk.artifact.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
@@ -16,7 +17,22 @@ public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
      *
      * @return 去重后的安装包与来源类型
      */
-    List<Source> sources();
+    List<Source> sources(@Param("ids") List<String> ids);
+
+    /** 查询审批队列或全部安装包的记录数。 */
+    long countAdmin(@Param("queue") String queue,
+        @Param("privateIds") List<String> privateIds);
+
+    /** 查询后台当前页。 */
+    List<SpkArtifactDo> pageAdmin(@Param("queue") String queue,
+        @Param("privateIds") List<String> privateIds,
+        @Param("offset") long offset,
+        @Param("limit") int limit);
+
+    /** 为尚未补录的旧记录保存 INFO 元数据。 */
+    void recordMetadata(@Param("id") String id,
+        @Param("sha256") String sha256,
+        @Param("info") SpkCompatibilityDto info);
 
     record Source(String artifactId, String kind) {}
 

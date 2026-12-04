@@ -33,8 +33,7 @@ public class DsmArtifactIndex {
      * @return 安装包的 DSM 索引
      * @throws IOException 安装包已改变、无法读取或无法写入索引时抛出
      */
-    public synchronized Entry read(Path file,
-        String sha256) throws IOException {
+    public Entry read(Path file, String sha256) throws IOException {
         BasicFileAttributes attributes = Files.readAttributes(file,
             BasicFileAttributes.class);
         String modifiedAt = attributes.lastModifiedTime().toString();

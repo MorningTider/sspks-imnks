@@ -25,6 +25,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:sqlite::memory:",
+        "spring.datasource.hikari.maximum-pool-size=1",
         "platform.admin-password=",
         "SPK_ADMIN_SETUP_TOKEN=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     })

@@ -58,4 +58,13 @@ public class SpkArtifactDo {
      * UTC 创建时间。
      */
     private String createdAt;
+
+    private String maintainer;
+    private String description;
+    private String minimumDsm;
+    private String maximumDsm;
+    private String models;
+    private String excludedModels;
+    private String excludedArchitectures;
+    private Boolean metadataRecorded;
 }
