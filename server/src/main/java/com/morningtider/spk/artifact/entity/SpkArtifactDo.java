@@ -66,5 +66,4 @@ public class SpkArtifactDo {
     private String models;
     private String excludedModels;
     private String excludedArchitectures;
-    private Boolean metadataRecorded;
 }

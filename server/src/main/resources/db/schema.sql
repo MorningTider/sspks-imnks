@@ -1,4 +1,5 @@
--- 初始普通 SPK 记录表；后续结构变化须使用版本化迁移。
+-- SPK 平台的 SQLite 表结构。
+
 -- 套件安装包、版本、架构、摘要及发布状态。
 CREATE TABLE IF NOT EXISTS spk_artifacts (
     id VARCHAR(36) PRIMARY KEY,
@@ -10,6 +11,14 @@ CREATE TABLE IF NOT EXISTS spk_artifacts (
     size_bytes BIGINT NOT NULL,
     state VARCHAR(32) NOT NULL,
     created_at VARCHAR(40) NOT NULL,
+    manual_upload INTEGER NOT NULL DEFAULT 0 CHECK (manual_upload IN (0, 1)),
+    maintainer TEXT,
+    description TEXT,
+    minimum_dsm TEXT,
+    maximum_dsm TEXT,
+    models TEXT,
+    excluded_models TEXT,
+    excluded_architectures TEXT,
     UNIQUE(package_id, version, arch)
 );
 
@@ -20,16 +29,6 @@ CREATE TABLE IF NOT EXISTS spk_automatic_publication_holds (
     held_at TEXT NOT NULL
 );
 
--- 套件状态变更及操作审计。
-CREATE TABLE IF NOT EXISTS spk_publication_events (
-    id VARCHAR(36) PRIMARY KEY,
-    artifact_id VARCHAR(36) NOT NULL,
-    previous_state VARCHAR(32) NOT NULL,
-    new_state VARCHAR(32) NOT NULL,
-    actor VARCHAR(255) NOT NULL,
-    occurred_at VARCHAR(40) NOT NULL
-);
-
 -- 上游项目及版本来源配置。
 CREATE TABLE IF NOT EXISTS upstream_projects (
     id VARCHAR(36) PRIMARY KEY,
@@ -37,25 +36,10 @@ CREATE TABLE IF NOT EXISTS upstream_projects (
     repository VARCHAR(255) NOT NULL,
     source VARCHAR(16) NOT NULL,
     ref_name VARCHAR(255) NOT NULL,
-    fallback_branch VARCHAR(255) NOT NULL
-);
-
--- 上游项目的原生与容器部署策略，供候选配方选择和校验。
-CREATE TABLE IF NOT EXISTS upstream_deployment_policies (
-    project_id TEXT PRIMARY KEY,
-    policy TEXT NOT NULL CHECK (policy IN ('NATIVE_PREFERRED', 'NATIVE_ONLY', 'CONTAINER_ALLOWED'))
-);
-
--- 上游项目是否允许 GitHub 预发布进入 Release 候选。
-CREATE TABLE IF NOT EXISTS upstream_release_policies (
-    project_id TEXT PRIMARY KEY,
-    include_prereleases INTEGER NOT NULL CHECK (include_prereleases IN (0, 1))
-);
-
--- 按项目保存公开 Release 的 SPK 附件文件名后缀。
-CREATE TABLE IF NOT EXISTS upstream_release_asset_rules (
-    project_id TEXT PRIMARY KEY,
-    asset_suffix TEXT NOT NULL
+    fallback_branch VARCHAR(255) NOT NULL,
+    deployment_policy TEXT NOT NULL DEFAULT 'NATIVE_PREFERRED' CHECK (deployment_policy IN ('NATIVE_PREFERRED', 'NATIVE_ONLY', 'CONTAINER_ALLOWED')),
+    include_prereleases INTEGER NOT NULL DEFAULT 0 CHECK (include_prereleases IN (0, 1)),
+    release_asset_suffix TEXT
 );
 
 -- 上游项目最近一次成功检测的候选。
@@ -109,18 +93,13 @@ CREATE TABLE IF NOT EXISTS spk_build_tasks (
     queued_at VARCHAR(40) NOT NULL,
     lease_id VARCHAR(36),
     lease_until BIGINT,
-    artifact_id VARCHAR(36)
-);
-
--- 记录由自动构建新建的任务，以区分手动入队和历次旧任务。
-CREATE TABLE IF NOT EXISTS spk_build_automatic_tasks (
-    task_id VARCHAR(36) PRIMARY KEY
-);
-
--- 保存上游项目的自动构建排队策略。
-CREATE TABLE IF NOT EXISTS spk_build_automation_queue (
-    project_id VARCHAR(36) PRIMARY KEY,
-    keep_latest INTEGER NOT NULL CHECK (keep_latest IN (0, 1))
+    artifact_id VARCHAR(36),
+    pipeline_revision_id TEXT REFERENCES spk_build_pipeline_revisions(id),
+    package_version TEXT,
+    recipe_sha256 TEXT,
+    automatic_task INTEGER NOT NULL DEFAULT 0 CHECK (automatic_task IN (0, 1)),
+    https_git_required INTEGER NOT NULL DEFAULT 0 CHECK (https_git_required IN (0, 1)),
+    git_credential_id TEXT REFERENCES upstream_git_credentials(id)
 );
 
 -- 平台账号及密码哈希。
@@ -154,8 +133,6 @@ CREATE TABLE IF NOT EXISTS spk_ai_recipe_calls (
     completion_tokens INTEGER
 );
 
-CREATE INDEX IF NOT EXISTS idx_spk_ai_recipe_calls_project ON spk_ai_recipe_calls(project_id, started_at);
-
 -- 按项目保存候选配方服务顺序、每日调用预算和单次输出上限。
 CREATE TABLE IF NOT EXISTS spk_ai_recipe_policies (
     project_id TEXT PRIMARY KEY,
@@ -173,8 +150,6 @@ CREATE TABLE IF NOT EXISTS spk_ai_recipe_repairs (
     status TEXT NOT NULL,
     changes TEXT
 );
-
-CREATE INDEX IF NOT EXISTS idx_spk_ai_recipe_repairs_task ON spk_ai_recipe_repairs(task_id);
 
 -- 首个管理员注册占用标记。
 CREATE TABLE IF NOT EXISTS spk_admin_setup (
@@ -226,12 +201,6 @@ CREATE TABLE IF NOT EXISTS spk_package_categories (
     category VARCHAR(40) NOT NULL
 );
 
--- 构建任务使用的仓库配方摘要。
-CREATE TABLE IF NOT EXISTS spk_build_recipe_digests (
-    task_id VARCHAR(36) PRIMARY KEY,
-    recipe_sha256 VARCHAR(64) NOT NULL
-);
-
 -- 构建任务失败阶段及故障分类。
 CREATE TABLE IF NOT EXISTS spk_build_failures (
     task_id TEXT PRIMARY KEY,
@@ -249,44 +218,11 @@ CREATE TABLE IF NOT EXISTS spk_build_pipeline_revisions (
     artifact_path TEXT NOT NULL,
     package_info TEXT NOT NULL,
     service_script TEXT NOT NULL,
-    approved_by TEXT
-);
-
--- 构建任务与固定流水线修订的关联。
-CREATE TABLE IF NOT EXISTS spk_build_task_pipelines (
-    task_id TEXT PRIMARY KEY,
-    pipeline_revision_id TEXT NOT NULL
-);
-
--- 构建任务指定的 SPK 版本。
-CREATE TABLE IF NOT EXISTS spk_build_task_package_versions (
-    task_id TEXT PRIMARY KEY,
-    package_version TEXT NOT NULL
-);
-
--- 新建流水线修订使用的配置格式版本。
-CREATE TABLE IF NOT EXISTS spk_build_pipeline_schema_versions (
-    revision_id TEXT PRIMARY KEY,
-    schema_version INTEGER NOT NULL CHECK (schema_version > 0)
-);
-
--- 自定义流水线修订的有序构建阶段与产物路径。
-CREATE TABLE IF NOT EXISTS spk_build_pipeline_stages (
-    revision_id TEXT NOT NULL,
-    position INTEGER NOT NULL,
-    name TEXT NOT NULL,
-    image TEXT NOT NULL,
-    work_directory TEXT NOT NULL,
-    command TEXT NOT NULL,
-    artifact_path TEXT NOT NULL,
-    PRIMARY KEY (revision_id, position)
-);
-
--- 流水线修订的升级前后脚本。
-CREATE TABLE IF NOT EXISTS spk_build_pipeline_upgrade_hooks (
-    revision_id TEXT PRIMARY KEY,
+    approved_by TEXT,
+    schema_version INTEGER NOT NULL DEFAULT 1 CHECK (schema_version > 0),
     pre_upgrade TEXT,
-    post_upgrade TEXT
+    post_upgrade TEXT,
+    package_step TEXT
 );
 
 -- 按 HTTPS 来源绑定的加密 Git 凭证。
@@ -303,17 +239,6 @@ CREATE TABLE IF NOT EXISTS upstream_git_credentials (
 CREATE TABLE IF NOT EXISTS upstream_project_credentials (
     project_id VARCHAR(36) PRIMARY KEY REFERENCES upstream_projects(id) ON DELETE CASCADE,
     credential_id VARCHAR(36) NOT NULL REFERENCES upstream_git_credentials(id)
-);
-
--- 管理员手动上传的来源记录。
-CREATE TABLE IF NOT EXISTS spk_manual_uploads (
-    artifact_id VARCHAR(36) PRIMARY KEY
-);
-
--- 构建任务使用的 Git 凭证引用。
-CREATE TABLE IF NOT EXISTS spk_build_task_git_sources (
-    task_id VARCHAR(36) PRIMARY KEY REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
-    credential_id VARCHAR(36) REFERENCES upstream_git_credentials(id)
 );
 
 -- 已保存的第三方 DSM 套件源配置。
@@ -376,9 +301,6 @@ CREATE TABLE IF NOT EXISTS spk_runtime_checks (
     checked_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS spk_runtime_checks_artifact
-    ON spk_runtime_checks (artifact_id, checked_at DESC);
-
 -- 第三方套件同步后的自动发布门槛。
 CREATE TABLE IF NOT EXISTS spk_external_source_release_rules (
     rule_id TEXT PRIMARY KEY REFERENCES spk_external_source_draft_rules(id) ON DELETE CASCADE,
@@ -395,7 +317,6 @@ CREATE TABLE IF NOT EXISTS spk_platform_events (
     error_code TEXT,
     occurred_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS spk_platform_events_recent ON spk_platform_events(occurred_at DESC);
 
 -- 按账号保存的平台事件已读状态。
 CREATE TABLE IF NOT EXISTS spk_platform_event_reads (
@@ -417,8 +338,6 @@ CREATE TABLE IF NOT EXISTS spk_webhook_deliveries (
     claim_id TEXT,
     last_status INTEGER
 );
-CREATE INDEX IF NOT EXISTS spk_webhook_deliveries_due
-    ON spk_webhook_deliveries(destination_hash, state, next_attempt);
 
 -- Webhook 通道、订阅及加密凭证。
 CREATE TABLE IF NOT EXISTS spk_webhook_channels (
@@ -440,8 +359,6 @@ CREATE TABLE IF NOT EXISTS spk_build_attempt_phases (
     finished_at TEXT NOT NULL,
     PRIMARY KEY (attempt_id, position)
 );
-CREATE INDEX IF NOT EXISTS spk_build_attempt_phases_task
-    ON spk_build_attempt_phases(task_id, finished_at DESC, attempt_id, position);
 
 -- 构建 Worker 的心跳及租约续期状态。
 CREATE TABLE IF NOT EXISTS spk_build_heartbeats (
@@ -466,7 +383,9 @@ CREATE TABLE IF NOT EXISTS spk_build_automation (
     pipeline_revision_id TEXT NOT NULL,
     version_base TEXT NOT NULL,
     next_revision INTEGER NOT NULL,
-    enabled BOOLEAN NOT NULL
+    enabled BOOLEAN NOT NULL,
+    keep_latest INTEGER CHECK (keep_latest IN (0, 1)),
+    publish_firmware TEXT
 );
 
 -- 首次仅观察模式下记录的基准提交。
@@ -484,13 +403,6 @@ CREATE TABLE IF NOT EXISTS spk_build_automation_runs (
     PRIMARY KEY (project_id, pipeline_revision_id, commit_sha)
 );
 
--- 自动构建产物发布所需的 DSM 验证目标。
-CREATE TABLE IF NOT EXISTS spk_build_automation_release (
-    project_id TEXT PRIMARY KEY,
-    firmware TEXT NOT NULL
-);
-
-
 -- 构建任务最近十次尝试的构建输出。
 CREATE TABLE IF NOT EXISTS spk_build_attempt_logs (
     task_id TEXT NOT NULL,
@@ -498,3 +410,48 @@ CREATE TABLE IF NOT EXISTS spk_build_attempt_logs (
     output TEXT NOT NULL,
     PRIMARY KEY (task_id, attempt_id)
 );
+
+-- 套件发布状态变更及操作审计。
+CREATE TABLE IF NOT EXISTS spk_publication_events (
+    id VARCHAR(36) PRIMARY KEY,
+    artifact_id VARCHAR(36) NOT NULL REFERENCES spk_artifacts(id),
+    previous_state VARCHAR(32) NOT NULL,
+    new_state VARCHAR(32) NOT NULL,
+    actor VARCHAR(255) NOT NULL,
+    occurred_at VARCHAR(40) NOT NULL
+);
+
+-- 构建步骤的执行器、前序产物引用、归档路径及执行顺序。
+CREATE TABLE IF NOT EXISTS spk_build_pipeline_stages (
+    revision_id TEXT NOT NULL REFERENCES spk_build_pipeline_revisions(id),
+    position INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    image TEXT NOT NULL,
+    work_directory TEXT NOT NULL,
+    command TEXT NOT NULL,
+    artifact_path TEXT NOT NULL,
+    executor TEXT NOT NULL DEFAULT 'shell' CHECK (executor IN ('shell', 'python', 'python-script', 'maven', 'npm', 'pnpm', 'compose')),
+    step_key TEXT,
+    input_steps TEXT NOT NULL DEFAULT '[]',
+    PRIMARY KEY (revision_id, position),
+    UNIQUE (revision_id, step_key)
+);
+
+-- 调度领取、版本追溯、套件目录及审计的查询索引。
+CREATE INDEX IF NOT EXISTS idx_spk_ai_recipe_calls_project ON spk_ai_recipe_calls(project_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_spk_ai_recipe_repairs_task ON spk_ai_recipe_repairs(task_id);
+CREATE INDEX IF NOT EXISTS spk_runtime_checks_artifact
+    ON spk_runtime_checks (artifact_id, checked_at DESC);
+CREATE INDEX IF NOT EXISTS spk_platform_events_recent ON spk_platform_events(occurred_at DESC);
+CREATE INDEX IF NOT EXISTS spk_webhook_deliveries_due
+    ON spk_webhook_deliveries(destination_hash, state, next_attempt);
+CREATE INDEX IF NOT EXISTS spk_build_attempt_phases_task
+    ON spk_build_attempt_phases(task_id, finished_at DESC, attempt_id, position);
+CREATE INDEX IF NOT EXISTS idx_build_tasks_queue ON spk_build_tasks(state, queued_at, id);
+CREATE INDEX IF NOT EXISTS idx_build_tasks_lease ON spk_build_tasks(state, lease_until);
+CREATE INDEX IF NOT EXISTS idx_build_tasks_artifact ON spk_build_tasks(artifact_id);
+CREATE INDEX IF NOT EXISTS idx_publication_artifact ON spk_publication_events(artifact_id, new_state, occurred_at);
+CREATE INDEX IF NOT EXISTS idx_upstream_import_artifact ON upstream_imports(artifact_id);
+CREATE INDEX IF NOT EXISTS idx_external_import_artifact ON spk_external_imports(artifact_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_created ON spk_artifacts(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_artifacts_state_created ON spk_artifacts(state, created_at DESC, id DESC);

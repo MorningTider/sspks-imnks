@@ -12,7 +12,7 @@
 - Java 类型使用显式 import，避免通配符和在方法体中书写全限定类名。
 - Java 局部变量和 try-with-resources 资源均使用显式类型声明，禁止使用 `var`。此规则也适用于测试代码。
 - 类和方法使用常规多行格式，禁止为了缩短文件压缩代码。方法或构造器的参数声明需要换行时，首个参数紧跟左括号，后续参数各占一行，续行缩进 8 个空格并以逗号开头，右括号跟在最后一个参数后。方法声明、方法调用、构造调用、注解和条件表达式中，左括号与首个参数或条件同一行，右括号跟在最后一个参数或条件之后。换行时只在参数或条件之间断行，避免在左括号之后或右括号之前断行。Java 格式化及检查使用 `web/` 的 `npm run format` 和 `npm run format:check`。
-- 数据库通过版本化迁移管理，禁止 Service 构造函数创建表。
+- SQLite 表结构统一在 `server/src/main/resources/db/schema.sql` 声明，禁止 Service 构造函数创建表。
 - Controller 异常由 common/component 中的 GlobalExceptionHandler 统一转为 Result。各模块业务异常继承 ServiceException，统一由该处理器映射为 Result。保留 Spring MVC 的 HTTP 状态和响应头，未知异常统一返回 HTTP 500，日志不包含凭证和原始敏感输入。
 - 各模块在自身 exception 包定义 `*ErrorCode` 枚举并实现 `ServiceCode`，同时定义继承 `ServiceException` 的模块异常。模块异常构造器接收对应模块的错误码枚举，可附带原始异常。业务代码抛出模块异常。公共包仅保存基础类型、统一处理器及通用 HTTP 错误码。业务错误码为七位数字字符串，前三位标识模块，后四位为模块内序号。通用 HTTP 错误使用状态码字符串。启动配置错误也使用所属模块异常，底层校验可以使用专项异常。框架及 I/O 异常在需要转换时保留原始 cause。
 - 类、接口、构造器和对外方法使用多行中文 Javadoc，参照 AbstractPermissionMapperProcessor。类说明职责与必要的约束，方法说明行为，有参数、返回值或异常契约时使用相应的 @param、@return、@throws 标签，并在描述与标签之间留一个空行。实现类继承接口契约，补充实现独有的行为。

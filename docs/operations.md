@@ -7,7 +7,7 @@ JDK 21、Maven，Spring Boot 3.5.16；Vue 3 + Vite。旧站地址由新版 Nginx
 在 server 目录设置 `SPK_ADMIN_SETUP_TOKEN` 为随机 64 位十六进制令牌，再执行 `mvn spring-boot:run`，端口 8090。通过管理工作台注册首个账号。
 在 web 目录执行 `npm ci` 和 `npm run dev`，使用 Vite 显示的地址查看公开套件目录，点击「管理工作台」进入 `/#admin`。
 
-首期数据库使用 SQLite，默认文件为 `server/data/platform.db`，可通过 `DATABASE_URL` 指定其他 SQLite 文件。应用启动时按 `PRAGMA user_version` 执行 `server/src/main/resources/db/migration` 中的版本化迁移。现有 SQLite 文件会在事务内升级。PostgreSQL 和 MySQL 归入后续的「适配多数据源」需求。
+首期数据库使用 SQLite，默认文件为 `server/data/platform.db`，可通过 `DATABASE_URL` 指定其他 SQLite 文件。应用启动时执行 `server/src/main/resources/db/schema.sql`，按当前表结构初始化空库。测试环境从旧版切换时使用新的 SQLite 文件。PostgreSQL 和 MySQL 归入后续的「适配多数据源」需求。
 
 SQLite 默认启用 WAL，连接池上限为 4，可用 `SPK_DB_POOL_SIZE` 调整。读查询可与写事务并发，多个写事务仍排队，锁等待上限为 5 秒。数据库需放在运行平台的本地文件系统。使用 `jdbc:sqlite::memory:` 的独立内存库时，请将连接池上限设为 1。
 
@@ -81,8 +81,6 @@ SPK_ADMIN_SETUP_TOKEN=<随机注册令牌>
 首次启动前创建数据目录并交给 `sspks-platform` 系统账号。空库使用注册令牌从浏览器创建首个管理员，也可改用不少于 12 字符的 `ADMIN_PASSWORD` 在启动时创建。已有管理员时服务继续使用 SQLite 内保存的账号。
 
 ### 已有 systemd 实例升级
-
-SQLite 第 2 版结构将 13 张一对一表并入主表。回退至迁移前的应用版本时，应用文件与迁移前的数据库结构需要配套恢复。
 
 在构建机安装 JDK 21、Maven、Node.js、npm 和 `shasum` 后，运行 `bash deploy/package-systemd.sh /path/to/output-directory`。脚本从当前 Git 提交提取源码，运行后端测试并构建前端，生成带提交号和 SHA-256 清单的部署包，其中还包含 systemd 单元、升级脚本、正式源和验收源的 Nginx 配置、旧站导入工具及套件源校验脚本。请先提交要发布的变更。
 

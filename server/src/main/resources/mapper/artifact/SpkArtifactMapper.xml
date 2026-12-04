@@ -51,14 +51,6 @@
         SELECT * FROM spk_artifacts <include refid="adminFilter"/>
         ORDER BY created_at DESC, id DESC LIMIT #{limit} OFFSET #{offset}
     </select>
-    <update id="recordMetadata">
-        UPDATE spk_artifacts
-        SET maintainer = #{info.maintainer}, description = #{info.description},
-            minimum_dsm = #{info.minimumDsm}, maximum_dsm = #{info.maximumDsm},
-            models = #{info.models}, excluded_models = #{info.excludedModels},
-            excluded_architectures = #{info.excludedArchitectures}, metadata_recorded = 1
-        WHERE id = #{id} AND sha256 = #{sha256} AND metadata_recorded = 0
-    </update>
     <update id="recordManualUpload">
         UPDATE spk_artifacts SET manual_upload = 1 WHERE id = #{id}
     </update>

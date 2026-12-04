@@ -51,8 +51,6 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -337,12 +335,6 @@ public class PackageStoreImpl implements PackageStore {
             if ("ARCHIVED".equals(existing.getState())) {
                 throw new ArtifactException(ArtifactErrorCode.SPK_ARCHIVED);
             }
-            if (!Boolean.TRUE.equals(existing.getMetadataRecorded())) {
-                artifactMapper.recordMetadata(existing.getId(),
-                    existing.getSha256(),
-                    SpkCompatibilityDto.fromInfo(info));
-                return find(existing.getId(), false);
-            }
             return SpkArtifactDto.from(existing);
         }
 
@@ -356,10 +348,15 @@ public class PackageStoreImpl implements PackageStore {
         artifact.setSizeBytes(prepared.size());
         artifact.setState("DRAFT");
         artifact.setCreatedAt(Instant.now().toString());
+        SpkCompatibilityDto compatibility = SpkCompatibilityDto.fromInfo(info);
+        artifact.setMaintainer(compatibility.maintainer());
+        artifact.setDescription(compatibility.description());
+        artifact.setMinimumDsm(compatibility.minimumDsm());
+        artifact.setMaximumDsm(compatibility.maximumDsm());
+        artifact.setModels(compatibility.models());
+        artifact.setExcludedModels(compatibility.excludedModels());
+        artifact.setExcludedArchitectures(compatibility.excludedArchitectures());
         artifactService.save(artifact);
-        artifactMapper.recordMetadata(artifact.getId(),
-            artifact.getSha256(),
-            SpkCompatibilityDto.fromInfo(info));
 
         Path target = storage.resolve(artifact.getId() + ".spk");
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
@@ -593,38 +590,6 @@ public class PackageStoreImpl implements PackageStore {
             .info();
     }
 
-    /**
-     * 启动后为仍可读取的旧安装包补录元数据，读取文件期间释放数据库连接。
-     */
-    @EventListener(ApplicationReadyEvent.class)
-    public void backfillMetadata() {
-        String cursor = "";
-        while (true) {
-            List<SpkArtifactDo> batch = artifactService
-                .lambdaQuery()
-                .eq(SpkArtifactDo::getMetadataRecorded, false)
-                .gt(SpkArtifactDo::getId, cursor)
-                .notIn(SpkArtifactDo::getState, "PURGING", "PURGED")
-                .orderByAsc(SpkArtifactDo::getId)
-                .last("LIMIT 100")
-                .list();
-            if (batch.isEmpty()) {
-                return;
-            }
-            for (SpkArtifactDo artifact : batch) {
-                try {
-                    SpkCompatibilityDto info = SpkCompatibilityDto.fromInfo(artifactInfo(SpkArtifactDto.from(artifact)));
-                    artifactMapper.recordMetadata(artifact.getId(),
-                        artifact.getSha256(),
-                        info);
-                } catch (IOException exception) {
-                    LOG.debug("旧安装包元数据暂不可读 {}", artifact.getId());
-                }
-            }
-            cursor = batch.getLast().getId();
-        }
-    }
-
     @Override
     public SpkFileVerification verifyFile(String id) {
         SpkArtifactDto artifact = find(id, false);
@@ -763,15 +728,7 @@ public class PackageStoreImpl implements PackageStore {
         if (artifact == null) {
             throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
         }
-        if (Boolean.TRUE.equals(artifact.getMetadataRecorded())) {
-            return SpkCompatibilityDto.from(artifact);
-        }
-        try {
-            return SpkCompatibilityDto.fromInfo(artifactInfo(SpkArtifactDto.from(artifact)));
-        } catch (IOException exception) {
-            throw new ArtifactException(ArtifactErrorCode.SPK_METADATA_UNAVAILABLE,
-                exception);
-        }
+        return SpkCompatibilityDto.from(artifact);
     }
 
     @Override
