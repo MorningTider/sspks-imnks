@@ -198,3 +198,12 @@
 | Maven | `SpkMavenRuntimeAcceptance` | 1.0-2 | `40b01f719945c63514293773324fc239d5a2848e2b8433325d2b8ae2c2236667` |
 | Compose | `SpkComposeDsmAcceptance` | 1.0-1 | `27aeab493b790465c9dd611252e687e9ac4f4118db9a98c0591e166d014f4257` |
 | Compose | `SpkComposeDsmAcceptance` | 1.0-2 | `92a448bd8367020a225b7c73a1a993f98bedb2f2de0858d59c73354a35abb8f7` |
+
+### 统一套件源与原生包实机复验
+
+- 2026-12-05，腾讯云正式服务部署 `34cdd140cce2`，随后部署 DSM 署名修正版 `08efd9134f1f`。两版各通过 66 项后端测试、前端构建和部署文件校验。服务保留原管理员和数据库，SQLite 完整性通过。云端使用 Debian Pillow 支持项目图标。现有平台 HTTPS 根地址同时提供浏览器套件目录和 DSM 套件源。
+- 实机验收使用 `SpkNativeFlowAcceptance`。云端 Worker 固定 Git 提交 `7fd1a60b01f91b314f59955a4e4d4e80d8edf11d`，从预热的 Git 镜像取得源码，使用原生 Shell 流水线构建并入库。包内包含项目上传图标、开发者和发布人员信息。NAS 直接运行套件进程。云端直接访问 GitHub 的两次取码超时，任务终止后按同一提交预热并重试，两个版本均完成构建。
+- DS920+ DSM 7.4-90080 Update 2 从正式 HTTPS 根源发现并下载 1.0-1，完成安装、启动、停用和重启。Nginx 记录实机安装下载返回 HTTP 200 和 81,920 字节。首版实机发现 INFO 单引号导致链接错误，已在工作台记录失败与原因。1.0-1 的 SHA-256 为 `9d9116ed901e05f12055ba6040258db8e51679e5117e6c40896cdbff0119257d`。
+- 在修正版平台重建 1.0-3，暂时为同一来源追加查询参数刷新 DSM 缓存。DS920+ 显示可更新，Nginx 记录带 `pkg_version=1.0-1&mode=upgrade` 的真实升级下载返回 HTTP 200 和 81,920 字节。DSM 显示已安装和在线版本均为 1.0-3，套件已启动。新版进程启动前校验首装的持久标志和启动记录，确认升级保留数据。开发者、发布人员均显示正确的绝对链接。1.0-3 的 SHA-256 为 `0bbdd3659137cd3e114cf91cd42ecbb2140bfd0460ee2d4c9b130fc5187427f4`。两版均完成完整下载、MD5、SHA-256、ETag 和 HTTP 206 校验。
+- 已在 DSM 恢复单条 `SPK 平台（腾讯云）` 的 HTTPS 根地址并重新打开设置核对。临时验收包已从 NAS 卸载，从公开源撤回，后台保留实机验证记录。
+- 在工作台新建 MoviePilot 原生项目，设置为必须原生。官方 Tag `v3.3.0` 锁定后端提交 `39e6617a975078f17c1ab649cc6afdd6235f9e72`，同版本源码声明前端版本 `v3.3.0`。本项目继续验收构建依赖、组包和真实应用运行。 [官方版本](https://github.com/jxxghp/MoviePilot/releases/tag/v3.3.0)
