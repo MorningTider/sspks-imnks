@@ -214,6 +214,8 @@ const selected = ref("");
 const commit = ref("");
 const image = ref("");
 const packageVersion = ref("");
+const applicationVersion = ref("");
+const upstreamVersion = ref("");
 const legacy = ref(false);
 const revisions = ref<PipelineRevision[]>([]);
 const revisionId = ref("");
@@ -323,6 +325,8 @@ function refreshView() {
 function loadCandidate() {
     commit.value = "";
     packageVersion.value = "";
+    applicationVersion.value = "";
+    upstreamVersion.value = "";
     revisions.value = [];
     revisionId.value = "";
     draft.value = emptyDraft();
@@ -341,6 +345,9 @@ function loadCandidate() {
         revisionId.value = revisions.value[0]?.id ?? "";
         const candidate = await latestBuildCandidate(id);
         commit.value = candidate?.commitSha ?? "";
+        if (candidate?.source === "RELEASE" || candidate?.source === "TAG") {
+            upstreamVersion.value = candidate.ref ?? "";
+        }
         fillRecipePolicy(await recipePolicy(id));
     });
 }
@@ -581,6 +588,7 @@ function enqueue() {
             legacy.value ? image.value.trim() : "",
             legacy.value ? undefined : revisionId.value,
             legacy.value ? undefined : packageVersion.value || undefined,
+            applicationVersion.value || undefined,
         );
         await refresh();
         notice.value = "任务已提交，可在下方查看状态。";
@@ -628,6 +636,14 @@ onMounted(() => {
                 </select>
             </label>
             <label>已检测的提交 <input :value="commit" readonly /></label>
+            <label v-if="commit">
+                应用版本（可选）
+                <input
+                    v-model.trim="applicationVersion"
+                    maxlength="128"
+                    :placeholder="upstreamVersion || '例如 3.3.0'"
+                />
+            </label>
             <label
                 >执行方式
                 <select v-model="legacy">
@@ -659,7 +675,7 @@ onMounted(() => {
                     placeholder="镜像@sha256:… 或 sha256:…"
             /></label>
             <label v-if="!legacy"
-                >套件版本
+                >SPK 版本
                 <input
                     v-model.trim="packageVersion"
                     maxlength="64"
@@ -1349,6 +1365,8 @@ onMounted(() => {
                 <dd>{{ selectedTrace.repository }}</dd>
                 <dt>源码引用</dt>
                 <dd>{{ selectedTrace.refName }}</dd>
+                <dt>应用版本</dt>
+                <dd>{{ selectedTrace.applicationVersion ?? "未记录" }}</dd>
                 <dt>固定提交</dt>
                 <dd>
                     <code>{{ selectedTrace.commitSha }}</code>
@@ -1375,6 +1393,10 @@ onMounted(() => {
                         }}
                     </dd>
                 </template>
+                <dt v-if="selectedTrace.spkRevision">SPK 修订号</dt>
+                <dd v-if="selectedTrace.spkRevision">
+                    {{ selectedTrace.spkRevision }}
+                </dd>
                 <dt>配置镜像</dt>
                 <dd>
                     <code>{{ selectedTrace.image }}</code>

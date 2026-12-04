@@ -22,6 +22,8 @@ export interface BuildTask {
     failureStage: string | null;
     pipelineRevisionId: string | null;
     packageVersion: string | null;
+    applicationVersion?: string | null;
+    spkRevision?: string | null;
 }
 
 export interface BuildProject {
@@ -105,6 +107,8 @@ export interface PipelineRevision extends Omit<PipelineDraft, "packageStep"> {
 
 interface Candidate {
     commitSha: string | null;
+    source: string;
+    ref: string | null;
 }
 
 const buildsPath = "/api/admin/builds";
@@ -204,6 +208,7 @@ export function enqueueBuild(
     image: string,
     pipelineRevisionId?: string,
     packageVersion?: string,
+    applicationVersion?: string,
 ) {
     return request<BuildTask>(buildsPath, {
         method: "POST",
@@ -214,6 +219,7 @@ export function enqueueBuild(
             image,
             pipelineRevisionId,
             packageVersion,
+            applicationVersion,
         }),
     });
 }

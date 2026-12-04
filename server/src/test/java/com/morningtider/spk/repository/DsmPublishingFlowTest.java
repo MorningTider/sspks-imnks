@@ -457,6 +457,11 @@ class DsmPublishingFlowTest {
             assertNotNull(artifactId);
             assertEquals("DRAFT",
                 packageStore.find(artifactId, false).getState());
+            BuildTaskDto provenance = buildTaskService
+                .findByArtifact(artifactId)
+                .getFirst();
+            assertNull(provenance.applicationVersion());
+            assertEquals("1", provenance.spkRevision());
             assertEquals("local build output",
                 buildTaskService.logs(id).getFirst().output());
             assertEquals(List.of("claimed", "fetch-source", "build-spk", "upload-spk"),
@@ -1730,7 +1735,7 @@ class DsmPublishingFlowTest {
             "$.data.id");
         String task = """
         {"projectId":"%s","commitSha":"0123456789abcdef0123456789abcdef01234567",
-         "pipelineRevisionId":"%s","packageVersion":"1.0-2"}
+         "pipelineRevisionId":"%s","packageVersion":"1.0-2","applicationVersion":"2.0.0+custom.1"}
         """.formatted(projectId, revision);
         mvc.perform(post("/api/admin/builds")
                 .session(session)
@@ -1755,10 +1760,22 @@ class DsmPublishingFlowTest {
                     .content(task))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.pipelineRevisionId").value(revision))
+            .andExpect(jsonPath("$.data.applicationVersion").value("2.0.0+custom.1"))
+            .andExpect(jsonPath("$.data.spkRevision").value("2"))
             .andExpect(jsonPath("$.data.image").value("sha256:" + "a".repeat(64)))
             .andReturn();
         String enqueuedId = JsonPath.read(enqueued.getResponse().getContentAsString(),
             "$.data.id");
+        mvc.perform(authenticatedPost("/api/admin/builds", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(task))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.id").value(enqueuedId));
+        mvc.perform(authenticatedPost("/api/admin/builds", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(task.replace("2.0.0+custom.1", "2.0.0+custom.2")))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040022"));
         String inferredPath = verifiesDefaultVersionConflicts(task,
             session,
             token);
@@ -1769,6 +1786,7 @@ class DsmPublishingFlowTest {
                     .header("X-XSRF-TOKEN", token.getValue()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.pipelineRevisionId").value(revision))
+                .andExpect(jsonPath("$.data.applicationVersion").value("2.0.0+custom.1"))
                 .andExpect(jsonPath("$.data.packageVersion").value("1.0-2"));
         }
         mvc.perform(post("/api/worker/builds/claim").with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
@@ -1793,6 +1811,7 @@ class DsmPublishingFlowTest {
                     .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.task.pipelineRevisionId").value(revision))
+            .andExpect(jsonPath("$.data.task.applicationVersion").value("2.0.0+custom.1"))
             .andExpect(jsonPath("$.data.pipeline.id").value(revision))
             .andExpect(jsonPath("$.data.pipeline.schemaVersion").value(1))
             .andExpect(jsonPath("$.data.pipeline.artifactPath").value("dist"))
@@ -1856,6 +1875,8 @@ class DsmPublishingFlowTest {
         mvc.perform(get("/api/admin/builds/artifacts/" + artifactId).session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].pipelineRevisionId").value(revision))
+            .andExpect(jsonPath("$.data[0].applicationVersion").value("2.0.0+custom.1"))
+            .andExpect(jsonPath("$.data[0].spkRevision").value("2"))
             .andExpect(jsonPath("$.data[0].packageVersion").value("1.0-2"));
         verifiesDefaultVersionArtifact(inferredPath, session, token);
         mvc.perform(get(path).session(session))
@@ -2278,6 +2299,7 @@ class DsmPublishingFlowTest {
                         .content(request))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.commitSha").value(commit))
+                .andExpect(jsonPath("$.data.applicationVersion").value("v2.0.0"))
                 .andExpect(jsonPath("$.data.repository").value("https://github.com/MorningTider/bookorbit"))
                 .andExpect(jsonPath("$.data.state").value("QUEUED"))
                 .andReturn();

@@ -107,6 +107,12 @@ CREATE TABLE IF NOT EXISTS spk_build_tasks (
     git_credential_id TEXT REFERENCES upstream_git_credentials(id)
 );
 
+-- 提交构建时由维护者确认的应用版本。
+CREATE TABLE IF NOT EXISTS spk_build_application_versions (
+    task_id TEXT PRIMARY KEY REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
+    application_version TEXT NOT NULL CHECK (length(application_version) BETWEEN 1 AND 128)
+);
+
 -- 平台账号及密码哈希。
 CREATE TABLE IF NOT EXISTS spk_admin_accounts (
     username VARCHAR(255) PRIMARY KEY,
@@ -561,6 +567,9 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_build_tasks', 'automatic_task', '是否仍由自动构建策略管理，1 表示是'),
     ('spk_build_tasks', 'https_git_required', '是否需要支持 HTTPS Git 取码的执行端，1 表示需要'),
     ('spk_build_tasks', 'git_credential_id', '入队时绑定的 Git 凭证标识'),
+    ('spk_build_application_versions', '', '提交构建时明确填写的应用版本快照。'),
+    ('spk_build_application_versions', 'task_id', '关联的构建任务标识'),
+    ('spk_build_application_versions', 'application_version', '维护者确认的独立应用版本'),
 
     ('spk_admin_accounts', '', '平台登录账号及其密码哈希。'),
     ('spk_admin_accounts', 'username', '平台登录用户名'),

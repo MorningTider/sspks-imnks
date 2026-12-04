@@ -52,6 +52,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     private static final Pattern COMMIT = Pattern.compile("[0-9a-f]{40}");
     private static final Pattern IMAGE = Pattern.compile("([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}");
+    private static final Pattern APPLICATION_VERSION = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}._+~/-]{0,127}");
 
     @Resource
     private BuildTaskMapper buildTaskMapper;
@@ -86,12 +87,23 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String commitSha,
         String image,
         String pipelineRevisionId,
-        String packageVersion) {
+        String packageVersion,
+        String applicationVersion) {
+        String version =
+            applicationVersion == null || applicationVersion.isBlank()
+                ? null
+                : applicationVersion.strip();
+        if (version != null &&
+            (version.length() > 128 ||
+                !APPLICATION_VERSION.matcher(version).matches())) {
+            throw new BuildException(BuildErrorCode.BUILD_APPLICATION_VERSION_INVALID);
+        }
         return enqueue(projectId,
             commitSha,
             image,
             pipelineRevisionId,
             packageVersion,
+            version,
             false);
     }
 
@@ -106,6 +118,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             null,
             pipelineRevisionId,
             packageVersion,
+            null,
             true);
     }
 
@@ -114,6 +127,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String image,
         String pipelineRevisionId,
         String packageVersion,
+        String applicationVersion,
         boolean automatic) {
         if (packageVersion != null &&
             (pipelineRevisionId == null ||
@@ -184,7 +198,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (revision != null) {
             BuildTaskDo existing = buildTaskMapper.findSnapshot(task.getId());
             if (existing != null) {
-                return BuildTaskDto.from(existing);
+                return existingTask(existing, applicationVersion);
             }
             requireAvailableVersion(projectId,
                 effectiveVersion(packageVersion, revision),
@@ -198,9 +212,24 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             if (existing == null) {
                 throw exception;
             }
-            return BuildTaskDto.from(existing);
+            return existingTask(existing, applicationVersion);
+        }
+        if (applicationVersion != null) {
+            buildTaskMapper.saveApplicationVersion(task.getId(),
+                applicationVersion);
+            task.setApplicationVersion(applicationVersion);
         }
         return BuildTaskDto.from(task);
+    }
+
+    private BuildTaskDto existingTask(BuildTaskDo task,
+        String applicationVersion) {
+        BuildTaskDto existing = BuildTaskDto.from(task);
+        if (applicationVersion != null &&
+            !applicationVersion.equals(existing.applicationVersion())) {
+            throw new BuildException(BuildErrorCode.BUILD_APPLICATION_VERSION_FIXED);
+        }
+        return existing;
     }
 
     @Override

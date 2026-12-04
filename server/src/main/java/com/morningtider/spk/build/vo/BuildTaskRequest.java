@@ -7,4 +7,5 @@ public record BuildTaskRequest(String projectId,
     String commitSha,
     String image,
     String pipelineRevisionId,
-    String packageVersion) {}
+    String packageVersion,
+    String applicationVersion) {}

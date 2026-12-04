@@ -40,6 +40,9 @@ public class BuildTaskDo {
     private String packageVersion;
 
     @TableField(exist = false)
+    private String applicationVersion;
+
+    @TableField(exist = false)
     private String artifactVersion;
 
     @TableField(exist = false)

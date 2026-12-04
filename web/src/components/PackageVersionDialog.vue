@@ -452,6 +452,12 @@ function approveHistory() {
                             提交 <code>{{ build.commitSha }}</code>
                         </p>
                         <p class="source-value">
+                            应用版本 {{ build.applicationVersion ?? "未记录" }}
+                            <span v-if="build.spkRevision">
+                                · SPK 修订号 {{ build.spkRevision }}</span
+                            >
+                        </p>
+                        <p class="source-value">
                             配置镜像 <code>{{ build.image }}</code>
                         </p>
                         <p v-if="build.actualImageId" class="source-value">

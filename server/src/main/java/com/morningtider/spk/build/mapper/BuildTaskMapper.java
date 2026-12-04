@@ -23,6 +23,15 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
     BuildTaskDo findSnapshot(@Param("id") String id);
 
     /**
+     * 保存新任务明确指定的应用版本。
+     *
+     * @param id 新任务标识
+     * @param version 应用版本
+     */
+    void saveApplicationVersion(@Param("id") String id,
+        @Param("version") String version);
+
+    /**
      * 查询兼容当前 Worker 能力的最早排队任务。
      *
      * @return 可领取的任务，队列为空时返回空

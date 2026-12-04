@@ -38,7 +38,8 @@ public class BuildTaskController {
                     request.commitSha(),
                     request.image(),
                     request.pipelineRevisionId(),
-                    request.packageVersion())));
+                    request.packageVersion(),
+                    request.applicationVersion())));
     }
 
     /**

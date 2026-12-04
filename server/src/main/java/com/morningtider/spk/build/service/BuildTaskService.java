@@ -20,13 +20,15 @@ public interface BuildTaskService {
      * @param pipelineRevisionId 可选的已审批流水线修订
      * @param image 镜像摘要引用或完整本地镜像 ID
      * @param packageVersion 可选的本次 SPK 版本
+     * @param applicationVersion 可选的应用版本快照
      * @return 新任务或同一组构建输入的已有任务
      */
     BuildTaskDto enqueue(String projectId,
         String commitSha,
         String image,
         String pipelineRevisionId,
-        String packageVersion);
+        String packageVersion,
+        String applicationVersion);
 
     BuildTaskDto enqueueForAutomation(String projectId,
         String commitSha,

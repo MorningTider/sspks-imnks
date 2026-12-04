@@ -1,6 +1,8 @@
 package com.morningtider.spk.build.dto;
 
 import com.morningtider.spk.build.entity.BuildTaskDo;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 服务层传递的构建任务快照。
@@ -20,9 +22,13 @@ public record BuildTaskDto(String id,
     String pipelineRevisionId,
     String packageVersion,
     String artifactVersion,
+    String applicationVersion,
+    String spkRevision,
     Long heartbeatAt,
     String actualImageId,
     String actualImagePlatform) {
+    private static final Pattern REVISION = Pattern.compile("[0-9]+(?:[._][0-9]+)*-([0-9]+)");
+
     /**
      * 读取任务持久化字段。
      *
@@ -45,8 +51,32 @@ public record BuildTaskDto(String id,
             task.getPipelineRevisionId(),
             task.getPackageVersion(),
             task.getArtifactVersion(),
+            applicationVersion(task),
+            spkRevision(task),
             task.getHeartbeatAt(),
             task.getActualImageId(),
             task.getActualImagePlatform());
+    }
+
+    private static String applicationVersion(BuildTaskDo task) {
+        if (task.getApplicationVersion() != null) {
+            return task.getApplicationVersion();
+        }
+        return "TAG".equals(task.getSource()) ||
+            "RELEASE".equals(task.getSource())
+            ? task.getRefName()
+            : null;
+    }
+
+    private static String spkRevision(BuildTaskDo task) {
+        String version =
+            task.getArtifactVersion() == null
+                ? task.getPackageVersion()
+                : task.getArtifactVersion();
+        if (version == null) {
+            return null;
+        }
+        Matcher revision = REVISION.matcher(version);
+        return revision.matches() ? revision.group(1) : null;
     }
 }
