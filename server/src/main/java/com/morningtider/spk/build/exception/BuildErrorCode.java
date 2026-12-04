@@ -84,7 +84,22 @@ public enum BuildErrorCode implements ServiceCode {
         "未找到该次构建的日志归档"),
     BUILD_IMAGE_REFERENCE_FORBIDDEN("0040026",
         HttpStatus.BAD_REQUEST,
-        "请输入允许的镜像仓库地址及完整 SHA-256 摘要");
+        "请输入允许的镜像仓库地址及完整 SHA-256 摘要"),
+    BUILD_DEPENDENCY_INVALID("0040027",
+        HttpStatus.BAD_REQUEST,
+        "请输入有效的 tar.gz 依赖归档或 SHA-256"),
+    BUILD_DEPENDENCY_TOO_LARGE("0040028",
+        HttpStatus.PAYLOAD_TOO_LARGE,
+        "依赖归档超过上传大小限制"),
+    BUILD_DEPENDENCY_DIGEST_MISMATCH("0040029",
+        HttpStatus.BAD_REQUEST,
+        "依赖归档的 SHA-256 与预期不符"),
+    BUILD_DEPENDENCY_STORAGE("0040030",
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "离线依赖归档存储不可用"),
+    BUILD_DEPENDENCY_SPACE("0040031",
+        HttpStatus.INSUFFICIENT_STORAGE,
+        "剩余磁盘空间不足，无法导入依赖归档");
 
     private final String code;
     private final HttpStatus status;

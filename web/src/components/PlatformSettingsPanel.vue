@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { request } from "../api/request";
+import BuildDependencyArchivesPanel from "./BuildDependencyArchivesPanel.vue";
 import BuildImagesPanel from "./BuildImagesPanel.vue";
 
 interface PlatformSettings {
@@ -182,6 +183,7 @@ onMounted(load);
         </p>
     </section>
     <BuildImagesPanel />
+    <BuildDependencyArchivesPanel />
     <section class="card">
         <h2>草稿保留预览</h2>
         <form class="retention-form" @submit.prevent="previewRetention">

@@ -393,24 +393,31 @@ STEP_EXECUTORS: dict[str, StepExecutor] = {
 def stage_dependency_directory(workspace, index, digest, environment, deadline):
     if not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise DependencyArchiveError("Invalid dependency archive SHA-256.")
-    configured = environment.get("SPK_WORKER_DEPENDENCY_ROOT")
-    if not configured:
+    sources = []
+    if managed := environment.get("SPK_BUILD_DEPENDENCY_ARCHIVES"):
+        sources.append(Path(managed).resolve() / f"{digest}.tar.gz")
+    if configured := environment.get("SPK_WORKER_DEPENDENCY_ROOT"):
+        root = Path(configured).resolve()
+        archives = (root / "archives").resolve()
+        if not archives.is_relative_to(root):
+            raise DependencyArchiveError("Dependency archives must be inside the configured cache.")
+        sources.append(archives / f"{digest}.tar.gz")
+    if not sources:
         raise DependencyArchiveError("Worker dependency cache is not configured.")
-    root = Path(configured).resolve()
-    archives = (root / "archives").resolve()
-    if not archives.is_relative_to(root):
-        raise DependencyArchiveError("Dependency archives must be inside the configured cache.")
-    source_path = archives / f"{digest}.tar.gz"
     destination = workspace / f"stage-{index}-dependencies"
     limit = shutil.disk_usage(workspace).free - minimum_workspace_bytes()
     checksum = hashlib.sha256()
     copied = 0
-    try:
-        descriptor = os.open(source_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError as error:
-        raise DependencyArchiveError("The pinned dependency archive is missing.") from error
-    except OSError as error:
-        raise DependencyArchiveError("The pinned dependency archive cannot be opened.") from error
+    for source_path in sources:
+        try:
+            descriptor = os.open(source_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            break
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise DependencyArchiveError("The pinned dependency archive cannot be opened.") from error
+    else:
+        raise DependencyArchiveError("The pinned dependency archive is missing.")
 
     def require_budget():
         require_active_attempt()
@@ -673,7 +680,8 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
                 raise subprocess.CalledProcessError(exit_code, fetch_command)
     environment.update(
         (name, os.environ[name])
-        for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR", "SPK_WORKER_DEPENDENCY_ROOT")
+        for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR", "SPK_WORKER_DEPENDENCY_ROOT",
+                     "SPK_BUILD_DEPENDENCY_ARCHIVES")
         if name in os.environ
     )
     environment["TMPDIR"] = str(workspace)

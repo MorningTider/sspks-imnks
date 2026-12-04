@@ -206,6 +206,71 @@ class DsmPublishingFlowTest {
             () -> "jdbc:sqlite:" + directory.resolve("test.db"));
         registry.add("platform.storage", () ->
             directory.resolve("artifacts").toString());
+        registry.add("SPK_BUILD_DEPENDENCY_ARCHIVES", () ->
+            directory.resolve("dependency-archives").toString());
+    }
+
+    @Test
+    void importsDependencyArchiveByDigestForAdministrator() throws Exception {
+        String path = "/api/admin/build-dependencies";
+        Path archives = Files.createDirectory(directory.resolve("dependency-archives"));
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(bytes);
+            TarArchiveOutputStream tar = new TarArchiveOutputStream(gzip)) {
+            entry(tar,
+                "./input.txt",
+                "fixed dependency".getBytes(StandardCharsets.UTF_8));
+        }
+        byte[] archive = bytes.toByteArray();
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(archive));
+        try {
+            mvc.perform(get(path)).andExpect(status().isUnauthorized());
+            mvc.perform(get(path).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.enabled").value(true))
+                .andExpect(jsonPath("$.data.archives").isEmpty());
+            mvc.perform(post(path)
+                    .session(session)
+                    .contentType("application/gzip")
+                    .content(archive)).andExpect(status().isForbidden());
+            mvc.perform(authenticatedPost(path, session, token)
+                    .contentType("application/gzip")
+                    .content(archive)
+                    .header("X-Dependency-SHA256", "b".repeat(64)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0040029"));
+            byte[] invalid = archive.clone();
+            invalid[invalid.length - 8] ^= 1;
+            mvc.perform(authenticatedPost(path, session, token)
+                    .contentType("application/gzip")
+                    .content(invalid))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0040027"));
+            for (int attempt = 0; attempt < 2; attempt++) {
+                mvc.perform(authenticatedPost(path, session, token)
+                        .contentType("application/gzip")
+                        .content(archive)
+                        .header("X-Dependency-SHA256", digest))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.sha256").value(digest))
+                    .andExpect(jsonPath("$.data.size").value(archive.length));
+            }
+            mvc.perform(get(path).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.archives.length()").value(1))
+                .andExpect(jsonPath("$.data.archives[0].sha256").value(digest));
+            try (Stream<Path> files = Files.list(archives)) {
+                assertEquals(List.of(digest + ".tar.gz"),
+                    files
+                        .map(filePath -> filePath.getFileName().toString())
+                        .toList());
+            }
+        } finally {
+            Files.deleteIfExists(archives.resolve(digest + ".tar.gz"));
+            Files.deleteIfExists(archives);
+        }
     }
 
     @Test

@@ -44,6 +44,7 @@ public class PythonBuildExecutor implements BuildExecutor {
         "SPK_GIT_HTTPS_PROXY",
         "SPK_GIT_CA_FILE",
         "SPK_WORKER_DEPENDENCY_ROOT",
+        "SPK_BUILD_DEPENDENCY_ARCHIVES",
         "SPK_WORKER_MIRROR_DIRECTORY",
         "SPK_WORKER_MIN_FREE_BYTES");
 

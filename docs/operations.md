@@ -212,6 +212,12 @@ Compose 步骤可直接读取仓库中的清单。也可先用脚本步骤生成
 
 在对应的流水线步骤填写「依赖归档 SHA-256」并保存、审批修订。预览显示完整摘要，修订使用 v8。在每次执行该步骤前，Worker 校验归档摘要，将解压内容只读挂载到 `/dependency-cache`，并在阶段日志记录实际摘要。归档缺失、损坏或摘要不符时，该步骤失败。更换依赖时，将新归档按新摘要入库并审批新修订。未填写摘要的步骤沿用原有的镜像及模板缓存。API 字段为 `stages[].dependencyArchiveSha256`。
 
+在「系统管理 → 系统设置 → 构建依赖归档」可上传本地 `.tar.gz`，可选填预期 SHA-256。平台检查压缩完整性、归档路径和条目类型，以计算出的 SHA-256 保存。重复提交相同归档会返回已有记录。复制列表中的摘要后，在对应流水线步骤固定它。归档只包含普通文件和目录，例如从缓存根目录执行 `tar -czf dependencies.tar.gz -C cache .`。默认允许上传 512 MiB，解压数据校验上限为 4 GiB。
+
+在 Java 服务与执行构建的 HTTP Worker（或同进程 Java 调度）的部署环境设置同一个 `SPK_BUILD_DEPENDENCY_ARCHIVES` 绝对路径。systemd 单机可使用 `/var/lib/sspks-platform/dependency-archives`。目录所有者为平台服务账号，组为 Worker 账号的组，权限设置为 `2750`。平台写入归档时使用 `0640`，Worker 通过组权限读取；中间目录需允许 Worker 遍历。已有 `SPK_WORKER_DEPENDENCY_ROOT/archives` 继续可读。容器部署将同一卷以可写方式挂给平台，以只读方式挂给 HTTP Worker。
+
+管理 API 为 `GET /api/admin/build-dependencies` 和 `POST /api/admin/build-dependencies`。上传直接发送文件作为 `application/gzip` 请求体，带上 `Content-Length`，可用 `X-Dependency-SHA256` 声明预期摘要。上限可用 `SPK_BUILD_DEPENDENCY_UPLOAD_BYTES` 调整，同时确认反向代理允许该请求大小。上传流直接写入归档卷中的临时文件。
+
 ### Java 本机构建
 
 管理台「构建与上游 → 调度任务」配置上游项目检测和第三方套件源同步。上游的全局触发周期由 `SPK_UPSTREAM_CHECK_CRON` 设置，项目可在菜单中单独设置检测间隔。构建队列由独立的 Java 调度器轮询。
