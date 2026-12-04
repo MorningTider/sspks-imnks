@@ -220,7 +220,7 @@ BindReadOnlyPaths=/run/user/1234
 
 管理员可以向 `POST /api/admin/builds/{id}/retry` 提交重试。接口保留原仓库、提交和镜像，将失败或超时且无关联产物的任务重新排队。旧租约随重试失效。
 
-构建来源详情显示升级后 Worker 回传的 `.spk/build.sh` SHA-256。部署 Worker 时一起更新 `build-worker.py` 与 `build-spk.sh`。旧 Worker 仍可回传 SPK，历史任务没有配方摘要时只展示已有的来源字段。
+构建来源详情显示升级后 Worker 回传的 `.spk/build.sh` SHA-256。仓库脚本出包后，Worker 在 `validate-spk` 阶段校验 INFO、应用载荷和 gzip 完整性，再读取配方摘要并上传。部署 Worker 时一起更新 `build-worker.py` 与 `build-spk.sh`。旧 Worker 仍可回传 SPK，历史任务没有配方摘要时只展示已有的来源字段。
 
 ### AI 服务部署配置
 

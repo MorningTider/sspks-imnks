@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -21,6 +22,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import zlib
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -151,28 +153,22 @@ def write_package_icons(icon, workspace, commit, environment, metadata):
                 canvas.quantize(method=Image.Quantize.FASTOCTREE).save(destination, "PNG", optimize=True)
 
 
-def validate_managed_spk(artifact, metadata, native):
+def validate_spk(artifact, metadata=None, native=False):
     """Check the assembled archive and its payload without extracting or executing files."""
     with tarfile.open(artifact, "r:") as package:
-        for name in ("INFO", "scripts/start-stop-status", "package.tgz"):
-            entries = [entry for entry in package.getmembers() if entry.name == name]
+        required = ["INFO", "package.tgz"]
+        if metadata is not None:
+            required.append("scripts/start-stop-status")
+        entries_by_name = {}
+        for name in required:
+            entries = [entry for entry in package.getmembers()
+                       if posixpath.normpath(entry.name) == name]
             if len(entries) != 1 or not entries[0].isfile() or entries[0].size == 0:
                 raise ValueError(f"Invalid SPK entry: {name}")
-        if package.extractfile("INFO").read() != (metadata / "INFO").read_bytes():
-            raise ValueError("SPK INFO differs from the approved package metadata")
-        resource = metadata / "conf" / "resource"
-        if resource.is_file() and package.extractfile("conf/resource").read() != resource.read_bytes():
-            raise ValueError("SPK resource differs from the configured DSM resource")
-        if native and "conf/resource" in package.getnames():
-            if "docker-project" in json.load(package.extractfile("conf/resource")):
-                raise ValueError("A native SPK cannot declare a Docker project")
-        for name, _ in PACKAGE_ICONS:
-            icon = metadata / name
-            if icon.is_file() and package.extractfile(name).read() != icon.read_bytes():
-                raise ValueError("SPK icon differs from the approved icon")
-        if not package.getmember("scripts/start-stop-status").mode & 0o111:
-            raise ValueError("SPK service script is not executable")
-        with gzip.GzipFile(fileobj=package.extractfile("package.tgz")) as compressed:
+            entries_by_name[name] = entries[0]
+        if metadata is not None:
+            validate_managed_metadata(package, entries_by_name, metadata, native)
+        with gzip.GzipFile(fileobj=package.extractfile(entries_by_name["package.tgz"])) as compressed:
             with tarfile.open(fileobj=compressed, mode="r|") as payload:
                 contains_file = False
                 for entry in payload:
@@ -181,6 +177,24 @@ def validate_managed_spk(artifact, metadata, native):
                     raise ValueError("SPK payload contains no regular application files")
             while compressed.read(65536):
                 pass  # Check the gzip trailer even when the tar end marker was already reached.
+
+
+def validate_managed_metadata(package, entries, metadata, native):
+    """Verify that platform-managed entries match the approved revision."""
+    if package.extractfile(entries["INFO"]).read() != (metadata / "INFO").read_bytes():
+        raise ValueError("SPK INFO differs from the approved package metadata")
+    resource = metadata / "conf" / "resource"
+    if resource.is_file() and package.extractfile("conf/resource").read() != resource.read_bytes():
+        raise ValueError("SPK resource differs from the configured DSM resource")
+    if native and "conf/resource" in package.getnames():
+        if "docker-project" in json.load(package.extractfile("conf/resource")):
+            raise ValueError("A native SPK cannot declare a Docker project")
+    for name, _ in PACKAGE_ICONS:
+        icon = metadata / name
+        if icon.is_file() and package.extractfile(name).read() != icon.read_bytes():
+            raise ValueError("SPK icon differs from the approved icon")
+    if not entries["scripts/start-stop-status"].mode & 0o111:
+        raise ValueError("SPK service script is not executable")
 
 
 def configure_compose_project(payload, metadata, artifact_path):
@@ -549,6 +563,8 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             archive.extractall(payload, filter="data")
         assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd)
         return artifact, None
+    log_stage("validate-spk")
+    validate_spk(artifact)
     log_stage("read-recipe-digest")
     return artifact, recipe_digest.read_text().strip()
 
@@ -561,7 +577,7 @@ def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, 
         environment, lock_fd, artifact.parent / "assemble-spk.log",
     )
     log_stage("validate-spk")
-    validate_managed_spk(artifact, metadata, pipeline["template"] != "compose")
+    validate_spk(artifact, metadata, pipeline["template"] != "compose")
 
 
 def check_build_environment():
@@ -738,7 +754,8 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
         log_stage("fetch-source")
         access = fetch_access()
         artifact, digest = build(task, workspace, log_stage, lock_fd, pipeline, package_version, access, package_icon)
-    except (OSError, EOFError, ValueError, tarfile.TarError, subprocess.SubprocessError, WorkerApiError) as error:
+    except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error, subprocess.SubprocessError,
+            WorkerApiError) as error:
         stage = phases[-1].split(":")[0]
         diagnostic = f"Build {task['id']} stage={stage} failed ({type(error).__name__})"
         print(diagnostic, flush=True)
