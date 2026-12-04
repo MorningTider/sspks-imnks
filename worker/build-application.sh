@@ -10,6 +10,14 @@ fi
 template=$1
 artifact=$2
 output=$3
+if [[ ${SPK_STAGE_TEST_ONLY:-} == 1 ]]; then
+    if [[ "$template" != custom || "${SPK_STAGE_EXECUTOR:-shell}" != shell || -n "$artifact" ]]; then
+        echo "Test steps require a Bash script and an empty artifact path." >&2
+        exit 2
+    fi
+    exec /bin/bash -e /stage-command
+fi
+
 case "$artifact" in
     ""|/*|..|../*|*/../*|*/..)
         echo "The artifact path must be relative to the project directory." >&2

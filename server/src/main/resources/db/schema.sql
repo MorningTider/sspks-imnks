@@ -813,7 +813,7 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_build_pipeline_stages', 'image', '固定的步骤构建镜像摘要或镜像标识'),
     ('spk_build_pipeline_stages', 'work_directory', '步骤在源码中的相对工作目录'),
     ('spk_build_pipeline_stages', 'command', '自定义脚本内容，托管模板可为空'),
-    ('spk_build_pipeline_stages', 'artifact_path', '步骤执行后需要归档的产物相对路径'),
+    ('spk_build_pipeline_stages', 'artifact_path', '步骤执行后需要归档的产物相对路径，v7 的 Bash 项目测试留空'),
     ('spk_build_pipeline_stages', 'executor', '该步骤使用的脚本或托管构建执行器类型'),
     ('spk_build_pipeline_stages', 'step_key', '修订内唯一的步骤标识，供输入和组包引用'),
     ('spk_build_pipeline_stages', 'input_steps', '该步骤引用的前序产物标识列表（JSON）'),

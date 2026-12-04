@@ -106,6 +106,7 @@ public class BuildTaskController {
                         phase.elapsedMillis(),
                         phase.finishedAt(),
                         phase.name(),
+                        phase.executor(),
                         phase.durationMillis(),
                         phase.state()))
                 .toList());

@@ -110,6 +110,7 @@
         )
         SELECT phase.attempt_id, phase.position, phase.stage, phase.elapsed_millis, phase.finished_at,
                step.name,
+               <include refid="com.morningtider.spk.build.mapper.BuildPipelineMapper.stageExecutor"/> AS executor,
                CASE WHEN phase.next_elapsed IS NOT NULL THEN phase.next_elapsed - phase.elapsed_millis
                     WHEN ending.elapsed_millis &gt;= phase.elapsed_millis THEN ending.elapsed_millis - phase.elapsed_millis
                END AS duration_millis,
@@ -120,6 +121,7 @@
         FROM timeline phase
         JOIN spk_build_tasks task ON task.id = phase.task_id
         LEFT JOIN spk_build_attempt_phases ending ON ending.attempt_id = phase.attempt_id AND ending.position = -1
+        LEFT JOIN spk_build_pipeline_revisions revision ON revision.id = task.pipeline_revision_id
         LEFT JOIN spk_build_pipeline_stages step ON step.revision_id = task.pipeline_revision_id
             AND phase.stage = ('custom-stage-' || (step.position + 1))
         ORDER BY phase.sequence DESC, phase.position ASC

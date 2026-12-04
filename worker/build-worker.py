@@ -38,7 +38,8 @@ BUILD_LOG_LIMIT = 262144
 TRUNCATED_LOG = "[Earlier build output omitted]\n"
 STEP_PIPELINE_SCHEMA_VERSION = 4
 PIPELINE_SCHEMA_VERSION = 5
-ICON_WORKER_SCHEMA_VERSION = 6
+TEST_PIPELINE_SCHEMA_VERSION = 7
+TEST_STEP_EXECUTOR = "test-shell"
 MAX_ICON_BYTES = 256 * 1024
 MAX_ICON_EDGE = 2048
 PACKAGE_ICONS = (("PACKAGE_ICON.PNG", 64), ("PACKAGE_ICON_256.PNG", 256))
@@ -279,6 +280,7 @@ class ScriptStepExecutor:
 
 STEP_EXECUTORS: dict[str, StepExecutor] = {
     "shell": ScriptStepExecutor("shell"),
+    TEST_STEP_EXECUTOR: ScriptStepExecutor("shell"),
     "python-script": ScriptStepExecutor("python"),
     **{template: TemplateStepExecutor(template) for template in ("maven", "npm", "pnpm", "python", "compose")},
 }
@@ -290,7 +292,10 @@ def execute_step(executor, step, workspace, commit, metadata, environment,
     log_path = workspace / f"custom-stage-{index}.log"
     template, options = executor.prepare(step, workspace, index)
     stage_environment = {**environment, **options}
+    test_only = step.get("executor") == TEST_STEP_EXECUTOR
     stage_environment["SPK_WORKER_PAYLOAD_ONLY"] = "1"
+    if test_only:
+        stage_environment["SPK_WORKER_TEST_ONLY"] = "1"
     stage_environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / f"stage-{index}-image-evidence")
     if len(inputs) == 1:
         stage_environment["SPK_WORKER_STAGE_INPUT"] = str(next(iter(inputs.values())))
@@ -302,6 +307,8 @@ def execute_step(executor, step, workspace, commit, metadata, environment,
          "", template, step["workDirectory"], step["artifactPath"], str(metadata), *mounts],
         stage_environment, lock_fd, log_path,
     )
+    if test_only:
+        return None
     output = workspace / f"stage-{index}-output"
     output.mkdir()
     with tarfile.open(archive_path, "r:") as archive:
@@ -315,10 +322,12 @@ def run_pipeline_steps(stages, package_step, workspace, commit, metadata, enviro
     if not 1 <= len(stages) <= MAX_STEPS:
         raise ValueError("Invalid pipeline step count")
     exports = {}
+    positions = {}
     for index, stage in enumerate(stages, start=1):
         key = stage["stepKey"]
-        if not STEP_KEY.fullmatch(key) or key in exports:
+        if not STEP_KEY.fullmatch(key) or key in positions:
             raise ValueError("Invalid or duplicate pipeline step key")
+        positions[key] = index
         input_keys = stage["inputSteps"]
         if len(set(input_keys)) != len(input_keys) or not exports.keys() >= set(input_keys):
             raise ValueError("Pipeline step references an unavailable input")
@@ -326,10 +335,12 @@ def run_pipeline_steps(stages, package_step, workspace, commit, metadata, enviro
         executor = STEP_EXECUTORS.get(stage["executor"])
         if executor is None:
             raise ValueError("Unsupported pipeline step executor")
-        exports[key] = execute_step(
+        output = execute_step(
             executor, stage, workspace, commit, metadata, environment, lock_fd, log_stage, deadline, index, inputs,
         )
-    return exports[package_step], workspace / f"stage-{list(exports).index(package_step) + 1}-image-evidence"
+        if output is not None:
+            exports[key] = output
+    return exports[package_step], workspace / f"stage-{positions[package_step]}-image-evidence"
 
 
 def run_custom_stages(stages, workspace, commit, metadata, environment, lock_fd, log_stage, deadline):
@@ -488,7 +499,11 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         schema_version = pipeline.get("schemaVersion", 1)
         stages = pipeline.get("stages") or []
         executors = {stage.get("executor", "shell") for stage in stages}
-        step_pipeline = STEP_PIPELINE_SCHEMA_VERSION <= schema_version <= PIPELINE_SCHEMA_VERSION
+        step_pipeline = schema_version in (
+            STEP_PIPELINE_SCHEMA_VERSION, PIPELINE_SCHEMA_VERSION, TEST_PIPELINE_SCHEMA_VERSION,
+        )
+        if (TEST_STEP_EXECUTOR in executors) != (schema_version == TEST_PIPELINE_SCHEMA_VERSION):
+            raise ValueError("Test steps require pipeline schema version 7")
         if not step_pipeline and (
                 schema_version not in (1, 2, 3)
                 or bool(stages) != (schema_version >= 2) or len(stages) > 4
@@ -527,7 +542,8 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
                                   environment, workspace, log_stage)
         if step_pipeline:
             selected = next((stage for stage in stages if stage["stepKey"] == pipeline["packageStep"]), None)
-            if selected is None or selected["image"] != pipeline["image"] or selected["executor"] != pipeline["template"]:
+            if (selected is None or selected["image"] != pipeline["image"]
+                    or selected["executor"] != pipeline["template"] or selected["executor"] == TEST_STEP_EXECUTOR):
                 raise ValueError("Packaging step does not match the claimed task")
             payload, evidence = run_pipeline_steps(
                 stages, pipeline["packageStep"], workspace, commit, metadata, environment,
@@ -667,7 +683,7 @@ def worker_schema_version():
         return 0
     if importlib.util.find_spec("PIL") is None:
         return PIPELINE_SCHEMA_VERSION
-    return ICON_WORKER_SCHEMA_VERSION
+    return TEST_PIPELINE_SCHEMA_VERSION
 
 
 def main():

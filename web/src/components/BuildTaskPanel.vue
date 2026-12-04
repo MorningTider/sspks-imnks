@@ -59,6 +59,7 @@ function phaseLabel(stage: string) {
 
 const executorLabels: Record<StepExecutor, string> = {
     shell: "Shell (Bash)",
+    "test-shell": "项目测试 (Bash)",
     "python-script": "Python 3 脚本",
     maven: "Maven",
     npm: "npm",
@@ -68,10 +69,34 @@ const executorLabels: Record<StepExecutor, string> = {
 };
 
 type StepDraft = PipelineStage & { stepKey: string; inputSteps: string[] };
-type PipelineEditor = PipelineDraft & { stages: StepDraft[] };
+type PipelineEditor = Omit<PipelineDraft, "stages"> & { stages: StepDraft[] };
 
 function runsScript(executor: StepExecutor) {
-    return executor === "shell" || executor === "python-script";
+    return (
+        executor === "shell" ||
+        executor === "python-script" ||
+        executor === "test-shell"
+    );
+}
+
+function producesArtifact(step: StepDraft) {
+    return step.executor !== "test-shell";
+}
+
+function projectTestResult(attempt: BuildAttemptPhase[]) {
+    const tests = attempt.filter((phase) => phase.executor === "test-shell");
+    if (!tests.length) return "未执行";
+    if (tests.some((phase) => phase.state === "FAILED")) return "失败";
+    const passed = tests.filter((phase) => phase.state === "SUCCEEDED").length;
+    return passed === tests.length
+        ? `${passed} 步通过`
+        : `${passed} 步通过，其余结果未记录`;
+}
+
+function staticCheckResult(attempt: BuildAttemptPhase[]) {
+    const check = attempt.find((phase) => phase.stage === "validate-spk");
+    if (!check) return "未执行";
+    return check.state ? states[check.state] : "结果未记录";
 }
 
 const selectedTrace = ref<BuildTask>();
@@ -219,8 +244,13 @@ function emptyDraft(): PipelineEditor {
 }
 
 const draft = ref<PipelineEditor>(emptyDraft());
+const artifactSteps = computed(() =>
+    draft.value.stages.filter(producesArtifact),
+);
 const packageSource = computed(() =>
-    draft.value.stages.find((step) => step.stepKey === draft.value.packageStep),
+    artifactSteps.value.find(
+        (step) => step.stepKey === draft.value.packageStep,
+    ),
 );
 const busy = ref(false);
 const error = ref("");
@@ -476,17 +506,30 @@ function addStage() {
 
 function removeStage(index: number) {
     const [removed] = draft.value.stages.splice(index, 1);
-    for (const step of draft.value.stages) {
-        step.inputSteps = step.inputSteps.filter(
-            (key) => key !== removed.stepKey,
-        );
+    removeArtifactReferences(removed.stepKey);
+}
+
+function changeStepExecutor(step: StepDraft) {
+    if (!producesArtifact(step)) {
+        step.artifactPath = "";
+        removeArtifactReferences(step.stepKey);
     }
-    if (draft.value.packageStep === removed.stepKey) {
+}
+
+function removeArtifactReferences(stepKey: string) {
+    for (const step of draft.value.stages) {
+        step.inputSteps = step.inputSteps.filter((key) => key !== stepKey);
+    }
+    if (draft.value.packageStep === stepKey) {
         draft.value.packageStep =
-            draft.value.stages.length === 1
-                ? draft.value.stages[0].stepKey
+            artifactSteps.value.length === 1
+                ? artifactSteps.value[0].stepKey
                 : "";
     }
+}
+
+function earlierArtifactSteps(index: number) {
+    return draft.value.stages.slice(0, index).filter(producesArtifact);
 }
 
 function canMoveStage(index: number, offset: -1 | 1) {
@@ -861,8 +904,10 @@ onMounted(() => {
                     <code>{{ step.image }}</code>
                 </p>
                 <p>
-                    工作目录 {{ step.workDirectory }} · 归档
-                    {{ step.artifactPath }}
+                    工作目录 {{ step.workDirectory }}
+                    <span v-if="producesArtifact(step)">
+                        · 归档 {{ step.artifactPath }}</span
+                    >
                     <span v-if="step.inputSteps.length">
                         · 输入 {{ step.inputSteps.join("、") }}</span
                     >
@@ -928,7 +973,10 @@ onMounted(() => {
                     </label>
                     <label
                         >执行器
-                        <select v-model="step.executor">
+                        <select
+                            v-model="step.executor"
+                            @change="changeStepExecutor(step)"
+                        >
                             <option
                                 v-for="(label, key) in executorLabels"
                                 :key="key"
@@ -958,7 +1006,11 @@ onMounted(() => {
                         固定镜像须包含 Bash 和 Python 3。
                     </p>
                     <label v-if="runsScript(step.executor)"
-                        >脚本内容
+                        >{{
+                            step.executor === "test-shell"
+                                ? "测试命令"
+                                : "脚本内容"
+                        }}
                         <textarea
                             v-model="step.command"
                             maxlength="16384"
@@ -966,7 +1018,7 @@ onMounted(() => {
                             required
                         />
                     </label>
-                    <label
+                    <label v-if="producesArtifact(step)"
                         >归档产物路径
                         <input
                             v-model.trim="step.artifactPath"
@@ -985,10 +1037,13 @@ onMounted(() => {
                         <code>input:{{ step.inputSteps[0] }}/compose.yaml</code
                         >， 路径相对于该步骤的归档根目录。
                     </p>
-                    <fieldset v-if="index > 0" class="build-fields">
+                    <fieldset
+                        v-if="earlierArtifactSteps(index).length"
+                        class="build-fields"
+                    >
                         <legend>读取前序产物</legend>
                         <label
-                            v-for="source in draft.stages.slice(0, index)"
+                            v-for="source in earlierArtifactSteps(index)"
                             :key="source.stepKey"
                             class="input-reference"
                         >
@@ -1041,11 +1096,11 @@ onMounted(() => {
                     <select v-model="draft.packageStep" required>
                         <option value="" disabled>选择提供部署物的步骤</option>
                         <option
-                            v-for="(step, index) in draft.stages"
+                            v-for="step in artifactSteps"
                             :key="step.stepKey"
                             :value="step.stepKey"
                         >
-                            {{ index + 1 }}.
+                            {{ draft.stages.indexOf(step) + 1 }}.
                             {{ step.name || executorLabels[step.executor] }}
                         </option>
                     </select>
@@ -1346,6 +1401,10 @@ onMounted(() => {
                 <summary>
                     {{ new Date(attempt[0].finishedAt).toLocaleString() }}
                 </summary>
+                <p>
+                    项目测试 · {{ projectTestResult(attempt) }} ／ SPK 静态校验
+                    · {{ staticCheckResult(attempt) }}
+                </p>
                 <table class="phase-table">
                     <thead>
                         <tr>
@@ -1362,6 +1421,9 @@ onMounted(() => {
                         >
                             <tr>
                                 <th scope="row">
+                                    <span v-if="phase.executor === 'test-shell'"
+                                        >项目测试 ·
+                                    </span>
                                     {{ phase.name ?? phaseLabel(phase.stage) }}
                                 </th>
                                 <td

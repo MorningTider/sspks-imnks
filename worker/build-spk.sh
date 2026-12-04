@@ -88,6 +88,9 @@ if [[ $# -ge 9 ]]; then
                 --env "SPK_STAGE_EXECUTOR=${SPK_WORKER_STAGE_EXECUTOR:-shell}"
                 --mount "type=bind,src=$SPK_WORKER_STAGE_COMMAND,dst=/stage-command,readonly"
             )
+            if [[ ${SPK_WORKER_TEST_ONLY:-} == 1 ]]; then
+                template_options+=(--env SPK_STAGE_TEST_ONLY=1)
+            fi
             ;;
         *) echo "Unknown application build template." >&2; exit 2 ;;
     esac
@@ -196,6 +199,10 @@ docker logs "$container" >&2 || true
 if [[ "$result" != 'false 0' ]]; then
     echo "Build container failed or exceeded $build_seconds seconds: $result" >&2
     exit 1
+fi
+
+if [[ ${SPK_WORKER_TEST_ONLY:-} == 1 ]]; then
+    exit 0
 fi
 
 artifact="$job/output/package.spk"

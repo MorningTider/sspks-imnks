@@ -1990,6 +1990,82 @@ class DsmPublishingFlowTest {
             null,
             null);
 
+        ObjectNode testStep = stepsPipeline.withArray("stages").addObject();
+        testStep.put("stepKey", "verify");
+        testStep.put("name", "验证部署物");
+        testStep.put("executor", "test-shell");
+        testStep.put("command", "test -d /stage-inputs/assemble/dist");
+        testStep.put("image", second.get("image").asText());
+        testStep.put("workDirectory", ".");
+        testStep.put("artifactPath", "unexpected");
+        testStep.putArray("inputSteps").add("assemble");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(stepsPipeline.toString())).andExpect(status().isBadRequest());
+        testStep.put("artifactPath", "");
+        stepsPipeline.put("packageStep", "verify");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(stepsPipeline.toString())).andExpect(status().isBadRequest());
+        stepsPipeline.put("packageStep", "assemble");
+        ObjectNode afterTest = first.deepCopy();
+        afterTest.put("stepKey", "after-test");
+        afterTest.putArray("inputSteps").add("verify");
+        stepsPipeline.withArray("stages").add(afterTest);
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(stepsPipeline.toString())).andExpect(status().isBadRequest());
+        stepsPipeline.withArray("stages").remove(3);
+        MvcResult createdTestPipeline = mvc
+            .perform(authenticatedPost(path, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(stepsPipeline.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.schemaVersion").value(7))
+            .andReturn();
+        String testPipelineId = JsonPath.read(createdTestPipeline.getResponse().getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(path + "/" + testPipelineId + "/approve",
+                session,
+                token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.stages[2].executor").value("test-shell"));
+        mvc.perform(authenticatedPost("/api/admin/builds", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(task
+                        .replace(revision, testPipelineId)
+                        .replace("1.0-2", "1.0-6"))).andExpect(status().isOk());
+        assertNull(buildTaskService.claim(true, true, 6, true, true, true, true));
+        BuildClaimDto testClaim = buildTaskService.claim(true,
+            true,
+            7,
+            true,
+            true,
+            true,
+            true);
+        assertNotNull(testClaim);
+        assertEquals("test-shell",
+            testClaim.pipeline().stages().getLast().executor());
+        buildTaskService.finish(testClaim.task().id(),
+            testClaim.leaseId(),
+            null,
+            "custom-stage-3",
+            List.of("claimed:0",
+                "fetch-source:1",
+                "custom-stage-1:2",
+                "custom-stage-2:3",
+                "custom-stage-3:4",
+                "attempt-end:5"),
+            null,
+            null,
+            null,
+            null);
+        mvc.perform(get("/api/admin/builds/" + testClaim.task().id() + "/phases").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[4].executor").value("test-shell"))
+            .andExpect(jsonPath("$.data[4].state").value("FAILED"));
+        stepsPipeline.withArray("stages").remove(2);
+
         jdbcTemplate.update("UPDATE upstream_projects SET deployment_policy = 'CONTAINER_ALLOWED' WHERE id = ?",
             projectId);
         stepsPipeline.put("packageInfo",

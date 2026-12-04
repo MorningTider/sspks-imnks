@@ -30,7 +30,8 @@ export interface BuildProject {
 }
 
 export type PipelineTemplate = "maven" | "npm" | "pnpm" | "python" | "compose";
-export type StepExecutor = PipelineTemplate | "shell" | "python-script";
+export type StepExecutor =
+    PipelineTemplate | "shell" | "python-script" | "test-shell";
 
 export interface PipelineStage {
     executor: StepExecutor;
@@ -261,6 +262,7 @@ export interface BuildAttemptPhase {
     elapsedMillis: number;
     finishedAt: string;
     name?: string | null;
+    executor?: StepExecutor | null;
     state?: "SUCCEEDED" | "FAILED" | null;
     durationMillis?: number | null;
 }

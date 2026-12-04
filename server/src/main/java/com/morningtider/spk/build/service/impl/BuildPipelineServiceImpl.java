@@ -39,6 +39,10 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     private static final Pattern COMPOSE_INPUT = Pattern.compile("input:([a-z][a-z0-9-]{0,31})/(.+)");
     private static final Set<String> SCRIPT_EXECUTORS = Set.of("shell",
         "python");
+    private static final String TEST_EXECUTOR = "test-shell";
+    private static final Set<String> PIPELINE_SCRIPT_EXECUTORS = Set.of("shell",
+        "python-script",
+        TEST_EXECUTOR);
     private static final Set<String> TEMPLATES = Set.of("maven",
         "npm",
         "pnpm",
@@ -188,6 +192,11 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     }
 
     private int stepSchemaVersion(List<BuildPipelineStageDto> steps) {
+        if (steps
+                .stream()
+                .anyMatch(step -> TEST_EXECUTOR.equals(step.executor()))) {
+            return BuildPipelineDto.TEST_STEP_SCHEMA_VERSION;
+        }
         return steps
             .stream()
             .anyMatch(step -> step.artifactPath().startsWith("input:"))
@@ -216,30 +225,31 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         if (steps.isEmpty() || steps.size() > BuildPipelineDto.MAX_STEPS) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
-        Map<String, BuildPipelineStageDto> previous = new HashMap<>();
+        Set<String> seen = new HashSet<>();
+        Map<String, BuildPipelineStageDto> outputs = new HashMap<>();
         for (BuildPipelineStageDto step : steps) {
             if (!validStage(step) ||
                 !validStepArtifact(step) ||
                 step.stepKey() == null ||
                 !step.stepKey().matches("[a-z][a-z0-9-]{0,31}") ||
-                previous.containsKey(step.stepKey()) ||
-                !previous.keySet().containsAll(step.inputSteps()) ||
+                !seen.add(step.stepKey()) ||
+                !outputs.keySet().containsAll(step.inputSteps()) ||
                 new HashSet<>(step.inputSteps()).size() !=
                     step.inputSteps().size()) {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
             }
-            boolean script =
-                "shell".equals(step.executor()) ||
-                "python-script".equals(step.executor());
+            boolean script = PIPELINE_SCRIPT_EXECUTORS.contains(step.executor());
             if (script
                     ? !validScript(step.command())
                     : !TEMPLATES.contains(step.executor()) ||
                           !step.command().isEmpty()) {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
             }
-            previous.put(step.stepKey(), step);
+            if (!TEST_EXECUTOR.equals(step.executor())) {
+                outputs.put(step.stepKey(), step);
+            }
         }
-        BuildPipelineStageDto selected = previous.get(packageStep);
+        BuildPipelineStageDto selected = outputs.get(packageStep);
         if (selected == null) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
@@ -257,6 +267,9 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     }
 
     private boolean validStepArtifact(BuildPipelineStageDto step) {
+        if (TEST_EXECUTOR.equals(step.executor())) {
+            return "".equals(step.artifactPath());
+        }
         if (validPath(step.artifactPath())) {
             return true;
         }

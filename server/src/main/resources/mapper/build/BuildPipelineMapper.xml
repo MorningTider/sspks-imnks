@@ -44,7 +44,8 @@
         INSERT INTO spk_build_pipeline_stages
             (revision_id, position, name, image, work_directory, command, artifact_path, executor, step_key, input_steps)
         VALUES (#{revision}, #{position}, #{stage.name}, #{stage.image},
-            #{stage.workDirectory}, #{stage.command}, #{stage.artifactPath}, #{stage.executor}, #{stage.stepKey},
+            #{stage.workDirectory}, #{stage.command}, #{stage.artifactPath},
+            CASE WHEN #{stage.executor} = 'test-shell' THEN 'shell' ELSE #{stage.executor} END, #{stage.stepKey},
             #{stage.inputSteps,typeHandler=com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler})
     </insert>
     <resultMap id="pipelineStage" type="com.morningtider.spk.build.dto.BuildPipelineStageDto">
@@ -60,8 +61,16 @@
                  typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
         </constructor>
     </resultMap>
+    <!-- v7 测试步骤仍执行 Bash，空归档路径表示测试步骤。 -->
+    <sql id="stageExecutor">
+        CASE WHEN revision.schema_version = 7 AND step.executor = 'shell' AND step.artifact_path = ''
+             THEN 'test-shell' ELSE step.executor END
+    </sql>
     <select id="findStages" resultMap="pipelineStage">
-        SELECT name, image, work_directory, command, artifact_path, executor, step_key, input_steps
-        FROM spk_build_pipeline_stages WHERE revision_id = #{revision} ORDER BY position
+        SELECT step.name, step.image, step.work_directory, step.command, step.artifact_path,
+               <include refid="stageExecutor"/> AS executor, step.step_key, step.input_steps
+        FROM spk_build_pipeline_stages step
+        JOIN spk_build_pipeline_revisions revision ON revision.id = step.revision_id
+        WHERE step.revision_id = #{revision} ORDER BY step.position
     </select>
 </mapper>

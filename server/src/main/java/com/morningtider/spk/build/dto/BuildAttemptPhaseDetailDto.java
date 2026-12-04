@@ -9,5 +9,6 @@ public record BuildAttemptPhaseDetailDto(String attemptId,
     long elapsedMillis,
     String finishedAt,
     String name,
+    String executor,
     Long durationMillis,
     String state) {}
