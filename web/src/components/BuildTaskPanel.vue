@@ -258,6 +258,8 @@ const busy = ref(false);
 const error = ref("");
 const nativeStartCommand = ref("");
 const nativeDataDirectory = ref("");
+const nativeReadinessCommand = ref("");
+const nativeReadinessTimeout = ref(180);
 
 function generateNativeServiceScript() {
     error.value = "";
@@ -265,6 +267,8 @@ function generateNativeServiceScript() {
         draft.value.serviceScript = nativeServiceScript(
             nativeStartCommand.value,
             nativeDataDirectory.value,
+            nativeReadinessCommand.value,
+            nativeReadinessTimeout.value,
         );
     } catch (failure) {
         error.value =
@@ -332,6 +336,8 @@ function loadCandidate() {
     draft.value = emptyDraft();
     nativeStartCommand.value = "";
     nativeDataDirectory.value = "";
+    nativeReadinessCommand.value = "";
+    nativeReadinessTimeout.value = 180;
     suggestion.value = null;
     suggestionNotes.value = "";
     failedTaskId.value = "";
@@ -1154,6 +1160,24 @@ onMounted(() => {
                             v-model.trim="nativeDataDirectory"
                             placeholder="默认 data"
                             maxlength="256"
+                        />
+                    </label>
+                    <label>
+                        就绪检查命令（可选）
+                        <input
+                            v-model="nativeReadinessCommand"
+                            placeholder="例如 ./bin/check-ready"
+                            maxlength="2048"
+                        />
+                    </label>
+                    <label v-if="nativeReadinessCommand.trim()">
+                        就绪超时（秒）
+                        <input
+                            v-model.number="nativeReadinessTimeout"
+                            type="number"
+                            min="1"
+                            max="600"
+                            step="1"
                         />
                     </label>
                     <button

@@ -190,6 +190,8 @@ Compose 步骤可直接读取仓库中的清单。也可先用脚本步骤生成
 
 开发者、开发者主页、发布人员和图标在「上游项目」中维护。修改后新建流水线修订，在审批前核对有效的 INFO 和图标来源。部署可通过 `SPK_PUBLISHER_NAME` 设定默认发布人员。原生前台进程可在流水线按启动命令生成启停脚本，并通过 `SPK_DATA_DIR` 传入持久化目录。平台保留最终产物的文件名或目录名。若最终产物为 `app` 目录，启停脚本应从套件安装目录调用 `./app/启动文件`。
 
+应用启动后需要准备数据库或监听端口时，可在脚本生成器填写「就绪检查命令」，例如包内可执行的 `./bin/check-ready`。在套件安装目录运行，命令以状态码 0 表示就绪。等待默认 180 秒，可按应用调整。新进程超时会尝试正常停用，并将原因显示在 DSM。若未填写检查命令，启动后只确认进程运行。修改检查方式后保存并审批新的流水线修订。
+
 可用 `GET /api/admin/builds/projects/{projectId}/pipelines` 查看修订，向同一路径提交 `stages`、`packageStep` 及套件配置创建新修订。每个步骤用 `stepKey` 标识，用 `inputSteps` 引用前序归档。通过 `POST /api/admin/builds/projects/{projectId}/pipelines/{id}/approve` 审批。入队时向 `POST /api/admin/builds` 提交 `projectId`、最近检测到的 `commitSha`、`pipelineRevisionId` 和要写入 SPK 的 `packageVersion`。
 
 平台模板使用 Maven、npm、pnpm 和 pip 的离线选项。依赖可随固定摘要的镜像预置，也可由 Worker 部署配置 `SPK_WORKER_DEPENDENCY_ROOT`，按「镜像引用的 64 位 SHA-256／模板名」保存缓存。例如 Maven 放本地仓库文件，npm 放 npm cache，pnpm 放 store，Python 放 wheel 文件。Worker 将匹配目录只读挂入构建容器。Maven、npm 和 pnpm 将其复制到本轮工作目录以供工具写入。缺少依赖时本次构建会失败，管理员可在可信环境补齐缓存后重试。
