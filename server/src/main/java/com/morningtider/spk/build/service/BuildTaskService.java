@@ -1,7 +1,7 @@
 package com.morningtider.spk.build.service;
 
-import com.morningtider.spk.build.dto.BuildAttemptLogDto;
-import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
+import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
+import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
@@ -134,12 +134,12 @@ public interface BuildTaskService {
      * @param id 任务标识
      * @return 最近的尝试阶段
      */
-    List<BuildAttemptPhaseDto> phases(String id);
+    List<BuildAttemptPhaseDetailDto> phases(String id);
     /**
      * 查询构建任务最近的执行输出。
      *
      * @param id 构建任务标识
      * @return 按尝试区分的输出
      */
-    List<BuildAttemptLogDto> logs(String id);
+    List<BuildAttemptLogDetailDto> logs(String id);
 }

@@ -2,6 +2,7 @@ package com.morningtider.spk.build.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.morningtider.spk.build.dto.BuildAttemptLogDto;
+import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import java.util.List;
@@ -104,7 +105,7 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
      * @param id 任务标识
      * @return 最近十次完整时间线
      */
-    List<BuildAttemptPhaseDto> listPhases(@Param("id") String id);
+    List<BuildAttemptPhaseDetailDto> listPhases(@Param("id") String id);
     /**
      * 保存支持心跳的构建尝试的最长租期。
      *

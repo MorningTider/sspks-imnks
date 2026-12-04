@@ -9,6 +9,7 @@ import {
     listBuildProjects,
     listBuildLogs,
     listBuildPhases,
+    type BuildAttemptLog,
     type BuildAttemptPhase,
     listBuildTasks,
     listPipelines,
@@ -76,7 +77,8 @@ const traceDialog = ref<HTMLDialogElement>();
 const traceLoading = ref(false);
 const traceError = ref("");
 const phases = ref<BuildAttemptPhase[]>([]);
-const logs = ref<Record<string, string>>({});
+const logs = ref<Record<string, BuildAttemptLog>>({});
+const activePhaseLog = ref("");
 const repairHistory = ref<RecipeRepairRecord[]>([]);
 const repairStatuses = {
     RUNNING: "生成中",
@@ -94,6 +96,15 @@ const attempts = computed(() => {
     return [...grouped.values()];
 });
 
+function phaseLogKey(phase: BuildAttemptPhase) {
+    return phase.attemptId + ":" + phase.stage;
+}
+
+function togglePhaseLog(phase: BuildAttemptPhase) {
+    const key = phaseLogKey(phase);
+    activePhaseLog.value = activePhaseLog.value === key ? "" : key;
+}
+
 async function showPhases(task: BuildTask) {
     if (traceLoading.value) return;
     selectedTrace.value = task;
@@ -101,6 +112,7 @@ async function showPhases(task: BuildTask) {
     traceError.value = "";
     phases.value = [];
     logs.value = {};
+    activePhaseLog.value = "";
     repairHistory.value = [];
     await nextTick();
     if (!traceDialog.value?.open) traceDialog.value?.showModal();
@@ -115,7 +127,7 @@ async function showPhases(task: BuildTask) {
         phases.value = taskPhases ?? [];
         repairHistory.value = taskRepairs ?? [];
         logs.value = Object.fromEntries(
-            (taskLogs ?? []).map((log) => [log.attemptId, log.output]),
+            (taskLogs ?? []).map((log) => [log.attemptId, log]),
         );
     } catch (failure) {
         traceError.value =
@@ -1279,21 +1291,93 @@ onMounted(() => {
                 <summary>
                     {{ new Date(attempt[0].finishedAt).toLocaleString() }}
                 </summary>
-                <ol>
-                    <li v-for="phase in attempt" :key="phase.position">
-                        {{ phaseLabel(phase.stage) }} · +{{
-                            (phase.elapsedMillis / 1000).toFixed(2)
-                        }}
-                        秒
-                    </li>
-                </ol>
+                <table class="phase-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">阶段</th>
+                            <th scope="col">状态</th>
+                            <th scope="col">耗时</th>
+                            <th scope="col">日志</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <template
+                            v-for="phase in attempt"
+                            :key="phase.position"
+                        >
+                            <tr>
+                                <th scope="row">
+                                    {{ phase.name ?? phaseLabel(phase.stage) }}
+                                </th>
+                                <td
+                                    :class="{
+                                        'phase-failed':
+                                            phase.state === 'FAILED',
+                                    }"
+                                >
+                                    {{
+                                        phase.state
+                                            ? states[phase.state]
+                                            : "未记录"
+                                    }}
+                                </td>
+                                <td class="phase-duration">
+                                    {{
+                                        phase.durationMillis == null
+                                            ? "—"
+                                            : (
+                                                  phase.durationMillis / 1000
+                                              ).toFixed(2) + " 秒"
+                                    }}
+                                </td>
+                                <td>
+                                    <button
+                                        v-if="
+                                            logs[phase.attemptId]
+                                                ?.phaseOutputs?.[phase.stage]
+                                        "
+                                        class="secondary phase-log-button"
+                                        type="button"
+                                        :aria-expanded="
+                                            activePhaseLog ===
+                                            phaseLogKey(phase)
+                                        "
+                                        :aria-label="
+                                            '日志 · ' +
+                                            (phase.name ??
+                                                phaseLabel(phase.stage))
+                                        "
+                                        @click="togglePhaseLog(phase)"
+                                    >
+                                        {{
+                                            activePhaseLog ===
+                                            phaseLogKey(phase)
+                                                ? "收起"
+                                                : "查看"
+                                        }}
+                                    </button>
+                                    <span v-else>—</span>
+                                </td>
+                            </tr>
+                            <tr v-if="activePhaseLog === phaseLogKey(phase)">
+                                <td colspan="4">
+                                    <pre class="build-output">{{
+                                        logs[phase.attemptId]?.phaseOutputs?.[
+                                            phase.stage
+                                        ]
+                                    }}</pre>
+                                </td>
+                            </tr>
+                        </template>
+                    </tbody>
+                </table>
                 <details
-                    v-if="logs[attempt[0].attemptId]"
+                    v-if="logs[attempt[0].attemptId]?.output"
                     :open="index === 0 && Boolean(selectedTrace?.failureStage)"
                 >
-                    <summary>构建输出</summary>
+                    <summary>全部输出</summary>
                     <pre class="build-output">{{
-                        logs[attempt[0].attemptId]
+                        logs[attempt[0].attemptId]?.output
                     }}</pre>
                 </details>
             </details>
@@ -1391,6 +1475,28 @@ pre {
 }
 .build-trace summary {
     cursor: pointer;
+}
+.phase-table {
+    margin-block: 10px 12px;
+}
+.phase-table tbody th {
+    background: transparent;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+}
+.phase-table td {
+    white-space: nowrap;
+}
+.phase-failed {
+    color: var(--danger, #9c2727);
+    font-weight: 600;
+}
+.phase-duration {
+    font-variant-numeric: tabular-nums;
+}
+.phase-log-button {
+    padding: 4px 8px;
+    white-space: nowrap;
 }
 .build-history-filters {
     display: flex;

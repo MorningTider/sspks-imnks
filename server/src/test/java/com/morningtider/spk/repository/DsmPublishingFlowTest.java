@@ -506,8 +506,8 @@ class DsmPublishingFlowTest {
             printf '2' > "$exchange/.ready"
             mv "$exchange/.ready" "$exchange/ready"
             cat >/dev/null
-            printf 'build command failed' > "$exchange/build.log"
-            printf '%s' '{"phaseTrace":["claimed:0","fetch-source:1","build-spk:2"],"failureStage":"build-spk"}' > "$exchange/result.json"
+            printf '%s' '{"build-spk":"build command failed"}' > "$exchange/build-stage-logs.json"
+            printf '%s' '{"phaseTrace":["claimed:0","fetch-source:1","build-spk:2","attempt-end:25"],"failureStage":"build-spk"}' > "$exchange/result.json"
             """);
         LocalBuildScheduler executor = localExecutor(root, tools);
         try {
@@ -521,7 +521,15 @@ class DsmPublishingFlowTest {
                     String.class,
                     id));
             assertEquals("build command failed",
-                buildTaskService.logs(id).getFirst().output());
+                buildTaskService
+                    .logs(id)
+                    .getFirst()
+                    .phaseOutputs()
+                    .get("build-spk"));
+            assertEquals("FAILED",
+                buildTaskService.phases(id).getLast().state());
+            assertEquals(23L,
+                buildTaskService.phases(id).getLast().durationMillis());
         } finally {
             executor.stop();
             jdbcTemplate.update("DELETE FROM spk_build_failures WHERE task_id = ?",
@@ -2086,6 +2094,10 @@ class DsmPublishingFlowTest {
                         "validate-spk",
                         "upload-spk")))
             .andExpect(jsonPath("$.data[5].elapsedMillis").value(110))
+            .andExpect(jsonPath("$.data[2].durationMillis").value(35))
+            .andExpect(jsonPath("$.data[4].durationMillis").value(10))
+            .andExpect(jsonPath("$.data[5].durationMillis").isEmpty())
+            .andExpect(jsonPath("$.data[5].state").value("SUCCEEDED"))
             .andExpect(jsonPath("$.data[0].leaseId").doesNotExist())
             .andReturn();
         String attemptId = JsonPath.read(trace.getResponse().getContentAsString(),
@@ -2096,7 +2108,8 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.length()").value(1))
             .andExpect(jsonPath("$.data[0].attemptId").value(attemptId))
-            .andExpect(jsonPath("$.data[0].output").value("fixture build output\n"));
+            .andExpect(jsonPath("$.data[0].output").value("fixture build output\n"))
+            .andExpect(jsonPath("$.data[0].phaseOutputs").isEmpty());
         String origins = path + "/artifacts/" + artifactId;
         mvc.perform(get(origins)).andExpect(status().isUnauthorized());
         mvc.perform(get(origins).session(session))
@@ -2145,6 +2158,42 @@ class DsmPublishingFlowTest {
         mvc.perform(post(failedFinish)
                 .param("leaseId", failedLease)
                 .param("failureStage", "assemble-spk")
+                .param("phaseTrace",
+                    "claimed:0",
+                    "fetch-source:10",
+                    "build-spk:50",
+                    "assemble-spk:80")
+                .param("phaseEndMillis", "79")
+                .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040015"));
+        mvc.perform(multipart(failedFinish)
+                .file(new MockMultipartFile("buildLog",
+                        "build-stage-logs.json",
+                        "application/json",
+                        "{\"upload-spk\":\"unexpected output\"}".getBytes(StandardCharsets.UTF_8)))
+                .param("leaseId", failedLease)
+                .param("failureStage", "assemble-spk")
+                .param("phaseTrace",
+                    "claimed:0",
+                    "fetch-source:10",
+                    "build-spk:50",
+                    "assemble-spk:80")
+                .param("phaseEndMillis", "116")
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isBadRequest());
+        mvc.perform(multipart(failedFinish)
+                .file(new MockMultipartFile("buildLog",
+                        "build-stage-logs.json",
+                        "application/json",
+                        "{\"build-spk\":\"built application\",\"assemble-spk\":\"failed to assemble\"}".getBytes(StandardCharsets.UTF_8)))
+                .param("leaseId", failedLease)
+                .param("failureStage", "assemble-spk")
+                .param("phaseTrace",
+                    "claimed:0",
+                    "fetch-source:10",
+                    "build-spk:50",
+                    "assemble-spk:80")
+                .param("phaseEndMillis", "116")
                 .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("FAILED"));
@@ -2179,6 +2228,17 @@ class DsmPublishingFlowTest {
                 .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("FAILED"));
+        mvc.perform(get(path + "/" + failedId + "/phases").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(4))
+            .andExpect(jsonPath("$.data[2].state").value("SUCCEEDED"))
+            .andExpect(jsonPath("$.data[2].durationMillis").value(30))
+            .andExpect(jsonPath("$.data[3].state").value("FAILED"))
+            .andExpect(jsonPath("$.data[3].durationMillis").value(36));
+        mvc.perform(get(path + "/" + failedId + "/logs").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].phaseOutputs['build-spk']").value("built application"))
+            .andExpect(jsonPath("$.data[0].phaseOutputs['assemble-spk']").value("failed to assemble"));
         MvcResult legacyWorkerTasks = mvc
             .perform(get(path).session(session))
             .andExpect(status().isOk())

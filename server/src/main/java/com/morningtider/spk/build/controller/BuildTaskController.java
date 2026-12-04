@@ -104,7 +104,10 @@ public class BuildTaskController {
                         phase.position(),
                         phase.stage(),
                         phase.elapsedMillis(),
-                        phase.finishedAt()))
+                        phase.finishedAt(),
+                        phase.name(),
+                        phase.durationMillis(),
+                        phase.state()))
                 .toList());
     }
 
@@ -120,7 +123,9 @@ public class BuildTaskController {
                 .logs(id)
                 .stream()
                 .map(log ->
-                    new BuildAttemptLogVo(log.attemptId(), log.output()))
+                    new BuildAttemptLogVo(log.attemptId(),
+                        log.output(),
+                        log.phaseOutputs()))
                 .toList());
     }
 }

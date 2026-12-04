@@ -743,9 +743,9 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_build_attempt_phases', '', '每次构建尝试的阶段时间线。'),
     ('spk_build_attempt_phases', 'attempt_id', '单次构建尝试标识'),
     ('spk_build_attempt_phases', 'task_id', '阶段所属构建任务标识'),
-    ('spk_build_attempt_phases', 'position', '阶段在本次尝试中的执行顺序'),
-    ('spk_build_attempt_phases', 'stage', '构建阶段标识'),
-    ('spk_build_attempt_phases', 'elapsed_millis', '从本次尝试开始到该阶段的累计耗时（毫秒）'),
+    ('spk_build_attempt_phases', 'position', '阶段执行顺序，从 0 开始，-1 为尝试结束记录'),
+    ('spk_build_attempt_phases', 'stage', '构建阶段标识或尝试结局'),
+    ('spk_build_attempt_phases', 'elapsed_millis', '从尝试开始到该阶段或结束的累计耗时（毫秒），-1 表示结束耗时未记录'),
     ('spk_build_attempt_phases', 'finished_at', '构建尝试结束时间（UTC）'),
 
     ('spk_build_heartbeats', '', 'Worker 心跳及构建租约的最长执行窗口。'),

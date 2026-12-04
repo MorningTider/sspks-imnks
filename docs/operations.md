@@ -204,6 +204,8 @@ BindReadOnlyPaths=/run/user/1234
 
 托管模板的 Worker 需要支持 `tarfile.data_filter` 的 Python，例如 Debian 13 的 Python 3.13。Worker 先在断网容器产出应用归档，再在独立的组包阶段安全展开归档并使用已审批的 DSM 元数据组装 SPK。阶段时间线分别记录构建、组包和静态校验。原有仓库脚本仍可直接生成 SPK。
 
+在「构建记录 → 阶段时间线」可以展开单个阶段的输出。状态和耗时按尝试保存，历史记录缺少结束时间时显示为空。HTTP 上传阶段的耗时当前无独立计时。每次尝试最多回传 256 KiB 日志，超出时各阶段保留输出尾部并标记省略。部署版 HTTP Worker 的完整命令输出可通过 `journalctl -u sspks-build-worker.service` 查看。
+
 通过 systemd 发布包安装 Worker，或将 [worker/](../worker/) 的构建脚本和图标安装到 `/opt/sspks-platform/`。安装 `deploy/sspks-build-worker.service` 及同名 timer。使用专用 `sspks-worker` 系统账号运行。把与后端一致的 Worker 密码写入 root 专有的 `/etc/sspks-worker-password`（0600），再在 `/etc/sspks-worker.env` 配置 `DOCKER_HOST=unix:///run/user/<实际 UID>/docker.sock` 和 `XDG_RUNTIME_DIR=/run/user/<实际 UID>`。准备所需固定镜像后启用 timer。Worker 在领取前检查运行账号、构建脚本和 Docker 服务，Docker 不可用时任务继续排队。每次运行仅领取一个任务，直接从公开 GitHub 获取固定提交，将生成的 SPK 回传为草稿产物。
 
 平台的 HTTPS Git 版本检测和 Worker 源码拉取均支持部署变量 `SPK_GIT_HTTPS_PROXY`，可在平台和 Worker 的环境文件中分别配置，例如 `http://proxy.example.com:3128`。代理配置仅传给 HTTPS Git 子进程，Worker 的本机 API、镜像构建和断网容器均继续使用原有路径。代理如需认证，把配置放在受保护的服务环境文件中。

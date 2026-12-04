@@ -9,6 +9,7 @@ import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import jakarta.annotation.Resource;
+import java.util.ArrayList;
 import java.util.List;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
@@ -102,6 +103,7 @@ public class BuildWorkerController {
      * @param leaseId 领取时返回的标识
      * @param failureStage 失败阶段，旧 Worker 可省略
      * @param phaseTrace 阶段时间线，旧 Worker 可省略
+     * @param phaseEndMillis 从领取任务到最后阶段结束的毫秒数，可为空
      * @param actualImageId Docker 实际镜像 ID，旧 Worker 可省略
      * @param actualImagePlatform Docker 报告的平台，可为空
      * @param recipeSha256 配方摘要，旧 Worker 可省略
@@ -117,10 +119,15 @@ public class BuildWorkerController {
             , @RequestParam(required = false) String recipeSha256
             , @RequestParam(required = false) String failureStage
             , @RequestParam(required = false) List<String> phaseTrace
+            , @RequestParam(required = false) Long phaseEndMillis
             , @RequestParam(required = false) String actualImageId
             , @RequestParam(required = false) String actualImagePlatform
             , @RequestParam(required = false) MultipartFile buildLog
             , @RequestParam(required = false) MultipartFile file) throws Exception {
+        if (phaseEndMillis != null) {
+            phaseTrace = new ArrayList<>(phaseTrace == null ? List.of() : phaseTrace);
+            phaseTrace.add("attempt-end:" + phaseEndMillis);
+        }
         return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, leaseId, recipeSha256, failureStage, phaseTrace, actualImageId, actualImagePlatform, buildLog, file)));
     }
 }

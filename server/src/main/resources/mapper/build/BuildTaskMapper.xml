@@ -87,16 +87,36 @@
             (#{phase.attemptId}, #{id}, #{phase.position}, #{phase.stage}, #{phase.elapsedMillis}, #{phase.finishedAt})
         </foreach>
     </insert>
-    <select id="listPhases" resultType="com.morningtider.spk.build.dto.BuildAttemptPhaseDto">
+    <select id="listPhases" resultType="com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto">
         WITH recent AS (
             SELECT attempt_id, rowid AS sequence FROM spk_build_attempt_phases
             WHERE task_id = #{id} AND position = 0
             ORDER BY sequence DESC LIMIT 10
+        ),
+        timeline AS (
+            SELECT phase.*, recent.sequence,
+                   LEAD(phase.elapsed_millis) OVER (
+                       PARTITION BY phase.attempt_id ORDER BY phase.position
+                   ) AS next_elapsed
+            FROM recent
+            JOIN spk_build_attempt_phases phase
+                ON phase.attempt_id = recent.attempt_id AND phase.position &gt;= 0
         )
-        SELECT phase.attempt_id, phase.position, phase.stage, phase.elapsed_millis, phase.finished_at
-        FROM recent
-        JOIN spk_build_attempt_phases phase ON phase.attempt_id = recent.attempt_id
-        ORDER BY recent.sequence DESC, phase.position ASC
+        SELECT phase.attempt_id, phase.position, phase.stage, phase.elapsed_millis, phase.finished_at,
+               step.name,
+               CASE WHEN phase.next_elapsed IS NOT NULL THEN phase.next_elapsed - phase.elapsed_millis
+                    WHEN ending.elapsed_millis &gt;= phase.elapsed_millis THEN ending.elapsed_millis - phase.elapsed_millis
+               END AS duration_millis,
+               CASE WHEN phase.next_elapsed IS NOT NULL THEN 'SUCCEEDED'
+                    WHEN ending.stage = 'attempt-succeeded' THEN 'SUCCEEDED'
+                    WHEN ending.stage = 'attempt-failed' THEN 'FAILED'
+               END AS state
+        FROM timeline phase
+        JOIN spk_build_tasks task ON task.id = phase.task_id
+        LEFT JOIN spk_build_attempt_phases ending ON ending.attempt_id = phase.attempt_id AND ending.position = -1
+        LEFT JOIN spk_build_pipeline_stages step ON step.revision_id = task.pipeline_revision_id
+            AND phase.stage = ('custom-stage-' || (step.position + 1))
+        ORDER BY phase.sequence DESC, phase.position ASC
     </select>
     <insert id="startHeartbeat">
         INSERT INTO spk_build_heartbeats (task_id, lease_id, hard_until)

@@ -258,6 +258,9 @@ export interface BuildAttemptPhase {
     stage: string;
     elapsedMillis: number;
     finishedAt: string;
+    name?: string | null;
+    state?: "SUCCEEDED" | "FAILED" | null;
+    durationMillis?: number | null;
 }
 
 export function listBuildPhases(id: string) {
@@ -266,8 +269,14 @@ export function listBuildPhases(id: string) {
     );
 }
 
+export interface BuildAttemptLog {
+    attemptId: string;
+    output: string;
+    phaseOutputs?: Record<string, string>;
+}
+
 export function listBuildLogs(id: string) {
-    return request<{ attemptId: string; output: string }[]>(
+    return request<BuildAttemptLog[]>(
         buildsPath + "/" + encodeURIComponent(id) + "/logs",
     );
 }

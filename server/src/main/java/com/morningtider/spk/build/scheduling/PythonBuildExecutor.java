@@ -163,7 +163,10 @@ public class PythonBuildExecutor implements BuildExecutor {
                 }
                 ToolReport result = objectMapper.readValue(report.toFile(),
                     ToolReport.class);
-                MultipartFile log = file(exchange.resolve("build.log"));
+                MultipartFile log = file(exchange.resolve("build-stage-logs.json"));
+                if (log == null) {
+                    log = file(exchange.resolve("build.log"));
+                }
                 MultipartFile artifact =
                     result.failureStage() == null
                         ? file(exchange.resolve("package.spk"))

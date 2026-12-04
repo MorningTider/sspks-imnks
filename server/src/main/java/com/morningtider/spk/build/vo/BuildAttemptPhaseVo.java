@@ -1,10 +1,13 @@
 package com.morningtider.spk.build.vo;
 
 /**
- * 构建尝试的阶段和从领取任务起经过的毫秒数。
+ * 构建阶段的开始偏移、耗时和执行结果。
  */
 public record BuildAttemptPhaseVo(String attemptId,
     int position,
     String stage,
     long elapsedMillis,
-    String finishedAt) {}
+    String finishedAt,
+    String name,
+    Long durationMillis,
+    String state) {}

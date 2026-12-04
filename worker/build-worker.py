@@ -19,6 +19,7 @@ import tarfile
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -30,21 +31,19 @@ COMMIT = re.compile(r"[a-f0-9]{40}")
 IDENTIFIER = re.compile(r"[a-f0-9-]{36}")
 CONTAINER_SCOPE_LABEL = "com.morningtider.sspks.worker"
 BUILD_LOG_LIMIT = 262144
+TRUNCATED_LOG = "[Earlier build output omitted]\n"
 STEP_PIPELINE_SCHEMA_VERSION = 4
 PIPELINE_SCHEMA_VERSION = 5
 MAX_STEPS = 12
 STEP_KEY = re.compile(r"[a-z][a-z0-9-]{0,31}")
 
 
-def run_build_command(command, environment, lock_fd, log_path, append=False, heading=None):
-    """Stream output to the journal while retaining a bounded tail for the task record."""
-    marker = b"[Earlier build output omitted]\n"
+def run_build_command(command, environment, lock_fd, log_path):
+    """Stream all output to the journal and retain a bounded tail for this phase."""
+    marker = TRUNCATED_LOG.encode()
     tail_limit = BUILD_LOG_LIMIT - len(marker)
-    previous = log_path.read_bytes() if append else b""
-    truncated = previous.startswith(marker)
-    output = bytearray(previous.removeprefix(marker))
-    if heading:
-        output.extend(f"\n--- {heading} ---\n".encode())
+    truncated = False
+    output = bytearray()
     with subprocess.Popen(command, env=environment, pass_fds=(lock_fd,),
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         while chunk := process.stdout.read1(8192):
@@ -55,12 +54,45 @@ def run_build_command(command, environment, lock_fd, log_path, append=False, hea
                 del output[:-tail_limit]
                 truncated = True
         exit_code = process.wait()
-    if len(output) > tail_limit:
-        del output[:-tail_limit]
-        truncated = True
     log_path.write_bytes((marker if truncated else b"") + output)
     if exit_code != 0:
         raise subprocess.CalledProcessError(exit_code, command)
+
+
+def stage_log_report(workspace, phase_trace):
+    """Keep each phase addressable when the total output exceeds the upload budget."""
+    outputs = {}
+    for phase in phase_trace:
+        stage = phase.partition(":")[0]
+        path = workspace / f"{stage}.log"
+        if path.is_file():
+            output = path.read_bytes().decode("utf-8", errors="replace")
+            if output:
+                outputs[stage] = output
+    if not outputs:
+        return None
+
+    def encode(entries):
+        return json.dumps(entries, ensure_ascii=False, separators=(",", ":")).encode()
+
+    encoded = encode(outputs)
+    if len(encoded) > BUILD_LOG_LIMIT:
+        limit = (BUILD_LOG_LIMIT - 128 * len(outputs)) // len(outputs)
+        for stage, output in outputs.items():
+            if len(encode(output)) <= limit:
+                continue
+            start, end = 0, len(output)
+            while start < end:
+                offset = (start + end + 1) // 2
+                if len(encode(TRUNCATED_LOG + output[-offset:])) <= limit:
+                    start = offset
+                else:
+                    end = offset - 1
+            outputs[stage] = TRUNCATED_LOG + output[len(output) - start:]
+        encoded = encode(outputs)
+    report = workspace / "build-stage-logs.json"
+    report.write_bytes(encoded)
+    return report
 
 
 def validate_managed_spk(artifact, metadata):
@@ -136,7 +168,7 @@ def check_pipeline_images(images, environment, workspace, log_stage):
                 continue
             reason = "unavailable locally" if result.returncode else f"platform {platform}; expected linux/amd64"
         log_stage("check-image")
-        (workspace / "build.log").write_text(f"Pinned image {image}: {reason}.\n", encoding="utf-8")
+        (workspace / "check-image.log").write_text(f"Pinned image {image}: {reason}.\n", encoding="utf-8")
         raise subprocess.CalledProcessError(43, command)
 
 
@@ -178,7 +210,7 @@ STEP_EXECUTORS: dict[str, StepExecutor] = {
 def execute_step(executor, step, workspace, commit, metadata, environment,
                  lock_fd, log_stage, deadline, index, inputs):
     log_stage(f"custom-stage-{index}")
-    log_path = workspace / "build.log"
+    log_path = workspace / f"custom-stage-{index}.log"
     template, options = executor.prepare(step, workspace, index)
     stage_environment = {**environment, **options}
     stage_environment["SPK_WORKER_PAYLOAD_ONLY"] = "1"
@@ -191,7 +223,7 @@ def execute_step(executor, step, workspace, commit, metadata, environment,
     run_build_command(
         [str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, step["image"], str(archive_path),
          "", template, step["workDirectory"], step["artifactPath"], str(metadata), *mounts],
-        stage_environment, lock_fd, log_path, append=log_path.is_file(), heading=step["name"],
+        stage_environment, lock_fd, log_path,
     )
     output = workspace / f"stage-{index}-output"
     output.mkdir()
@@ -369,7 +401,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / "image-evidence")
     deadline = time.monotonic() + 900
     artifact = workspace / "package.spk"
-    log_path = workspace / "build.log"
+    log_path = workspace / "build-spk.log"
     recipe_digest = workspace / "recipe.sha256"
     build_output = workspace / "application-payload.tar" if pipeline is not None else artifact
     command = [
@@ -420,7 +452,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             )
             evidence.replace(workspace / "image-evidence")
             log_stage("assemble-spk")
-            assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd, log_path)
+            assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd)
             return artifact, None
         command.extend(("", pipeline["template"], pipeline["workDirectory"],
                         pipeline["artifactPath"], str(metadata)))
@@ -433,7 +465,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     log_stage("build-spk")
     set_build_timeout(environment, deadline)
     try:
-        run_build_command(command, environment, lock_fd, log_path, append=log_path.is_file())
+        run_build_command(command, environment, lock_fd, log_path)
     except subprocess.CalledProcessError as error:
         if error.returncode == 43:
             log_stage("check-image")
@@ -446,18 +478,18 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         payload.mkdir()
         with tarfile.open(build_output, "r:") as archive:
             archive.extractall(payload, filter="data")
-        assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd, log_path)
+        assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd)
         return artifact, None
     log_stage("read-recipe-digest")
     return artifact, recipe_digest.read_text().strip()
 
 
-def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd, log_path):
+def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd):
     if pipeline["template"] == "compose":
         configure_compose_project(payload, metadata, pipeline["artifactPath"])
     run_build_command(
         [sys.executable, str(INSTALL_DIR / "package-spk.py"), str(payload), str(metadata), str(artifact)],
-        environment, lock_fd, log_path, append=True,
+        environment, lock_fd, artifact.parent / "assemble-spk.log",
     )
     log_stage("validate-spk")
     validate_managed_spk(artifact, metadata)
@@ -616,8 +648,11 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
     started = time.monotonic_ns()
     phases = []
 
+    def elapsed_millis():
+        return (time.monotonic_ns() - started) // 1_000_000
+
     def log_stage(stage):
-        phases.append(f"{stage}:{(time.monotonic_ns() - started) // 1_000_000}")
+        phases.append(f"{stage}:{elapsed_millis()}")
         print(f"Build {task['id']} stage={stage}", flush=True)
 
     log_stage("claimed")
@@ -627,7 +662,12 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
         artifact, digest = build(task, workspace, log_stage, lock_fd, pipeline, package_version, access)
     except (OSError, EOFError, ValueError, tarfile.TarError, subprocess.SubprocessError, WorkerApiError) as error:
         stage = phases[-1].split(":")[0]
-        print(f"Build {task['id']} stage={stage} failed ({type(error).__name__})", flush=True)
+        diagnostic = f"Build {task['id']} stage={stage} failed ({type(error).__name__})"
+        print(diagnostic, flush=True)
+        with suppress(OSError):
+            with (workspace / f"{stage}.log").open("a", encoding="utf-8") as log:
+                log.write(f"\n{diagnostic}\n")
+        phases.append(f"attempt-end:{elapsed_millis()}")
         return None, {"phaseTrace": phases, "failureStage": stage, **image_evidence(workspace)}
     log_stage("upload-spk")
     return artifact, {"phaseTrace": phases, "recipeSha256": digest, **image_evidence(workspace)}
@@ -646,9 +686,9 @@ def run_local(exchange, workspace, lock_fd):
         workspace, spec["task"], spec.get("pipeline"), spec.get("packageVersion"),
         lambda: spec.get("access"), lock_fd,
     )
-    log_path = workspace / "build.log"
-    if log_path.is_file():
-        log_path.replace(exchange / "build.log")
+    log_path = stage_log_report(workspace, result["phaseTrace"])
+    if log_path is not None:
+        log_path.replace(exchange / log_path.name)
     if artifact is not None:
         artifact.replace(exchange / "package.spk")
     (exchange / "result.json").write_text(json.dumps(result), encoding="utf-8")
@@ -662,11 +702,13 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd):
         workspace, task, claim.get("pipeline"), claim.get("packageVersion"),
         lambda: request(password, f"/{task['id']}/git-access", fields), lock_fd,
     )
-    phases = [f"phaseTrace={phase}" for phase in result.pop("phaseTrace")]
-    fields.extend(phases)
+    phase_trace = result.pop("phaseTrace")
+    for phase in phase_trace:
+        name, _, elapsed = phase.partition(":")
+        fields.append(f"phaseEndMillis={elapsed}" if name == "attempt-end" else f"phaseTrace={phase}")
     fields.extend(f"{name}={value}" for name, value in result.items() if value is not None)
-    log_path = workspace / "build.log"
-    if log_path.is_file():
+    log_path = stage_log_report(workspace, phase_trace)
+    if log_path is not None:
         fields.append(f"buildLog=@{log_path}")
     if artifact is None:
         request(password, route, fields)

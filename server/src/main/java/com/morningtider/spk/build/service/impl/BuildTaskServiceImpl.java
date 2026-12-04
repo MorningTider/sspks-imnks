@@ -6,7 +6,8 @@ import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
 import com.morningtider.spk.artifact.support.SpkInspector;
-import com.morningtider.spk.build.dto.BuildAttemptLogDto;
+import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
+import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
@@ -18,6 +19,7 @@ import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
 import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.build.support.BuildAttemptLogCodec;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
@@ -68,6 +70,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private BuildPipelineMapper pipelineMapper;
+
+    @Resource
+    private BuildAttemptLogCodec logCodec;
 
     @Resource
     private UpstreamProjectMapper projects;
@@ -353,14 +358,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         List<BuildAttemptPhaseDto> phases = parsePhases(phaseTrace,
             failureStage,
             file != null);
-        if (buildLog != null &&
-            (buildLog.getSize() > 262144 || phases.isEmpty())) {
-            throw new BuildException(BuildErrorCode.BUILD_INPUT);
-        }
-        String output =
-            buildLog == null
-                ? null
-                : new String(buildLog.getBytes(), StandardCharsets.UTF_8);
+        String output = logCodec.encode(buildLog, phases);
         try (PreparedSpk prepared = file == null
                 ? null
                 : packageStore.prepare(file, effectiveVersion(task))) {
@@ -415,7 +413,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     }
 
     @Override
-    public List<BuildAttemptPhaseDto> phases(String id) {
+    public List<BuildAttemptPhaseDetailDto> phases(String id) {
         if (buildTaskMapper.findSnapshot(id) == null) {
             throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
         }
@@ -423,11 +421,15 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     }
 
     @Override
-    public List<BuildAttemptLogDto> logs(String id) {
+    public List<BuildAttemptLogDetailDto> logs(String id) {
         if (buildTaskMapper.findSnapshot(id) == null) {
             throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
         }
-        return buildTaskMapper.listLogs(id);
+        return buildTaskMapper
+            .listLogs(id)
+            .stream()
+            .map(logCodec::decode)
+            .toList();
     }
 
     private List<BuildAttemptPhaseDto> parsePhases(List<String> trace,
@@ -435,6 +437,15 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         boolean success) {
         if (trace == null || trace.isEmpty()) {
             return List.of();
+        }
+        long endElapsed = -1;
+        String last = trace.getLast();
+        if (last != null && last.startsWith("attempt-end:")) {
+            if (!last.matches("attempt-end:[0-9]{1,8}") || trace.size() == 1) {
+                throw invalidTrace();
+            }
+            endElapsed = Long.parseLong(last.substring("attempt-end:".length()));
+            trace = trace.subList(0, trace.size() - 1);
         }
         List<String> stages = new ArrayList<>(List.of("claimed", "fetch-source"));
         for (int index = 1; index <= BuildPipelineDto.MAX_STEPS; index++) {
@@ -476,9 +487,16 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         if ((success && previous != stages.size() - 1) ||
             (failureStage != null &&
-                !failureStage.equals(parsed.getLast().stage()))) {
+                !failureStage.equals(parsed.getLast().stage())) ||
+            (endElapsed >= 0 && endElapsed < elapsed)) {
             throw invalidTrace();
         }
+        // 保存尝试结局，重试或更换租约时仍能读取最后一个阶段的状态。
+        parsed.add(new BuildAttemptPhaseDto(attempt,
+                -1,
+                success ? "attempt-succeeded" : "attempt-failed",
+                endElapsed,
+                finished));
         return parsed;
     }
 
