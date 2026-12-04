@@ -218,6 +218,10 @@ Compose 步骤可直接读取仓库中的清单。也可先用脚本步骤生成
 
 管理 API 为 `GET /api/admin/build-dependencies` 和 `POST /api/admin/build-dependencies`。上传直接发送文件作为 `application/gzip` 请求体，带上 `Content-Length`，可用 `X-Dependency-SHA256` 声明预期摘要。上限可用 `SPK_BUILD_DEPENDENCY_UPLOAD_BYTES` 调整，同时确认反向代理允许该请求大小。上传流直接写入归档卷中的临时文件。
 
+镜像有固定的 HTTPS 下载地址时，可提前将已锁定的归档拉进同一个缓存。平台服务配置 `SPK_BUILD_DEPENDENCY_MIRROR_ORIGINS`，填允许的 HTTPS 来源，多个来源以逗号分隔。来源包含主机和非默认端口，例如 `https://artifacts.example.com:8443`。配置后，在「构建依赖归档」使用「从 HTTPS 镜像预取」，填写直接下载的 URL 和预期 SHA-256。镜像应返回 HTTP 200、原始 tar.gz 字节和准确的 Content-Length。
+
+认证镜像可通过平台服务环境配置 `SPK_BUILD_DEPENDENCY_MIRROR_TOKENS`，每项格式为 `https://artifacts.example.com=令牌`，多个条目以逗号分隔。令牌按 HTTPS 来源绑定。可用 `SPK_BUILD_DEPENDENCY_HTTPS_PROXY=http://proxy.example.com:3128` 为该类请求单独配置 HTTP CONNECT 代理。平台验证 HTTPS 证书、拒绝重定向，并按上传归档相同的容量及 SHA-256 规则保存。镜像地址、令牌和代理留在平台控制进程中，Worker 仅读取校验后的归档。接口为 `POST /api/admin/build-dependencies/fetch`，JSON 字段为 `url` 和 `sha256`。
+
 ### Java 本机构建
 
 管理台「构建与上游 → 调度任务」配置上游项目检测和第三方套件源同步。上游的全局触发周期由 `SPK_UPSTREAM_CHECK_CRON` 设置，项目可在菜单中单独设置检测间隔。构建队列由独立的 Java 调度器轮询。

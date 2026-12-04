@@ -26,4 +26,12 @@ public interface BuildDependencyArchiveService {
     public BuildDependencyArchiveDto upload(InputStream content,
         long size,
         String expectedSha256);
+    /**
+     * 读取镜像归档，并通过预期摘要校验后保存。
+     *
+     * @param url 受信镜像归档 URL
+     * @param expectedSha256 必填的预期摘要
+     * @return 已保存的归档
+     */
+    public BuildDependencyArchiveDto fetch(String url, String expectedSha256);
 }

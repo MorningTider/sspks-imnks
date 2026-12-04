@@ -235,7 +235,29 @@ class DsmPublishingFlowTest {
             mvc.perform(get(path).session(session))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.enabled").value(true))
-                .andExpect(jsonPath("$.data.archives").isEmpty());
+                .andExpect(jsonPath("$.data.archives").isEmpty())
+                .andExpect(jsonPath("$.data.mirrors").isEmpty())
+                .andExpect(jsonPath("$.data.proxyEnabled").value(false));
+            String mirror = path + "/fetch";
+            mvc.perform(authenticatedPost(mirror, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(objectMapper
+                            .createObjectNode()
+                            .put("url",
+                                "https://mirror.example/archives/cache.tar.gz")
+                            .toString()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0040027"));
+            mvc.perform(authenticatedPost(mirror, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(objectMapper
+                            .createObjectNode()
+                            .put("url",
+                                "https://mirror.example/archives/cache.tar.gz")
+                            .put("sha256", digest)
+                            .toString()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0040033"));
             mvc.perform(post(path)
                     .session(session)
                     .contentType("application/gzip")

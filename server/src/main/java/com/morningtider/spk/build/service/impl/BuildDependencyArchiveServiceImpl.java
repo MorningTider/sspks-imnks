@@ -1,10 +1,12 @@
 package com.morningtider.spk.build.service.impl;
 
+import com.morningtider.spk.build.component.BuildDependencyMirrorClient;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto.Settings;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.service.BuildDependencyArchiveService;
+import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -44,6 +46,9 @@ public class BuildDependencyArchiveServiceImpl
     private static final long TAR_HEADER_LIMIT = 1024L * 1024;
     private static final int ENTRY_LIMIT = 250_000;
 
+    @Resource
+    private BuildDependencyMirrorClient mirrors;
+
     @Value("${SPK_BUILD_DEPENDENCY_ARCHIVES:}")
     private String directory;
 
@@ -53,7 +58,11 @@ public class BuildDependencyArchiveServiceImpl
     @Override
     public Settings list() {
         if (directory.isBlank()) {
-            return new Settings(false, maxUploadBytes, List.of());
+            return new Settings(false,
+                maxUploadBytes,
+                List.of(),
+                mirrors.mirrors(),
+                mirrors.usesProxy());
         }
         try (Stream<Path> paths = Files.list(storage())) {
             List<BuildDependencyArchiveDto> archives = paths
@@ -66,11 +75,25 @@ public class BuildDependencyArchiveServiceImpl
                         .thenComparing(BuildDependencyArchiveDto::sha256))
                 .limit(100)
                 .toList();
-            return new Settings(true, maxUploadBytes, archives);
+            return new Settings(true,
+                maxUploadBytes,
+                archives,
+                mirrors.mirrors(),
+                mirrors.usesProxy());
         } catch (IOException | UncheckedIOException error) {
             throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_STORAGE,
                 error);
         }
+    }
+
+    @Override
+    public BuildDependencyArchiveDto fetch(String url, String expectedSha256) {
+        if (expectedSha256 == null || !SHA256.matcher(expectedSha256).matches()) {
+            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_INVALID);
+        }
+        storage();
+        return mirrors.read(url, (input, size) ->
+            upload(input, size, expectedSha256));
     }
 
     @Override

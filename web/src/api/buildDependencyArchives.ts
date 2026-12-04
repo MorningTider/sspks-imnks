@@ -10,6 +10,8 @@ export interface BuildDependencyArchiveSettings {
     enabled: boolean;
     maxUploadBytes: number;
     archives: BuildDependencyArchive[];
+    mirrors: { origin: string; authenticated: boolean }[];
+    proxyEnabled: boolean;
 }
 
 const path = "/api/admin/build-dependencies";
@@ -25,5 +27,13 @@ export function importBuildDependencyArchive(file: File, sha256: string) {
         method: "POST",
         headers,
         body: file,
+    });
+}
+
+export function fetchBuildDependencyArchive(url: string, sha256: string) {
+    return request<BuildDependencyArchive>(path + "/fetch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, sha256 }),
     });
 }

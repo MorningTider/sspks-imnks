@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -39,7 +40,15 @@ public class BuildDependencyArchiveController {
                     .archives()
                     .stream()
                     .map(BuildDependencyArchiveVo::from)
-                    .toList()));
+                    .toList(),
+                current
+                    .mirrors()
+                    .stream()
+                    .map(mirror ->
+                        new BuildDependencyArchiveVo.Mirror(mirror.origin(),
+                            mirror.authenticated()))
+                    .toList(),
+                current.proxyEnabled()));
     }
 
     /**
@@ -59,5 +68,16 @@ public class BuildDependencyArchiveController {
                         request.getContentLengthLong(),
                         sha256)));
         }
+    }
+
+    /**
+     * 下载允许来源的依赖归档，并按预期摘要保存。
+     *
+     * @param request 镜像文件地址及预期 SHA-256
+     * @return 已导入的归档
+     */
+    @PostMapping("/fetch")
+    public Result<BuildDependencyArchiveVo> fetch(@RequestBody BuildDependencyArchiveVo.MirrorRequest request) {
+        return ResultUtils.success(BuildDependencyArchiveVo.from(archives.fetch(request.url(), request.sha256())));
     }
 }

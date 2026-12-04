@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, useTemplateRef } from "vue";
 import {
+    fetchBuildDependencyArchive,
     importBuildDependencyArchive,
     listBuildDependencyArchives,
     type BuildDependencyArchiveSettings,
@@ -9,10 +10,13 @@ import {
 const settings = ref<BuildDependencyArchiveSettings | null>(null);
 const uploadPicker = useTemplateRef<HTMLInputElement>("uploadPicker");
 const digest = ref("");
+const mirrorUrl = ref("");
+const mirrorDigest = ref("");
 const message = ref("");
 const error = ref("");
 const loading = ref(false);
 const uploading = ref(false);
+const fetching = ref(false);
 
 const size = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
 const date = new Intl.DateTimeFormat("zh-CN", {
@@ -33,7 +37,8 @@ async function refresh() {
 
 async function upload() {
     const file = uploadPicker.value?.files?.[0];
-    if (!settings.value?.enabled || uploading.value || !file) return;
+    if (!settings.value?.enabled || uploading.value || fetching.value || !file)
+        return;
     message.value = "";
     error.value = "";
     if (file.size > settings.value.maxUploadBytes) {
@@ -52,6 +57,29 @@ async function upload() {
         error.value = (failure as Error).message;
     } finally {
         uploading.value = false;
+    }
+}
+
+async function fetchMirror() {
+    if (!settings.value?.mirrors.length || uploading.value || fetching.value)
+        return;
+    message.value = "";
+    error.value = "";
+    fetching.value = true;
+    try {
+        const archive = await fetchBuildDependencyArchive(
+            mirrorUrl.value,
+            mirrorDigest.value,
+        );
+        if (!archive) return;
+        message.value = "镜像归档已校验并保存，可在流水线步骤填写该 SHA-256。";
+        mirrorUrl.value = "";
+        mirrorDigest.value = "";
+        await refresh();
+    } catch (failure) {
+        error.value = (failure as Error).message;
+    } finally {
+        fetching.value = false;
     }
 }
 
@@ -95,7 +123,7 @@ onMounted(refresh);
                         type="file"
                         accept=".tar.gz,.tgz"
                         required
-                        :disabled="uploading"
+                        :disabled="uploading || fetching"
                     />
                 </label>
                 <label>
@@ -105,15 +133,53 @@ onMounted(refresh);
                         type="text"
                         maxlength="64"
                         pattern="[0-9a-f]{64}"
-                        :disabled="uploading"
+                        :disabled="uploading || fetching"
                     />
                 </label>
                 <div>
-                    <button type="submit" :disabled="uploading">
+                    <button type="submit" :disabled="uploading || fetching">
                         {{ uploading ? "正在上传并校验…" : "导入归档" }}
                     </button>
                 </div>
             </form>
+            <div v-if="settings.mirrors.length">
+                <h3>从 HTTPS 镜像预取</h3>
+                <p v-if="settings.proxyEnabled">通过已配置的代理连接镜像。</p>
+                <ul>
+                    <li v-for="mirror in settings.mirrors" :key="mirror.origin">
+                        <code>{{ mirror.origin }}</code>
+                        <span v-if="mirror.authenticated">（已配置认证）</span>
+                    </li>
+                </ul>
+                <form class="form-grid" @submit.prevent="fetchMirror">
+                    <label>
+                        归档 URL
+                        <input
+                            v-model.trim="mirrorUrl"
+                            type="url"
+                            maxlength="2048"
+                            required
+                            :disabled="fetching || uploading"
+                        />
+                    </label>
+                    <label>
+                        预期 SHA-256
+                        <input
+                            v-model.trim="mirrorDigest"
+                            type="text"
+                            maxlength="64"
+                            pattern="[0-9a-f]{64}"
+                            required
+                            :disabled="fetching || uploading"
+                        />
+                    </label>
+                    <div>
+                        <button type="submit" :disabled="fetching || uploading">
+                            {{ fetching ? "正在获取并校验…" : "预取归档" }}
+                        </button>
+                    </div>
+                </form>
+            </div>
             <p v-if="!settings.archives.length">暂无已导入归档。</p>
             <table v-else class="dependency-archives">
                 <thead>

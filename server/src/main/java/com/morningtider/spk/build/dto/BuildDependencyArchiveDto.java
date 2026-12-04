@@ -14,5 +14,12 @@ public record BuildDependencyArchiveDto(String sha256,
      */
     public record Settings(boolean enabled,
         long maxUploadBytes,
-        List<BuildDependencyArchiveDto> archives) {}
+        List<BuildDependencyArchiveDto> archives,
+        List<Mirror> mirrors,
+        boolean proxyEnabled) {}
+
+    /**
+     * 可用镜像的公开来源与认证状态。
+     */
+    public record Mirror(String origin, boolean authenticated) {}
 }

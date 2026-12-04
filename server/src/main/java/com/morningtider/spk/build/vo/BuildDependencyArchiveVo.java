@@ -27,5 +27,17 @@ public record BuildDependencyArchiveVo(String sha256,
      */
     public record Settings(boolean enabled,
         long maxUploadBytes,
-        List<BuildDependencyArchiveVo> archives) {}
+        List<BuildDependencyArchiveVo> archives,
+        List<Mirror> mirrors,
+        boolean proxyEnabled) {}
+
+    /**
+     * 可用镜像的公开来源与认证状态。
+     */
+    public record Mirror(String origin, boolean authenticated) {}
+
+    /**
+     * 管理员要从镜像预取的归档及其预期摘要。
+     */
+    public record MirrorRequest(String url, String sha256) {}
 }

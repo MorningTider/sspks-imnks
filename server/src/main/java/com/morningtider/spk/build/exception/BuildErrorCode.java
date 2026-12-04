@@ -102,7 +102,16 @@ public enum BuildErrorCode implements ServiceCode {
         "剩余磁盘空间不足，无法导入依赖归档"),
     BUILD_AUTOMATION_PUBLISH_VERSION("0040032",
         HttpStatus.CONFLICT,
-        "自动发布的下一版本须高于该套件所有已公开发布的版本");
+        "自动发布的下一版本须高于该套件所有已公开发布的版本"),
+    BUILD_DEPENDENCY_MIRROR_FORBIDDEN("0040033",
+        HttpStatus.BAD_REQUEST,
+        "请选择配置允许的 HTTPS 镜像并填写归档地址"),
+    BUILD_DEPENDENCY_MIRROR_UNAVAILABLE("0040034",
+        HttpStatus.BAD_GATEWAY,
+        "无法从依赖镜像读取完整归档"),
+    BUILD_DEPENDENCY_MIRROR_AUTH("0040035",
+        HttpStatus.BAD_GATEWAY,
+        "依赖镜像或代理拒绝认证");
 
     private final String code;
     private final HttpStatus status;
