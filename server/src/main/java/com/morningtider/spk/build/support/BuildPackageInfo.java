@@ -98,9 +98,7 @@ public final class BuildPackageInfo {
             return base;
         }
         String literal = value.replaceAll("\\R", " ");
-        if (!literal.contains("'")) {
-            return base + key + "='" + literal + "'\n";
-        }
+        // DSM removes double quotes when displaying INFO and opening its links.
         String escaped = literal
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")

@@ -1632,10 +1632,10 @@ class DsmPublishingFlowTest {
                 "$.data.id");
             String originalInfo = JsonPath.read(created.getResponse().getContentAsString(),
                 "$.data.packageInfo");
-            assertTrue(originalInfo.contains("maintainer='Upstream Team'"));
-            assertTrue(originalInfo.contains("maintainer_url='https://example.org/app'"));
-            assertTrue(originalInfo.contains("distributor='SPK publisher'"));
-            assertTrue(originalInfo.contains("distributor_url='https://spk.example/?package=metadata-demo'"));
+            assertTrue(originalInfo.contains("maintainer=\"Upstream Team\""));
+            assertTrue(originalInfo.contains("maintainer_url=\"https://example.org/app\""));
+            assertTrue(originalInfo.contains("distributor=\"SPK publisher\""));
+            assertTrue(originalInfo.contains("distributor_url=\"https://spk.example/?package=metadata-demo\""));
             assertEquals("base64:" + upload,
                 jdbcTemplate.queryForObject("SELECT package_icon FROM spk_build_pipeline_revisions WHERE id = ?",
                     String.class,
@@ -1665,9 +1665,9 @@ class DsmPublishingFlowTest {
                 .andReturn();
             String fallbackInfo = JsonPath.read(next.getResponse().getContentAsString(),
                 "$.data.packageInfo");
-            assertTrue(fallbackInfo.contains("maintainer='Metadata fixture'"));
-            assertTrue(fallbackInfo.contains("maintainer_url='https://github.com/example/metadata'"));
-            assertTrue(fallbackInfo.contains("distributor='SPK 平台'"));
+            assertTrue(fallbackInfo.contains("maintainer=\"Metadata fixture\""));
+            assertTrue(fallbackInfo.contains("maintainer_url=\"https://github.com/example/metadata\""));
+            assertTrue(fallbackInfo.contains("distributor=\"SPK 平台\""));
         } finally {
             jdbcTemplate.update("DELETE FROM spk_build_pipeline_revisions WHERE project_id = ?",
                 projectId);
