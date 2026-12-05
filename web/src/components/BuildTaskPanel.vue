@@ -143,6 +143,10 @@ function phaseLogKey(phase: BuildAttemptPhase) {
     return phase.attemptId + ":" + phase.stage;
 }
 
+function phaseImage(phase: BuildAttemptPhase) {
+    return logs.value[phase.attemptId]?.phaseImages?.[phase.stage];
+}
+
 function togglePhaseLog(phase: BuildAttemptPhase) {
     const key = phaseLogKey(phase);
     activePhaseLog.value = activePhaseLog.value === key ? "" : key;
@@ -1663,6 +1667,21 @@ watch(
                                         >项目测试 ·
                                     </span>
                                     {{ phase.name ?? phaseLabel(phase.stage) }}
+                                    <details
+                                        v-if="phaseImage(phase)"
+                                        class="phase-image"
+                                    >
+                                        <summary>
+                                            实际镜像 ·
+                                            {{
+                                                phaseImage(phase)
+                                                    ?.actualImagePlatform
+                                            }}
+                                        </summary>
+                                        <code>{{
+                                            phaseImage(phase)?.actualImageId
+                                        }}</code>
+                                    </details>
                                 </th>
                                 <td
                                     :class="{
@@ -1877,6 +1896,11 @@ pre {
 }
 .phase-table td {
     white-space: nowrap;
+}
+.phase-image {
+    margin-top: 4px;
+    font-size: 0.875rem;
+    overflow-wrap: anywhere;
 }
 .phase-failed {
     color: var(--danger, #9c2727);

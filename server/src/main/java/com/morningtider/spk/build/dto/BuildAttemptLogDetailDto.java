@@ -8,4 +8,11 @@ import java.util.Map;
 public record BuildAttemptLogDetailDto(String attemptId,
     String output,
     Map<String, String> phaseOutputs,
-    boolean archiveAvailable) {}
+    Map<String, ImageEvidence> phaseImages,
+    boolean archiveAvailable) {
+    /**
+     * 执行端观测到的阶段容器镜像。
+     */
+    public record ImageEvidence(String actualImageId,
+        String actualImagePlatform) {}
+}

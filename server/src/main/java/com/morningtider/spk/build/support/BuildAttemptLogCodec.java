@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
+import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto.ImageEvidence;
 import com.morningtider.spk.build.dto.BuildAttemptLogDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.exception.BuildErrorCode;
@@ -18,13 +19,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPInputStream;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
- * 用现有日志列保存分阶段输出，并兼容历史纯文本日志。
+ * 用现有日志列保存分阶段输出及镜像证据，兼容既有日志格式。
  */
 @Component
 public class BuildAttemptLogCodec {
@@ -32,6 +34,11 @@ public class BuildAttemptLogCodec {
     private static final int LIMIT_BYTES = 262144;
     private static final int ARCHIVE_LIMIT = 8 * 1024 * 1024;
     private static final String STRUCTURED_FILENAME = "build-stage-logs.json";
+    private static final String REPORT_FILENAME = "build-stage-report.json";
+    private static final String LOG_PREFIX = "SPK build stage logs ";
+    private static final String REPORT_PREFIX = "SPK build stage report ";
+    private static final Pattern CONTAINER_STAGE = Pattern.compile("build-spk|custom-stage-(?:[1-9]|1[0-2])");
+    private static final Pattern IMAGE_ID = Pattern.compile("sha256:[a-f0-9]{64}");
 
     @Resource
     private ObjectMapper mapper;
@@ -53,7 +60,8 @@ public class BuildAttemptLogCodec {
             throw new BuildException(BuildErrorCode.BUILD_INPUT);
         }
         String input = new String(file.getBytes(), StandardCharsets.UTF_8);
-        if (!STRUCTURED_FILENAME.equals(file.getOriginalFilename())) {
+        boolean report = REPORT_FILENAME.equals(file.getOriginalFilename());
+        if (!report && !STRUCTURED_FILENAME.equals(file.getOriginalFilename())) {
             return input;
         }
         JsonNode parsed;
@@ -70,52 +78,105 @@ public class BuildAttemptLogCodec {
             .filter(phase -> phase.position() >= 0)
             .map(BuildAttemptPhaseDto::stage)
             .collect(Collectors.toSet());
+        String attemptId = phases.getFirst().attemptId();
+        if (!report) {
+            return (LOG_PREFIX +
+                attemptId +
+                "\n" +
+                mapper.writeValueAsString(readOutputs(parsed, stages)));
+        }
+        if (parsed.size() != 2 ||
+            !parsed.path("phaseOutputs").isObject() ||
+            !parsed.path("phaseImages").isObject()) {
+            throw new BuildException(BuildErrorCode.BUILD_INPUT);
+        }
+        StageReport stageReport = new StageReport(readOutputs(parsed.path("phaseOutputs"), stages),
+            readImages(parsed.path("phaseImages"), stages));
+        return (REPORT_PREFIX +
+            attemptId +
+            "\n" +
+            mapper.writeValueAsString(stageReport));
+    }
+
+    private Map<String, String> readOutputs(JsonNode node, Set<String> stages) {
         Map<String, String> outputs = new LinkedHashMap<>();
-        for (Map.Entry<String, JsonNode> entry : parsed.properties()) {
+        for (Map.Entry<String, JsonNode> entry : node.properties()) {
             if (!stages.contains(entry.getKey()) ||
                 !entry.getValue().isTextual()) {
                 throw new BuildException(BuildErrorCode.BUILD_INPUT);
             }
             outputs.put(entry.getKey(), entry.getValue().textValue());
         }
-        return (prefix(phases.getFirst().attemptId()) +
-            mapper.writeValueAsString(outputs));
+        return outputs;
+    }
+
+    private Map<String, ImageEvidence> readImages(JsonNode node,
+        Set<String> stages) {
+        Map<String, ImageEvidence> images = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> entry : node.properties()) {
+            String stage = entry.getKey();
+            JsonNode image = entry.getValue();
+            String id = image.path("actualImageId").textValue();
+            String platform = image.path("actualImagePlatform").textValue();
+            if (!stages.contains(stage) ||
+                !CONTAINER_STAGE.matcher(stage).matches() ||
+                !image.isObject() ||
+                image.size() != 2 ||
+                id == null ||
+                !IMAGE_ID.matcher(id).matches() ||
+                !"linux/amd64".equals(platform)) {
+                throw new BuildException(BuildErrorCode.BUILD_INPUT);
+            }
+            images.put(stage, new ImageEvidence(id, platform));
+        }
+        return images;
     }
 
     /**
      * 读取单次尝试的构建输出。
      *
      * @param log 数据库中保存的日志
-     * @return 文本及阶段输出索引
+     * @return 文本、阶段输出及实际镜像
      */
     public BuildAttemptLogDetailDto decode(BuildAttemptLogDto log) {
-        String prefix = prefix(log.attemptId());
-        if (log.output().startsWith(prefix)) {
-            try {
-                Map<String, String> outputs = mapper.readValue(log.output().substring(prefix.length()),
-                    new TypeReference<LinkedHashMap<String, String>>() {});
-                String output = outputs
-                    .entrySet()
-                    .stream()
-                    .map(stage ->
-                            "--- " +
-                            stage.getKey() +
-                            " ---\n" +
-                            stage.getValue())
-                    .collect(Collectors.joining("\n"));
-                return new BuildAttemptLogDetailDto(log.attemptId(),
-                    output,
-                    outputs,
-                    log.archiveAvailable());
-            } catch (JsonProcessingException error) {
-                return new BuildAttemptLogDetailDto(log.attemptId(),
-                    log.output(),
-                    Map.of(),
-                    log.archiveAvailable());
+        String logsPrefix = LOG_PREFIX + log.attemptId() + "\n";
+        String reportPrefix = REPORT_PREFIX + log.attemptId() + "\n";
+        try {
+            if (log.output().startsWith(reportPrefix)) {
+                StageReport report = mapper.readValue(log.output().substring(reportPrefix.length()),
+                    StageReport.class);
+                return detail(log, report);
             }
+            if (log.output().startsWith(logsPrefix)) {
+                Map<String, String> outputs = mapper.readValue(log.output().substring(logsPrefix.length()),
+                    new TypeReference<LinkedHashMap<String, String>>() {});
+                return detail(log, new StageReport(outputs, Map.of()));
+            }
+        } catch (JsonProcessingException error) {
+            return plainDetail(log);
         }
+        return plainDetail(log);
+    }
+
+    private BuildAttemptLogDetailDto detail(BuildAttemptLogDto log,
+        StageReport report) {
+        String output = report
+            .phaseOutputs()
+            .entrySet()
+            .stream()
+            .map(stage -> "--- " + stage.getKey() + " ---\n" + stage.getValue())
+            .collect(Collectors.joining("\n"));
+        return new BuildAttemptLogDetailDto(log.attemptId(),
+            output,
+            report.phaseOutputs(),
+            report.phaseImages(),
+            log.archiveAvailable());
+    }
+
+    private BuildAttemptLogDetailDto plainDetail(BuildAttemptLogDto log) {
         return new BuildAttemptLogDetailDto(log.attemptId(),
             log.output(),
+            Map.of(),
             Map.of(),
             log.archiveAvailable());
     }
@@ -155,7 +216,6 @@ public class BuildAttemptLogCodec {
         return Base64.getEncoder().encodeToString(file.getBytes());
     }
 
-    private String prefix(String attemptId) {
-        return "SPK build stage logs " + attemptId + "\n";
-    }
+    private record StageReport(Map<String, String> phaseOutputs,
+        Map<String, ImageEvidence> phaseImages) {}
 }

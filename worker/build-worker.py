@@ -163,8 +163,9 @@ def run_build_command(command, environment, lock_fd, log_path, timeout=None):
 
 
 def stage_log_report(workspace, phase_trace):
-    """Keep each phase addressable when the total output exceeds the upload budget."""
+    """Keep each phase's preview and host-recorded container identity addressable."""
     outputs = {}
+    images = {}
     for phase in phase_trace:
         stage = phase.partition(":")[0]
         path = workspace / f"{stage}.log"
@@ -172,15 +173,26 @@ def stage_log_report(workspace, phase_trace):
             output = path.read_bytes().decode("utf-8", errors="replace")
             if output:
                 outputs[stage] = output
-    if not outputs:
+        if step := re.fullmatch(r"custom-stage-([1-9]|1[0-2])", stage):
+            evidence = workspace / f"stage-{step.group(1)}-image-evidence"
+        elif stage == "build-spk":
+            evidence = workspace / "image-evidence"
+        else:
+            continue
+        image = read_image_evidence(evidence)
+        if image.get("actualImagePlatform"):
+            images[stage] = image
+    if not outputs and not images:
         return None
 
     def encode(entries):
         return json.dumps(entries, ensure_ascii=False, separators=(",", ":")).encode()
 
-    encoded = encode(outputs)
+    report = {"phaseOutputs": outputs, "phaseImages": images} if images else outputs
+    encoded = encode(report)
     if len(encoded) > BUILD_LOG_LIMIT:
-        limit = (BUILD_LOG_LIMIT - 128 * len(outputs)) // len(outputs)
+        overhead = len(encode({"phaseOutputs": {}, "phaseImages": images})) if images else 0
+        limit = (BUILD_LOG_LIMIT - overhead - 128 * len(outputs)) // len(outputs)
         for stage, output in outputs.items():
             if len(encode(output)) <= limit:
                 continue
@@ -192,10 +204,10 @@ def stage_log_report(workspace, phase_trace):
                 else:
                     end = offset - 1
             outputs[stage] = TRUNCATED_LOG + output[len(output) - start:]
-        encoded = encode(outputs)
-    report = workspace / "build-stage-logs.json"
-    report.write_bytes(encoded)
-    return report
+        encoded = encode(report)
+    path = workspace / ("build-stage-report.json" if images else "build-stage-logs.json")
+    path.write_bytes(encoded)
+    return path
 
 
 def read_source_icon(workspace, commit, path, environment):
@@ -808,7 +820,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
                 stages, pipeline["packageStep"], workspace, commit, metadata, environment,
                 lock_fd, log_stage, deadline,
             )
-            evidence.replace(workspace / "image-evidence")
+            shutil.copyfile(evidence, workspace / "image-evidence")
             log_stage("assemble-spk")
             assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd)
             return artifact, None
@@ -1348,12 +1360,14 @@ def send_heartbeats(password, task_id, lease, shutdown, cancelled, progress):
             print(f"Build {task_id} heartbeat transport failed", flush=True)
 
 
-def image_evidence(workspace):
+def read_image_evidence(evidence):
     """Return metadata for the container that was actually created."""
-    evidence = workspace / "image-evidence"
-    if not evidence.is_file():
+    if evidence.is_symlink() or not evidence.is_file():
         return {}
-    lines = evidence.read_text().splitlines()
+    try:
+        lines = evidence.read_text().splitlines()
+    except (OSError, UnicodeError):
+        return {}
     if len(lines) != 2 or not re.fullmatch(r"sha256:[a-f0-9]{64}", lines[0]):
         return {}
     fields = {"actualImageId": lines[0]}
@@ -1410,9 +1424,11 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
             with (workspace / f"{stage}.log").open("a", encoding="utf-8") as log:
                 log.write(f"\n{diagnostic}\n")
         phases.append(f"attempt-end:{elapsed_millis()}")
-        return None, {"phaseTrace": phases, "failureStage": stage, **image_evidence(workspace)}
+        return None, {"phaseTrace": phases, "failureStage": stage,
+                      **read_image_evidence(workspace / "image-evidence")}
     log_stage("upload-spk")
-    return artifact, {"phaseTrace": phases, "recipeSha256": digest, **image_evidence(workspace)}
+    return artifact, {"phaseTrace": phases, "recipeSha256": digest,
+                      **read_image_evidence(workspace / "image-evidence")}
 
 
 def run_local(exchange, workspace, lock_fd):

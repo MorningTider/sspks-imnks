@@ -3635,11 +3635,18 @@ class DsmPublishingFlowTest {
                     "assemble-spk:80")
                 .param("phaseEndMillis", "116")
                 .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isBadRequest());
+        String stageImage = "sha256:" + "a".repeat(64);
+        String stageReport = """
+        {
+            "phaseOutputs": {"build-spk": "built application", "assemble-spk": "failed to assemble"},
+            "phaseImages": {"build-spk": {"actualImageId": "%s", "actualImagePlatform": "linux/amd64"}}
+        }
+        """.formatted(stageImage);
         mvc.perform(multipart(failedFinish)
                 .file(new MockMultipartFile("buildLog",
-                        "build-stage-logs.json",
+                        "build-stage-report.json",
                         "application/json",
-                        "{\"build-spk\":\"built application\",\"assemble-spk\":\"failed to assemble\"}".getBytes(StandardCharsets.UTF_8)))
+                        stageReport.getBytes(StandardCharsets.UTF_8)))
                 .param("leaseId", failedLease)
                 .param("failureStage", "assemble-spk")
                 .param("phaseTrace",
@@ -3692,6 +3699,8 @@ class DsmPublishingFlowTest {
         mvc.perform(get(path + "/" + failedId + "/logs").session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].phaseOutputs['build-spk']").value("built application"))
+            .andExpect(jsonPath("$.data[0].phaseImages['build-spk'].actualImageId").value(stageImage))
+            .andExpect(jsonPath("$.data[0].phaseImages['build-spk'].actualImagePlatform").value("linux/amd64"))
             .andExpect(jsonPath("$.data[0].phaseOutputs['assemble-spk']").value("failed to assemble"));
         jdbcTemplate.update("INSERT INTO spk_build_attempt_logs (task_id, attempt_id, output) VALUES (?, ?, ?)",
             firstId,

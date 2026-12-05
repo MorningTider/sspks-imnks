@@ -323,6 +323,10 @@ export interface BuildAttemptLog {
     attemptId: string;
     output: string;
     phaseOutputs?: Record<string, string>;
+    phaseImages?: Record<
+        string,
+        { actualImageId: string; actualImagePlatform: string }
+    >;
     archiveAvailable?: boolean;
 }
 

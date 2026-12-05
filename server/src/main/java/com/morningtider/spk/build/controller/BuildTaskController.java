@@ -177,11 +177,7 @@ public class BuildTaskController {
         return ResultUtils.success(buildTaskService
                 .logs(id)
                 .stream()
-                .map(log ->
-                    new BuildAttemptLogVo(log.attemptId(),
-                        log.output(),
-                        log.phaseOutputs(),
-                        log.archiveAvailable()))
+                .map(BuildAttemptLogVo::from)
                 .toList());
     }
 

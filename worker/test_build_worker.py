@@ -338,6 +338,27 @@ class BuildCancellationTest(unittest.TestCase):
 
 
 class BuildTranscriptTest(unittest.TestCase):
+    def test_stage_report_keeps_only_host_recorded_images_with_truncated_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            image_id = "sha256:" + "a" * 64
+            spoofed_id = "sha256:" + "b" * 64
+            (workspace / "stage-1-image-evidence").write_text(f"{image_id}\nlinux/amd64\n")
+            (workspace / "stage-2-image-evidence").write_text(f"{spoofed_id}\nlinux/arm64\n")
+            (workspace / "custom-stage-1.log").write_text("x" * 280000 + "\nlast\n")
+            (workspace / "custom-stage-2.log").write_text(f"{spoofed_id}\nlinux/amd64\n")
+            path = worker.stage_log_report(workspace, [
+                "custom-stage-1:10", "custom-stage-2:20", "custom-stage-3:30",
+            ])
+            self.assertEqual(path.name, "build-stage-report.json")
+            self.assertLessEqual(path.stat().st_size, worker.BUILD_LOG_LIMIT)
+            report = json.loads(path.read_bytes())
+            self.assertEqual(report["phaseImages"], {
+                "custom-stage-1": {"actualImageId": image_id, "actualImagePlatform": "linux/amd64"},
+            })
+            self.assertTrue(report["phaseOutputs"]["custom-stage-1"].endswith("\nlast\n"))
+            self.assertIn(spoofed_id, report["phaseOutputs"]["custom-stage-2"])
+
     def test_archive_contains_early_output_omitted_from_preview(self):
         def build(task, workspace, log_stage, lock_fd, *inputs, native_package_required=False):
             log_stage("build-spk")
