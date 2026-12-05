@@ -76,6 +76,7 @@ public class SecurityConfiguration {
                 auth
                     .requestMatchers(HttpMethod.POST,
                         "/api/worker/builds/claim",
+                        "/api/worker/builds/preflight",
                         "/api/worker/builds/*/finish",
                         "/api/worker/builds/*/heartbeat",
                         "/api/worker/builds/*/git-access",

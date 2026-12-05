@@ -1,6 +1,9 @@
 package com.morningtider.spk.build.controller;
 
+import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.service.BuildTaskService;
@@ -39,6 +42,25 @@ public class BuildWorkerController {
 
     @Resource
     private BuildImageService images;
+
+    @Resource
+    private BuildEnvironmentMonitor environmentMonitor;
+
+    /**
+     * 回报告知是否可领取任务及构建工作区剩余空间。
+     *
+     * @param state 有限的预检状态
+     * @param freeBytes 工作区可用字节数，可空
+     * @param minimumFreeBytes 预检要求的最少字节数，可空
+     * @return 报告确认
+     */
+    @PostMapping("/preflight")
+    public Result<Void> preflight(@RequestParam State state,
+        @RequestParam(required = false) Long freeBytes,
+        @RequestParam(required = false) Long minimumFreeBytes) {
+        environmentMonitor.report(new Check(state, freeBytes, minimumFreeBytes));
+        return ResultUtils.success();
+    }
 
     /**
      * 领取一个固定镜像缓存任务。

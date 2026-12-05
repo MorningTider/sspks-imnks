@@ -802,15 +802,39 @@ def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, 
     validate_spk(artifact, metadata, pipeline["template"] != "compose")
 
 
+class PreflightFailure(RuntimeError):
+    def __init__(self, state, message, free=None, minimum=None):
+        super().__init__(message)
+        self.check = {"state": state, "freeBytes": free, "minimumFreeBytes": minimum}
+
+
+def report_http_preflight(password, check):
+    fields = [f"{key}={value}" for key, value in check.items() if value is not None]
+    try:
+        request(password, "/preflight", fields, timeout=3)
+    except WorkerApiError as error:
+        if error.status not in (403, 404):
+            print(f"Build preflight report rejected (HTTP {error.status})", flush=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print("Build preflight report could not reach the platform", flush=True)
+
+
+def report_local_preflight(exchange, check):
+    with suppress(OSError):
+        temporary = exchange / ".preflight"
+        temporary.write_text(json.dumps(check), encoding="utf-8")
+        temporary.replace(exchange / "preflight.json")
+
+
 def check_build_environment():
     """Keep tasks queued when the worker cannot start a build."""
     if os.geteuid() == 0:
-        raise RuntimeError("Run the build worker under its dedicated non-root account")
+        raise PreflightFailure("ROOT_ACCOUNT", "Run the build worker under its dedicated non-root account")
     if not os.access(INSTALL_DIR / "build-spk.sh", os.X_OK):
-        raise RuntimeError("The build script is missing or not executable")
+        raise PreflightFailure("BUILD_TOOLS_UNAVAILABLE", "The build script is missing or not executable")
     cache_root = os.environ.get("SPK_WORKER_DEPENDENCY_ROOT")
     if cache_root and not Path(cache_root).is_dir():
-        raise RuntimeError("The configured dependency cache root is missing; no build task was claimed")
+        raise PreflightFailure("DEPENDENCY_CACHE_UNAVAILABLE", "The configured dependency cache root is missing; no build task was claimed")
     try:
         subprocess.run(
             ["docker", "version", "--format", "{{.Server.Version}}"],
@@ -819,7 +843,7 @@ def check_build_environment():
             check=True,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        raise RuntimeError("Docker is unavailable; no build task was claimed") from error
+        raise PreflightFailure("DOCKER_UNAVAILABLE", "Docker is unavailable; no build task was claimed") from error
 
 
 def worker_state():
@@ -831,7 +855,7 @@ def worker_state():
     state.mkdir(mode=0o700, exist_ok=True)
     metadata = state.lstat()
     if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
-        raise RuntimeError("Worker state must be a private directory owned by the worker")
+        raise PreflightFailure("WORKSPACE_UNAVAILABLE", "Worker state must be a private directory owned by the worker")
     return state, scope
 
 
@@ -860,30 +884,59 @@ def remove_interrupted_work(state, scope):
 
 def minimum_workspace_bytes():
     configured = os.environ.get("SPK_WORKER_MIN_FREE_BYTES", str(2 * 1024**3))
-    if not re.fullmatch(r"[0-9]{1,19}", configured) or int(configured) < 1:
+    if not re.fullmatch(r"[0-9]{1,19}", configured) or not 1 <= int(configured) <= 2**63 - 1:
         raise ValueError("SPK_WORKER_MIN_FREE_BYTES must be a positive byte count")
     return int(configured)
 
 
 def check_workspace_capacity(state):
     """Keep queued work available when the worker disk is too full."""
-    if shutil.disk_usage(state).free < minimum_workspace_bytes():
-        raise RuntimeError("Insufficient free space in the worker workspace; no build task was claimed")
+    try:
+        minimum = minimum_workspace_bytes()
+    except ValueError as error:
+        raise PreflightFailure("INVALID_CONFIGURATION", str(error)) from error
+    free = shutil.disk_usage(state).free
+    if free < minimum:
+        raise PreflightFailure("DISK_LOW", "Insufficient free space in the worker workspace; no build task was claimed",
+                               free, minimum)
+    return free, minimum
 
 
-def in_worker_workspace(run):
+def in_worker_workspace(run, report):
     """Prepare and lock a private workspace before accepting a build."""
-    state, scope = worker_state()
-    lock = os.open(state / "worker.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        state, scope = worker_state()
+        lock = os.open(state / "worker.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except PreflightFailure as error:
+        report(error.check)
+        raise
+    except OSError as error:
+        failure = PreflightFailure("WORKSPACE_UNAVAILABLE", "Worker state or lock is unavailable")
+        report(failure.check)
+        raise failure from error
     with os.fdopen(lock, "r+b") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        check_build_environment()
-        remove_interrupted_work(state, scope)
-        check_workspace_capacity(state)
-        with tempfile.TemporaryDirectory(prefix="attempt-", dir=state) as directory:
+        except OSError as error:
+            failure = PreflightFailure("WORKSPACE_UNAVAILABLE", "Worker state lock is unavailable")
+            report(failure.check)
+            raise failure from error
+        try:
+            check_build_environment()
+            remove_interrupted_work(state, scope)
+            free, minimum = check_workspace_capacity(state)
+            workspace = tempfile.TemporaryDirectory(prefix="attempt-", dir=state)
+        except PreflightFailure as error:
+            report(error.check)
+            raise
+        except (OSError, subprocess.SubprocessError) as error:
+            failure = PreflightFailure("WORKSPACE_UNAVAILABLE", "Unable to prepare or clean the worker workspace")
+            report(failure.check)
+            raise failure from error
+        with workspace as directory:
+            report({"state": "READY", "freeBytes": free, "minimumFreeBytes": minimum})
             run(Path(directory), handle.fileno())
 
 
@@ -907,7 +960,8 @@ def main():
     password = credential.read_text().strip()
     if not re.fullmatch(r"[a-f0-9]{64}", password):
         raise ValueError("Invalid worker credential")
-    in_worker_workspace(lambda workspace, lock: run_task(password, workspace, lock))
+    in_worker_workspace(lambda workspace, lock: run_task(password, workspace, lock),
+                        lambda check: report_http_preflight(password, check))
 
 
 def inspect_cached_image(image):
@@ -1345,4 +1399,5 @@ if __name__ == "__main__":
         cancelled = threading.Event()
         BUILD_CANCELLED.set(cancelled)
         signal.signal(signal.SIGTERM, lambda *_: cancelled.set())
-        in_worker_workspace(lambda workspace, lock: run_local(args.local, workspace, lock))
+        in_worker_workspace(lambda workspace, lock: run_local(args.local, workspace, lock),
+                            lambda check: report_local_preflight(args.local, check))

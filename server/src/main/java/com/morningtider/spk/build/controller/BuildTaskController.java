@@ -1,8 +1,10 @@
 package com.morningtider.spk.build.controller;
 
+import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.vo.BuildAttemptLogVo;
 import com.morningtider.spk.build.vo.BuildAttemptPhaseVo;
+import com.morningtider.spk.build.vo.BuildEnvironmentVo;
 import com.morningtider.spk.build.vo.BuildHistoryVo;
 import com.morningtider.spk.build.vo.BuildTaskRequest;
 import com.morningtider.spk.build.vo.BuildTaskVo;
@@ -32,6 +34,19 @@ public class BuildTaskController {
 
     @Resource
     private BuildTaskService buildTaskService;
+
+    @Resource
+    private BuildEnvironmentMonitor environmentMonitor;
+
+    /**
+     * 查看当前构建执行方式的最后一次环境预检。
+     *
+     * @return 执行方式、状态、空闲空间及观测时间
+     */
+    @GetMapping("/environment")
+    public Result<BuildEnvironmentVo> environment() {
+        return ResultUtils.success(BuildEnvironmentVo.from(environmentMonitor.status()));
+    }
 
     /**
      * 提交一个已检测版本的构建任务。

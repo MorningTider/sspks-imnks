@@ -8,6 +8,8 @@ import {
     type BuildImageSettings,
 } from "../api/buildImages";
 
+import BuildEnvironmentStatus from "./BuildEnvironmentStatus.vue";
+
 const settings = ref<BuildImageSettings>();
 const image = ref("");
 const offlineImage = ref("");
@@ -133,6 +135,7 @@ watch(pending, (active, _, onCleanup) => {
                 刷新
             </button>
         </div>
+        <BuildEnvironmentStatus />
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="loading && !settings" role="status">正在读取镜像缓存…</p>
         <template v-if="settings">

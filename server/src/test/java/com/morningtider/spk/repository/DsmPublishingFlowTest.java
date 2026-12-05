@@ -36,6 +36,7 @@ import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.impl.PackageStoreImpl;
 import com.morningtider.spk.auth.entity.AdminAccountDo;
 import com.morningtider.spk.auth.mapper.AdminAccountMapper;
+import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.dto.BuildAutomationDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
@@ -215,6 +216,44 @@ class DsmPublishingFlowTest {
             directory.resolve("dependency-archives").toString());
         registry.add("SPK_BUILD_IMAGE_ARCHIVES", () ->
             directory.resolve("image-archives").toString());
+    }
+
+    @Test
+    void validatesWorkerPreflightAndExposesTheMostRecentResultToAdministrators() throws Exception {
+        String workerPath = "/api/worker/builds/preflight";
+        String inbox = "/api/admin/builds/environment";
+        String password = "0123456789abcdef".repeat(4);
+        MockHttpSession session = login();
+        mvc.perform(get(inbox)).andExpect(status().isUnauthorized());
+        mvc.perform(get(inbox).with(httpBasic("spk-worker", password))).andExpect(status().isUnauthorized());
+        mvc.perform(post(workerPath).session(session).param("state", "READY")).andExpect(status().isUnauthorized());
+        mvc.perform(post(workerPath)
+                .with(httpBasic("spk-worker", password))
+                .param("state", "DISK_LOW")
+                .param("freeBytes", "1024")
+                .param("minimumFreeBytes", "2048")).andExpect(status().isOk());
+        mvc.perform(get(inbox).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.executor").value("HTTP_WORKER"))
+            .andExpect(jsonPath("$.data.state").value("DISK_LOW"))
+            .andExpect(jsonPath("$.data.freeBytes").value(1024))
+            .andExpect(jsonPath("$.data.minimumFreeBytes").value(2048))
+            .andExpect(jsonPath("$.data.checkedAt").isNumber())
+            .andExpect(jsonPath("$.data.stale").value(false));
+        mvc.perform(post(workerPath)
+                .with(httpBasic("spk-worker", password))
+                .param("state", "READY")
+                .param("freeBytes", "1")
+                .param("minimumFreeBytes", "2048"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040040"));
+        mvc.perform(get(inbox).session(session)).andExpect(jsonPath("$.data.state").value("DISK_LOW"));
+        mvc.perform(post(workerPath)
+                .with(httpBasic("spk-worker", password))
+                .param("state", "READY")
+                .param("freeBytes", "4096")
+                .param("minimumFreeBytes", "2048")).andExpect(status().isOk());
+        mvc.perform(get(inbox).session(session)).andExpect(jsonPath("$.data.state").value("READY"));
     }
 
     @Test
@@ -912,6 +951,9 @@ class DsmPublishingFlowTest {
         Path tools) throws IOException {
         LocalBuildScheduler executor = new LocalBuildScheduler();
         PythonBuildExecutor buildExecutor = new PythonBuildExecutor();
+        ReflectionTestUtils.setField(buildExecutor,
+            "environmentMonitor",
+            new BuildEnvironmentMonitor());
         ReflectionTestUtils.setField(executor, "tasks", buildTaskService);
         ReflectionTestUtils.setField(executor, "images", buildImages);
         ReflectionTestUtils.setField(executor, "buildExecutor", buildExecutor);

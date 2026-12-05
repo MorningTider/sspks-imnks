@@ -12,7 +12,8 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -58,6 +59,27 @@ class BuildImagePreparationTest(unittest.TestCase):
             subprocess.CompletedProcess([], 1, "", "unauthorized: fixture-credential"),
         ]):
             self.assertEqual(worker.prepare_image(self.image), {"failure": "REGISTRY_AUTH"})
+
+
+class BuildPreflightTest(unittest.TestCase):
+    def test_reports_disk_pressure_before_claiming_and_reports_recovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Mock()
+            report = Mock()
+            state = Path(directory)
+            with patch.object(worker, "worker_state", return_value=(state, "fixture")), patch.object(
+                    worker, "check_build_environment"), patch.object(worker, "remove_interrupted_work"), patch.dict(
+                    os.environ, {"SPK_WORKER_MIN_FREE_BYTES": "2048"}):
+                with patch.object(worker.shutil, "disk_usage", return_value=SimpleNamespace(free=512)):
+                    with self.assertRaises(worker.PreflightFailure):
+                        worker.in_worker_workspace(run, report)
+                    report.assert_called_once_with({"state": "DISK_LOW", "freeBytes": 512, "minimumFreeBytes": 2048})
+                    run.assert_not_called()
+                report.reset_mock()
+                with patch.object(worker.shutil, "disk_usage", return_value=SimpleNamespace(free=4096)):
+                    worker.in_worker_workspace(run, report)
+                    report.assert_called_once_with({"state": "READY", "freeBytes": 4096, "minimumFreeBytes": 2048})
+                    run.assert_called_once()
 
 
 class OfflineImageArchiveTest(unittest.TestCase):

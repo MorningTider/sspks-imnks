@@ -123,7 +123,10 @@ public enum BuildErrorCode implements ServiceCode {
         "镜像归档超过上传大小限制"),
     BUILD_IMAGE_ARCHIVE_SPACE("0040039",
         HttpStatus.INSUFFICIENT_STORAGE,
-        "剩余磁盘空间不足，无法接收镜像归档");
+        "剩余磁盘空间不足，无法接收镜像归档"),
+    BUILD_ENVIRONMENT_REPORT_INVALID("0040040",
+        HttpStatus.BAD_REQUEST,
+        "构建环境预检报告无效");
 
     private final String code;
     private final HttpStatus status;

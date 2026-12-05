@@ -1,7 +1,10 @@
 package com.morningtider.spk.build.scheduling;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
@@ -52,6 +55,9 @@ public class PythonBuildExecutor implements BuildExecutor {
     @Resource
     private ObjectMapper objectMapper;
 
+    @Resource
+    private BuildEnvironmentMonitor environmentMonitor;
+
     @Value("${platform.local-build.tools-directory}")
     private Path toolsDirectory;
 
@@ -73,13 +79,26 @@ public class PythonBuildExecutor implements BuildExecutor {
 
     @Override
     public Session prepare() throws IOException, InterruptedException {
-        Path exchange = Files.createTempDirectory(stateDirectory.toAbsolutePath(),
-            "result-");
+        Path exchange;
+        try {
+            exchange = Files.createTempDirectory(stateDirectory.toAbsolutePath(),
+                "result-");
+        } catch (IOException failure) {
+            recordEnvironment(null, State.WORKSPACE_UNAVAILABLE);
+            throw failure;
+        }
         Process helper = null;
         boolean ready = false;
         try {
-            helper = startTool(exchange);
+            try {
+                helper = startTool(exchange);
+            } catch (IOException failure) {
+                recordEnvironment(null, State.BUILD_TOOLS_UNAVAILABLE);
+                throw failure;
+            }
             Integer schema = readySchema(helper, exchange);
+            recordEnvironment(exchange,
+                schema == null ? State.NO_RESPONSE : State.READY);
             if (schema == null) {
                 return null;
             }
@@ -99,6 +118,25 @@ public class PythonBuildExecutor implements BuildExecutor {
                 }
             }
         }
+    }
+
+    private void recordEnvironment(Path exchange, State fallback) {
+        if (exchange != null) {
+            Path report = exchange.resolve("preflight.json");
+            if (Files.isRegularFile(report, LinkOption.NOFOLLOW_LINKS)) {
+                try {
+                    Check check = objectMapper.readValue(report.toFile(),
+                        Check.class);
+                    if (check != null && check.valid()) {
+                        environmentMonitor.report(check);
+                        return;
+                    }
+                } catch (IOException ignored) {
+                    // 已读取的 ready 标记仍可用于旧工具协议。
+                }
+            }
+        }
+        environmentMonitor.report(new Check(fallback, null, null));
     }
 
     private Process startTool(Path exchange) throws IOException {

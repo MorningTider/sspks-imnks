@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BuildEnvironmentStatus from "./BuildEnvironmentStatus.vue";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { listAiProviders, type AiProvider } from "../api/aiProviders";
 import {
@@ -1296,6 +1297,7 @@ watch(
                 刷新
             </button>
         </div>
+        <BuildEnvironmentStatus />
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="notice" role="status">{{ notice }}</p>
         <p v-if="!buildHistory && busy" role="status">正在读取构建历史…</p>
