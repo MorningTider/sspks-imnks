@@ -91,6 +91,7 @@
 - [x] 使用 MoviePilot v3.1.0 固定源码和官方 amd64 镜像摘要，经本地真实平台生成两版独立 Compose SPK。两版均验证审核、发布和完整及分段下载，下架 1.0-2 后目录恢复提供 1.0-1。DS920+ 上该独立验证包的安装、启停和升级仍待验收。
 - [x] 腾讯云部署版使用真实 HTTP Worker 完成 v5 MoviePilot Compose 接入，云端上游分析、固定源码、跨步骤归档、组包、发布、完整及 HTTP 206 下载和套件源回退均通过。实机首装与升级独立验收。
 - [x] 本机 Docker Worker、任务队列、资源限制与环境预检。用真实 Worker 指向不存在的 Docker 套接字验证预检提前退出，任务仍为 QUEUED 且没有租约。恢复 Docker 后同一任务成功构建并回传 SPK。
+- [x] 「构建任务记录」与「构建镜像缓存」展示最近的执行器预检。腾讯云实测 HTTP Worker 和 Java 调度都能区分 Docker 不可用、磁盘空间不足及恢复就绪，故障时原任务不领取，恢复后原任务成功出包。Java 调度额外验证了重启恢复。
 - [x] 构建任务和套件来源区分配置镜像引用、实际 Docker 镜像 ID 及平台。真实 Worker 构建后，管理 API 返回值与 Docker 检查结果一致。
 - [x] Maven、npm、pnpm 和 Python 模板实测离线构建。可按固定镜像摘要和模板挂载只读依赖缓存。Python 缺少 wheel 时失败，配置缓存后成功出包且缓存摘要不变。
 - [x] 腾讯云真实 Worker 执行已审批的 npm 模板，从只读 Git 镜像拉取固定提交，在固定摘要的 `linux/amd64` Node.js 镜像中构建。任务 `d7070265-227a-3294-94fd-44401782c7c0` 成功，回传 `SpkManagedNodeAcceptance 1.0-1` 草稿。已核对包内 `app.js`、INFO 和入库 SHA-256。
