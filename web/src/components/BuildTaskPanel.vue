@@ -286,6 +286,12 @@ const revisionId = ref("");
 const revision = computed(() =>
     revisions.value.find((item) => item.id === revisionId.value),
 );
+const sourceProjectId = ref("");
+const sourceRevisions = ref<PipelineRevision[] | null>(null);
+const sourceRevisionId = ref("");
+const sourceProjects = computed(() =>
+    projects.value.filter((project) => project.id !== selected.value),
+);
 
 function newStep(stepKey: string): StepDraft {
     return {
@@ -416,6 +422,9 @@ function loadCandidate() {
     upstreamVersion.value = "";
     revisions.value = [];
     revisionId.value = "";
+    sourceProjectId.value = "";
+    sourceRevisions.value = null;
+    sourceRevisionId.value = "";
     draft.value = emptyDraft();
     nativeStartCommand.value = "";
     nativeDataDirectory.value = "";
@@ -588,6 +597,30 @@ function copyRevision() {
         packageStep: item.packageStep ?? stages[stages.length - 1].stepKey,
         stages,
     };
+}
+
+function loadSourceRevisions() {
+    sourceRevisions.value = null;
+    sourceRevisionId.value = "";
+    if (!sourceProjectId.value) return;
+    return run(async () => {
+        const items = (await listPipelines(sourceProjectId.value)) ?? [];
+        sourceRevisions.value = items.filter((item) => item.approvedBy);
+        sourceRevisionId.value = sourceRevisions.value[0]?.id ?? "";
+    });
+}
+
+function copySourceSteps() {
+    const source = sourceRevisions.value?.find(
+        (item) => item.id === sourceRevisionId.value,
+    );
+    if (!source) return;
+    const stages = editableSteps(source);
+    draft.value.stages = stages;
+    draft.value.packageStep =
+        source.packageStep ?? stages[stages.length - 1].stepKey;
+    error.value = "";
+    notice.value = "已带入构建步骤。核对项目路径和脚本参数后保存新修订。";
 }
 
 function addStage() {
@@ -1109,6 +1142,55 @@ watch(
         </div>
         <form @submit.prevent="saveRevision">
             <h3>新建修订</h3>
+            <details v-if="sourceProjects.length">
+                <summary>从其他项目复用构建步骤</summary>
+                <fieldset class="build-fields" :disabled="busy">
+                    <label>
+                        来源项目
+                        <select
+                            v-model="sourceProjectId"
+                            @change="loadSourceRevisions"
+                        >
+                            <option value="">选择项目</option>
+                            <option
+                                v-for="project in sourceProjects"
+                                :key="project.id"
+                                :value="project.id"
+                            >
+                                {{ project.name }}
+                            </option>
+                        </select>
+                    </label>
+                    <label v-if="sourceRevisions?.length">
+                        已审批的来源修订
+                        <select v-model="sourceRevisionId">
+                            <option
+                                v-for="item in sourceRevisions"
+                                :key="item.id"
+                                :value="item.id"
+                            >
+                                {{ item.id.slice(0, 8) }} ·
+                                {{ executorLabels[item.template] }}
+                            </option>
+                        </select>
+                    </label>
+                    <p v-else-if="sourceRevisions">
+                        此项目暂无已审批的流水线修订。
+                    </p>
+                    <p>
+                        带入后会替换当前草稿的构建步骤和 SPK
+                        打包来源。请为当前项目配置套件信息与运行入口。
+                    </p>
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="!sourceRevisionId"
+                        @click="copySourceSteps"
+                    >
+                        带入构建步骤
+                    </button>
+                </fieldset>
+            </details>
             <fieldset class="build-fields" :disabled="busy">
                 <fieldset
                     v-for="(step, index) in draft.stages"
