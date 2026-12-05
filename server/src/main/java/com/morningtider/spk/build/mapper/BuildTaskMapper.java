@@ -228,6 +228,14 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
     void pruneLogs(@Param("id") String id);
 
     /**
+     * 删除已超过保留期的构建输出，保留已有尝试记录。
+     *
+     * @param cutoff 由平台生成的 UTC 截止时间
+     * @return 本轮删除的日志份数
+     */
+    int expireLogs(@Param("cutoff") String cutoff);
+
+    /**
      * 查询该任务最近的构建输出。
      *
      * @param id 任务标识

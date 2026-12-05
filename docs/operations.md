@@ -115,7 +115,9 @@ StandardError=journal
 
 ### 按任务查询构建输出
 
-管理员可在「构建任务记录 → 阶段时间线」按尝试查看输出预览，或下载 gzip 日志。每个任务保留最近十份回传日志。预览接口为 `GET /api/admin/builds/{id}/logs`，归档下载为 `GET /api/admin/builds/{id}/logs/{attempt}/download`，均需管理员登录。旧版 Worker 已保存的预览可以继续查看。
+管理员可在「构建任务记录 → 阶段时间线」按尝试查看输出预览，或下载 gzip 日志。每个任务最多保留最近十份回传日志。预览接口为 `GET /api/admin/builds/{id}/logs`，归档下载为 `GET /api/admin/builds/{id}/logs/{attempt}/download`，均需管理员登录。
+
+平台启动后每五分钟按构建尝试的 UTC 结束时间清理过期日志预览和归档，每批最多 32 份。默认保留 30 天，可通过 `SPK_BUILD_LOG_RETENTION_DAYS` 配置 1 至 3650 天，重启服务生效。构建状态、时间线、镜像记录、套件文件和审核记录仍可查询。缺少结束时间的历史日志继续按每任务十份的上限保留。systemd journal 的保留期由服务器配置管理。
 
 管理台的「构建任务记录 → 阶段时间线」可查看固定提交、镜像、配方和每次尝试的阶段耗时。systemd Worker 每次运行最多领取一个任务，将阶段标记和继承的子进程输出写入服务器日志。按任务 ID 找到对应的 systemd 调用 ID，再读取该次运行的输出。任务重试时可能有多个调用 ID。
 

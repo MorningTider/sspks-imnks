@@ -126,7 +126,10 @@ public enum BuildErrorCode implements ServiceCode {
         "剩余磁盘空间不足，无法接收镜像归档"),
     BUILD_ENVIRONMENT_REPORT_INVALID("0040040",
         HttpStatus.BAD_REQUEST,
-        "构建环境预检报告无效");
+        "构建环境预检报告无效"),
+    BUILD_LOG_RETENTION_INVALID("0040041",
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        "构建日志保留期须为 1 至 3650 天");
 
     private final String code;
     private final HttpStatus status;

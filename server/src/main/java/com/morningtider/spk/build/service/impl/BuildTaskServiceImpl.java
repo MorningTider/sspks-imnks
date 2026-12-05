@@ -482,6 +482,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                     throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
                 }
                 if (changed == 1 && archive != null) {
+                    buildTaskMapper.savePhases(id,
+                        List.of(new BuildAttemptPhaseDto(leaseId,
+                                -1,
+                                "attempt-cancelled",
+                                -1,
+                                Instant.now().toString())));
                     buildTaskMapper.saveLog(id, leaseId, null, archive);
                     buildTaskMapper.pruneLogs(id);
                 }

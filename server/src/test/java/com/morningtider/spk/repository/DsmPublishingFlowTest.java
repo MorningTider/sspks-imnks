@@ -41,6 +41,7 @@ import com.morningtider.spk.build.dto.BuildAutomationDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.scheduling.BuildLogRetention;
 import com.morningtider.spk.build.scheduling.LocalBuildScheduler;
 import com.morningtider.spk.build.scheduling.PythonBuildExecutor;
 import com.morningtider.spk.build.service.BuildAutomationService;
@@ -195,6 +196,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private BuildTaskService buildTaskService;
+
+    @Resource
+    private BuildLogRetention buildLogRetention;
 
     @Resource
     private BuildImageService buildImages;
@@ -3439,6 +3443,28 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[0].phaseOutputs['build-spk']").value("built application"))
             .andExpect(jsonPath("$.data[0].phaseOutputs['assemble-spk']").value("failed to assemble"));
+        jdbcTemplate.update("INSERT INTO spk_build_attempt_logs (task_id, attempt_id, output) VALUES (?, ?, ?)",
+            firstId,
+            UUID.randomUUID().toString(),
+            "legacy output without a finish time");
+        jdbcTemplate.update("UPDATE spk_build_attempt_phases SET finished_at = ? WHERE attempt_id = ? AND position = -1",
+            "2001-01-01T00:00:00Z",
+            attemptId);
+        buildLogRetention.expire();
+        mvc.perform(get(logsPath).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(1))
+            .andExpect(jsonPath("$.data[0].output").value("legacy output without a finish time"));
+        mvc.perform(get(archivePath).session(session)).andExpect(status().isNotFound());
+        mvc.perform(get(tracePath).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[5].state").value("SUCCEEDED"));
+        mvc.perform(get(progress).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.artifactId").value(artifactId));
+        mvc.perform(get(path + "/" + failedId + "/logs").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].phaseOutputs['assemble-spk']").value("failed to assemble"));
         MvcResult legacyWorkerTasks = mvc
             .perform(get(path).session(session))
             .andExpect(status().isOk())
@@ -3584,6 +3610,15 @@ class DsmPublishingFlowTest {
             mvc.perform(get(admin + "/" + id + "/logs/" + lease + "/download").session(session))
                 .andExpect(status().isOk())
                 .andExpect(content().bytes(archive));
+            assertEquals(1,
+                jdbcTemplate.update("""
+                    UPDATE spk_build_attempt_phases SET finished_at = ?
+                    WHERE attempt_id = ? AND position = -1 AND stage = 'attempt-cancelled'
+                    """,
+                    "2001-01-01T00:00:00Z",
+                    lease));
+            buildLogRetention.expire();
+            mvc.perform(get(admin + "/" + id + "/logs/" + lease + "/download").session(session)).andExpect(status().isNotFound());
             mvc.perform(post(worker + "/claim").with(httpBasic("spk-worker", workerPassword)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.task.id").value(next));

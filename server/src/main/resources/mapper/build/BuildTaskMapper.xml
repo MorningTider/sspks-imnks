@@ -248,6 +248,18 @@
             WHERE task_id = #{id} ORDER BY rowid DESC LIMIT 10
         )
     </delete>
+    <delete id="expireLogs">
+        DELETE FROM spk_build_attempt_logs
+        WHERE rowid IN (
+            SELECT logs.rowid
+            FROM spk_build_attempt_logs logs
+            JOIN spk_build_attempt_phases ending ON ending.attempt_id = logs.attempt_id
+                AND ending.task_id = logs.task_id AND ending.position = -1
+            WHERE julianday(ending.finished_at) &lt;= julianday(#{cutoff})
+            ORDER BY ending.finished_at, logs.rowid
+            LIMIT 32
+        )
+    </delete>
     <select id="listLogs" resultType="com.morningtider.spk.build.dto.BuildAttemptLogDto">
         SELECT attempt_id,
                CASE WHEN <include refid="hasLogArchive"/>
