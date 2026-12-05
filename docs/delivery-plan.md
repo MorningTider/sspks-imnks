@@ -500,6 +500,18 @@
 
 - 从同一份验收产物解包，在隔离 Linux amd64 环境按 DSM 的目录和启停接口启动两版。首版运行后写入验证文件并停用。新版沿用原数据目录，实际通过 HTTP 返回首版写入的原内容。两版重复启动、运行状态、停止和 PID 文件清理均通过。真机从套件源安装和升级仍待验收。
 
+### Python 上游原生 SPK 验收
+
+- 2026-12-05，以腾讯云正式部署版 `48fee6f14429` 启动回环隔离实例。平台和 HTTP Worker 均直接访问 Pallets 的原始 Git 仓库，由已签名的 Flask Tag 固定到提交，构建同一提交中的 Flask 和官方 Flaskr 教程应用。构建容器使用 Python 3.12 amd64 镜像。构建与测试依赖逐个核对 PyPI 提供的 wheel SHA-256，离线归档 SHA-256 为 `4f5082cb9840257dd6e795deb03b6e0d6bcf0e5d1f119e1ac5057e88746b14e7`。 [Flask 发行记录](https://github.com/pallets/flask/releases)
+- 已审批的流水线先从源码构建并安装两个 wheel，再用独立的项目测试步骤读取上一阶段产物。两个步骤均在断网容器执行，两版各通过上游 Flaskr 的 24 项测试。原生 SPK 随包提供 Waitress WSGI 服务，并声明 DSM 套件 `python312`。两版各 696,320 字节，隔离源验证 DS920+ 目录选版、完整下载、MD5、SHA-256、ETag 和 HTTP 206。
+
+| Flask 版本 | 固定提交 | 构建任务 | SPK SHA-256 |
+| --- | --- | --- | --- |
+| 3.1.2 | `2c1b30d0503cfb064f1cb252e6614a06915a362a` | `a4034f1d-4145-3f00-8246-92792f05da1e` | `91b5487bc86ea26614a2947c39d06404380b9a31c0a20434fbc56e32aa6008f3` |
+| 3.1.3 | `22d924701a6ae2e4cd01e9a15bbaf3946094af65` | `90243162-4065-3422-ad0b-e3390a058c59` | `bcedddb2a0505c6201c0af3279772d2cea5c69b3fe8f4fc0de480c47f24eb6ff` |
+
+- 解包实际成品，在隔离 Linux amd64 环境通过 DSM 目录和启停接口启动。首版经应用 HTTP 接口注册、登录并写入 SQLite 帖子。停用后，新版使用同一数据目录，应用 HTTP 响应与 SQLite 查询均读回相同标题和正文，数据库 `quick_check` 通过。两版重复启动、状态查询和停止均通过。DS920+ 实机源安装和升级待验证。
+
 ## 多架构构建镜像的实际平台记录
 
 - `ae03133dd64a` 解析多架构索引内本地可用的 `linux/amd64` 变体。缓存记录该变体的配置 ID，流水线保留原配置摘要，构建结果与阶段日志记录 Docker 选中的配置 ID 和平台。普通单平台镜像沿用原检查方式。 [Docker 镜像检查说明](https://docs.docker.com/reference/cli/docker/image/inspect/)
