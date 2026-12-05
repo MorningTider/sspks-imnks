@@ -84,6 +84,7 @@
 - [x] 复核本机平台已入库的 Java、Node.js 与 Python 构建产物。SQLite 中的任务状态、SPK SHA-256、INFO 版本和内层归档一致，分别包含 JAR、JavaScript 入口及 wheel。
 - [ ] 三种模板直接使用原始上游地址出包，通过 DS920+ 验收源完成首装、启动、停止、升级和数据保留验证。
   - 三种可运行样包均有 DS920+ 安装、启动、停用、升级和清理日志，六份原生 SPK 及旧状态检查已复核。Maven 有实机从验收源直接下载 1.0-1 和升级至 1.0-2 的记录；Node.js、Python 采用手动安装和升级。原始上游地址、平台构建任务及实机源安装的同产物链路仍待逐项核对。 [实机日志与归档核对](delivery-plan.md#三种原生模板的-ds920-实机日志复核)
+  - Node.js 以 Serve 两个正式 Tag 完成原始 Git 取码、腾讯云 Worker 断网编译和原生出包。两版同产物的隔离套件源下载、Linux 启停和持久文件升级读取通过。DS920+ 实机源安装待验收。 [Serve 验收记录](delivery-plan.md#nodejs-上游原生-spk-验收)
 - [x] 可选 Java 本机构建模式。Java 领取队列任务、维护租约并直接保存阶段、日志和产物。使用临时 SQLite 和真实 linux/amd64 Docker 验证仓库内 SPK 配方与含前置阶段的 npm 流水线，两种产物均入库为草稿。自动测试覆盖执行失败和构建工具不可用时保留排队任务。
 - [x] 自定义前置阶段支持 Shell (Bash) 和 Python 3。旧 SQLite 修订保留 Shell 设置，v2 执行端跳过 Python 修订。本地 Java 调度驱动真实 linux/amd64 容器，验证 Shell 归档交给 Python、Python 归档交给 npm、SPK 草稿入库及包内产物。
 - [x] v4 流水线统一脚本与平台模板步骤，可引用多个前序产物并指定 SPK 打包来源。后端覆盖保存、审批、旧执行端跳过和非法引用拒绝。本地真实 Docker 验证跨步骤归档交接、指定中间产物打包及 SPK 草稿入库。

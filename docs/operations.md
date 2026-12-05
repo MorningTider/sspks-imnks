@@ -234,6 +234,8 @@ Compose 步骤可直接读取仓库中的清单。也可先用脚本步骤生成
 
 在「系统管理 → 系统设置 → 构建依赖归档」可上传本地 `.tar.gz`，可选填预期 SHA-256。平台检查压缩完整性、归档路径和条目类型，以计算出的 SHA-256 保存。重复提交相同归档会返回已有记录。复制列表中的摘要后，在对应流水线步骤固定它。归档只包含普通文件和目录，例如从缓存根目录执行 `tar -czf dependencies.tar.gz -C cache .`。默认允许上传 512 MiB，解压数据校验上限为 4 GiB。
 
+从 pnpm 10 的 store 创建依赖归档时，保留包索引与内容文件，排除 `v10/projects` 中指向取包工作目录的符号链接。Linux 上可执行 `tar --hard-dereference --exclude='./v10/projects' -czf dependencies.tar.gz -C /path/to/pnpm-store .`。在目标平台对应的构建环境预取依赖，以准备锁文件要求的可选平台依赖。
+
 在 Java 服务与执行构建的 HTTP Worker（或同进程 Java 调度）的部署环境设置同一个 `SPK_BUILD_DEPENDENCY_ARCHIVES` 绝对路径。systemd 单机可使用 `/var/lib/sspks-platform/dependency-archives`。目录所有者为平台服务账号，组为 Worker 账号的组，权限设置为 `2750`。平台写入归档时使用 `0640`，Worker 通过组权限读取；中间目录需允许 Worker 遍历。已有 `SPK_WORKER_DEPENDENCY_ROOT/archives` 继续可读。容器部署将同一卷以可写方式挂给平台，以只读方式挂给 HTTP Worker。
 
 管理 API 为 `GET /api/admin/build-dependencies` 和 `POST /api/admin/build-dependencies`。上传直接发送文件作为 `application/gzip` 请求体，带上 `Content-Length`，可用 `X-Dependency-SHA256` 声明预期摘要。上限可用 `SPK_BUILD_DEPENDENCY_UPLOAD_BYTES` 调整，同时确认反向代理允许该请求大小。上传流直接写入归档卷中的临时文件。

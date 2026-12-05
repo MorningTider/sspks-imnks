@@ -488,6 +488,18 @@
 - `v1.46.2` 的任务 `b488cb72-37c4-3889-b47e-f2f18f6546c0`，产物 SHA-256 `bf5a46d24751002dda13c8139da0287ce36d4060c5bc17c4c2346b6e3c1c4469`。`v1.47.0` 的任务 `b61e9003-0b3a-339e-b253-0158a1e8c10f`，产物 SHA-256 `c1ccd91870621465b2f7d31abd36363507008f3b6c9a1a6875477d355eceb15e`。两版均经本机 HTTP Worker 的断网 amd64 容器编译前端、组装 Python 应用、打包和回传，在腾讯云隔离源通过 DS920+ 目录选版、完整下载、MD5、SHA-256、ETag 和 HTTP 206。
 - 解包两份本次产物进行启停与升级预检。原版启动后写入书签，新版使用同一数据目录，由 Linkding ORM 读回书签。两版登录页、前端文件摘要和 SQLite 完整性均通过。隔离云实例和通道已清理，正式平台和定时器健康。Linkding 实物包在 DS920+ 上的运行仍待验证。
 
+### Node.js 上游原生 SPK 验收
+
+- 2026-12-05，腾讯云以正式部署版 `48fee6f14429` 启动回环隔离实例。平台和 HTTP Worker 均直接访问 Serve 官方 Git 仓库，并以两个正式 Tag 固定提交。按两版 `pnpm-lock.yaml` 在 `linux/amd64` 环境预取依赖。归档排除 pnpm 的本机项目链接，得到归档 SHA-256 `2865f7b098acf56e290d7af2396acae1c46e12a3b68e96985e9dcc18390bcd42`。 [Serve 发行记录](https://github.com/vercel/serve/releases)
+- 已审批的 Shell 步骤在固定 Node.js 22 镜像断网安装锁定依赖，运行上游 `pnpm run compile`，将编译输出与生产依赖交给通用打包器。两个成品均为 `SpkServeNativeAcceptance`，只声明 DSM 的 Node.js v22 运行时依赖。两版在隔离源逐项通过 DS920+ 目录选版、757,760 字节完整下载、MD5、SHA-256、ETag 和 HTTP 206。
+
+| 上游版本 | 固定提交 | 构建任务 | SPK SHA-256 |
+| --- | --- | --- | --- |
+| 14.2.7 | `aaf7023c248ef992b9f309f6d50f30f591cf1b62` | `385d3a0d-d2b8-3a69-8948-44817672e8c6` | `74cf6ac12c1e255dfe1cbbcb695cd222f3207052c2aa8042d58b31923d1f132e` |
+| 14.2.8 | `fdb65e3ab49518711d5f6019e30c0e2f0bb7aebe` | `6ebba490-2cd5-3d98-a612-799a3b239854` | `bd2b784d5d54dc2ea9492e7e9eba5505d8b2665be0865b3e41fc3212d0ec2cea` |
+
+- 从同一份验收产物解包，在隔离 Linux amd64 环境按 DSM 的目录和启停接口启动两版。首版运行后写入验证文件并停用。新版沿用原数据目录，实际通过 HTTP 返回首版写入的原内容。两版重复启动、运行状态、停止和 PID 文件清理均通过。真机从套件源安装和升级仍待验收。
+
 ## 多架构构建镜像的实际平台记录
 
 - `ae03133dd64a` 解析多架构索引内本地可用的 `linux/amd64` 变体。缓存记录该变体的配置 ID，流水线保留原配置摘要，构建结果与阶段日志记录 Docker 选中的配置 ID 和平台。普通单平台镜像沿用原检查方式。 [Docker 镜像检查说明](https://docs.docker.com/reference/cli/docker/image/inspect/)
