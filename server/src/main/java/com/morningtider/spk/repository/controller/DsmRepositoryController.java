@@ -3,6 +3,7 @@ package com.morningtider.spk.repository.controller;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
@@ -58,8 +59,8 @@ public class DsmRepositoryController {
             , @RequestParam(name = "package_update_channel", defaultValue = "stable") String channel
             , @RequestParam(defaultValue = "") String language) {
         String model = unique.replace(' ', '+');
-        if (!List.of("stable", "beta").contains(channel) || baseUrl.isBlank() || !"synology_geminilake_920+".equalsIgnoreCase(model)
-                || !"geminilake".equalsIgnoreCase(arch)
+        if (!List.of("stable", "beta").contains(channel) || baseUrl.isBlank() || !Ds920Compatibility.MODEL.equalsIgnoreCase(model)
+                || !Ds920Compatibility.ARCHITECTURE.equalsIgnoreCase(arch)
                 || !"7".equals(major) || !minor.matches("[0-9]{1,3}")
                 || !build.matches("[0-9]{1,10}")) {
             return new DsmRepositoryVo(List.of());
@@ -87,7 +88,8 @@ public class DsmRepositoryController {
         boolean configured = !baseUrl.isBlank();
         return ResultUtils.success(new OfferedVersion(configured,
                 configured
-                    ? repositoryService.offeredVersion("7.4-90080", packageId)
+                    ? repositoryService.offeredVersion(Ds920Compatibility.ACCEPTANCE_FIRMWARE,
+                          packageId)
                     : null,
                 packages.automaticPublicationPaused(packageId)));
     }
@@ -110,7 +112,7 @@ public class DsmRepositoryController {
             throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
         }
         return ResultUtils.success(new OfferedVersion(true,
-                repositoryService.rollback("7.4-90080",
+                repositoryService.rollback(Ds920Compatibility.ACCEPTANCE_FIRMWARE,
                     packageId,
                     artifactId,
                     expectedVersion,

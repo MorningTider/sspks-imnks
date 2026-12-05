@@ -2552,6 +2552,100 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    void managedPipelinesMustSupportTheDs920AcceptanceTarget() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String project = """
+        {"name":"DS920 compatibility","repository":"https://github.com/example/ds920",
+         "source":"BRANCH","refName":"main"}
+        """;
+        String projectId = JsonPath.read(mvc
+                .perform(authenticatedPost("/api/admin/upstream/projects",
+                        session,
+                        token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(project))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        String pipelines =
+            "/api/admin/builds/projects/" + projectId + "/pipelines";
+        String info = """
+        package="target-compatibility"
+        version="1.0-1"
+        arch="geminilake"
+        os_min_ver="7.0-40000"
+        description="Compatibility fixture"
+        """;
+        ObjectNode input = objectMapper
+            .createObjectNode()
+            .put("template", "python")
+            .put("image", "sha256:" + "a".repeat(64))
+            .put("workDirectory", ".")
+            .put("artifactPath", "dist")
+            .put("serviceScript", "#!/bin/sh");
+        for (String incompatible : List.of(info.replace("7.0-40000", "7.4-90081"),
+            info + "os_max_ver=\"7.4-90079\"\n",
+            info + "os_max_ver=\"unknown\"\n",
+            info + "model=\"synology_apollolake_918+\"\n",
+            info + "exclude_model=\"SYNOLOGY_GEMINILAKE_920+\"\n",
+            info + "exclude_arch=\"armv8 X86_64\"\n")) {
+            mvc.perform(authenticatedPost(pipelines, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(input.put("packageInfo", incompatible).toString()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0040042"));
+        }
+        mvc.perform(get(pipelines).session(session)).andExpect(jsonPath("$.data.length()").value(0));
+        input.put("packageInfo",
+            info +
+                "model=\"synology_geminilake_920+\"\nos_max_ver=\"7.4-90080\"\n");
+        MvcResult saved = mvc
+            .perform(authenticatedPost(pipelines, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(input.toString()))
+            .andExpect(status().isOk())
+            .andReturn();
+        String revision = JsonPath.read(saved.getResponse().getContentAsString(),
+            "$.data.id");
+        String approval = pipelines + "/" + revision + "/approve";
+        mvc.perform(authenticatedPost(approval, session, token)).andExpect(status().isOk());
+        String approvedInfo = JsonPath.read(saved.getResponse().getContentAsString(),
+            "$.data.packageInfo");
+        jdbcTemplate.update("UPDATE spk_build_pipeline_revisions SET package_info = ? WHERE id = ?",
+            approvedInfo.replace("7.4-90080", "7.4-90079"),
+            revision);
+        mvc.perform(authenticatedPost(approval, session, token))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040042"));
+        String build = """
+        {"projectId":"%s","commitSha":"0123456789abcdef0123456789abcdef01234567","pipelineRevisionId":"%s"}
+        """.formatted(projectId, revision);
+        mvc.perform(authenticatedPost("/api/admin/builds", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(build))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040042"));
+        String automation = """
+        {"enabled":true,"pipelineRevisionId":"%s","versionBase":"1.0","nextRevision":1}
+        """.formatted(revision);
+        mvc.perform(put("/api/admin/builds/projects/" + projectId + "/automation")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(automation))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040042"));
+        assertEquals(0,
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_build_tasks WHERE project_id = ?",
+                Integer.class,
+                projectId));
+    }
+
+    @Test
     void fixesProjectAttributionAndIconInEachApprovedRevision() throws Exception {
         MockHttpSession session = login();
         Cookie token = csrfCookie();

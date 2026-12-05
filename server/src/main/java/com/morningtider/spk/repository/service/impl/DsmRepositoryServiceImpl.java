@@ -5,6 +5,7 @@ import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.repository.component.DsmArtifactIndex;
@@ -13,7 +14,6 @@ import com.morningtider.spk.repository.vo.DsmPackageVo;
 import com.morningtider.spk.repository.vo.DsmRepositoryVo;
 import jakarta.annotation.Resource;
 import java.io.IOException;
-import java.math.BigInteger;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -31,10 +31,6 @@ import org.springframework.web.util.HtmlUtils;
  */
 @Service
 public class DsmRepositoryServiceImpl implements DsmRepositoryService {
-
-    private static final String MODEL = "synology_geminilake_920+";
-    private static final String DSM_VERSION =
-        "[0-9]+[.][0-9]+(?:[.][0-9]+)?-[0-9]+";
 
     @Resource
     private PackageStore packages;
@@ -115,7 +111,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         try {
             index = artifactIndex.read(verification.file(),
                 verification.sha256());
-            if (!compatible(index.info(), dsmParts(firmware))) {
+            if (!compatible(index.info(), firmware)) {
                 throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
             }
         } catch (IOException exception) {
@@ -160,9 +156,6 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
 
     private List<Candidate> findCompatible(String firmware,
         List<SpkArtifactDto> published) {
-        List<BigInteger> target = firmware.isBlank()
-            ? List.of()
-            : dsmParts(firmware);
         List<Candidate> matches = new ArrayList<>();
         for (SpkArtifactDto artifact : published) {
             if (!SpkVersion.isNumeric(artifact.getVersion())) {
@@ -172,7 +165,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
                 Path file = packages.file(artifact.getId());
                 DsmArtifactIndex.Entry index = artifactIndex.read(file,
                     artifact.getSha256());
-                if (compatible(index.info(), target)) {
+                if (compatible(index.info(), firmware)) {
                     matches.add(new Candidate(artifact, index));
                 }
             } catch (ServiceException exception) {
@@ -187,34 +180,8 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         return matches;
     }
 
-    private boolean compatible(Map<String, String> info,
-        List<BigInteger> target) {
-        String min = info.getOrDefault("os_min_ver", "").strip();
-        String max = info.getOrDefault("os_max_ver", "").strip();
-        String models = info.getOrDefault("model", "");
-        String excluded = info.getOrDefault("exclude_model", "");
-        return (!enabled(info, "beta") &&
-            Arrays.stream(info.getOrDefault("exclude_arch", "").strip().split("\\s+")).noneMatch(arch ->
-                    "geminilake".equalsIgnoreCase(arch) ||
-                    "x86_64".equalsIgnoreCase(arch)) &&
-            min.matches(DSM_VERSION) &&
-            SpkVersion.compareParts(dsmParts(min), dsmParts("7.0-40000")) >=
-                0 &&
-            (target.isEmpty() ||
-                SpkVersion.compareParts(target, dsmParts(min)) >= 0) &&
-            (max.isBlank() ||
-                (max.matches(DSM_VERSION) &&
-                    SpkVersion.compareParts(dsmParts(max), dsmParts(min)) >=
-                        0 &&
-                    (target.isEmpty() ||
-                        SpkVersion.compareParts(target, dsmParts(max)) <=
-                            0))) &&
-            (models.isBlank() || containsModel(models)) &&
-            !containsModel(excluded));
-    }
-
-    private boolean containsModel(String models) {
-        return Arrays.stream(models.strip().split("\\s+")).anyMatch(MODEL::equalsIgnoreCase);
+    private boolean compatible(Map<String, String> info, String firmware) {
+        return (!enabled(info, "beta") && Ds920Compatibility.matches(info, firmware));
     }
 
     private Candidate latestVersion(Candidate current, Candidate candidate) {
@@ -234,13 +201,6 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         List<String> architectures = Arrays.asList(info.getOrDefault("arch", "").split("\\s+"));
         if (architectures.contains("geminilake")) return 2;
         return architectures.contains("x86_64") ? 1 : 0;
-    }
-
-    private List<BigInteger> dsmParts(String version) {
-        String[] parts = version.split("[.-]");
-        return List.of(new BigInteger(parts[0]),
-            new BigInteger(parts[1]),
-            new BigInteger(parts[parts.length - 1]));
     }
 
     private DsmPackageVo toPackage(Candidate candidate,

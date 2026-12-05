@@ -1,8 +1,6 @@
 package com.morningtider.spk.build.service.impl;
 
 import com.morningtider.spk.artifact.service.PackageStore;
-import com.morningtider.spk.artifact.support.InvalidSpkException;
-import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.dto.BuildAutomationDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.entity.BuildAutomationDo;
@@ -15,12 +13,14 @@ import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
 import com.morningtider.spk.build.service.BuildAutomationService;
 import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import jakarta.annotation.Resource;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -104,6 +104,8 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         if (pipeline == null || pipeline.approvedBy() == null) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
         }
+        Map<String, String> info = BuildPackageInfo.inspect(pipeline.packageInfo());
+        BuildPackageInfo.requireAcceptanceTarget(info);
         if ("compose".equals(pipeline.template()) &&
             !"CONTAINER_ALLOWED".equals(projects.deploymentPolicy(project))) {
             throw new BuildException(BuildErrorCode.BUILD_COMPOSE_CONFIGURATION_REQUIRED);
@@ -114,7 +116,7 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             throw new BuildException(BuildErrorCode.BUILD_AUTOMATION_PUBLISH_INVALID);
         }
         if (input.publishFirmware() != null &&
-            !packages.advancesPublishedVersion(packageId(pipeline),
+            !packages.advancesPublishedVersion(info.get("package"),
                 input.versionBase() + "-" + input.nextRevision())) {
             throw new BuildException(BuildErrorCode.BUILD_AUTOMATION_PUBLISH_VERSION);
         }
@@ -308,15 +310,6 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             Objects.equals(task.getCommitSha(),
                 checked.candidate().commitSha()) &&
             Objects.equals(task.getGitCredentialId(), checked.credentialId()));
-    }
-
-    private String packageId(BuildPipelineDo pipeline) {
-        try {
-            return SpkInspector.inspectInfo(pipeline.packageInfo()).get("package");
-        } catch (InvalidSpkException exception) {
-            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID,
-                exception);
-        }
     }
 
     private void requireProject(String project) {

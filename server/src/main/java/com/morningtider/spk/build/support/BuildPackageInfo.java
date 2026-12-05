@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.support;
 
+import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.exception.BuildErrorCode;
@@ -39,13 +40,7 @@ public final class BuildPackageInfo {
         boolean privateRepository,
         String publisher,
         String publicBase) {
-        Map<String, String> fields;
-        try {
-            fields = SpkInspector.inspectInfo(info);
-        } catch (InvalidSpkException exception) {
-            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID,
-                exception);
-        }
+        Map<String, String> fields = inspect(info);
         String developer = first(project.getPackageDeveloper(),
             fields.get("maintainer"),
             project.getName());
@@ -75,6 +70,33 @@ public final class BuildPackageInfo {
     public static void requireNativeDependencies(String info) {
         if (CONTAINER_DEPENDENCY.matcher(info).find()) {
             throw new BuildException(BuildErrorCode.BUILD_NATIVE_CONTAINER_DEPENDENCY);
+        }
+    }
+
+    /**
+     * 解析构建配置中的套件 INFO。
+     *
+     * @param info 安装包元数据原文
+     * @return 解析出的字段
+     */
+    public static Map<String, String> inspect(String info) {
+        try {
+            return SpkInspector.inspectInfo(info);
+        } catch (InvalidSpkException exception) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID,
+                exception);
+        }
+    }
+
+    /**
+     * 校验套件声明可用于平台的 DS920+ 验收目标。
+     *
+     * @param info 经解析的套件元数据
+     */
+    public static void requireAcceptanceTarget(Map<String, String> info) {
+        if (!Ds920Compatibility.matches(info,
+                Ds920Compatibility.ACCEPTANCE_FIRMWARE)) {
+            throw new BuildException(BuildErrorCode.BUILD_DSM_TARGET_INCOMPATIBLE);
         }
     }
 

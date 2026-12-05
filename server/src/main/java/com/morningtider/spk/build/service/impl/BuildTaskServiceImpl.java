@@ -161,6 +161,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             if (revision == null || revision.approvedBy() == null) {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
             }
+            BuildPackageInfo.requireAcceptanceTarget(BuildPackageInfo.inspect(revision.packageInfo()));
             if ("compose".equals(revision.template()) &&
                 !"CONTAINER_ALLOWED".equals(projects.deploymentPolicy(projectId))) {
                 throw new BuildException(BuildErrorCode.BUILD_COMPOSE_CONFIGURATION_REQUIRED);

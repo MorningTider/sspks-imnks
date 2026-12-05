@@ -1279,6 +1279,7 @@ watch(
                         maxlength="16384"
                         rows="5"
                     ></textarea>
+                    <small>构建验收目标为 DS920+（DSM 7.4-90080）。</small>
                 </label>
                 <details
                     v-if="packageSource && packageSource.executor !== 'compose'"

@@ -1,7 +1,6 @@
 package com.morningtider.spk.build.service.impl;
 
-import com.morningtider.spk.artifact.support.InvalidSpkException;
-import com.morningtider.spk.artifact.support.SpkInspector;
+import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
@@ -339,18 +338,13 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
 
     private Map<String, String> validateMetadata(String packageInfo,
         String serviceScript) {
-        Map<String, String> info;
-        try {
-            info = SpkInspector.inspectInfo(packageInfo);
-        } catch (InvalidSpkException exception) {
-            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID,
-                exception);
-        }
+        Map<String, String> info = BuildPackageInfo.inspect(packageInfo);
         if (info.getOrDefault("description", "").isBlank() ||
             info.getOrDefault("maintainer", "").isBlank() ||
-            !isDsmSevenOrNewer(info.getOrDefault("os_min_ver", ""))) {
+            !Ds920Compatibility.supportedMinimum(info.getOrDefault("os_min_ver", ""))) {
             throw new BuildException(BuildErrorCode.BUILD_DSM_INFO_REQUIRED);
         }
+        BuildPackageInfo.requireAcceptanceTarget(info);
         if (!serviceScript.startsWith("#!/") || serviceScript.indexOf('\r') >= 0) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
@@ -364,17 +358,6 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                 script.indexOf('\r') >= 0)) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
-    }
-
-    private boolean isDsmSevenOrNewer(String version) {
-        if (!version.matches("[0-9]{1,3}[.][0-9]{1,3}(?:[.][0-9]{1,3})?-[0-9]{1,10}")) {
-            return false;
-        }
-        String[] parts = version.split("[.-]");
-        int major = Integer.parseInt(parts[0]);
-        int minor = Integer.parseInt(parts[1]);
-        long build = Long.parseLong(parts[parts.length - 1]);
-        return major > 7 || (major == 7 && (minor > 0 || build >= 40000));
     }
 
     private boolean validPath(String path) {

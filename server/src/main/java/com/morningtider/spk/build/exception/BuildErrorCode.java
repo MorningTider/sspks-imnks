@@ -129,7 +129,10 @@ public enum BuildErrorCode implements ServiceCode {
         "构建环境预检报告无效"),
     BUILD_LOG_RETENTION_INVALID("0040041",
         HttpStatus.INTERNAL_SERVER_ERROR,
-        "构建日志保留期须为 1 至 3650 天");
+        "构建日志保留期须为 1 至 3650 天"),
+    BUILD_DSM_TARGET_INCOMPATIBLE("0040042",
+        HttpStatus.BAD_REQUEST,
+        "套件 INFO 必须兼容 DS920+（DSM 7.4-90080），请检查 DSM 版本范围、机型和排除架构");
 
     private final String code;
     private final HttpStatus status;
