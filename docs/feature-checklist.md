@@ -322,6 +322,7 @@
 - [x] 新项目可复用其他项目已审批的构建步骤及打包来源。隔离 Chromium 检查依赖摘要、阶段产物交接和目标草稿保存。当前项目的 INFO、启停和升级配置独立编辑，保存后按当前项目重新审批。
 - [x] npm 和 pnpm 步骤可指定 `package.json` 已有构建脚本，留空运行 `build`。本机实际执行两种包管理器，验证默认和指定脚本的产物；浏览器验证修改、校验和在草稿中保存脚本名。Java 集成测试确认配置可与固定依赖、项目测试一起审批，旧 Worker 跳过该修订。
 - [x] 从工作台将 MoviePilot 的三步已审批流程带入 Linkding，在目标项目审批和入队，经真实 Worker 构建新 SPK。使用同一产物验证隔离源下载及 Linux 启停、升级和 SQLite 书签保留。 [跨项目复用记录](delivery-plan.md#跨项目复用构建步骤)
+- [x] 复用已发布配方生成两个声明 DSM Python 3.14 依赖的 Linkding 原生 SPK。以实际产物完成隔离登录、后台队列、启停、升级数据保留、GET 与 POST 供源和下载校验。 [原生候选验收记录](delivery-plan.md#linkding-原生-spk-出包)
 - [ ] 以跨项目复用所生成的 Linkding SPK 完成 DS920+ 首装、启动和升级。
 - [x] 使用两个固定 Git 提交复用同一条 Node 前端与 Python 后端流水线，在 linux/amd64 构建容器中完成产物交接并输出 SPK。核对两种图标尺寸和署名链接，并在 Linux 中验证 DSM 风格启停与持久数据保留。
 - [x] 用 Linkding 两个正式 Tag 复用 npm 前端、Python 应用组装和原生打包。隔离套件源验证目录及完整和分段下载，Linux 验证启停、前端文件和升级后 SQLite 书签保留。 [验收记录](delivery-plan.md#第二个上游项目的原生构建复用)

@@ -638,6 +638,19 @@
 - SynoCommunity 的 DSM 目录返回同版解释器下载记录，直接下载响应为 HTTP 404。隔离预检使用此前已校验 MoviePilot 私有 SPK 内的独立 Python 3.14.10。该解释器在断网 amd64、glibc 2.28 环境导入四个扩展，上游 Django 自检、数据库迁移、健康和登录路由通过。先以 `1.46.2` 和 Python 3.13 写入 SQLite 书签，再用同一数据目录运行 `1.47.0` 和 Python 3.14.10，旧书签和应用密钥均保留。仍需在 Linkding 新修订里声明 DSM 原生 Python 依赖并生成实机候选，实际 DSM 安装及升级另行验收。
 - 按上游锁文件编译 uWSGI `2.0.31`，固定源码摘要为 `e8f8b350ccc106ff93a65247b9136f529c14bf96b936ac5b264c6ff9d0c76257`。在断网 manylinux amd64 中使用 Python 3.14.10 头文件和共享库，编入 Python、HTTP 及其核心路由插件。产物最高需要 GLIBC 2.28，动态依赖包含 `libpython3.14.so.1.0`。使用固定的 Python 3.14.10 Bookworm 镜像，以普通账号和只读应用目录运行单解释器模式，实际 HTTP 健康检查、登录页和静态编译文件均通过。已将运行依赖、二进制、许可及构建来源合并为 12,923,038 字节的流水线输入归档，SHA-256 为 `35f570b5a2337e2cb8c997257d6203e4de889cc7820415c05186ca7b4ee8f02f`。DSM 启停集成和后台任务仍待随新包验证。 [SynoCommunity Python 共享库配置](https://raw.githubusercontent.com/SynoCommunity/spksrc/master/cross/python314/Makefile)
 
+## Linkding 原生 SPK 出包
+
+- 以部署版 `da92c910fca6` 在回环隔离工作台复用 MoviePilot 的已审批流程，发布并读取独立配方 `python-web-native` v1。Linkding 固定上游 `v1.47.0` 和提交 `24b5ad6cc9bde497b5d1b1e86aed5a2fb7d25c2f`。在配置内设置 Python 3.14 与 uWSGI 依赖归档、npm 前端、应用组装和断网测试步骤。运行配置归档 SHA-256 为 `024554ee3ae4e658e3a8fdd48626fc22b0f51e65a9198ecb81113bcd24875e87`。目标项目修订 `8ecf138e-1896-4fa5-b9d3-9e32edb11431` 经审批后由通用 Worker 出包并直接回传。
+- 两版 SPK 同属 `SpkLinkdingNativeAcceptance`，使用同一个上游应用版本验证 SPK 修订升级。INFO 声明 `python314`、中文简介和 HTTP 19090 的 `login/` 打开入口。应用文件从套件安装目录读取，SQLite、应用密钥和后台任务数据放在套件持久目录。套件脚本使用 DSM Python 路径管理 uWSGI 和 Huey，保持原版的静态文件沙箱响应头。
+
+| SPK 版本 | 任务 ID | 隔离草稿 ID | SHA-256 |
+| --- | --- | --- | --- |
+| `1.47.0-2` | `eb6ca2fb-f6a3-335f-b35b-4382b46582ae` | `8395b145-0c1b-443e-aa23-afb244d967d1` | `c78e66cf0cbb5b74e6be084cc133e9a9cf5406f8bb0602f0f7379d7631cd4c40` |
+| `1.47.0-3` | `aebebcbf-0cf2-3d5e-8bd8-524310d8c8c4` | `6560704f-43fc-49bf-92c2-2c2411649b44` | `a5a771bfc6953ea8fc8b4893e7265cb94f5abf2b88332feb9bf59d6763521210` |
+
+- 两版均为 15,575,040 字节，管理员下载与归档一致。断网 amd64 环境解包同一份成品，在只读安装目录和普通账号下执行 DSM 启停脚本。两版均通过真实 HTTP 登录、带 CSP 的静态文件访问、独立 Huey 任务消费、重复启动检查及停用后端口释放。测试账号和书签由隔离用例写入。原位升级保留旧书签与应用密钥，SQLite 完整性检查通过。
+- 隔离 Java 和 Nginx 的统一入口通过 DSM GET、POST、完整下载、HTTP 206、MD5、SHA-256 和 ETag 校验，下架新版后回退供源到 `1.47.0-2`。两版保存在本机隔离工作台，DS920+ 的安装和在线升级仍待实机验收。
+
 ## 独立构建配方版本
 
 - 「提交构建 → 项目流水线 → 构建配方目录」可将选中的已审批修订发布为内部配方版本。相同标识下发布另一修订会分配下一个版本，重复提交同一修订读回原版本。配方版本固定源修订，使用方可明确选取旧版。带入后保留目标项目自己的 INFO、启停和升级配置，保存后继续走项目审批。
