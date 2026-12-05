@@ -3,6 +3,8 @@ import { onMounted, ref } from "vue";
 import { request } from "../api/request";
 import BuildAutomationPanel from "./BuildAutomationPanel.vue";
 
+const props = defineProps<{ initialProjectId?: string }>();
+
 const projects = ref<{ id: string; name: string }[]>([]);
 const selectedId = ref("");
 const busy = ref(false);
@@ -77,6 +79,11 @@ onMounted(async () => {
             (await request<{ id: string; name: string }[]>(
                 "/api/admin/upstream/projects",
             )) ?? [];
+        const id = props.initialProjectId;
+        if (id && projects.value.some((project) => project.id === id)) {
+            selectedId.value = id;
+            await selectProject();
+        }
     } catch (failure) {
         error.value =
             failure instanceof Error ? failure.message : "无法读取上游项目。";

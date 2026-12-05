@@ -42,6 +42,7 @@ import { nativeServiceScript } from "../utils/nativeServiceScript";
 const props = defineProps<{
     mode: "submit" | "history";
     initialTrace?: BuildTask | null;
+    initialProjectId?: string;
 }>();
 const emit = defineEmits<{ openArtifact: [id: string] }>();
 
@@ -702,10 +703,23 @@ function retry(task: BuildTask) {
 }
 
 onMounted(() => {
-    void run(refresh);
+    void initializeProjects();
     if (props.initialTrace) void showPhases(props.initialTrace);
     if (props.mode === "submit") void loadSuggestionProviders();
 });
+
+async function initializeProjects() {
+    await run(refresh);
+    const id = props.initialProjectId;
+    if (
+        props.mode === "submit" &&
+        id &&
+        projects.value.some((project) => project.id === id)
+    ) {
+        selected.value = id;
+        await loadCandidate();
+    }
+}
 
 watch(
     () =>

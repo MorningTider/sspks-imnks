@@ -2,7 +2,10 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { request } from "../api/request";
 
-const emit = defineEmits<{ imported: [] }>();
+const emit = defineEmits<{
+    imported: [];
+    openProjectSection: [section: "schedules" | "builds", projectId: string];
+}>();
 
 interface Asset {
     name: string;
@@ -565,6 +568,12 @@ async function loadCredentials() {
     }
 }
 
+function openProjectSection(section: "schedules" | "builds") {
+    if (selectedId.value) {
+        emit("openProjectSection", section, selectedId.value);
+    }
+}
+
 onMounted(loadProjects);
 onMounted(loadCredentials);
 </script>
@@ -598,6 +607,24 @@ onMounted(loadCredentials);
                 @click="checkProject"
             >
                 检测已保存版本
+            </button>
+            <button
+                v-if="selectedId"
+                type="button"
+                class="secondary"
+                :disabled="busy"
+                @click="openProjectSection('schedules')"
+            >
+                配置调度
+            </button>
+            <button
+                v-if="selectedId"
+                type="button"
+                class="secondary"
+                :disabled="busy"
+                @click="openProjectSection('builds')"
+            >
+                配置流水线
             </button>
         </div>
     </section>

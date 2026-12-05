@@ -24,6 +24,7 @@ const error = ref("");
 const busy = ref(false);
 const initialBuildTrace = ref(null);
 const initialArtifactId = ref("");
+const initialProjectId = ref("");
 const loginNotice = ref("");
 const registrationAvailable = ref(false);
 const showRegistration = ref(false);
@@ -73,6 +74,7 @@ const activeTitle = computed(
 function showSection(id) {
     initialBuildTrace.value = null;
     initialArtifactId.value = "";
+    initialProjectId.value = "";
     section.value = id;
     error.value = "";
 }
@@ -98,6 +100,7 @@ function resetSessionView(notice) {
     section.value = "packages";
     initialArtifactId.value = "";
     initialBuildTrace.value = null;
+    initialProjectId.value = "";
     error.value = "";
     loginNotice.value = notice;
 }
@@ -121,6 +124,11 @@ function openBuildArtifact(id) {
 function openBuildTrace(build) {
     showSection("build-history");
     initialBuildTrace.value = build;
+}
+
+function openProjectSection(id, projectId) {
+    showSection(id);
+    initialProjectId.value = projectId;
 }
 
 async function run(fn) {
@@ -273,12 +281,19 @@ onMounted(() =>
             <ExternalCatalogPanel v-else-if="section === 'sources'" />
             <AiProviderSettings v-else-if="section === 'ai'" />
             <GitCredentialSettings v-else-if="section === 'git-credentials'" />
-            <UpstreamPreview v-else-if="section === 'upstream'" />
-            <AdminSchedulesPage v-else-if="section === 'schedules'" />
+            <UpstreamPreview
+                v-else-if="section === 'upstream'"
+                @open-project-section="openProjectSection"
+            />
+            <AdminSchedulesPage
+                v-else-if="section === 'schedules'"
+                :initial-project-id="initialProjectId"
+            />
             <BuildTaskPanel
                 v-else-if="section === 'builds' || section === 'build-history'"
                 :mode="section === 'builds' ? 'submit' : 'history'"
                 :initial-trace="initialBuildTrace"
+                :initial-project-id="initialProjectId"
                 @open-artifact="openBuildArtifact"
             />
             <AdminUploadPage v-else-if="section === 'upload'" />
