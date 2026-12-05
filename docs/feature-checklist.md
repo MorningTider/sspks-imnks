@@ -221,7 +221,7 @@
 - [x] 用平台组包器生成 Compose 生命周期验收 SPK 1.0-1 和 1.0-2。在本机 Docker 解包执行启停脚本，验证旧版写入持久目录、新版读取旧数据后通过健康检查、两版可停止。空目录启动新版时按预期失败。
 - [x] 实际 Worker 为 Compose SPK 生成 DSM Docker Project 资源，归档入口固定为 compose/compose.yaml，项目名按包标识稳定生成，INFO 要求 ContainerManager>=1432。已核对真实入库包的资源文件、依赖和非特权配置。[Synology Docker Project 规范](https://help.synology.com/developer-guide/resource_acquisition/docker-project.html)
 - [x] DS920+ 实机安装 Compose 1.0-1，验证停用与重新启动，原位升级至 1.0-2 后通过依赖旧版状态文件的新心跳检查。
-- [ ] 容器运行配方及原生/容器依赖识别的完整验收。
+- [x] 容器运行配方及原生／容器依赖识别。使用与 DS920+ 安装、启停和升级记录相符的两版 Compose SPK 复验容器声明，并用正式库的原生 MoviePilot 产物核对普通依赖与应用入口。 [归档与部署复核](delivery-plan.md#已入库-spk-的-dsm-声明复核)
 - [x] 根据构建日志有限次修复；保存差异、停止条件与人工接管。
 - [x] 管理员可选当前提交的失败构建并提交审核过的日志片段。每个失败任务最多生成三次修复建议，保存原修订、字段差异与结果。隔离实测第四次被拦截，原修订和构建任务均保留，采用建议需另存和审批。
 - [x] 管理端构建阶段时间线可读取 AI 修复历史，显示原修订、结果及字段原值和建议值。隔离 API 实测读回三次记录及完整差异，其他项目路径返回空结果。
