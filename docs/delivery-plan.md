@@ -595,3 +595,18 @@
 - 使用发布 JAR 在本机回环服务离线复验两份 Compose SPK。两份文件的 SHA-256 分别与 DS920+ 安装、启停和原位升级所记录的 `1.0-1` 和 `1.0-2` 一致。新入口均识别 `ContainerManager>=1432` 和容器运行声明。两份文件只在独立库中为草稿。 [Compose 实机结果](#当前源码的隔离发布包)
 - 2026-12-06 已将 `3b2d07efe94f` 部署到腾讯云，发布包 SHA-256 为 `1f5abed0bb4e49dd206d41de97021912706be4394b2b5201ef4413f969488698`。87 项 Maven 测试、格式检查及前端构建通过，部署前后 SQLite 完整，项目、构建和安装包数量分别为 2、10 和 10。正式工作台实测 MoviePilot `3.3.0-7` 可读取简体中文简介、署名链接、HTTP 30056、`login` 及 `ffmpeg8`，切回 `3.3.0-5` 后显示该版原有声明。
 - 公网网页资源摘要与发布包一致。匿名请求管理端声明接口返回 401，DS920+ 目录 GET 与 POST 返回 HTTP 200，正式目录仍无发布条目。DSM 管理页返回 HTTP 200，浏览器会话查询超时。本轮实机安装与升级状态尚未重新确认。
+
+## Serve 静态站点发布候选
+
+- 2026-12-06，使用已验证的 Serve `v14.2.8` 编译载荷制作 DS920+ 正式发布候选，源提交为 `fdb65e3ab49518711d5f6019e30c0e2f0bb7aebe`，原始 Worker 产物 SHA-256 为 `bd2b784d5d54dc2ea9492e7e9eba5505d8b2665be0865b3e41fc3212d0ec2cea`。两份候选采用同一上游版本和递增 SPK 修订验证首装与更新。较早的 `v14.2.7` 留作历史构建记录。 [Serve 官方发布说明](https://github.com/vercel/serve/releases/tag/v14.2.8)
+- 以实际载荷清单查询 npm 公告，发现 `brace-expansion` 和 `fast-uri` 命中公告。按原消费者声明的兼容范围分别固定到 `1.1.22` 和 `3.1.9`，校验官方 npm 归档 SHA-512 后替换，并在包内保留替换记录和许可证。随后以最终 SPK 中的 59 个运行包名和版本复扫，npm 公告接口无匹配。上游 Serve 及依赖原有许可文件随包保留，另补入 `eastasianwidth` 上游的 MIT 文本和 `type-fest` 对应版本的 MIT 文本。 [eastasianwidth 许可](https://github.com/komagata/eastasianwidth/blob/f42b1e7b2a403d2050dda1141211b4e198e50e70/MIT-LICENSE.txt) · [type-fest 许可](https://github.com/sindresorhus/type-fest/blob/d07df21f8b79e35ad8411cb9ceb8b5cb8f40f9d4/license-mit)
+- 套件标识为 `ServeStatic`。声明 DS920+、DSM 7.4-90080、Node.js v22 和 HTTP 19128。应用只从套件持久目录下的 `serve-content` 提供静态文件，关闭目录列表和符号链接，并提供默认首页。放入该目录的文件按 Web 服务访问权限可见。DNS、路由器和 NAS 防火墙规则均未调整。
+- 在腾讯云独立断网 amd64 容器中，以两份实际 SPK 验证启动、状态查询、HTTP 首页与文件、停用及持久目录复用。新版读回旧版修改的首页和写入的文件。隔离平台使用与线上相同的 JAR 和 Nginx 根地址路由，在浏览器查询时返回网页，在 DSM GET 与表单 POST 时返回已发布版本。两版升级及下架回退分别核对完整下载、MD5、SHA-256、ETag 和 HTTP 206。
+
+| 版本 | 正式库草稿 ID | SPK SHA-256 |
+| --- | --- | --- |
+| `14.2.8-1` | `7b5975eb-ecae-43ba-8800-a37ac4f0d0af` | `e72530697fbbbbc33c1d493b3302c2d09e38cef0ee081197e04c05b8dd8eca58` |
+| `14.2.8-2` | `625cbd42-476f-4952-91f0-8edad6025ce5` | `05b6d84e5fd8d1be8cb2d32618d6ffaf81af0ce341ea93b79dd4ce77bf6b60d3` |
+
+- 两份实际 SPK 均为 716,800 字节。已在正式库管理员入口复验完整下载及分段下载，匿名下载均返回 404，正式源返回的公开目录维持原样。DS920+ 实机从套件源首装和升级、点击「打开」及最终发布仍待确认。
+- 只读复核 DS920+ 实际套件中心。平台来源为 `https://42.192.106.230/`，Node.js v22 和 FFmpeg 8 均已安装，MoviePilot 原生验收版本 `3.3.0-5` 仍显示已启动。此次仅核对设置及已安装套件。
