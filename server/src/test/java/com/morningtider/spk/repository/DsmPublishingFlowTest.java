@@ -2393,7 +2393,18 @@ class DsmPublishingFlowTest {
                 """);
         byte[] resourcePackage = spkWithInfo(nativeInfo,
             "{\"docker-project\":{\"projects\":[]}}");
-        for (byte[] artifact : List.of(dependencyPackage, resourcePackage)) {
+        byte[] dependencyFilePackage = spkWithConfiguration(nativeInfo,
+            Map.of("./conf/PKG_DEPS",
+                "\uFEFF[ ContainerManager ]\r\nos_min_ver=7.2-60000\r\n"),
+            packagePayload(false));
+        byte[] legacyDependencyFilePackage = spkWithConfiguration(nativeInfo,
+            Map.of("./conf/PKG_DEPS",
+                "[python312]\n\n[dOcKeR]\npkg_min_ver=20.10\n"),
+            packagePayload(false));
+        for (byte[] artifact : List.of(dependencyPackage,
+            resourcePackage,
+            dependencyFilePackage,
+            legacyDependencyFilePackage)) {
             mvc.perform(multipart(finish)
                     .file(new MockMultipartFile("file",
                             "container.spk",
@@ -2416,11 +2427,15 @@ class DsmPublishingFlowTest {
         assertNull(jdbcTemplate.queryForObject("SELECT artifact_id FROM spk_build_tasks WHERE id = ?",
                 String.class,
                 id));
+        byte[] nativePackage = spkWithConfiguration(nativeInfo,
+            Map.of("./conf/PKG_DEPS",
+                "; [Docker]\n[python312]\npkg_min_ver=3.12\n"),
+            packagePayload(false));
         mvc.perform(multipart(finish)
                 .file(new MockMultipartFile("file",
                         "fixture.spk",
                         "application/octet-stream",
-                        spk(version, "repository-version-fixture")))
+                        nativePackage))
                 .param("leaseId", lease)
                 .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
@@ -5087,15 +5102,23 @@ class DsmPublishingFlowTest {
     private byte[] spkWithPayload(String info,
         String resource,
         byte[] payload) throws IOException {
+        return spkWithConfiguration(info,
+            resource == null ? Map.of() : Map.of("./conf/resource", resource),
+            payload);
+    }
+
+    private byte[] spkWithConfiguration(String info,
+        Map<String, String> configuration,
+        byte[] payload) throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(output)) {
             entry(tar, "INFO", info.getBytes(StandardCharsets.UTF_8));
             entry(tar, "PACKAGE_ICON.PNG", ICON);
             entry(tar, "package.tgz", payload);
-            if (resource != null) {
+            for (Map.Entry<String, String> file : configuration.entrySet()) {
                 entry(tar,
-                    "./conf/resource",
-                    resource.getBytes(StandardCharsets.UTF_8));
+                    file.getKey(),
+                    file.getValue().getBytes(StandardCharsets.UTF_8));
             }
         }
         return output.toByteArray();

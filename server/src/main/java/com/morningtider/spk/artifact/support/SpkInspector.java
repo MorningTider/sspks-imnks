@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,47 +35,66 @@ public final class SpkInspector {
     private static final long PNG_SIGNATURE = 0x89504e470d0a1a0aL;
     private static final int PNG_IHDR = 0x49484452;
     private static final int MAX_ICON_BYTES = 256 * 1024;
+    private static final int MAX_CONFIGURATION_BYTES = 65536;
+    private static final String RESOURCE_PATH = "conf/resource";
+    private static final String PACKAGE_DEPENDENCIES_PATH = "conf/PKG_DEPS";
+    private static final Pattern CONTAINER_DEPENDENCY_SECTION = Pattern.compile("^[ \\t]*\\[[ \\t]*(?:Docker|ContainerManager)[ \\t]*\\]",
+        Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
     private static final byte[] EMPTY_TAR_RECORD = new byte[512];
     private static final JsonMapper RESOURCE_JSON = JsonMapper.builder()
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
         .build();
 
     /**
-     * 检查套件根目录中的 DSM 资源声明是否请求 Docker 项目。
+     * 检查 DSM 资源声明及独立的套件依赖文件是否要求容器运行。
      *
      * @param file 已完成归档路径检查的安装包
-     * @return 含 Docker 项目声明时返回真
-     * @throws IOException 无法读取归档或 DSM 资源时抛出
+     * @return 含 Docker 项目声明或容器套件依赖时返回真
+     * @throws IOException 无法读取归档或 DSM 配置时抛出
      */
-    public static boolean hasDockerResource(Path file) throws IOException {
-        boolean found = false;
-        boolean hasDockerProject = false;
+    public static boolean hasContainerConfiguration(Path file) throws IOException {
+        Set<String> seen = new HashSet<>();
+        boolean requiresContainer = false;
         try (TarArchiveInputStream tar = new TarArchiveInputStream(Files.newInputStream(file))) {
             for (TarArchiveEntry entry;
                 (entry = tar.getNextEntry()) != null;
 
             ) {
-                if (!Path.of(entry.getName())
-                        .normalize()
-                        .toString()
-                        .equals("conf/resource")) {
+                String name = Path.of(entry.getName()).normalize().toString();
+                if (!RESOURCE_PATH.equals(name) &&
+                    !PACKAGE_DEPENDENCIES_PATH.equals(name)) {
                     continue;
                 }
-                if (found ||
+                if (!seen.add(name) ||
                     !entry.isFile() ||
-                    entry.getSize() <= 0 ||
-                    entry.getSize() > 65536) {
-                    throw new InvalidSpkException("DSM 资源声明无效");
+                    entry.getSize() > MAX_CONFIGURATION_BYTES) {
+                    throw new InvalidSpkException("DSM 配置无效: " + name);
                 }
-                JsonNode resource = RESOURCE_JSON.readTree(tar.readNBytes((int) entry.getSize()));
-                if (resource == null || !resource.isObject()) {
-                    throw new InvalidSpkException("DSM 资源声明无效");
-                }
-                found = true;
-                hasDockerProject = resource.has("docker-project");
+                byte[] content = tar.readNBytes((int) entry.getSize());
+                requiresContainer |= RESOURCE_PATH.equals(name)
+                    ? hasDockerProject(content)
+                    : hasContainerDependency(content);
             }
         }
-        return hasDockerProject;
+        return requiresContainer;
+    }
+
+    private static boolean hasDockerProject(byte[] content) throws IOException {
+        JsonNode resource = RESOURCE_JSON.readTree(content);
+        if (resource == null || !resource.isObject()) {
+            throw new InvalidSpkException("DSM 资源声明无效");
+        }
+        return resource.has("docker-project");
+    }
+
+    private static boolean hasContainerDependency(byte[] content) throws IOException {
+        String dependencies = StandardCharsets.UTF_8.newDecoder()
+            .decode(ByteBuffer.wrap(content))
+            .toString();
+        int start = dependencies.startsWith("\uFEFF") ? 1 : 0;
+        return CONTAINER_DEPENDENCY_SECTION.matcher(dependencies)
+            .region(start, dependencies.length())
+            .find();
     }
 
     /**

@@ -209,7 +209,19 @@ class RepositorySpkValidationTest(unittest.TestCase):
             "commitSha": "a" * 40,
             "image": "example/spk:fixture",
         }
-        cases.update({"docker dependency": valid, "docker project": valid, "permitted docker project": valid})
+        cases.update({
+            "docker dependency": valid,
+            "docker project": valid,
+            "permitted docker project": valid,
+            "container manager in PKG_DEPS": valid,
+            "legacy docker in PKG_DEPS": valid,
+            "native PKG_DEPS": valid,
+        })
+        dependency_files = {
+            "container manager in PKG_DEPS": b"\xef\xbb\xbf[ ContainerManager ]\r\nos_min_ver=7.2-60000\r\n",
+            "legacy docker in PKG_DEPS": b"[python312]\n\n[dOcKeR]\npkg_min_ver=20.10\n",
+            "native PKG_DEPS": b"; [Docker]\n[python312]\npkg_min_ver=3.12\n",
+        }
         for case, content in cases.items():
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                 workspace = Path(directory)
@@ -225,6 +237,8 @@ class RepositorySpkValidationTest(unittest.TestCase):
                         write_entry(archive, "./package.tgz", content)
                         if case in {"docker project", "permitted docker project"}:
                             write_entry(archive, "./conf/resource", b'{"docker-project":{"projects":[]}}')
+                        if case in dependency_files:
+                            write_entry(archive, "./conf/PKG_DEPS", dependency_files[case])
                     Path(command[5]).write_text("b" * 64)
 
                 with patch.object(worker.subprocess, "run"), patch.object(
@@ -235,7 +249,7 @@ class RepositorySpkValidationTest(unittest.TestCase):
                         native_package_required=case != "permitted docker project",
                     )
                 stages = [step.split(":")[0] for step in result["phaseTrace"]]
-                if case in {"valid", "valid xz", "permitted docker project"}:
+                if case in {"valid", "valid xz", "permitted docker project", "native PKG_DEPS"}:
                     self.assertEqual(artifact, workspace / "package.spk")
                     self.assertEqual(stages[-3:], [
                         "validate-spk", "read-recipe-digest", "upload-spk",

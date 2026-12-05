@@ -558,7 +558,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                     BuildPackageInfo.requireNativeDependencies(new String(prepared.infoContent(),
                             StandardCharsets.UTF_8));
                     try {
-                        if (SpkInspector.hasDockerResource(prepared.file())) {
+                        if (SpkInspector.hasContainerConfiguration(prepared.file())) {
                             throw new BuildException(BuildErrorCode.BUILD_NATIVE_CONTAINER_DEPENDENCY);
                         }
                     } catch (IOException exception) {

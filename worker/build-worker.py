@@ -272,10 +272,7 @@ def validate_spk(artifact, metadata=None, native=False):
             if info.size > 65536:
                 raise ValueError("Invalid SPK entry: INFO")
             require_native_dependencies(package.extractfile(info).read().decode("utf-8"))
-            resources = [entry for entry in package.getmembers()
-                         if posixpath.normpath(entry.name) == "conf/resource"]
-            if resources:
-                validate_native_resource(package, resources)
+            validate_native_configuration(package)
         with package.extractfile(entries_by_name["package.tgz"]) as compressed:
             if compressed.peek(6).startswith(b"\xfd7zXZ\x00"):
                 decoded = lzma.LZMAFile(compressed)
@@ -296,15 +293,27 @@ def require_native_dependencies(info):
         raise ValueError("A native SPK cannot depend on Docker or Container Manager")
 
 
-def validate_native_resource(package, resources):
-    resource = resources[0]
-    if len(resources) != 1 or not resource.isfile() or not 0 < resource.size <= 65536:
-        raise ValueError("Invalid DSM resource declaration")
-    declaration = json.load(package.extractfile(resource))
-    if not isinstance(declaration, dict):
-        raise ValueError("Invalid DSM resource declaration")
-    if "docker-project" in declaration:
-        raise ValueError("A native SPK cannot declare a Docker project")
+def validate_native_configuration(package):
+    configurations = {}
+    for entry in package.getmembers():
+        name = posixpath.normpath(entry.name)
+        if name not in ("conf/resource", "conf/PKG_DEPS"):
+            continue
+        if name in configurations or not entry.isfile() or entry.size > 65536:
+            raise ValueError(f"Invalid DSM configuration: {name}")
+        configurations[name] = entry
+    resource = configurations.get("conf/resource")
+    if resource is not None:
+        declaration = json.load(package.extractfile(resource))
+        if not isinstance(declaration, dict):
+            raise ValueError("Invalid DSM resource declaration")
+        if "docker-project" in declaration:
+            raise ValueError("A native SPK cannot declare a Docker project")
+    dependencies = configurations.get("conf/PKG_DEPS")
+    if dependencies is not None:
+        content = package.extractfile(dependencies).read().decode("utf-8-sig")
+        if re.search(r"(?im)^[ \t]*\[[ \t]*(?:Docker|ContainerManager)[ \t]*\]", content):
+            raise ValueError("A native SPK cannot declare Docker or Container Manager in conf/PKG_DEPS")
 
 
 def validate_managed_metadata(package, entries, metadata):
