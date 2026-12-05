@@ -142,6 +142,11 @@ CREATE TABLE IF NOT EXISTS spk_ai_providers (
     encrypted_key VARCHAR(4096)
 );
 
+CREATE TABLE IF NOT EXISTS spk_ai_provider_protocols (
+    provider_name VARCHAR(80) PRIMARY KEY REFERENCES spk_ai_providers(name) ON DELETE CASCADE,
+    protocol TEXT NOT NULL CHECK (protocol IN ('OPENAI_COMPATIBLE', 'ANTHROPIC_MESSAGES'))
+);
+
 -- 候选配方的 AI 调用结果、耗时和服务返回的令牌用量。
 CREATE TABLE IF NOT EXISTS spk_ai_recipe_calls (
     id TEXT PRIMARY KEY,
@@ -639,6 +644,9 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_ai_providers', 'timeout_seconds', '单次请求超时（秒）'),
     ('spk_ai_providers', 'enabled', '是否启用此 AI 服务'),
     ('spk_ai_providers', 'encrypted_key', '加密保存的 AI API 密钥'),
+    ('spk_ai_provider_protocols', '', 'AI 服务使用的接口协议。'),
+    ('spk_ai_provider_protocols', 'provider_name', '所属 AI 服务的名称'),
+    ('spk_ai_provider_protocols', 'protocol', '该服务使用的请求和响应协议'),
 
     ('spk_ai_recipe_calls', '', '候选配方生成的 AI 调用审计及用量。'),
     ('spk_ai_recipe_calls', 'id', 'AI 调用记录标识'),

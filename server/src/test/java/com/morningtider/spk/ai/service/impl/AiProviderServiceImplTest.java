@@ -5,7 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.ai.component.AnthropicMessages;
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
 import com.morningtider.spk.ai.entity.AiProviderDo;
 import com.morningtider.spk.ai.mapper.AiProviderMapper;
@@ -68,6 +70,7 @@ class AiProviderServiceImplTest {
         List<HttpRequest> requests = new ArrayList<>();
         AiProviderServiceImpl service = provider("https://openrouter.ai/api/v1/",
             null,
+            null,
             requests,
             List.of("""
                 {"data":[{"id":"example/model:free"}],"total_count":2}
@@ -105,6 +108,7 @@ class AiProviderServiceImplTest {
         String probeObject = "\"{\\\"ok\\\":true}\"";
         AiProviderServiceImpl service = provider(baseUrl,
             "fixture-key",
+            null,
             requests,
             List.of("""
                 {"choices":[{"finish_reason":"stop","message":{"content":%s}}]}
@@ -128,12 +132,75 @@ class AiProviderServiceImplTest {
         }
     }
 
+    @Test
+    void submitsNativeMessagesAndRecognizesOnlyCompleteNativeResponses() throws Exception {
+        List<HttpRequest> requests = new ArrayList<>();
+        AiProviderServiceImpl service = provider("https://api.anthropic.com/v1",
+            "fixture-key",
+            AnthropicMessages.PROTOCOL,
+            requests,
+            List.of("""
+                {"id":"example-model-20261201", "type":"model"}
+                """,
+                """
+                {"stop_reason":"end_turn","content":[{"type":"text","text":"{\\\"ok\\\":true}"}]}
+                """,
+                """
+                {"stop_reason":"tool_use","content":[{"type":"tool_use","name":"platform_probe","input":{"ok":true}}]}
+                """,
+                """
+                {"stop_reason":"max_tokens","content":[{"type":"text","text":"{\\\"ok\\\":true}"}]}
+                """));
+
+        assertTrue(service.check("fixture").available());
+        assertTrue(service.checkJsonOutput("fixture").available());
+        assertTrue(service.checkToolCalls("fixture").available());
+        assertFalse(service.checkJsonOutput("fixture").available());
+        assertEquals("https://api.anthropic.com/v1/models/example%2Fmodel",
+            requests.getFirst().uri().toString());
+        for (HttpRequest request : requests) {
+            assertEquals("Bearer fixture-key",
+                request.headers().firstValue("Authorization").orElseThrow());
+            assertEquals(AnthropicMessages.API_VERSION,
+                request.headers().firstValue("anthropic-version").orElseThrow());
+        }
+        ObjectMapper mapper = new ObjectMapper();
+        assertEquals("https://api.anthropic.com/v1/messages",
+            requests.get(1).uri().toString());
+        JsonNode json = mapper.readTree(requestBody(requests.get(1)));
+        assertEquals("json_schema",
+            json.at("/output_config/format/type").asText());
+        assertEquals("boolean",
+            json.at("/output_config/format/schema/properties/ok/type").asText());
+        assertFalse(json.has("response_format"));
+        JsonNode tools = mapper.readTree(requestBody(requests.get(2)));
+        assertEquals("platform_probe", tools.at("/tool_choice/name").asText());
+        assertEquals("boolean",
+            tools.at("/tools/0/input_schema/properties/ok/type").asText());
+    }
+
+    @Test
+    void keepsAnthropicUsageForRecipeAccounting() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode normalized = AnthropicMessages.response(mapper,
+            mapper.readTree("""
+                {"stop_reason":"end_turn","content":[{"type":"text","text":"{\\\"summary\\\":\\\"fixture\\\"}"}],
+                 "usage":{"input_tokens":72,"output_tokens":13}}
+                """));
+        assertEquals(72, normalized.at("/usage/prompt_tokens").asInt());
+        assertEquals(13, normalized.at("/usage/completion_tokens").asInt());
+        assertEquals("{\"summary\":\"fixture\"}",
+            normalized.at("/choices/0/message/content").asText());
+    }
+
     private AiProviderServiceImpl provider(String baseUrl,
         String key,
+        String protocol,
         List<HttpRequest> requests,
         List<String> responses) {
         AiProviderDo provider = new AiProviderDo();
         provider.setBaseUrl(baseUrl);
+        provider.setProtocol(protocol);
         provider.setEnabled(true);
         provider.setModel("example/model");
         provider.setTimeoutSeconds(3);
@@ -144,7 +211,7 @@ class AiProviderServiceImplTest {
         AiProviderMapper mapper = AiProviderMapper.class.cast(Proxy.newProxyInstance(AiProviderMapper.class.getClassLoader(),
                 new Class<?>[] { AiProviderMapper.class },
                 (proxy, method, arguments) -> {
-                    assertEquals("selectById", method.getName());
+                    assertEquals("findProvider", method.getName());
                     assertEquals("fixture", arguments[0]);
                     return provider;
                 }));

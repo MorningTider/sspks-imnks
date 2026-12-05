@@ -9,4 +9,5 @@ public record AiProviderDto(String name,
     int timeoutSeconds,
     boolean enabled,
     boolean credentialConfigured,
-    boolean publicModelCatalog) {}
+    boolean publicModelCatalog,
+    String protocol) {}

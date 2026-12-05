@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.ai.component.AiRecipePricing;
 import com.morningtider.spk.ai.component.AiRecipePricing.DailyBudget;
+import com.morningtider.spk.ai.component.AnthropicMessages;
 import com.morningtider.spk.ai.component.ModelListBodySubscriber;
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
 import com.morningtider.spk.ai.dto.AiProviderDto;
@@ -50,14 +51,16 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.security.crypto.encrypt.Encryptors;
 import org.springframework.security.crypto.encrypt.TextEncryptor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 通过 OpenAI 兼容的模型列表接口验证服务。
+ * 验证模型服务并按其配置协议调用生成接口。
  */
 @Service
 public class AiProviderServiceImpl implements AiProviderService {
 
+    private static final String OPENAI_COMPATIBLE = "OPENAI_COMPATIBLE";
     private static final Set<String> OPENROUTER_HOSTS = Set.of("openrouter.ai",
         "eu.openrouter.ai",
         "us.openrouter.ai");
@@ -98,7 +101,8 @@ public class AiProviderServiceImpl implements AiProviderService {
         URI base = parseBaseUrl(provider.getBaseUrl());
         String model = provider.getModel();
         Duration timeout = Duration.ofSeconds(provider.getTimeoutSeconds());
-        boolean openRouter = isOpenRouter(base);
+        boolean anthropic = isAnthropic(provider);
+        boolean openRouter = !anthropic && isOpenRouter(base);
         String encryptedKey = provider.getEncryptedKey();
         if (!openRouter && encryptedKey == null) {
             throw new AiException(AiErrorCode.AI_CREDENTIAL_MISSING);
@@ -106,6 +110,9 @@ public class AiProviderServiceImpl implements AiProviderService {
         String key = encryptedKey == null ? null : decrypt(encryptedKey);
         String catalog = base.toASCIIString().replaceAll("/+$", "") + "/models";
         try {
+            if (anthropic) {
+                return checkAnthropicModel(catalog, model, key, timeout);
+            }
             if (openRouter) {
                 return checkOpenRouterCatalog(catalog, model, key, timeout);
             }
@@ -118,6 +125,39 @@ public class AiProviderServiceImpl implements AiProviderService {
         } catch (IOException exception) {
             throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
         }
+    }
+
+    private AiConnectivityDto checkAnthropicModel(String catalog,
+        String model,
+        String key,
+        Duration timeout) throws IOException {
+        URI uri = URI.create(catalog +
+                "/" +
+                URLEncoder.encode(model, StandardCharsets.UTF_8).replace("+",
+                    "%20"));
+        HttpRequest request = HttpRequest.newBuilder(uri)
+            .timeout(timeout)
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer " + key)
+            .header("anthropic-version", AnthropicMessages.API_VERSION)
+            .GET()
+            .build();
+        HttpResponse<byte[]> response = awaitResponse(exchange(request),
+            timeout);
+        if (response.statusCode() == 404) {
+            return new AiConnectivityDto(model, false);
+        }
+        if (response.statusCode() != 200 ||
+            response.body().length > ModelListBodySubscriber.MAX_BYTES) {
+            throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
+        }
+        JsonNode body = objectMapper.readTree(response.body());
+        if (body == null ||
+            !"model".equals(body.path("type").asText()) ||
+            body.path("id").asText().isBlank()) {
+            throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
+        }
+        return new AiConnectivityDto(model, true);
     }
 
     private AiConnectivityDto checkOpenRouterCatalog(String catalog,
@@ -520,26 +560,38 @@ public class AiProviderServiceImpl implements AiProviderService {
         ObjectNode payload,
         AiErrorCode errorCode) {
         URI base = parseBaseUrl(provider.getBaseUrl());
-        if (isOpenRouter(base) &&
+        boolean anthropic = isAnthropic(provider);
+        if (!anthropic &&
+            isOpenRouter(base) &&
             (payload.has("response_format") || payload.has("tools"))) {
             payload.putObject("provider").put("require_parameters", true);
         }
         Duration timeout = Duration.ofSeconds(provider.getTimeoutSeconds());
-        HttpRequest request = HttpRequest.newBuilder(URI.create(base.toASCIIString().replaceAll("/+$", "") + "/chat/completions"))
+        String path = anthropic ? "/messages" : "/chat/completions";
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(base.toASCIIString().replaceAll("/+$", "") + path))
             .timeout(timeout)
             .header("Authorization",
                 "Bearer " + decrypt(provider.getEncryptedKey()))
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(payload.toString()))
-            .build();
+            .header("Content-Type", "application/json");
+        if (anthropic) {
+            request.header("anthropic-version", AnthropicMessages.API_VERSION);
+            payload = AnthropicMessages.request(objectMapper,
+                payload,
+                errorCode);
+        }
         try {
-            HttpResponse<byte[]> response = awaitResponse(exchange(request),
+            HttpResponse<byte[]> response = awaitResponse(exchange(request
+                        .POST(HttpRequest.BodyPublishers.ofString(payload.toString()))
+                        .build()),
                 timeout);
             if (response.statusCode() != 200 ||
                 response.body().length > ModelListBodySubscriber.MAX_BYTES) {
                 throw new AiException(errorCode);
             }
             JsonNode body = objectMapper.readTree(response.body());
+            if (anthropic) {
+                return AnthropicMessages.response(objectMapper, body);
+            }
             return body == null ? objectMapper.missingNode() : body;
         } catch (IOException exception) {
             throw new AiException(errorCode);
@@ -582,7 +634,7 @@ public class AiProviderServiceImpl implements AiProviderService {
         if (name == null || name.isBlank()) {
             throw new AiException(AiErrorCode.AI_PROVIDER_NOT_FOUND);
         }
-        AiProviderDo provider = aiProviderMapper.selectById(name);
+        AiProviderDo provider = aiProviderMapper.findProvider(name);
         if (provider == null) {
             throw new AiException(AiErrorCode.AI_PROVIDER_NOT_FOUND);
         }
@@ -639,13 +691,14 @@ public class AiProviderServiceImpl implements AiProviderService {
     @Override
     public List<AiProviderDto> list() {
         return aiProviderMapper
-            .selectList(Wrappers.lambdaQuery(AiProviderDo.class).orderByAsc(AiProviderDo::getName))
+            .findProviders()
             .stream()
             .map(this::toDto)
             .toList();
     }
 
     @Override
+    @Transactional
     public AiProviderDto save(String name, AiProviderSettingsDto settings) {
         URI base = parseBaseUrl(settings.baseUrl());
         String model = settings.model();
@@ -664,16 +717,26 @@ public class AiProviderServiceImpl implements AiProviderService {
             throw new AiException(AiErrorCode.AI_PROVIDER_CONFIG);
         }
         String url = base.toASCIIString().replaceAll("/+$", "");
-        AiProviderDo previous = aiProviderMapper.selectById(name);
+        AiProviderDo previous = aiProviderMapper.findProvider(name);
+        String protocol =
+            settings.protocol() == null
+                ? protocol(previous)
+                : settings.protocol();
+        if (!OPENAI_COMPATIBLE.equals(protocol) &&
+            !AnthropicMessages.PROTOCOL.equals(protocol)) {
+            throw new AiException(AiErrorCode.AI_PROVIDER_CONFIG);
+        }
         if (previous != null &&
             previous.getEncryptedKey() != null &&
             key == null &&
-            !url.equals(previous.getBaseUrl())) {
+            (!url.equals(previous.getBaseUrl()) ||
+                !protocol.equals(protocol(previous)))) {
             throw new AiException(AiErrorCode.AI_ENDPOINT_CHANGED);
         }
         AiProviderDo provider = new AiProviderDo();
         provider.setName(name);
         provider.setBaseUrl(url);
+        provider.setProtocol(protocol);
         provider.setModel(model);
         provider.setTimeoutSeconds(timeout);
         provider.setEnabled(settings.enabled());
@@ -687,6 +750,7 @@ public class AiProviderServiceImpl implements AiProviderService {
         } else {
             updateProvider(previous, provider);
         }
+        aiProviderMapper.saveProtocol(name, protocol);
         return toDto(provider);
     }
 
@@ -749,7 +813,19 @@ public class AiProviderServiceImpl implements AiProviderService {
             provider.getTimeoutSeconds(),
             provider.getEnabled(),
             provider.getEncryptedKey() != null,
-            isOpenRouter(parseBaseUrl(provider.getBaseUrl())));
+            !isAnthropic(provider) &&
+                isOpenRouter(parseBaseUrl(provider.getBaseUrl())),
+            protocol(provider));
+    }
+
+    private boolean isAnthropic(AiProviderDo provider) {
+        return AnthropicMessages.PROTOCOL.equals(protocol(provider));
+    }
+
+    private String protocol(AiProviderDo provider) {
+        return provider == null || provider.getProtocol() == null
+            ? OPENAI_COMPATIBLE
+            : provider.getProtocol();
     }
 
     private String decrypt(String encryptedKey) {

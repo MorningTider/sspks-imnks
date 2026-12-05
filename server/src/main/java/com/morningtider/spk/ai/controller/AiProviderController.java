@@ -86,7 +86,7 @@ public class AiProviderController {
     public Result<AiProviderVo> save(@PathVariable String name
             , @RequestBody AiProviderRequest request) {
         AiProviderSettingsDto settings = new AiProviderSettingsDto(request.baseUrl(),
-            request.model(), request.timeoutSeconds(), request.enabled(), request.apiKey());
+            request.model(), request.timeoutSeconds(), request.enabled(), request.apiKey(), request.protocol());
         return ResultUtils.success(AiProviderVo.from(aiProviderService.save(name, settings)));
     }
 }

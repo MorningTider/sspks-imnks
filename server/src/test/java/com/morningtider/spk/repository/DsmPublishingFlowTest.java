@@ -4298,7 +4298,8 @@ class DsmPublishingFlowTest {
                 "fixture-model",
                 1,
                 true,
-                "synthetic-key"));
+                "synthetic-key",
+                null));
         try {
             jdbcTemplate.update("""
                 INSERT INTO spk_ai_recipe_calls
@@ -4331,6 +4332,7 @@ class DsmPublishingFlowTest {
                     "unrated-model",
                     1,
                     true,
+                    null,
                     null));
             AiException unrated = assertThrows(AiException.class, () ->
                 aiProviderService.suggestRecipe(project,
@@ -4368,6 +4370,7 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data[0].name").value("Test Provider"))
             .andExpect(jsonPath("$.data[0].model").value("fixture-model"))
             .andExpect(jsonPath("$.data[0].credentialConfigured").value(false))
+            .andExpect(jsonPath("$.data[0].protocol").value("OPENAI_COMPATIBLE"))
             .andExpect(jsonPath("$.data[0].apiKeyEnv").doesNotExist());
         Cookie token = csrfCookie();
         mvc.perform(post(path + "/{name}/check", "Test Provider")
@@ -4422,6 +4425,64 @@ class DsmPublishingFlowTest {
                 .header("X-XSRF-TOKEN", credentialToken.getValue()))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0050006"));
+    }
+
+    @Test
+    void persistsAiProtocolAndRequiresAKeyWhenSwitchingProtocols() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String endpoint = "/api/admin/ai/providers/{name}";
+        String name = "Z Anthropic Fixture";
+        ObjectNode settings = objectMapper
+            .createObjectNode()
+            .put("baseUrl", "https://models.example/v1")
+            .put("model", "fixture-model")
+            .put("timeoutSeconds", 10)
+            .put("enabled", true)
+            .put("apiKey", "synthetic-fixture")
+            .put("protocol", "ANTHROPIC_MESSAGES");
+        try {
+            mvc.perform(put(endpoint, name)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(settings.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.protocol").value("ANTHROPIC_MESSAGES"))
+                .andExpect(jsonPath("$.data.apiKey").doesNotExist());
+            assertEquals("ANTHROPIC_MESSAGES",
+                aiProviderMapper.findProvider(name).getProtocol());
+            String ciphertext = aiProviderMapper
+                .findProvider(name)
+                .getEncryptedKey();
+            settings.remove("apiKey");
+            settings.remove("protocol");
+            settings.put("model", "second-model");
+            mvc.perform(put(endpoint, name)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(settings.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.protocol").value("ANTHROPIC_MESSAGES"));
+            assertEquals(ciphertext,
+                aiProviderMapper.findProvider(name).getEncryptedKey());
+            settings.put("protocol", "OPENAI_COMPATIBLE");
+            mvc.perform(put(endpoint, name)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(settings.toString()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0050007"));
+            assertEquals("ANTHROPIC_MESSAGES",
+                aiProviderMapper.findProvider(name).getProtocol());
+        } finally {
+            aiProviderMapper.deleteById(name);
+        }
     }
 
     @Test

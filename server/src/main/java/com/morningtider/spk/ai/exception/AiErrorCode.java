@@ -25,7 +25,7 @@ public enum AiErrorCode implements ServiceCode {
     AI_PROVIDER_DISABLED("0050006", HttpStatus.CONFLICT, "AI 服务已停用"),
     AI_ENDPOINT_CHANGED("0050007",
         HttpStatus.BAD_REQUEST,
-        "修改服务地址时，请同时填写新地址的 API Key"),
+        "修改服务地址或协议时，请同时填写对应的 API Key"),
     AI_CONFIG_CONFLICT("0050008",
         HttpStatus.CONFLICT,
         "AI 服务配置已变化，请刷新后重试"),

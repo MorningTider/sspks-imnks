@@ -1,5 +1,7 @@
 import { request } from "./request";
 
+export type AiProviderProtocol = "OPENAI_COMPATIBLE" | "ANTHROPIC_MESSAGES";
+
 export interface AiProvider {
     name: string;
     baseUrl: string;
@@ -8,11 +10,12 @@ export interface AiProvider {
     enabled: boolean;
     credentialConfigured: boolean;
     publicModelCatalog?: boolean;
+    protocol: AiProviderProtocol;
 }
 
 export type AiProviderSettings = Pick<
     AiProvider,
-    "baseUrl" | "model" | "timeoutSeconds" | "enabled"
+    "baseUrl" | "model" | "timeoutSeconds" | "enabled" | "protocol"
 > & { apiKey?: string };
 
 interface ModelAvailability {

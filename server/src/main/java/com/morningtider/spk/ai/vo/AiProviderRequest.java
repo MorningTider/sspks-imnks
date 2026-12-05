@@ -9,7 +9,8 @@ public record AiProviderRequest(String baseUrl,
     String model,
     Integer timeoutSeconds,
     Boolean enabled,
-    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) String apiKey) {
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY) String apiKey,
+    String protocol) {
     @Override
     public String toString() {
         return "AiProviderRequest";

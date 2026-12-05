@@ -199,7 +199,7 @@
 ## 阶段四：智能适配
 
 - [x] 管理员可配置 OpenAI 兼容服务的 HTTPS 地址、模型及超时，API Key 加密存入 SQLite，管理接口不返回密钥。
-- [ ] 配置并选择 OpenAI 兼容协议之外的 AI 接口类型。
+- [x] AI 配置可选择 Anthropic Messages 协议并保存到 SQLite。测试覆盖模型别名解析、原生 JSON 与工具请求、截断响应、用量转换，以及更换协议时的凭证校验。 [配置说明](operations.md#ai-服务部署配置)
 - [x] 管理台可配置 DeepSeek、OpenRouter 或自定义 HTTPS 服务，使用 OpenAI 兼容协议，模型和凭证各自配置。 [配置说明](operations.md#ai-服务部署配置) · [接口验收](delivery-plan.md#openrouter-公开模型目录验收)
 - [ ] 使用已配置的 OpenRouter 凭证完成真实生成请求和响应校验。
 - [x] OpenRouter 官方地址支持按模型分页查询目录。可在未保存密钥时确认公开模型存在，并对 JSON 与工具调用请求启用参数兼容路由。自定义兼容地址沿用原请求协议。

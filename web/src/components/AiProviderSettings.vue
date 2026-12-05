@@ -7,6 +7,7 @@ import {
     listAiProviders,
     saveAiProvider,
     type AiProvider,
+    type AiProviderProtocol,
     type AiProviderSettings,
 } from "../api/aiProviders";
 import AdminFormDialog from "./AdminFormDialog.vue";
@@ -24,14 +25,34 @@ const busy = ref(false);
 const error = ref("");
 const notice = ref("");
 
-const providerPresets = {
-    DeepSeek: "https://api.deepseek.com",
-    OpenRouter: "https://openrouter.ai/api/v1",
+const protocols: Record<AiProviderProtocol, string> = {
+    OPENAI_COMPATIBLE: "OpenAI 兼容",
+    ANTHROPIC_MESSAGES: "Anthropic Messages",
 };
 
+const providerPresets = {
+    DeepSeek: {
+        baseUrl: "https://api.deepseek.com",
+        protocol: "OPENAI_COMPATIBLE",
+    },
+    OpenRouter: {
+        baseUrl: "https://openrouter.ai/api/v1",
+        protocol: "OPENAI_COMPATIBLE",
+    },
+    Anthropic: {
+        baseUrl: "https://api.anthropic.com/v1",
+        protocol: "ANTHROPIC_MESSAGES",
+    },
+} as const;
+
 function applyPreset(name: keyof typeof providerPresets) {
-    if (form.value.baseUrl !== providerPresets[name]) {
-        form.value.baseUrl = providerPresets[name];
+    const preset = providerPresets[name];
+    if (
+        form.value.baseUrl !== preset.baseUrl ||
+        form.value.protocol !== preset.protocol
+    ) {
+        form.value.baseUrl = preset.baseUrl;
+        form.value.protocol = preset.protocol;
         form.value.apiKey = "";
     }
     form.value.name ||= name;
@@ -41,6 +62,7 @@ function newForm(): ProviderForm {
     return {
         name: "",
         baseUrl: "",
+        protocol: "OPENAI_COMPATIBLE",
         model: "",
         timeoutSeconds: 10,
         enabled: true,
@@ -62,6 +84,7 @@ function edit(provider: AiProvider) {
     form.value = {
         name: provider.name,
         baseUrl: provider.baseUrl,
+        protocol: provider.protocol ?? "OPENAI_COMPATIBLE",
         model: provider.model,
         timeoutSeconds: provider.timeoutSeconds,
         enabled: provider.enabled,
@@ -91,8 +114,15 @@ async function refresh() {
 
 function save() {
     return run(async () => {
-        const { name, baseUrl, model, timeoutSeconds, enabled, apiKey } =
-            form.value;
+        const {
+            name,
+            baseUrl,
+            model,
+            timeoutSeconds,
+            enabled,
+            apiKey,
+            protocol,
+        } = form.value;
         if (
             !editing.value &&
             providers.value.some((provider) => provider.name === name)
@@ -104,6 +134,7 @@ function save() {
             model,
             timeoutSeconds,
             enabled,
+            protocol,
             apiKey: apiKey || undefined,
         });
         form.value.apiKey = "";
@@ -124,6 +155,12 @@ function check(provider: AiProvider) {
     return run(async () => {
         const result = await checkAiProvider(provider.name);
         if (!result) throw new Error("未收到模型检查结果。");
+        if (provider.protocol === "ANTHROPIC_MESSAGES") {
+            notice.value = result.available
+                ? `已验证模型 ${result.model}。`
+                : `未找到模型 ${result.model}。`;
+            return;
+        }
         notice.value = result.available
             ? `${provider.name} 的模型目录中已找到 ${result.model}。`
             : `${provider.name} 已连接，列表中未找到模型 ${result.model}。`;
@@ -177,6 +214,7 @@ onMounted(() => run(refresh));
                 <thead>
                     <tr>
                         <th>名称</th>
+                        <th>协议</th>
                         <th>模型</th>
                         <th>状态</th>
                         <th>操作</th>
@@ -186,6 +224,13 @@ onMounted(() => run(refresh));
                     <tr v-for="provider in providers" :key="provider.name">
                         <td data-label="名称">
                             <strong>{{ provider.name }}</strong>
+                        </td>
+                        <td data-label="协议">
+                            {{
+                                protocols[
+                                    provider.protocol ?? "OPENAI_COMPATIBLE"
+                                ]
+                            }}
                         </td>
                         <td data-label="模型">{{ provider.model }}</td>
                         <td data-label="状态">
@@ -217,7 +262,12 @@ onMounted(() => run(refresh));
                                     "
                                     @click="check(provider)"
                                 >
-                                    检查模型目录
+                                    {{
+                                        provider.protocol ===
+                                        "ANTHROPIC_MESSAGES"
+                                            ? "检查模型"
+                                            : "检查模型目录"
+                                    }}
                                 </button>
                                 <button
                                     type="button"
@@ -262,7 +312,7 @@ onMounted(() => run(refresh));
                 <div
                     v-if="!editing"
                     class="provider-actions"
-                    aria-label="常用兼容服务"
+                    aria-label="常用服务"
                 >
                     <button
                         v-for="(_, name) in providerPresets"
@@ -281,6 +331,18 @@ onMounted(() => run(refresh));
                         maxlength="80"
                         :readonly="editing"
                 /></label>
+                <label>
+                    接口协议
+                    <select v-model="form.protocol" @change="form.apiKey = ''">
+                        <option
+                            v-for="(label, value) in protocols"
+                            :key="value"
+                            :value="value"
+                        >
+                            {{ label }}
+                        </option>
+                    </select>
+                </label>
                 <label
                     >HTTPS 服务地址<input
                         v-model.trim="form.baseUrl"
@@ -309,7 +371,9 @@ onMounted(() => run(refresh));
                         type="password"
                         autocomplete="new-password"
                         maxlength="1024"
-                        :placeholder="editing ? '留空保留现有凭证' : ''"
+                        :placeholder="
+                            editing ? '修改地址或协议时填写新凭证' : ''
+                        "
                 /></label>
                 <label class="enabled"
                     ><input
