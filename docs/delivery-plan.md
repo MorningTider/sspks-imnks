@@ -344,3 +344,10 @@
 | Maven | `0db838f81132807197634ed9595ede0a55dad476` | `51bcb5059d9c1b7abdfa340c133fc75e9969d36eafdc14eed4864a1d59cf3b6c` |
 | npm | `dbacc0a7e44b4b0e9dadba9b0c0e9fb814c66fe8` | `1f0c3963e47529dee8ad0a5188dec1dd762b1b9ae6f75ffe4e0e3c07a9d09c47` |
 | Python | `c0770ef01776e9b2905f4972e39bd9c2a5382614` | `0218df2e20bcb7f63e352bb2a0f527e1ecbdb566e64565f380aab92c80cc6038` |
+
+## 仓库子目录构建入口
+
+- `568d9d25cc81` 从固定提交的 Git 树匹配工作目录及模板。扫描最多读取 2 MiB 树输出，展示最多 24 个目录，达到上限会提示继续人工核对。根目录文件清单和直接依赖仍按原接口返回。候选模型收到目录与模板的结构化映射。
+- 腾讯云隔离实例从私有 HTTPS Git 读取 `f440237008e75cfe55e73ac8a47fb13fa876d94c`，识别 `backend/api` 的 Maven、`frontend` 的 npm 和两个 Python 子目录。各目录独立配对清单和锁文件，跳过指向 POM 的符号链接，过期提交返回 HTTP 409。单项目根目录兼容及目录上限提示通过复验。
+- 经管理员审批和真实 HTTP Worker 构建，任务 `5115ff6d-296d-38f6-b2f0-b94cfa096894` 将前端文件和后端 JAR 分别归档，最后合并成同一个原生 SPK。核对包内前端原文、JAR 编译结果、DSM 7.4-90080 的目录、完整及分段下载。SPK SHA-256 为 `c8064ce6dea6a1742b5b1a92f01741dee3481dd9e6b8b60f445c2f84899b3b21`。
+- 76 项 Maven 测试、Vue 生产构建和格式校验通过，独立 Chrome 验证管理页显示模板及目录。腾讯云正式版发布包 SHA-256 为 `41b317d9b05b49e102ec54dcfc2d3dcddb46482ef5a5354e80b822a4b0586d16`。复核应用与 Worker 定时器、在线前端摘要、后台接口登录限制，以及统一 HTTPS 根地址的 DSM GET 和表单 POST 目录。
