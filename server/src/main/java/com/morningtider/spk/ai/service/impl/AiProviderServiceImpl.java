@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.ai.component.AiRecipePricing;
+import com.morningtider.spk.ai.component.AiRecipePricing.DailyBudget;
 import com.morningtider.spk.ai.component.ModelListBodySubscriber;
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
 import com.morningtider.spk.ai.dto.AiProviderDto;
@@ -34,6 +35,7 @@ import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -45,12 +47,17 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.security.crypto.encrypt.Encryptors;
 import org.springframework.security.crypto.encrypt.TextEncryptor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 通过 OpenAI 兼容的模型列表接口验证服务。
  */
 @Service
 public class AiProviderServiceImpl implements AiProviderService {
+
+    private static final Set<String> BUDGET_REJECTIONS = Set.of(AiErrorCode.AI_RECIPE_BUDGET_EXHAUSTED.getCode(),
+        AiErrorCode.AI_RECIPE_FEE_LIMIT_REACHED.getCode(),
+        AiErrorCode.AI_RECIPE_FEE_UNAVAILABLE.getCode());
 
     private final HttpClient client = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(5))
@@ -68,6 +75,9 @@ public class AiProviderServiceImpl implements AiProviderService {
 
     @Resource
     private AiRecipePricing recipePricing;
+
+    @Resource
+    private TransactionTemplate transactionTemplate;
 
     @Value("${SPK_AI_MASTER_KEY:}")
     private String masterKey;
@@ -182,7 +192,7 @@ public class AiProviderServiceImpl implements AiProviderService {
                     policy.maxOutputTokens(),
                     policy.dailyCalls());
             } catch (AiException exception) {
-                if (AiErrorCode.AI_RECIPE_BUDGET_EXHAUSTED.getCode().equals(exception.getErrorCode())) {
+                if (BUDGET_REJECTIONS.contains(exception.getErrorCode())) {
                     throw exception;
                 }
                 lastFailure = exception;
@@ -270,9 +280,8 @@ public class AiProviderServiceImpl implements AiProviderService {
         payload.putObject("response_format").put("type", "json_object");
         AiErrorCode invalid = AiErrorCode.AI_RECIPE_SUGGESTION_INVALID;
         long startedAt = System.currentTimeMillis();
-        long dayMillis = TimeUnit.DAYS.toMillis(1);
         String callId = UUID.randomUUID().toString();
-        int reserved = recipeCallMapper.reserve(project,
+        reserveCall(project,
             new AiRecipeCallDto(callId,
                 analysis.commitSha(),
                 provider.getName(),
@@ -283,11 +292,7 @@ public class AiProviderServiceImpl implements AiProviderService {
                 null,
                 null,
                 null),
-            Math.floorDiv(startedAt, dayMillis) * dayMillis,
             dailyCalls);
-        if (reserved != 1) {
-            throw new AiException(AiErrorCode.AI_RECIPE_BUDGET_EXHAUSTED);
-        }
         long started = System.nanoTime();
         JsonNode usage = objectMapper.missingNode();
         String status = "FAILED";
@@ -317,6 +322,37 @@ public class AiProviderServiceImpl implements AiProviderService {
                     errorCode,
                     tokenCount(usage, "prompt_tokens"),
                     tokenCount(usage, "completion_tokens")));
+        }
+    }
+
+    private void reserveCall(String project,
+        AiRecipeCallDto call,
+        Integer dailyCalls) {
+        long dayMillis = TimeUnit.DAYS.toMillis(1);
+        long dayStart = Math.floorDiv(call.startedAt(), dayMillis) * dayMillis;
+        DailyBudget feeBudget = recipePricing.dailyBudget(project);
+        if (feeBudget == null) {
+            reserveWithinCallLimit(project, call, dailyCalls, dayStart);
+            return;
+        }
+        transactionTemplate.executeWithoutResult(transaction -> {
+            // 先写入预留记录，再检查同一事务内的统计，避免并发请求绕过费用阈值。
+            reserveWithinCallLimit(project, call, dailyCalls, dayStart);
+            recipePricing.checkDailyBudget(feeBudget,
+                call,
+                recipeCallMapper.earlierCalls(project,
+                    dayStart,
+                    dayStart + dayMillis,
+                    call.id()));
+        });
+    }
+
+    private void reserveWithinCallLimit(String project,
+        AiRecipeCallDto call,
+        Integer dailyCalls,
+        long dayStart) {
+        if (recipeCallMapper.reserve(project, call, dayStart, dailyCalls) != 1) {
+            throw new AiException(AiErrorCode.AI_RECIPE_BUDGET_EXHAUSTED);
         }
     }
 

@@ -26,7 +26,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.jayway.jsonpath.JsonPath;
+import com.morningtider.spk.ai.dto.AiProviderSettingsDto;
 import com.morningtider.spk.ai.entity.AiProviderDo;
+import com.morningtider.spk.ai.exception.AiException;
 import com.morningtider.spk.ai.mapper.AiProviderMapper;
 import com.morningtider.spk.ai.service.impl.AiProviderServiceImpl;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
@@ -54,6 +56,7 @@ import com.morningtider.spk.source.service.ExternalCatalogService;
 import com.morningtider.spk.source.service.ExternalImportService;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
@@ -81,6 +84,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -133,6 +137,7 @@ import org.springframework.web.client.RestClient;
             "\"inputPerMillion\":0.8,\"outputPerMillion\":1.6}," +
             "{\"provider\":\"Free fixture\",\"model\":\"fixture-model\",\"currency\":\"USD\"," +
             "\"inputPerMillion\":0,\"outputPerMillion\":0}]",
+        "SPK_AI_RECIPE_DAILY_BUDGETS=[{\"projectId\":\"fee-budget-fixture\",\"currency\":\"CNY\",\"amount\":0.0012}]",
         "platform.repository-base-url=https://spk.example",
         "platform.private-package-ids=bookorbit-native",
         "platform.upstream.check-cron=-",
@@ -3722,6 +3727,82 @@ class DsmPublishingFlowTest {
         } finally {
             jdbcTemplate.update("DELETE FROM spk_ai_recipe_calls WHERE project_id = ?",
                 project);
+        }
+    }
+
+    @Test
+    void rejectsReachedOrUnverifiableFeeBudgetsBeforeSavingANewCall() {
+        String project = "fee-budget-fixture";
+        String provider = "Rated fixture";
+        String commit = "5".repeat(40);
+        UpstreamAnalysisDto analysis = new UpstreamAnalysisDto(commit,
+            List.of(),
+            List.of(),
+            List.of(),
+            false,
+            List.of(),
+            List.of(),
+            false,
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of());
+        long dayStart = Instant.now()
+            .truncatedTo(ChronoUnit.DAYS)
+            .toEpochMilli();
+        aiProviderService.save(provider,
+            new AiProviderSettingsDto("https://models.example",
+                "fixture-model",
+                1,
+                true,
+                "synthetic-key"));
+        try {
+            jdbcTemplate.update("""
+                INSERT INTO spk_ai_recipe_calls
+                    (id, project_id, commit_sha, provider, model, started_at, elapsed_millis,
+                    status, prompt_tokens, completion_tokens)
+                VALUES ('fee-fixture', ?, ?, ?, 'fixture-model', ?, 1, 'FAILED', 1000, 250)
+                """,
+                project,
+                commit,
+                provider,
+                dayStart);
+            AiException limit = assertThrows(AiException.class, () ->
+                aiProviderService.suggestRecipe(project,
+                    provider,
+                    analysis,
+                    null));
+            assertEquals("0050020", limit.getErrorCode());
+            jdbcTemplate.update("UPDATE spk_ai_recipe_calls SET status='RUNNING', completion_tokens=NULL WHERE id='fee-fixture'");
+            AiException pending = assertThrows(AiException.class, () ->
+                aiProviderService.suggestRecipe(project,
+                    provider,
+                    analysis,
+                    null));
+            assertEquals("0050021", pending.getErrorCode());
+
+            jdbcTemplate.update("UPDATE spk_ai_recipe_calls SET started_at=? WHERE id='fee-fixture'",
+                dayStart - 1);
+            aiProviderService.save(provider,
+                new AiProviderSettingsDto("https://models.example",
+                    "unrated-model",
+                    1,
+                    true,
+                    null));
+            AiException unrated = assertThrows(AiException.class, () ->
+                aiProviderService.suggestRecipe(project,
+                    provider,
+                    analysis,
+                    null));
+            assertEquals("0050021", unrated.getErrorCode());
+            assertEquals(1,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_ai_recipe_calls WHERE project_id=?",
+                    Integer.class,
+                    project));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_ai_recipe_calls WHERE project_id=?",
+                project);
+            aiProviderMapper.deleteById(provider);
         }
     }
 

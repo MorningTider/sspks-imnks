@@ -38,4 +38,11 @@
         FROM spk_ai_recipe_calls WHERE project_id = #{project}
         ORDER BY started_at DESC, id DESC LIMIT 50
     </select>
+    <select id="earlierCalls" resultType="com.morningtider.spk.ai.dto.AiRecipeCallDto">
+        SELECT id, commit_sha, provider, model, started_at, elapsed_millis, status,
+            error_code, prompt_tokens, completion_tokens
+        FROM spk_ai_recipe_calls
+        WHERE project_id = #{project} AND started_at &gt;= #{dayStart}
+            AND started_at &lt; #{dayEnd} AND id &lt;&gt; #{current}
+    </select>
 </mapper>

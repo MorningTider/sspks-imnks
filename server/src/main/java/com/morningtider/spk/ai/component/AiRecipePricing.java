@@ -29,13 +29,22 @@ public class AiRecipePricing {
     @Value("${SPK_AI_RECIPE_RATES:[]}")
     private String configuredRates;
 
+    @Value("${SPK_AI_RECIPE_DAILY_BUDGETS:[]}")
+    private String configuredDailyBudgets;
+
     private Map<Key, Rate> rates = Map.of();
+    private Map<String, DailyBudget> dailyBudgets = Map.of();
 
     /**
-     * 校验部署提供的费率，确保同一服务和模型只有一条配置。
+     * 校验部署提供的费率和项目每日费用阈值。
      */
     @PostConstruct
     public void load() {
+        rates = loadRates();
+        dailyBudgets = loadDailyBudgets();
+    }
+
+    private Map<Key, Rate> loadRates() {
         try {
             List<Rate> entries = objectMapper
                 .readerForListOf(Rate.class)
@@ -62,10 +71,79 @@ public class AiRecipePricing {
                     throw new AiException(AiErrorCode.AI_RECIPE_RATES_INVALID);
                 }
             }
-            rates = Map.copyOf(parsed);
+            return Map.copyOf(parsed);
         } catch (JsonProcessingException | IllegalArgumentException exception) {
             throw new AiException(AiErrorCode.AI_RECIPE_RATES_INVALID,
                 exception);
+        }
+    }
+
+    private Map<String, DailyBudget> loadDailyBudgets() {
+        try {
+            List<DailyBudget> entries = objectMapper
+                .readerForListOf(DailyBudget.class)
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .readValue(configuredDailyBudgets);
+            if (entries == null) {
+                throw new AiException(AiErrorCode.AI_RECIPE_FEE_BUDGET_INVALID);
+            }
+            Map<String, DailyBudget> parsed = new HashMap<>();
+            for (DailyBudget entry : entries) {
+                if (entry == null ||
+                    entry.projectId() == null ||
+                    !entry.projectId().matches("[A-Za-z0-9_.-]{1,128}") ||
+                    entry.currency() == null ||
+                    !validPrice(entry.amount()) ||
+                    entry.amount().signum() == 0) {
+                    throw new AiException(AiErrorCode.AI_RECIPE_FEE_BUDGET_INVALID);
+                }
+                Currency.getInstance(entry.currency());
+                if (parsed.putIfAbsent(entry.projectId(), entry) != null) {
+                    throw new AiException(AiErrorCode.AI_RECIPE_FEE_BUDGET_INVALID);
+                }
+            }
+            return Map.copyOf(parsed);
+        } catch (JsonProcessingException | IllegalArgumentException exception) {
+            throw new AiException(AiErrorCode.AI_RECIPE_FEE_BUDGET_INVALID,
+                exception);
+        }
+    }
+
+    /**
+     * 读取项目配置的每日估算费用阈值。
+     *
+     * @param project 项目标识
+     * @return 项目配置，未启用费用阈值时为空
+     */
+    public DailyBudget dailyBudget(String project) {
+        return dailyBudgets.get(project);
+    }
+
+    /**
+     * 检查已记录用量和当前模型单价，决定是否可以发起下一次调用。
+     *
+     * @param budget 项目费用阈值与币种
+     * @param next 本次准备调用的模型
+     * @param previous UTC 当日此前发起的调用
+     * @throws AiException 当日费用已达阈值或无法核算
+     */
+    public void checkDailyBudget(DailyBudget budget,
+        AiRecipeCallDto next,
+        List<AiRecipeCallDto> previous) {
+        Rate nextRate = rates.get(new Key(next.provider(), next.model()));
+        if (nextRate == null || !budget.currency().equals(nextRate.currency())) {
+            throw new AiException(AiErrorCode.AI_RECIPE_FEE_UNAVAILABLE);
+        }
+        BigDecimal total = BigDecimal.ZERO;
+        for (AiRecipeCallDto call : previous) {
+            Estimate cost = estimate(call);
+            if (cost == null || !budget.currency().equals(cost.currency())) {
+                throw new AiException(AiErrorCode.AI_RECIPE_FEE_UNAVAILABLE);
+            }
+            total = total.add(new BigDecimal(cost.amount()));
+        }
+        if (total.compareTo(budget.amount()) >= 0) {
+            throw new AiException(AiErrorCode.AI_RECIPE_FEE_LIMIT_REACHED);
         }
     }
 
@@ -111,4 +189,11 @@ public class AiRecipePricing {
         String currency,
         BigDecimal inputPerMillion,
         BigDecimal outputPerMillion) {}
+
+    /**
+     * 按 UTC 日结算的项目费用阈值。
+     */
+    public record DailyBudget(String projectId,
+        String currency,
+        BigDecimal amount) {}
 }

@@ -64,4 +64,18 @@ public interface AiRecipeCallMapper {
      * @return 从近到远的至多五十条调用
      */
     List<AiRecipeCallDto> recent(@Param("project") String project);
+
+    /**
+     * 读取同一项目 UTC 当日已写入的其他调用，供费用阈值检查。
+     *
+     * @param project 项目标识
+     * @param dayStart UTC 当日开始时间
+     * @param dayEnd UTC 次日开始时间
+     * @param current 本次调用标识
+     * @return 当日其他调用及用量
+     */
+    List<AiRecipeCallDto> earlierCalls(@Param("project") String project,
+        @Param("dayStart") long dayStart,
+        @Param("dayEnd") long dayEnd,
+        @Param("current") String current);
 }

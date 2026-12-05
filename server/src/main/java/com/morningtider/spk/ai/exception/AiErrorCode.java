@@ -58,7 +58,16 @@ public enum AiErrorCode implements ServiceCode {
         "无法继续生成修复建议，请转人工检查任务状态与修复次数"),
     AI_RECIPE_RATES_INVALID("0050018",
         HttpStatus.SERVICE_UNAVAILABLE,
-        "AI 费用单价配置无效");
+        "AI 费用单价配置无效"),
+    AI_RECIPE_FEE_BUDGET_INVALID("0050019",
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "AI 每日费用阈值配置无效"),
+    AI_RECIPE_FEE_LIMIT_REACHED("0050020",
+        HttpStatus.TOO_MANY_REQUESTS,
+        "项目当日 AI 估算费用已达到上限"),
+    AI_RECIPE_FEE_UNAVAILABLE("0050021",
+        HttpStatus.TOO_MANY_REQUESTS,
+        "当前模型费率或当日调用用量无法核算，项目已暂停模型调用");
 
     private final String code;
     private final HttpStatus status;
