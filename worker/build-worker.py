@@ -359,21 +359,20 @@ def set_build_timeout(environment, deadline):
 def check_pipeline_images(images, environment, workspace, log_stage):
     """Reject a missing stage image before any pipeline command runs."""
     for image in dict.fromkeys(images):
-        command = ["docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image]
         try:
-            result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=10)
+            inspected = inspect_cached_image(image, environment=environment, timeout=10)
         except subprocess.TimeoutExpired:
             reason = "Docker image inspection timed out"
         else:
-            platform = result.stdout.strip()
-            if result.returncode == 0 and platform in ("linux/amd64", "/"):
+            if inspected and inspected[2] == "linux/amd64" and (
+                    not image.startswith("sha256:") or inspected[1] == image):
                 continue
-            reason = "unavailable locally" if result.returncode else f"platform {platform}; expected linux/amd64"
+            reason = "the pinned linux/amd64 image configuration could not be verified locally"
         log_stage("check-image")
         diagnostic = f"Pinned image {image}: {reason}.\n"
         (workspace / "check-image.log").write_text(diagnostic, encoding="utf-8")
         record_build_output(diagnostic.encode())
-        raise subprocess.CalledProcessError(43, command)
+        raise subprocess.CalledProcessError(43, ["docker", "image", "inspect", image])
 
 
 class StepExecutor(Protocol):
@@ -987,14 +986,27 @@ def main():
                         lambda check: report_http_preflight(password, check))
 
 
-def inspect_cached_image(image):
+def inspect_cached_image(image, *, environment=None, timeout=15):
+    """Read the cached image configuration, resolving an index to its amd64 variant."""
+    base = ["docker", "image", "inspect"]
+    fields = ["--format", "{{.Id}} {{.Os}}/{{.Architecture}}", image]
+    evidence_format = r"(sha256:[a-f0-9]{64}) (\w*/\w*)"
     checked = subprocess.run(
-        ["docker", "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", image],
-        capture_output=True, text=True, timeout=15,
+        base + fields, env=environment, capture_output=True, text=True, timeout=timeout,
     )
     if checked.returncode != 0:
         return None
-    return re.fullmatch(r"(sha256:[a-f0-9]{64}) (\w+/\w+)", checked.stdout.strip())
+    inspected = re.fullmatch(evidence_format, checked.stdout.strip())
+    if inspected is None or inspected[2] == "linux/amd64":
+        return inspected
+    selected = subprocess.run(
+        base + ["--platform", "linux/amd64"] + fields,
+        env=environment, capture_output=True, text=True, timeout=timeout,
+    )
+    variant = re.fullmatch(evidence_format, selected.stdout.strip()) if selected.returncode == 0 else None
+    if variant and variant[2] == "linux/amd64":
+        return variant
+    return None if inspected[2] == "/" else inspected
 
 
 def offline_image_root():

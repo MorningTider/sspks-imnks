@@ -48,10 +48,35 @@ class BuildImagePreparationTest(unittest.TestCase):
             )
 
     def test_rejects_other_architecture_before_using_cached_image(self):
-        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
-                [], 0, self.image_id + " linux/arm64", "")) as run:
+        with patch.object(subprocess, "run", side_effect=[
+            subprocess.CompletedProcess([], 0, self.image_id + " linux/arm64", ""),
+            subprocess.CompletedProcess([], 1, "", "platform unavailable"),
+        ]) as run:
             self.assertEqual(worker.prepare_image(self.image), {"failure": "WRONG_PLATFORM"})
-            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_count, 2)
+
+    def test_cached_multi_platform_image_uses_the_amd64_configuration(self):
+        index_id = "sha256:" + "c" * 64
+        with patch.object(subprocess, "run", side_effect=[
+            subprocess.CompletedProcess([], 0, index_id + " /", ""),
+            subprocess.CompletedProcess([], 0, self.image_id + " linux/amd64", ""),
+        ]) as run:
+            self.assertEqual(worker.prepare_image(self.image), {"actualImageId": self.image_id})
+            self.assertEqual(run.call_args.args[0][0:5],
+                             ["docker", "image", "inspect", "--platform", "linux/amd64"])
+
+    def test_index_without_local_amd64_variant_is_pulled_and_verified(self):
+        index = subprocess.CompletedProcess([], 0, "sha256:" + "c" * 64 + " /", "")
+        with patch.object(subprocess, "run", side_effect=[
+            index,
+            subprocess.CompletedProcess([], 1, "", "platform unavailable"),
+            subprocess.CompletedProcess([], 0, "", ""),
+            index,
+            subprocess.CompletedProcess([], 0, self.image_id + " linux/amd64", ""),
+        ]) as run:
+            self.assertEqual(worker.prepare_image(self.image), {"actualImageId": self.image_id})
+            self.assertEqual(run.call_args_list[2].args[0],
+                             ["docker", "pull", "--platform", "linux/amd64", self.image])
 
     def test_registry_failure_does_not_expose_daemon_output(self):
         with patch.object(subprocess, "run", side_effect=[

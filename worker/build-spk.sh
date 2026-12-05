@@ -30,12 +30,27 @@ fi
 
 git -C "$checkout" cat-file -e "$commit^{commit}"
 target_platform=linux/amd64
-if ! image_platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image"); then
-    echo "The pinned build image is unavailable locally." >&2
+
+inspect_build_image() {
+    local reference=$1 details configuration platform
+    local format='{{.Id}} {{.Os}}/{{.Architecture}}'
+    details=$(docker image inspect --format "$format" "$reference") || return 1
+    read -r configuration platform <<< "$details"
+    if [[ "$platform" != "$target_platform" ]]; then
+        details=$(docker image inspect --platform "$target_platform" --format "$format" "$reference" 2>/dev/null) ||
+            return 1
+        read -r configuration platform <<< "$details"
+    fi
+    [[ "$configuration" =~ ^sha256:[0-9a-f]{64}$ && "$platform" == "$target_platform" ]] || return 1
+    printf '%s %s\n' "$configuration" "$platform"
+}
+
+if ! image_details=$(inspect_build_image "$image"); then
+    echo "Cannot verify the local $target_platform variant of the pinned build image." >&2
     exit 43
 fi
-if [[ "$image_platform" != "$target_platform" && "$image_platform" != / ]]; then
-    echo "The selected image is $image_platform; this build requires $target_platform." >&2
+if [[ "$image" == sha256:* && "${image_details%% *}" != "$image" ]]; then
+    echo "A bare image ID must match the build image configuration digest." >&2
     exit 43
 fi
 container_user="$(id -u):$(id -g)"
@@ -179,13 +194,14 @@ container=$(docker create \
 
 if [[ -n ${SPK_WORKER_IMAGE_EVIDENCE:-} ]]; then
     actual_image=$(docker inspect --format '{{.Image}}' "$container")
-    if [[ ! $actual_image =~ ^sha256:[0-9a-f]{64}$ ]]; then
-        echo "Cannot identify the image of the created container." >&2
+    if [[ ! $actual_image =~ ^sha256:[0-9a-f]{64}$ ]] ||
+        ! actual_details=$(inspect_build_image "$actual_image"); then
+        echo "Cannot verify the $target_platform image of the created container." >&2
         exit 43
     fi
-    actual_platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$actual_image")
-    if [[ "$actual_platform" != "$target_platform" && "$actual_platform" != / ]]; then
-        echo "The created container uses image platform $actual_platform." >&2
+    read -r actual_image actual_platform <<< "$actual_details"
+    if [[ "$actual_details" != "$image_details" ]]; then
+        echo "The created container image differs from the pinned build image." >&2
         exit 43
     fi
     (set -o noclobber; printf '%s\n%s\n' "$actual_image" "$actual_platform" > "$SPK_WORKER_IMAGE_EVIDENCE")
