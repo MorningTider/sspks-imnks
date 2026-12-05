@@ -684,3 +684,9 @@
 - 用待部署发布包、独立 SQLite 和 Nginx 同源路由验证 Serve `14.2.8-2` 与 `14.2.8-3`。从各自文件中点续传为 HTTP 206，拼接后的 SHA-256 与原包一致。使用旧 ETag 得到 HTTP 200 和完整原包。统一地址的网页、DSM GET 和表单 POST 均通过，下架新版后重新返回旧版。
 - 腾讯云已部署 `15f58f64dabd`，发布包 SHA-256 为 `1c758b47bd24f9e6affa5482b08f623f71884c20ca5e6871e97d9e59006f3d82`。91 项 Maven 测试通过，正式应用、Worker 定时器及 SQLite 检查通过。现有项目、修订、任务和套件记录计数未变。
 - 从腾讯云正式工作台的管理员入口复验 `14.2.8-3`，匹配和过期的 ETag 分别返回 HTTP 206 和 HTTP 200，两种路径核对 SHA-256 通过。匿名请求该包返回 404，统一入口的 DSM GET 和 POST 均返回 HTTP 200 和空目录。DS920+ 套件中心依然可见已安装的 Serve 静态站点，在线升级待实机验收。
+
+### DSM 从属套件声明复验
+
+- 2026-12-06 在 DS920+ 套件中心查看已安装的 Serve `14.2.8-2`。详情显示已启动、简体中文简介、「打开」按钮和 Node.js v22 从属套件。该按钮的公网目标需要浏览器可达应用端口，之前验证局域网首页返回 HTTP 200。
+- 工作台校验 SPK 摘要后可读取独立的 `conf/PKG_DEPS`，显示文件中的套件和 DSM 版本条件。用包含条件依赖的隔离样包和未改动的 Serve `14.2.8-3` 实物包，在 Chrome 验证两种详情均正确回读。 [群晖 PKG_DEPS 规范](https://help.synology.com/developer-guide/synology_package/pkgdeps.html)
+- 腾讯云已部署 `f2cc2f715d73`，发布包 SHA-256 为 `3a4229693ca2808c6de3dcc81ad7e7b261697a5348fb6ef04d887d96adfc1fd1`。91 项后端测试、格式检查和前端构建通过。正式应用及 Worker 定时器正常，SQLite 完整性和部署前后行数比对通过。公网前端摘要与发布包一致，正式 Serve 草稿回读 Node.js v22 和 HTTP 19128。统一源的 DSM GET 和 POST 均返回 HTTP 200 和空目录。
