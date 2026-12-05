@@ -18,8 +18,10 @@ import com.morningtider.spk.artifact.mapper.SpkArtifactMapper;
 import com.morningtider.spk.artifact.mapper.SpkPackageCategoryMapper;
 import com.morningtider.spk.artifact.mapper.SpkPublicationEventMapper;
 import com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper;
+import com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper.LatestResult;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkArtifactDoService;
+import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
@@ -105,6 +107,9 @@ public class PackageStoreImpl implements PackageStore {
 
     @Value("${platform.private-package-ids:}")
     private String configuredPrivatePackages;
+
+    @Value("${SPK_TARGET_DSM:" + Ds920Compatibility.ACCEPTANCE_FIRMWARE + "}")
+    private String targetFirmware;
 
     private Path storage;
     private Set<String> privatePackages;
@@ -217,13 +222,23 @@ public class PackageStoreImpl implements PackageStore {
                 privateIds,
                 (long) (currentPage - 1) * pageSize,
                 pageSize));
-        return new SpkArtifactPageDto(withSources(items,
-                items.stream().map(SpkArtifactDto::getId).toList()),
+        List<String> ids = items.stream().map(SpkArtifactDto::getId).toList();
+        Map<String, String> latestResults =
+            queue.isEmpty() || ids.isEmpty()
+                ? Map.of()
+                : runtimeChecks
+                      .latestResults(ids, targetFirmware)
+                      .stream()
+                      .collect(Collectors.toMap(LatestResult::artifactId,
+                              LatestResult::result));
+        return new SpkArtifactPageDto(withSources(items, ids),
             total,
             currentPage,
             pageSize,
             reviewing,
-            publishing);
+            publishing,
+            queue.isEmpty() ? null : targetFirmware,
+            latestResults);
     }
 
     @Override

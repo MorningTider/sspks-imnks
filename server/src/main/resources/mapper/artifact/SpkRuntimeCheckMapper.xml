@@ -1,4 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper"/>
+<mapper namespace="com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper">
+    <select id="latestResults" resultType="com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper$LatestResult">
+        SELECT artifact_id AS artifactId, result
+        FROM (
+            SELECT checks.artifact_id, checks.result,
+                   ROW_NUMBER() OVER (PARTITION BY checks.artifact_id ORDER BY checks.rowid DESC) AS latest_order
+            FROM spk_runtime_checks AS checks
+            JOIN spk_artifacts AS artifact ON artifact.id = checks.artifact_id AND artifact.sha256 = checks.sha256
+            WHERE checks.firmware = #{firmware}
+              AND checks.artifact_id IN
+            <foreach collection="ids" item="id" open="(" close=")" separator=",">
+                #{id}
+            </foreach>
+        )
+        WHERE latest_order = 1
+    </select>
+</mapper>

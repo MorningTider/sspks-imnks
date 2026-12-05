@@ -9,6 +9,12 @@ export interface RuntimeCheck {
     checkedAt: string;
 }
 
+export const runtimeResultLabels: Record<RuntimeCheck["result"], string> = {
+    INCOMPLETE: "部分完成",
+    PASSED: "通过",
+    FAILED: "失败",
+};
+
 export function runtimeChecksPath(id: string) {
     return "/api/admin/packages/" + encodeURIComponent(id) + "/runtime-checks";
 }

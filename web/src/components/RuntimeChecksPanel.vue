@@ -4,6 +4,7 @@ import {
     listRuntimeChecks,
     recordRuntimeCheck,
     runtimeChecksPath,
+    runtimeResultLabels,
     type RuntimeCheck,
 } from "../api/runtimeChecks";
 
@@ -12,6 +13,7 @@ const props = defineProps<{
     sha256: string;
     state: string;
 }>();
+const emit = defineEmits<{ recorded: [] }>();
 const records = ref<RuntimeCheck[]>([]);
 const firmware = ref("");
 const result = ref<RuntimeCheck["result"] | "">("");
@@ -19,11 +21,6 @@ const notes = ref("");
 const busy = ref(false);
 const error = ref("");
 const restrictedStates = ["ARCHIVED", "PURGING", "PURGED"];
-const resultLabels: Record<RuntimeCheck["result"], string> = {
-    INCOMPLETE: "部分完成",
-    PASSED: "通过",
-    FAILED: "失败",
-};
 
 onMounted(async () => {
     busy.value = true;
@@ -50,7 +47,10 @@ async function saveCheck() {
             result: result.value,
             notes: notes.value,
         });
-        if (record) records.value = [record, ...records.value].slice(0, 50);
+        if (record) {
+            records.value = [record, ...records.value].slice(0, 50);
+            emit("recorded");
+        }
         result.value = "";
         notes.value = "";
     } catch (failure) {
@@ -71,7 +71,7 @@ async function saveCheck() {
         <p v-if="!records.length && !busy">暂无实机验证记录。</p>
         <ul v-else class="check-list">
             <li v-for="(record, index) in records" :key="index">
-                <strong>{{ resultLabels[record.result] }}</strong>
+                <strong>{{ runtimeResultLabels[record.result] }}</strong>
                 · DSM {{ record.firmware }} · {{ record.actor }} ·
                 <time :datetime="record.checkedAt">{{
                     new Date(record.checkedAt).toLocaleString()
@@ -107,7 +107,7 @@ async function saveCheck() {
                 <select v-model="result" required :disabled="busy">
                     <option disabled value="">选择实际结果</option>
                     <option
-                        v-for="(label, status) in resultLabels"
+                        v-for="(label, status) in runtimeResultLabels"
                         :key="status"
                         :value="status"
                     >

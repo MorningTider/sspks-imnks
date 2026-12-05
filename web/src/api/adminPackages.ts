@@ -1,4 +1,5 @@
 import { request } from "./request";
+import type { RuntimeCheck } from "./runtimeChecks";
 
 const path = "/api/admin/packages";
 
@@ -25,6 +26,8 @@ interface AdminPackagePage {
     pageSize: number;
     awaitingReview: number;
     awaitingPublication: number;
+    runtimeFirmware: string | null;
+    runtimeResults: Partial<Record<string, RuntimeCheck["result"]>>;
 }
 
 export function getAdminPackagePage(page: number, queue: string) {

@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref } from "vue";
 import { request } from "../api/request";
 import { getAdminArtifact, getAdminPackagePage } from "../api/adminPackages";
 import { stateLabel } from "../api/artifactState";
+import { runtimeResultLabels } from "../api/runtimeChecks";
 import PackageVersionDialog from "../components/PackageVersionDialog.vue";
 
 const props = defineProps({
@@ -20,6 +21,8 @@ const total = ref(0);
 const pageSize = ref(25);
 const awaitingReview = ref(0);
 const awaitingPublication = ref(0);
+const runtimeFirmware = ref(null);
+const runtimeResults = ref({});
 const lastPage = computed(() =>
     Math.max(1, Math.ceil(total.value / pageSize.value)),
 );
@@ -46,6 +49,8 @@ async function refresh(requestedPage = page.value) {
     pageSize.value = data.pageSize;
     awaitingReview.value = data.awaitingReview;
     awaitingPublication.value = data.awaitingPublication;
+    runtimeFirmware.value = data.runtimeFirmware;
+    runtimeResults.value = data.runtimeResults ?? {};
 }
 
 async function run(work) {
@@ -196,6 +201,12 @@ function unlist(item) {
                         <th scope="col">入库时间</th>
                         <th scope="col">架构</th>
                         <th scope="col">状态</th>
+                        <th v-if="section === 'reviews'" scope="col">
+                            DS920+ 实机
+                            <small v-if="runtimeFirmware"
+                                >DSM {{ runtimeFirmware }}</small
+                            >
+                        </th>
                         <th scope="col">操作</th>
                     </tr>
                 </thead>
@@ -253,6 +264,15 @@ function unlist(item) {
                             <small v-if="item.public_release_blocked"
                                 >仅管理员可用</small
                             >
+                        </td>
+                        <td
+                            v-if="section === 'reviews'"
+                            data-label="DS920+ 实机"
+                        >
+                            {{
+                                runtimeResultLabels[runtimeResults[item.id]] ??
+                                "待验证"
+                            }}
                         </td>
                         <td data-label="操作">
                             <div class="row-actions">

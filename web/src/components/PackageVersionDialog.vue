@@ -489,6 +489,7 @@ function approveHistory() {
                 :artifact-id="history.id"
                 :sha256="history.sha256"
                 :state="history.state"
+                @recorded="emit('changed')"
             />
             <div class="version-activity">
                 <h3>状态变更</h3>

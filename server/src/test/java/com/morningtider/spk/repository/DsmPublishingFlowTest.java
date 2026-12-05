@@ -1981,6 +1981,27 @@ class DsmPublishingFlowTest {
         mvc.perform(get(runtimeChecksPath).session(session))
             .andExpect(jsonPath("$.data[0].result").value("INCOMPLETE"))
             .andExpect(jsonPath("$.data[1].result").value("PASSED"));
+        mvc.perform(authenticatedPost(runtimeChecksPath, session, writeToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(runtimeResult
+                        .formatted(digest, "PASSED", "其他固件的验证记录")
+                        .replace("7.4-90080", "7.4-90081"))).andExpect(status().isOk());
+        jdbcTemplate.update("""
+            INSERT INTO spk_runtime_checks (id, artifact_id, sha256, firmware, result, notes, actor, checked_at)
+            VALUES (?, ?, ?, '7.4-90080', 'PASSED', '其他摘要的历史验证', 'test', ?)
+            """,
+            UUID.randomUUID().toString(),
+            updateId,
+            "0".repeat(64),
+            Instant.now().toString());
+        String resultPath = "$.data.runtimeResults['" + updateId + "']";
+        mvc.perform(get("/api/admin/packages/page")
+                .session(session)
+                .param("queue", "publish")
+                .param("pageSize", "100"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.runtimeFirmware").value("7.4-90080"))
+            .andExpect(jsonPath(resultPath).value("INCOMPLETE"));
         assertFalse(packageStore.publishVerified(updateId,
                 "7.4-90080",
                 "upstream-build-sync",
@@ -1991,6 +2012,12 @@ class DsmPublishingFlowTest {
                 .content(runtimeResult.formatted(digest,
                         "PASSED",
                         "本次完整实机复验通过"))).andExpect(status().isOk());
+        mvc.perform(get("/api/admin/packages/page")
+                .session(session)
+                .param("queue", "publish")
+                .param("pageSize", "100"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath(resultPath).value("PASSED"));
         assertTrue(packageStore.publishVerified(updateId,
                 "7.4-90080",
                 "upstream-build-sync",
