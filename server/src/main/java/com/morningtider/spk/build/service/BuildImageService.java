@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.service;
 
 import com.morningtider.spk.build.dto.BuildImageDto;
+import java.io.InputStream;
 import java.util.List;
 import java.util.Set;
 
@@ -31,6 +32,16 @@ public interface BuildImageService {
     BuildImageDto enqueue(String image);
 
     /**
+     * 保存离线镜像归档，并按完整镜像 ID 入队。
+     *
+     * @param stream 上传流
+     * @param size 压缩前归档的字节数
+     * @param image 预期完整镜像 ID
+     * @return 镜像准备任务
+     */
+    BuildImageDto importArchive(InputStream stream, long size, String image);
+
+    /**
      * 判断本机调度器是否有待领取的镜像缓存任务。
      *
      * @return 存在排队的镜像缓存任务
@@ -40,9 +51,10 @@ public interface BuildImageService {
     /**
      * 领取待执行的镜像缓存任务。
      *
+     * @param offlineImages 执行端是否支持读取离线归档
      * @return 镜像缓存租约，无可领取任务时为空
      */
-    BuildImageDto.Claim claim();
+    BuildImageDto.Claim claim(boolean offlineImages);
 
     /**
      * 使用原租约保存执行端检查结果。

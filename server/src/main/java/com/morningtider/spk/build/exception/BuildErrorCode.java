@@ -111,7 +111,19 @@ public enum BuildErrorCode implements ServiceCode {
         "无法从依赖镜像读取完整归档"),
     BUILD_DEPENDENCY_MIRROR_AUTH("0040035",
         HttpStatus.BAD_GATEWAY,
-        "依赖镜像或代理拒绝认证");
+        "依赖镜像或代理拒绝认证"),
+    BUILD_IMAGE_ARCHIVE_INVALID("0040036",
+        HttpStatus.BAD_REQUEST,
+        "请上传 Docker 导出的未压缩 tar 并提供完整镜像 ID"),
+    BUILD_IMAGE_ARCHIVE_STORAGE("0040037",
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "离线镜像归档目录不可用"),
+    BUILD_IMAGE_ARCHIVE_TOO_LARGE("0040038",
+        HttpStatus.PAYLOAD_TOO_LARGE,
+        "镜像归档超过上传大小限制"),
+    BUILD_IMAGE_ARCHIVE_SPACE("0040039",
+        HttpStatus.INSUFFICIENT_STORAGE,
+        "剩余磁盘空间不足，无法接收镜像归档");
 
     private final String code;
     private final HttpStatus status;

@@ -42,7 +42,7 @@ public interface BuildImageMapper extends BaseMapper<BuildImageDo> {
      *
      * @return 可领取的任务，队列为空或已有任务运行时为空
      */
-    BuildImageDo next();
+    BuildImageDo next(@Param("offlineImages") boolean offlineImages);
 
     /**
      * 为已选中的任务保存执行租约。

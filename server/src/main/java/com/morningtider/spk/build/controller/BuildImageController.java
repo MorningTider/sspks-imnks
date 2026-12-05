@@ -1,13 +1,18 @@
 package com.morningtider.spk.build.controller;
 
+import com.morningtider.spk.build.component.BuildImageArchiveStore;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.vo.BuildImageVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import jakarta.annotation.Resource;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
+import java.io.InputStream;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -21,6 +26,9 @@ public class BuildImageController {
     @Resource
     private BuildImageService images;
 
+    @Resource
+    private BuildImageArchiveStore archives;
+
     /**
      * 读取允许使用的仓库及最近的缓存任务。
      *
@@ -29,7 +37,9 @@ public class BuildImageController {
     @GetMapping
     public Result<BuildImageVo.Settings> list() {
         return ResultUtils.success(new BuildImageVo.Settings(images.registries(),
-                images.recent().stream().map(BuildImageVo::from).toList()));
+                images.recent().stream().map(BuildImageVo::from).toList(),
+                archives.enabled(),
+                archives.maxBytes()));
     }
 
     /**
@@ -41,5 +51,23 @@ public class BuildImageController {
     @PostMapping
     public Result<BuildImageVo> enqueue(@RequestBody BuildImageVo.Request request) {
         return ResultUtils.success(BuildImageVo.from(images.enqueue(request.image())));
+    }
+
+    /**
+     * 上传本地导出的未压缩 Docker 归档。
+     *
+     * @param request 原始归档内容
+     * @param image 预期完整镜像 ID
+     * @return 已创建或复用的准备任务
+     * @throws IOException 无法读取上传流
+     */
+    @PostMapping(path = "/offline", consumes = "application/x-tar")
+    public Result<BuildImageVo> importArchive(HttpServletRequest request,
+        @RequestHeader("X-Build-Image-Id") String image) throws IOException {
+        try (InputStream stream = request.getInputStream()) {
+            return ResultUtils.success(BuildImageVo.from(images.importArchive(stream,
+                        request.getContentLengthLong(),
+                        image)));
+        }
     }
 }

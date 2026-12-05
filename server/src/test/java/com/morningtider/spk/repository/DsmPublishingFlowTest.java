@@ -213,6 +213,61 @@ class DsmPublishingFlowTest {
             directory.resolve("artifacts").toString());
         registry.add("SPK_BUILD_DEPENDENCY_ARCHIVES", () ->
             directory.resolve("dependency-archives").toString());
+        registry.add("SPK_BUILD_IMAGE_ARCHIVES", () ->
+            directory.resolve("image-archives").toString());
+    }
+
+    @Test
+    @Transactional
+    void acceptsOfflineImageOnlyForArchiveCapableWorkers() throws Exception {
+        Path root = Files.createDirectory(directory.resolve("image-archives"));
+        String digest = "e".repeat(64);
+        String id = "sha256:" + digest;
+        String upload = "/api/admin/build-images/offline";
+        String claim = "/api/worker/builds/image-preparations/claim";
+        String password = "0123456789abcdef".repeat(4);
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        byte[] bytes = new byte[1024];
+        try {
+            mvc.perform(post(upload)
+                    .contentType("application/x-tar")
+                    .header("X-Build-Image-Id", id)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .content(bytes)).andExpect(status().isUnauthorized());
+            mvc.perform(post(upload)
+                    .session(session)
+                    .contentType("application/x-tar")
+                    .header("X-Build-Image-Id", id)
+                    .content(bytes)).andExpect(status().isForbidden());
+            mvc.perform(authenticatedPost(upload, session, token)
+                    .contentType("application/x-tar")
+                    .header("X-Build-Image-Id", "sha256:invalid")
+                    .content(bytes))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0040036"));
+            mvc.perform(authenticatedPost(upload, session, token)
+                    .contentType("application/x-tar")
+                    .header("X-Build-Image-Id", id)
+                    .content(bytes))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.image").value(id))
+                .andExpect(jsonPath("$.data.state").value("QUEUED"));
+            assertTrue(Files.isRegularFile(root.resolve(digest + ".tar")));
+            mvc.perform(post(claim).with(httpBasic("spk-worker", password)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+            mvc.perform(post(claim)
+                    .param("offlineImages", "true")
+                    .with(httpBasic("spk-worker", password)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.image").value(id))
+                .andExpect(jsonPath("$.data.leaseId").isNotEmpty());
+        } finally {
+            Files.deleteIfExists(root.resolve(digest + ".tar"));
+            Files.deleteIfExists(root);
+        }
     }
 
     @Test

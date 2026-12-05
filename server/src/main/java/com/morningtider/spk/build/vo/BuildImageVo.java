@@ -31,7 +31,10 @@ public record BuildImageVo(String id,
     /**
      * 管理台可用仓库及近期缓存任务。
      */
-    public record Settings(Set<String> registries, List<BuildImageVo> images) {}
+    public record Settings(Set<String> registries,
+        List<BuildImageVo> images,
+        boolean offlineEnabled,
+        long maxArchiveBytes) {}
 
     /**
      * 管理员提交的固定镜像引用。

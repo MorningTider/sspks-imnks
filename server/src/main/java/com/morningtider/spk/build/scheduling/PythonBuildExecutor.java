@@ -45,6 +45,7 @@ public class PythonBuildExecutor implements BuildExecutor {
         "SPK_GIT_CA_FILE",
         "SPK_WORKER_DEPENDENCY_ROOT",
         "SPK_BUILD_DEPENDENCY_ARCHIVES",
+        "SPK_BUILD_IMAGE_ARCHIVES",
         "SPK_WORKER_MIRROR_DIRECTORY",
         "SPK_WORKER_MIN_FREE_BYTES");
 
@@ -194,6 +195,12 @@ public class PythonBuildExecutor implements BuildExecutor {
             } catch (IOException failure) {
                 return null;
             }
+        }
+
+        @Override
+        public boolean offlineImages() {
+            return Files.isRegularFile(exchange.resolve("offline-images"),
+                LinkOption.NOFOLLOW_LINKS);
         }
 
         @Override

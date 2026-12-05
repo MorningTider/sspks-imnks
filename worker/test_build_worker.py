@@ -2,6 +2,7 @@ import gzip
 import hashlib
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import sys
@@ -58,6 +59,43 @@ class BuildImagePreparationTest(unittest.TestCase):
         ]):
             self.assertEqual(worker.prepare_image(self.image), {"failure": "REGISTRY_AUTH"})
 
+
+class OfflineImageArchiveTest(unittest.TestCase):
+    def test_rebuilds_archive_without_tags_and_checks_the_layer_digest(self):
+        archive = io.BytesIO()
+        layer = io.BytesIO()
+        with tarfile.open(fileobj=layer, mode="w") as contents:
+            write_entry(contents, "sample.txt", b"fixture")
+        layer_bytes = layer.getvalue()
+        config = {
+            "os": "linux", "architecture": "amd64",
+            "rootfs": {"type": "layers", "diff_ids": ["sha256:" + hashlib.sha256(layer_bytes).hexdigest()]},
+        }
+        config_bytes = json.dumps(config).encode()
+        pinned = "sha256:" + hashlib.sha256(config_bytes).hexdigest()
+
+        def dump(layer_data):
+            archive.seek(0)
+            archive.truncate(0)
+            with tarfile.open(fileobj=archive, mode="w") as contents:
+                write_entry(contents, "original.json", config_bytes)
+                write_entry(contents, "original/layer.tar", layer_data)
+                write_entry(contents, "manifest.json", json.dumps([{
+                    "Config": "original.json", "RepoTags": ["example.invalid:test"], "Layers": ["original/layer.tar"],
+                }]).encode())
+            archive.seek(0)
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"SPK_WORKER_MIN_FREE_BYTES": "1"}):
+            output = Path(directory) / "verified.tar"
+            dump(layer_bytes)
+            self.assertIsNone(worker.docker_load_archive(archive, output, pinned, time.monotonic() + 20))
+            with tarfile.open(output) as checked:
+                manifest = json.load(checked.extractfile("manifest.json"))
+                self.assertIsNone(manifest[0]["RepoTags"])
+                self.assertEqual(checked.extractfile("layers/0/layer.tar").read(), layer_bytes)
+            dump(layer_bytes[:-1] + b"!")
+            with self.assertRaisesRegex(ValueError, "layer digest mismatch"):
+                worker.docker_load_archive(archive, output, pinned, time.monotonic() + 20)
 
 class RepositorySpkValidationTest(unittest.TestCase):
     def test_repository_artifact_is_checked_before_upload(self):

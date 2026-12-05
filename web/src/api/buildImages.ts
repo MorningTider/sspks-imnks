@@ -12,6 +12,8 @@ export interface BuildImage {
 export interface BuildImageSettings {
     registries: string[];
     images: BuildImage[];
+    offlineEnabled: boolean;
+    maxArchiveBytes: number;
 }
 
 const path = "/api/admin/build-images";
@@ -25,5 +27,16 @@ export function prepareBuildImage(image: string) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ image }),
+    });
+}
+
+export function importBuildImage(file: File, imageId: string) {
+    return request<BuildImage>(path + "/offline", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/x-tar",
+            "X-Build-Image-Id": imageId,
+        },
+        body: file,
     });
 }

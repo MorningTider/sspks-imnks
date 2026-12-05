@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, useTemplateRef, watch } from "vue";
 import {
+    importBuildImage,
     listBuildImages,
     prepareBuildImage,
     type BuildImage,
@@ -9,6 +10,8 @@ import {
 
 const settings = ref<BuildImageSettings>();
 const image = ref("");
+const offlineImage = ref("");
+const archiveInput = useTemplateRef<HTMLInputElement>("archiveInput");
 const loading = ref(false);
 const saving = ref(false);
 const error = ref("");
@@ -26,7 +29,11 @@ const states: Record<BuildImage["state"], string> = {
 const failures: Record<string, string> = {
     REGISTRY_AUTH: "仓库拒绝访问，请检查构建节点的仓库凭证。",
     PULL_FAILED: "镜像下载失败，请检查仓库连接与摘要。",
-    PULL_TIMEOUT: "镜像仓库操作超时。",
+    PULL_TIMEOUT: "镜像准备超时。",
+    ARCHIVE_MISSING: "执行节点找不到镜像归档。",
+    ARCHIVE_INVALID: "归档与镜像 ID 或镜像层摘要不一致。",
+    ARCHIVE_SPACE: "执行节点磁盘空间不足。",
+    LOAD_FAILED: "Docker 无法导入已校验的镜像。",
     WRONG_PLATFORM: "镜像不是 linux/amd64。",
     VERIFY_FAILED: "无法核对本地镜像标识。",
     WORKER_ERROR: "执行端未能完成检查。",
@@ -54,16 +61,48 @@ async function enqueue(reference: string) {
     error.value = "";
     try {
         const task = await prepareBuildImage(reference.trim());
-        if (task && settings.value) {
-            const otherImages = settings.value.images.filter(
-                (entry) => entry.id !== task.id,
-            );
-            settings.value.images = [task, ...otherImages].slice(0, 50);
-        }
+        if (task) showTask(task);
         if (reference === image.value) image.value = "";
     } catch (failure) {
         error.value =
             failure instanceof Error ? failure.message : "无法准备镜像。";
+    } finally {
+        saving.value = false;
+    }
+}
+
+function showTask(task: BuildImage) {
+    if (!settings.value) return;
+    const otherImages = settings.value.images.filter(
+        (entry) => entry.id !== task.id,
+    );
+    settings.value.images = [task, ...otherImages].slice(0, 50);
+}
+
+async function uploadArchive() {
+    const file = archiveInput.value?.files?.[0];
+    if (
+        !settings.value?.offlineEnabled ||
+        loading.value ||
+        saving.value ||
+        !file
+    )
+        return;
+    error.value = "";
+    if (file.size > settings.value.maxArchiveBytes) {
+        error.value = "镜像归档超过上传上限。";
+        return;
+    }
+    saving.value = true;
+    try {
+        const task = await importBuildImage(file, offlineImage.value);
+        if (!task) return;
+        showTask(task);
+        offlineImage.value = "";
+        if (archiveInput.value) archiveInput.value.value = "";
+    } catch (failure) {
+        error.value =
+            failure instanceof Error ? failure.message : "无法上传镜像归档。";
     } finally {
         saving.value = false;
     }
@@ -116,6 +155,36 @@ watch(pending, (active, _, onCleanup) => {
                 </form>
             </template>
             <p v-else>部署尚未启用镜像仓库。</p>
+            <div v-if="settings.offlineEnabled" class="image-archive">
+                <h3>导入离线镜像</h3>
+                <form class="image-form" @submit.prevent="uploadArchive">
+                    <label>
+                        Docker 归档（未压缩 tar，最大
+                        {{ Math.floor(settings.maxArchiveBytes / 1048576) }}
+                        MiB）
+                        <input
+                            ref="archiveInput"
+                            type="file"
+                            accept=".tar,application/x-tar"
+                            required
+                        />
+                    </label>
+                    <label>
+                        完整镜像 ID
+                        <input
+                            v-model.trim="offlineImage"
+                            pattern="sha256:[a-f0-9]{64}"
+                            maxlength="71"
+                            placeholder="sha256:完整镜像 ID"
+                            required
+                            spellcheck="false"
+                        />
+                    </label>
+                    <button type="submit" :disabled="saving || loading">
+                        导入镜像
+                    </button>
+                </form>
+            </div>
             <div v-if="settings.images.length" class="image-list">
                 <table>
                     <thead>
@@ -175,6 +244,14 @@ watch(pending, (active, _, onCleanup) => {
     align-items: end;
 }
 
+.image-archive .image-form {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+}
+@media (max-width: 760px) {
+    .image-archive .image-form {
+        grid-template-columns: 1fr;
+    }
+}
 .image-list {
     margin-top: 1rem;
     overflow-x: auto;

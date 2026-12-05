@@ -43,11 +43,12 @@ public class BuildWorkerController {
     /**
      * 领取一个固定镜像缓存任务。
      *
+     * @param offlineImages 此执行端能否读取离线镜像归档
      * @return 镜像引用和执行租约，队列为空时数据为空
      */
     @PostMapping("/image-preparations/claim")
-    public Result<BuildImageVo.Claim> claimImage() {
-        BuildImageDto.Claim claim = images.claim();
+    public Result<BuildImageVo.Claim> claimImage(@RequestParam(defaultValue = "false") boolean offlineImages) {
+        BuildImageDto.Claim claim = images.claim(offlineImages);
         return ResultUtils.success(claim == null
                 ? null
                 : new BuildImageVo.Claim(claim.id(),

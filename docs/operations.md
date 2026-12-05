@@ -180,7 +180,11 @@ Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配�
 
 构建节点首先检查本地缓存。缺少镜像时，执行端使用当前 Docker 配置向仓库拉取指定摘要，核对镜像标识和 `linux/amd64` 平台后保存结果。私有仓库凭证由构建节点自身的 Docker 配置管理。托管流水线和仓库脚本构建使用本地镜像，应用构建容器在断网环境中执行。
 
-后台显示排队、执行、结果和更新时间，下载、认证或平台校验失败可重新提交。执行端离线后需要等待租约到期。使用离线镜像归档的部署可以在构建节点运行 `docker image load`，核对镜像 ID 后在流水线直接配置完整 ID。
+后台显示排队、执行、结果和更新时间，下载、认证或平台校验失败可重新提交。执行端离线后需要等待租约到期。
+
+管理员可在受信构建机用 `docker image inspect --format '{{.Id}}' 镜像引用` 获取完整镜像 ID，用 `docker image save --output image.tar 镜像引用` 导出一个未压缩的 Docker 归档。在「构建镜像缓存 → 导入离线镜像」上传归档并填写完整 ID。执行端核对 Linux amd64、配置摘要和各镜像层的内容摘要，只将校验通过的单镜像导入本地 Docker。归档中携带的标签会被移除。之后在流水线填写同一个完整镜像 ID。镜像 ID 是镜像配置的摘要，可用于离线复现。
+
+在平台服务和执行构建的 Worker 或 Java 本地调度中配置同一个 `SPK_BUILD_IMAGE_ARCHIVES` 绝对路径。systemd 部署可用 `/var/lib/sspks-platform/image-archives`，归档目录由平台服务账号所有，组为 Worker 账号的组，权限为 `2750`。平台将文件保存为 `0640`，Worker 只读。默认每包最大 1 GiB，可用 `SPK_BUILD_IMAGE_ARCHIVE_BYTES` 配合反向代理的请求限制调整。当前归档用于重复准备镜像，部署者可在镜像稳定入库后按磁盘空间清理留存文件。接口为 `POST /api/admin/build-images/offline`，上传原始 `application/x-tar` 内容，并用 `X-Build-Image-Id` 请求头提供完整 ID。
 
 ### 构建依赖缓存
 

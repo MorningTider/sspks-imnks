@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.morningtider.spk.build.component.BuildImageArchiveStore;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.entity.BuildImageDo;
 import com.morningtider.spk.build.exception.BuildErrorCode;
@@ -8,6 +9,7 @@ import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildImageMapper;
 import com.morningtider.spk.build.service.BuildImageService;
 import jakarta.annotation.Resource;
+import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
@@ -45,10 +47,17 @@ public class BuildImageServiceImpl implements BuildImageService {
         "REGISTRY_AUTH",
         "WRONG_PLATFORM",
         "VERIFY_FAILED",
-        "WORKER_ERROR");
+        "WORKER_ERROR",
+        "ARCHIVE_MISSING",
+        "ARCHIVE_INVALID",
+        "ARCHIVE_SPACE",
+        "LOAD_FAILED");
 
     @Resource
     private BuildImageMapper mapper;
+
+    @Resource
+    private BuildImageArchiveStore archives;
 
     @Value("${SPK_BUILD_IMAGE_REGISTRIES:}")
     private String configuredRegistries;
@@ -77,6 +86,18 @@ public class BuildImageServiceImpl implements BuildImageService {
         if (reference.length() > 512 || !allowed(reference)) {
             throw new BuildException(BuildErrorCode.BUILD_IMAGE_REFERENCE_FORBIDDEN);
         }
+        return enqueueAllowed(reference);
+    }
+
+    @Override
+    public BuildImageDto importArchive(InputStream stream,
+        long size,
+        String image) {
+        archives.store(stream, size, image);
+        return enqueueAllowed(image);
+    }
+
+    private BuildImageDto enqueueAllowed(String reference) {
         mapper.enqueue(UUID.randomUUID().toString(),
             reference,
             Instant.now().toEpochMilli());
@@ -92,10 +113,10 @@ public class BuildImageServiceImpl implements BuildImageService {
 
     @Override
     @Transactional
-    public BuildImageDto.Claim claim() {
+    public BuildImageDto.Claim claim(boolean offlineImages) {
         long now = Instant.now().toEpochMilli();
         mapper.expire(now);
-        BuildImageDo queued = mapper.next();
+        BuildImageDo queued = mapper.next(offlineImages);
         if (queued == null) {
             return null;
         }
@@ -110,7 +131,9 @@ public class BuildImageServiceImpl implements BuildImageService {
             mapper.finish(queued.getId(),
                 lease,
                 null,
-                "REGISTRY_DISABLED",
+                archives.isImageId(queued.getImage())
+                    ? "ARCHIVE_MISSING"
+                    : "REGISTRY_DISABLED",
                 now);
             return null;
         }
@@ -148,6 +171,9 @@ public class BuildImageServiceImpl implements BuildImageService {
     }
 
     private boolean allowed(String image) {
+        if (archives.isImageId(image)) {
+            return archives.contains(image);
+        }
         Matcher match = REFERENCE.matcher(image);
         if (!match.matches() || !registries().contains(match.group(1))) {
             return false;

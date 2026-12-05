@@ -87,7 +87,7 @@ public class LocalBuildScheduler {
                 return;
             }
             BuildImageDto.Claim image = images.hasQueued()
-                ? images.claim()
+                ? images.claim(session.offlineImages())
                 : null;
             if (image != null) {
                 images.finish(image.id(),

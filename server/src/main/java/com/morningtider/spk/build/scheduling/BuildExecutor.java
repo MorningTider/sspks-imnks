@@ -32,6 +32,15 @@ public interface BuildExecutor {
         public int schemaVersion();
 
         /**
+         * 判断执行工具是否已启用离线镜像归档。
+         *
+         * @return 能否领取离线镜像任务
+         */
+        public default boolean offlineImages() {
+            return false;
+        }
+
+        /**
          * 执行已领取的构建任务。
          *
          * @param claim 任务及审批修订
