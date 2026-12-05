@@ -52,9 +52,10 @@ public interface BuildImageService {
      * 领取待执行的镜像缓存任务。
      *
      * @param offlineImages 执行端是否支持读取离线归档
+     * @param worker 已认证的执行节点账号
      * @return 镜像缓存租约，无可领取任务时为空
      */
-    BuildImageDto.Claim claim(boolean offlineImages);
+    BuildImageDto.Claim claim(boolean offlineImages, String worker);
 
     /**
      * 使用原租约保存执行端检查结果。

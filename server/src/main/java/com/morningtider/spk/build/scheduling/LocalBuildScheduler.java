@@ -7,6 +7,7 @@ import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.build.support.WorkerLease;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -87,7 +88,8 @@ public class LocalBuildScheduler {
                 return;
             }
             BuildImageDto.Claim image = images.hasQueued()
-                ? images.claim(session.offlineImages())
+                ? images.claim(session.offlineImages(),
+                      WorkerLease.LOCAL_ACCOUNT)
                 : null;
             if (image != null) {
                 images.finish(image.id(),
@@ -103,7 +105,8 @@ public class LocalBuildScheduler {
                 pipeline,
                 true,
                 true,
-                pipeline);
+                pipeline,
+                WorkerLease.LOCAL_ACCOUNT);
             if (claim != null) {
                 runClaimedBuild(session, claim);
             }

@@ -32,6 +32,35 @@ def write_entry(archive, name, content, mode=0o644):
     archive.addfile(entry, io.BytesIO(content))
 
 
+class WorkerApiEndpointTest(unittest.TestCase):
+    def test_registered_worker_contacts_the_configured_https_origin(self):
+        env = {"SPK_WORKER_NAME": "worker-east", "SPK_WORKER_API_URL": "https://workers.example:8443/"}
+        password = "a" * 64
+        response = subprocess.CompletedProcess([], 0, '{"code":"0","data":null}\n200', "")
+        with patch.dict(os.environ, env, clear=True), patch.object(subprocess, "run", return_value=response) as run:
+            self.assertIsNone(worker.request(password, "/claim"))
+            command = run.call_args.args[0]
+            self.assertIn("https://workers.example:8443/api/worker/builds/claim", command)
+            self.assertNotIn(password, " ".join(command))
+            self.assertEqual(run.call_args.kwargs["input"], f'user = "worker-east:{password}"\n')
+
+    def test_worker_uses_loopback_by_default_and_restricts_remote_origins(self):
+        with patch.dict(os.environ, {"SPK_WORKER_API_PORT": "8091"}, clear=True):
+            self.assertEqual(worker.worker_api(), ("spk-worker", "http://127.0.0.1:8091"))
+        for name, origin in (
+            ("spk-worker", "https://workers.example"),
+            ("worker-east", "http://workers.example"),
+            ("worker-east", "https://example@workers.example"),
+            ("worker-east", "https://workers.example/api"),
+            ("worker-east", "https://workers.example?target=elsewhere"),
+        ):
+            with self.subTest(origin=origin), patch.dict(os.environ, {
+                "SPK_WORKER_NAME": name, "SPK_WORKER_API_URL": origin,
+            }, clear=True):
+                with self.assertRaises(ValueError):
+                    worker.worker_api()
+
+
 class BuildImagePreparationTest(unittest.TestCase):
     image = "registry.example.test/image@sha256:" + "a" * 64
     image_id = "sha256:" + "b" * 64

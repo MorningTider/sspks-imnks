@@ -35,7 +35,10 @@ public enum AuthErrorCode implements ServiceCode {
     ACCOUNT_ALREADY_EXISTS("0020008", HttpStatus.CONFLICT, "账号已存在"),
     ACCOUNT_LOGIN_FAILED("0020009",
         HttpStatus.UNAUTHORIZED,
-        "账号或密码不正确");
+        "账号或密码不正确"),
+    INVALID_WORKER_REGISTRATIONS("0020010",
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        "SPK_WORKER_REGISTRATIONS 需要不同的节点名称及独立的 64 位小写十六进制凭证");
 
     private final String code;
     private final HttpStatus status;

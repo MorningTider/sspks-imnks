@@ -587,11 +587,28 @@ class WorkerApiError(RuntimeError):
         }
 
 
-def request(password, route, fields=(), timeout=90):
-    """Call the loopback API without exposing the credential in process arguments."""
+def worker_api():
+    """Resolve the registered worker and its loopback or HTTPS API origin."""
+    name = os.environ.get("SPK_WORKER_NAME", "spk-worker")
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
+        raise ValueError("Invalid SPK_WORKER_NAME")
+    origin = os.environ.get("SPK_WORKER_API_URL")
+    if origin:
+        url = urlsplit(origin)
+        if (name == "spk-worker" or url.scheme != "https" or not url.hostname
+                or not re.fullmatch(r"[A-Za-z0-9.\[\]:-]+", url.netloc)
+                or url.port == 0 or url.path not in ("", "/") or url.query or url.fragment):
+            raise ValueError("SPK_WORKER_API_URL requires an HTTPS origin and a registered worker name")
+        return name, f"https://{url.netloc}"
     port = os.environ.get("SPK_WORKER_API_PORT", "8090")
     if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
         raise ValueError("SPK_WORKER_API_PORT must be a TCP port from 1 to 65535")
+    return name, f"http://127.0.0.1:{int(port)}"
+
+
+def request(password, route, fields=(), timeout=90):
+    """Call the worker API without exposing credentials in process arguments."""
+    name, origin = worker_api()
     command = [
         "curl",
         "--disable",
@@ -607,13 +624,13 @@ def request(password, route, fields=(), timeout=90):
         "*",
         "--request",
         "POST",
-        f"http://127.0.0.1:{int(port)}/api/worker/builds{route}",
+        f"{origin}/api/worker/builds{route}",
     ]
     for field in fields:
         command.extend(("--form", field))
     response = subprocess.run(
         command,
-        input=f'user = "spk-worker:{password}"\n',
+        input=f'user = "{name}:{password}"\n',
         capture_output=True,
         text=True,
         check=True,

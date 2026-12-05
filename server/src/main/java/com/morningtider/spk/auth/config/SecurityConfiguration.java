@@ -2,7 +2,9 @@ package com.morningtider.spk.auth.config;
 
 import com.morningtider.spk.auth.exception.AuthErrorCode;
 import com.morningtider.spk.auth.exception.AuthException;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -39,6 +41,9 @@ public class SecurityConfiguration {
     @Value("${SPK_WORKER_PASSWORD:}")
     private String workerPassword;
 
+    @Value("${SPK_WORKER_REGISTRATIONS:}")
+    private String workerRegistrations;
+
     /**
      * 限定独立 Worker 凭证只用于无状态的任务领取与回传。
      *
@@ -63,10 +68,23 @@ public class SecurityConfiguration {
             if (!workerPassword.matches("[0-9a-f]{64}")) {
                 throw new AuthException(AuthErrorCode.INVALID_WORKER_PASSWORD);
             }
-            workers.createUser(User.withUsername("spk-worker")
-                    .password(encoder.encode(workerPassword))
-                    .roles("WORKER")
-                    .build());
+            addWorker(workers, encoder, "spk-worker", workerPassword);
+        }
+        if (!workerRegistrations.isBlank()) {
+            Set<String> secrets = new HashSet<>();
+            secrets.add(workerPassword);
+            for (String registration : workerRegistrations.split(",", -1)) {
+                String[] entry = registration.strip().split("=", -1);
+                if (entry.length != 2 ||
+                    !entry[0].matches("[a-z][a-z0-9-]{0,31}") ||
+                    "spk-worker".equals(entry[0]) ||
+                    workers.userExists(entry[0]) ||
+                    !entry[1].matches("[0-9a-f]{64}") ||
+                    !secrets.add(entry[1])) {
+                    throw new AuthException(AuthErrorCode.INVALID_WORKER_REGISTRATIONS);
+                }
+                addWorker(workers, encoder, entry[0], entry[1]);
+            }
         }
         DaoAuthenticationProvider provider = new DaoAuthenticationProvider(workers);
         provider.setPasswordEncoder(encoder);
@@ -86,6 +104,16 @@ public class SecurityConfiguration {
                     .anyRequest()
                     .denyAll())
             .build();
+    }
+
+    private void addWorker(InMemoryUserDetailsManager workers,
+        PasswordEncoder encoder,
+        String name,
+        String secret) {
+        workers.createUser(User.withUsername(name)
+                .password(encoder.encode(secret))
+                .roles("WORKER")
+                .build());
     }
 
     /**

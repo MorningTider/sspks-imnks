@@ -8,6 +8,7 @@ import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildImageMapper;
 import com.morningtider.spk.build.service.BuildImageService;
+import com.morningtider.spk.build.support.WorkerLease;
 import jakarta.annotation.Resource;
 import java.io.InputStream;
 import java.time.Duration;
@@ -113,14 +114,14 @@ public class BuildImageServiceImpl implements BuildImageService {
 
     @Override
     @Transactional
-    public BuildImageDto.Claim claim(boolean offlineImages) {
+    public BuildImageDto.Claim claim(boolean offlineImages, String worker) {
         long now = Instant.now().toEpochMilli();
         mapper.expire(now);
         BuildImageDo queued = mapper.next(offlineImages);
         if (queued == null) {
             return null;
         }
-        String lease = UUID.randomUUID().toString();
+        String lease = WorkerLease.issue(worker);
         if (mapper.claim(queued.getId(),
                 lease,
                 now + Duration.ofMinutes(6).toMillis(),

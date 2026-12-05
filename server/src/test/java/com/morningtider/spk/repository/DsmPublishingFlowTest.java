@@ -18,6 +18,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -49,12 +50,14 @@ import com.morningtider.spk.build.scheduling.PythonBuildExecutor;
 import com.morningtider.spk.build.service.BuildAutomationService;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.build.support.WorkerLease;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
 import com.morningtider.spk.source.service.ExternalCatalogService;
 import com.morningtider.spk.source.service.ExternalImportService;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
+import com.morningtider.spk.upstream.dto.GitCredentialDto;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
@@ -153,6 +156,9 @@ import org.springframework.web.client.RestClient;
             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "SPK_WORKER_PASSWORD=" +
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "SPK_WORKER_REGISTRATIONS=worker-east=" +
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa," +
+            "worker-west=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     })
 @AutoConfigureMockMvc
 @TestExecutionListeners({
@@ -283,6 +289,94 @@ class DsmPublishingFlowTest {
                 .param("freeBytes", "4096")
                 .param("minimumFreeBytes", "2048")).andExpect(status().isOk());
         mvc.perform(get(inbox).session(session)).andExpect(jsonPath("$.data.state").value("READY"));
+    }
+
+    @Test
+    @Transactional
+    void bindsBuildAndImageLeasesToTheRegisteredWorker() throws Exception {
+        String route = "/api/worker/builds";
+        String id = UUID.randomUUID().toString();
+        String image =
+            "registry.example.test/remote-fixture@sha256:" + "a".repeat(64);
+        String east = "a".repeat(64);
+        String west = "b".repeat(64);
+        GitCredentialDto credential = gitCredentialService.save(null,
+            new GitCredentialDto(null,
+                "remote-worker-git",
+                "https://github.com",
+                "git",
+                true),
+            "isolated-git-test-secret");
+        jdbcTemplate.update("""
+            INSERT INTO spk_build_tasks
+                (id, project_id, repository, source, ref_name, commit_sha, image, state, queued_at, git_credential_id)
+            VALUES (?, 'remote-worker-fixture', 'https://github.com/project/source.git', 'BRANCH', 'main',
+                ?, ?, 'QUEUED', '1901-01-01T00:00:00Z', ?)
+            """,
+            id,
+            "1".repeat(40),
+            image,
+            credential.id());
+
+        mvc.perform(post(route + "/claim").with(httpBasic("unknown-worker", east))).andExpect(status().isUnauthorized());
+        mvc.perform(post(route + "/claim").with(httpBasic("worker-west", east))).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/admin/builds").with(httpBasic("worker-east", east))).andExpect(status().isUnauthorized());
+        MvcResult claimed = mvc
+            .perform(post(route + "/claim")
+                    .param("httpsGit", "true")
+                    .param("heartbeat", "true")
+                    .with(httpBasic("worker-east", east)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.id").value(id))
+            .andReturn();
+        String lease = JsonPath.read(claimed.getResponse().getContentAsString(),
+            "$.data.leaseId");
+        assertEquals(lease, UUID.fromString(lease).toString());
+        for (String operation : List.of("heartbeat", "git-access", "finish")) {
+            String endpoint = route + "/" + id + "/" + operation;
+            mvc.perform(post(endpoint)
+                    .param("leaseId", lease)
+                    .with(httpBasic("worker-west", west))).andExpect(status().isConflict());
+            mvc.perform(post(endpoint)
+                    .param("leaseId", "worker-east~" + lease)
+                    .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4)))).andExpect(status().isConflict());
+        }
+        mvc.perform(post(route + "/" + id + "/heartbeat")
+                .param("leaseId", lease)
+                .with(httpBasic("worker-east", east))).andExpect(status().isOk());
+        mvc.perform(post(route + "/" + id + "/git-access")
+                .param("leaseId", lease)
+                .with(httpBasic("worker-east", east)))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.data.secret").value("isolated-git-test-secret"));
+        mvc.perform(post(route + "/" + id + "/finish")
+                .param("leaseId", lease)
+                .with(httpBasic("worker-east", east)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("FAILED"));
+        mvc.perform(post(route + "/" + id + "/finish")
+                .param("leaseId", lease)
+                .with(httpBasic("worker-west", west))).andExpect(status().isConflict());
+
+        String imageId = buildImages.enqueue(image).id();
+        String imageRoute = route + "/image-preparations";
+        MvcResult imageClaim = mvc
+            .perform(post(imageRoute + "/claim").with(httpBasic("worker-west", west)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.id").value(imageId))
+            .andReturn();
+        String imageLease = JsonPath.read(imageClaim.getResponse().getContentAsString(),
+            "$.data.leaseId");
+        String imageFinish = imageRoute + "/" + imageId + "/finish";
+        mvc.perform(post(imageFinish)
+                .param("leaseId", imageLease)
+                .param("failure", "PULL_FAILED")
+                .with(httpBasic("worker-east", east))).andExpect(status().isConflict());
+        mvc.perform(post(imageFinish)
+                .param("leaseId", imageLease)
+                .param("failure", "PULL_FAILED")
+                .with(httpBasic("worker-west", west))).andExpect(status().isOk());
     }
 
     @Test
@@ -1213,7 +1307,7 @@ class DsmPublishingFlowTest {
         assertEquals("0030018", mismatch.getErrorCode());
 
         String taskId = "private-git-fixture";
-        String lease = "private-git-fixture-lease";
+        String lease = UUID.randomUUID().toString();
         jdbcTemplate.update("""
             INSERT INTO spk_build_tasks
                 (id, project_id, repository, source, ref_name, commit_sha, image, state, queued_at, lease_id, lease_until)
@@ -1940,7 +2034,8 @@ class DsmPublishingFlowTest {
                 true,
                 true,
                 true,
-                true);
+                true,
+                WorkerLease.LOCAL_ACCOUNT);
             assertNotNull(claim);
             assertEquals(projectId, claim.task().projectId());
             BuildTaskDto first = buildTaskService.finish(claim.task().id(),
@@ -2757,14 +2852,22 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("QUEUED"));
 
-        assertNull(buildTaskService.claim(true, true, 2, true, true, true, true));
+        assertNull(buildTaskService.claim(true,
+                true,
+                2,
+                true,
+                true,
+                true,
+                true,
+                WorkerLease.LOCAL_ACCOUNT));
         BuildClaimDto pythonClaim = buildTaskService.claim(true,
             true,
             3,
             true,
             true,
             true,
-            true);
+            true,
+            WorkerLease.LOCAL_ACCOUNT);
         assertNotNull(pythonClaim);
         assertEquals(pythonId, pythonClaim.pipeline().id());
         assertEquals("python",
@@ -2833,14 +2936,22 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("QUEUED"));
 
-        assertNull(buildTaskService.claim(true, true, 3, true, true, true, true));
+        assertNull(buildTaskService.claim(true,
+                true,
+                3,
+                true,
+                true,
+                true,
+                true,
+                WorkerLease.LOCAL_ACCOUNT));
         BuildClaimDto stepClaim = buildTaskService.claim(true,
             true,
             4,
             true,
             true,
             true,
-            true);
+            true,
+            WorkerLease.LOCAL_ACCOUNT);
         assertNotNull(stepClaim);
         assertEquals(stepsId, stepClaim.pipeline().id());
         assertEquals("assemble", stepClaim.pipeline().packageStep());
@@ -2905,14 +3016,22 @@ class DsmPublishingFlowTest {
                 .content(task
                         .replace(revision, testPipelineId)
                         .replace("1.0-2", "1.0-6"))).andExpect(status().isOk());
-        assertNull(buildTaskService.claim(true, true, 6, true, true, true, true));
+        assertNull(buildTaskService.claim(true,
+                true,
+                6,
+                true,
+                true,
+                true,
+                true,
+                WorkerLease.LOCAL_ACCOUNT));
         BuildClaimDto testClaim = buildTaskService.claim(true,
             true,
             7,
             true,
             true,
             true,
-            true);
+            true,
+            WorkerLease.LOCAL_ACCOUNT);
         assertNotNull(testClaim);
         assertEquals("test-shell",
             testClaim.pipeline().stages().getLast().executor());
@@ -2966,14 +3085,22 @@ class DsmPublishingFlowTest {
                 .content(task
                         .replace(revision, pinnedPipelineId)
                         .replace("1.0-2", "1.0-9"))).andExpect(status().isOk());
-        assertNull(buildTaskService.claim(true, true, 7, true, true, true, true));
+        assertNull(buildTaskService.claim(true,
+                true,
+                7,
+                true,
+                true,
+                true,
+                true,
+                WorkerLease.LOCAL_ACCOUNT));
         BuildClaimDto pinnedClaim = buildTaskService.claim(true,
             true,
             8,
             true,
             true,
             true,
-            true);
+            true,
+            WorkerLease.LOCAL_ACCOUNT);
         assertNotNull(pinnedClaim);
         assertEquals(pinnedPipelineId, pinnedClaim.pipeline().id());
         assertEquals(dependencyDigest,
@@ -3035,14 +3162,22 @@ class DsmPublishingFlowTest {
                 .content(task.replace(revision, composeId).replace("1.0-2", "1.0-5")))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("QUEUED"));
-        assertNull(buildTaskService.claim(true, true, 4, true, true, true, true));
+        assertNull(buildTaskService.claim(true,
+                true,
+                4,
+                true,
+                true,
+                true,
+                true,
+                WorkerLease.LOCAL_ACCOUNT));
         BuildClaimDto composeClaim = buildTaskService.claim(true,
             true,
             5,
             true,
             true,
             true,
-            true);
+            true,
+            WorkerLease.LOCAL_ACCOUNT);
         assertNotNull(composeClaim);
         assertEquals(composeId, composeClaim.pipeline().id());
         buildTaskService.finish(composeClaim.task().id(),
@@ -3095,7 +3230,8 @@ class DsmPublishingFlowTest {
                     true,
                     true,
                     true,
-                    true);
+                    true,
+                    WorkerLease.LOCAL_ACCOUNT);
                 assertNotNull(claim);
                 String version = versionBase + "-1";
                 assertEquals(version, claim.packageVersion());

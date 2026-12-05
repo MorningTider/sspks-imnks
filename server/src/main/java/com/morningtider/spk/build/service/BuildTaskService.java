@@ -75,6 +75,7 @@ public interface BuildTaskService {
      * @param httpsGit Worker 是否支持通用 HTTPS Git 拉取
      * @param heartbeat Worker 是否支持短租约心跳
      * @param composePipeline Worker 是否支持 Compose 流水线
+     * @param worker 已认证的执行节点账号
      * @return 构建任务及租约，队列为空时返回空
      */
     BuildClaimDto claim(boolean platformPipeline,
@@ -83,7 +84,8 @@ public interface BuildTaskService {
         boolean upgradeHooks,
         boolean httpsGit,
         boolean heartbeat,
-        boolean composePipeline);
+        boolean composePipeline,
+        String worker);
 
     /**
      * 为支持心跳且仍有效的租约续期。

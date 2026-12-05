@@ -26,6 +26,7 @@ import com.morningtider.spk.build.mapper.BuildTaskMapper;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.BuildAttemptLogCodec;
 import com.morningtider.spk.build.support.BuildPackageInfo;
+import com.morningtider.spk.build.support.WorkerLease;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
@@ -321,7 +322,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         boolean upgradeHooks,
         boolean httpsGit,
         boolean heartbeat,
-        boolean composePipeline) {
+        boolean composePipeline,
+        String worker) {
         long now = Instant.now().toEpochMilli();
         buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getState, "RUNNING")
@@ -344,7 +346,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         BuildPipelineDo pipeline = platformPipeline
             ? pipelineMapper.findTaskRevision(task.getId())
             : null;
-        String lease = UUID.randomUUID().toString();
+        String lease = WorkerLease.issue(worker);
         long hardUntil = now + Duration.ofMinutes(20).toMillis();
         long until = heartbeat
             ? now + Duration.ofSeconds(90).toMillis()
@@ -482,13 +484,14 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                     throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
                 }
                 if (changed == 1 && archive != null) {
+                    String attempt = WorkerLease.token(leaseId);
                     buildTaskMapper.savePhases(id,
-                        List.of(new BuildAttemptPhaseDto(leaseId,
+                        List.of(new BuildAttemptPhaseDto(attempt,
                                 -1,
                                 "attempt-cancelled",
                                 -1,
                                 Instant.now().toString())));
-                    buildTaskMapper.saveLog(id, leaseId, null, archive);
+                    buildTaskMapper.saveLog(id, attempt, null, archive);
                     buildTaskMapper.pruneLogs(id);
                 }
                 return BuildTaskDto.from(cancelled);

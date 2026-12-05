@@ -7,6 +7,7 @@ import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.build.support.WorkerLease;
 import com.morningtider.spk.build.vo.BuildClaimVo;
 import com.morningtider.spk.build.vo.BuildImageVo;
 import com.morningtider.spk.build.vo.BuildPipelineVo;
@@ -15,6 +16,7 @@ import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import jakarta.annotation.Resource;
+import java.security.Principal;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -66,16 +68,19 @@ public class BuildWorkerController {
      * 领取一个固定镜像缓存任务。
      *
      * @param offlineImages 此执行端能否读取离线镜像归档
+     * @param principal 已认证的节点账号
      * @return 镜像引用和执行租约，队列为空时数据为空
      */
     @PostMapping("/image-preparations/claim")
-    public Result<BuildImageVo.Claim> claimImage(@RequestParam(defaultValue = "false") boolean offlineImages) {
-        BuildImageDto.Claim claim = images.claim(offlineImages);
+    public Result<BuildImageVo.Claim> claimImage(@RequestParam(defaultValue = "false") boolean offlineImages,
+        Principal principal) {
+        BuildImageDto.Claim claim = images.claim(offlineImages,
+            principal.getName());
         return ResultUtils.success(claim == null
                 ? null
                 : new BuildImageVo.Claim(claim.id(),
                       claim.image(),
-                      claim.leaseId()));
+                      WorkerLease.token(claim.leaseId())));
     }
 
     /**
@@ -85,15 +90,17 @@ public class BuildWorkerController {
      * @param leaseId 执行租约
      * @param actualImageId 校验成功后的本地镜像标识
      * @param failure 下载或校验失败原因
+     * @param principal 已认证的节点账号
      * @return 完成确认
      */
     @PostMapping("/image-preparations/{id}/finish")
     public Result<Void> finishImage(@PathVariable String id,
         @RequestParam String leaseId,
         @RequestParam(required = false) String actualImageId,
-        @RequestParam(required = false) String failure) {
+        @RequestParam(required = false) String failure,
+        Principal principal) {
         images.finish(id,
-            leaseId,
+            WorkerLease.scope(principal.getName(), leaseId),
             new BuildImageDto.Outcome(actualImageId, failure));
         return ResultUtils.success();
     }
@@ -108,6 +115,7 @@ public class BuildWorkerController {
      * @param httpsGit Worker 是否支持通用 HTTPS Git 拉取
      * @param heartbeat Worker 是否支持短租约心跳
      * @param composePipeline Worker 是否支持 Compose 流水线
+     * @param principal 已认证的节点账号
      * @return 任务与租约，队列为空时返回空数据
      */
     // prettier-ignore
@@ -118,12 +126,13 @@ public class BuildWorkerController {
             , @RequestParam(defaultValue = "false") boolean upgradeHooks
             , @RequestParam(defaultValue = "false") boolean httpsGit
             , @RequestParam(defaultValue = "false") boolean heartbeat
-            , @RequestParam(defaultValue = "false") boolean composePipeline) {
-        BuildClaimDto claim = buildTaskService.claim(platformPipeline, spkVersionOverride, pipelineSchemaVersion, upgradeHooks, httpsGit, heartbeat, composePipeline);
+            , @RequestParam(defaultValue = "false") boolean composePipeline
+            , Principal principal) {
+        BuildClaimDto claim = buildTaskService.claim(platformPipeline, spkVersionOverride, pipelineSchemaVersion, upgradeHooks, httpsGit, heartbeat, composePipeline, principal.getName());
         return ResultUtils.success(claim == null
                 ? null
                 : new BuildClaimVo(BuildTaskVo.from(claim.task()),
-                      claim.leaseId(),
+                      WorkerLease.token(claim.leaseId()),
                       claim.leaseUntil(),
                       claim.pipeline() == null
                           ? null
@@ -137,13 +146,17 @@ public class BuildWorkerController {
      * @param id 任务标识
      * @param leaseId 当前租约
      * @param phase 正在执行的阶段，旧 Worker 可省略
+     * @param principal 已认证的节点账号
      * @return 心跳确认
      */
     @PostMapping("/{id}/heartbeat")
     public Result<Void> heartbeat(@PathVariable String id,
         @RequestParam String leaseId,
-        @RequestParam(required = false) String phase) {
-        buildTaskService.heartbeat(id, leaseId, phase);
+        @RequestParam(required = false) String phase,
+        Principal principal) {
+        buildTaskService.heartbeat(id,
+            WorkerLease.scope(principal.getName(), leaseId),
+            phase);
         return ResultUtils.success();
     }
 
@@ -152,14 +165,16 @@ public class BuildWorkerController {
      *
      * @param id 任务标识
      * @param leaseId 领取时返回的租约
+     * @param principal 已认证的节点账号
      * @return 仅供本次源码拉取使用的凭证
      */
     // prettier-ignore
     @PostMapping("/{id}/git-access")
     public ResponseEntity<Result<GitRepositoryAccessDto>> gitAccess(@PathVariable String id
-            , @RequestParam String leaseId) {
+            , @RequestParam String leaseId
+            , Principal principal) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-            .body(ResultUtils.success(buildTaskService.gitAccess(id, leaseId)));
+            .body(ResultUtils.success(buildTaskService.gitAccess(id, WorkerLease.scope(principal.getName(), leaseId))));
     }
 
     /**
@@ -176,6 +191,7 @@ public class BuildWorkerController {
      * @param buildLog 受限大小的构建预览，可为空
      * @param archiveLog gzip 日志归档，可为空
      * @param file 成功时上传的 SPK，失败时省略
+     * @param principal 已认证的节点账号
      * @return 已结束的任务
      * @throws Exception 产物校验或存储失败
      */
@@ -191,11 +207,12 @@ public class BuildWorkerController {
             , @RequestParam(required = false) String actualImagePlatform
             , @RequestParam(required = false) MultipartFile buildLog
             , @RequestParam(required = false) MultipartFile archiveLog
-            , @RequestParam(required = false) MultipartFile file) throws Exception {
+            , @RequestParam(required = false) MultipartFile file
+            , Principal principal) throws Exception {
         if (phaseEndMillis != null) {
             phaseTrace = new ArrayList<>(phaseTrace == null ? List.of() : phaseTrace);
             phaseTrace.add("attempt-end:" + phaseEndMillis);
         }
-        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, leaseId, recipeSha256, failureStage, phaseTrace, actualImageId, actualImagePlatform, buildLog, archiveLog, file)));
+        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, WorkerLease.scope(principal.getName(), leaseId), recipeSha256, failureStage, phaseTrace, actualImageId, actualImagePlatform, buildLog, archiveLog, file)));
     }
 }
