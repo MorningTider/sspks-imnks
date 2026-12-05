@@ -228,6 +228,8 @@ Compose 步骤可直接读取仓库中的清单。也可先用脚本步骤生成
 
 认证镜像可通过平台服务环境配置 `SPK_BUILD_DEPENDENCY_MIRROR_TOKENS`，每项格式为 `https://artifacts.example.com=令牌`，多个条目以逗号分隔。令牌按 HTTPS 来源绑定。可用 `SPK_BUILD_DEPENDENCY_HTTPS_PROXY=http://proxy.example.com:3128` 为该类请求单独配置 HTTP CONNECT 代理。平台验证 HTTPS 证书、拒绝重定向，并按上传归档相同的容量及 SHA-256 规则保存。镜像地址、令牌和代理留在平台控制进程中，Worker 仅读取校验后的归档。接口为 `POST /api/admin/build-dependencies/fetch`，JSON 字段为 `url` 和 `sha256`。
 
+在「上游项目」检测已保存的 GitHub Release 后，带 SHA-256 的非 SPK 附件提供「准备构建依赖」。平台重新核对 Release Tag、固定提交、文件名、大小和原始摘要，然后将原文件封装到现有离线归档。页面显示归档摘要，将其填入构建步骤的依赖归档字段并审批。步骤从 `/dependency-cache/<附件文件名>` 读取原文件，`/dependency-cache/.spk-release.json` 保存发行标签、提交、下载地址、大小和原始摘要。ZIP 等上游压缩包保留原始字节，由已审批的构建步骤决定如何读取。
+
 ### Java 本机构建
 
 管理台「构建与上游 → 调度任务」配置上游项目检测和第三方套件源同步。上游的全局触发周期由 `SPK_UPSTREAM_CHECK_CRON` 设置，项目可在菜单中单独设置检测间隔。构建队列由独立的 Java 调度器轮询。
