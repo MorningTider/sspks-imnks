@@ -391,3 +391,9 @@
 - `v1.46.2` 固定提交 `f279015767b734c8f9a17c402adaa68bcd9f8d90`，任务 `73f4549e-f532-3cec-8c52-c7f723536fb7`，SPK SHA-256 为 `783107e67c6e0353a7dedd108afddadfb48383de47443d4fd4c361d169210f4a`。 `v1.47.0` 固定提交 `24b5ad6cc9bde497b5d1b1e86aed5a2fb7d25c2f`，任务 `47dbcbb6-56ce-3b5c-a76e-fa2d028dc4de`，SPK SHA-256 为 `1b36120fce999318da05032cbed8717c206f17b5825a5882b0a898509c903106`。两版在隔离源通过 DS920+ 参数目录、完整下载、MD5、SHA-256、ETag 和 HTTP 206。
 - 隔离 Linux amd64 环境模拟 DSM 调用原生启停脚本。两版先后启动，重复启动、停止和状态查询均通过，HTTP 登录页可读取，返回的前端文件与各自载荷 SHA-256 一致。升级沿用数据目录，新版经上游 ORM 读回旧版写入的书签，SQLite 完整性通过。此验收包采用 Python 3.13 和 Django 开发服务器做本地运行验证，DSM 上的 Python 运行时与实机安装仍待确认。隔离实例的磁盘预留触发上传保护后，从已核对摘要的依赖缓存继续测试。
 - 同一候选使 HTTP Worker 与 Java 本地调度在服务端拒绝原生包的容器声明后将任务记为失败，保留上传阶段输出。79 项 Maven 和 12 项 Python 测试分别通过，Vue 生产构建与包内文件摘要通过。主机磁盘低于测试使用的预留值时，打包步骤复用已单独完成的 Maven 测试结果。systemd 发布包 SHA-256 为 `7b10dca938bf3050d8232b4c9b4bcba7659a308c50d1422d9796a2e5ee55ccdb`，待腾讯云恢复登录后部署。
+
+## 多架构构建镜像的实际平台记录
+
+- `ae03133dd64a` 解析多架构索引内本地可用的 `linux/amd64` 变体。缓存记录该变体的配置 ID，流水线保留原配置摘要，构建结果与阶段日志记录 Docker 选中的配置 ID 和平台。普通单平台镜像沿用原检查方式。 [Docker 镜像检查说明](https://docs.docker.com/reference/cli/docker/image/inspect/)
+- HTTP Worker 任务 `774aaecd-422e-44aa-a9fb-56d9efeb1b0d` 与 Java 本地调度任务 `b1ff1e53-a1ed-4fc8-ba6b-d07fcd8c0a1c` 实测两步断网构建。第一步使用本地单平台镜像，第二步使用 ECR Public 的 Python 多架构镜像，按 Docker API 核对的配置 ID 为 `sha256:1284ed9f6807edb3fb05db99bce501971395b964ea445bc6d19d4eb5712ffeb6`。缓存、SQLite、管理接口和阶段日志的记录一致。两种模式均成功生成原生 SPK 并复核载荷，ARM64 单平台镜像在构建前被拒绝。
+- 79 项 Maven 测试和 14 项 Python 测试通过，前端构建、格式检查及发布包文件摘要通过。systemd 发布包 SHA-256 为 `02530fbb1c64947f0ff7b5bda0fa140c6b6b84e5f53cfce4d8973d84137f2ea4`。腾讯云 SSH 认证仍失败，DSM 实机诊断仍等待账号验证。
