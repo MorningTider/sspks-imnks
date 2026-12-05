@@ -277,6 +277,14 @@
 
 - 2026-12-05，腾讯云正式实例从 `568d9d25cc81` 升级到 `7040f595e9ed`。升级前核验发布包 SHA-256、SQLite 快照完整性和快照中八份 SPK 的摘要。升级后 `PRAGMA quick_check` 返回 `ok`，原有两个项目、八条构建与八条安装包记录全部保留。平台服务和 Worker 定时器均为 active，定时器已触发一次执行并正常退出。
 - 公网根地址 `https://42.192.106.230/` 返回 HTML，实际加载的新版 JavaScript 摘要与部署包一致。以 DS920+ `7.4-90080` 参数发起的 GET 和表单 POST 都返回 HTTP 200 及套件目录。重新登录正式工作台后，MoviePilot `3.3.0-5` 私有草稿返回 HTTP 206，前 128 字节的 SHA-256 与此前完整下载一致，ETag 与审核摘要一致。
+- 从 DS920+ 的套件中心手动刷新社群目录，Nginx 记录 2026-12-05 17:05:00（北京时间）Synology 客户端请求正式源根地址，并收到 HTTP 200 和 25 字节目录响应。
+- 正式工作台回读 MoviePilot 任务 `3580f8a6-de6e-3589-bbbd-a0e7e9df5ca0`，确认源码 `39e6617a975078f17c1ab649cc6afdd6235f9e72` 和审批修订 `46b1bab1-34a9-4f02-99cd-d440619d0144`。原生 Python 运行时、官方前端和组合应用目录三个步骤依次成功，组合步骤读取前两步的归档。正式页面记录三步耗时 `73.300`、`2.914`、`122.593` 秒，随后组包、静态校验、回传均成功。日志下载返回 HTTP 200 和 7,428 字节 gzip，从产物记录可反查同一任务。产物仍为私有草稿，架构为 `geminilake`，SHA-256 与已安装验收包的下载文件一致。
+- 正式应用和 Worker 定时器均在运行，Worker 最近一次执行正常结束。正式环境已配置离线依赖和镜像归档目录，当前目录均为空，尚无业务依赖镜像来源或 Git、第三方套件源及依赖归档代理配置。正式 SQLite 尚无 AI 服务提供方记录。
+
+### BookOrbit 定制发行条件复核
+
+- GitHub 最新正式发行 `synology-v3.11.0-r10095` 对应打包提交 `19aaa28226bbe928fe554a6cdcc4f3829b25925a`。清单固定定制应用提交 `f2283c06b22d6160c636b8f3a1814c998b2dae35`，该提交修改了 BookOrbit 的侧栏、登录页及定制分发标识，GitHub 比较确认当前 `codex/bookorbit-custom` 分支包含该提交。 [正式发行](https://github.com/MorningTider/bookorbit/releases/tag/synology-v3.11.0-r10095) · [定制应用提交](https://github.com/MorningTider/bookorbit/commit/f2283c06b22d6160c636b8f3a1814c998b2dae35)
+- GitHub 资产列表只有一份上传的 JSON 清单。实际下载 1,585 字节，SHA-256 为 `214494f55dc709820adea71d16a57c40b44169525e1eec2948f3f8be71af5867`，与 GitHub 元数据一致。清单声明 `automatedPayloadBuildReady=true`，`binaryAttached`、`generalInstallationReady`、`publicSpkDistributionReady` 和 `automatedBuildRecipeReady` 均为 `false`。本次验收覆盖候选源码与发行附件的追溯。
 
 ## 上游构建自动发布门槛
 
