@@ -384,3 +384,10 @@
 - `31d7cf929970` 将项目部署策略应用到仓库内 `.spk/build.sh` 的产物。执行端在出包后读取 INFO 与 DSM 资源声明，Java 服务在写入草稿前再次检查。直接回传测试覆盖依赖和资源拦截、含多段 JSON 的资源拒绝，以及合规原生 SPK 继续用同一租约入库。
 - HTTP Worker 与 Java 本地调度分别用四个固定 Git 提交在断网 Linux amd64 容器出包。两种方式均让原生样包成功入库，在 `validate-spk` 阶段拦截 Container Manager 声明和 DSM Docker 项目，项目显式允许容器时保留既有入库行为。获准入库的包通过 SQLite 摘要与文件比对。样包留在隔离库。
 - 79 项 Maven 测试、11 项 Python 3.13 测试、Vue 生产构建和格式检查通过。systemd 包 SHA-256 为 `b4927fe5e32f76de340e295bf958c6442a930db1c1fcca602539ee9fba9835d9`。部署检查仍遇到腾讯云 SSH 认证拒绝，DSM 的 MoviePilot 诊断仍等待账号验证。
+
+## 第二个上游项目的原生构建复用
+
+- 候选 `8e8c9568f1fe` 接入 Linkding。管理接口保存项目、开发者及上游图标，使用正式 Tag 固定源码，审批 npm 前端与 Python 应用组装两步并正常入队。Worker 从已校验的官方 Git 镜像读取原始提交，两步均以断网 amd64 构建容器运行，前端输出通过阶段归档交给 Python 应用，通用打包器生成原生 SPK。接入变更限于项目、流水线配置与锁定依赖输入。 [上游发行记录](https://github.com/sissbruecker/linkding/releases)
+- `v1.46.2` 固定提交 `f279015767b734c8f9a17c402adaa68bcd9f8d90`，任务 `73f4549e-f532-3cec-8c52-c7f723536fb7`，SPK SHA-256 为 `783107e67c6e0353a7dedd108afddadfb48383de47443d4fd4c361d169210f4a`。 `v1.47.0` 固定提交 `24b5ad6cc9bde497b5d1b1e86aed5a2fb7d25c2f`，任务 `47dbcbb6-56ce-3b5c-a76e-fa2d028dc4de`，SPK SHA-256 为 `1b36120fce999318da05032cbed8717c206f17b5825a5882b0a898509c903106`。两版在隔离源通过 DS920+ 参数目录、完整下载、MD5、SHA-256、ETag 和 HTTP 206。
+- 隔离 Linux amd64 环境模拟 DSM 调用原生启停脚本。两版先后启动，重复启动、停止和状态查询均通过，HTTP 登录页可读取，返回的前端文件与各自载荷 SHA-256 一致。升级沿用数据目录，新版经上游 ORM 读回旧版写入的书签，SQLite 完整性通过。此验收包采用 Python 3.13 和 Django 开发服务器做本地运行验证，DSM 上的 Python 运行时与实机安装仍待确认。隔离实例的磁盘预留触发上传保护后，从已核对摘要的依赖缓存继续测试。
+- 同一候选使 HTTP Worker 与 Java 本地调度在服务端拒绝原生包的容器声明后将任务记为失败，保留上传阶段输出。79 项 Maven 和 12 项 Python 测试分别通过，Vue 生产构建与包内文件摘要通过。主机磁盘低于测试使用的预留值时，打包步骤复用已单独完成的 Maven 测试结果。systemd 发布包 SHA-256 为 `7b10dca938bf3050d8232b4c9b4bcba7659a308c50d1422d9796a2e5ee55ccdb`，待腾讯云恢复登录后部署。
