@@ -258,6 +258,14 @@
 - 腾讯云使用现有构建账号，在断网的 linux/amd64 容器对固定提交 `3eeb62d3a5a1aafab38ec1f8ba0ba965ddd3dd84` 执行源码测试、构建和产物测试。通过时校验了 SPK 内应用文件，产物进入回传阶段。失败时停止在产物测试，未组包或回传。两次均为隔离验收。
 - 正式部署后应用服务和 Worker 定时器均为 active，66 项后端测试及前端生产构建通过。已从公网验证新版前端资产和 DS920+ 套件目录共用 HTTPS 根地址。目录当前为空。MoviePilot 实机启动诊断仍待 DSM 重新验证账户密码。
 
+### Spring Boot 3 与 4 兼容验证
+
+- 平台后端继续使用已锁定的 Spring Boot `3.5.16`、MyBatis-Plus Spring Boot 3 Starter `3.5.15` 和 JDK 21。代码使用 Jackson 2。平台若升级到 Spring Boot 4，须重新验证 MyBatis-Plus 对应 Starter、Jackson 配置和 Servlet 6.1。 [Spring Boot 4 迁移要求](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide) · [MyBatis-Plus 安装说明](https://baomidou.com/getting-started/install/)
+- 同一个 Web 程序通过两个固定的父 POM 构建。Spring Boot `3.5.16` 使用 `spring-boot-starter-web`，`4.0.10` 使用 `spring-boot-starter-webmvc`。两份 JAR 均包含预期框架版本，应用类字节码为 Java 21。Maven `3.9.16` 和 Temurin `21.0.12.1` 由固定镜像 `sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320` 提供。 [可复用样例](../examples/spring-boot/README.md)
+- 在断网 Linux arm64 容器中以只读依赖缓存运行平台 Maven 模板，再用通用打包器组包。解开两份实际 SPK，执行工作台生成的启停脚本并访问 `/health/ready`，分别返回 `3.5.16 / JDK 21` 和 `4.0.10 / JDK 21`，停止后状态码均为 3。SPK SHA-256 依次为 `1aa7888a0f3416f44f55b2c0aac760719ac9bacb1326d6ae31a61d45133be6d0` 和 `26bdc46b40bbd23caac6108e44e7a216013b45d793797ff096ee34db156a4fee`。DS920+ 安装与升级继续按独立条目验收。
+- 在固定 `linux/amd64` 镜像 `sha256:2279b8293803a95253be0d063af591efc593e54fbf3f925afa74ce44361525cd` 中，用官方校验通过的 Oracle JDK `21.0.10+8` 和 Maven `3.9.16` 断网重建。两份 JAR 和 SPK 的字节分别与 arm64 结果一致。amd64 环境再次从实际 SPK 解包，完成启动、HTTP 就绪检查和停止。 [Oracle JDK 21 归档](https://www.oracle.com/java/technologies/javase/jdk21-archive-downloads.html)
+- 从 `b43469a199d4` 部署包启动回环隔离实例。两份 SPK 经管理接口完成上传、审核和发布。使用 DS920+ 的 `7.4-90080` 参数查询目录，验证完整下载、MD5、SHA-256、ETag 和 HTTP 206。两份样包的大小分别为 19,128,320 和 18,196,480 字节。
+
 ## 上游构建自动发布门槛
 
 - `3deb48b521bf2ee06d95041a1c34cf7d24b6c297` 将发布门槛绑定到产出该 SPK 的构建尝试。集成测试记录三种结果。缺 SPK 静态校验、缺已配置的项目测试时，即使有匹配的实机通过记录也保持草稿。三项齐全后，定时发布路径审核发布，DS920+ 目录返回对应版本。该项使用测试数据库及模拟实机记录。

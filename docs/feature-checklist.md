@@ -269,7 +269,7 @@
 
 ## 仓库接入补充
 
-- [ ] Spring Boot 3/4 依赖兼容评估及版本锁定，JDK 21。
+- [x] 平台后端锁定 Spring Boot 3.5.16、MyBatis-Plus Boot 3 Starter 3.5.15 和 JDK 21。上游 Maven 模板已验证 Spring Boot 3.5.16 与 4.0.10 的原生 SPK 出包和 Linux 启停。 [兼容评估](delivery-plan.md#spring-boot-3-与-4-兼容验证) · [Maven 样例](../examples/spring-boot/README.md)
 - [ ] 仓库创建页配置 Release/Tag/分支、认证、周期、过滤与配方。
 - [x] 手动预览默认 Release，支持显式回退到指定 Tag 和分支，空结果与查询错误分别处理。
 - [x] 保存并复用项目的 Release、Tag、分支及回退策略。

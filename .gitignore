@@ -20,5 +20,6 @@
 # Local build outputs and platform data.
 /server/target/
 /server/data/
+/examples/spring-boot/*/target/
 /web/node_modules/
 /web/dist/
