@@ -1,17 +1,22 @@
 package com.morningtider.spk.upstream.service.impl;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisReportDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.entity.UpstreamAnalysisReportDo;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
+import com.morningtider.spk.upstream.mapper.UpstreamAnalysisReportMapper;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamAnalysisService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.StringReader;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -24,6 +29,8 @@ import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.tomlj.Toml;
 import org.tomlj.TomlArray;
@@ -40,6 +47,7 @@ import org.xml.sax.helpers.DefaultHandler;
  * 按已检测的提交生成静态分析报告。
  */
 @Service
+@Slf4j
 public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
 
     private static final Pattern PYTHON_REQUIREMENT = Pattern.compile("^([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})(?=\\s*(?:\\[|[<>=!~;@#]|$))");
@@ -57,14 +65,98 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
     @Resource
     private ObjectMapper objectMapper;
 
+    @Resource
+    private UpstreamAnalysisReportMapper reports;
+
     @Override
     public UpstreamAnalysisDto analyze(String projectId, String commitSha) {
+        UpstreamCheckDto observed = currentCandidate(projectId, commitSha);
+        long attemptedAt = Instant.now().toEpochMilli();
+        UpstreamAnalysisDto result;
+        try {
+            result = inspect(projectId, observed);
+        } catch (UpstreamException failure) {
+            if (!UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED.getCode().equals(failure.getErrorCode())) {
+                log.warn("上游分析失败，项目 {}，提交 {}，错误码 {}",
+                    projectId,
+                    commitSha,
+                    failure.getErrorCode());
+                try {
+                    reports.save(new UpstreamAnalysisReportDo(projectId,
+                            observed.repository(),
+                            commitSha,
+                            observed.credentialId(),
+                            null,
+                            null,
+                            attemptedAt,
+                            failure.getErrorCode(),
+                            failure.getMessage()));
+                } catch (DataAccessException storage) {
+                    failure.addSuppressed(storage);
+                    log.warn("仓库分析失败摘要未写入，项目 {}", projectId);
+                }
+            }
+            throw failure;
+        }
+        try {
+            reports.save(new UpstreamAnalysisReportDo(projectId,
+                    observed.repository(),
+                    commitSha,
+                    observed.credentialId(),
+                    objectMapper.writeValueAsString(result),
+                    Instant.now().toString(),
+                    attemptedAt,
+                    null,
+                    null));
+        } catch (JsonProcessingException | DataAccessException storage) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ANALYSIS_STORAGE,
+                storage);
+        }
+        return result;
+    }
+
+    @Override
+    public UpstreamAnalysisReportDto latest(String projectId,
+        String commitSha) {
+        UpstreamCheckDto observed = currentCandidate(projectId, commitSha);
+        try {
+            UpstreamAnalysisReportDo report = reports.find(projectId);
+            if (report == null ||
+                !commitSha.equals(report.commitSha()) ||
+                !observed.repository().equals(report.repository()) ||
+                !Objects.equals(observed.credentialId(), report.credentialId())) {
+                return null;
+            }
+            UpstreamAnalysisDto details =
+                report.reportJson() == null
+                    ? null
+                    : objectMapper.readValue(report.reportJson(),
+                          UpstreamAnalysisDto.class);
+            return new UpstreamAnalysisReportDto(details,
+                report.analyzedAt(),
+                report.attemptedAt(),
+                report.errorCode(),
+                report.errorMessage());
+        } catch (JsonProcessingException | DataAccessException storage) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ANALYSIS_STORAGE,
+                storage);
+        }
+    }
+
+    private UpstreamCheckDto currentCandidate(String projectId,
+        String commitSha) {
         UpstreamCheckDto observed = projects.latestCheck(projectId);
         if (observed == null ||
             commitSha == null ||
             !commitSha.equals(observed.candidate().commitSha())) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
         }
+        return observed;
+    }
+
+    private UpstreamAnalysisDto inspect(String projectId,
+        UpstreamCheckDto observed) {
+        String commitSha = observed.candidate().commitSha();
         HttpsGitVersionLookup.BuildFiles files = git.buildFiles(observed.repository(),
             commitSha,
             observed.credentialId() == null

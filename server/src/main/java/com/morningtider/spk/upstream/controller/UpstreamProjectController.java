@@ -14,12 +14,13 @@ import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.build.vo.BuildDependencyArchiveVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
-import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisReportDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.service.UpstreamAnalysisService;
 import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
+import com.morningtider.spk.upstream.vo.UpstreamAnalysisReportVo;
 import com.morningtider.spk.upstream.vo.UpstreamAnalysisVo;
 import com.morningtider.spk.upstream.vo.UpstreamAssetImportRequest;
 import com.morningtider.spk.upstream.vo.UpstreamCandidateVo;
@@ -177,25 +178,29 @@ public class UpstreamProjectController {
     @PostMapping("/{id}/analysis")
     public Result<UpstreamAnalysisVo> analyze(@PathVariable String id,
         @RequestParam String commitSha) {
-        UpstreamAnalysisDto result = analysis.analyze(id, commitSha);
-        return ResultUtils.success(new UpstreamAnalysisVo(result.commitSha(),
-                result.evidence(),
-                result.templates(),
-                result
-                    .buildLocations()
-                    .stream()
-                    .map(location ->
-                        new UpstreamAnalysisVo.BuildLocation(location.workDirectory(),
-                            location.templates()))
-                    .toList(),
-                result.containerManifest(),
-                result.containerBuildFiles(),
-                result.composeFiles(),
-                result.existingRecipe(),
-                result.nodeDependencies(),
-                result.mavenDependencies(),
-                result.pythonDependencies(),
-                result.unknowns()));
+        return ResultUtils.success(UpstreamAnalysisVo.from(analysis.analyze(id, commitSha)));
+    }
+
+    /**
+     * 读取当前候选的分析和最近一次失败摘要。
+     *
+     * @param id 项目标识
+     * @param commitSha 管理员当前查看的提交
+     * @return 最近一次成功的分析及尝试状态
+     */
+    @GetMapping("/{id}/analysis")
+    public Result<UpstreamAnalysisReportVo> latestAnalysis(@PathVariable String id,
+        @RequestParam String commitSha) {
+        UpstreamAnalysisReportDto report = analysis.latest(id, commitSha);
+        return ResultUtils.success(report == null
+                ? null
+                : new UpstreamAnalysisReportVo(report.analysis() == null
+                          ? null
+                          : UpstreamAnalysisVo.from(report.analysis()),
+                      report.analyzedAt(),
+                      report.attemptedAt(),
+                      report.errorCode(),
+                      report.errorMessage()));
     }
 
     /**

@@ -1,6 +1,7 @@
 package com.morningtider.spk.upstream.service;
 
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisReportDto;
 
 /**
  * 分析固定上游提交中已知的构建入口。
@@ -14,4 +15,13 @@ public interface UpstreamAnalysisService {
      * @return 构建入口、候选模板和未知项
      */
     UpstreamAnalysisDto analyze(String projectId, String commitSha);
+
+    /**
+     * 读取与当前候选及访问配置对应的已保存报告。
+     *
+     * @param projectId 项目标识
+     * @param commitSha 当前候选的固定提交
+     * @return 已保存的报告及失败摘要，未分析时为空
+     */
+    UpstreamAnalysisReportDto latest(String projectId, String commitSha);
 }

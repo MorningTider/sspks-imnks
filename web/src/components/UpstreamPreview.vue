@@ -64,6 +64,14 @@ interface RepositoryAnalysis {
     unknowns: string[];
 }
 
+interface SavedAnalysis {
+    analysis: RepositoryAnalysis | null;
+    analyzedAt: string | null;
+    attemptedAt: number;
+    errorCode: string | null;
+    errorMessage: string | null;
+}
+
 interface CheckFailure {
     id: string;
     errorCode: string;
@@ -207,39 +215,77 @@ const supportsReleaseOptions = computed(
 const candidate = ref<Candidate | null>(null);
 const analysis = ref<RepositoryAnalysis | null>(null);
 const analysisError = ref("");
+const savedAnalysis = ref<SavedAnalysis | null>();
+let analysisGeneration = 0;
 const detectedProjectId = ref("");
 const importResult = ref("");
 const releaseDependency = ref<{ name: string; sha256: string }>();
 const busy = ref(false);
 const error = ref("");
 
-watch([selectedId, candidate], () => {
+watch([selectedId, candidate], ([id, observed]) => {
+    const generation = ++analysisGeneration;
     analysis.value = null;
     analysisError.value = "";
+    savedAnalysis.value = null;
     releaseDependency.value = undefined;
+    if (id && observed?.commitSha && observed.checkedAt) {
+        void loadSavedAnalysis(id, observed.commitSha, generation);
+    }
 });
+
+function analysisPath(id: string) {
+    return (
+        "/api/admin/upstream/projects/" + encodeURIComponent(id) + "/analysis"
+    );
+}
+
+async function loadSavedAnalysis(
+    id: string,
+    commit: string,
+    generation: number,
+) {
+    try {
+        const query = new URLSearchParams({ commitSha: commit });
+        const report = await request<SavedAnalysis>(
+            analysisPath(id) + "?" + query,
+        );
+        if (generation !== analysisGeneration) return;
+        savedAnalysis.value = report;
+        if (report?.analysis) analysis.value = report.analysis;
+        if (report?.errorMessage) {
+            analysisError.value = report.errorMessage;
+        }
+    } catch (failure) {
+        if (generation === analysisGeneration && !analysisError.value) {
+            analysisError.value =
+                failure instanceof Error
+                    ? failure.message
+                    : "无法读取已保存的分析。";
+        }
+    }
+}
 
 async function analyzeCandidate() {
     const id = selectedId.value;
     const commit = candidate.value?.commitSha;
     if (!id || !commit || busy.value) return;
+    const generation = ++analysisGeneration;
     busy.value = true;
     analysisError.value = "";
-    analysis.value = null;
     try {
-        analysis.value = await request<RepositoryAnalysis>(
-            "/api/admin/upstream/projects/" +
-                encodeURIComponent(id) +
-                "/analysis",
-            {
-                method: "POST",
-                body: new URLSearchParams({ commitSha: commit }),
-            },
-        );
+        const report = await request<RepositoryAnalysis>(analysisPath(id), {
+            method: "POST",
+            body: new URLSearchParams({ commitSha: commit }),
+        });
+        if (generation === analysisGeneration) analysis.value = report;
     } catch (failure) {
-        analysisError.value =
-            failure instanceof Error ? failure.message : "无法分析此提交。";
+        if (generation === analysisGeneration) {
+            analysisError.value =
+                failure instanceof Error ? failure.message : "无法分析此提交。";
+        }
     } finally {
+        await loadSavedAnalysis(id, commit, generation);
         busy.value = false;
     }
 }
@@ -799,11 +845,19 @@ onMounted(loadCredentials);
         </button>
         <p v-if="analysisError" class="error" role="alert">
             {{ analysisError }}
+            <template v-if="savedAnalysis?.errorCode">
+                · {{ savedAnalysis.errorCode }} ·
+                {{ new Date(savedAnalysis.attemptedAt).toLocaleString() }}
+            </template>
         </p>
         <section v-if="analysis">
             <h3>仓库分析</h3>
             <p>
                 提交 <code>{{ analysis.commitSha }}</code>
+            </p>
+            <p v-if="savedAnalysis?.analyzedAt">
+                成功分析于
+                {{ new Date(savedAnalysis.analyzedAt).toLocaleString() }}
             </p>
             <p>构建文件：{{ analysis.evidence.join("、") || "未识别" }}</p>
             <ul

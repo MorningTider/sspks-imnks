@@ -52,15 +52,20 @@ import com.morningtider.spk.source.component.ExternalCatalogClient;
 import com.morningtider.spk.source.service.ExternalCatalogService;
 import com.morningtider.spk.source.service.ExternalImportService;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
+import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamImportMapper;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
+import com.morningtider.spk.upstream.service.impl.HttpsGitVersionLookup;
+import com.morningtider.spk.upstream.service.impl.UpstreamAnalysisServiceImpl;
 import com.morningtider.spk.upstream.service.impl.UpstreamAssetImportServiceImpl;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.Cookie;
@@ -78,6 +83,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -195,6 +201,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private UpstreamAssetImportServiceImpl assetImports;
+
+    @Resource
+    private UpstreamAnalysisServiceImpl upstreamAnalysis;
 
     @Resource
     private UpstreamImportMapper upstreamImportMapper;
@@ -4241,6 +4250,112 @@ class DsmPublishingFlowTest {
             upstream.verify();
         } finally {
             ReflectionTestUtils.setField(github, "client", original);
+        }
+    }
+
+    @Test
+    @Transactional
+    void restoresSavedAnalysisAndRetainsItAfterAFailedRefresh() throws Exception {
+        MockHttpSession session = login();
+        Cookie csrf = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        String repository = "https://github.com/example/analysis";
+        String commit = "a".repeat(40);
+        String next = "b".repeat(40);
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer refs = MockRestServiceServer.bindTo(builder).build();
+        refs.expect(requestTo("https://api.github.com/repos/example/analysis/git/ref/heads/main")).andRespond(withSuccess("""
+                {"object":{"type":"commit","sha":"%s"}}
+                """.formatted(commit),
+                MediaType.APPLICATION_JSON));
+        refs.expect(requestTo("https://api.github.com/repos/example/analysis/git/ref/heads/main")).andRespond(withSuccess("""
+                {"object":{"type":"commit","sha":"%s"}}
+                """.formatted(next),
+                MediaType.APPLICATION_JSON));
+        refs.expect(requestTo("https://api.github.com/repos/example/analysis/compare/" +
+                    commit +
+                    "..." +
+                    next +
+                    "?per_page=1")).andRespond(withSuccess("{\"status\":\"ahead\"}", MediaType.APPLICATION_JSON));
+        Object client = ReflectionTestUtils.getField(github, "client");
+        Object git = ReflectionTestUtils.getField(upstreamAnalysis, "git");
+        boolean[] fail = { false };
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        ReflectionTestUtils.setField(upstreamAnalysis,
+            "git",
+            new HttpsGitVersionLookup() {
+                @Override
+                public BuildFiles buildFiles(String url,
+                    String sha,
+                    GitRepositoryAccessDto access) {
+                    assertEquals(repository, url);
+                    assertEquals(commit, sha);
+                    if (fail[0]) {
+                        throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED,
+                            new IOException("diagnostic that should stay private"));
+                    }
+                    return new BuildFiles(List.of("pom.xml"),
+                        Map.of("pom.xml", "<project/>"),
+                        List.of("frontend/package.json",
+                            "frontend/package-lock.json"),
+                        false);
+                }
+            });
+        try {
+            MvcResult project = mvc
+                .perform(authenticatedPost(projects, session, csrf)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"Stored analysis","repository":"https://github.com/example/analysis",
+                            "source":"BRANCH","refName":"main","fallbackBranch":""}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn();
+            String id = JsonPath.read(project.getResponse().getContentAsString(),
+                "$.data.id");
+            String route = projects + "/" + id;
+            mvc.perform(authenticatedPost(route + "/candidate", session, csrf)).andExpect(status().isOk());
+            String report = route + "/analysis";
+            mvc.perform(get(report).session(session).param("commitSha", commit))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+            mvc.perform(authenticatedPost(report, session, csrf).param("commitSha",
+                    commit))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.buildLocations[1].workDirectory").value("frontend"));
+            mvc.perform(get(report).param("commitSha", commit)).andExpect(status().isUnauthorized());
+            mvc.perform(get(report).session(session).param("commitSha", commit))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.analysis.commitSha").value(commit))
+                .andExpect(jsonPath("$.data.analyzedAt").isNotEmpty())
+                .andExpect(jsonPath("$.data.errorCode").isEmpty());
+            fail[0] = true;
+            mvc.perform(authenticatedPost(report, session, csrf).param("commitSha",
+                    commit))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.errorCode").value("0030022"));
+            MvcResult attempted = mvc
+                .perform(get(report).session(session).param("commitSha", commit))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.analysis.buildLocations[1].templates[0]").value("npm"))
+                .andExpect(jsonPath("$.data.errorCode").value("0030022"))
+                .andExpect(jsonPath("$.data.attemptedAt").isNumber())
+                .andReturn();
+            assertFalse(attempted
+                    .getResponse()
+                    .getContentAsString()
+                    .contains("diagnostic that should stay private"));
+            mvc.perform(authenticatedPost(route + "/candidate", session, csrf))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.commitSha").value(next));
+            mvc.perform(get(report).session(session).param("commitSha", next))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+            mvc.perform(get(report).session(session).param("commitSha", commit)).andExpect(status().isConflict());
+            refs.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", client);
+            ReflectionTestUtils.setField(upstreamAnalysis, "git", git);
         }
     }
 

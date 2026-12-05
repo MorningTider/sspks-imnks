@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+  "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamAnalysisReportMapper">
+    <select id="find" resultType="com.morningtider.spk.upstream.entity.UpstreamAnalysisReportDo">
+        SELECT project_id, repository, commit_sha, credential_id, report_json, analyzed_at,
+               attempted_at, error_code, error_message
+        FROM upstream_analysis_reports WHERE project_id = #{projectId}
+    </select>
+    <insert id="save">
+        INSERT INTO upstream_analysis_reports
+            (project_id, repository, commit_sha, credential_id, report_json, analyzed_at,
+             attempted_at, error_code, error_message)
+        VALUES (#{projectId}, #{repository}, #{commitSha}, #{credentialId}, #{reportJson},
+                #{analyzedAt}, #{attemptedAt}, #{errorCode}, #{errorMessage})
+        ON CONFLICT (project_id) DO UPDATE SET
+            report_json = CASE WHEN excluded.report_json IS NULL
+                AND repository = excluded.repository AND commit_sha = excluded.commit_sha
+                AND credential_id IS excluded.credential_id THEN report_json ELSE excluded.report_json END,
+            analyzed_at = CASE WHEN excluded.report_json IS NULL
+                AND repository = excluded.repository AND commit_sha = excluded.commit_sha
+                AND credential_id IS excluded.credential_id THEN analyzed_at ELSE excluded.analyzed_at END,
+            repository = excluded.repository,
+            commit_sha = excluded.commit_sha,
+            credential_id = excluded.credential_id,
+            attempted_at = excluded.attempted_at,
+            error_code = excluded.error_code,
+            error_message = excluded.error_message
+        WHERE attempted_at &lt;= excluded.attempted_at
+    </insert>
+</mapper>

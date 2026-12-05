@@ -63,6 +63,19 @@ CREATE TABLE IF NOT EXISTS upstream_observation_assets (
     assets_json TEXT NOT NULL
 );
 
+-- 固定上游提交的最新分析报告和最近一次分析结果。
+CREATE TABLE IF NOT EXISTS upstream_analysis_reports (
+    project_id TEXT PRIMARY KEY REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    repository TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    credential_id TEXT,
+    report_json TEXT,
+    analyzed_at TEXT,
+    attempted_at INTEGER NOT NULL,
+    error_code TEXT,
+    error_message TEXT
+);
+
 -- 上游版本检测失败历史。
 CREATE TABLE IF NOT EXISTS upstream_check_failures (
     id VARCHAR(36) PRIMARY KEY,
@@ -552,6 +565,17 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('upstream_observation_assets', '', '最近一次上游候选携带的发行附件及版本标记。'),
     ('upstream_observation_assets', 'project_id', '上游项目标识'),
     ('upstream_observation_assets', 'assets_json', '发行附件列表和候选版本标记的 JSON'),
+
+    ('upstream_analysis_reports', '', '项目固定提交的分析报告和最新失败摘要。'),
+    ('upstream_analysis_reports', 'project_id', '报告所属的上游项目标识'),
+    ('upstream_analysis_reports', 'repository', '被分析的仓库地址'),
+    ('upstream_analysis_reports', 'commit_sha', '报告绑定的 Git 提交 SHA'),
+    ('upstream_analysis_reports', 'credential_id', '仓库访问配置标识，不保存凭证内容'),
+    ('upstream_analysis_reports', 'report_json', '最近成功的构建入口、候选模板及待核对项'),
+    ('upstream_analysis_reports', 'analyzed_at', '最近成功的分析时间（UTC）'),
+    ('upstream_analysis_reports', 'attempted_at', '最近发起分析的时间（Unix 毫秒）'),
+    ('upstream_analysis_reports', 'error_code', '最近一次分析失败的业务错误码'),
+    ('upstream_analysis_reports', 'error_message', '最近一次分析失败的脱敏说明'),
 
     ('upstream_check_failures', '', '上游版本检测的失败记录。'),
     ('upstream_check_failures', 'id', '检测失败记录标识'),

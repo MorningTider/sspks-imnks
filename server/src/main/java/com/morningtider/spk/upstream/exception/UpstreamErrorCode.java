@@ -78,7 +78,10 @@ public enum UpstreamErrorCode implements ServiceCode {
         "请检查套件署名、公开链接或仓库内图标路径"),
     PACKAGE_ICON_INVALID("0030024",
         HttpStatus.BAD_REQUEST,
-        "套件图标须为边长不超过 2048 像素、大小不超过 256 KiB 的 PNG 或 JPEG");
+        "套件图标须为边长不超过 2048 像素、大小不超过 256 KiB 的 PNG 或 JPEG"),
+    UPSTREAM_ANALYSIS_STORAGE("0030025",
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        "无法读取或保存仓库分析报告");
 
     private final String code;
     private final HttpStatus status;
