@@ -294,6 +294,12 @@
 - GitHub 最新正式发行 `synology-v3.11.0-r10095` 对应打包提交 `19aaa28226bbe928fe554a6cdcc4f3829b25925a`。清单固定定制应用提交 `f2283c06b22d6160c636b8f3a1814c998b2dae35`，该提交修改了 BookOrbit 的侧栏、登录页及定制分发标识，GitHub 比较确认当前 `codex/bookorbit-custom` 分支包含该提交。 [正式发行](https://github.com/MorningTider/bookorbit/releases/tag/synology-v3.11.0-r10095) · [定制应用提交](https://github.com/MorningTider/bookorbit/commit/f2283c06b22d6160c636b8f3a1814c998b2dae35)
 - GitHub 资产列表只有一份上传的 JSON 清单。实际下载 1,585 字节，SHA-256 为 `214494f55dc709820adea71d16a57c40b44169525e1eec2948f3f8be71af5867`，与 GitHub 元数据一致。清单声明 `automatedPayloadBuildReady=true`，`binaryAttached`、`generalInstallationReady`、`publicSpkDistributionReady` 和 `automatedBuildRecipeReady` 均为 `false`。本次验收覆盖候选源码与发行附件的追溯。
 
+### 上游项目独立调度验收
+
+- 2026-12-05，使用腾讯云发布包 `50d1b4493c02` 运行隔离 Java、Vue 和 SQLite 实例，并连接认证 HTTPS Git 仓库。通过 Chrome 的「调度任务」为分支项目保存独立检测周期，回读调度实际领取后的下次检测时间。随后分别保存分支与 Tag 项目的首次策略及已审批流水线。
+- Spring 调度从指定分支记录首次基准，修订号保持 10。同一仓库的带注解 Tag 解析到准确提交，只生成一条 `1.0-10` 构建任务。分支连续推进三个提交，各任务均固定对应 SHA 和已审批修订，最新优先策略只保留最后一个待建任务。重复检测未增加任务或修订号。
+- 分支强推和同名 Tag 改指新提交后，两个项目均暂停自动构建，待建任务均取消。原先要求 DS920+ `7.4-90080` 实机验证的 Tag 自动发布资格同时撤销。候选记录保留新 SHA，平台事件记录分支历史改写、Tag 提交变化和自动暂停。两个项目的构建任务总数和下一修订号均未增加，隔离平台没有套件入库。
+
 ## 上游构建自动发布门槛
 
 - `3deb48b521bf2ee06d95041a1c34cf7d24b6c297` 将发布门槛绑定到产出该 SPK 的构建尝试。集成测试记录三种结果。缺 SPK 静态校验、缺已配置的项目测试时，即使有匹配的实机通过记录也保持草稿。三项齐全后，定时发布路径审核发布，DS920+ 目录返回对应版本。该项使用测试数据库及模拟实机记录。
