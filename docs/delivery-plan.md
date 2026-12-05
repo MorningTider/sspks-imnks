@@ -397,3 +397,9 @@
 - `ae03133dd64a` 解析多架构索引内本地可用的 `linux/amd64` 变体。缓存记录该变体的配置 ID，流水线保留原配置摘要，构建结果与阶段日志记录 Docker 选中的配置 ID 和平台。普通单平台镜像沿用原检查方式。 [Docker 镜像检查说明](https://docs.docker.com/reference/cli/docker/image/inspect/)
 - HTTP Worker 任务 `774aaecd-422e-44aa-a9fb-56d9efeb1b0d` 与 Java 本地调度任务 `b1ff1e53-a1ed-4fc8-ba6b-d07fcd8c0a1c` 实测两步断网构建。第一步使用本地单平台镜像，第二步使用 ECR Public 的 Python 多架构镜像，按 Docker API 核对的配置 ID 为 `sha256:1284ed9f6807edb3fb05db99bce501971395b964ea445bc6d19d4eb5712ffeb6`。缓存、SQLite、管理接口和阶段日志的记录一致。两种模式均成功生成原生 SPK 并复核载荷，ARM64 单平台镜像在构建前被拒绝。
 - 79 项 Maven 测试和 14 项 Python 测试通过，前端构建、格式检查及发布包文件摘要通过。systemd 发布包 SHA-256 为 `02530fbb1c64947f0ff7b5bda0fa140c6b6b84e5f53cfce4d8973d84137f2ea4`。腾讯云 SSH 认证仍失败，DSM 实机诊断仍等待账号验证。
+
+## 构建日志保留期
+
+- `a34eba604487` 默认保留已结束构建的日志预览及归档 30 天。每五分钟最多清理 32 份。正常结束、失败及带归档的取消都有时间依据。缺少结束时间的历史输出仍按每任务最多十份保留。构建状态、时间线、镜像证据和 SPK 继续使用原有记录。
+- 以 `ae03133dd64a` 的真实双阶段构建数据库和 SPK 副本启动新候选。配置保留 7 天。定时器自动清除 8 天前的 gzip 归档，管理员请求旧归档返回 404。1 天前的归档和无结束时间的旧输出仍可读取，阶段结果、实际镜像配置 ID、套件记录与文件 SHA-256 复核一致，SQLite 完整性检查通过。
+- 正常发布打包流程通过 79 项 Maven 测试、前端生产构建和文件摘要校验。systemd 发布包 SHA-256 为 `802c028ada64db76cb4a3a2ebaf7a4b61c94703ced19bc0730a32270ba45c97a`。正式部署尚待腾讯云恢复登录，MoviePilot 实机诊断尚待 DSM 完成账号验证。
