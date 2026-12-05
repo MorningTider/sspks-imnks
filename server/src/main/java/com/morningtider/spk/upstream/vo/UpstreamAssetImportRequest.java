@@ -5,4 +5,5 @@ package com.morningtider.spk.upstream.vo;
  */
 public record UpstreamAssetImportRequest(String commitSha,
     String name,
-    String digest) {}
+    String digest,
+    String releaseTag) {}

@@ -347,7 +347,7 @@ public class UpstreamProjectController {
      * 将固定发行附件保存为构建步骤的只读依赖。
      *
      * @param id 项目标识
-     * @param asset 已确认的提交、文件名和原始摘要
+     * @param asset 已确认的标签、提交、文件名和原始摘要
      * @return 供构建步骤填写的归档摘要
      */
     @PostMapping("/{id}/release-dependency")
@@ -355,6 +355,7 @@ public class UpstreamProjectController {
         @RequestBody UpstreamAssetImportRequest asset) {
         return ResultUtils.success(BuildDependencyArchiveVo.from(imports.prepareBuildAsset(id,
                     asset.commitSha(),
+                    asset.releaseTag(),
                     asset.name(),
                     asset.digest())));
     }

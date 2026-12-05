@@ -86,9 +86,12 @@ public class UpstreamAssetImportServiceImpl
     @Override
     public synchronized BuildDependencyArchiveDto prepareBuildAsset(String projectId,
         String commitSha,
+        String releaseTag,
         String name,
         String digest) {
-        if (name == null ||
+        if (releaseTag == null ||
+            releaseTag.isBlank() ||
+            name == null ||
             !name.matches("[A-Za-z0-9][A-Za-z0-9._+-]{0,199}") ||
             name.toLowerCase(Locale.ROOT).endsWith(".spk")) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
@@ -100,6 +103,9 @@ public class UpstreamAssetImportServiceImpl
         UpstreamCandidateDto candidate = checkedRelease(projectId,
             commitSha,
             digest);
+        if (!releaseTag.equals(candidate.ref())) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_CHANGED);
+        }
         UpstreamAssetDto asset = releaseAsset(candidate, name, digest);
         if (asset.size() <= 0 || asset.size() > settings.maxUploadBytes()) {
             throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_TOO_LARGE);

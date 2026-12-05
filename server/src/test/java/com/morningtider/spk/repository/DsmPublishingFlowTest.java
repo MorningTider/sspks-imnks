@@ -4280,11 +4280,11 @@ class DsmPublishingFlowTest {
             .ignoreExpectOrder(true)
             .build();
         upstream
-            .expect(ExpectedCount.times(4),
+            .expect(ExpectedCount.times(5),
                 requestTo("https://api.github.com/repos/example/source/releases/latest"))
             .andRespond(withSuccess(release, MediaType.APPLICATION_JSON));
         upstream
-            .expect(ExpectedCount.times(4),
+            .expect(ExpectedCount.times(5),
                 requestTo("https://api.github.com/repos/example/source/git/ref/tags/v1.0.0"))
             .andRespond(withSuccess("""
                     {"object":{"type":"commit","sha":"%s"}}
@@ -4309,7 +4309,7 @@ class DsmPublishingFlowTest {
             });
         try {
             String request = """
-            {"commitSha":"%s","name":"%s","digest":"%s"}
+            {"commitSha":"%s","name":"%s","digest":"%s","releaseTag":"v1.0.0"}
             """.formatted(commit, name, digest);
             mvc.perform(post(route)
                     .contentType(MediaType.APPLICATION_JSON)
@@ -4317,6 +4317,9 @@ class DsmPublishingFlowTest {
             mvc.perform(authenticatedPost(route, session, token)
                     .contentType(MediaType.APPLICATION_JSON)
                     .content(request.replace(commit, "b".repeat(40)))).andExpect(status().isConflict());
+            mvc.perform(authenticatedPost(route, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(request.replace("v1.0.0", "v1.0.1"))).andExpect(status().isConflict());
             assertEquals(0, downloads[0]);
             mvc.perform(authenticatedPost(route, session, token)
                     .contentType(MediaType.APPLICATION_JSON)

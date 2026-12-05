@@ -338,6 +338,10 @@ function requestReleaseAsset<T>(
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 commitSha: candidate.value?.commitSha,
+                releaseTag:
+                    action === "release-dependency"
+                        ? candidate.value?.ref
+                        : undefined,
                 name: asset.name,
                 digest: asset.digest,
             }),

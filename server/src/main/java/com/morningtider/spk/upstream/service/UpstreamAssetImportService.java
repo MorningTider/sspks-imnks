@@ -28,12 +28,14 @@ public interface UpstreamAssetImportService {
      *
      * @param projectId 项目标识
      * @param commitSha 已确认的发行版提交
+     * @param releaseTag 已确认的发行标签
      * @param name 发行附件的文件名
      * @param digest 已确认的原始 SHA-256
      * @return 构建依赖归档的摘要和大小
      */
     BuildDependencyArchiveDto prepareBuildAsset(String projectId,
         String commitSha,
+        String releaseTag,
         String name,
         String digest);
 }
