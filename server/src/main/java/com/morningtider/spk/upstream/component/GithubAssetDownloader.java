@@ -15,7 +15,7 @@ import java.util.Set;
 import org.springframework.stereotype.Component;
 
 /**
- * 仅下载由 GitHub 正式发行版指向的受限大小 SPK 附件。
+ * 下载由 GitHub 发行版指向的受限大小附件。
  */
 @Component
 public class GithubAssetDownloader {

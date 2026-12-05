@@ -84,9 +84,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 import javax.imageio.ImageIO;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -4239,6 +4241,125 @@ class DsmPublishingFlowTest {
             upstream.verify();
         } finally {
             ReflectionTestUtils.setField(github, "client", original);
+        }
+    }
+
+    @Test
+    void preparesVerifiedReleaseAssetForAnOfflineBuild() throws Exception {
+        Path archives = Files.createDirectory(directory.resolve("dependency-archives"));
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        MvcResult saved = mvc
+            .perform(authenticatedPost(projects, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"name":"Release asset fixture","repository":"https://github.com/example/source",
+                        "source":"RELEASE","refName":"","fallbackBranch":""}
+                        """))
+            .andExpect(status().isOk())
+            .andReturn();
+        String id = JsonPath.read(saved.getResponse().getContentAsString(),
+            "$.data.id");
+        String route = projects + "/" + id + "/release-dependency";
+        String name = "fixture-linux-amd64-" + "a".repeat(100);
+        byte[] bytes = "precompiled release binary".getBytes(StandardCharsets.UTF_8);
+        String digest =
+            "sha256:" +
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        String commit = "a".repeat(40);
+        String assetUrl =
+            "https://github.com/example/source/releases/download/v1.0.0/" +
+            name;
+        String release = """
+        {"tag_name":"v1.0.0","assets":[{"name":"%s","size":%d,"digest":"%s",
+        "browser_download_url":"%s"}]}
+        """.formatted(name, bytes.length, digest, assetUrl);
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder)
+            .ignoreExpectOrder(true)
+            .build();
+        upstream
+            .expect(ExpectedCount.times(4),
+                requestTo("https://api.github.com/repos/example/source/releases/latest"))
+            .andRespond(withSuccess(release, MediaType.APPLICATION_JSON));
+        upstream
+            .expect(ExpectedCount.times(4),
+                requestTo("https://api.github.com/repos/example/source/git/ref/tags/v1.0.0"))
+            .andRespond(withSuccess("""
+                    {"object":{"type":"commit","sha":"%s"}}
+                    """.formatted(commit),
+                    MediaType.APPLICATION_JSON));
+        Object originalClient = ReflectionTestUtils.getField(github, "client");
+        Object originalDownloader = ReflectionTestUtils.getField(assetImports,
+            "downloader");
+        int[] downloads = { 0 };
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        ReflectionTestUtils.setField(assetImports,
+            "downloader",
+            new GithubAssetDownloader() {
+                @Override
+                public void download(UpstreamAssetDto asset,
+                    Path target) throws IOException {
+                    assertEquals(assetUrl, asset.downloadUrl());
+                    byte[] content = bytes.clone();
+                    if (++downloads[0] == 1) content[0] ^= 1;
+                    Files.write(target, content);
+                }
+            });
+        try {
+            String request = """
+            {"commitSha":"%s","name":"%s","digest":"%s"}
+            """.formatted(commit, name, digest);
+            mvc.perform(post(route)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(request)).andExpect(status().isForbidden());
+            mvc.perform(authenticatedPost(route, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(request.replace(commit, "b".repeat(40)))).andExpect(status().isConflict());
+            assertEquals(0, downloads[0]);
+            mvc.perform(authenticatedPost(route, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(request))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.errorCode").value("0030010"));
+            try (Stream<Path> files = Files.list(archives)) {
+                assertEquals(0, files.count());
+            }
+            MvcResult valid = mvc
+                .perform(authenticatedPost(route, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(request))
+                .andExpect(status().isOk())
+                .andReturn();
+            String archiveSha = JsonPath.read(valid.getResponse().getContentAsString(),
+                "$.data.sha256");
+            Path archive = archives.resolve(archiveSha + ".tar.gz");
+            try (TarArchiveInputStream tar = new TarArchiveInputStream(new GZIPInputStream(Files.newInputStream(archive)))) {
+                assertEquals(name, tar.getNextEntry().getName());
+                assertEquals(new String(bytes, StandardCharsets.UTF_8),
+                    new String(tar.readAllBytes(), StandardCharsets.UTF_8));
+                assertEquals(".spk-release.json", tar.getNextEntry().getName());
+                JsonNode evidence = objectMapper.readTree(new String(tar.readAllBytes(), StandardCharsets.UTF_8));
+                assertEquals(digest, evidence.path("digest").asText());
+                assertEquals(commit, evidence.path("commitSha").asText());
+                assertEquals("v1.0.0", evidence.path("tag").asText());
+            }
+            mvc.perform(authenticatedPost(route, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(request))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.sha256").value(archiveSha));
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", originalClient);
+            ReflectionTestUtils.setField(assetImports,
+                "downloader",
+                originalDownloader);
+            try (Stream<Path> files = Files.list(archives)) {
+                for (Path file : files.toList()) Files.delete(file);
+            }
+            Files.delete(archives);
         }
     }
 

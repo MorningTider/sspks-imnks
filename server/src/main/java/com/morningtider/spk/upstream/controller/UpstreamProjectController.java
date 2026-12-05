@@ -11,6 +11,7 @@ import com.morningtider.spk.ai.vo.AiRecipePolicyVo;
 import com.morningtider.spk.ai.vo.AiRecipeRepairVo;
 import com.morningtider.spk.ai.vo.AiRecipeSuggestionVo;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
+import com.morningtider.spk.build.vo.BuildDependencyArchiveVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
@@ -340,5 +341,21 @@ public class UpstreamProjectController {
     public Result<SpkArtifactVo> importAsset(@PathVariable String id
             , @RequestBody UpstreamAssetImportRequest asset) throws Exception {
         return ResultUtils.success(SpkArtifactVo.from(imports.importAsset(id, asset.commitSha(), asset.name(), asset.digest())));
+    }
+
+    /**
+     * 将固定发行附件保存为构建步骤的只读依赖。
+     *
+     * @param id 项目标识
+     * @param asset 已确认的提交、文件名和原始摘要
+     * @return 供构建步骤填写的归档摘要
+     */
+    @PostMapping("/{id}/release-dependency")
+    public Result<BuildDependencyArchiveVo> prepareReleaseDependency(@PathVariable String id,
+        @RequestBody UpstreamAssetImportRequest asset) {
+        return ResultUtils.success(BuildDependencyArchiveVo.from(imports.prepareBuildAsset(id,
+                    asset.commitSha(),
+                    asset.name(),
+                    asset.digest())));
     }
 }

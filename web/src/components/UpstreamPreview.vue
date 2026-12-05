@@ -209,12 +209,14 @@ const analysis = ref<RepositoryAnalysis | null>(null);
 const analysisError = ref("");
 const detectedProjectId = ref("");
 const importResult = ref("");
+const releaseDependency = ref<{ name: string; sha256: string }>();
 const busy = ref(false);
 const error = ref("");
 
 watch([selectedId, candidate], () => {
     analysis.value = null;
     analysisError.value = "";
+    releaseDependency.value = undefined;
 });
 
 async function analyzeCandidate() {
@@ -299,12 +301,47 @@ async function checkProject() {
     await loadFailures(id);
 }
 
-function canImport(asset: Asset) {
+function canUseReleaseAsset(asset: Asset) {
     return (
         detectedProjectId.value === selectedId.value &&
         !!selectedId.value &&
-        asset.name.toLowerCase().endsWith(".spk") &&
         /^sha256:[a-f0-9]{64}$/i.test(asset.digest ?? "")
+    );
+}
+
+function canImport(asset: Asset) {
+    return (
+        canUseReleaseAsset(asset) && asset.name.toLowerCase().endsWith(".spk")
+    );
+}
+
+function canPrepareDependency(asset: Asset) {
+    return (
+        canUseReleaseAsset(asset) &&
+        !asset.name.toLowerCase().endsWith(".spk") &&
+        /^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$/.test(asset.name) &&
+        asset.size > 0
+    );
+}
+
+function requestReleaseAsset<T>(
+    action: "import" | "release-dependency",
+    asset: Asset,
+) {
+    return request<T>(
+        "/api/admin/upstream/projects/" +
+            encodeURIComponent(selectedId.value) +
+            "/" +
+            action,
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                commitSha: candidate.value?.commitSha,
+                name: asset.name,
+                digest: asset.digest,
+            }),
+        },
     );
 }
 
@@ -315,20 +352,10 @@ async function importAsset(asset: Asset) {
     error.value = "";
     importResult.value = "";
     try {
-        const record = await request<{ version: string; state: string }>(
-            "/api/admin/upstream/projects/" +
-                encodeURIComponent(selectedId.value) +
-                "/import",
-            {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    commitSha: candidate.value.commitSha,
-                    name: asset.name,
-                    digest: asset.digest,
-                }),
-            },
-        );
+        const record = await requestReleaseAsset<{
+            version: string;
+            state: string;
+        }>("import", asset);
         if (record) {
             importResult.value =
                 record.state === "DRAFT"
@@ -338,6 +365,31 @@ async function importAsset(asset: Asset) {
         }
     } catch (failure) {
         error.value = failure instanceof Error ? failure.message : "导入失败";
+    } finally {
+        busy.value = false;
+    }
+}
+
+async function prepareReleaseDependency(asset: Asset) {
+    if (!canPrepareDependency(asset) || !candidate.value?.commitSha) return;
+    busy.value = true;
+    error.value = "";
+    importResult.value = "";
+    releaseDependency.value = undefined;
+    try {
+        const archive = await requestReleaseAsset<{ sha256: string }>(
+            "release-dependency",
+            asset,
+        );
+        if (archive) {
+            releaseDependency.value = {
+                name: asset.name,
+                sha256: archive.sha256,
+            };
+        }
+    } catch (failure) {
+        error.value =
+            failure instanceof Error ? failure.message : "准备构建依赖失败";
     } finally {
         busy.value = false;
     }
@@ -806,9 +858,24 @@ onMounted(loadCredentials);
                 >
                     导入为草稿
                 </button>
+                <button
+                    v-else-if="canPrepareDependency(asset)"
+                    type="button"
+                    class="secondary"
+                    :disabled="busy"
+                    @click="prepareReleaseDependency(asset)"
+                >
+                    准备构建依赖
+                </button>
             </li>
         </ul>
         <p v-if="importResult" role="status">{{ importResult }}</p>
+        <p v-if="releaseDependency" role="status">
+            将归档摘要 <code>{{ releaseDependency.sha256 }}</code>
+            填入构建步骤的依赖归档字段。步骤可读取
+            <code>/dependency-cache/{{ releaseDependency.name }}</code
+            >。
+        </p>
         <details v-if="selectedId && (failures.length || failureHistoryError)">
             <summary>检测失败历史</summary>
             <p v-if="failureHistoryError" role="alert">
