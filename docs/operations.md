@@ -119,6 +119,8 @@ StandardError=journal
 
 管理台的「构建任务记录 → 阶段时间线」可查看固定提交、镜像、配方和每次尝试的阶段耗时。systemd Worker 每次运行最多领取一个任务，将阶段标记和继承的子进程输出写入服务器日志。按任务 ID 找到对应的 systemd 调用 ID，再读取该次运行的输出。任务重试时可能有多个调用 ID。
 
+打开排队、运行或取消中的任务时，时间线会刷新任务状态。执行端每次心跳上报当前阶段，自定义步骤显示审批修订中的名称。任务结束后，界面自动读取本次的阶段历史和日志。旧版执行端只上报任务状态。
+
 ```bash
 task_id='<构建任务 ID>'
 sudo journalctl -u sspks-build-worker.service -o json --no-pager |
