@@ -136,12 +136,14 @@ public class BuildWorkerController {
      *
      * @param id 任务标识
      * @param leaseId 当前租约
+     * @param phase 正在执行的阶段，旧 Worker 可省略
      * @return 心跳确认
      */
     @PostMapping("/{id}/heartbeat")
     public Result<Void> heartbeat(@PathVariable String id,
-        @RequestParam String leaseId) {
-        buildTaskService.heartbeat(id, leaseId);
+        @RequestParam String leaseId,
+        @RequestParam(required = false) String phase) {
+        buildTaskService.heartbeat(id, leaseId, phase);
         return ResultUtils.success();
     }
 

@@ -3133,6 +3133,27 @@ class DsmPublishingFlowTest {
         assertNotNull(jdbcTemplate.queryForObject("SELECT heartbeat_at FROM spk_build_heartbeats WHERE task_id = ?",
                 Long.class,
                 firstId));
+        String progress = path + "/" + firstId + "/progress";
+        mvc.perform(get(progress)).andExpect(status().isUnauthorized());
+        mvc.perform(get(progress).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.state").value("RUNNING"))
+            .andExpect(jsonPath("$.data.phase").isEmpty());
+        mvc.perform(post(heartbeat)
+                .param("leaseId", leaseId)
+                .param("phase", "build-spk")
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isOk());
+        mvc.perform(post(heartbeat)
+                .param("leaseId", "invalid")
+                .param("phase", "upload-spk")
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isConflict());
+        mvc.perform(post(heartbeat)
+                .param("leaseId", leaseId)
+                .param("phase", "unsupported-stage")
+                .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isBadRequest());
+        mvc.perform(get(progress).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.phase").value("build-spk"));
         String finish = workerPath + "/" + firstId + "/finish";
         mvc.perform(post(finish)
                 .param("leaseId", "invalid")
@@ -3192,6 +3213,11 @@ class DsmPublishingFlowTest {
             .andReturn();
         String artifactId = JsonPath.read(finished.getResponse().getContentAsString(),
             "$.data.artifactId");
+        mvc.perform(get(progress).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.state").value("SUCCEEDED"))
+            .andExpect(jsonPath("$.data.task.artifactId").value(artifactId))
+            .andExpect(jsonPath("$.data.phase").isEmpty());
         mvc.perform(post(heartbeat)
                 .param("leaseId", leaseId)
                 .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isConflict());

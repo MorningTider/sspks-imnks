@@ -41,6 +41,15 @@ public interface BuildExecutor {
         }
 
         /**
+         * 读取本次执行已进入的最新阶段。
+         *
+         * @return 阶段标识，尚无报告时为空
+         */
+        public default String currentPhase() {
+            return null;
+        }
+
+        /**
          * 执行已领取的构建任务。
          *
          * @param claim 任务及审批修订

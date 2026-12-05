@@ -116,7 +116,7 @@ public class LocalBuildScheduler {
         String lease = claim.leaseId();
         ScheduledFuture<?> renewal = heartbeatExecutor.scheduleWithFixedDelay(() -> {
                 try {
-                    tasks.heartbeat(task, lease);
+                    tasks.heartbeat(task, lease, session.currentPhase());
                 } catch (BuildException failure) {
                     if (BuildErrorCode.BUILD_LEASE_LOST.getCode().equals(failure.getErrorCode())) {
                         session.cancel();

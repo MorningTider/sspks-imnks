@@ -242,6 +242,20 @@ public class PythonBuildExecutor implements BuildExecutor {
         }
 
         @Override
+        public String currentPhase() {
+            Path report = exchange.resolve("progress");
+            try {
+                if (Files.isRegularFile(report, LinkOption.NOFOLLOW_LINKS) &&
+                    Files.size(report) <= 24) {
+                    return Files.readString(report);
+                }
+            } catch (IOException ignored) {
+                return null;
+            }
+            return null;
+        }
+
+        @Override
         public BuildImageDto.Outcome prepareImage(String image) throws InterruptedException {
             try {
                 try (OutputStream input = helper.getOutputStream()) {

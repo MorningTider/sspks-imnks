@@ -7,6 +7,7 @@ import {
     buildLogArchiveUrl,
     createPipeline,
     enqueueBuild,
+    getBuildProgress,
     latestBuildCandidate,
     listBuildProjects,
     listBuildLogs,
@@ -107,6 +108,8 @@ const selectedTrace = ref<BuildTask>();
 const traceDialog = ref<HTMLDialogElement>();
 const traceLoading = ref(false);
 const traceError = ref("");
+const currentPhase = ref("");
+const progressError = ref(false);
 const phases = ref<BuildAttemptPhase[]>([]);
 const logs = ref<Record<string, BuildAttemptLog>>({});
 const activePhaseLog = ref("");
@@ -150,6 +153,8 @@ async function showPhases(task: BuildTask) {
     selectedTrace.value = task;
     traceLoading.value = true;
     traceError.value = "";
+    currentPhase.value = "";
+    progressError.value = false;
     phases.value = [];
     logs.value = {};
     activePhaseLog.value = "";
@@ -181,6 +186,48 @@ function closePhases() {
     traceDialog.value?.close();
     selectedTrace.value = undefined;
 }
+
+function isPending(state?: BuildState) {
+    return state === "QUEUED" || state === "RUNNING" || state === "CANCELLING";
+}
+
+watch(
+    () => selectedTrace.value?.id,
+    (id, _, onCleanup) => {
+        if (!id || !isPending(selectedTrace.value?.state)) return;
+        const taskId = id;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let cancelled = false;
+        onCleanup(() => {
+            cancelled = true;
+            clearTimeout(timer);
+        });
+        async function refreshProgress() {
+            try {
+                const progress = await getBuildProgress(taskId);
+                if (!progress || cancelled) return;
+                progressError.value = false;
+                currentPhase.value =
+                    progress.phaseName ??
+                    (progress.phase ? phaseLabel(progress.phase) : "");
+                if (!isPending(progress.task.state)) {
+                    if (traceLoading.value) return;
+                    await showPhases(progress.task);
+                    if (!cancelled) await reloadHistory();
+                    return;
+                }
+                selectedTrace.value = progress.task;
+            } catch {
+                if (!cancelled) progressError.value = true;
+            } finally {
+                if (!cancelled && isPending(selectedTrace.value?.state)) {
+                    timer = setTimeout(refreshProgress, 2500);
+                }
+            }
+        }
+        void refreshProgress();
+    },
+);
 
 const states: Record<BuildState, string> = {
     QUEUED: "排队中",
@@ -1564,11 +1611,20 @@ watch(
                 <dt>实际平台</dt>
                 <dd>{{ selectedTrace.actualImagePlatform ?? "未记录" }}</dd>
             </dl>
+            <p role="status">
+                {{ states[selectedTrace.state] }}
+                <template v-if="currentPhase"> · {{ currentPhase }}</template>
+                <template v-if="progressError">
+                    · 状态刷新失败，正在重试</template
+                >
+            </p>
             <p v-if="traceLoading" role="status">正在读取…</p>
             <p v-else-if="traceError" class="error" role="alert">
                 {{ traceError }}
             </p>
-            <p v-else-if="!attempts.length">Worker 尚未回传阶段时间线。</p>
+            <p v-else-if="!attempts.length && !isPending(selectedTrace.state)">
+                Worker 尚未回传阶段时间线。
+            </p>
             <details
                 v-for="(attempt, index) in attempts"
                 :key="attempt[0].attemptId"

@@ -32,6 +32,12 @@ export interface BuildTask {
     spkRevision?: string | null;
 }
 
+export interface BuildProgress {
+    task: BuildTask;
+    phase: string | null;
+    phaseName: string | null;
+}
+
 export interface BuildProject {
     id: string;
     name: string;
@@ -303,6 +309,12 @@ export interface BuildAttemptPhase {
 export function listBuildPhases(id: string) {
     return request<BuildAttemptPhase[]>(
         "/api/admin/builds/" + encodeURIComponent(id) + "/phases",
+    );
+}
+
+export function getBuildProgress(id: string) {
+    return request<BuildProgress>(
+        buildsPath + "/" + encodeURIComponent(id) + "/progress",
     );
 }
 

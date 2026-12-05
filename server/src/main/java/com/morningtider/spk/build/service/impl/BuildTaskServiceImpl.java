@@ -14,6 +14,8 @@ import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
+import com.morningtider.spk.build.dto.BuildPipelineStageDto;
+import com.morningtider.spk.build.dto.BuildProgressDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
 import com.morningtider.spk.build.entity.BuildTaskDo;
@@ -64,6 +66,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         "CANCELLED");
     private static final Pattern IMAGE = Pattern.compile("([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}");
     private static final Pattern APPLICATION_VERSION = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}._+~/-]{0,127}");
+    private static final String STEP_PREFIX = "custom-stage-";
+    private static final List<String> BUILD_PHASES = buildPhases();
+
+    // SQLite 只允许一个有效的构建租约。阶段快照由下一次心跳重报。
+    private volatile LivePhase livePhase;
 
     @Resource
     private BuildTaskMapper buildTaskMapper;
@@ -365,14 +372,58 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Override
     @Transactional
-    public void heartbeat(String id, String leaseId) {
+    public void heartbeat(String id, String leaseId, String phase) {
+        if (phase != null && !BUILD_PHASES.contains(phase)) {
+            throw invalidTrace();
+        }
         long now = Instant.now().toEpochMilli();
         long until = now + Duration.ofSeconds(90).toMillis();
         if (buildTaskMapper.renewLease(id, leaseId, now, until) != 1) {
             throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
         }
         buildTaskMapper.markHeartbeat(id, leaseId, now);
+        if (phase != null) {
+            livePhase = new LivePhase(id, leaseId, phase);
+        }
     }
+
+    @Override
+    public BuildProgressDto progress(String id) {
+        BuildTaskDo task = buildTaskMapper.findSnapshot(id);
+        if (task == null) {
+            throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
+        }
+        if (task.getLeaseUntil() != null &&
+            task.getLeaseUntil() <= Instant.now().toEpochMilli()) {
+            if ("RUNNING".equals(task.getState())) {
+                task.setState("TIMED_OUT");
+            } else if ("CANCELLING".equals(task.getState())) {
+                task.setState("CANCELLED");
+            }
+        }
+        LivePhase current = livePhase;
+        String phase =
+            "RUNNING".equals(task.getState()) &&
+            current != null &&
+            id.equals(current.taskId()) &&
+            current.leaseId().equals(task.getLeaseId())
+                ? current.phase()
+                : null;
+        String name = null;
+        if (phase != null &&
+            phase.startsWith(STEP_PREFIX) &&
+            task.getPipelineRevisionId() != null) {
+            int position =
+                Integer.parseInt(phase.substring(STEP_PREFIX.length())) - 1;
+            List<BuildPipelineStageDto> stages = pipelineMapper.findStages(task.getPipelineRevisionId());
+            if (position < stages.size()) {
+                name = stages.get(position).name();
+            }
+        }
+        return new BuildProgressDto(BuildTaskDto.from(task), phase, name);
+    }
+
+    private record LivePhase(String taskId, String leaseId, String phase) {}
 
     @Override
     public GitRepositoryAccessDto gitAccess(String id, String leaseId) {
@@ -590,17 +641,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             endElapsed = Long.parseLong(last.substring("attempt-end:".length()));
             trace = trace.subList(0, trace.size() - 1);
         }
-        List<String> stages = new ArrayList<>(List.of("claimed", "fetch-source", "prepare-icon"));
-        for (int index = 1; index <= BuildPipelineDto.MAX_STEPS; index++) {
-            stages.add("custom-stage-" + index);
-        }
-        stages.addAll(List.of("build-spk",
-                "check-image",
-                "assemble-spk",
-                "validate-spk",
-                "read-recipe-digest",
-                "upload-spk"));
-        if (trace.size() > stages.size()) {
+        if (trace.size() > BUILD_PHASES.size()) {
             throw invalidTrace();
         }
         List<BuildAttemptPhaseDto> parsed = new ArrayList<>();
@@ -613,7 +654,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 throw invalidTrace();
             }
             String[] parts = item.split(":", 2);
-            int rank = stages.indexOf(parts[0]);
+            int rank = BUILD_PHASES.indexOf(parts[0]);
             long millis = Long.parseLong(parts[1]);
             if (rank <= previous ||
                 millis < elapsed ||
@@ -628,7 +669,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             previous = rank;
             elapsed = millis;
         }
-        if ((success && previous != stages.size() - 1) ||
+        if ((success && previous != BUILD_PHASES.size() - 1) ||
             (failureStage != null &&
                 !failureStage.equals(parsed.getLast().stage())) ||
             (endElapsed >= 0 && endElapsed < elapsed)) {
@@ -645,6 +686,20 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     private BuildException invalidTrace() {
         return new BuildException(BuildErrorCode.BUILD_PHASE_TRACE_INVALID);
+    }
+
+    private static List<String> buildPhases() {
+        List<String> phases = new ArrayList<>(List.of("claimed", "fetch-source", "prepare-icon"));
+        for (int index = 1; index <= BuildPipelineDto.MAX_STEPS; index++) {
+            phases.add(STEP_PREFIX + index);
+        }
+        phases.addAll(List.of("build-spk",
+                "check-image",
+                "assemble-spk",
+                "validate-spk",
+                "read-recipe-digest",
+                "upload-spk"));
+        return List.copyOf(phases);
     }
 
     @Override

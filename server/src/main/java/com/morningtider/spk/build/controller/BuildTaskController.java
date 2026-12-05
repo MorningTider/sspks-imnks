@@ -1,11 +1,13 @@
 package com.morningtider.spk.build.controller;
 
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
+import com.morningtider.spk.build.dto.BuildProgressDto;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.vo.BuildAttemptLogVo;
 import com.morningtider.spk.build.vo.BuildAttemptPhaseVo;
 import com.morningtider.spk.build.vo.BuildEnvironmentVo;
 import com.morningtider.spk.build.vo.BuildHistoryVo;
+import com.morningtider.spk.build.vo.BuildProgressVo;
 import com.morningtider.spk.build.vo.BuildTaskRequest;
 import com.morningtider.spk.build.vo.BuildTaskVo;
 import com.morningtider.spk.common.util.ResultUtils;
@@ -148,6 +150,20 @@ public class BuildTaskController {
                         phase.durationMillis(),
                         phase.state()))
                 .toList());
+    }
+
+    /**
+     * 查询运行阶段和最新的任务状态。
+     *
+     * @param id 任务标识
+     * @return 当前阶段及任务详情
+     */
+    @GetMapping("/{id}/progress")
+    public Result<BuildProgressVo> progress(@PathVariable String id) {
+        BuildProgressDto progress = buildTaskService.progress(id);
+        return ResultUtils.success(new BuildProgressVo(BuildTaskVo.from(progress.task()),
+                progress.phase(),
+                progress.phaseName()));
     }
 
     /**

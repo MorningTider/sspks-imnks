@@ -1201,14 +1201,19 @@ def run_task(password, workspace, lock_fd):
     token = BUILD_CANCELLED.set(cancelled)
     shutdown = threading.Event()
     heartbeat = None
+    progress = ["claimed"]
     try:
         if claim.get("heartbeat"):
-            request(password, f"/{task['id']}/heartbeat", [f"leaseId={lease}"], timeout=8)
+            request(password, f"/{task['id']}/heartbeat", [f"leaseId={lease}", "phase=claimed"], timeout=8)
             heartbeat = threading.Thread(
-                target=send_heartbeats, args=(password, task["id"], lease, shutdown, cancelled), daemon=True,
+                target=send_heartbeats, args=(password, task["id"], lease, shutdown, cancelled, progress), daemon=True,
             )
             heartbeat.start()
-        run_claimed_task(password, workspace, claim, task, lease, lock_fd)
+
+        def report_phase(phase):
+            progress[0] = phase
+
+        run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_phase)
     except BuildLeaseRevoked:
         finish_cancelled_attempt(password, workspace, task, lease)
     except WorkerApiError as error:
@@ -1236,11 +1241,11 @@ def finish_cancelled_attempt(password, workspace, task, lease):
             raise
 
 
-def send_heartbeats(password, task_id, lease, shutdown, cancelled):
+def send_heartbeats(password, task_id, lease, shutdown, cancelled, progress):
     """Keep the active attempt alive during subprocess and upload work."""
     while not shutdown.wait(10):
         try:
-            request(password, f"/{task_id}/heartbeat", [f"leaseId={lease}"], timeout=8)
+            request(password, f"/{task_id}/heartbeat", [f"leaseId={lease}", f"phase={progress[0]}"], timeout=8)
         except WorkerApiError as error:
             if (error.status, error.error_code) == (409, "0040003"):
                 cancelled.set()
@@ -1264,12 +1269,14 @@ def image_evidence(workspace):
     return fields
 
 
-def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon=None):
+def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon=None,
+                    report_phase=None):
     """Archive this execution for either the local executor or HTTP worker."""
     with gzip.open(workspace / ARCHIVE_LOG_NAME, "wb", compresslevel=3) as stream:
         token = BUILD_TRANSCRIPT.set(BuildTranscript(stream))
         try:
-            return build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon)
+            return build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
+                                 report_phase)
         except BuildLeaseRevoked:
             record_build_output(b"\n[Build execution stopped after its lease was revoked.]\n")
             raise
@@ -1277,7 +1284,7 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
             BUILD_TRANSCRIPT.reset(token)
 
 
-def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon):
+def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon, report_phase):
     started = time.monotonic_ns()
     phases = []
 
@@ -1289,6 +1296,8 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
         elapsed = elapsed_millis()
         phases.append(f"{stage}:{elapsed}")
         record_build_output(f"\n--- {stage} ({elapsed} ms) ---\n".encode())
+        if report_phase is not None:
+            report_phase(stage)
         print(f"Build {task['id']} stage={stage}", flush=True)
 
     log_stage("claimed")
@@ -1326,10 +1335,17 @@ def run_local(exchange, workspace, lock_fd):
         outcome = prepare_image(spec["prepareImage"], workspace)
         (exchange / "image-result.json").write_text(json.dumps(outcome), encoding="utf-8")
         return
+
+    def report_phase(phase):
+        with suppress(OSError):
+            pending = exchange / ".progress"
+            pending.write_text(phase, encoding="utf-8")
+            pending.replace(exchange / "progress")
+
     try:
         artifact, result = execute_attempt(
             workspace, spec["task"], spec.get("pipeline"), spec.get("packageVersion"),
-            lambda: spec.get("access"), lock_fd, spec.get("packageIcon"),
+            lambda: spec.get("access"), lock_fd, spec.get("packageIcon"), report_phase,
         )
     except BuildLeaseRevoked:
         remove_scoped_containers(workspace.parent.name.removeprefix("sspks-worker-"))
@@ -1347,13 +1363,14 @@ def run_local(exchange, workspace, lock_fd):
     (exchange / "result.json").write_text(json.dumps(result), encoding="utf-8")
 
 
-def run_claimed_task(password, workspace, claim, task, lease, lock_fd):
+def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_phase):
     """Build from the claimed inputs and report the outcome."""
     route = f"/{task['id']}/finish"
     fields = [f"leaseId={lease}"]
     artifact, result = execute_attempt(
         workspace, task, claim.get("pipeline"), claim.get("packageVersion"),
         lambda: request(password, f"/{task['id']}/git-access", fields), lock_fd, claim.get("packageIcon"),
+        report_phase,
     )
     phase_trace = result.pop("phaseTrace")
     for phase in phase_trace:

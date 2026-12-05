@@ -4,6 +4,7 @@ import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
+import com.morningtider.spk.build.dto.BuildProgressDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import java.util.List;
@@ -89,8 +90,17 @@ public interface BuildTaskService {
      *
      * @param id 任务标识
      * @param leaseId 当前有效租约
+     * @param phase 当前阶段，旧执行端可省略
      */
-    void heartbeat(String id, String leaseId);
+    void heartbeat(String id, String leaseId, String phase);
+
+    /**
+     * 查询构建状态和有效租约报告的阶段。
+     *
+     * @param id 任务标识
+     * @return 当前状态及步骤名称
+     */
+    BuildProgressDto progress(String id);
 
     /**
      * 读取有效租约允许用于拉取源码的凭证。
