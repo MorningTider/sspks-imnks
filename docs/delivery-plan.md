@@ -512,6 +512,18 @@
 
 - 解包实际成品，在隔离 Linux amd64 环境通过 DSM 目录和启停接口启动。首版经应用 HTTP 接口注册、登录并写入 SQLite 帖子。停用后，新版使用同一数据目录，应用 HTTP 响应与 SQLite 查询均读回相同标题和正文，数据库 `quick_check` 通过。两版重复启动、状态查询和停止均通过。DS920+ 实机源安装和升级待验证。
 
+### Maven 上游原生 SPK 验收
+
+- 2026-12-05，腾讯云以正式部署版 `48fee6f14429` 启动仅监听回环的验收实例，从 Spring Petclinic REST 原仓库检测两个正式 Tag，并将核对过的 Git 对象提供给本机 Worker。云端预热容器在 Maven 测试阶段触及测试容器的内存上限。本机 Worker 完成离线 Maven 编译、独立项目测试和原生组包，腾讯云继续负责审批、队列、入库及供源。 [Petclinic REST 上游 Tag](https://github.com/spring-petclinic/spring-petclinic-rest/tags)
+- Maven 镜像锁定 Linux amd64 单平台摘要 `80034909d9a9f0b89d3d2c583f07f3b7650309bc4e6b886ad5b860b9e1bfa439`。两版随包提供由该镜像生成的 Java 21 运行时和许可材料。上游 `OwnerRestControllerTests` 分别通过 19 项与 22 项。两版均在腾讯云隔离源通过 DS920+ 目录选版、完整下载、MD5、SHA-256、ETag 及 HTTP 206。
+
+| 上游版本 | 固定提交 | 构建任务 | SPK SHA-256 |
+| --- | --- | --- | --- |
+| 3.4.0 | `26a80b7a510af1fda0acdfb45d65aa480bdb7607` | `5f9ac831-27e3-3d16-8510-a6a8ad083cd3` | `b342fe1b5313fd17b5e24e26345ec18b7b47ad9e6f332b7ab03b73ca8cc432cf` |
+| 4.0.2 | `d8026bb5bcc58145b95a66a7f8e7694f0fae142f` | `47653b37-2c59-3111-88f7-03d4844c0675` | `0832b59608b787b1bfe4b4f836372ab3ff0d67a3ffdd273881f758039f759d74` |
+
+- 使用两份实际成品在腾讯云隔离 Linux amd64 环境执行 DSM 风格启停。旧版经应用 API 创建业主记录，停用后，新版使用同一套件数据目录，将 HSQLDB 的用户密码列从 `VARCHAR(20)` 扩至 `VARCHAR(60)`，经应用 API 读回同一记录。两版重复启动、状态查询和停止均通过。HSQLDB 是本验收应用的嵌入式库，平台继续使用 SQLite。DS920+ 从套件源安装和升级这两份产物待验证。
+
 ## 多架构构建镜像的实际平台记录
 
 - `ae03133dd64a` 解析多架构索引内本地可用的 `linux/amd64` 变体。缓存记录该变体的配置 ID，流水线保留原配置摘要，构建结果与阶段日志记录 Docker 选中的配置 ID 和平台。普通单平台镜像沿用原检查方式。 [Docker 镜像检查说明](https://docs.docker.com/reference/cli/docker/image/inspect/)
