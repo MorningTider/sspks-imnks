@@ -524,6 +524,8 @@
 
 - 使用两份实际成品在腾讯云隔离 Linux amd64 环境执行 DSM 风格启停。旧版经应用 API 创建业主记录，停用后，新版使用同一套件数据目录，将 HSQLDB 的用户密码列从 `VARCHAR(20)` 扩至 `VARCHAR(60)`，经应用 API 读回同一记录。两版重复启动、状态查询和停止均通过。HSQLDB 是本验收应用的嵌入式库，平台继续使用 SQLite。DS920+ 从套件源安装和升级这两份产物待验证。
 
+- 2026-12-06 校验官方 Gemini Lake DSM 7.4 工具链归档，MD5 为 `bb3e23d9940cef14ecf1c7283b23a294`。其 sysroot 中 `lib64` 指向 `lib`。两份 Petclinic 实物包内的 OpenJDK 21.0.12.1 各有 32 个 x86-64 ELF，最高要求 GLIBC 2.15，所检查的版本化导入符号均由对应的 DSM 共享库提供。仅在解包测试副本中将 Java 解释器指向已挂载的官方工具链，确认启动后的进程实际加载该加载器和 glibc 2.36。使用普通用户、只读套件目录和断网环境，两版启动、状态查询及停止均通过。升级后应用 API 读回旧业主记录，数据库密码列扩为 `VARCHAR(60)`。两份原始 SPK 的 SHA-256 再次核对一致。此项验证运行库兼容性，DS920+ 套件中心的安装与升级待实机验收。 [群晖官方 DSM 7.4 工具链](https://archive.synology.com/download/ToolChain/toolkit/7.4)
+
 ## 多架构构建镜像的实际平台记录
 
 - `ae03133dd64a` 解析多架构索引内本地可用的 `linux/amd64` 变体。缓存记录该变体的配置 ID，流水线保留原配置摘要，构建结果与阶段日志记录 Docker 选中的配置 ID 和平台。普通单平台镜像沿用原检查方式。 [Docker 镜像检查说明](https://docs.docker.com/reference/cli/docker/image/inspect/)
