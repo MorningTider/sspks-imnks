@@ -9,8 +9,19 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
+def select_package(request, package_id, version):
+    """Return the unique expected package from a DSM catalog response."""
+    with urlopen(request, timeout=15) as response:
+        packages = json.load(response)["packages"]
+    matches = [package for package in packages if package["package"] == package_id]
+    if len(matches) != 1 or matches[0]["version"] != version:
+        versions = ", ".join(package["version"] for package in matches) or "none"
+        raise ValueError(f"{request.get_method()} catalog expected {package_id} {version}, returned {versions}")
+    return matches[0]
+
+
 def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha256=None, channel="stable"):
-    """Check catalog selection, full download integrity and one byte range."""
+    """Check both catalog methods, full download integrity and one byte range."""
     query = urlencode({
         "unique": "synology_geminilake_920+",
         "arch": "geminilake",
@@ -20,13 +31,11 @@ def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha25
         "package_update_channel": channel,
     })
     separator = "&" if "?" in repository else "?"
-    with urlopen(repository + separator + query, timeout=15) as response:
-        packages = json.load(response)["packages"]
-    matches = [package for package in packages if package["package"] == package_id]
-    if len(matches) != 1 or matches[0]["version"] != version:
-        versions = ", ".join(package["version"] for package in matches) or "none"
-        raise ValueError(f"Expected {package_id} {version}, catalog returned {versions}")
-    package = matches[0]
+    package = select_package(Request(repository + separator + query), package_id, version)
+    post_package = select_package(Request(repository, data=query.encode("ascii")), package_id, version)
+    for field in ("link", "size", "md5"):
+        if package[field] != post_package[field]:
+            raise ValueError(f"GET and POST catalogs disagree on {field} for {package_id} {version}")
     with urlopen(Request(package["link"], method="HEAD"), timeout=15) as response:
         if response.status != 200 or response.headers.get("Content-Length") != str(package["size"]):
             raise ValueError("HEAD response does not match the catalog size")
@@ -62,7 +71,7 @@ def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha25
                 or response.read(len(prefix) + 1) != prefix):
             raise ValueError("Range response does not match the complete download")
     checks = "MD5, SHA-256, ETag" if expected_sha256 is not None else "MD5, ETag"
-    print(f"{package_id} {version}: catalog, {size} bytes, {checks} and HTTP 206 verified")
+    print(f"{package_id} {version}: GET and POST catalogs, {size} bytes, {checks} and HTTP 206 verified")
 
 
 def main():
