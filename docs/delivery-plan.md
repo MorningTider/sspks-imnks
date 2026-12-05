@@ -632,3 +632,5 @@
 
 - 腾讯云已部署 `7da083ed4d42`。部署包 SHA-256 为 `63c889671a5debcbe99741a26215754acb1d0ef7350334246717c8e3d9feed90`，87 项 Maven 测试和前端生产构建通过。原 2 条项目、10 条修订、11 条构建和 13 条安装包记录保留，SQLite 快速检查通过。
 - 正式服务和构建定时器均已启动。安装目录中的 Worker 报告支持 v9，公网入口 JavaScript 与发布文件的摘要一致。统一根地址接受 DS920+ 目录 GET 和 POST，均返回 0 条公开套件。
+- 使用腾讯云实际部署的 v9 Worker 验证 Serve 官方 `v14.2.8`。官方 Git 浅克隆固定到 `fdb65e3ab49518711d5f6019e30c0e2f0bb7aebe`。Worker 通过 HTTPS 按 SHA 拉取超时一次，改用该已核对提交的本机只读镜像。pnpm 安装依赖时从锁定归档复用 628 个包，内置 pnpm 步骤读取配置的 `compile` 并运行上游脚本。部署物组装阶段接收前序 `build` 目录和生产依赖。两阶段实际运行于断网 `linux/amd64` 容器。
+- 固定构建镜像 ID 为 `sha256:2ce1cc94e3760c2e21f68208958cdbbdfca5145d9948a34f769e78f629d63efc`，依赖归档 SHA-256 为 `949208a88697e3d65be86dd3597f42f549d2bfd532af49e667aa94b5b6554ffe`。验证包 `SpkServeV9Verification` 为 757,760 字节，SHA-256 为 `81068ba186dcd4c3adf3ea29eb7b84496991d77d30d3aae4d33d6049207373b7`。对实际 SPK 解包，在隔离 Linux amd64 环境验证启停、状态和 HTTP 200 返回指定文件。这个产物留在云端隔离目录，正式发布候选仍为已在 DS920+ 手动升级验证的 `ServeStatic 14.2.8-2`。
