@@ -576,6 +576,7 @@ class WorkerApiError(RuntimeError):
         """Identify responses that confirm the artifact was rejected."""
         return self.status == 413 or (self.status, self.error_code) in {
             (400, "0010001"),
+            (400, "0040020"),
             (409, "0010002"),
             (409, "0010015"),
             (409, "0010021"),

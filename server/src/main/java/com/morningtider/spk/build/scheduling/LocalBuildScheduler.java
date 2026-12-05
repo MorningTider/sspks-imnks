@@ -153,7 +153,11 @@ public class LocalBuildScheduler {
                     result.log(),
                     result.archive(),
                     result.artifact());
-            } catch (ArtifactException rejection) {
+            } catch (ArtifactException | BuildException rejection) {
+                if (rejection instanceof BuildException &&
+                    !BuildErrorCode.BUILD_NATIVE_CONTAINER_DEPENDENCY.getCode().equals(rejection.getErrorCode())) {
+                    throw rejection;
+                }
                 log.info("本机构建产物未入库，任务 {}，错误 {}",
                     task,
                     rejection.getErrorCode());

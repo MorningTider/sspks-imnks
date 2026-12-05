@@ -120,6 +120,20 @@ class OfflineImageArchiveTest(unittest.TestCase):
                 worker.docker_load_archive(archive, output, pinned, time.monotonic() + 20)
 
 class RepositorySpkValidationTest(unittest.TestCase):
+    def test_server_native_policy_rejection_closes_upload_as_failed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            result = {"phaseTrace": ["claimed:0", "validate-spk:1", "upload-spk:2"],
+                      "recipeSha256": "b" * 64}
+            with patch.object(worker, "execute_attempt", return_value=(workspace / "package.spk", result)), \
+                    patch.object(worker, "request", side_effect=[worker.WorkerApiError(400, "0040020"), None]) as report:
+                worker.run_claimed_task("fixture", workspace, {}, {"id": "native-policy"},
+                                        "lease", 0, lambda phase: None)
+            path, fields = report.call_args.args[1:]
+            self.assertEqual(path, "/native-policy/finish")
+            self.assertIn("failureStage=upload-spk", fields)
+            self.assertFalse(any(field.startswith(("file=", "recipeSha256=")) for field in fields))
+
     def test_repository_artifact_is_checked_before_upload(self):
         payload = io.BytesIO()
         with tarfile.open(fileobj=payload, mode="w:gz") as archive:
