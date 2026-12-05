@@ -132,7 +132,7 @@
 - [x] DS920+ 经 DSM 套件中心手动安装 `SpkLifecycleAcceptance` 1.0-1，确认已启动和手动停止，再手动升级至 1.0-3。新版启动前检查 1.0-1 的版本标记和至少一次持久化启动计数，写入保留凭据后才进入常驻服务。独立复核同一载荷缺少前版状态时退出。实机显示 1.0-3 已启动，随后再次停用并确认已手动停止。此条覆盖原生 SPK 生命周期，三种语言模板的实机供源验证单独验收。
 - [ ] MoviePilot 与现有自制 SPK 的首批集成和实机验收。
 - [x] Java JAR 和预编译 Linux 二进制原生 SPK 样例。Spring Boot 样例用平台 Maven 模板构建，Caddy 样例从校验过的官方发行附件直接组包。两类已在 Linux amd64 验证启停，并从隔离源核对目录、完整及分段下载。 [JAR 样例](../examples/spring-boot/README.md) · [二进制样例](../examples/precompiled-binary/README.md)
-- [ ] 远程 Worker 协议和注册鉴权边界；远程部署可后续实现。
+- [x] 远程 Worker 协议和注册鉴权边界。独立注册账号只能操作自己领取的构建与镜像租约，Worker 支持专用 HTTPS 入口。实际 Worker 经 HTTPS 构建并上传草稿。 [验收记录](delivery-plan.md#远程-worker-注册与租约)
 
 完成标准：同一配方可重复执行，结果与失败原因可追踪；网站在构建期间保持可用。
 
