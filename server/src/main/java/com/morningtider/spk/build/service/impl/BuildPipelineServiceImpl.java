@@ -3,7 +3,9 @@ package com.morningtider.spk.build.service.impl;
 import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
+import com.morningtider.spk.build.dto.BuildRecipeVersionDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
+import com.morningtider.spk.build.entity.BuildRecipeVersionDo;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
@@ -44,6 +46,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         TEST_EXECUTOR);
     private static final Set<String> NODE_TEMPLATES = Set.of("npm", "pnpm");
     private static final Pattern NODE_SCRIPT = Pattern.compile("[A-Za-z0-9][A-Za-z0-9:._-]{0,63}");
+    private static final Pattern RECIPE_KEY = Pattern.compile("[a-z][a-z0-9-]{0,63}");
     private static final Set<String> TEMPLATES = Set.of("maven",
         "npm",
         "pnpm",
@@ -187,6 +190,51 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     private BuildPipelineDto toDto(BuildPipelineDo revision) {
         return BuildPipelineDto.from(revision,
             mapper.findStages(revision.id()));
+    }
+
+    @Override
+    @Transactional
+    public BuildRecipeVersionDto publishRecipe(String recipeKey,
+        String projectId,
+        String revisionId,
+        String actor) {
+        if (recipeKey == null || !RECIPE_KEY.matcher(recipeKey).matches()) {
+            throw new BuildException(BuildErrorCode.BUILD_RECIPE_KEY_INVALID);
+        }
+        if (projectId == null || revisionId == null) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
+        }
+        mapper.insertRecipeVersion(recipeKey,
+            projectId,
+            revisionId,
+            actor,
+            System.currentTimeMillis());
+        List<BuildRecipeVersionDo> versions = mapper.findRecipeVersions(recipeKey,
+            projectId,
+            revisionId);
+        if (versions.isEmpty()) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
+        }
+        return BuildRecipeVersionDto.from(versions.getFirst());
+    }
+
+    @Override
+    public List<BuildRecipeVersionDto> listRecipes() {
+        return mapper
+            .findRecipeVersions(null, null, null)
+            .stream()
+            .map(BuildRecipeVersionDto::from)
+            .toList();
+    }
+
+    @Override
+    public BuildPipelineDto recipeConfiguration(String recipeKey, int version) {
+        BuildPipelineDo revision = mapper.findRecipeRevision(recipeKey,
+            version);
+        if (revision == null) {
+            throw new BuildException(BuildErrorCode.BUILD_RECIPE_VERSION_NOT_FOUND);
+        }
+        return toDto(revision);
     }
 
     private int legacySchemaVersion(List<BuildPipelineStageDto> stages) {

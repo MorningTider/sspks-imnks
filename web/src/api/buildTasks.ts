@@ -128,6 +128,24 @@ export interface PipelineRevision extends Omit<PipelineDraft, "packageStep"> {
     packageInfoSource?: string | null;
 }
 
+export type RecipeConfiguration = Pick<
+    PipelineRevision,
+    | "template"
+    | "image"
+    | "workDirectory"
+    | "artifactPath"
+    | "packageStep"
+    | "stages"
+>;
+
+export interface BuildRecipeVersion {
+    recipeKey: string;
+    version: number;
+    revisionId: string;
+    publishedBy: string;
+    publishedAt: number;
+}
+
 interface Candidate {
     commitSha: string | null;
     source: string;
@@ -275,6 +293,32 @@ function pipelinePath(projectId: string) {
 
 export function listPipelines(projectId: string) {
     return request<PipelineRevision[]>(pipelinePath(projectId));
+}
+
+export function listBuildRecipes() {
+    return request<BuildRecipeVersion[]>(buildsPath + "/recipes");
+}
+
+export function publishBuildRecipe(
+    recipeKey: string,
+    projectId: string,
+    revisionId: string,
+) {
+    return request<BuildRecipeVersion>(buildsPath + "/recipes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recipeKey, projectId, revisionId }),
+    });
+}
+
+export function loadBuildRecipe(recipeKey: string, version: number) {
+    return request<RecipeConfiguration>(
+        buildsPath +
+            "/recipes/" +
+            encodeURIComponent(recipeKey) +
+            "/" +
+            version,
+    );
 }
 
 export function createPipeline(projectId: string, draft: PipelineDraft) {

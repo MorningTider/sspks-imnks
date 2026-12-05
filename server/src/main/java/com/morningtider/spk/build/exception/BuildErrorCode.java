@@ -138,7 +138,13 @@ public enum BuildErrorCode implements ServiceCode {
         "DSM 打开入口需使用 1 至 65535 的端口、HTTP 或 HTTPS 协议以及套件内页面路径"),
     BUILD_DSM_DEPENDENCIES_INVALID("0040044",
         HttpStatus.BAD_REQUEST,
-        "DSM 从属套件须使用套件 ID，可附加版本限制，并以英文冒号分隔");
+        "DSM 从属套件须使用套件 ID，可附加版本限制，并以英文冒号分隔"),
+    BUILD_RECIPE_KEY_INVALID("0040045",
+        HttpStatus.BAD_REQUEST,
+        "配方标识须以小写字母开头，最多 64 位，可使用小写字母、数字和连字符"),
+    BUILD_RECIPE_VERSION_NOT_FOUND("0040046",
+        HttpStatus.NOT_FOUND,
+        "配方版本不存在");
 
     private final String code;
     private final HttpStatus status;

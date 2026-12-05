@@ -251,6 +251,16 @@ CREATE TABLE IF NOT EXISTS spk_build_pipeline_revisions (
     package_info_source TEXT
 );
 
+CREATE TABLE IF NOT EXISTS spk_build_recipe_versions (
+    recipe_key TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK (version > 0),
+    revision_id TEXT NOT NULL REFERENCES spk_build_pipeline_revisions(id),
+    published_by TEXT NOT NULL,
+    published_at INTEGER NOT NULL,
+    PRIMARY KEY (recipe_key, version),
+    UNIQUE (recipe_key, revision_id)
+);
+
 -- 按 HTTPS 来源绑定的加密 Git 凭证。
 CREATE TABLE IF NOT EXISTS upstream_git_credentials (
     id VARCHAR(36) PRIMARY KEY,
@@ -713,6 +723,13 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_build_pipeline_revisions', 'pre_upgrade', 'DSM 安装升级前执行的脚本内容'),
     ('spk_build_pipeline_revisions', 'post_upgrade', 'DSM 安装升级后执行的脚本内容'),
     ('spk_build_pipeline_revisions', 'package_step', '用于 SPK 组包的产物来源步骤标识'),
+
+    ('spk_build_recipe_versions', '', '构建配方目录中已发布的独立版本。'),
+    ('spk_build_recipe_versions', 'recipe_key', '共享构建配方的标识'),
+    ('spk_build_recipe_versions', 'version', '该配方自增的发布版本号'),
+    ('spk_build_recipe_versions', 'revision_id', '固定的已审批来源流水线修订标识'),
+    ('spk_build_recipe_versions', 'published_by', '发布配方版本的管理员账号'),
+    ('spk_build_recipe_versions', 'published_at', '配方版本的发布时间，单位为毫秒'),
 
     ('upstream_git_credentials', '', '绑定 HTTPS 仓库来源的加密 Git 凭证。'),
     ('upstream_git_credentials', 'id', 'Git 凭证配置标识'),

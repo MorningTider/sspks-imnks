@@ -49,6 +49,9 @@ SQLite 默认启用 WAL，连接池上限为 4，可用 `SPK_DB_POOL_SIZE` 调�
 | 功能 | 方法和路径 | 参数或返回值 |
 | --- | --- | --- |
 | 安装包列表 | `GET /api/admin/packages` | 套件、版本、来源、维护者、描述和入库时间 |
+| 构建配方目录 | `GET /api/admin/builds/recipes` | 标识、版本、来源修订、发布者及时间 |
+| 发布配方版本 | `POST /api/admin/builds/recipes` | JSON 字段 `recipeKey`、`projectId`、`revisionId`，来源修订须已审批 |
+| 读取配方步骤 | `GET /api/admin/builds/recipes/{key}/{version}` | 读取指定版本的构建步骤与 SPK 打包来源 |
 | 发布历史 | `GET /api/admin/packages/{id}/publication-history` | 指定安装包的操作记录 |
 | 当前供源 | `GET /api/admin/repository/ds920-plus/{packageId}/offered-version` | 当前兼容版本和自动发布暂停状态 |
 | 回退供源 | `POST /api/admin/repository/ds920-plus/{packageId}/rollback` | 表单字段 `artifactId` 为目标历史安装包，`expectedVersion` 为刚查询到的供源版本 |

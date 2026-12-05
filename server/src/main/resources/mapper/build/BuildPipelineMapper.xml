@@ -28,6 +28,33 @@
         FROM spk_build_pipeline_revisions p
         WHERE p.project_id = #{projectId} AND p.id = #{id}
     </select>
+    <insert id="insertRecipeVersion">
+        INSERT INTO spk_build_recipe_versions (recipe_key, version, revision_id, published_by, published_at)
+        SELECT #{recipeKey}, (
+            SELECT COALESCE(MAX(version), 0) + 1 FROM spk_build_recipe_versions WHERE recipe_key = #{recipeKey}
+        ), id, #{publishedBy}, #{publishedAt}
+        FROM spk_build_pipeline_revisions
+        WHERE project_id = #{projectId} AND id = #{revisionId} AND approved_by IS NOT NULL
+        ON CONFLICT (recipe_key, revision_id) DO NOTHING
+    </insert>
+    <select id="findRecipeVersions" resultType="com.morningtider.spk.build.entity.BuildRecipeVersionDo">
+        SELECT r.recipe_key, r.version, r.revision_id, r.published_by, r.published_at
+        FROM spk_build_recipe_versions r
+        <where>
+            <if test="recipeKey != null">r.recipe_key = #{recipeKey}</if>
+            <if test="revisionId != null">AND r.revision_id = #{revisionId}</if>
+            <if test="projectId != null">
+                AND EXISTS (SELECT 1 FROM spk_build_pipeline_revisions p WHERE p.id = r.revision_id AND p.project_id = #{projectId})
+            </if>
+        </where>
+        ORDER BY r.recipe_key, r.version DESC
+    </select>
+    <select id="findRecipeRevision" resultType="com.morningtider.spk.build.entity.BuildPipelineDo">
+        SELECT <include refid="revisionColumns"/>
+        FROM spk_build_recipe_versions r
+        JOIN spk_build_pipeline_revisions p ON p.id = r.revision_id
+        WHERE r.recipe_key = #{recipeKey} AND r.version = #{version}
+    </select>
     <select id="findTaskRevision" resultType="com.morningtider.spk.build.entity.BuildPipelineDo">
         SELECT <include refid="revisionColumns"/>
         FROM spk_build_pipeline_revisions p

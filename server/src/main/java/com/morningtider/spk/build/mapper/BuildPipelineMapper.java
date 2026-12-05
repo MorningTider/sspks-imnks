@@ -2,6 +2,7 @@ package com.morningtider.spk.build.mapper;
 
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
+import com.morningtider.spk.build.entity.BuildRecipeVersionDo;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -86,4 +87,41 @@ public interface BuildPipelineMapper {
      * @return 按执行顺序排列的阶段
      */
     List<BuildPipelineStageDto> findStages(@Param("revision") String revision);
+
+    /**
+     * 为该配方发布下一版本。重复发布相同来源时保留已有记录。
+     *
+     * @param recipeKey 配方标识
+     * @param projectId 来源项目
+     * @param revisionId 来源修订
+     * @param publishedBy 发布者
+     * @param publishedAt 发布时间
+     */
+    void insertRecipeVersion(@Param("recipeKey") String recipeKey,
+        @Param("projectId") String projectId,
+        @Param("revisionId") String revisionId,
+        @Param("publishedBy") String publishedBy,
+        @Param("publishedAt") long publishedAt);
+
+    /**
+     * 查询配方发布记录。参数为空时读取配方目录。
+     *
+     * @param recipeKey 待匹配的配方标识
+     * @param projectId 待匹配的来源项目
+     * @param revisionId 待匹配的来源修订
+     * @return 按标识及版本排列的记录
+     */
+    List<BuildRecipeVersionDo> findRecipeVersions(@Param("recipeKey") String recipeKey,
+        @Param("projectId") String projectId,
+        @Param("revisionId") String revisionId);
+
+    /**
+     * 读取指定配方版本所固定的流水线修订。
+     *
+     * @param recipeKey 配方标识
+     * @param version 发布版本
+     * @return 固定的审批修订
+     */
+    BuildPipelineDo findRecipeRevision(@Param("recipeKey") String recipeKey,
+        @Param("version") int version);
 }

@@ -2785,6 +2785,116 @@ class DsmPublishingFlowTest {
         }
     }
 
+    @Test
+    void publishesImmutableBuildRecipeVersionsFromApprovedRevisions() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String catalog = "/api/admin/builds/recipes";
+        String key = "python-runtime-fixture";
+        String projectId = JsonPath.read(mvc
+                .perform(authenticatedPost("/api/admin/upstream/projects",
+                        session,
+                        token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"共享配方来源","repository":"https://github.com/example/shared-recipe",
+                             "source":"BRANCH","refName":"main"}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        String pipelines =
+            "/api/admin/builds/projects/" + projectId + "/pipelines";
+        ObjectNode draft = objectMapper
+            .createObjectNode()
+            .put("packageInfo",
+                """
+                package="shared-recipe"
+                version="1.0-1"
+                arch="geminilake"
+                os_min_ver="7.4-90080"
+                description="Fixture"
+                """)
+            .put("serviceScript", "#!/bin/sh\nexit 0")
+            .put("packageStep", "runtime");
+        ObjectNode stage = draft
+            .putArray("stages")
+            .addObject()
+            .put("stepKey", "runtime")
+            .put("name", "构建部署目录")
+            .put("executor", "shell")
+            .put("image", "sha256:" + "a".repeat(64))
+            .put("workDirectory", ".")
+            .put("artifactPath", "dist")
+            .put("command", "mkdir -p dist");
+        stage.putArray("inputSteps");
+        try {
+            mvc.perform(get(catalog)).andExpect(status().isUnauthorized());
+            for (int version : List.of(1, 2)) {
+                stage.put("command",
+                    "mkdir -p dist && echo " + version + " > dist/revision");
+                String revision = JsonPath.read(mvc
+                        .perform(authenticatedPost(pipelines, session, token)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(draft.toString()))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(),
+                    "$.data.id");
+                ObjectNode request = objectMapper
+                    .createObjectNode()
+                    .put("recipeKey", key)
+                    .put("projectId", projectId)
+                    .put("revisionId", revision);
+                mvc.perform(authenticatedPost(catalog, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(request.toString())).andExpect(status().isConflict());
+                mvc.perform(authenticatedPost(pipelines + "/" + revision + "/approve",
+                        session,
+                        token)).andExpect(status().isOk());
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    mvc.perform(authenticatedPost(catalog, session, token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(request.toString()))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.version").value(version))
+                        .andExpect(jsonPath("$.data.revisionId").value(revision));
+                }
+                request.put("projectId", "unrelated-project");
+                mvc.perform(authenticatedPost(catalog, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(request.toString())).andExpect(status().isConflict());
+            }
+            mvc.perform(get(catalog).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].recipeKey").value(key))
+                .andExpect(jsonPath("$.data[0].version").value(2))
+                .andExpect(jsonPath("$.data[1].version").value(1));
+            mvc.perform(get(catalog + "/" + key + "/1").session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.packageStep").value("runtime"))
+                .andExpect(jsonPath("$.data.stages[0].command").value("mkdir -p dist && echo 1 > dist/revision"))
+                .andExpect(jsonPath("$.data.packageInfo").doesNotExist())
+                .andExpect(jsonPath("$.data.serviceScript").doesNotExist());
+            mvc.perform(get(catalog + "/" + key + "/3").session(session)).andExpect(status().isNotFound());
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_build_recipe_versions WHERE recipe_key = ?",
+                key);
+            jdbcTemplate.update("""
+                DELETE FROM spk_build_pipeline_stages
+                WHERE revision_id IN (SELECT id FROM spk_build_pipeline_revisions WHERE project_id = ?)
+                """,
+                projectId);
+            jdbcTemplate.update("DELETE FROM spk_build_pipeline_revisions WHERE project_id = ?",
+                projectId);
+            jdbcTemplate.update("DELETE FROM upstream_projects WHERE id = ?",
+                projectId);
+        }
+    }
+
     private void saveAndApprovePipeline(String projectId,
         MockHttpSession session,
         Cookie token) throws Exception {

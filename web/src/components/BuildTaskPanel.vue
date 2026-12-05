@@ -17,9 +17,14 @@ import {
     type BuildAttemptPhase,
     listBuildTasks,
     listBuildHistory,
+    listBuildRecipes,
     listPipelines,
+    loadBuildRecipe,
     listRecipeCalls,
     listRecipeRepairs,
+    publishBuildRecipe,
+    type BuildRecipeVersion,
+    type RecipeConfiguration,
     type RecipeRepairRecord,
     suggestRecipe,
     repairRecipe,
@@ -293,6 +298,15 @@ const revision = computed(() =>
 const sourceProjectId = ref("");
 const sourceRevisions = ref<PipelineRevision[] | null>(null);
 const sourceRevisionId = ref("");
+const buildRecipes = ref<BuildRecipeVersion[]>([]);
+const recipeKey = ref("");
+const recipeChoice = ref("");
+const chosenRecipe = computed(() =>
+    buildRecipes.value.find(
+        (recipe) =>
+            recipeChoice.value === recipe.recipeKey + "/" + recipe.version,
+    ),
+);
 const sourceProjects = computed(() =>
     projects.value.filter((project) => project.id !== selected.value),
 );
@@ -429,6 +443,8 @@ function loadCandidate() {
     sourceProjectId.value = "";
     sourceRevisions.value = null;
     sourceRevisionId.value = "";
+    recipeChoice.value = "";
+    recipeKey.value = "";
     draft.value = emptyDraft();
     nativeStartCommand.value = "";
     nativeDataDirectory.value = "";
@@ -451,6 +467,7 @@ function loadCandidate() {
             upstreamVersion.value = candidate.ref ?? "";
         }
         fillRecipePolicy(await recipePolicy(id));
+        buildRecipes.value = (await listBuildRecipes()) ?? [];
     });
 }
 
@@ -559,7 +576,7 @@ function applySuggestion() {
     notice.value = "建议已带入编辑区。请核对镜像、套件配置和脚本后保存草稿。";
 }
 
-function editableSteps(item: PipelineRevision): StepDraft[] {
+function editableSteps(item: RecipeConfiguration): StepDraft[] {
     if (item.packageStep) {
         return item.stages.map((step) => ({
             ...step,
@@ -619,12 +636,44 @@ function copySourceSteps() {
         (item) => item.id === sourceRevisionId.value,
     );
     if (!source) return;
-    const stages = editableSteps(source);
+    copyBuildSteps(source);
+}
+
+function copyBuildSteps(configuration: RecipeConfiguration) {
+    const stages = editableSteps(configuration);
     draft.value.stages = stages;
     draft.value.packageStep =
-        source.packageStep ?? stages[stages.length - 1].stepKey;
+        configuration.packageStep ?? stages[stages.length - 1].stepKey;
     error.value = "";
     notice.value = "已带入构建步骤。核对项目路径和脚本参数后保存新修订。";
+}
+
+function publishSelectedRecipe() {
+    const source = revision.value;
+    if (!source?.approvedBy) return;
+    return run(async () => {
+        const published = await publishBuildRecipe(
+            recipeKey.value,
+            selected.value,
+            source.id,
+        );
+        if (!published) return;
+        buildRecipes.value = (await listBuildRecipes()) ?? [];
+        recipeChoice.value = published.recipeKey + "/" + published.version;
+        notice.value = `已发布配方 ${published.recipeKey} v${published.version}。`;
+    });
+}
+
+function copyPublishedRecipe() {
+    const source = chosenRecipe.value;
+    if (!source) return;
+    return run(async () => {
+        const configuration = await loadBuildRecipe(
+            source.recipeKey,
+            source.version,
+        );
+        if (configuration) copyBuildSteps(configuration);
+    });
 }
 
 function addStage() {
@@ -1151,6 +1200,54 @@ watch(
                 复制到新草稿
             </button>
         </div>
+        <details>
+            <summary>构建配方目录</summary>
+            <form
+                v-if="revision?.approvedBy"
+                @submit.prevent="publishSelectedRecipe"
+            >
+                <label>
+                    配方标识
+                    <input
+                        v-model.trim="recipeKey"
+                        required
+                        maxlength="64"
+                        pattern="[a-z][a-z0-9\-]{0,63}"
+                    />
+                </label>
+                <button type="submit" :disabled="busy">
+                    将所选修订发布为配方版本
+                </button>
+            </form>
+            <p v-if="!buildRecipes.length">暂无已发布的配方版本。</p>
+            <div v-else class="build-fields">
+                <label>
+                    已发布配方版本
+                    <select v-model="recipeChoice" :disabled="busy">
+                        <option value="">选择配方版本</option>
+                        <option
+                            v-for="item in buildRecipes"
+                            :key="item.recipeKey + '/' + item.version"
+                            :value="item.recipeKey + '/' + item.version"
+                        >
+                            {{ item.recipeKey }} · v{{ item.version }}
+                        </option>
+                    </select>
+                </label>
+                <p v-if="chosenRecipe">
+                    来源修订 {{ chosenRecipe.revisionId.slice(0, 8) }} · 发布人
+                    {{ chosenRecipe.publishedBy }}
+                </p>
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="busy || !chosenRecipe"
+                    @click="copyPublishedRecipe"
+                >
+                    带入配方版本
+                </button>
+            </div>
+        </details>
         <form @submit.prevent="saveRevision">
             <h3>新建修订</h3>
             <details v-if="sourceProjects.length">
