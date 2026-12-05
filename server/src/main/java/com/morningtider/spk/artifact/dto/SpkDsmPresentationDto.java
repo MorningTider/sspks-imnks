@@ -12,6 +12,7 @@ public record SpkDsmPresentationDto(String chineseDescription,
     String distributor,
     String distributorUrl,
     String dependencies,
+    String pkgDeps,
     String adminProtocol,
     String adminPort,
     String adminUrl,
@@ -21,10 +22,12 @@ public record SpkDsmPresentationDto(String chineseDescription,
      * 从安装包的 INFO 字段和运行依赖检测结果构造声明。
      *
      * @param info 已解析的 INFO 字段
+     * @param pkgDeps 独立的 PKG_DEPS 文件内容，缺失时为空引用
      * @param containerRuntimeDeclared 是否声明容器运行时或 DSM Docker 项目
      * @return 当前产物声明
      */
     public static SpkDsmPresentationDto from(Map<String, String> info,
+        String pkgDeps,
         boolean containerRuntimeDeclared) {
         return new SpkDsmPresentationDto(info.get("description_chs"),
             info.get("description"),
@@ -33,6 +36,7 @@ public record SpkDsmPresentationDto(String chineseDescription,
             info.get("distributor"),
             info.get("distributor_url"),
             info.get("install_dep_packages"),
+            pkgDeps,
             info.get("adminprotocol"),
             info.get("adminport"),
             info.get("adminurl"),

@@ -66,8 +66,20 @@ public final class SpkInspector {
      * @throws IOException 无法读取归档或 DSM 配置时抛出
      */
     public static boolean hasContainerConfiguration(Path file) throws IOException {
+        return inspectDsmConfiguration(file).requiresContainer();
+    }
+
+    /**
+     * 读取 DSM 依赖文件并检查声明的容器资源。
+     *
+     * @param file 已完成归档路径检查的安装包
+     * @return 套件依赖文件内容及容器声明
+     * @throws IOException 无法读取归档或 DSM 配置时抛出
+     */
+    public static DsmConfiguration inspectDsmConfiguration(Path file) throws IOException {
         Set<String> seen = new HashSet<>();
-        boolean requiresContainer = false;
+        String dependencies = null;
+        boolean dockerProject = false;
         try (TarArchiveInputStream tar = new TarArchiveInputStream(Files.newInputStream(file))) {
             for (TarArchiveEntry entry;
                 (entry = tar.getNextEntry()) != null;
@@ -84,13 +96,30 @@ public final class SpkInspector {
                     throw new InvalidSpkException("DSM 配置无效: " + name);
                 }
                 byte[] content = tar.readNBytes((int) entry.getSize());
-                requiresContainer |= RESOURCE_PATH.equals(name)
-                    ? hasDockerProject(content)
-                    : hasContainerDependency(content);
+                if (RESOURCE_PATH.equals(name)) {
+                    dockerProject = hasDockerProject(content);
+                } else {
+                    dependencies = StandardCharsets.UTF_8.newDecoder()
+                        .decode(ByteBuffer.wrap(content))
+                        .toString();
+                    if (dependencies.startsWith("\uFEFF")) {
+                        dependencies = dependencies.substring(1);
+                    }
+                }
             }
         }
-        return requiresContainer;
+        boolean containerDependency =
+            dependencies != null &&
+            CONTAINER_DEPENDENCY_SECTION.matcher(dependencies).find();
+        return new DsmConfiguration(dependencies,
+            dockerProject || containerDependency);
     }
+
+    /**
+     * 已检查的 DSM 依赖文件文本及容器声明。
+     */
+    public record DsmConfiguration(String dependencies,
+        boolean requiresContainer) {}
 
     private static boolean hasDockerProject(byte[] content) throws IOException {
         JsonNode resource = RESOURCE_JSON.readTree(content);
@@ -98,16 +127,6 @@ public final class SpkInspector {
             throw new InvalidSpkException("DSM 资源声明无效");
         }
         return resource.has("docker-project");
-    }
-
-    private static boolean hasContainerDependency(byte[] content) throws IOException {
-        String dependencies = StandardCharsets.UTF_8.newDecoder()
-            .decode(ByteBuffer.wrap(content))
-            .toString();
-        int start = dependencies.startsWith("\uFEFF") ? 1 : 0;
-        return CONTAINER_DEPENDENCY_SECTION.matcher(dependencies)
-            .region(start, dependencies.length())
-            .find();
     }
 
     /**

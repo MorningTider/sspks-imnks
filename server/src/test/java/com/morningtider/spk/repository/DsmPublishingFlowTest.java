@@ -5491,6 +5491,7 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.distributor").value("Packager"))
             .andExpect(jsonPath("$.data.distributorUrl").value("https://example.net/packages"))
             .andExpect(jsonPath("$.data.dependencies").value("ffmpeg8"))
+            .andExpect(jsonPath("$.data.pkgDeps").doesNotExist())
             .andExpect(jsonPath("$.data.adminProtocol").value("http"))
             .andExpect(jsonPath("$.data.adminPort").value("30056"))
             .andExpect(jsonPath("$.data.adminUrl").value("login"))
@@ -5512,6 +5513,23 @@ class DsmPublishingFlowTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.containerRuntimeDeclared").value(true));
         }
+
+        String declaredDependencies = """
+        [python314]
+        os_min_ver=7.4-90080
+        pkg_min_ver=3.14.10-6
+        """;
+        byte[] nativeWithDependencies = spkWithConfiguration(info.replace("1.0-1", "1.0-5"),
+            Map.of("conf/PKG_DEPS", "\uFEFF" + declaredDependencies),
+            packagePayload(false));
+        SpkArtifactDto nativeWithDeps = packageStore.upload(new MockMultipartFile("file", nativeWithDependencies));
+        mvc.perform(get("/api/admin/packages/" +
+                    nativeWithDeps.getId() +
+                    "/dsm-presentation").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.dependencies").value("ffmpeg8"))
+            .andExpect(jsonPath("$.data.pkgDeps").value(declaredDependencies))
+            .andExpect(jsonPath("$.data.containerRuntimeDeclared").value(false));
 
         Path stored = directory
             .resolve("artifacts")

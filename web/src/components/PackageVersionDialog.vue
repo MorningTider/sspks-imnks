@@ -471,6 +471,18 @@ function approveHistory() {
                         <dd>{{ value }}</dd>
                     </template>
                 </dl>
+                <details
+                    v-if="dsmPresentation?.pkgDeps != null"
+                    class="package-dependencies"
+                    open
+                >
+                    <summary>从属套件（PKG_DEPS）</summary>
+                    <p>DSM 优先读取此文件中的依赖和版本条件。</p>
+                    <pre v-if="dsmPresentation.pkgDeps.trim()">{{
+                        dsmPresentation.pkgDeps
+                    }}</pre>
+                    <p v-else>依赖文件为空。</p>
+                </details>
             </section>
             <RuntimeChecksPanel
                 :key="history.id"
@@ -610,6 +622,15 @@ function approveHistory() {
 </template>
 <style scoped>
 .source-value {
+    overflow-wrap: anywhere;
+}
+.package-dependencies {
+    margin-top: 0.75rem;
+}
+.package-dependencies pre {
+    max-height: 16rem;
+    overflow: auto;
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
 </style>

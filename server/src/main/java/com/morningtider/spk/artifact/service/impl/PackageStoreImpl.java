@@ -766,13 +766,14 @@ public class PackageStoreImpl implements PackageStore {
         SpkFileVerification verification = verifyAvailableArtifact(artifact);
         try {
             SpkInspector.PackageInfo info = SpkInspector.inspectPackageInfo(verification.file());
-            boolean containerConfiguration =
-                SpkInspector.hasContainerConfiguration(verification.file());
+            SpkInspector.DsmConfiguration configuration =
+                SpkInspector.inspectDsmConfiguration(verification.file());
             boolean containerDependency =
                 SpkInspector.hasContainerInfoDependency(new String(info.content(), StandardCharsets.UTF_8));
             requireVerification(artifact, verification);
             return SpkDsmPresentationDto.from(info.fields(),
-                containerDependency || containerConfiguration);
+                configuration.dependencies(),
+                containerDependency || configuration.requiresContainer());
         } catch (IOException exception) {
             throw new ArtifactException(ArtifactErrorCode.SPK_METADATA_UNAVAILABLE,
                 exception);
