@@ -246,6 +246,8 @@
 
 - `beb4d3217d054700a2eb124e4b5711cbb3503f95` 将仓库脚本产物纳入 Worker 的 `validate-spk` 阶段。腾讯云隔离验收用同一本地 Git 裸镜像的两次固定提交，在实际 rootless Docker amd64 容器中出包。正常产物与配方摘要进入上传阶段，损坏产物以 `BadGzipFile` 结束在静态校验阶段。两个结果均在隔离验收中读取。
 - 该提交的发布包通过 66 项后端测试、前端生产构建和发布清单校验。正式部署后，内部健康检查及部署的前端资产校验通过，应用服务和 Worker 定时器均为 active。外部从同一 HTTPS 根地址核对了网页和 DS920+ 套件目录。
+- `50d1b4493c02` 为原生构建和回传补齐 `conf/PKG_DEPS` 校验。Python Worker 在 `validate-spk` 阶段拒绝 Container Manager 和旧 Docker 依赖。服务端经 Worker HTTP 回传测试返回 `0040020`，未写入安装包记录，同一租约随后回传仅依赖 Python 的包成功。82 项 Maven 测试、16 项 Python 3.13 测试、格式检查和前端生产构建通过。 [DSM 套件依赖规范](https://help.synology.com/developer-guide/synology_package/pkgdeps.html)
+- 2026-12-05，发布包 SHA-256 `5c13aa6496c34d613c4aafeb679dbbf5c113c99dfb202b40fe247713eaaf091c` 经校验后已部署腾讯云。平台与 Worker 定时器均为 active，Worker 实际触发返回 `success`，安装后的脚本摘要和发布包一致。SQLite 完整性检查通过，升级前后均有两条项目、八条构建及八条安装包。公网 HTTPS 首页和 DS920+ 目录 GET、表单 POST 均返回 200，公开目录当前没有已发布套件。
 
 ### 安装包入库载荷校验
 
