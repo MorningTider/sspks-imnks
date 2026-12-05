@@ -80,7 +80,7 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 
 `deploy/nginx-public-source.conf` 可继续在原站点提供 `/spk-platform/repository` 和 `/spk-platform/downloads/`，用于兼容已配置的群晖。确认 HTTPS 目录和下载从公网可达后，再切换 `SPK_PUBLIC_BASE_URL`，这样旧源返回的下载地址才不会指向尚不可达的新入口。运行数据位于 `/var/lib/sspks-platform/data`。
 
-公网套件源可用 Python 3.9 或更新版本验证。运行 `python3 deploy/verify-dsm-source.py <套件源地址> <套件标识> <预期版本> --dsm-minor 4 --dsm-build 90080`，按实际 DSM 修改次版本与构建号。验证先核对 GET 与表单 POST 返回同一套件版本、下载地址、大小和 MD5，再检查完整下载、HEAD 和下载响应的 ETag 一致性，以及匹配 ETag 时的 HTTP 206 响应。传入 `--expected-sha256` 可将完整下载与已批准的 SPK 摘要进行核对。如套件中心启用了 Beta 渠道，传入 `--channel beta` 复现其查询。安装和升级需在套件中心验收。实机版本核对后，可设置 `SPK_TARGET_DSM`，例如 `7.4-90080`，供健康接口显示。此值描述部署目标，目录兼容性仍按 DSM 请求参数计算。
+公网套件源可用 Python 3.9 或更新版本验证。运行 `python3 deploy/verify-dsm-source.py <套件源地址> <套件标识> <预期版本> --dsm-minor 4 --dsm-build 90080`，按实际 DSM 修改次版本与构建号。验证先核对 GET 与表单 POST 返回同一套件版本、下载地址、大小和 MD5，再检查完整下载、HEAD 和下载响应的 ETag 一致性，以及匹配 ETag 时的 HTTP 206 响应。续传使用过期 ETag 时，服务返回 HTTP 200 和完整文件供客户端重新下载。传入 `--expected-sha256` 可将完整下载与已批准的 SPK 摘要进行核对。如套件中心启用了 Beta 渠道，传入 `--channel beta` 复现其查询。安装和升级需在套件中心验收。实机版本核对后，可设置 `SPK_TARGET_DSM`，例如 `7.4-90080`，供健康接口显示。此值描述部署目标，目录兼容性仍按 DSM 请求参数计算。
 
 ### SQLite 配置示例
 

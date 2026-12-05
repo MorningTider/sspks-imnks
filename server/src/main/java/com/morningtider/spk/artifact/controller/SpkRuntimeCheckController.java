@@ -10,9 +10,10 @@ import com.morningtider.spk.common.component.FileDownloadResponse;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import jakarta.annotation.Resource;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.security.Principal;
 import java.util.List;
-import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
@@ -43,14 +44,18 @@ public class SpkRuntimeCheckController {
      * 下载指定产物供 NAS 手动验证。
      *
      * @param id 产物标识
+     * @param request 当前下载请求
      * @return 私有下载响应
+     * @throws IOException 无法读取文件长度
      */
     @GetMapping("/file")
-    public ResponseEntity<FileSystemResource> download(@PathVariable String id) {
+    public ResponseEntity<?> download(@PathVariable String id,
+        HttpServletRequest request) throws IOException {
         SpkArtifactDto artifact = packages.find(id, false);
-        ResponseEntity<FileSystemResource> response = downloads.create(packages.verificationFile(id),
+        ResponseEntity<?> response = downloads.create(packages.verificationFile(id),
             artifact.getPackageId() + "-" + artifact.getVersion() + ".spk",
-            artifact.getSha256());
+            artifact.getSha256(),
+            request);
         HttpHeaders headers = new HttpHeaders();
         headers.putAll(response.getHeaders());
         headers.setCacheControl(CacheControl.noStore());

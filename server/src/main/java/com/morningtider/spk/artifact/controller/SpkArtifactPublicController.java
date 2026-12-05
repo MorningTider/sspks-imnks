@@ -12,7 +12,6 @@ import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.util.List;
-import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -53,18 +52,20 @@ public class SpkArtifactPublicController {
      * @param id 已发布安装包的记录标识
      * @param request 当前下载请求
      * @return 带下载文件名和 ETag 的 SPK 文件响应
+     * @throws IOException 无法读取文件长度
      */
-    // prettier-ignore
     @GetMapping("/downloads/{id}.spk")
-    public ResponseEntity<FileSystemResource> download(@PathVariable String id, HttpServletRequest request) {
+    public ResponseEntity<?> download(@PathVariable String id,
+        HttpServletRequest request) throws IOException {
         SpkArtifactDto item = packages.find(id, true);
         String filename =
             item.getPackageId() + "_" + item.getVersion() + ".spk";
-        ResponseEntity<FileSystemResource> response = fileDownloadResponse.create(packages.file(id),
+        request.setAttribute(SpkDownloadStatisticsFilter.ARTIFACT_ID_ATTRIBUTE,
+            id);
+        return fileDownloadResponse.create(packages.file(id),
             filename,
-            item.getSha256());
-        request.setAttribute(SpkDownloadStatisticsFilter.ARTIFACT_ID_ATTRIBUTE, id);
-        return response;
+            item.getSha256(),
+            request);
     }
 
     /**

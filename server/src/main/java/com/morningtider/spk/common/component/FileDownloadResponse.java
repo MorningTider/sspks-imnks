@@ -1,7 +1,11 @@
 package com.morningtider.spk.common.component;
 
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.nio.file.Path;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.InputStreamResource;
+import org.springframework.core.io.Resource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -15,23 +19,39 @@ import org.springframework.stereotype.Component;
 public class FileDownloadResponse {
 
     /**
-     * 使用文件摘要作为 ETag，并设置附件下载名称。
+     * 使用文件摘要作为 ETag。续传校验值不匹配时发送完整文件。
      *
      * @param file 下载文件的路径
      * @param filename 浏览器显示的附件文件名
      * @param sha256 文件的 SHA-256 摘要
+     * @param request 当前文件请求
      * @return 带附件响应头和 ETag 的文件响应
+     * @throws IOException 无法读取文件长度
      */
-    // prettier-ignore
-    public ResponseEntity<FileSystemResource> create(Path file
-            , String filename
-            , String sha256) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentDisposition(ContentDisposition.attachment().filename(filename).build());
-        return ResponseEntity.ok()
-            .headers(headers)
+    public ResponseEntity<Resource> create(Path file,
+        String filename,
+        String sha256,
+        HttpServletRequest request) throws IOException {
+        String etag = "\"" + sha256 + "\"";
+        FileSystemResource resource = new FileSystemResource(file);
+        ResponseEntity.BodyBuilder response = ResponseEntity.ok()
+            .header(HttpHeaders.CONTENT_DISPOSITION,
+                ContentDisposition.attachment()
+                    .filename(filename)
+                    .build()
+                    .toString())
+            .header(HttpHeaders.ACCEPT_RANGES, "bytes")
             .contentType(MediaType.APPLICATION_OCTET_STREAM)
-            .eTag(sha256)
-            .body(new FileSystemResource(file));
+            .eTag(etag);
+        String ifRange = request.getHeader(HttpHeaders.IF_RANGE);
+        if (request.getHeader(HttpHeaders.RANGE) != null &&
+            ifRange != null &&
+            !etag.equals(ifRange.strip())) {
+            // 使用完整文件流，避免 MVC 再按本次 Range 请求截取文件。
+            return response
+                .contentLength(resource.contentLength())
+                .body(new InputStreamResource(resource::getInputStream));
+        }
+        return response.body(resource);
     }
 }

@@ -1592,6 +1592,13 @@ class DsmPublishingFlowTest {
             mvc.perform(get(route + "/runtime-checks/file").session(session))
                 .andExpect(status().isOk())
                 .andExpect(content().bytes(bytes));
+            mvc.perform(get(route + "/runtime-checks/file")
+                    .session(session)
+                    .header("Range", "bytes=16-")
+                    .header("If-Range", "\"earlier-version\""))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().bytes(bytes));
         } finally {
             jdbcTemplate.update("DELETE FROM spk_publication_events WHERE artifact_id = ?",
                 id);
@@ -1816,6 +1823,27 @@ class DsmPublishingFlowTest {
             "/api/admin/packages/" + id + "/download-statistics";
         mvc.perform(get(statistics)).andExpect(status().isUnauthorized());
         mvc.perform(get(statistics).session(session)).andExpect(jsonPath("$.data.count").value(2));
+
+        String etag = mvc
+            .perform(head(download))
+            .andReturn()
+            .getResponse()
+            .getHeader("ETag");
+        assertNotNull(etag);
+        mvc.perform(get(download).header("Range", "bytes=16-").header("If-Range", etag))
+            .andExpect(status().isPartialContent())
+            .andExpect(header().string("Content-Range",
+                    "bytes 16-" + (spk.length - 1) + "/" + spk.length))
+            .andExpect(content().bytes(Arrays.copyOfRange(spk, 16, spk.length)));
+        for (String stale : List.of("\"earlier-version\"", "W/" + etag)) {
+            mvc.perform(get(download)
+                    .header("Range", "bytes=16-")
+                    .header("If-Range", stale))
+                .andExpect(status().isOk())
+                .andExpect(header().string("ETag", etag))
+                .andExpect(header().doesNotExist("Content-Range"))
+                .andExpect(content().bytes(spk));
+        }
 
         MockHttpServletResponse updateUpload = mvc
             .perform(multipart("/api/admin/packages")

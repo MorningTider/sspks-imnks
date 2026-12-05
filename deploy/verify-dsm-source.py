@@ -21,7 +21,7 @@ def select_package(request, package_id, version):
 
 
 def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha256=None, channel="stable"):
-    """Check both catalog methods, full download integrity and one byte range."""
+    """Check both catalog methods, full download integrity and conditional range requests."""
     query = urlencode({
         "unique": "synology_geminilake_920+",
         "arch": "geminilake",
@@ -70,8 +70,18 @@ def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha25
                 or response.headers.get("Content-Range") != f"bytes 0-{end}/{size}"
                 or response.read(len(prefix) + 1) != prefix):
             raise ValueError("Range response does not match the complete download")
+    request = Request(package["link"], headers={
+        "Range": "bytes=1-", "If-Range": f'"stale-{sha256.hexdigest()}"',
+    })
+    with urlopen(request, timeout=15) as response:
+        if (response.status != 200
+                or response.headers.get("ETag") != etag
+                or response.headers.get("Content-Length") != str(size)
+                or response.headers.get("Content-Range") is not None
+                or response.read(len(prefix)) != prefix):
+            raise ValueError("A stale If-Range validator did not restart the download")
     checks = "MD5, SHA-256, ETag" if expected_sha256 is not None else "MD5, ETag"
-    print(f"{package_id} {version}: GET and POST catalogs, {size} bytes, {checks} and HTTP 206 verified")
+    print(f"{package_id} {version}: GET and POST catalogs, {size} bytes, {checks} and conditional downloads verified")
 
 
 def main():
