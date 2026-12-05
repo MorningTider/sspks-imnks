@@ -285,10 +285,39 @@ class DsmPublishingFlowTest {
         mvc.perform(get(inbox).session(session)).andExpect(jsonPath("$.data.state").value("DISK_LOW"));
         mvc.perform(post(workerPath)
                 .with(httpBasic("spk-worker", password))
+                .param("state", "MEMORY_LOW")
+                .param("availableMemoryBytes", "512")
+                .param("minimumAvailableMemoryBytes", "2048")).andExpect(status().isOk());
+        mvc.perform(get(inbox).session(session))
+            .andExpect(jsonPath("$.data.state").value("MEMORY_LOW"))
+            .andExpect(jsonPath("$.data.availableMemoryBytes").value(512))
+            .andExpect(jsonPath("$.data.minimumAvailableMemoryBytes").value(2048));
+        mvc.perform(post(workerPath)
+                .with(httpBasic("spk-worker", password))
+                .param("state", "READY")
+                .param("availableMemoryBytes", "512")
+                .param("minimumAvailableMemoryBytes", "2048"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040040"));
+        mvc.perform(get(inbox).session(session)).andExpect(jsonPath("$.data.state").value("MEMORY_LOW"));
+        mvc.perform(post(workerPath)
+                .with(httpBasic("spk-worker", password))
+                .param("state", "READY")
+                .param("freeBytes", "4096")
+                .param("minimumFreeBytes", "2048")
+                .param("availableMemoryBytes", "2048")
+                .param("minimumAvailableMemoryBytes", "2048")).andExpect(status().isOk());
+        mvc.perform(get(inbox).session(session))
+            .andExpect(jsonPath("$.data.state").value("READY"))
+            .andExpect(jsonPath("$.data.availableMemoryBytes").value(2048));
+        mvc.perform(post(workerPath)
+                .with(httpBasic("spk-worker", password))
                 .param("state", "READY")
                 .param("freeBytes", "4096")
                 .param("minimumFreeBytes", "2048")).andExpect(status().isOk());
-        mvc.perform(get(inbox).session(session)).andExpect(jsonPath("$.data.state").value("READY"));
+        mvc.perform(get(inbox).session(session))
+            .andExpect(jsonPath("$.data.state").value("READY"))
+            .andExpect(jsonPath("$.data.availableMemoryBytes").isEmpty());
     }
 
     @Test

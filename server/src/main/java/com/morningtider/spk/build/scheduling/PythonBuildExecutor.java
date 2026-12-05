@@ -50,7 +50,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         "SPK_BUILD_DEPENDENCY_ARCHIVES",
         "SPK_BUILD_IMAGE_ARCHIVES",
         "SPK_WORKER_MIRROR_DIRECTORY",
-        "SPK_WORKER_MIN_FREE_BYTES");
+        "SPK_WORKER_MIN_FREE_BYTES",
+        "SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES");
 
     @Resource
     private ObjectMapper objectMapper;
@@ -136,7 +137,7 @@ public class PythonBuildExecutor implements BuildExecutor {
                 }
             }
         }
-        environmentMonitor.report(new Check(fallback, null, null));
+        environmentMonitor.report(new Check(fallback, null, null, null, null));
     }
 
     private Process startTool(Path exchange) throws IOException {

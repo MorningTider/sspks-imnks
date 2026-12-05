@@ -11,7 +11,9 @@ public record BuildEnvironmentVo(String executor,
     Long checkedAt,
     boolean stale,
     Long freeBytes,
-    Long minimumFreeBytes) {
+    Long minimumFreeBytes,
+    Long availableMemoryBytes,
+    Long minimumAvailableMemoryBytes) {
     /**
      * 映射预检结果或尚无报告的情况。
      *
@@ -25,6 +27,8 @@ public record BuildEnvironmentVo(String executor,
             environment.checkedAt(),
             environment.stale(),
             check == null ? null : check.freeBytes(),
-            check == null ? null : check.minimumFreeBytes());
+            check == null ? null : check.minimumFreeBytes(),
+            check == null ? null : check.availableMemoryBytes(),
+            check == null ? null : check.minimumAvailableMemoryBytes());
     }
 }

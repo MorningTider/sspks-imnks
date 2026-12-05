@@ -49,18 +49,26 @@ public class BuildWorkerController {
     private BuildEnvironmentMonitor environmentMonitor;
 
     /**
-     * 回报告知是否可领取任务及构建工作区剩余空间。
+     * 回报告知是否可领取任务及构建节点的剩余资源。
      *
      * @param state 有限的预检状态
      * @param freeBytes 工作区可用字节数，可空
      * @param minimumFreeBytes 预检要求的最少字节数，可空
+     * @param availableMemoryBytes 宿主可用内存字节数，可空
+     * @param minimumAvailableMemoryBytes 预检要求的最少可用内存，可空
      * @return 报告确认
      */
     @PostMapping("/preflight")
     public Result<Void> preflight(@RequestParam State state,
         @RequestParam(required = false) Long freeBytes,
-        @RequestParam(required = false) Long minimumFreeBytes) {
-        environmentMonitor.report(new Check(state, freeBytes, minimumFreeBytes));
+        @RequestParam(required = false) Long minimumFreeBytes,
+        @RequestParam(required = false) Long availableMemoryBytes,
+        @RequestParam(required = false) Long minimumAvailableMemoryBytes) {
+        environmentMonitor.report(new Check(state,
+                freeBytes,
+                minimumFreeBytes,
+                availableMemoryBytes,
+                minimumAvailableMemoryBytes));
         return ResultUtils.success();
     }
 

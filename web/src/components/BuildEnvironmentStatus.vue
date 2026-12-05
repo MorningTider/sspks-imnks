@@ -14,11 +14,13 @@ let timer: number | undefined;
 const states: Record<BuildEnvironmentState, string> = {
     READY: "预检通过",
     DISK_LOW: "工作目录剩余磁盘空间不足",
+    MEMORY_LOW: "构建节点可用内存不足",
+    MEMORY_UNAVAILABLE: "无法读取构建节点可用内存",
     DOCKER_UNAVAILABLE: "Docker 不可用",
     BUILD_TOOLS_UNAVAILABLE: "构建工具缺失或不可执行",
     DEPENDENCY_CACHE_UNAVAILABLE: "构建依赖缓存目录不可用",
     WORKSPACE_UNAVAILABLE: "构建工作目录或锁不可用",
-    INVALID_CONFIGURATION: "磁盘预检配置无效",
+    INVALID_CONFIGURATION: "资源预检配置无效",
     ROOT_ACCOUNT: "构建工具须由非 root 服务账号运行",
     NO_RESPONSE: "未收到构建工具预检结果",
 };
@@ -67,8 +69,19 @@ onUnmounted(() => window.clearInterval(timer));
                 "
                 class="muted"
             >
-                可用 {{ formatSpace(environment.freeBytes) }}，要求
+                磁盘可用 {{ formatSpace(environment.freeBytes) }}，要求
                 {{ formatSpace(environment.minimumFreeBytes) }}
+            </span>
+            <span
+                v-if="
+                    environment.availableMemoryBytes != null &&
+                    environment.minimumAvailableMemoryBytes != null
+                "
+                class="muted"
+            >
+                内存可用
+                {{ formatSpace(environment.availableMemoryBytes) }}，要求
+                {{ formatSpace(environment.minimumAvailableMemoryBytes) }}
             </span>
             <span v-if="environment.checkedAt" class="muted">
                 {{ environment.stale ? "上次预检" : "最近预检" }}

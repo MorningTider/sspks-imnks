@@ -136,6 +136,35 @@ class BuildPreflightTest(unittest.TestCase):
                     report.assert_called_once_with({"state": "READY", "freeBytes": 4096, "minimumFreeBytes": 2048})
                     run.assert_called_once()
 
+    def test_does_not_claim_build_until_the_memory_reserve_is_available(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Mock()
+            report = Mock()
+            state = Path(directory)
+            with patch.object(worker, "worker_state", return_value=(state, "fixture")), patch.object(
+                    worker, "check_build_environment"), patch.object(worker, "remove_interrupted_work"), patch.object(
+                    worker.shutil, "disk_usage", return_value=SimpleNamespace(free=4096)), patch.dict(os.environ, {
+                        "SPK_WORKER_MIN_FREE_BYTES": "2048", "SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES": "2048",
+                    }), patch.object(worker.Path, "read_text", side_effect=[
+                        "MemFree: 100 kB\nMemAvailable: 1 kB\n", "MemAvailable: 2 kB\n", FileNotFoundError(),
+                    ]):
+                with self.assertRaises(worker.PreflightFailure):
+                    worker.in_worker_workspace(run, report)
+                report.assert_called_once_with({"state": "MEMORY_LOW", "availableMemoryBytes": 1024,
+                                                "minimumAvailableMemoryBytes": 2048})
+                run.assert_not_called()
+                report.reset_mock()
+                worker.in_worker_workspace(run, report)
+                report.assert_called_once_with({"state": "READY", "freeBytes": 4096, "minimumFreeBytes": 2048,
+                                                "availableMemoryBytes": 2048, "minimumAvailableMemoryBytes": 2048})
+                run.assert_called_once()
+                report.reset_mock()
+                run.reset_mock()
+                with self.assertRaises(worker.PreflightFailure):
+                    worker.in_worker_workspace(run, report)
+                report.assert_called_once_with({"state": "MEMORY_UNAVAILABLE"})
+                run.assert_not_called()
+
 
 class OfflineImageArchiveTest(unittest.TestCase):
     def test_rebuilds_archive_without_tags_and_checks_the_layer_digest(self):

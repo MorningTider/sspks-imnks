@@ -138,6 +138,8 @@ sudo journalctl -u sspks-build-worker.service \
 
 Worker 在领任务之前会清理上次异常退出遗留的构建容器和临时目录。清理按同一安装目录、运行账号和状态目录确定范围。同一范围只允许一个 Worker 进程持有工作锁。被中断的任务仍按平台租约超时，管理员可在任务历史中重试。 清理后，Worker 会检查工作目录所在文件系统的可用空间，默认至少 2 GiB，可用 `SPK_WORKER_MIN_FREE_BYTES` 调整。低于阈值时任务继续排队。「构建任务记录」与「系统设置 → 构建镜像缓存」显示当前执行方式的最近一次预检、工作区可用空间和阈值。预检失败会显示原因，恢复后原排队任务继续领取。HTTP Worker 每次可以尝试领取任务前报告预检。Java 调度在队列有任务时报告。报告超过 90 秒会显示为上次预检，长时间构建时也可能出现。平台重启后由执行端重新回报。
 
+在 Linux 的 HTTP Worker 环境（例如 `/etc/sspks-worker.env`）或 Java 本地构建的平台环境中，可设置 `SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES`。例如 `536870912` 表示领取构建前至少留有 512 MiB 宿主可用内存，默认 `0` 表示关闭这项检查。工作台显示宿主机 `MemAvailable` 和配置阈值。低于阈值或无法读取时，任务继续排队，资源恢复后的预检通过时可领取原任务。
+
 ### 平台事件 Webhook
 
 默认关闭。设置 `SPK_WEBHOOK_URL` 为受信 HTTPS 接收地址，并用 `SPK_WEBHOOK_CATEGORIES` 指定逗号分隔的 `UPSTREAM`、`EXTERNAL` 或 `PACKAGE`。可在部署环境中设置 `SPK_WEBHOOK_TOKEN` 作为 Bearer 令牌。启用后，新事件以 JSON POST 投递，字段为事件 ID、分类、对象 ID、结果、业务错误码及毫秒时间戳。请求携带 `Idempotency-Key`，接收方可据此去重。临时错误最多尝试三次，投递状态保存在 SQLite。

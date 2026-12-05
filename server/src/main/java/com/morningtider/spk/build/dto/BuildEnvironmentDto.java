@@ -8,32 +8,43 @@ public record BuildEnvironmentDto(String executor,
     Long checkedAt,
     boolean stale) {
     /**
-     * 执行端回报的有限诊断字段。空间数字只描述构建工作目录所处文件系统。
+     * 执行端回报的工作目录空间和宿主可用内存。
      */
-    public record Check(State state, Long freeBytes, Long minimumFreeBytes) {
+    public record Check(State state,
+        Long freeBytes,
+        Long minimumFreeBytes,
+        Long availableMemoryBytes,
+        Long minimumAvailableMemoryBytes) {
         /**
-         * 验证空间数值和报告结果是否一致。
+         * 验证资源数值和报告结果是否一致。
          *
          * @return 是否是可接受的预检结果
          */
         public boolean valid() {
-            if (state == null) {
+            if (state == null ||
+                !validMeasurement(freeBytes, minimumFreeBytes) ||
+                !validMeasurement(availableMemoryBytes,
+                    minimumAvailableMemoryBytes)) {
                 return false;
             }
-            if (freeBytes == null && minimumFreeBytes == null) {
-                return state != State.DISK_LOW;
-            }
-            if (freeBytes == null ||
-                minimumFreeBytes == null ||
-                freeBytes < 0 ||
-                minimumFreeBytes < 1) {
-                return false;
-            }
+            boolean diskLow = freeBytes != null && freeBytes < minimumFreeBytes;
+            boolean memoryLow =
+                availableMemoryBytes != null &&
+                availableMemoryBytes < minimumAvailableMemoryBytes;
             return switch (state) {
-                case READY -> freeBytes >= minimumFreeBytes;
-                case DISK_LOW -> freeBytes < minimumFreeBytes;
-                default -> false;
+                case READY -> !diskLow && !memoryLow;
+                case DISK_LOW -> diskLow && availableMemoryBytes == null;
+                case MEMORY_LOW -> memoryLow && !diskLow;
+                default -> freeBytes == null && availableMemoryBytes == null;
             };
+        }
+
+        private static boolean validMeasurement(Long available, Long minimum) {
+            return ((available == null && minimum == null) ||
+                (available != null &&
+                    minimum != null &&
+                    available >= 0 &&
+                    minimum > 0));
         }
     }
 
@@ -43,6 +54,8 @@ public record BuildEnvironmentDto(String executor,
     public enum State {
         READY,
         DISK_LOW,
+        MEMORY_LOW,
+        MEMORY_UNAVAILABLE,
         DOCKER_UNAVAILABLE,
         BUILD_TOOLS_UNAVAILABLE,
         DEPENDENCY_CACHE_UNAVAILABLE,

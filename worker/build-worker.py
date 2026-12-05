@@ -856,9 +856,9 @@ def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, 
 
 
 class PreflightFailure(RuntimeError):
-    def __init__(self, state, message, free=None, minimum=None):
+    def __init__(self, state, message, **measurements):
         super().__init__(message)
-        self.check = {"state": state, "freeBytes": free, "minimumFreeBytes": minimum}
+        self.check = {"state": state, **measurements}
 
 
 def report_http_preflight(password, check):
@@ -951,8 +951,34 @@ def check_workspace_capacity(state):
     free = shutil.disk_usage(state).free
     if free < minimum:
         raise PreflightFailure("DISK_LOW", "Insufficient free space in the worker workspace; no build task was claimed",
-                               free, minimum)
+                               freeBytes=free, minimumFreeBytes=minimum)
     return free, minimum
+
+
+def available_memory_bytes():
+    content = Path("/proc/meminfo").read_text(encoding="ascii")
+    available = re.search(r"(?m)^MemAvailable:[ \t]+([0-9]+)[ \t]+kB$", content)
+    if available is None:
+        raise ValueError("MemAvailable is missing")
+    return int(available.group(1)) * 1024
+
+
+def check_memory_capacity():
+    """Apply the optional Linux host memory reserve before claiming work."""
+    configured = os.environ.get("SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES", "0")
+    if not re.fullmatch(r"[0-9]{1,19}", configured) or int(configured) > 2**63 - 1:
+        raise PreflightFailure("INVALID_CONFIGURATION", "SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES must be a nonnegative byte count")
+    minimum = int(configured)
+    if minimum == 0:
+        return {}
+    try:
+        available = available_memory_bytes()
+    except (OSError, ValueError) as error:
+        raise PreflightFailure("MEMORY_UNAVAILABLE", "Available host memory is unknown; no build task was claimed") from error
+    measurements = {"availableMemoryBytes": available, "minimumAvailableMemoryBytes": minimum}
+    if available < minimum:
+        raise PreflightFailure("MEMORY_LOW", "Insufficient available host memory; no build task was claimed", **measurements)
+    return measurements
 
 
 def in_worker_workspace(run, report):
@@ -980,6 +1006,7 @@ def in_worker_workspace(run, report):
             check_build_environment()
             remove_interrupted_work(state, scope)
             free, minimum = check_workspace_capacity(state)
+            memory = check_memory_capacity()
             workspace = tempfile.TemporaryDirectory(prefix="attempt-", dir=state)
         except PreflightFailure as error:
             report(error.check)
@@ -989,7 +1016,7 @@ def in_worker_workspace(run, report):
             report(failure.check)
             raise failure from error
         with workspace as directory:
-            report({"state": "READY", "freeBytes": free, "minimumFreeBytes": minimum})
+            report({"state": "READY", "freeBytes": free, "minimumFreeBytes": minimum, **memory})
             run(Path(directory), handle.fileno())
 
 

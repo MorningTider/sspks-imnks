@@ -3,6 +3,8 @@ import { request } from "./request";
 export type BuildEnvironmentState =
     | "READY"
     | "DISK_LOW"
+    | "MEMORY_LOW"
+    | "MEMORY_UNAVAILABLE"
     | "DOCKER_UNAVAILABLE"
     | "BUILD_TOOLS_UNAVAILABLE"
     | "DEPENDENCY_CACHE_UNAVAILABLE"
@@ -18,6 +20,8 @@ export interface BuildEnvironment {
     stale: boolean;
     freeBytes: number | null;
     minimumFreeBytes: number | null;
+    availableMemoryBytes: number | null;
+    minimumAvailableMemoryBytes: number | null;
 }
 
 export function getBuildEnvironment() {
