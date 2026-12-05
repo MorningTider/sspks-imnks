@@ -180,6 +180,13 @@ public class UpstreamProjectController {
         return ResultUtils.success(new UpstreamAnalysisVo(result.commitSha(),
                 result.evidence(),
                 result.templates(),
+                result
+                    .buildLocations()
+                    .stream()
+                    .map(location ->
+                        new UpstreamAnalysisVo.BuildLocation(location.workDirectory(),
+                            location.templates()))
+                    .toList(),
                 result.containerManifest(),
                 result.containerBuildFiles(),
                 result.composeFiles(),

@@ -13,7 +13,9 @@ import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.StringReader;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
@@ -41,6 +43,7 @@ import org.xml.sax.helpers.DefaultHandler;
 public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
 
     private static final Pattern PYTHON_REQUIREMENT = Pattern.compile("^([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})(?=\\s*(?:\\[|[<>=!~;@#]|$))");
+    private static final int MAX_BUILD_LOCATIONS = 24;
 
     @Resource
     private UpstreamProjectService projects;
@@ -76,21 +79,8 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
         }
         List<String> evidence = files.names();
-        List<String> templates = new ArrayList<>();
-        if (evidence.contains("pom.xml")) {
-            templates.add("maven");
-        }
-        if (evidence.contains("package.json") &&
-            evidence.contains("package-lock.json")) {
-            templates.add("npm");
-        }
-        if (evidence.contains("package.json") &&
-            evidence.contains("pnpm-lock.yaml")) {
-            templates.add("pnpm");
-        }
-        if (evidence.contains("pyproject.toml") || evidence.contains("setup.py")) {
-            templates.add("python");
-        }
+        List<String> templates = templates(evidence);
+        List<UpstreamAnalysisDto.BuildLocation> buildLocations = buildLocations(files);
         List<String> containerBuildFiles = evidence
             .stream()
             .filter(HttpsGitVersionLookup.CONTAINER_BUILD_FILES::contains)
@@ -100,8 +90,12 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             .filter(HttpsGitVersionLookup.COMPOSE_FILES::contains)
             .toList();
         List<String> unknowns = new ArrayList<>();
-        if (templates.isEmpty()) {
-            unknowns.add("未识别到可直接匹配的根目录构建模板，请核对项目工作目录和打包方式。");
+        if (buildLocations.isEmpty()) {
+            unknowns.add("未识别到可直接匹配的构建模板，请核对项目工作目录和打包方式。");
+        }
+        if (files.nestedScanTruncated() ||
+            buildLocations.size() > MAX_BUILD_LOCATIONS) {
+            unknowns.add("仓库文件或可用构建目录达到分析上限，请人工核对其余目录。");
         }
         if (evidence.contains("package.json") &&
             !templates.contains("npm") &&
@@ -116,6 +110,7 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         return new UpstreamAnalysisDto(commitSha,
             evidence,
             templates,
+            buildLocations.stream().limit(MAX_BUILD_LOCATIONS).toList(),
             !containerBuildFiles.isEmpty() || !composeFiles.isEmpty(),
             containerBuildFiles,
             composeFiles,
@@ -125,6 +120,48 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             pythonDependencies(files.manifests().get("requirements.txt"),
                 files.manifests().get("pyproject.toml")),
             unknowns);
+    }
+
+    private List<UpstreamAnalysisDto.BuildLocation> buildLocations(HttpsGitVersionLookup.BuildFiles files) {
+        Map<String, List<String>> byDirectory = new LinkedHashMap<>();
+        byDirectory.put(".", files.names());
+        for (String name : files.nestedNames()) {
+            int separator = name.lastIndexOf('/');
+            byDirectory
+                .computeIfAbsent(name.substring(0, separator), ignored ->
+                    new ArrayList<>())
+                .add(name.substring(separator + 1));
+        }
+        List<UpstreamAnalysisDto.BuildLocation> locations = new ArrayList<>();
+        for (Map.Entry<String, List<String>> entry : byDirectory.entrySet()) {
+            List<String> candidates = templates(entry.getValue());
+            if (!candidates.isEmpty()) {
+                locations.add(new UpstreamAnalysisDto.BuildLocation(entry.getKey(),
+                        candidates));
+            }
+            if (locations.size() > MAX_BUILD_LOCATIONS) {
+                break;
+            }
+        }
+        return locations;
+    }
+
+    private List<String> templates(List<String> files) {
+        List<String> templates = new ArrayList<>();
+        if (files.contains("pom.xml")) {
+            templates.add("maven");
+        }
+        if (files.contains("package.json") &&
+            files.contains("package-lock.json")) {
+            templates.add("npm");
+        }
+        if (files.contains("package.json") && files.contains("pnpm-lock.yaml")) {
+            templates.add("pnpm");
+        }
+        if (files.contains("pyproject.toml") || files.contains("setup.py")) {
+            templates.add("python");
+        }
+        return templates;
     }
 
     private List<String> nodeDependencies(String manifest) {

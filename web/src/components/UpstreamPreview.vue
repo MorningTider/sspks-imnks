@@ -54,6 +54,7 @@ interface RepositoryAnalysis {
     commitSha: string;
     evidence: string[];
     templates: string[];
+    buildLocations?: { workDirectory: string; templates: string[] }[];
     containerBuildFiles: string[];
     composeFiles: string[];
     existingRecipe: boolean;
@@ -749,7 +750,21 @@ onMounted(loadCredentials);
                 提交 <code>{{ analysis.commitSha }}</code>
             </p>
             <p>构建文件：{{ analysis.evidence.join("、") || "未识别" }}</p>
-            <p>候选模板：{{ analysis.templates.join("、") || "待人工确认" }}</p>
+            <ul
+                v-if="analysis.buildLocations?.length"
+                aria-label="候选构建目录"
+            >
+                <li
+                    v-for="location in analysis.buildLocations"
+                    :key="location.workDirectory"
+                >
+                    <code>{{ location.workDirectory }}</code>
+                    {{ location.templates.join("、") }}
+                </li>
+            </ul>
+            <p v-else>
+                候选模板：{{ analysis.templates.join("、") || "待人工确认" }}
+            </p>
             <p v-if="analysis.containerBuildFiles?.length">
                 容器镜像定义 {{ analysis.containerBuildFiles.join("、") }}
             </p>

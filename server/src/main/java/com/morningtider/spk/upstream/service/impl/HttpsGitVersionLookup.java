@@ -18,7 +18,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -58,6 +62,15 @@ public class HttpsGitVersionLookup {
         COMPOSE_FILES)
         .flatMap(List::stream)
         .toList();
+
+    private static final List<String> TEMPLATE_FILES = List.of("pom.xml",
+        "package.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "pyproject.toml",
+        "setup.py");
+    private static final Pattern BUILD_PATH = Pattern.compile("(?:[A-Za-z0-9_.@+ -]+/)+[A-Za-z0-9_.-]+");
+    private static final int MAX_TREE_BYTES = 2 * 1024 * 1024;
 
     @Value("${SPK_GIT_ALLOWED_ORIGINS:https://github.com}")
     private String allowedOrigins;
@@ -333,7 +346,12 @@ public class HttpsGitVersionLookup {
                         if (contents != null) manifests.put(name, contents);
                     }
                 }
-                return new BuildFiles(names, Map.copyOf(manifests));
+                NestedBuildFiles nested = readNestedBuildFiles(directory,
+                    commit);
+                return new BuildFiles(names,
+                    Map.copyOf(manifests),
+                    nested.names(),
+                    nested.truncated());
             } finally {
                 deleteTemporaryRepository(directory);
             }
@@ -343,6 +361,60 @@ public class HttpsGitVersionLookup {
             Thread.currentThread().interrupt();
             throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
         }
+    }
+
+    private NestedBuildFiles readNestedBuildFiles(Path directory, String commit)
+        throws IOException, InterruptedException
+    {
+        ProcessBuilder command = new ProcessBuilder("/usr/bin/git",
+            "ls-tree",
+            "-r",
+            "-z",
+            "--full-tree",
+            commit);
+        command.directory(directory.toFile());
+        command.redirectError(ProcessBuilder.Redirect.DISCARD);
+        configure(command, null);
+        Process process = command.start();
+        FutureTask<byte[]> read = new FutureTask<>(() ->
+            process.getInputStream().readNBytes(MAX_TREE_BYTES + 1));
+        Thread.startVirtualThread(read);
+        try {
+            byte[] bytes = read.get(25, TimeUnit.SECONDS);
+            boolean truncated = bytes.length > MAX_TREE_BYTES;
+            if (!truncated) {
+                if (!process.waitFor(1, TimeUnit.SECONDS)) {
+                    throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+                }
+                requireSuccess(process.exitValue());
+            }
+            String listing = new String(bytes,
+                0,
+                Math.min(bytes.length, MAX_TREE_BYTES),
+                StandardCharsets.UTF_8);
+            List<String> names = Arrays.stream(listing
+                    .substring(0, listing.lastIndexOf('\0') + 1)
+                    .split("\\x00"))
+                .filter(entry ->
+                        entry.startsWith("100644 blob ") ||
+                        entry.startsWith("100755 blob "))
+                .map(entry -> entry.substring(entry.indexOf('\t') + 1))
+                .filter(this::nestedTemplateFile)
+                .toList();
+            return new NestedBuildFiles(names, truncated);
+        } catch (ExecutionException | TimeoutException exception) {
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        } finally {
+            process.destroyForcibly();
+        }
+    }
+
+    private boolean nestedTemplateFile(String name) {
+        int separator = name.lastIndexOf('/');
+        return (separator >= 0 &&
+            name.length() <= 512 &&
+            BUILD_PATH.matcher(name).matches() &&
+            TEMPLATE_FILES.contains(name.substring(separator + 1)));
     }
 
     private String readManifest(Path directory,
@@ -364,7 +436,11 @@ public class HttpsGitVersionLookup {
     }
 
     public record BuildFiles(List<String> names,
-        Map<String, String> manifests) {}
+        Map<String, String> manifests,
+        List<String> nestedNames,
+        boolean nestedScanTruncated) {}
+
+    private record NestedBuildFiles(List<String> names, boolean truncated) {}
 
     private void deleteTemporaryRepository(Path directory) throws IOException {
         try (Stream<Path> paths = Files.walk(directory)) {

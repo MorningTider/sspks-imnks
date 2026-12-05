@@ -256,6 +256,8 @@ public class AiProviderServiceImpl implements AiProviderService {
             fields. For NATIVE_ONLY, return UNDETERMINED when native deployment is unsupported.
             For NATIVE_PREFERRED, prefer a supported native setup. CONTAINER_ALLOWED permits
             a container recommendation. Do not invent runtime paths, permissions, author or image digests.
+            Use analysis.buildLocations to match a template with its working directory.
+            If multiple directories are needed, explain their roles and the expected handoff in summary.
             Explain missing requirements in summary. Package metadata and scripts need human review.
             JSON input:
             """ + input);

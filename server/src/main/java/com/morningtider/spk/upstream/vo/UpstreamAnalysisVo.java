@@ -8,6 +8,7 @@ import java.util.List;
 public record UpstreamAnalysisVo(String commitSha,
     List<String> evidence,
     List<String> templates,
+    List<BuildLocation> buildLocations,
     boolean containerManifest,
     List<String> containerBuildFiles,
     List<String> composeFiles,
@@ -15,4 +16,9 @@ public record UpstreamAnalysisVo(String commitSha,
     List<String> nodeDependencies,
     List<String> mavenDependencies,
     List<String> pythonDependencies,
-    List<String> unknowns) {}
+    List<String> unknowns) {
+    /**
+     * 展示工作目录和可用的构建模板。
+     */
+    public record BuildLocation(String workDirectory, List<String> templates) {}
+}
