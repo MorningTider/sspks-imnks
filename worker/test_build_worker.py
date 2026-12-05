@@ -32,6 +32,21 @@ def write_entry(archive, name, content, mode=0o644):
     archive.addfile(entry, io.BytesIO(content))
 
 
+class NodeBuildScriptTest(unittest.TestCase):
+    def test_node_executors_forward_a_script_name_only_when_configured(self):
+        for template in ("npm", "pnpm"):
+            with self.subTest(template=template):
+                executor = worker.STEP_EXECUTORS[template]
+                self.assertEqual(executor.prepare({}, None, 1), (template, {}))
+                self.assertEqual(
+                    executor.prepare({"command": "compile:release"}, None, 1),
+                    (template, {"SPK_WORKER_NODE_SCRIPT": "compile:release"}),
+                )
+                for invalid in ("--compile", "compile --silent", "compile\nother"):
+                    with self.assertRaisesRegex(ValueError, "Invalid package.json script name"):
+                        executor.prepare({"command": invalid}, None, 1)
+
+
 class WorkerApiEndpointTest(unittest.TestCase):
     def test_registered_worker_contacts_the_configured_https_origin(self):
         env = {"SPK_WORKER_NAME": "worker-east", "SPK_WORKER_API_URL": "https://workers.example:8443/"}

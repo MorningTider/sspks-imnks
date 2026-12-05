@@ -42,6 +42,8 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     private static final Set<String> PIPELINE_SCRIPT_EXECUTORS = Set.of("shell",
         "python-script",
         TEST_EXECUTOR);
+    private static final Set<String> NODE_TEMPLATES = Set.of("npm", "pnpm");
+    private static final Pattern NODE_SCRIPT = Pattern.compile("[A-Za-z0-9][A-Za-z0-9:._-]{0,63}");
     private static final Set<String> TEMPLATES = Set.of("maven",
         "npm",
         "pnpm",
@@ -201,6 +203,13 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     private int stepSchemaVersion(List<BuildPipelineStageDto> steps) {
         if (steps
                 .stream()
+                .anyMatch(step ->
+                        NODE_TEMPLATES.contains(step.executor()) &&
+                        !step.command().isEmpty())) {
+            return BuildPipelineDto.NODE_SCRIPT_SCHEMA_VERSION;
+        }
+        if (steps
+                .stream()
                 .anyMatch(step -> step.dependencyArchiveSha256() != null)) {
             return BuildPipelineDto.DEPENDENCY_ARCHIVE_SCHEMA_VERSION;
         }
@@ -253,11 +262,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                     step.inputSteps().size()) {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
             }
-            boolean script = PIPELINE_SCRIPT_EXECUTORS.contains(step.executor());
-            if (script
-                    ? !validScript(step.command())
-                    : !TEMPLATES.contains(step.executor()) ||
-                          !step.command().isEmpty()) {
+            if (!validStepCommand(step)) {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
             }
             if (!TEST_EXECUTOR.equals(step.executor())) {
@@ -269,6 +274,16 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
         return selected;
+    }
+
+    private boolean validStepCommand(BuildPipelineStageDto step) {
+        if (PIPELINE_SCRIPT_EXECUTORS.contains(step.executor())) {
+            return validScript(step.command());
+        }
+        return (TEMPLATES.contains(step.executor()) &&
+            (step.command().isEmpty() ||
+                (NODE_TEMPLATES.contains(step.executor()) &&
+                    NODE_SCRIPT.matcher(step.command()).matches())));
     }
 
     private boolean validStage(BuildPipelineStageDto stage) {

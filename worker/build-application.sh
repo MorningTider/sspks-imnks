@@ -31,6 +31,14 @@ prepare_cache() {
     chmod -R u+rwX "$dependency_copy"
 }
 
+if [[ "$template" == npm || "$template" == pnpm ]]; then
+    node_script=${SPK_STAGE_NODE_SCRIPT:-build}
+    if [[ ! "$node_script" =~ ^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$ ]]; then
+        echo "Use a package.json script name." >&2
+        exit 2
+    fi
+fi
+
 case "$template" in
     compose)
         if [[ "$artifact" == input:* ]]; then
@@ -74,7 +82,7 @@ case "$template" in
             arguments+=(--cache "$dependency_copy")
         fi
         npm ci "${arguments[@]}"
-        npm run build
+        npm run "$node_script"
         ;;
     pnpm)
         arguments=(--offline --frozen-lockfile)
@@ -83,7 +91,7 @@ case "$template" in
             arguments+=(--store-dir "$dependency_copy")
         fi
         pnpm install "${arguments[@]}"
-        pnpm run build
+        pnpm run "$node_script"
         ;;
     python)
         arguments=(--no-index --no-build-isolation)

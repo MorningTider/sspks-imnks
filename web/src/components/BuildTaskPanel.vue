@@ -86,6 +86,10 @@ function runsScript(executor: StepExecutor) {
     );
 }
 
+function usesNodeScript(executor: StepExecutor) {
+    return executor === "npm" || executor === "pnpm";
+}
+
 function producesArtifact(step: StepDraft) {
     return step.executor !== "test-shell";
 }
@@ -639,6 +643,7 @@ function removeStage(index: number) {
 }
 
 function changeStepExecutor(step: StepDraft) {
+    step.command = "";
     if (!producesArtifact(step)) {
         step.artifactPath = "";
         removeArtifactReferences(step.stepKey);
@@ -683,7 +688,10 @@ function saveRevision() {
             ...draft.value,
             stages: draft.value.stages.map((step) => ({
                 ...step,
-                command: runsScript(step.executor) ? step.command : "",
+                command:
+                    runsScript(step.executor) || usesNodeScript(step.executor)
+                        ? step.command
+                        : "",
             })),
             preUpgrade: draft.value.preUpgrade || null,
             postUpgrade: draft.value.postUpgrade || null,
@@ -1101,6 +1109,9 @@ watch(
                 <pre v-if="runsScript(step.executor)" class="build-output">{{
                     step.command
                 }}</pre>
+                <p v-if="usesNodeScript(step.executor)">
+                    构建脚本 <code>{{ step.command || "build" }}</code>
+                </p>
             </details>
             <details open>
                 <summary>套件 INFO 与启停脚本</summary>
@@ -1259,6 +1270,15 @@ watch(
                             maxlength="16384"
                             rows="4"
                             required
+                        />
+                    </label>
+                    <label v-if="usesNodeScript(step.executor)">
+                        package.json 构建脚本（可选）
+                        <input
+                            v-model.trim="step.command"
+                            maxlength="64"
+                            pattern="[A-Za-z0-9][A-Za-z0-9:._\-]{0,63}"
+                            placeholder="build"
                         />
                     </label>
                     <label v-if="producesArtifact(step)"

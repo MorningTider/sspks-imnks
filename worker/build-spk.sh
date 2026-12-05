@@ -101,7 +101,12 @@ if [[ $# -ge 9 ]]; then
     source_mount="type=bind,src=$job/source,dst=/source"
     template_options=(--env HOME=/tmp --mount "type=bind,src=$script_dir/build-application.sh,dst=/build-application.sh,readonly")
     case "$6" in
-        maven|npm|pnpm|python|compose) ;;
+        npm|pnpm)
+            if [[ -n "${SPK_WORKER_NODE_SCRIPT:-}" ]]; then
+                template_options+=(--env "SPK_STAGE_NODE_SCRIPT=$SPK_WORKER_NODE_SCRIPT")
+            fi
+            ;;
+        maven|python|compose) ;;
         custom)
             test -f "${SPK_WORKER_STAGE_COMMAND:?Missing stage command}"
             template_options+=(

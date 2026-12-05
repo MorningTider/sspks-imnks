@@ -54,6 +54,9 @@ STEP_PIPELINE_SCHEMA_VERSION = 4
 PIPELINE_SCHEMA_VERSION = 5
 TEST_PIPELINE_SCHEMA_VERSION = 7
 DEPENDENCY_ARCHIVE_SCHEMA_VERSION = 8
+NODE_SCRIPT_SCHEMA_VERSION = 9
+NODE_TEMPLATES = {"npm", "pnpm"}
+NODE_SCRIPT = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,63}")
 TEST_STEP_EXECUTOR = "test-shell"
 MAX_ICON_BYTES = 256 * 1024
 MAX_ICON_EDGE = 2048
@@ -413,6 +416,10 @@ class TemplateStepExecutor:
     template: str
 
     def prepare(self, step, workspace, index):
+        if self.template in NODE_TEMPLATES and (name := step.get("command")):
+            if not NODE_SCRIPT.fullmatch(name):
+                raise ValueError("Invalid package.json script name")
+            return self.template, {"SPK_WORKER_NODE_SCRIPT": name}
         return self.template, {}
 
 
@@ -767,11 +774,15 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         executors = {stage.get("executor", "shell") for stage in stages}
         step_pipeline = schema_version in (
             STEP_PIPELINE_SCHEMA_VERSION, PIPELINE_SCHEMA_VERSION, TEST_PIPELINE_SCHEMA_VERSION,
-            DEPENDENCY_ARCHIVE_SCHEMA_VERSION,
+            DEPENDENCY_ARCHIVE_SCHEMA_VERSION, NODE_SCRIPT_SCHEMA_VERSION,
         )
         has_dependencies = any(step.get("dependencyArchiveSha256") for step in stages)
-        if has_dependencies != (schema_version == DEPENDENCY_ARCHIVE_SCHEMA_VERSION):
-            raise ValueError("Fixed dependency archives require pipeline schema version 8")
+        if (has_dependencies and schema_version < DEPENDENCY_ARCHIVE_SCHEMA_VERSION
+                or schema_version == DEPENDENCY_ARCHIVE_SCHEMA_VERSION and not has_dependencies):
+            raise ValueError("Fixed dependency archives require pipeline schema version 8 or later")
+        has_node_script = any(step.get("executor") in NODE_TEMPLATES and step.get("command") for step in stages)
+        if has_node_script != (schema_version == NODE_SCRIPT_SCHEMA_VERSION):
+            raise ValueError("Custom package.json script names require pipeline schema version 9")
         has_tests = TEST_STEP_EXECUTOR in executors
         if (has_tests and schema_version < TEST_PIPELINE_SCHEMA_VERSION
                 or schema_version == TEST_PIPELINE_SCHEMA_VERSION and not has_tests):
@@ -1043,7 +1054,7 @@ def worker_schema_version():
         return 0
     if importlib.util.find_spec("PIL") is None:
         return PIPELINE_SCHEMA_VERSION
-    return DEPENDENCY_ARCHIVE_SCHEMA_VERSION
+    return NODE_SCRIPT_SCHEMA_VERSION
 
 
 def main():

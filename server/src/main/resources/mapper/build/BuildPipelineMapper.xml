@@ -68,7 +68,7 @@
     </resultMap>
     <!-- 支持测试的修订以空归档路径标识 Bash 测试步骤。 -->
     <sql id="stageExecutor">
-        CASE WHEN revision.schema_version IN (7, 8) AND step.executor = 'shell' AND step.artifact_path = ''
+        CASE WHEN revision.schema_version >= 7 AND step.executor = 'shell' AND step.artifact_path = ''
              THEN 'test-shell' ELSE step.executor END
     </sql>
     <select id="findStages" resultMap="pipelineStage">

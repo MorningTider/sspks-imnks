@@ -3302,6 +3302,66 @@ class DsmPublishingFlowTest {
             null,
             null,
             null);
+        first.put("executor", "pnpm");
+        first.put("command", "compile --silent");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(stepsPipeline.toString()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040009"));
+        first.put("command", "compile:release");
+        MvcResult createdNodePipeline = mvc
+            .perform(authenticatedPost(path, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(stepsPipeline.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.schemaVersion").value(9))
+            .andReturn();
+        String nodePipelineId = JsonPath.read(createdNodePipeline.getResponse().getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(path + "/" + nodePipelineId + "/approve",
+                session,
+                token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.stages[0].command").value("compile:release"))
+            .andExpect(jsonPath("$.data.stages[0].dependencyArchiveSha256").value(dependencyDigest));
+        mvc.perform(authenticatedPost("/api/admin/builds", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(task
+                        .replace(revision, nodePipelineId)
+                        .replace("1.0-2", "1.0-10"))).andExpect(status().isOk());
+        assertNull(buildTaskService.claim(true,
+                true,
+                8,
+                true,
+                true,
+                true,
+                true,
+                WorkerLease.LOCAL_ACCOUNT));
+        BuildClaimDto nodeClaim = buildTaskService.claim(true,
+            true,
+            9,
+            true,
+            true,
+            true,
+            true,
+            WorkerLease.LOCAL_ACCOUNT);
+        assertNotNull(nodeClaim);
+        assertEquals(nodePipelineId, nodeClaim.pipeline().id());
+        assertEquals("compile:release",
+            nodeClaim.pipeline().stages().getFirst().command());
+        buildTaskService.finish(nodeClaim.task().id(),
+            nodeClaim.leaseId(),
+            null,
+            "custom-stage-1",
+            List.of("claimed:0", "fetch-source:1", "custom-stage-1:2"),
+            null,
+            null,
+            null,
+            null,
+            null);
+        first.put("executor", "shell");
+        first.put("command", "mkdir -p prepared");
         first.remove("dependencyArchiveSha256");
         stepsPipeline.withArray("stages").remove(2);
 
