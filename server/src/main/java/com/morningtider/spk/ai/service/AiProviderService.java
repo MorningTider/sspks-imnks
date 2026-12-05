@@ -3,9 +3,9 @@ package com.morningtider.spk.ai.service;
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
 import com.morningtider.spk.ai.dto.AiProviderDto;
 import com.morningtider.spk.ai.dto.AiProviderSettingsDto;
-import com.morningtider.spk.ai.dto.AiRecipeCallDto;
 import com.morningtider.spk.ai.dto.AiRecipePolicyDto;
 import com.morningtider.spk.ai.dto.AiRecipeSuggestionDto;
+import com.morningtider.spk.ai.dto.AiRecipeUsageDto;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import java.util.List;
 
@@ -49,9 +49,9 @@ public interface AiProviderService {
      * 查看项目最近的配方模型调用。
      *
      * @param project 项目标识
-     * @return 调用状态、模型和令牌用量
+     * @return 调用状态、模型、令牌用量及可估算的费用
      */
-    List<AiRecipeCallDto> recipeCalls(String project);
+    List<AiRecipeUsageDto> recipeCalls(String project);
 
     /**
      * 读取服务的模型列表并检查配置的模型。

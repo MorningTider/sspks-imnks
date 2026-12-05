@@ -55,7 +55,10 @@ public enum AiErrorCode implements ServiceCode {
         "请选择当前提交的失败流水线任务并填写日志片段"),
     AI_RECIPE_REPAIR_LIMIT("0050017",
         HttpStatus.CONFLICT,
-        "无法继续生成修复建议，请转人工检查任务状态与修复次数");
+        "无法继续生成修复建议，请转人工检查任务状态与修复次数"),
+    AI_RECIPE_RATES_INVALID("0050018",
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "AI 费用单价配置无效");
 
     private final String code;
     private final HttpStatus status;

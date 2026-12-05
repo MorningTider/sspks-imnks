@@ -97,6 +97,7 @@ export interface RecipeCall {
     errorCode: string | null;
     promptTokens: number | null;
     completionTokens: number | null;
+    estimatedCost?: { currency: string; amount: string } | null;
 }
 
 export interface RecipePolicy {

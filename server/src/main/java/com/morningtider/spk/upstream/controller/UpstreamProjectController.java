@@ -262,24 +262,14 @@ public class UpstreamProjectController {
      * 查看项目已结束的候选配方模型调用。
      *
      * @param id 项目标识
-     * @return 最近的调用状态和令牌用量
+     * @return 最近的调用状态、令牌用量及可估算的费用
      */
     @GetMapping("/{id}/recipe-calls")
     public Result<List<AiRecipeCallVo>> recipeCalls(@PathVariable String id) {
         return ResultUtils.success(aiProviders
                 .recipeCalls(id)
                 .stream()
-                .map(call ->
-                    new AiRecipeCallVo(call.id(),
-                        call.commitSha(),
-                        call.provider(),
-                        call.model(),
-                        call.startedAt(),
-                        call.elapsedMillis(),
-                        call.status(),
-                        call.errorCode(),
-                        call.promptTokens(),
-                        call.completionTokens()))
+                .map(AiRecipeCallVo::from)
                 .toList());
     }
 

@@ -84,6 +84,7 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -126,6 +127,11 @@ import org.springframework.web.client.RestClient;
 @SpringBootTest(properties = {
         "platform.admin-password=local-test-password",
         "SPK_AI_MASTER_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "SPK_AI_RECIPE_RATES=[" +
+            "{\"provider\":\"Rated fixture\",\"model\":\"fixture-model\",\"currency\":\"CNY\"," +
+            "\"inputPerMillion\":0.8,\"outputPerMillion\":1.6}," +
+            "{\"provider\":\"Free fixture\",\"model\":\"fixture-model\",\"currency\":\"USD\"," +
+            "\"inputPerMillion\":0,\"outputPerMillion\":0}]",
         "platform.repository-base-url=https://spk.example",
         "platform.private-package-ids=bookorbit-native",
         "platform.upstream.check-cron=-",
@@ -3577,6 +3583,75 @@ class DsmPublishingFlowTest {
             gzip.write(input.getBytes(StandardCharsets.UTF_8));
         }
         return bytes.toByteArray();
+    }
+
+    @Test
+    void estimatesOnlyCallsWithMatchingRatesAndCompleteUsage() throws Exception {
+        String project = UUID.randomUUID().toString();
+        String commit = "4".repeat(40);
+        String path =
+            "/api/admin/upstream/projects/" + project + "/recipe-calls";
+        try {
+            jdbcTemplate.batchUpdate("""
+                INSERT INTO spk_ai_recipe_calls
+                    (id, project_id, commit_sha, provider, model, started_at, elapsed_millis,
+                     status, prompt_tokens, completion_tokens)
+                VALUES (?, ?, ?, ?, ?, ?, 1, 'SUCCEEDED', ?, ?)
+                """,
+                List.<Object[]>of(new Object[] {
+                        project + "-rated",
+                        project,
+                        commit,
+                        "Rated fixture",
+                        "fixture-model",
+                        4,
+                        1000,
+                        250,
+                    },
+                    new Object[] {
+                        project + "-free",
+                        project,
+                        commit,
+                        "Free fixture",
+                        "fixture-model",
+                        3,
+                        18,
+                        27,
+                    },
+                    new Object[] {
+                        project + "-missing",
+                        project,
+                        commit,
+                        "Rated fixture",
+                        "fixture-model",
+                        2,
+                        1000,
+                        null,
+                    },
+                    new Object[] {
+                        project + "-unrated",
+                        project,
+                        commit,
+                        "Rated fixture",
+                        "other-model",
+                        1,
+                        1000,
+                        250,
+                    }));
+            mvc.perform(get(path)).andExpect(status().isUnauthorized());
+            mvc.perform(get(path).session(login()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(4))
+                .andExpect(jsonPath("$.data[0].estimatedCost.currency").value("CNY"))
+                .andExpect(jsonPath("$.data[0].estimatedCost.amount").value("0.0012"))
+                .andExpect(jsonPath("$.data[1].estimatedCost.currency").value("USD"))
+                .andExpect(jsonPath("$.data[1].estimatedCost.amount").value("0"))
+                .andExpect(jsonPath("$.data[2].estimatedCost").doesNotExist())
+                .andExpect(jsonPath("$.data[3].estimatedCost").doesNotExist());
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_ai_recipe_calls WHERE project_id = ?",
+                project);
+        }
     }
 
     @Test

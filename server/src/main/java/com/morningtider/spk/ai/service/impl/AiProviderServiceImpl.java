@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.ai.component.AiRecipePricing;
 import com.morningtider.spk.ai.component.ModelListBodySubscriber;
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
 import com.morningtider.spk.ai.dto.AiProviderDto;
@@ -13,6 +14,7 @@ import com.morningtider.spk.ai.dto.AiProviderSettingsDto;
 import com.morningtider.spk.ai.dto.AiRecipeCallDto;
 import com.morningtider.spk.ai.dto.AiRecipePolicyDto;
 import com.morningtider.spk.ai.dto.AiRecipeSuggestionDto;
+import com.morningtider.spk.ai.dto.AiRecipeUsageDto;
 import com.morningtider.spk.ai.entity.AiProviderDo;
 import com.morningtider.spk.ai.entity.AiRecipePolicyDo;
 import com.morningtider.spk.ai.exception.AiErrorCode;
@@ -63,6 +65,9 @@ public class AiProviderServiceImpl implements AiProviderService {
 
     @Resource
     private AiRecipeCallMapper recipeCallMapper;
+
+    @Resource
+    private AiRecipePricing recipePricing;
 
     @Value("${SPK_AI_MASTER_KEY:}")
     private String masterKey;
@@ -316,8 +321,13 @@ public class AiProviderServiceImpl implements AiProviderService {
     }
 
     @Override
-    public List<AiRecipeCallDto> recipeCalls(String project) {
-        return recipeCallMapper.recent(project);
+    public List<AiRecipeUsageDto> recipeCalls(String project) {
+        return recipeCallMapper
+            .recent(project)
+            .stream()
+            .map(call ->
+                new AiRecipeUsageDto(call, recipePricing.estimate(call)))
+            .toList();
     }
 
     private Long tokenCount(JsonNode usage, String field) {

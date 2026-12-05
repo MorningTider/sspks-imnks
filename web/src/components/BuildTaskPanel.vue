@@ -993,6 +993,11 @@ watch(
                             {{ call.completionTokens ?? "未报告" }}令牌
                         </template>
                         <template v-else> · 用量未报告</template>
+                        <template v-if="call.estimatedCost">
+                            · 估算费用 {{ call.estimatedCost.currency }}
+                            {{ call.estimatedCost.amount }}
+                        </template>
+                        <template v-else> · 费用未知</template>
                         <template v-if="call.errorCode">
                             · {{ call.errorCode }}</template
                         >
