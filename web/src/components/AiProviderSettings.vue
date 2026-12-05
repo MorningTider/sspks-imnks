@@ -112,7 +112,7 @@ function check(provider: AiProvider) {
         const result = await checkAiProvider(provider.name);
         if (!result) throw new Error("未收到模型检查结果。");
         notice.value = result.available
-            ? `${provider.name} 可用，已找到模型 ${result.model}。`
+            ? `${provider.name} 的模型目录中已找到 ${result.model}。`
             : `${provider.name} 已连接，列表中未找到模型 ${result.model}。`;
     });
 }
@@ -197,11 +197,12 @@ onMounted(() => run(refresh));
                                     :disabled="
                                         busy ||
                                         !provider.enabled ||
-                                        !provider.credentialConfigured
+                                        (!provider.credentialConfigured &&
+                                            !provider.publicModelCatalog)
                                     "
                                     @click="check(provider)"
                                 >
-                                    检查连接
+                                    检查模型目录
                                 </button>
                                 <button
                                     type="button"

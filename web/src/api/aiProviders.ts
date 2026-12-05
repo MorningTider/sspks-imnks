@@ -7,6 +7,7 @@ export interface AiProvider {
     timeoutSeconds: number;
     enabled: boolean;
     credentialConfigured: boolean;
+    publicModelCatalog?: boolean;
 }
 
 export type AiProviderSettings = Pick<

@@ -28,12 +28,15 @@ import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -55,6 +58,10 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class AiProviderServiceImpl implements AiProviderService {
 
+    private static final Set<String> OPENROUTER_HOSTS = Set.of("openrouter.ai",
+        "eu.openrouter.ai",
+        "us.openrouter.ai");
+    private static final int OPENROUTER_CATALOG_PAGE_SIZE = 32;
     private static final Set<String> BUDGET_REJECTIONS = Set.of(AiErrorCode.AI_RECIPE_BUDGET_EXHAUSTED.getCode(),
         AiErrorCode.AI_RECIPE_FEE_LIMIT_REACHED.getCode(),
         AiErrorCode.AI_RECIPE_FEE_UNAVAILABLE.getCode());
@@ -87,27 +94,86 @@ public class AiProviderServiceImpl implements AiProviderService {
 
     @Override
     public AiConnectivityDto check(String name) {
-        AiProviderDo provider = requireEnabledProvider(name);
+        AiProviderDo provider = enabledProvider(name);
         URI base = parseBaseUrl(provider.getBaseUrl());
         String model = provider.getModel();
         Duration timeout = Duration.ofSeconds(provider.getTimeoutSeconds());
-        String key = decrypt(provider.getEncryptedKey());
-        HttpRequest request = HttpRequest.newBuilder(URI.create(base.toASCIIString().replaceAll("/+$", "") + "/models"))
-            .timeout(timeout)
-            .header("Authorization", "Bearer " + key)
-            .header("Accept", "application/json")
-            .GET()
-            .build();
-        CompletableFuture<HttpResponse<byte[]>> exchange = client.sendAsync(request,
-            responseInfo -> new ModelListBodySubscriber());
+        boolean openRouter = isOpenRouter(base);
+        String encryptedKey = provider.getEncryptedKey();
+        if (!openRouter && encryptedKey == null) {
+            throw new AiException(AiErrorCode.AI_CREDENTIAL_MISSING);
+        }
+        String key = encryptedKey == null ? null : decrypt(encryptedKey);
+        String catalog = base.toASCIIString().replaceAll("/+$", "") + "/models";
         try {
-            HttpResponse<byte[]> response = awaitResponse(exchange, timeout);
+            if (openRouter) {
+                return checkOpenRouterCatalog(catalog, model, key, timeout);
+            }
+            HttpResponse<byte[]> response = readModelPage(URI.create(catalog),
+                key,
+                timeout);
             return parseModelList(response.statusCode(),
                 response.body(),
                 model);
         } catch (IOException exception) {
             throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
         }
+    }
+
+    private AiConnectivityDto checkOpenRouterCatalog(String catalog,
+        String model,
+        String key,
+        Duration timeout) throws IOException {
+        String query =
+            catalog +
+            "?q=" +
+            URLEncoder.encode(model, StandardCharsets.UTF_8) +
+            "&limit=" +
+            OPENROUTER_CATALOG_PAGE_SIZE +
+            "&offset=";
+        long deadline = System.nanoTime() + timeout.toNanos();
+        long offset = 0;
+        while (true) {
+            Duration remaining = Duration.ofNanos(deadline - System.nanoTime());
+            if (!remaining.isPositive()) {
+                throw new AiException(AiErrorCode.AI_PROVIDER_TIMEOUT);
+            }
+            HttpResponse<byte[]> response = readModelPage(URI.create(query + offset),
+                key,
+                remaining);
+            JsonNode page = parseModelPage(response.statusCode(),
+                response.body());
+            JsonNode models = page.path("data");
+            if (includesModel(models, model)) {
+                return new AiConnectivityDto(model, true);
+            }
+            JsonNode total = page.path("total_count");
+            offset += models.size();
+            if (models.isEmpty() ||
+                (total.isIntegralNumber() && offset >= total.longValue()) ||
+                (!total.isIntegralNumber() &&
+                    models.size() < OPENROUTER_CATALOG_PAGE_SIZE)) {
+                return new AiConnectivityDto(model, false);
+            }
+        }
+    }
+
+    private HttpResponse<byte[]> readModelPage(URI uri,
+        String key,
+        Duration timeout) {
+        HttpRequest.Builder request = HttpRequest.newBuilder(uri)
+            .timeout(timeout)
+            .header("Accept", "application/json");
+        if (key != null) {
+            request.header("Authorization", "Bearer " + key);
+        }
+        return awaitResponse(exchange(request.GET().build()), timeout);
+    }
+
+    private boolean isOpenRouter(URI base) {
+        return (OPENROUTER_HOSTS.contains(base.getHost().toLowerCase(Locale.ROOT)) &&
+            (base.getPort() == -1 || base.getPort() == 443) &&
+            "/api/v1".equals(base.getRawPath().replaceAll("/+$", "")));
     }
 
     @Override
@@ -454,6 +520,10 @@ public class AiProviderServiceImpl implements AiProviderService {
         ObjectNode payload,
         AiErrorCode errorCode) {
         URI base = parseBaseUrl(provider.getBaseUrl());
+        if (isOpenRouter(base) &&
+            (payload.has("response_format") || payload.has("tools"))) {
+            payload.putObject("provider").put("require_parameters", true);
+        }
         Duration timeout = Duration.ofSeconds(provider.getTimeoutSeconds());
         HttpRequest request = HttpRequest.newBuilder(URI.create(base.toASCIIString().replaceAll("/+$", "") + "/chat/completions"))
             .timeout(timeout)
@@ -463,8 +533,7 @@ public class AiProviderServiceImpl implements AiProviderService {
             .POST(HttpRequest.BodyPublishers.ofString(payload.toString()))
             .build();
         try {
-            HttpResponse<byte[]> response = awaitResponse(client.sendAsync(request, info ->
-                    new ModelListBodySubscriber()),
+            HttpResponse<byte[]> response = awaitResponse(exchange(request),
                 timeout);
             if (response.statusCode() != 200 ||
                 response.body().length > ModelListBodySubscriber.MAX_BYTES) {
@@ -475,6 +544,10 @@ public class AiProviderServiceImpl implements AiProviderService {
         } catch (IOException exception) {
             throw new AiException(errorCode);
         }
+    }
+
+    CompletableFuture<HttpResponse<byte[]>> exchange(HttpRequest request) {
+        return client.sendAsync(request, info -> new ModelListBodySubscriber());
     }
 
     private boolean matchesProbeObject(JsonNode content,
@@ -498,6 +571,14 @@ public class AiProviderServiceImpl implements AiProviderService {
     }
 
     private AiProviderDo requireEnabledProvider(String name) {
+        AiProviderDo provider = enabledProvider(name);
+        if (provider.getEncryptedKey() == null) {
+            throw new AiException(AiErrorCode.AI_CREDENTIAL_MISSING);
+        }
+        return provider;
+    }
+
+    private AiProviderDo enabledProvider(String name) {
         if (name == null || name.isBlank()) {
             throw new AiException(AiErrorCode.AI_PROVIDER_NOT_FOUND);
         }
@@ -507,9 +588,6 @@ public class AiProviderServiceImpl implements AiProviderService {
         }
         if (!provider.getEnabled()) {
             throw new AiException(AiErrorCode.AI_PROVIDER_DISABLED);
-        }
-        if (provider.getEncryptedKey() == null) {
-            throw new AiException(AiErrorCode.AI_CREDENTIAL_MISSING);
         }
         return provider;
     }
@@ -536,6 +614,13 @@ public class AiProviderServiceImpl implements AiProviderService {
     AiConnectivityDto parseModelList(int status,
         byte[] payload,
         String model) throws IOException {
+        JsonNode page = parseModelPage(status, payload);
+        return new AiConnectivityDto(model,
+            includesModel(page.path("data"), model));
+    }
+
+    private JsonNode parseModelPage(int status,
+        byte[] payload) throws IOException {
         if (status != 200 || payload.length > ModelListBodySubscriber.MAX_BYTES) {
             throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
         }
@@ -544,9 +629,11 @@ public class AiProviderServiceImpl implements AiProviderService {
         if (models == null || !models.isArray()) {
             throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
         }
-        boolean available = StreamSupport.stream(models.spliterator(),
-            false).anyMatch(item -> model.equals(item.path("id").asText()));
-        return new AiConnectivityDto(model, available);
+        return body;
+    }
+
+    private boolean includesModel(JsonNode models, String model) {
+        return StreamSupport.stream(models.spliterator(), false).anyMatch(item -> model.equals(item.path("id").asText()));
     }
 
     @Override
@@ -661,7 +748,8 @@ public class AiProviderServiceImpl implements AiProviderService {
             provider.getBaseUrl(),
             provider.getTimeoutSeconds(),
             provider.getEnabled(),
-            provider.getEncryptedKey() != null);
+            provider.getEncryptedKey() != null,
+            isOpenRouter(parseBaseUrl(provider.getBaseUrl())));
     }
 
     private String decrypt(String encryptedKey) {

@@ -10,7 +10,8 @@ public record AiProviderVo(String name,
     String baseUrl,
     int timeoutSeconds,
     boolean enabled,
-    boolean credentialConfigured) {
+    boolean credentialConfigured,
+    boolean publicModelCatalog) {
     /**
      * 将服务摘要转换为管理端响应。
      *
@@ -23,6 +24,7 @@ public record AiProviderVo(String name,
             provider.baseUrl(),
             provider.timeoutSeconds(),
             provider.enabled(),
-            provider.credentialConfigured());
+            provider.credentialConfigured(),
+            provider.publicModelCatalog());
     }
 }

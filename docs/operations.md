@@ -284,7 +284,7 @@ BindReadOnlyPaths=/run/user/1234
 
 ### AI 服务部署配置
 
-登录管理工作台后，选择侧栏的「AI 配置」管理服务及测试连接。管理员也可使用 `GET /api/admin/ai/providers` 查看配置，使用 `PUT /api/admin/ai/providers/{name}` 保存服务地址、模型、超时和启用状态。部署时通过 `SPK_AI_MASTER_KEY` 提供 64 位小写十六进制随机主密钥。API Key 仅随保存请求写入，密文保存在数据库。已有密钥的服务修改地址时须同时提供用于新地址的密钥。用 `POST /api/admin/ai/providers/{name}/check` 检查所选模型，接口仅查询服务的 `/models`。
+登录管理工作台后，选择侧栏的「AI 配置」管理服务及测试连接。管理员也可使用 `GET /api/admin/ai/providers` 查看配置，使用 `PUT /api/admin/ai/providers/{name}` 保存服务地址、模型、超时和启用状态。部署时通过 `SPK_AI_MASTER_KEY` 提供 64 位小写十六进制随机主密钥。API Key 仅随保存请求写入，密文保存在数据库。已有密钥的服务修改地址时须同时提供用于新地址的密钥。用 `POST /api/admin/ai/providers/{name}/check` 检查所选模型，接口仅查询服务的 `/models`。OpenRouter 官方地址支持在配置密钥前检查公开目录，平台按模型筛选并精确匹配 ID。JSON 输出、工具调用及候选配方仍需要配置密钥。 [OpenRouter 模型目录](https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties)
 
 通过同一服务配置的 `POST /api/admin/ai/providers/{name}/check-json` 和 `POST /api/admin/ai/providers/{name}/check-tools` 分别检查 JSON 响应和工具调用格式。两项检查使用固定测试请求。工具检查只核对返回的工具名及参数。
 
