@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import { request } from "../api/request";
+import AdminFormDialog from "./AdminFormDialog.vue";
 
 const emit = defineEmits<{
     imported: [];
@@ -97,6 +98,22 @@ const changeLabels: Record<string, string> = {
 };
 
 const projects = ref<Project[]>([]);
+const projectsLoading = ref(true);
+const projectsError = ref("");
+const projectNotice = ref("");
+const editorOpen = ref(false);
+const versionLabels: Record<string, string> = {
+    RELEASE: "正式 Release",
+    TAG: "指定 Tag",
+    LATEST_TAG: "最高稳定 Tag",
+    BRANCH: "指定分支",
+    FALLBACK: "Release → Tag → 分支",
+};
+const policyLabels: Record<string, string> = {
+    NATIVE_PREFERRED: "原生优先",
+    NATIVE_ONLY: "必须原生",
+    CONTAINER_ALLOWED: "允许容器",
+};
 const selectedId = ref("");
 const name = ref("");
 const repository = ref("");
@@ -471,9 +488,22 @@ async function loadProjects() {
         projects.value =
             (await request<Project[]>("/api/admin/upstream/projects")) ?? [];
     } catch (failure) {
-        error.value =
+        projectsError.value =
             failure instanceof Error ? failure.message : "无法读取保存的项目";
+    } finally {
+        projectsLoading.value = false;
     }
+}
+
+async function openProject(project?: Project) {
+    selectedId.value = project?.id ?? "";
+    projectNotice.value = "";
+    editorOpen.value = true;
+    await selectProject();
+}
+
+function startProject() {
+    return openProject();
 }
 
 async function selectProject() {
@@ -500,6 +530,8 @@ async function selectProject() {
     error.value = "";
     failures.value = [];
     failureHistoryError.value = "";
+    importResult.value = "";
+    releaseDependency.value = undefined;
     if (selected) {
         await fetchCandidate(
             "/api/admin/upstream/projects/" +
@@ -546,8 +578,8 @@ async function saveProject() {
                 ...projects.value.filter((item) => item.id !== project.id),
                 project,
             ].sort((left, right) => left.name.localeCompare(right.name));
-            selectedId.value = project.id;
-            await selectProject();
+            projectNotice.value = `${project.name} 已保存。`;
+            editorOpen.value = false;
         }
     } catch (failure) {
         error.value = failure instanceof Error ? failure.message : "保存失败";
@@ -568,10 +600,11 @@ async function loadCredentials() {
     }
 }
 
-function openProjectSection(section: "schedules" | "builds") {
-    if (selectedId.value) {
-        emit("openProjectSection", section, selectedId.value);
-    }
+function openProjectSection(
+    section: "schedules" | "builds",
+    projectId: string,
+) {
+    emit("openProjectSection", section, projectId);
 }
 
 onMounted(loadProjects);
@@ -580,56 +613,93 @@ onMounted(loadCredentials);
 
 <template>
     <section class="card">
-        <h2>选择项目</h2>
-        <div class="project-selector">
-            <label>
-                已保存项目
-                <select
-                    v-model="selectedId"
-                    :disabled="busy"
-                    @change="selectProject"
-                >
-                    <option value="">新建项目</option>
-                    <option
-                        v-for="project in projects"
-                        :key="project.id"
-                        :value="project.id"
-                    >
-                        {{ project.name }}
-                    </option>
-                </select>
-            </label>
+        <div class="section-head config-list-header">
+            <h2>已保存项目</h2>
             <button
-                v-if="selectedId"
                 type="button"
-                class="secondary"
-                :disabled="busy"
-                @click="checkProject"
+                :disabled="projectsLoading"
+                @click="startProject"
             >
-                检测已保存版本
-            </button>
-            <button
-                v-if="selectedId"
-                type="button"
-                class="secondary"
-                :disabled="busy"
-                @click="openProjectSection('schedules')"
-            >
-                配置调度
-            </button>
-            <button
-                v-if="selectedId"
-                type="button"
-                class="secondary"
-                :disabled="busy"
-                @click="openProjectSection('builds')"
-            >
-                配置流水线
+                新建项目
             </button>
         </div>
+        <p v-if="projectsLoading" role="status">正在读取项目…</p>
+        <p v-else-if="projectsError" class="error" role="alert">
+            {{ projectsError }}
+        </p>
+        <p v-else-if="!projects.length" class="empty">暂无上游项目。</p>
+        <p v-if="projectNotice" role="status">{{ projectNotice }}</p>
+        <div v-if="projects.length" class="config-table">
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">项目名称</th>
+                        <th scope="col">Git 仓库</th>
+                        <th scope="col">版本来源</th>
+                        <th scope="col">部署策略</th>
+                        <th scope="col">操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="project in projects" :key="project.id">
+                        <th scope="row">{{ project.name }}</th>
+                        <td>{{ project.repository }}</td>
+                        <td>
+                            {{
+                                versionLabels[project.source] ?? project.source
+                            }}
+                        </td>
+                        <td>
+                            {{
+                                policyLabels[
+                                    project.deploymentPolicy ??
+                                        "NATIVE_PREFERRED"
+                                ]
+                            }}
+                        </td>
+                        <td>
+                            <div class="config-row-actions">
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    @click="openProject(project)"
+                                >
+                                    编辑
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    @click="
+                                        openProjectSection(
+                                            'schedules',
+                                            project.id,
+                                        )
+                                    "
+                                >
+                                    配置调度
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    @click="
+                                        openProjectSection('builds', project.id)
+                                    "
+                                >
+                                    配置流水线
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
     </section>
-    <section class="card">
-        <h2>{{ selectedId ? "编辑项目" : "新建项目" }}</h2>
+    <AdminFormDialog
+        v-model="editorOpen"
+        :title="selectedId ? '编辑项目' : '新建项目'"
+        :busy="busy"
+        wide
+    >
         <form class="preview-form" @submit.prevent="preview">
             <label>
                 项目名称
@@ -839,6 +909,15 @@ onMounted(loadCredentials);
                 >
                     保存项目
                 </button>
+                <button
+                    v-if="selectedId"
+                    type="button"
+                    class="secondary"
+                    :disabled="busy"
+                    @click="checkProject"
+                >
+                    检测已保存版本
+                </button>
             </div>
         </form>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -975,21 +1054,15 @@ onMounted(loadCredentials);
                 </li>
             </ul>
         </details>
-    </section>
+    </AdminFormDialog>
 </template>
 
 <style scoped>
-.project-selector,
 .project-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: end;
     gap: 12px;
-}
-.project-selector label {
-    display: grid;
-    gap: 6px;
-    width: min(100%, 20rem);
 }
 .preview-form {
     display: grid;

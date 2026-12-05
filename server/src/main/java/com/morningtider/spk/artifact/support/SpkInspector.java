@@ -31,6 +31,7 @@ import org.apache.commons.io.input.CloseShieldInputStream;
 public final class SpkInspector {
 
     private static final Pattern FIELD = Pattern.compile("^([A-Za-z][A-Za-z0-9_]*)\\s*=\\s*([\"'])(.*?)\\2\\s*$");
+    private static final Pattern DOUBLE_QUOTED_ESCAPE = Pattern.compile("\\\\([\\\\\"$`])");
 
     private static final long PNG_SIGNATURE = 0x89504e470d0a1a0aL;
     private static final int PNG_IHDR = 0x49484452;
@@ -281,7 +282,11 @@ public final class SpkInspector {
         for (String line : content.split("\\R")) {
             Matcher matcher = FIELD.matcher(line.strip());
             if (matcher.matches()) {
-                info.put(matcher.group(1), matcher.group(3));
+                String value = matcher.group(3);
+                if (matcher.group(2).equals("\"")) {
+                    value = DOUBLE_QUOTED_ESCAPE.matcher(value).replaceAll("$1");
+                }
+                info.put(matcher.group(1), value);
             }
         }
         for (String key : List.of("package", "version", "arch"))

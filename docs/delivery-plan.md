@@ -578,3 +578,9 @@
 - `6997cc4a8d79` 对 OpenRouter 官方地址使用按模型筛选的分页查询，并精确匹配完整模型 ID。无密钥时可检查公开模型目录。发送 JSON 或工具调用请求时使用 `provider.require_parameters`，自定义兼容地址保持原协议。 [OpenRouter 模型目录](https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties) · [参数路由](https://openrouter.ai/docs/guides/routing/provider-selection)
 - 2026-12-05 在腾讯云隔离实例通过管理端接口实际查询 OpenRouter。无密钥时可精确找到 `openai/gpt-5-mini`，不存在的模型显示未找到。JSON 与工具调用检查仍返回凭证未配置，域名相似的自定义地址也要求密钥。本次实测未发送生成请求。自动测试复核分页、请求头和路由参数，86 项 Maven 测试及前端构建和格式检查通过。
 - 该版本已部署腾讯云。服务、构建定时器、SQLite 完整性、前后表行数及公网资源摘要复核通过。正式环境没有 AI 服务配置，OpenRouter 真实模型生成及固定样例费用评估仍待验收。
+
+## 工作台配置列表与 DSM 套件中心信息
+
+- 上游项目、Git 凭证和 AI 服务进入页面即显示已保存记录。新建和编辑通过弹窗处理。调度任务按上游项目和第三方套件源列出配置入口。项目行保留调度和流水线直达。
+- 流水线提供中文简介、默认简介、DSM 从属套件和打开入口，字段写入对应修订的 INFO。首个测试保留修订原文，检查生成的中文回退、应用入口和依赖声明，并拒绝无效入口及依赖格式。
+- 使用独立 Chromium 和模拟 API 复验项目新建回显、编辑、调度保存、套件源调度、Git 凭证更新、AI 服务新增、窄屏弹窗和 INFO 字段联动。86 项 Maven 测试通过。正式目录仅收录已发布套件，MoviePilot 的启动入口和依赖显示仍需实机验证。

@@ -2686,7 +2686,10 @@ class DsmPublishingFlowTest {
         version="1.0-1"
         arch="geminilake"
         os_min_ver="7.0-40000"
-        description="Metadata fixture"
+        description_chs="套件说明"
+        adminprotocol="http"
+        adminport="30056"
+        adminurl="/login"
         """;
         ObjectNode recipe = objectMapper
             .createObjectNode()
@@ -2703,13 +2706,30 @@ class DsmPublishingFlowTest {
                     .content(recipe.toString()))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("0040020"));
-            recipe.put("packageInfo", rawInfo);
+            recipe.put("packageInfo",
+                rawInfo.replace("/login", "//example.org"));
+            mvc.perform(authenticatedPost(pipelinePath, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(recipe.toString()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0040043"));
+            recipe.put("packageInfo",
+                rawInfo + "install_dep_packages=\"ffmpeg8:\"\n");
+            mvc.perform(authenticatedPost(pipelinePath, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(recipe.toString()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0040044"));
+            String sourceInfo =
+                rawInfo +
+                "install_dep_packages=\"ffmpeg8>=8.0-1:Python3.14\"\n";
+            recipe.put("packageInfo", sourceInfo);
             MvcResult created = mvc
                 .perform(authenticatedPost(pipelinePath, session, token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(recipe.toString()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.packageInfoSource").value(rawInfo))
+                .andExpect(jsonPath("$.data.packageInfoSource").value(sourceInfo))
                 .andExpect(jsonPath("$.data.packageIconSource").value("UPLOAD"))
                 .andReturn();
             String revision = JsonPath.read(created.getResponse().getContentAsString(),
@@ -2720,6 +2740,11 @@ class DsmPublishingFlowTest {
             assertTrue(originalInfo.contains("maintainer_url=\"https://example.org/app\""));
             assertTrue(originalInfo.contains("distributor=\"SPK publisher\""));
             assertTrue(originalInfo.contains("distributor_url=\"https://spk.example/?package=metadata-demo\""));
+            assertTrue(originalInfo.contains("description=\"套件说明\""));
+            assertTrue(originalInfo.contains("description_chs=\"套件说明\""));
+            assertTrue(originalInfo.contains("adminport=\"30056\""));
+            assertTrue(originalInfo.contains("adminurl=\"login\""));
+            assertTrue(originalInfo.contains("install_dep_packages=\"ffmpeg8>=8.0-1:Python3.14\""));
             assertEquals("base64:" + upload,
                 jdbcTemplate.queryForObject("SELECT package_icon FROM spk_build_pipeline_revisions WHERE id = ?",
                     String.class,

@@ -139,6 +139,26 @@ a {
     font-size: 13px;
     color: #71818b;
 }
+.config-list-header {
+    align-items: center;
+    gap: 12px;
+}
+.config-table {
+    overflow-x: auto;
+}
+.config-table th[scope="row"] {
+    color: var(--admin-ink);
+    font-weight: 600;
+}
+.config-table td {
+    overflow-wrap: anywhere;
+}
+.config-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 9rem;
+}
 .empty {
     text-align: center;
     padding: 60px 10px;

@@ -10,11 +10,15 @@ import {
     type ExternalDraftRule,
     type ExternalSourceSync,
 } from "../api/externalSources";
+import AdminFormDialog from "./AdminFormDialog.vue";
 
 const selectedConfiguration = ref("");
 const configurations = ref<ExternalSourceConfiguration[]>([]);
 const configurationError = ref("");
 const busy = ref(false);
+const loading = ref(true);
+const editorOpen = ref(false);
+const editorTitle = ref("");
 
 const syncState = ref<ExternalSourceSync>();
 const syncInterval = ref<number | "">(0);
@@ -137,7 +141,10 @@ async function changeDraftRules(operation: (id: string) => Promise<void>) {
     }
 }
 
-async function selectSource() {
+async function selectSource(source: ExternalSourceConfiguration) {
+    selectedConfiguration.value = source.id;
+    editorTitle.value = source.name + " · 调度配置";
+    editorOpen.value = true;
     syncState.value = undefined;
     draftRules.value = [];
     rulePackage.value = "";
@@ -162,6 +169,8 @@ onMounted(async () => {
             failure instanceof Error
                 ? failure.message
                 : "无法读取已保存的套件源";
+    } finally {
+        loading.value = false;
     }
 });
 </script>
@@ -169,162 +178,193 @@ onMounted(async () => {
 <template>
     <section class="card">
         <h2>第三方套件源调度</h2>
-        <label class="catalog-picker">
-            已保存的套件源
-            <select
-                v-model="selectedConfiguration"
-                :disabled="busy"
-                @change="selectSource"
-            >
-                <option value="">选择套件源</option>
-                <option
-                    v-for="item in configurations"
-                    :key="item.id"
-                    :value="item.id"
-                >
-                    {{ item.name }}
-                </option>
-            </select>
-        </label>
-        <p v-if="configurationError" class="error" role="alert">
+        <p v-if="loading" role="status">正在读取套件源…</p>
+        <p v-else-if="configurationError" class="error" role="alert">
             {{ configurationError }}
         </p>
+        <p v-else-if="!configurations.length" class="empty">
+            暂无可配置调度的第三方套件源。
+        </p>
+        <div v-if="configurations.length" class="config-table">
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">套件源</th>
+                        <th scope="col">DSM 版本</th>
+                        <th scope="col">操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="source in configurations" :key="source.id">
+                        <th scope="row">{{ source.name }}</th>
+                        <td>{{ source.firmware }}</td>
+                        <td>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="busy"
+                                @click="selectSource(source)"
+                            >
+                                配置调度
+                            </button>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
     </section>
-    <details v-if="selectedConfiguration" class="card">
-        <summary>定时发现</summary>
-        <form class="sync-plan" @submit.prevent="saveSync">
-            <label class="catalog-picker">
-                发现间隔（分钟）
-                <input
-                    v-model.number="syncInterval"
-                    type="number"
-                    min="0"
-                    max="10080"
-                    required
-                    :disabled="busy"
-                />
-            </label>
-            <p>
-                填 0 停用，启用时至少 5
-                分钟。已确认的下载待审规则也按此间隔执行。
-            </p>
-            <div class="row-actions">
-                <button type="submit" :disabled="busy">保存发现计划</button>
-                <button
-                    type="button"
-                    class="secondary"
-                    :disabled="busy"
-                    @click="refreshSync"
-                >
-                    刷新状态
-                </button>
-            </div>
-        </form>
-        <p v-if="syncNotice" role="status">{{ syncNotice }}</p>
-        <p v-if="syncError" role="alert" class="error">{{ syncError }}</p>
-        <p v-if="syncState?.outcome">
-            {{ syncLabels[syncState.outcome] }} · 上次成功目录
-            {{ syncState.variantCount }} 个变体
-            <template v-if="syncState.errorCode">
-                ·
-                {{
-                    syncErrors[syncState.errorCode] ?? syncState.errorCode
-                }}</template
-            >
-            <template v-else-if="syncState.removedCount">
-                · 减少 {{ syncState.removedCount }} 个变体</template
-            >
-        </p>
-        <p v-if="syncState?.checkedAt">
-            上次检查 {{ new Date(syncState.checkedAt).toLocaleString() }}
-        </p>
-    </details>
-    <details v-if="selectedConfiguration" class="card">
-        <summary>自动下载待审</summary>
-        <form class="sync-plan" @submit.prevent="saveDraftRule">
-            <label class="catalog-picker"
-                >套件标识
-                <input
-                    v-model.trim="rulePackage"
-                    required
-                    maxlength="128"
-                    :disabled="busy"
-                />
-            </label>
-            <label class="catalog-picker"
-                >矩阵目标架构
-                <input
-                    v-model.trim="ruleArch"
-                    required
-                    maxlength="32"
-                    placeholder="geminilake"
-                    :disabled="busy"
-                />
-            </label>
-            <label class="download-credential">
-                <input v-model="ruleToken" type="checkbox" :disabled="busy" />
-                同源文件下载使用套件源令牌
-            </label>
-            <label class="download-credential">
-                <input
-                    v-model="ruleConsent"
-                    type="checkbox"
-                    required
-                    :disabled="busy"
-                />
-                我确认有权再分发该套件的后续版本
-            </label>
-            <label class="download-credential">
-                <input
-                    v-model="ruleAutoPublish"
-                    type="checkbox"
-                    :disabled="busy || ruleArch !== 'geminilake'"
-                />
-                DS920+ 验证通过后自动发布
-            </label>
-            <label
-                v-if="ruleAutoPublish && ruleArch === 'geminilake'"
-                class="catalog-picker"
-            >
-                必须通过验证的 DSM 构建号
-                <input
-                    v-model.trim="ruleFirmware"
-                    required
-                    placeholder="7.4-90080"
-                    pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
-                    :disabled="busy"
-                />
-            </label>
-            <button type="submit" :disabled="busy || !ruleConsent">
-                保存同步规则
-            </button>
-        </form>
-        <p v-if="ruleMessage" role="status">{{ ruleMessage }}</p>
-        <p v-if="ruleError" class="error" role="alert">{{ ruleError }}</p>
-        <ul v-if="draftRules.length">
-            <li v-for="rule in draftRules" :key="rule.id" class="row-actions">
-                <span
-                    >{{ rule.packageId }} · {{ rule.arch }} ·
+    <AdminFormDialog
+        v-model="editorOpen"
+        :title="editorTitle"
+        :busy="busy"
+        wide
+    >
+        <details class="card" open>
+            <summary>定时发现</summary>
+            <form class="sync-plan" @submit.prevent="saveSync">
+                <label class="catalog-picker">
+                    发现间隔（分钟）
+                    <input
+                        v-model.number="syncInterval"
+                        type="number"
+                        min="0"
+                        max="10080"
+                        required
+                        :disabled="busy"
+                    />
+                </label>
+                <p>
+                    填 0 停用，启用时至少 5
+                    分钟。已确认的下载待审规则也按此间隔执行。
+                </p>
+                <div class="row-actions">
+                    <button type="submit" :disabled="busy || !syncState">
+                        保存发现计划
+                    </button>
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="busy"
+                        @click="refreshSync"
+                    >
+                        刷新状态
+                    </button>
+                </div>
+            </form>
+            <p v-if="syncNotice" role="status">{{ syncNotice }}</p>
+            <p v-if="syncError" role="alert" class="error">{{ syncError }}</p>
+            <p v-if="syncState?.outcome">
+                {{ syncLabels[syncState.outcome] }} · 上次成功目录
+                {{ syncState.variantCount }} 个变体
+                <template v-if="syncState.errorCode">
+                    ·
                     {{
-                        rule.active
-                            ? (rule.lastVersion ?? "等待首次导入")
-                            : "源地址已变更，请重新确认"
-                    }}
-                    <template v-if="rule.active && rule.publishFirmware">
-                        · DSM {{ rule.publishFirmware }} 验证通过后自动发布
-                    </template>
-                </span>
-                <button
-                    type="button"
-                    class="secondary"
-                    :disabled="busy"
-                    @click="removeDraftRule(rule)"
+                        syncErrors[syncState.errorCode] ?? syncState.errorCode
+                    }}</template
                 >
-                    移除规则
+                <template v-else-if="syncState.removedCount">
+                    · 减少 {{ syncState.removedCount }} 个变体</template
+                >
+            </p>
+            <p v-if="syncState?.checkedAt">
+                上次检查 {{ new Date(syncState.checkedAt).toLocaleString() }}
+            </p>
+        </details>
+        <details class="card">
+            <summary>自动下载待审</summary>
+            <form class="sync-plan" @submit.prevent="saveDraftRule">
+                <label class="catalog-picker"
+                    >套件标识
+                    <input
+                        v-model.trim="rulePackage"
+                        required
+                        maxlength="128"
+                        :disabled="busy"
+                    />
+                </label>
+                <label class="catalog-picker"
+                    >矩阵目标架构
+                    <input
+                        v-model.trim="ruleArch"
+                        required
+                        maxlength="32"
+                        placeholder="geminilake"
+                        :disabled="busy"
+                    />
+                </label>
+                <label class="download-credential">
+                    <input
+                        v-model="ruleToken"
+                        type="checkbox"
+                        :disabled="busy"
+                    />
+                    同源文件下载使用套件源令牌
+                </label>
+                <label class="download-credential">
+                    <input
+                        v-model="ruleConsent"
+                        type="checkbox"
+                        required
+                        :disabled="busy"
+                    />
+                    我确认有权再分发该套件的后续版本
+                </label>
+                <label class="download-credential">
+                    <input
+                        v-model="ruleAutoPublish"
+                        type="checkbox"
+                        :disabled="busy || ruleArch !== 'geminilake'"
+                    />
+                    DS920+ 验证通过后自动发布
+                </label>
+                <label
+                    v-if="ruleAutoPublish && ruleArch === 'geminilake'"
+                    class="catalog-picker"
+                >
+                    必须通过验证的 DSM 构建号
+                    <input
+                        v-model.trim="ruleFirmware"
+                        required
+                        placeholder="7.4-90080"
+                        pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
+                        :disabled="busy"
+                    />
+                </label>
+                <button type="submit" :disabled="busy || !ruleConsent">
+                    保存同步规则
                 </button>
-            </li>
-        </ul>
-    </details>
+            </form>
+            <p v-if="ruleMessage" role="status">{{ ruleMessage }}</p>
+            <p v-if="ruleError" class="error" role="alert">{{ ruleError }}</p>
+            <ul v-if="draftRules.length">
+                <li
+                    v-for="rule in draftRules"
+                    :key="rule.id"
+                    class="row-actions"
+                >
+                    <span
+                        >{{ rule.packageId }} · {{ rule.arch }} ·
+                        {{
+                            rule.active
+                                ? (rule.lastVersion ?? "等待首次导入")
+                                : "源地址已变更，请重新确认"
+                        }}
+                        <template v-if="rule.active && rule.publishFirmware">
+                            · DSM {{ rule.publishFirmware }} 验证通过后自动发布
+                        </template>
+                    </span>
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="busy"
+                        @click="removeDraftRule(rule)"
+                    >
+                        移除规则
+                    </button>
+                </li>
+            </ul>
+        </details>
+    </AdminFormDialog>
 </template>
 
 <style scoped>

@@ -345,6 +345,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             throw new BuildException(BuildErrorCode.BUILD_DSM_INFO_REQUIRED);
         }
         BuildPackageInfo.requireAcceptanceTarget(info);
+        BuildPackageInfo.validateDsmPresentation(info);
         if (!serviceScript.startsWith("#!/") || serviceScript.indexOf('\r') >= 0) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }

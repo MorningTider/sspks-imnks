@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from "vue";
 import { request } from "../api/request";
+import AdminFormDialog from "./AdminFormDialog.vue";
 
 interface GitCredential {
     id: string;
@@ -13,6 +14,7 @@ interface GitCredential {
 const endpoint = "/api/admin/upstream/git-credentials";
 const credentials = ref<GitCredential[]>([]);
 const editing = ref<string | null>(null);
+const editorOpen = ref(false);
 const form = reactive({
     name: "",
     origin: "",
@@ -32,6 +34,8 @@ function edit(credential?: GitCredential) {
     form.enabled = credential?.enabled ?? true;
     form.secret = "";
     notice.value = "";
+    error.value = "";
+    editorOpen.value = true;
 }
 
 function startNew() {
@@ -72,7 +76,8 @@ async function save() {
                 ),
                 saved,
             ].sort((left, right) => left.name.localeCompare(right.name));
-            edit(saved);
+            form.secret = "";
+            editorOpen.value = false;
             notice.value = "凭证已保存";
         }
     } catch (failure) {
@@ -88,7 +93,7 @@ onMounted(load);
 
 <template>
     <section class="card">
-        <div class="section-head">
+        <div class="section-head config-list-header">
             <h2>已保存凭证</h2>
             <button
                 type="button"
@@ -99,29 +104,51 @@ onMounted(load);
                 新建凭证
             </button>
         </div>
-        <p v-if="!credentials.length && !busy && !error">暂无 Git 凭证。</p>
-        <ul v-else class="credential-list">
-            <li v-for="credential in credentials" :key="credential.id">
-                <div>
-                    <strong>{{ credential.name }}</strong>
-                    <small
-                        >{{ credential.origin }} ·
-                        {{ credential.enabled ? "已启用" : "已停用" }}</small
-                    >
-                </div>
-                <button
-                    type="button"
-                    class="secondary"
-                    :disabled="busy"
-                    @click="edit(credential)"
-                >
-                    编辑
-                </button>
-            </li>
-        </ul>
+        <p v-if="error && !editorOpen" role="alert" class="error">
+            {{ error }}
+        </p>
+        <p v-if="notice" role="status">{{ notice }}</p>
+        <p v-if="busy && !editorOpen" role="status">正在读取凭证…</p>
+        <p v-else-if="!credentials.length && !error" class="empty">
+            暂无 Git 凭证。
+        </p>
+        <div v-if="credentials.length" class="config-table">
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">凭证名称</th>
+                        <th scope="col">仓库主机</th>
+                        <th scope="col">Git 用户名</th>
+                        <th scope="col">状态</th>
+                        <th scope="col">操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="credential in credentials" :key="credential.id">
+                        <th scope="row">{{ credential.name }}</th>
+                        <td>{{ credential.origin }}</td>
+                        <td>{{ credential.username }}</td>
+                        <td>{{ credential.enabled ? "已启用" : "已停用" }}</td>
+                        <td>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="busy"
+                                @click="edit(credential)"
+                            >
+                                编辑
+                            </button>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
     </section>
-    <section class="card">
-        <h2>{{ editing ? "编辑凭证" : "新建凭证" }}</h2>
+    <AdminFormDialog
+        v-model="editorOpen"
+        :title="editing ? '编辑凭证' : '新建凭证'"
+        :busy="busy"
+    >
         <form class="credential-form" @submit.prevent="save">
             <label
                 >凭证名称<input
@@ -174,27 +201,10 @@ onMounted(load);
             </div>
         </form>
         <p v-if="error" role="alert" class="error">{{ error }}</p>
-        <p v-if="notice" role="status">{{ notice }}</p>
-    </section>
+    </AdminFormDialog>
 </template>
 
 <style scoped>
-.credential-list {
-    padding: 0;
-    list-style: none;
-}
-.credential-list li {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    padding: 10px 0;
-    border-bottom: 1px solid var(--admin-border);
-    overflow-wrap: anywhere;
-}
-.credential-list small {
-    display: block;
-}
 .credential-form {
     display: grid;
     gap: 14px;

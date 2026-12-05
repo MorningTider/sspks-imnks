@@ -9,6 +9,7 @@ import {
     type AiProvider,
     type AiProviderSettings,
 } from "../api/aiProviders";
+import AdminFormDialog from "./AdminFormDialog.vue";
 
 interface ProviderForm extends AiProviderSettings {
     name: string;
@@ -18,6 +19,7 @@ interface ProviderForm extends AiProviderSettings {
 const providers = ref<AiProvider[]>([]);
 const form = ref<ProviderForm>(newForm());
 const editing = ref(false);
+const editorOpen = ref(false);
 const busy = ref(false);
 const error = ref("");
 const notice = ref("");
@@ -46,13 +48,17 @@ function newForm(): ProviderForm {
     };
 }
 
-function resetForm() {
+function startNew() {
     editing.value = false;
     form.value = newForm();
+    error.value = "";
+    notice.value = "";
+    editorOpen.value = true;
 }
 
 function edit(provider: AiProvider) {
     editing.value = true;
+    editorOpen.value = true;
     form.value = {
         name: provider.name,
         baseUrl: provider.baseUrl,
@@ -101,8 +107,15 @@ function save() {
             apiKey: apiKey || undefined,
         });
         form.value.apiKey = "";
-        if (saved) edit(saved);
-        await refresh();
+        if (saved) {
+            providers.value = [
+                ...providers.value.filter(
+                    (provider) => provider.name !== saved.name,
+                ),
+                saved,
+            ].sort((left, right) => left.name.localeCompare(right.name));
+        }
+        editorOpen.value = false;
         notice.value = "配置已保存。";
     });
 }
@@ -142,18 +155,20 @@ onMounted(() => run(refresh));
 
 <template>
     <section class="card">
-        <div class="section-head">
+        <div class="section-head config-list-header">
             <h2>AI 服务</h2>
             <button
                 type="button"
                 class="secondary"
                 :disabled="busy"
-                @click="resetForm"
+                @click="startNew"
             >
                 新增服务
             </button>
         </div>
-        <p v-if="error" class="error" role="alert">{{ error }}</p>
+        <p v-if="error && !editorOpen" class="error" role="alert">
+            {{ error }}
+        </p>
         <p v-if="notice" role="status">{{ notice }}</p>
         <p v-if="busy" role="status">正在处理…</p>
         <p v-if="!providers.length && !busy" class="empty">暂无 AI 服务。</p>
@@ -237,70 +252,76 @@ onMounted(() => run(refresh));
             </table>
         </div>
     </section>
-    <form class="card provider-form" @submit.prevent="save">
-        <h2>{{ editing ? "编辑服务" : "新增服务" }}</h2>
-        <fieldset :disabled="busy">
-            <div
-                v-if="!editing"
-                class="provider-actions"
-                aria-label="常用兼容服务"
-            >
-                <button
-                    v-for="(_, name) in providerPresets"
-                    :key="name"
-                    type="button"
-                    class="secondary"
-                    @click="applyPreset(name)"
+    <AdminFormDialog
+        v-model="editorOpen"
+        :title="editing ? '编辑服务' : '新增服务'"
+        :busy="busy"
+    >
+        <form class="provider-form" @submit.prevent="save">
+            <fieldset :disabled="busy">
+                <div
+                    v-if="!editing"
+                    class="provider-actions"
+                    aria-label="常用兼容服务"
                 >
-                    {{ name }}
-                </button>
-            </div>
-            <label
-                >服务名称<input
-                    v-model.trim="form.name"
-                    required
-                    maxlength="80"
-                    :readonly="editing"
-            /></label>
-            <label
-                >HTTPS 服务地址<input
-                    v-model.trim="form.baseUrl"
-                    type="url"
-                    required
-                    maxlength="512"
-                    placeholder="https://api.deepseek.com"
-            /></label>
-            <label
-                >模型 ID<input
-                    v-model.trim="form.model"
-                    required
-                    maxlength="160"
-            /></label>
-            <label
-                >超时（秒）<input
-                    v-model.number="form.timeoutSeconds"
-                    type="number"
-                    required
-                    min="1"
-                    max="30"
-            /></label>
-            <label
-                >API Key<input
-                    v-model="form.apiKey"
-                    type="password"
-                    autocomplete="new-password"
-                    maxlength="1024"
-                    :placeholder="editing ? '留空保留现有凭证' : ''"
-            /></label>
-            <label class="enabled"
-                ><input
-                    v-model="form.enabled"
-                    type="checkbox"
-                />启用此服务</label
-            >
-            <button type="submit">保存配置</button>
-        </fieldset>
-    </form>
+                    <button
+                        v-for="(_, name) in providerPresets"
+                        :key="name"
+                        type="button"
+                        class="secondary"
+                        @click="applyPreset(name)"
+                    >
+                        {{ name }}
+                    </button>
+                </div>
+                <label
+                    >服务名称<input
+                        v-model.trim="form.name"
+                        required
+                        maxlength="80"
+                        :readonly="editing"
+                /></label>
+                <label
+                    >HTTPS 服务地址<input
+                        v-model.trim="form.baseUrl"
+                        type="url"
+                        required
+                        maxlength="512"
+                        placeholder="https://api.deepseek.com"
+                /></label>
+                <label
+                    >模型 ID<input
+                        v-model.trim="form.model"
+                        required
+                        maxlength="160"
+                /></label>
+                <label
+                    >超时（秒）<input
+                        v-model.number="form.timeoutSeconds"
+                        type="number"
+                        required
+                        min="1"
+                        max="30"
+                /></label>
+                <label
+                    >API Key<input
+                        v-model="form.apiKey"
+                        type="password"
+                        autocomplete="new-password"
+                        maxlength="1024"
+                        :placeholder="editing ? '留空保留现有凭证' : ''"
+                /></label>
+                <label class="enabled"
+                    ><input
+                        v-model="form.enabled"
+                        type="checkbox"
+                    />启用此服务</label
+                >
+                <button type="submit">保存配置</button>
+            </fieldset>
+        </form>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
+    </AdminFormDialog>
 </template>
 
 <style scoped>

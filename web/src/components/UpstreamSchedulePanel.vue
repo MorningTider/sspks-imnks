@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { request } from "../api/request";
+import AdminFormDialog from "./AdminFormDialog.vue";
 import BuildAutomationPanel from "./BuildAutomationPanel.vue";
 
 const props = defineProps<{ initialProjectId?: string }>();
@@ -8,6 +9,10 @@ const props = defineProps<{ initialProjectId?: string }>();
 const projects = ref<{ id: string; name: string }[]>([]);
 const selectedId = ref("");
 const busy = ref(false);
+const loading = ref(true);
+const editorOpen = ref(false);
+const editorTitle = ref("");
+const scheduleLoading = ref(false);
 const error = ref("");
 const intervalMinutes = ref(0);
 const scheduleNotice = ref("");
@@ -21,12 +26,17 @@ const platformSchedule = ref<{
 }>();
 const platformScheduleError = ref("");
 
-async function selectProject() {
+async function selectProject(project: { id: string; name: string }) {
+    selectedId.value = project.id;
+    editorTitle.value = project.name + " · 调度配置";
+    editorOpen.value = true;
     scheduleLoaded.value = false;
     scheduleNotice.value = "";
     nextCheckAt.value = null;
     intervalMinutes.value = 0;
-    if (selectedId.value) await loadSchedule(selectedId.value);
+    scheduleLoading.value = true;
+    await loadSchedule(project.id);
+    scheduleLoading.value = false;
 }
 
 function schedulePath(id: string) {
@@ -80,13 +90,15 @@ onMounted(async () => {
                 "/api/admin/upstream/projects",
             )) ?? [];
         const id = props.initialProjectId;
-        if (id && projects.value.some((project) => project.id === id)) {
-            selectedId.value = id;
-            await selectProject();
-        }
+        const initialProject = projects.value.find(
+            (project) => project.id === id,
+        );
+        if (initialProject) await selectProject(initialProject);
     } catch (failure) {
         error.value =
             failure instanceof Error ? failure.message : "无法读取上游项目。";
+    } finally {
+        loading.value = false;
     }
 });
 onMounted(async () => {
@@ -111,27 +123,45 @@ onMounted(async () => {
         <p v-else-if="platformScheduleError" role="status">
             {{ platformScheduleError }}
         </p>
-        <div class="project-selector">
-            <label>
-                已保存项目
-                <select
-                    v-model="selectedId"
-                    :disabled="busy"
-                    @change="selectProject"
-                >
-                    <option value="">选择项目</option>
-                    <option
-                        v-for="project in projects"
-                        :key="project.id"
-                        :value="project.id"
-                    >
-                        {{ project.name }}
-                    </option>
-                </select>
-            </label>
+        <p v-if="loading" role="status">正在读取项目…</p>
+        <p v-else-if="error" class="error" role="alert">{{ error }}</p>
+        <p v-else-if="!projects.length" class="empty">
+            暂无可配置调度的上游项目。
+        </p>
+        <div v-if="projects.length" class="config-table">
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">上游项目</th>
+                        <th scope="col">操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="project in projects" :key="project.id">
+                        <th scope="row">{{ project.name }}</th>
+                        <td>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="scheduleLoading"
+                                @click="selectProject(project)"
+                            >
+                                配置调度
+                            </button>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
         </div>
+    </section>
+    <AdminFormDialog
+        v-model="editorOpen"
+        :title="editorTitle"
+        :busy="busy || scheduleLoading"
+        wide
+    >
+        <p v-if="scheduleLoading" role="status">正在读取调度配置…</p>
         <form
-            v-if="selectedId"
             @submit.prevent="saveSchedule"
             class="project-selector schedule-form"
         >
@@ -168,10 +198,7 @@ onMounted(async () => {
             :key="selectedId"
             :project-id="selectedId"
         />
-        <p v-if="error" class="error" role="alert">
-            {{ error }}
-        </p>
-    </section>
+    </AdminFormDialog>
 </template>
 <style scoped>
 .project-selector {
@@ -186,8 +213,6 @@ onMounted(async () => {
     width: min(100%, 20rem);
 }
 .schedule-form {
-    margin-top: 1.25rem;
-    padding-top: 1.25rem;
-    border-top: 1px solid #dde6e8;
+    margin-bottom: 1.25rem;
 }
 </style>

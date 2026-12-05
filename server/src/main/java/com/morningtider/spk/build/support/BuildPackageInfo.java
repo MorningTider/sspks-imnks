@@ -7,6 +7,7 @@ import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
 import com.morningtider.spk.upstream.support.ProjectPackageMetadataValidator;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Map;
@@ -22,11 +23,12 @@ public final class BuildPackageInfo {
         Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
     private static final Pattern VERSION_LINE = Pattern.compile("^[ \\t]*version[ \\t]*=.*$",
         Pattern.MULTILINE | Pattern.UNIX_LINES);
+    private static final Pattern DSM_DEPENDENCY = Pattern.compile("[A-Za-z0-9_.-]{1,128}(?:(?:<=|>=|[=<>])[0-9]+(?:[.-][0-9]+)*)?");
 
     private BuildPackageInfo() {}
 
     /**
-     * 合并项目字段及默认值，保留配方中与署名无关的行。
+     * 合并项目字段及 DSM 展示默认值，保留配方中的其余行。
      *
      * @param info 原 INFO
      * @param project 上游项目
@@ -59,7 +61,54 @@ public final class BuildPackageInfo {
         String rendered = withField(info, "maintainer", developer);
         rendered = withField(rendered, "maintainer_url", developerUrl);
         rendered = withField(rendered, "distributor", distributor);
-        return withField(rendered, "distributor_url", catalogUrl);
+        rendered = withField(rendered, "distributor_url", catalogUrl);
+        if (fields.getOrDefault("description", "").isBlank() &&
+            !fields.getOrDefault("description_chs", "").isBlank()) {
+            rendered = withField(rendered,
+                "description",
+                fields.get("description_chs"));
+        }
+        String launchPath = fields.getOrDefault("adminurl", "");
+        if (launchPath.startsWith("/") && !launchPath.startsWith("//")) {
+            rendered = withField(rendered, "adminurl", launchPath.substring(1));
+        }
+        return rendered;
+    }
+
+    /**
+     * 校验套件中心的打开入口及从属套件声明。
+     *
+     * @param info 经解析的套件元数据
+     */
+    public static void validateDsmPresentation(Map<String, String> info) {
+        String port = info.getOrDefault("adminport", "");
+        String protocol = info.getOrDefault("adminprotocol", "");
+        String path = info.getOrDefault("adminurl", "");
+        if ((!port.isEmpty() &&
+                (!port.matches("[0-9]{1,5}") ||
+                    Integer.parseInt(port) < 1 ||
+                    Integer.parseInt(port) > 65535)) ||
+            (!protocol.isEmpty() &&
+                !protocol.matches("(?:https?)(?: https?)?")) ||
+            (!path.isEmpty() && !isLaunchPath(path))) {
+            throw new BuildException(BuildErrorCode.BUILD_DSM_LAUNCH_INVALID);
+        }
+        String dependencies = info.getOrDefault("install_dep_packages", "");
+        if (!dependencies.isEmpty() &&
+            Arrays.stream(dependencies.split(":", -1)).anyMatch(dependency -> !DSM_DEPENDENCY.matcher(dependency).matches())) {
+            throw new BuildException(BuildErrorCode.BUILD_DSM_DEPENDENCIES_INVALID);
+        }
+    }
+
+    private static boolean isLaunchPath(String path) {
+        if (path.startsWith("/") || path.contains("://")) {
+            return false;
+        }
+        try {
+            return URI.create("/" + path).getRawAuthority() == null;
+        } catch (IllegalArgumentException exception) {
+            return false;
+        }
     }
 
     /**

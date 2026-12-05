@@ -132,7 +132,13 @@ public enum BuildErrorCode implements ServiceCode {
         "构建日志保留期须为 1 至 3650 天"),
     BUILD_DSM_TARGET_INCOMPATIBLE("0040042",
         HttpStatus.BAD_REQUEST,
-        "套件 INFO 必须兼容 DS920+（DSM 7.4-90080），请检查 DSM 版本范围、机型和排除架构");
+        "套件 INFO 必须兼容 DS920+（DSM 7.4-90080），请检查 DSM 版本范围、机型和排除架构"),
+    BUILD_DSM_LAUNCH_INVALID("0040043",
+        HttpStatus.BAD_REQUEST,
+        "DSM 打开入口需使用 1 至 65535 的端口、HTTP 或 HTTPS 协议以及套件内页面路径"),
+    BUILD_DSM_DEPENDENCIES_INVALID("0040044",
+        HttpStatus.BAD_REQUEST,
+        "DSM 从属套件须使用套件 ID，可附加版本限制，并以英文冒号分隔");
 
     private final String code;
     private final HttpStatus status;

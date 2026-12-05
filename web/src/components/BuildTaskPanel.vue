@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import BuildEnvironmentStatus from "./BuildEnvironmentStatus.vue";
+import BuildPackageMetadataFields from "./BuildPackageMetadataFields.vue";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { listAiProviders, type AiProvider } from "../api/aiProviders";
 import {
@@ -1270,11 +1271,12 @@ watch(
                     ContainerManager&gt;=1432。DSM
                     管理容器启停，套件脚本负责应用准备和状态检查。
                 </p>
+                <BuildPackageMetadataFields v-model="draft.packageInfo" />
                 <label
                     >套件 INFO
                     <textarea
                         v-model="draft.packageInfo"
-                        placeholder="必填：package、version、arch、os_min_ver、description。署名读取上游项目配置。"
+                        placeholder="填写 package、version、arch 和 os_min_ver。署名读取上游项目配置。"
                         required
                         maxlength="16384"
                         rows="5"

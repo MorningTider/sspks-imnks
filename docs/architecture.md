@@ -100,6 +100,8 @@ Docker 操作由 Worker 掌握，后台和 AI 无直接 Docker 控制权。依�
 
 `distributor_url` 使用公开站点地址和套件标识，链接到该套件的发布版本和下载页。署名和链接字段在 `INFO` 中统一使用双引号，DSM 会按该格式显示文本并读取绝对链接。打包器等比缩放并居中补透明边距，输出 `PACKAGE_ICON.PNG`（64×64）和 `PACKAGE_ICON_256.PNG`（256×256）。图标只读取固定的仓库文件或项目上传内容。
 
+流水线中的「DSM 套件中心信息」与该修订的 `INFO` 同步。简体中文简介写入 `description_chs`，默认简介写入 `description`，留空时以简体中文简介补齐默认简介。打开入口使用 `adminprotocol`、`adminport` 和 `adminurl`，地址指向 NAS 上应用实际监听、浏览器可访问的入口。`install_dep_packages` 只声明实际需要由 DSM 安装的从属套件，随包交付的 Python 环境或已编译的前端文件直接由原生应用使用。 [DSM 套件 INFO 字段](https://help.synology.com/developer-guide/synology_package/INFO_optional_fields.html)
+
 单进程原生应用可在流水线填写前台启动命令和持久化子目录，生成可审批的启停脚本。脚本在套件安装目录启动应用，将 DSM 持久目录中的应用数据路径通过 `SPK_DATA_DIR` 提供给应用启动参数，按进程号和启动时间检查运行状态。多进程应用和特殊升级可以提供各自的启停与升级脚本，仍使用同一打包器。
 
 仓库内的 `.spk/build.sh` 自行出包时，也遵循项目部署策略。「原生优先」和「仅原生」的产物在 `INFO` 与 `conf/PKG_DEPS` 中均须使用非容器运行依赖，且 `conf/resource` 无 DSM Docker 项目。执行端在静态校验阶段检查，平台在保存草稿前复核。项目只有显式选择「允许容器运行」才可接收含这些声明的仓库产物。 [DSM 套件依赖规范](https://help.synology.com/developer-guide/synology_package/pkgdeps.html)
