@@ -476,6 +476,12 @@
 - 隔离 Linux amd64 环境模拟 DSM 调用原生启停脚本。两版先后启动，重复启动、停止和状态查询均通过，HTTP 登录页可读取，返回的前端文件与各自载荷 SHA-256 一致。升级沿用数据目录，新版经上游 ORM 读回旧版写入的书签，SQLite 完整性通过。此验收包采用 Python 3.13 和 Django 开发服务器做本地运行验证，DSM 上的 Python 运行时与实机安装仍待确认。隔离实例的磁盘预留触发上传保护后，从已核对摘要的依赖缓存继续测试。
 - 同一候选使 HTTP Worker 与 Java 本地调度在服务端拒绝原生包的容器声明后将任务记为失败，保留上传阶段输出。79 项 Maven 和 12 项 Python 测试分别通过，Vue 生产构建与包内文件摘要通过。主机磁盘低于测试使用的预留值时，打包步骤复用已单独完成的 Maven 测试结果。systemd 发布包 SHA-256 为 `7b10dca938bf3050d8232b4c9b4bcba7659a308c50d1422d9796a2e5ee55ccdb`，待腾讯云恢复登录后部署。
 
+### 以正式部署版复验 Linkding 源码到下载
+
+- 2026-12-05，腾讯云隔离平台运行正式发布版 `29f4263b77c5`，通过正常管理接口从官方 GitHub 探测两个正式 Tag、上传依赖、审批并入队。腾讯云 Worker 账号直接从官方 HTTPS Git 取得两个固定提交，Git 对象完整性通过。云端隔离前端构建出现内存压力，初次执行在测试时限内未完成。随后将验证过的 Git 对象提供给本机 Worker，协调、审批、入队和供源继续使用腾讯云隔离平台。GitHub Tag 与构建输入 SHA 一致。 [v1.46.2](https://github.com/sissbruecker/linkding/releases/tag/v1.46.2) · [v1.47.0](https://github.com/sissbruecker/linkding/releases/tag/v1.47.0)
+- `v1.46.2` 的任务 `b488cb72-37c4-3889-b47e-f2f18f6546c0`，产物 SHA-256 `bf5a46d24751002dda13c8139da0287ce36d4060c5bc17c4c2346b6e3c1c4469`。`v1.47.0` 的任务 `b61e9003-0b3a-339e-b253-0158a1e8c10f`，产物 SHA-256 `c1ccd91870621465b2f7d31abd36363507008f3b6c9a1a6875477d355eceb15e`。两版均经本机 HTTP Worker 的断网 amd64 容器编译前端、组装 Python 应用、打包和回传，在腾讯云隔离源通过 DS920+ 目录选版、完整下载、MD5、SHA-256、ETag 和 HTTP 206。
+- 解包两份本次产物进行启停与升级预检。原版启动后写入书签，新版使用同一数据目录，由 Linkding ORM 读回书签。两版登录页、前端文件摘要和 SQLite 完整性均通过。隔离云实例和通道已清理，正式平台和定时器健康。Linkding 实物包在 DS920+ 上的运行仍待验证。
+
 ## 多架构构建镜像的实际平台记录
 
 - `ae03133dd64a` 解析多架构索引内本地可用的 `linux/amd64` 变体。缓存记录该变体的配置 ID，流水线保留原配置摘要，构建结果与阶段日志记录 Docker 选中的配置 ID 和平台。普通单平台镜像沿用原检查方式。 [Docker 镜像检查说明](https://docs.docker.com/reference/cli/docker/image/inspect/)
