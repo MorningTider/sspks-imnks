@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import lzma
 import os
 import subprocess
 import sys
@@ -164,8 +165,11 @@ class RepositorySpkValidationTest(unittest.TestCase):
         with tarfile.open(fileobj=payload, mode="w:gz") as archive:
             write_entry(archive, "README", b"application payload")
         valid = payload.getvalue()
+        valid_xz = lzma.compress(gzip.decompress(valid))
         cases = {
             "valid": valid,
+            "valid xz": valid_xz,
+            "invalid xz trailer": valid_xz[:-4] + bytes([valid_xz[-4] ^ 1]) + valid_xz[-3:],
             "gzip trailer checksum": valid[:-8] + bytes([valid[-8] ^ 1]) + valid[-7:],
             "invalid deflate block": valid[:10] + b"\x07" + valid[11:],
             "no application file": gzip.compress(bytes(tarfile.RECORDSIZE)),
@@ -202,7 +206,7 @@ class RepositorySpkValidationTest(unittest.TestCase):
                         native_package_required=case != "permitted docker project",
                     )
                 stages = [step.split(":")[0] for step in result["phaseTrace"]]
-                if case in {"valid", "permitted docker project"}:
+                if case in {"valid", "valid xz", "permitted docker project"}:
                     self.assertEqual(artifact, workspace / "package.spk")
                     self.assertEqual(stages[-3:], [
                         "validate-spk", "read-recipe-digest", "upload-spk",

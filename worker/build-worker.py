@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import lzma
 import os
 import posixpath
 import re
@@ -275,15 +276,19 @@ def validate_spk(artifact, metadata=None, native=False):
                          if posixpath.normpath(entry.name) == "conf/resource"]
             if resources:
                 validate_native_resource(package, resources)
-        with gzip.GzipFile(fileobj=package.extractfile(entries_by_name["package.tgz"])) as compressed:
-            with tarfile.open(fileobj=compressed, mode="r|") as payload:
+        with package.extractfile(entries_by_name["package.tgz"]) as compressed:
+            if compressed.peek(6).startswith(b"\xfd7zXZ\x00"):
+                decoded = lzma.LZMAFile(compressed)
+            else:
+                decoded = gzip.GzipFile(fileobj=compressed)
+            with decoded, tarfile.open(fileobj=decoded, mode="r|") as payload:
                 contains_file = False
                 for entry in payload:
                     contains_file |= entry.isfile()
                 if not contains_file:
                     raise ValueError("SPK payload contains no regular application files")
-            while compressed.read(65536):
-                pass  # Check the gzip trailer even when the tar end marker was already reached.
+                while decoded.read(65536):
+                    pass  # Check compression integrity after reaching the tar end marker.
 
 
 def require_native_dependencies(info):
@@ -1342,7 +1347,7 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
         access = fetch_access()
         artifact, digest = build(task, workspace, log_stage, lock_fd, pipeline, package_version, access,
                                  package_icon, native_package_required=native_package_required)
-    except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error, subprocess.SubprocessError,
+    except (OSError, EOFError, ValueError, tarfile.TarError, lzma.LZMAError, zlib.error, subprocess.SubprocessError,
             WorkerApiError) as error:
         stage = phases[-1].split(":")[0]
         diagnostic = f"Build {task['id']} stage={stage} failed ({type(error).__name__})"

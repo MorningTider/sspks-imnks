@@ -3,7 +3,10 @@ package com.morningtider.spk.artifact.support;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import java.io.BufferedInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -17,6 +20,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream;
+import org.apache.commons.compress.compressors.xz.XZCompressorInputStream;
+import org.apache.commons.io.input.CloseShieldInputStream;
 
 /**
  * 普通 TAR 格式 SPK 检查器，不执行安装包内脚本。
@@ -28,6 +34,7 @@ public final class SpkInspector {
     private static final long PNG_SIGNATURE = 0x89504e470d0a1a0aL;
     private static final int PNG_IHDR = 0x49484452;
     private static final int MAX_ICON_BYTES = 256 * 1024;
+    private static final byte[] EMPTY_TAR_RECORD = new byte[512];
     private static final JsonMapper RESOURCE_JSON = JsonMapper.builder()
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
         .build();
@@ -138,6 +145,22 @@ public final class SpkInspector {
      * @throws IOException 文件无法读取或安装包格式无效
      */
     public static PackageInfo inspectPackageInfo(Path file) throws IOException {
+        return inspectPackageInfo(file, false);
+    }
+
+    /**
+     * 入库前读取 INFO 并验证应用归档内容及压缩校验值。
+     *
+     * @param file 待入库的临时 SPK 文件
+     * @return 原始 INFO 字节及解析字段
+     * @throws IOException 无法读取安装包或应用归档格式无效时抛出
+     */
+    public static PackageInfo inspectForStorage(Path file) throws IOException {
+        return inspectPackageInfo(file, true);
+    }
+
+    private static PackageInfo inspectPackageInfo(Path file,
+        boolean verifyPayload) throws IOException {
         PackageInfo info = null;
         boolean payload = false;
         int entries = 0;
@@ -151,9 +174,15 @@ public final class SpkInspector {
                     path.startsWith("..") ||
                     entry.isSymbolicLink() ||
                     entry.isLink()) throw new InvalidSpkException("归档包含不安全路径或链接");
-                if (path.toString().equals("package.tgz") &&
-                    entry.isFile() &&
-                    entry.getSize() > 0) payload = true;
+                if (path.toString().equals("package.tgz")) {
+                    if (payload || !entry.isFile() || entry.getSize() <= 0) {
+                        throw new InvalidSpkException("package.tgz 无效");
+                    }
+                    if (verifyPayload) {
+                        validatePayload(tar);
+                    }
+                    payload = true;
+                }
                 if (path.toString().equals("INFO")) {
                     if (info != null ||
                         !entry.isFile() ||
@@ -167,6 +196,52 @@ public final class SpkInspector {
         if (info == null) throw new InvalidSpkException("缺少 SPK 字段: package");
         if (!payload) throw new InvalidSpkException("缺少 package.tgz");
         return info;
+    }
+
+    private static void validatePayload(TarArchiveInputStream spk) throws IOException {
+        try (BufferedInputStream compressed = new BufferedInputStream(CloseShieldInputStream.wrap(spk));
+            BufferedInputStream payload = new BufferedInputStream(decompressPayload(compressed))) {
+            payload.mark(EMPTY_TAR_RECORD.length);
+            byte[] header = payload.readNBytes(EMPTY_TAR_RECORD.length);
+            if (Arrays.equals(header, EMPTY_TAR_RECORD)) {
+                if (!Arrays.equals(payload.readNBytes(EMPTY_TAR_RECORD.length),
+                        EMPTY_TAR_RECORD)) {
+                    throw new InvalidSpkException("package.tgz 缺少 TAR 结束记录");
+                }
+                payload.transferTo(OutputStream.nullOutputStream());
+                return;
+            }
+            if (header.length != EMPTY_TAR_RECORD.length) {
+                throw new InvalidSpkException("package.tgz 缺少 TAR 文件头");
+            }
+            payload.reset();
+            try (TarArchiveInputStream tar = new TarArchiveInputStream(payload)) {
+                TarArchiveEntry entry;
+                while ((entry = tar.getNextEntry()) != null) {
+                    if (!entry.isCheckSumOK()) {
+                        throw new InvalidSpkException("package.tgz 包含无效的 TAR 文件头");
+                    }
+                }
+                // TAR 结束后继续读取，校验 gzip 或 XZ 的压缩尾部。
+                payload.transferTo(OutputStream.nullOutputStream());
+            }
+        }
+    }
+
+    private static InputStream decompressPayload(BufferedInputStream compressed) throws IOException {
+        compressed.mark(6);
+        byte[] signature = compressed.readNBytes(6);
+        compressed.reset();
+        if (XZCompressorInputStream.matches(signature, signature.length)) {
+            return XZCompressorInputStream.builder()
+                .setInputStream(compressed)
+                .setDecompressConcatenated(true)
+                .get();
+        }
+        return GzipCompressorInputStream.builder()
+            .setInputStream(compressed)
+            .setDecompressConcatenated(true)
+            .get();
     }
 
     /**

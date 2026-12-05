@@ -300,7 +300,7 @@ public class PackageStoreImpl implements PackageStore {
         String expectedVersion) throws IOException, NoSuchAlgorithmException {
         SpkInspector.PackageInfo metadata;
         try {
-            metadata = SpkInspector.inspectPackageInfo(temp);
+            metadata = SpkInspector.inspectForStorage(temp);
         } catch (IOException exception) {
             throw new ArtifactException(ArtifactErrorCode.SPK_READ_FAILED,
                 exception);

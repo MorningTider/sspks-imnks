@@ -76,6 +76,7 @@ import jakarta.servlet.http.Cookie;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -85,6 +86,7 @@ import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -102,6 +104,7 @@ import javax.imageio.ImageIO;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -1390,6 +1393,46 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.deliveries.length()").value(0))
             .andExpect(jsonPath("$.data.destination").doesNotExist())
             .andExpect(jsonPath("$.data.token").doesNotExist());
+    }
+
+    @Test
+    void validatesCompressedPayloadBeforeAnUploadBecomesADraft() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String info = """
+        package="payload-validation"
+        version="1.0-1"
+        arch="geminilake"
+        """;
+        byte[] validGzip = packagePayload(false);
+        List<byte[]> invalidPayloads = List.of(new byte[] { 0 },
+            Arrays.copyOf(validGzip, validGzip.length - 4));
+        for (byte[] invalid : invalidPayloads) {
+            mvc.perform(multipart("/api/admin/packages")
+                    .file(new MockMultipartFile("file",
+                            "package.spk",
+                            "application/octet-stream",
+                            spkWithPayload(info, null, invalid)))
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0010001"));
+        }
+        mvc.perform(get("/api/admin/packages").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[?(@.package_id == 'payload-validation')]").isEmpty());
+        mvc.perform(multipart("/api/admin/packages")
+                .file(new MockMultipartFile("file",
+                        "package.spk",
+                        "application/octet-stream",
+                        spkWithPayload(info, null, packagePayload(true))))
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.package_id").value("payload-validation"))
+            .andExpect(jsonPath("$.data.state").value("DRAFT"));
     }
 
     @Test
@@ -4902,16 +4945,33 @@ class DsmPublishingFlowTest {
 
     private byte[] spkWithInfo(String info,
         String resource) throws IOException {
+        return spkWithPayload(info, resource, packagePayload(false));
+    }
+
+    private byte[] spkWithPayload(String info,
+        String resource,
+        byte[] payload) throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(output)) {
             entry(tar, "INFO", info.getBytes(StandardCharsets.UTF_8));
             entry(tar, "PACKAGE_ICON.PNG", ICON);
-            entry(tar, "package.tgz", new byte[] { 0 });
+            entry(tar, "package.tgz", payload);
             if (resource != null) {
                 entry(tar,
                     "./conf/resource",
                     resource.getBytes(StandardCharsets.UTF_8));
             }
+        }
+        return output.toByteArray();
+    }
+
+    private byte[] packagePayload(boolean xz) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (OutputStream compressed = xz
+                ? new XZCompressorOutputStream(output)
+                : new GZIPOutputStream(output);
+            TarArchiveOutputStream tar = new TarArchiveOutputStream(compressed)) {
+            entry(tar, "VERSION", "1.0-1\n".getBytes(StandardCharsets.UTF_8));
         }
         return output.toByteArray();
     }
