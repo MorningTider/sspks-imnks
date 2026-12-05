@@ -195,6 +195,7 @@ public class PythonBuildExecutor implements BuildExecutor {
                             claim.pipeline(),
                             claim.packageVersion(),
                             claim.packageIcon(),
+                            claim.nativePackageRequired(),
                             access));
                 }
                 if (!helper.waitFor(19, TimeUnit.MINUTES)) {
@@ -329,6 +330,7 @@ public class PythonBuildExecutor implements BuildExecutor {
         BuildPipelineDto pipeline,
         String packageVersion,
         String packageIcon,
+        boolean nativePackageRequired,
         GitRepositoryAccessDto access) {}
 
     private record ToolReport(String recipeSha256,

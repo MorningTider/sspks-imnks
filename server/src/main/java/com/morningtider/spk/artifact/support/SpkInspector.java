@@ -1,5 +1,6 @@
 package com.morningtider.spk.artifact.support;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import java.io.IOException;
@@ -27,7 +28,9 @@ public final class SpkInspector {
     private static final long PNG_SIGNATURE = 0x89504e470d0a1a0aL;
     private static final int PNG_IHDR = 0x49484452;
     private static final int MAX_ICON_BYTES = 256 * 1024;
-    private static final JsonMapper RESOURCE_JSON = new JsonMapper();
+    private static final JsonMapper RESOURCE_JSON = JsonMapper.builder()
+        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+        .build();
 
     /**
      * 检查套件根目录中的 DSM 资源声明是否请求 Docker 项目。
@@ -37,6 +40,8 @@ public final class SpkInspector {
      * @throws IOException 无法读取归档或 DSM 资源时抛出
      */
     public static boolean hasDockerResource(Path file) throws IOException {
+        boolean found = false;
+        boolean hasDockerProject = false;
         try (TarArchiveInputStream tar = new TarArchiveInputStream(Files.newInputStream(file))) {
             for (TarArchiveEntry entry;
                 (entry = tar.getNextEntry()) != null;
@@ -48,7 +53,8 @@ public final class SpkInspector {
                         .equals("conf/resource")) {
                     continue;
                 }
-                if (!entry.isFile() ||
+                if (found ||
+                    !entry.isFile() ||
                     entry.getSize() <= 0 ||
                     entry.getSize() > 65536) {
                     throw new InvalidSpkException("DSM 资源声明无效");
@@ -57,12 +63,11 @@ public final class SpkInspector {
                 if (resource == null || !resource.isObject()) {
                     throw new InvalidSpkException("DSM 资源声明无效");
                 }
-                if (resource.has("docker-project")) {
-                    return true;
-                }
+                found = true;
+                hasDockerProject = resource.has("docker-project");
             }
         }
-        return false;
+        return hasDockerProject;
     }
 
     /**

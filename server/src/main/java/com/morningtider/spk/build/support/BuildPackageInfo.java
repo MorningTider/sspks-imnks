@@ -17,8 +17,8 @@ import java.util.regex.Pattern;
  */
 public final class BuildPackageInfo {
 
-    private static final Pattern CONTAINER_DEPENDENCY = Pattern.compile("\\b(?:ContainerManager|Docker)\\b",
-        Pattern.CASE_INSENSITIVE);
+    private static final Pattern CONTAINER_DEPENDENCY = Pattern.compile("^[ \\t]*install_dep_packages[ \\t]*=[^\\r\\n]*\\b(?:ContainerManager|Docker)\\b",
+        Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
     private static final Pattern VERSION_LINE = Pattern.compile("^[ \\t]*version[ \\t]*=.*$",
         Pattern.MULTILINE | Pattern.UNIX_LINES);
 
@@ -70,10 +70,10 @@ public final class BuildPackageInfo {
     /**
      * 检查原生套件是否声明了容器运行时依赖。
      *
-     * @param info 从 SPK INFO 解析的字段
+     * @param info SPK 的 INFO 原文
      */
-    public static void requireNativeDependencies(Map<String, String> info) {
-        if (CONTAINER_DEPENDENCY.matcher(info.getOrDefault("install_dep_packages", "")).find()) {
+    public static void requireNativeDependencies(String info) {
+        if (CONTAINER_DEPENDENCY.matcher(info).find()) {
             throw new BuildException(BuildErrorCode.BUILD_NATIVE_CONTAINER_DEPENDENCY);
         }
     }

@@ -34,6 +34,7 @@ import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.impl.HttpsGitVersionLookup;
 import jakarta.annotation.Resource;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -367,7 +368,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 : BuildPipelineDto.from(pipeline,
                       pipelineMapper.findStages(pipeline.id())),
             pipeline == null ? null : task.getPackageVersion(),
-            pipeline == null ? null : pipeline.packageIcon());
+            pipeline == null ? null : pipeline.packageIcon(),
+            requiresNativePackage(task.getProjectId(), pipeline));
     }
 
     @Override
@@ -529,20 +531,30 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         try (PreparedSpk prepared = file == null
                 ? null
                 : packageStore.prepare(file, effectiveVersion(task))) {
-            if (prepared != null && task.getPipelineRevisionId() != null) {
-                BuildPipelineDo revision = pipelineMapper.findTaskRevision(id);
-                if (revision == null) {
+            if (prepared != null) {
+                BuildPipelineDo revision =
+                    task.getPipelineRevisionId() == null
+                        ? null
+                        : pipelineMapper.findTaskRevision(id);
+                if (task.getPipelineRevisionId() != null && revision == null) {
                     throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
                 }
-                if (!BuildPackageInfo.matchesApprovedInfo(prepared.infoContent(),
+                if (revision != null &&
+                    !BuildPackageInfo.matchesApprovedInfo(prepared.infoContent(),
                         revision.packageInfo(),
                         task.getPackageVersion())) {
                     throw new ArtifactException(ArtifactErrorCode.SPK_BUILD_INFO_MISMATCH);
                 }
-                if (!"compose".equals(revision.template())) {
-                    BuildPackageInfo.requireNativeDependencies(prepared.info());
-                    if (SpkInspector.hasDockerResource(prepared.file())) {
-                        throw new BuildException(BuildErrorCode.BUILD_NATIVE_CONTAINER_DEPENDENCY);
+                if (requiresNativePackage(task.getProjectId(), revision)) {
+                    BuildPackageInfo.requireNativeDependencies(new String(prepared.infoContent(),
+                            StandardCharsets.UTF_8));
+                    try {
+                        if (SpkInspector.hasDockerResource(prepared.file())) {
+                            throw new BuildException(BuildErrorCode.BUILD_NATIVE_CONTAINER_DEPENDENCY);
+                        }
+                    } catch (IOException exception) {
+                        throw new ArtifactException(ArtifactErrorCode.SPK_READ_FAILED,
+                            exception);
                     }
                 }
             }
@@ -757,6 +769,13 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 .anyMatch(version::equals)) {
             throw new BuildException(BuildErrorCode.BUILD_PACKAGE_VERSION_BUSY);
         }
+    }
+
+    private boolean requiresNativePackage(String projectId,
+        BuildPipelineDo revision) {
+        return revision == null
+            ? !"CONTAINER_ALLOWED".equals(projects.deploymentPolicy(projectId))
+            : !"compose".equals(revision.template());
     }
 
     private String effectiveVersion(BuildTaskDo task) {

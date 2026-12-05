@@ -137,6 +137,7 @@ class RepositorySpkValidationTest(unittest.TestCase):
             "commitSha": "a" * 40,
             "image": "example/spk:fixture",
         }
+        cases.update({"docker dependency": valid, "docker project": valid, "permitted docker project": valid})
         for case, content in cases.items():
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                 workspace = Path(directory)
@@ -145,18 +146,24 @@ class RepositorySpkValidationTest(unittest.TestCase):
                     if command[0] == "git":
                         return
                     with tarfile.open(command[4], "w") as archive:
-                        write_entry(archive, "./INFO", b'package="Example"\n')
+                        info = b'package="Example"\n'
+                        if case == "docker dependency":
+                            info += b'install_dep_packages=ContainerManager\ninstall_dep_packages="python312"\n'
+                        write_entry(archive, "./INFO", info)
                         write_entry(archive, "./package.tgz", content)
+                        if case in {"docker project", "permitted docker project"}:
+                            write_entry(archive, "./conf/resource", b'{"docker-project":{"projects":[]}}')
                     Path(command[5]).write_text("b" * 64)
 
                 with patch.object(worker.subprocess, "run"), patch.object(
                     worker, "run_build_command", complete_build
                 ):
                     artifact, result = worker.execute_attempt(
-                        workspace, task, None, None, lambda: None, 0
+                        workspace, task, None, None, lambda: None, 0,
+                        native_package_required=case != "permitted docker project",
                     )
                 stages = [step.split(":")[0] for step in result["phaseTrace"]]
-                if case == "valid":
+                if case in {"valid", "permitted docker project"}:
                     self.assertEqual(artifact, workspace / "package.spk")
                     self.assertEqual(stages[-3:], [
                         "validate-spk", "read-recipe-digest", "upload-spk",
@@ -217,7 +224,7 @@ class BuildCancellationTest(unittest.TestCase):
 
 class BuildTranscriptTest(unittest.TestCase):
     def test_archive_contains_early_output_omitted_from_preview(self):
-        def build(task, workspace, log_stage, lock_fd, *inputs):
+        def build(task, workspace, log_stage, lock_fd, *inputs, native_package_required=False):
             log_stage("build-spk")
             worker.run_build_command(
                 [sys.executable, "-c", "print('early'); print('x' * 280000); print('last')"],

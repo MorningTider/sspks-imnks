@@ -9,4 +9,5 @@ public record BuildClaimVo(BuildTaskVo task,
     BuildPipelineVo pipeline,
     String packageVersion,
     boolean heartbeat,
-    String packageIcon) {}
+    String packageIcon,
+    boolean nativePackageRequired) {}

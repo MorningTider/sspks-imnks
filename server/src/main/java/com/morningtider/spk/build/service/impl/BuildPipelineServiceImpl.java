@@ -116,7 +116,8 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         validateDeployment(projectId,
             template,
             artifactPath,
-            validateMetadata(packageInfo, request.serviceScript()));
+            packageInfo,
+            request.serviceScript());
         validateUpgradeScript(request.preUpgrade());
         validateUpgradeScript(request.postUpgrade());
         BuildPipelineDo revision = new BuildPipelineDo(UUID.randomUUID().toString(),
@@ -168,7 +169,8 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         validateDeployment(projectId,
             revision.template(),
             revision.artifactPath(),
-            validateMetadata(revision.packageInfo(), revision.serviceScript()));
+            revision.packageInfo(),
+            revision.serviceScript());
         validateUpgradeScript(revision.preUpgrade());
         validateUpgradeScript(revision.postUpgrade());
         List<BuildPipelineStageDto> steps = mapper.findStages(id);
@@ -320,9 +322,11 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     private void validateDeployment(String project,
         String template,
         String artifact,
-        Map<String, String> info) {
+        String packageInfo,
+        String serviceScript) {
+        Map<String, String> info = validateMetadata(packageInfo, serviceScript);
         if (!"compose".equals(template)) {
-            BuildPackageInfo.requireNativeDependencies(info);
+            BuildPackageInfo.requireNativeDependencies(packageInfo);
             return;
         }
         if (!"CONTAINER_ALLOWED".equals(projects.deploymentPolicy(project)) ||

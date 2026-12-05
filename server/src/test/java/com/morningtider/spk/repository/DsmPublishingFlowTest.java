@@ -2220,6 +2220,7 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.task.packageVersion").value(version))
             .andExpect(jsonPath("$.data.packageVersion").isEmpty())
             .andExpect(jsonPath("$.data.pipeline").isEmpty())
+            .andExpect(jsonPath("$.data.nativePackageRequired").value(true))
             .andReturn();
         String lease = JsonPath.read(claimed.getResponse().getContentAsString(),
             "$.data.leaseId");
@@ -2233,6 +2234,41 @@ class DsmPublishingFlowTest {
                 .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0010015"));
+        String nativeInfo = """
+        package="repository-version-fixture"
+        version="%s"
+        arch="geminilake"
+        """.formatted(version);
+        byte[] dependencyPackage = spkWithInfo(nativeInfo +
+                """
+                install_dep_packages=ContainerManager
+                install_dep_packages="python312"
+                """);
+        byte[] resourcePackage = spkWithInfo(nativeInfo,
+            "{\"docker-project\":{\"projects\":[]}}");
+        for (byte[] artifact : List.of(dependencyPackage, resourcePackage)) {
+            mvc.perform(multipart(finish)
+                    .file(new MockMultipartFile("file",
+                            "container.spk",
+                            "application/octet-stream",
+                            artifact))
+                    .param("leaseId", lease)
+                    .with(httpBasic("spk-worker", workerPassword)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0040020"));
+        }
+        mvc.perform(multipart(finish)
+                .file(new MockMultipartFile("file",
+                        "bad-resource.spk",
+                        "application/octet-stream",
+                        spkWithInfo(nativeInfo, "{} {}")))
+                .param("leaseId", lease)
+                .with(httpBasic("spk-worker", workerPassword)))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0010001"));
+        assertNull(jdbcTemplate.queryForObject("SELECT artifact_id FROM spk_build_tasks WHERE id = ?",
+                String.class,
+                id));
         mvc.perform(multipart(finish)
                 .file(new MockMultipartFile("file",
                         "fixture.spk",
@@ -4745,11 +4781,21 @@ class DsmPublishingFlowTest {
     }
 
     private byte[] spkWithInfo(String info) throws IOException {
+        return spkWithInfo(info, null);
+    }
+
+    private byte[] spkWithInfo(String info,
+        String resource) throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try (TarArchiveOutputStream tar = new TarArchiveOutputStream(output)) {
             entry(tar, "INFO", info.getBytes(StandardCharsets.UTF_8));
             entry(tar, "PACKAGE_ICON.PNG", ICON);
             entry(tar, "package.tgz", new byte[] { 0 });
+            if (resource != null) {
+                entry(tar,
+                    "./conf/resource",
+                    resource.getBytes(StandardCharsets.UTF_8));
+            }
         }
         return output.toByteArray();
     }

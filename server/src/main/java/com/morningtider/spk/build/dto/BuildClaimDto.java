@@ -8,4 +8,5 @@ public record BuildClaimDto(BuildTaskDto task,
     long leaseUntil,
     BuildPipelineDto pipeline,
     String packageVersion,
-    String packageIcon) {}
+    String packageIcon,
+    boolean nativePackageRequired) {}

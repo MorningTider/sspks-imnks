@@ -66,7 +66,7 @@ public enum BuildErrorCode implements ServiceCode {
         "Compose 流水线要求项目允许容器运行、提供 Compose 文件，并声明 ContainerManager>=1432 依赖"),
     BUILD_NATIVE_CONTAINER_DEPENDENCY("0040020",
         HttpStatus.BAD_REQUEST,
-        "原生 SPK 的 INFO 不可依赖 Docker 或 Container Manager"),
+        "原生 SPK 不可声明 Docker 或 Container Manager 依赖或 Docker 项目资源"),
     BUILD_APPLICATION_VERSION_INVALID("0040021",
         HttpStatus.BAD_REQUEST,
         "应用版本须为 1 至 128 个字母、数字或版本分隔符"),

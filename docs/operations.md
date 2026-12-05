@@ -252,6 +252,8 @@ BindReadOnlyPaths=/run/user/1234
 
 托管模板的 Worker 需要支持 `tarfile.data_filter` 的 Python，例如 Debian 13 的 Python 3.13。执行器安装 Pillow 后可领取 v6 至 v8 流水线，包括项目图标、项目测试和固定依赖归档。Debian 可安装 `python3-pil`。缺少 Pillow 时，执行器只领取 v5 及以前的修订。Worker 先在断网容器产出应用归档，再在独立的组包阶段安全展开归档并使用已审批的 DSM 元数据组装 SPK。阶段时间线分别记录构建、组包和静态校验。原有仓库脚本仍可直接生成 SPK。
 
+仓库脚本出包也受项目部署策略约束。「原生优先」和「仅原生」下，INFO 的 Docker 或 Container Manager 依赖及 DSM 的 `docker-project` 资源都会使校验失败。升级时一并更新 Java 服务和构建执行脚本。旧执行脚本仍可领任务，Java 服务会在入库时拒绝不符合策略的产物。
+
 在「构建记录 → 阶段时间线」可以展开单个阶段的输出。状态和耗时按尝试保存，历史记录缺少结束时间时显示为空。HTTP 上传阶段的耗时当前无独立计时。每次尝试的输出预览最多 256 KiB，超出时各阶段保留输出尾部。下载归档收集执行端收到的构建输出，按阶段标识，单次保留上限为解压后 8 MiB；达到上限时归档写入明确的省略标记，完整命令输出仍可在服务器 journal 的保留期内查询。收到取消请求并正常停止的任务可下载中断前输出。Worker 进程被强制终止或无法回传时，可在服务器 journal 中查询已产生的日志。带凭证或通过代理的 Git 拉取仅记录阶段和失败摘要。
 
 通过 systemd 发布包安装 Worker，或将 [worker/](../worker/) 的构建脚本和图标安装到 `/opt/sspks-platform/`。安装 `deploy/sspks-build-worker.service` 及同名 timer。使用专用 `sspks-worker` 系统账号运行。把与后端一致的 Worker 密码写入 root 专有的 `/etc/sspks-worker-password`（0600），再在 `/etc/sspks-worker.env` 配置 `DOCKER_HOST=unix:///run/user/<实际 UID>/docker.sock` 和 `XDG_RUNTIME_DIR=/run/user/<实际 UID>`。准备所需固定镜像后启用 timer。Worker 在领取前检查运行账号、构建脚本和 Docker 服务，Docker 不可用时任务继续排队。每次运行仅领取一个任务，直接从公开 GitHub 获取固定提交，将生成的 SPK 回传为草稿产物。

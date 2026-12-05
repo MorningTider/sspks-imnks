@@ -265,7 +265,16 @@ def validate_spk(artifact, metadata=None, native=False):
                 raise ValueError(f"Invalid SPK entry: {name}")
             entries_by_name[name] = entries[0]
         if metadata is not None:
-            validate_managed_metadata(package, entries_by_name, metadata, native)
+            validate_managed_metadata(package, entries_by_name, metadata)
+        if native:
+            info = entries_by_name["INFO"]
+            if info.size > 65536:
+                raise ValueError("Invalid SPK entry: INFO")
+            require_native_dependencies(package.extractfile(info).read().decode("utf-8"))
+            resources = [entry for entry in package.getmembers()
+                         if posixpath.normpath(entry.name) == "conf/resource"]
+            if resources:
+                validate_native_resource(package, resources)
         with gzip.GzipFile(fileobj=package.extractfile(entries_by_name["package.tgz"])) as compressed:
             with tarfile.open(fileobj=compressed, mode="r|") as payload:
                 contains_file = False
@@ -277,16 +286,29 @@ def validate_spk(artifact, metadata=None, native=False):
                 pass  # Check the gzip trailer even when the tar end marker was already reached.
 
 
-def validate_managed_metadata(package, entries, metadata, native):
+def require_native_dependencies(info):
+    if re.search(r"(?im)^[ \t]*install_dep_packages[ \t]*=[^\r\n]*\b(?:Docker|ContainerManager)\b", info):
+        raise ValueError("A native SPK cannot depend on Docker or Container Manager")
+
+
+def validate_native_resource(package, resources):
+    resource = resources[0]
+    if len(resources) != 1 or not resource.isfile() or not 0 < resource.size <= 65536:
+        raise ValueError("Invalid DSM resource declaration")
+    declaration = json.load(package.extractfile(resource))
+    if not isinstance(declaration, dict):
+        raise ValueError("Invalid DSM resource declaration")
+    if "docker-project" in declaration:
+        raise ValueError("A native SPK cannot declare a Docker project")
+
+
+def validate_managed_metadata(package, entries, metadata):
     """Verify that platform-managed entries match the approved revision."""
     if package.extractfile(entries["INFO"]).read() != (metadata / "INFO").read_bytes():
         raise ValueError("SPK INFO differs from the approved package metadata")
     resource = metadata / "conf" / "resource"
     if resource.is_file() and package.extractfile("conf/resource").read() != resource.read_bytes():
         raise ValueError("SPK resource differs from the configured DSM resource")
-    if native and "conf/resource" in package.getnames():
-        if "docker-project" in json.load(package.extractfile("conf/resource")):
-            raise ValueError("A native SPK cannot declare a Docker project")
     for name, _ in PACKAGE_ICONS:
         icon = metadata / name
         if icon.is_file() and package.extractfile(name).read() != icon.read_bytes():
@@ -604,7 +626,8 @@ def request(password, route, fields=(), timeout=90):
     return result["data"]
 
 
-def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=None, access=None, package_icon=None):
+def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=None, access=None,
+          package_icon=None, *, native_package_required=False):
     """Fetch the exact source snapshot and produce the SPK."""
     repository = task["repository"]
     commit = task["commitSha"]
@@ -722,9 +745,8 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         scripts = metadata / "scripts"
         scripts.mkdir(parents=True)
         info = pipeline["packageInfo"]
-        if pipeline["template"] != "compose" and re.search(
-                r"(?im)^[ \t]*install_dep_packages[ \t]*=[^\r\n]*\b(?:Docker|ContainerManager)\b", info):
-            raise ValueError("A native SPK cannot depend on Docker or Container Manager")
+        if pipeline["template"] != "compose":
+            require_native_dependencies(info)
         if package_version is not None:
             if not re.fullmatch(r"[0-9]+(?:[._-][0-9]+)+", package_version):
                 raise ValueError("Invalid SPK version in build task")
@@ -786,7 +808,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd)
         return artifact, None
     log_stage("validate-spk")
-    validate_spk(artifact)
+    validate_spk(artifact, native=native_package_required)
     log_stage("read-recipe-digest")
     return artifact, recipe_digest.read_text().strip()
 
@@ -1270,13 +1292,13 @@ def image_evidence(workspace):
 
 
 def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon=None,
-                    report_phase=None):
+                    report_phase=None, *, native_package_required=False):
     """Archive this execution for either the local executor or HTTP worker."""
     with gzip.open(workspace / ARCHIVE_LOG_NAME, "wb", compresslevel=3) as stream:
         token = BUILD_TRANSCRIPT.set(BuildTranscript(stream))
         try:
             return build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
-                                 report_phase)
+                                 report_phase, native_package_required)
         except BuildLeaseRevoked:
             record_build_output(b"\n[Build execution stopped after its lease was revoked.]\n")
             raise
@@ -1284,7 +1306,8 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
             BUILD_TRANSCRIPT.reset(token)
 
 
-def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon, report_phase):
+def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
+                  report_phase, native_package_required):
     started = time.monotonic_ns()
     phases = []
 
@@ -1304,7 +1327,8 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
     try:
         log_stage("fetch-source")
         access = fetch_access()
-        artifact, digest = build(task, workspace, log_stage, lock_fd, pipeline, package_version, access, package_icon)
+        artifact, digest = build(task, workspace, log_stage, lock_fd, pipeline, package_version, access,
+                                 package_icon, native_package_required=native_package_required)
     except (OSError, EOFError, ValueError, tarfile.TarError, zlib.error, subprocess.SubprocessError,
             WorkerApiError) as error:
         stage = phases[-1].split(":")[0]
@@ -1346,6 +1370,7 @@ def run_local(exchange, workspace, lock_fd):
         artifact, result = execute_attempt(
             workspace, spec["task"], spec.get("pipeline"), spec.get("packageVersion"),
             lambda: spec.get("access"), lock_fd, spec.get("packageIcon"), report_phase,
+            native_package_required=spec.get("nativePackageRequired", False),
         )
     except BuildLeaseRevoked:
         remove_scoped_containers(workspace.parent.name.removeprefix("sspks-worker-"))
@@ -1370,7 +1395,7 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
     artifact, result = execute_attempt(
         workspace, task, claim.get("pipeline"), claim.get("packageVersion"),
         lambda: request(password, f"/{task['id']}/git-access", fields), lock_fd, claim.get("packageIcon"),
-        report_phase,
+        report_phase, native_package_required=claim.get("nativePackageRequired", False),
     )
     phase_trace = result.pop("phaseTrace")
     for phase in phase_trace:
