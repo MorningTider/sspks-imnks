@@ -7,6 +7,7 @@ import com.morningtider.spk.artifact.vo.SpkArtifactPageVo;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.artifact.vo.SpkCompatibilityVo;
 import com.morningtider.spk.artifact.vo.SpkDownloadStatisticsVo;
+import com.morningtider.spk.artifact.vo.SpkDsmPresentationVo;
 import com.morningtider.spk.artifact.vo.SpkPublicationEventVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
@@ -125,6 +126,17 @@ public class SpkArtifactAdminController {
                 info.excludedArchitectures(),
                 info.maintainer(),
                 info.description()));
+    }
+
+    /**
+     * 读取已入库并通过摘要校验的 SPK 套件中心声明。
+     *
+     * @param id 安装包标识
+     * @return DSM 展示字段、打开入口和依赖声明
+     */
+    @GetMapping("/{id}/dsm-presentation")
+    public Result<SpkDsmPresentationVo> dsmPresentation(@PathVariable String id) {
+        return ResultUtils.success(SpkDsmPresentationVo.from(packages.dsmPresentation(id)));
     }
 
     /**

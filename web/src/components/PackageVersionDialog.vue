@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import {
     getAdminArtifact,
     getAdminPackageVersions,
@@ -19,6 +19,30 @@ const busy = ref(false);
 const packageVersions = ref([]);
 const categoryInput = ref("");
 const offeredVersion = ref(null);
+const dsmPresentation = ref(null);
+const dsmPresentationBusy = ref(false);
+const dsmPresentationError = ref("");
+const dsmPresentationFacts = computed(() => {
+    const presentation = dsmPresentation.value;
+    if (!presentation) return [];
+    return [
+        ["简体中文简介", presentation.chineseDescription],
+        ["默认简介", presentation.description],
+        ["开发者", presentation.maintainer],
+        ["开发者主页", presentation.maintainerUrl],
+        ["发布人员", presentation.distributor],
+        ["发布人员主页", presentation.distributorUrl],
+        ["从属套件（INFO）", presentation.dependencies || "未声明"],
+        ["打开入口协议", presentation.adminProtocol],
+        ["打开入口端口", presentation.adminPort],
+        ["打开入口路径", presentation.adminUrl],
+        ["DSM 应用标识", presentation.dsmAppName],
+        [
+            "容器运行声明",
+            presentation.containerRuntimeDeclared ? "已声明" : "未声明",
+        ],
+    ].filter(([, value]) => value);
+});
 
 async function run(work) {
     if (busy.value) return;
@@ -66,6 +90,8 @@ async function loadHistory(item) {
         ]);
     packageVersions.value = versions ?? [];
     offeredVersion.value = null;
+    dsmPresentation.value = null;
+    dsmPresentationError.value = "";
     categoryInput.value = item.category ?? "";
     history.value = {
         id: item.id,
@@ -81,6 +107,27 @@ async function loadHistory(item) {
         compatibility,
         builds: builds ?? [],
     };
+}
+
+function inspectDsmPresentation() {
+    const id = history.value.id;
+    return run(async () => {
+        dsmPresentation.value = null;
+        dsmPresentationError.value = "";
+        dsmPresentationBusy.value = true;
+        try {
+            dsmPresentation.value = await request(
+                "/api/admin/packages/" +
+                    encodeURIComponent(id) +
+                    "/dsm-presentation",
+            );
+        } catch (failure) {
+            dsmPresentationError.value =
+                failure instanceof Error ? failure.message : "读取套件声明失败";
+        } finally {
+            dsmPresentationBusy.value = false;
+        }
+    });
 }
 
 function saveCategory() {
@@ -390,6 +437,41 @@ function approveHistory() {
                 </dl>
             </section>
             <p v-else>无法读取 DSM 兼容声明。</p>
+            <section
+                class="version-section"
+                aria-labelledby="dsm-presentation-heading"
+            >
+                <div class="version-activity">
+                    <h3 id="dsm-presentation-heading">SPK 套件中心声明</h3>
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="busy"
+                        @click="inspectDsmPresentation"
+                    >
+                        {{
+                            dsmPresentationBusy
+                                ? "正在校验…"
+                                : "校验并读取安装包"
+                        }}
+                    </button>
+                </div>
+                <p v-if="dsmPresentationError" class="error" role="alert">
+                    {{ dsmPresentationError }}
+                </p>
+                <dl
+                    v-if="dsmPresentation"
+                    class="version-facts dsm-presentation-facts"
+                >
+                    <template
+                        v-for="[label, value] in dsmPresentationFacts"
+                        :key="label"
+                    >
+                        <dt>{{ label }}</dt>
+                        <dd>{{ value }}</dd>
+                    </template>
+                </dl>
+            </section>
             <RuntimeChecksPanel
                 :key="history.id"
                 :artifact-id="history.id"

@@ -19,8 +19,6 @@ import java.util.regex.Pattern;
  */
 public final class BuildPackageInfo {
 
-    private static final Pattern CONTAINER_DEPENDENCY = Pattern.compile("^[ \\t]*install_dep_packages[ \\t]*=[^\\r\\n]*\\b(?:ContainerManager|Docker)\\b",
-        Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
     private static final Pattern VERSION_LINE = Pattern.compile("^[ \\t]*version[ \\t]*=.*$",
         Pattern.MULTILINE | Pattern.UNIX_LINES);
     private static final Pattern DSM_DEPENDENCY = Pattern.compile("[A-Za-z0-9_.-]{1,128}(?:(?:<=|>=|[=<>])[0-9]+(?:[.-][0-9]+)*)?");
@@ -117,7 +115,7 @@ public final class BuildPackageInfo {
      * @param info SPK 的 INFO 原文
      */
     public static void requireNativeDependencies(String info) {
-        if (CONTAINER_DEPENDENCY.matcher(info).find()) {
+        if (SpkInspector.hasContainerInfoDependency(info)) {
             throw new BuildException(BuildErrorCode.BUILD_NATIVE_CONTAINER_DEPENDENCY);
         }
     }

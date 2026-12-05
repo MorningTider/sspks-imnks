@@ -5199,6 +5199,77 @@ class DsmPublishingFlowTest {
         }
     }
 
+    @Test
+    void verifiesStoredDsmPresentationAndRecognizesRuntimeDeclarations() throws Exception {
+        MockHttpSession session = login();
+        String info = """
+        package="DsmPresentationAcceptance"
+        version="1.0-1"
+        arch="geminilake"
+        description="Movie library"
+        description_chs="媒体库"
+        maintainer="Upstream"
+        maintainer_url="https://example.org/source"
+        distributor="Packager"
+        distributor_url="https://example.net/packages"
+        install_dep_packages="ffmpeg8"
+        adminprotocol="http"
+        adminport="30056"
+        adminurl="login"
+        """;
+        SpkArtifactDto nativePackage = packageStore.upload(new MockMultipartFile("file", spkWithInfo(info)));
+        String path =
+            "/api/admin/packages/" +
+            nativePackage.getId() +
+            "/dsm-presentation";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.description").value("Movie library"))
+            .andExpect(jsonPath("$.data.chineseDescription").value("媒体库"))
+            .andExpect(jsonPath("$.data.maintainer").value("Upstream"))
+            .andExpect(jsonPath("$.data.maintainerUrl").value("https://example.org/source"))
+            .andExpect(jsonPath("$.data.distributor").value("Packager"))
+            .andExpect(jsonPath("$.data.distributorUrl").value("https://example.net/packages"))
+            .andExpect(jsonPath("$.data.dependencies").value("ffmpeg8"))
+            .andExpect(jsonPath("$.data.adminProtocol").value("http"))
+            .andExpect(jsonPath("$.data.adminPort").value("30056"))
+            .andExpect(jsonPath("$.data.adminUrl").value("login"))
+            .andExpect(jsonPath("$.data.containerRuntimeDeclared").value(false));
+
+        List<byte[]> containerPackages = List.of(spkWithInfo(info
+                    .replace("1.0-1", "1.0-2")
+                    .replace("ffmpeg8", "ContainerManager>=1432")),
+            spkWithInfo(info.replace("1.0-1", "1.0-3"),
+                "{\"docker-project\":{}}"),
+            spkWithConfiguration(info.replace("1.0-1", "1.0-4"),
+                Map.of("conf/PKG_DEPS", "[Docker]\nos_min_ver=7.0-40000\n"),
+                packagePayload(false)));
+        for (byte[] file : containerPackages) {
+            SpkArtifactDto containerPackage = packageStore.upload(new MockMultipartFile("file", file));
+            mvc.perform(get("/api/admin/packages/" +
+                        containerPackage.getId() +
+                        "/dsm-presentation").session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.containerRuntimeDeclared").value(true));
+        }
+
+        Path stored = directory
+            .resolve("artifacts")
+            .resolve(nativePackage.getId() + ".spk");
+        byte[] exact = Files.readAllBytes(stored);
+        byte[] changed = exact.clone();
+        changed[512] ^= 1;
+        try {
+            Files.write(stored, changed);
+            mvc.perform(get(path).session(session))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0010014"));
+        } finally {
+            Files.write(stored, exact);
+        }
+    }
+
     private MockHttpSession login() throws Exception {
         Cookie loginToken = csrfCookie();
         MockHttpSession session = (MockHttpSession) mvc

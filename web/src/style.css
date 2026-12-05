@@ -738,6 +738,11 @@ td small {
     margin: 0;
 }
 
+.dsm-presentation-facts {
+    margin-top: 12px;
+    overflow-wrap: anywhere;
+}
+
 .version-publication {
     padding: 10px 12px;
     background: #f3f8f8;

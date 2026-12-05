@@ -4,6 +4,7 @@ import com.morningtider.spk.artifact.dto.PreparedSpk;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkArtifactPageDto;
 import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
+import com.morningtider.spk.artifact.dto.SpkDsmPresentationDto;
 import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.common.component.ServiceException;
@@ -193,6 +194,14 @@ public interface PackageStore {
      * @return 套件兼容信息
      */
     SpkCompatibilityDto compatibility(String id);
+
+    /**
+     * 校验当前安装包摘要并读取 DSM 套件中心的显示和运行声明。
+     *
+     * @param id 安装包记录标识
+     * @return 已校验产物中的声明
+     */
+    SpkDsmPresentationDto dsmPresentation(String id);
 
     /**
      * 设置安装包所属套件的分类。

@@ -5,6 +5,7 @@ import com.morningtider.spk.artifact.dto.PreparedSpk;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkArtifactPageDto;
 import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
+import com.morningtider.spk.artifact.dto.SpkDsmPresentationDto;
 import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
@@ -31,6 +32,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -616,7 +618,10 @@ public class PackageStoreImpl implements PackageStore {
 
     @Override
     public SpkFileVerification verifyFile(String id) {
-        SpkArtifactDto artifact = find(id, false);
+        return verifyAvailableArtifact(find(id, false));
+    }
+
+    private SpkFileVerification verifyAvailableArtifact(SpkArtifactDto artifact) {
         if (List.of("ARCHIVED", "PURGING", "PURGED").contains(artifact.getState())) {
             throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
         }
@@ -753,6 +758,25 @@ public class PackageStoreImpl implements PackageStore {
             throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
         }
         return SpkCompatibilityDto.from(artifact);
+    }
+
+    @Override
+    public SpkDsmPresentationDto dsmPresentation(String id) {
+        SpkArtifactDto artifact = find(id, false);
+        SpkFileVerification verification = verifyAvailableArtifact(artifact);
+        try {
+            SpkInspector.PackageInfo info = SpkInspector.inspectPackageInfo(verification.file());
+            boolean containerConfiguration =
+                SpkInspector.hasContainerConfiguration(verification.file());
+            boolean containerDependency =
+                SpkInspector.hasContainerInfoDependency(new String(info.content(), StandardCharsets.UTF_8));
+            requireVerification(artifact, verification);
+            return SpkDsmPresentationDto.from(info.fields(),
+                containerDependency || containerConfiguration);
+        } catch (IOException exception) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_METADATA_UNAVAILABLE,
+                exception);
+        }
     }
 
     @Override

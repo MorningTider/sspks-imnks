@@ -39,12 +39,24 @@ public final class SpkInspector {
     private static final int MAX_CONFIGURATION_BYTES = 65536;
     private static final String RESOURCE_PATH = "conf/resource";
     private static final String PACKAGE_DEPENDENCIES_PATH = "conf/PKG_DEPS";
+    private static final Pattern CONTAINER_INFO_DEPENDENCY = Pattern.compile("^[ \\t]*install_dep_packages[ \\t]*=[^\\r\\n]*\\b(?:ContainerManager|Docker)\\b",
+        Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
     private static final Pattern CONTAINER_DEPENDENCY_SECTION = Pattern.compile("^[ \\t]*\\[[ \\t]*(?:Docker|ContainerManager)[ \\t]*\\]",
         Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
     private static final byte[] EMPTY_TAR_RECORD = new byte[512];
     private static final JsonMapper RESOURCE_JSON = JsonMapper.builder()
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
         .build();
+
+    /**
+     * 按原始 INFO 检查容器依赖声明，包括重复出现的依赖字段。
+     *
+     * @param info 安装包 INFO 原文
+     * @return 含 Docker 或 Container Manager 套件依赖时返回真
+     */
+    public static boolean hasContainerInfoDependency(String info) {
+        return CONTAINER_INFO_DEPENDENCY.matcher(info).find();
+    }
 
     /**
      * 检查 DSM 资源声明及独立的套件依赖文件是否要求容器运行。
