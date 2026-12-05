@@ -87,6 +87,7 @@
   - Node.js 以 Serve 两个正式 Tag 完成原始 Git 取码、腾讯云 Worker 断网编译和原生出包。两版同产物的隔离套件源下载、Linux 启停和持久文件升级读取通过。DS920+ 实机源安装待验收。 [Serve 验收记录](delivery-plan.md#nodejs-上游原生-spk-验收)
   - Python 以两个 Flask 正式 Tag 从源码构建 Flask 和官方 Flaskr 应用，两版各通过 24 项上游测试。相同 SPK 在隔离源完成完整和分段下载，Linux 升级后从应用和 SQLite 读回首版写入的帖子。DS920+ 实机源安装待验收。 [Flaskr 验收记录](delivery-plan.md#python-上游原生-spk-验收)
   - Maven 以两个 Petclinic REST 正式 Tag 固定源码，经腾讯云隔离工作台审批和本机 Worker 完成断网构建、项目测试及原生出包。两版的完整和分段下载、Linux 启停、HSQLDB 字段扩容与业务记录保留均通过。DS920+ 实机源安装待验收。 [Petclinic REST 验收记录](delivery-plan.md#maven-上游原生-spk-验收)
+  - 三组共六份实际产物已在腾讯云部署版的独立 SQLite 入库为私有草稿。已按原任务摘要复核完整与分段下载，待实机验收时按先首装、后升级的顺序供源。 [实机候选暂存记录](delivery-plan.md#ds920-原生实机候选暂存)
 - [x] 可选 Java 本机构建模式。Java 领取队列任务、维护租约并直接保存阶段、日志和产物。使用临时 SQLite 和真实 linux/amd64 Docker 验证仓库内 SPK 配方与含前置阶段的 npm 流水线，两种产物均入库为草稿。自动测试覆盖执行失败和构建工具不可用时保留排队任务。
 - [x] 自定义前置阶段支持 Shell (Bash) 和 Python 3。旧 SQLite 修订保留 Shell 设置，v2 执行端跳过 Python 修订。本地 Java 调度驱动真实 linux/amd64 容器，验证 Shell 归档交给 Python、Python 归档交给 npm、SPK 草稿入库及包内产物。
 - [x] v4 流水线统一脚本与平台模板步骤，可引用多个前序产物并指定 SPK 打包来源。后端覆盖保存、审批、旧执行端跳过和非法引用拒绝。本地真实 Docker 验证跨步骤归档交接、指定中间产物打包及 SPK 草稿入库。
