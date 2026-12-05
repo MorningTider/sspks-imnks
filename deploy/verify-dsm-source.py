@@ -2,11 +2,20 @@
 """Verify the published package and download responses for a DS920+ source."""
 
 import argparse
+from datetime import datetime
+import gzip
 import hashlib
 import json
 import re
-from urllib.parse import urlencode
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
+
+
+DS920_MODEL = "synology_geminilake_920+"
+NGINX_COMBINED_GET = re.compile(
+    r'\[([^]]+)\] "GET (\S+) HTTP/[^"]+" 200 (\d+) "[^"]*" "([^"]*)"'
+)
 
 
 def select_package(request, package_id, version):
@@ -23,7 +32,7 @@ def select_package(request, package_id, version):
 def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha256=None, channel="stable"):
     """Check both catalog methods, full download integrity and conditional range requests."""
     query = urlencode({
-        "unique": "synology_geminilake_920+",
+        "unique": DS920_MODEL,
         "arch": "geminilake",
         "major": "7",
         "minor": dsm_minor,
@@ -82,6 +91,43 @@ def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha25
             raise ValueError("A stale If-Range validator did not restart the download")
     checks = "MD5, SHA-256, ETag" if expected_sha256 is not None else "MD5, ETag"
     print(f"{package_id} {version}: GET and POST catalogs, {size} bytes, {checks} and conditional downloads verified")
+    return package
+
+
+def verify_download_log(log_files, package, dsm_minor, dsm_build, since, from_version=None):
+    """Find a complete DS920+ package-center download in Nginx combined access logs."""
+    expected_path = urlsplit(package["link"]).path
+    expected_bytes = str(package["size"])
+    mode = "upgrade" if from_version is not None else "install"
+    expected_query = {
+        "unique": [DS920_MODEL],
+        "major": ["7"],
+        "minor": [dsm_minor],
+        "build": [dsm_build],
+        "mode": [mode],
+    }
+    for path in log_files:
+        opener = gzip.open if path.suffix == ".gz" else open
+        with opener(path, "rt", encoding="utf-8", errors="replace") as log:
+            for line in log:
+                match = NGINX_COMBINED_GET.search(line)
+                if match is None:
+                    continue
+                timestamp, request, size, agent = match.groups()
+                if size != expected_bytes or not agent.startswith(DS920_MODEL + " "):
+                    continue
+                uri = urlsplit(request)
+                if uri.path != expected_path:
+                    continue
+                query = parse_qs(uri.query, keep_blank_values=True)
+                if (query.get("pkg_version", [""]) != [from_version or ""]
+                        or any(query.get(key) != value for key, value in expected_query.items())):
+                    continue
+                served_at = datetime.strptime(timestamp, "%d/%b/%Y:%H:%M:%S %z")
+                if served_at >= since:
+                    print(f"DS920+ {mode} download recorded at {served_at.isoformat()}: HTTP 200, {size} bytes")
+                    return
+    raise ValueError(f"No complete DS920+ {mode} download in the supplied logs since {since.isoformat()}")
 
 
 def main():
@@ -94,12 +140,35 @@ def main():
     parser.add_argument("--dsm-build", required=True)
     parser.add_argument("--expected-sha256", help="SHA-256 of the approved SPK artifact")
     parser.add_argument("--channel", choices=["stable", "beta"], default="stable")
+    parser.add_argument("--access-log", action="append", type=Path, metavar="FILE",
+                        help="Nginx combined access log, with .gz support; repeat for rotated logs")
+    parser.add_argument("--since", help="Start of the DSM test in ISO 8601 with a time zone")
+    parser.add_argument("--from-version", help="Installed SPK version before an online upgrade")
     args = parser.parse_args()
+    since = None
+    if args.access_log:
+        try:
+            start = args.since or ""
+            if start.endswith("Z"):
+                start = start[:-1] + "+00:00"
+            since = datetime.fromisoformat(start)
+            if since.utcoffset() is None:
+                raise ValueError
+        except ValueError:
+            parser.error("--access-log requires --since with a time zone, e.g. 2026-12-06T09:00:00+08:00")
+    elif args.since is not None or args.from_version is not None:
+        parser.error("--since and --from-version apply only with --access-log")
     if args.expected_sha256 is not None and not re.fullmatch("[0-9a-fA-F]{64}", args.expected_sha256):
         parser.error("--expected-sha256 must contain 64 hexadecimal characters")
-    verify(args.repository, args.package, args.version, args.dsm_minor, args.dsm_build,
-           args.expected_sha256.lower() if args.expected_sha256 is not None else None,
-           channel=args.channel)
+    try:
+        package = verify(args.repository, args.package, args.version, args.dsm_minor, args.dsm_build,
+                         args.expected_sha256.lower() if args.expected_sha256 is not None else None,
+                         channel=args.channel)
+        if args.access_log:
+            verify_download_log(args.access_log, package, args.dsm_minor, args.dsm_build,
+                                since, from_version=args.from_version)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{error}\n")
 
 
 if __name__ == "__main__":
