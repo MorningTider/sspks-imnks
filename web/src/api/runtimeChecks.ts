@@ -3,7 +3,7 @@ import { request } from "./request";
 export interface RuntimeCheck {
     sha256: string;
     firmware: string;
-    result: "PASSED" | "FAILED";
+    result: "PASSED" | "FAILED" | "INCOMPLETE";
     notes: string;
     actor: string;
     checkedAt: string;

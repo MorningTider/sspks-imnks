@@ -44,7 +44,8 @@ public class SpkRuntimeCheckServiceImpl implements SpkRuntimeCheckService {
         if (input.firmware() == null ||
             !input.firmware().matches("7[.][0-9]{1,3}-[0-9]{1,10}") ||
             (!"PASSED".equals(input.result()) &&
-                !"FAILED".equals(input.result())) ||
+                !"FAILED".equals(input.result()) &&
+                !"INCOMPLETE".equals(input.result())) ||
             input.notes() == null ||
             input.notes().isBlank() ||
             input.notes().length() > 1000) {

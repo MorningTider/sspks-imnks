@@ -19,6 +19,11 @@ const notes = ref("");
 const busy = ref(false);
 const error = ref("");
 const restrictedStates = ["ARCHIVED", "PURGING", "PURGED"];
+const resultLabels: Record<RuntimeCheck["result"], string> = {
+    INCOMPLETE: "部分完成",
+    PASSED: "通过",
+    FAILED: "失败",
+};
 
 onMounted(async () => {
     busy.value = true;
@@ -66,9 +71,7 @@ async function saveCheck() {
         <p v-if="!records.length && !busy">暂无实机验证记录。</p>
         <ul v-else class="check-list">
             <li v-for="(record, index) in records" :key="index">
-                <strong>{{
-                    record.result === "PASSED" ? "通过" : "失败"
-                }}</strong>
+                <strong>{{ resultLabels[record.result] }}</strong>
                 · DSM {{ record.firmware }} · {{ record.actor }} ·
                 <time :datetime="record.checkedAt">{{
                     new Date(record.checkedAt).toLocaleString()
@@ -103,9 +106,17 @@ async function saveCheck() {
                 >验证结果
                 <select v-model="result" required :disabled="busy">
                     <option disabled value="">选择实际结果</option>
-                    <option value="PASSED">通过</option>
-                    <option value="FAILED">失败</option>
+                    <option
+                        v-for="(label, status) in resultLabels"
+                        :key="status"
+                        :value="status"
+                    >
+                        {{ label }}
+                    </option>
                 </select>
+                <small v-if="result === 'INCOMPLETE'">
+                    填写已完成和待验证的步骤。通过后才可自动发布。
+                </small>
             </label>
             <label
                 >实机记录

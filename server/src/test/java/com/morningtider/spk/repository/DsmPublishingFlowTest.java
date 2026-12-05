@@ -1849,13 +1849,15 @@ class DsmPublishingFlowTest {
         String digest = jdbcTemplate.queryForObject("SELECT sha256 FROM spk_artifacts WHERE id=?",
             String.class,
             updateId);
-        mvc.perform(authenticatedPost(updatePath + "/runtime-checks",
-                session,
-                writeToken)
+        String runtimeChecksPath = updatePath + "/runtime-checks";
+        String runtimeResult = """
+        {"sha256":"%s","firmware":"7.4-90080","result":"%s","notes":"%s"}
+        """;
+        mvc.perform(authenticatedPost(runtimeChecksPath, session, writeToken)
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""
-                    {"sha256":"%s","firmware":"7.4-90080","result":"PASSED","notes":"回退暂停流程测试"}
-                    """.formatted(digest))).andExpect(status().isOk());
+                .content(runtimeResult.formatted(digest,
+                        "PASSED",
+                        "回退暂停流程测试"))).andExpect(status().isOk());
         assertFalse(packageStore.publishVerified(updateId,
                 "7.4-90080",
                 "upstream-build-sync",
@@ -1873,6 +1875,26 @@ class DsmPublishingFlowTest {
         mvc.perform(authenticatedPost(resume, session, writeToken))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.automaticPublicationPaused").value(false));
+        mvc.perform(authenticatedPost(runtimeChecksPath, session, writeToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(runtimeResult.formatted(digest,
+                        "INCOMPLETE",
+                        "已启动，数据保留待确认")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.result").value("INCOMPLETE"));
+        mvc.perform(get(runtimeChecksPath).session(session))
+            .andExpect(jsonPath("$.data[0].result").value("INCOMPLETE"))
+            .andExpect(jsonPath("$.data[1].result").value("PASSED"));
+        assertFalse(packageStore.publishVerified(updateId,
+                "7.4-90080",
+                "upstream-build-sync",
+                () -> true));
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-1"));
+        mvc.perform(authenticatedPost(runtimeChecksPath, session, writeToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(runtimeResult.formatted(digest,
+                        "PASSED",
+                        "本次完整实机复验通过"))).andExpect(status().isOk());
         assertTrue(packageStore.publishVerified(updateId,
                 "7.4-90080",
                 "upstream-build-sync",
