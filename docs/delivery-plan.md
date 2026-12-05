@@ -631,6 +631,13 @@
 - Linkding `v1.47.0` 固定提交 `24b5ad6cc9bde497b5d1b1e86aed5a2fb7d25c2f`，目标修订 `fb9764f7-00a6-40a3-b191-de7ef649cfcb`，构建任务 `6fc7e693-48d4-37f9-93e2-02f6a659b95d`。Worker 在断网 `linux/amd64` 容器执行归档运行依赖、npm 编译和 Python 应用组装，回传草稿 `7df313d9-5a3c-4460-9d97-682057060c15`。`SpkLinkdingNativeAcceptance 1.47.0-1` 为 15,134,720 字节，SHA-256 为 `9b0d550c1567f3329b3ae80fe18806625b64269236ad408884f745b8d04f5d69`，与管理员下载一致。
 - 使用新产物与已校验的 `1.46.2-1` 做隔离验收。Linux 上验证启停、登录页、编译后的前端文件和 SQLite 完整性，新版读取到旧版写入的书签。隔离统一源通过 DSM GET、表单 POST、完整及分段下载，核对 MD5、SHA-256 与 ETag。下架新版后回退供源到 `1.46.2-1`。DS920+ 运行依赖及同一产物实机首装和升级仍待验收。
 
+## Linkding 的 DSM Python 3.14 运行依赖
+
+- 在 DS920+ 套件中心确认已安装 SynoCommunity Python `3.14.10-6`。Linkding `v1.47.0` 声明 Python 至少为 3.13。前次构建的 `_cffi_backend` 和 `charset_normalizer` 包含 CPython 3.13 专用二进制，因此需要按现有 DSM 解释器重新准备运行依赖。 [上游版本声明](https://github.com/sissbruecker/linkding/blob/v1.47.0/pyproject.toml) · [SynoCommunity Python 路径与依赖约定](https://docs.synocommunity.com/developer-guide/package-types/python/)
+- 从固定提交 `24b5ad6cc9bde497b5d1b1e86aed5a2fb7d25c2f` 的 `uv.lock` 选取并逐个验证 `cffi 2.0.0`、`charset-normalizer 3.4.4` 的 cp314 wheel，以及 `cryptography 50.0.0` 的 abi3 wheel。替换原验收依赖中的三个发行包后，归档为 12,483,413 字节，SHA-256 `e72f1aa46b780443ed6c04d33638a722f6c22040bd15329fe13a8aac9755909c`。四个扩展均为 x86-64，最高所需 GLIBC 符号为 2.17。
+- SynoCommunity 的 DSM 目录返回同版解释器下载记录，直接下载响应为 HTTP 404。隔离预检使用此前已校验 MoviePilot 私有 SPK 内的独立 Python 3.14.10。该解释器在断网 amd64、glibc 2.28 环境导入四个扩展，上游 Django 自检、数据库迁移、健康和登录路由通过。先以 `1.46.2` 和 Python 3.13 写入 SQLite 书签，再用同一数据目录运行 `1.47.0` 和 Python 3.14.10，旧书签和应用密钥均保留。仍需在 Linkding 新修订里声明 DSM 原生 Python 依赖并生成实机候选，实际 DSM 安装及升级另行验收。
+- 按上游锁文件编译 uWSGI `2.0.31`，固定源码摘要为 `e8f8b350ccc106ff93a65247b9136f529c14bf96b936ac5b264c6ff9d0c76257`。在断网 manylinux amd64 中使用 Python 3.14.10 头文件和共享库，编入 Python、HTTP 及其核心路由插件。产物最高需要 GLIBC 2.28，动态依赖包含 `libpython3.14.so.1.0`。使用固定的 Python 3.14.10 Bookworm 镜像，以普通账号和只读应用目录运行单解释器模式，实际 HTTP 健康检查、登录页和静态编译文件均通过。已将运行依赖、二进制、许可及构建来源合并为 12,923,038 字节的流水线输入归档，SHA-256 为 `35f570b5a2337e2cb8c997257d6203e4de889cc7820415c05186ca7b4ee8f02f`。DSM 启停集成和后台任务仍待随新包验证。 [SynoCommunity Python 共享库配置](https://raw.githubusercontent.com/SynoCommunity/spksrc/master/cross/python314/Makefile)
+
 ## 独立构建配方版本
 
 - 「提交构建 → 项目流水线 → 构建配方目录」可将选中的已审批修订发布为内部配方版本。相同标识下发布另一修订会分配下一个版本，重复提交同一修订读回原版本。配方版本固定源修订，使用方可明确选取旧版。带入后保留目标项目自己的 INFO、启停和升级配置，保存后继续走项目审批。
