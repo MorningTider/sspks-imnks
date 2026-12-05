@@ -13,8 +13,8 @@ from urllib.request import Request, urlopen
 
 
 DS920_MODEL = "synology_geminilake_920+"
-NGINX_COMBINED_GET = re.compile(
-    r'\[([^]]+)\] "GET (\S+) HTTP/[^"]+" 200 (\d+) "[^"]*" "([^"]*)"'
+NGINX_COMBINED_DOWNLOAD = re.compile(
+    r'\[([^]]+)\] "(GET|HEAD) (\S+) HTTP/[^"]+" (\d{3}) (\d+) "[^"]*" "([^"]*)"'
 )
 
 
@@ -94,6 +94,19 @@ def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha25
     return package
 
 
+def download_reference(args):
+    """Identify the package whose bytes were checked before the DSM test."""
+    return {
+        "repository_sha256": hashlib.sha256(args.repository.encode("utf-8")).hexdigest(),
+        "package": args.package,
+        "version": args.version,
+        "dsm_minor": args.dsm_minor,
+        "dsm_build": args.dsm_build,
+        "channel": args.channel,
+        "sha256": args.expected_sha256,
+    }
+
+
 def verify_download_log(log_files, package, dsm_minor, dsm_build, since, from_version=None):
     """Find a complete DS920+ package-center download in Nginx combined access logs."""
     expected_path = urlsplit(package["link"]).path
@@ -106,15 +119,16 @@ def verify_download_log(log_files, package, dsm_minor, dsm_build, since, from_ve
         "build": [dsm_build],
         "mode": [mode],
     }
+    observations = set()
     for path in log_files:
         opener = gzip.open if path.suffix == ".gz" else open
         with opener(path, "rt", encoding="utf-8", errors="replace") as log:
             for line in log:
-                match = NGINX_COMBINED_GET.search(line)
+                match = NGINX_COMBINED_DOWNLOAD.search(line)
                 if match is None:
                     continue
-                timestamp, request, size, agent = match.groups()
-                if size != expected_bytes or not agent.startswith(DS920_MODEL + " "):
+                timestamp, method, request, status, size, agent = match.groups()
+                if not agent.startswith(DS920_MODEL + " "):
                     continue
                 uri = urlsplit(request)
                 if uri.path != expected_path:
@@ -124,10 +138,14 @@ def verify_download_log(log_files, package, dsm_minor, dsm_build, since, from_ve
                         or any(query.get(key) != value for key, value in expected_query.items())):
                     continue
                 served_at = datetime.strptime(timestamp, "%d/%b/%Y:%H:%M:%S %z")
-                if served_at >= since:
+                if served_at < since:
+                    continue
+                if method == "GET" and status == "200" and size == expected_bytes:
                     print(f"DS920+ {mode} download recorded at {served_at.isoformat()}: HTTP 200, {size} bytes")
                     return
-    raise ValueError(f"No complete DS920+ {mode} download in the supplied logs since {since.isoformat()}")
+                observations.add(f"{method} HTTP {status}, {size} bytes")
+    detail = "; ".join(sorted(observations)) or "no matching DSM request"
+    raise ValueError(f"No complete DS920+ {mode} download since {since.isoformat()} ({detail})")
 
 
 def main():
@@ -144,6 +162,11 @@ def main():
                         help="Nginx combined access log, with .gz support; repeat for rotated logs")
     parser.add_argument("--since", help="Start of the DSM test in ISO 8601 with a time zone")
     parser.add_argument("--from-version", help="Installed SPK version before an online upgrade")
+    reference_group = parser.add_mutually_exclusive_group()
+    reference_group.add_argument("--save-reference", type=Path, metavar="FILE",
+                                 help="Save the verified download path and size before removing the test source")
+    reference_group.add_argument("--reference", type=Path, metavar="FILE",
+                                 help="Audit logs against a previously verified download without reaching the source")
     args = parser.parse_args()
     since = None
     if args.access_log:
@@ -160,10 +183,31 @@ def main():
         parser.error("--since and --from-version apply only with --access-log")
     if args.expected_sha256 is not None and not re.fullmatch("[0-9a-fA-F]{64}", args.expected_sha256):
         parser.error("--expected-sha256 must contain 64 hexadecimal characters")
+    if (args.save_reference or args.reference) and args.expected_sha256 is None:
+        parser.error("--save-reference and --reference require --expected-sha256")
+    if args.reference and not args.access_log:
+        parser.error("--reference requires --access-log and --since")
+    if args.expected_sha256 is not None:
+        args.expected_sha256 = args.expected_sha256.lower()
     try:
-        package = verify(args.repository, args.package, args.version, args.dsm_minor, args.dsm_build,
-                         args.expected_sha256.lower() if args.expected_sha256 is not None else None,
-                         channel=args.channel)
+        if args.reference:
+            saved = json.loads(args.reference.read_text(encoding="utf-8"))
+            if not isinstance(saved, dict) or saved.get("target") != download_reference(args):
+                raise ValueError("The saved reference does not match the requested package and target")
+            path, size = saved.get("path"), saved.get("size")
+            if (not isinstance(path, str) or not path.startswith("/") or urlsplit(path).path != path
+                    or type(size) is not int or size <= 0):
+                raise ValueError("The saved reference has an invalid download path or size")
+            package = {"link": path, "size": size}
+        else:
+            package = verify(args.repository, args.package, args.version, args.dsm_minor, args.dsm_build,
+                             args.expected_sha256, channel=args.channel)
+        if args.save_reference:
+            reference = {"target": download_reference(args), "path": urlsplit(package["link"]).path,
+                         "size": package["size"]}
+            with args.save_reference.open("x", encoding="utf-8") as output:
+                json.dump(reference, output, indent=2)
+                output.write("\n")
         if args.access_log:
             verify_download_log(args.access_log, package, args.dsm_minor, args.dsm_build,
                                 since, from_version=args.from_version)
