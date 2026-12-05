@@ -38,12 +38,7 @@ public class SpkArtifactPublicController {
      */
     @GetMapping("/api/public/packages")
     public Result<List<SpkArtifactVo>> catalog() {
-        List<SpkArtifactVo> artifacts = packages
-            .list(true)
-            .stream()
-            .map(SpkArtifactVo::from)
-            .toList();
-        return ResultUtils.success(artifacts);
+        return ResultUtils.success(SpkArtifactVo.catalog(packages.list(true)));
     }
 
     /**

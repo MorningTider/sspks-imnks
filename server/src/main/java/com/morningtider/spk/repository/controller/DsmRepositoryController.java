@@ -76,11 +76,7 @@ public class DsmRepositoryController {
      */
     @GetMapping("/api/public/packages/ds920-plus")
     public Result<List<SpkArtifactVo>> compatiblePackages(@RequestParam(defaultValue = "") @Pattern(regexp = "(?:7[.][0-9]{1,3}-[0-9]{1,10})?") String firmware) {
-        return ResultUtils.success(repositoryService
-                .listCompatible(firmware)
-                .stream()
-                .map(SpkArtifactVo::from)
-                .toList());
+        return ResultUtils.success(SpkArtifactVo.catalog(repositoryService.listCompatible(firmware)));
     }
 
     @GetMapping("/api/admin/repository/ds920-plus/{packageId}/offered-version")

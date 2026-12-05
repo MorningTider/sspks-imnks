@@ -1559,6 +1559,45 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    void ordersPublishedCatalogVersionsBySpkNumberInsteadOfImportTime() throws Exception {
+        String packageId = "catalog-version-order";
+        SpkArtifactDto newer = packageStore.upload(new MockMultipartFile("file", spk("14.2.8-10", packageId)));
+        SpkArtifactDto older = packageStore.upload(new MockMultipartFile("file", spk("14.2.8-9", packageId)));
+        try {
+            jdbcTemplate.update("UPDATE spk_artifacts SET created_at = ? WHERE id = ?",
+                "2026-01-01T00:00:00Z",
+                newer.getId());
+            jdbcTemplate.update("UPDATE spk_artifacts SET created_at = ? WHERE id = ?",
+                "2026-01-02T00:00:00Z",
+                older.getId());
+            for (SpkArtifactDto artifact : List.of(newer, older)) {
+                packageStore.state(artifact.getId(),
+                    "APPROVED",
+                    "catalog-test");
+                packageStore.state(artifact.getId(),
+                    "PUBLISHED",
+                    "catalog-test");
+            }
+            String versions =
+                "$.data[?(@.package_id == '" + packageId + "')].version";
+            mvc.perform(get("/api/public/packages"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(versions).value(contains("14.2.8-10", "14.2.8-9")));
+            mvc.perform(get("/api/public/packages/ds920-plus").param("firmware",
+                    "7.4-90080"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(versions).value(contains("14.2.8-10", "14.2.8-9")));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_publication_events WHERE artifact_id IN (?, ?)",
+                older.getId(),
+                newer.getId());
+            jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id IN (?, ?)",
+                older.getId(),
+                newer.getId());
+        }
+    }
+
+    @Test
     void keepsRestrictedPackagesOutOfPublicPublishingAndDownloads() throws Exception {
         byte[] bytes = spk("3.11.0-10095", "bookorbit-native");
         MockHttpSession session = login();

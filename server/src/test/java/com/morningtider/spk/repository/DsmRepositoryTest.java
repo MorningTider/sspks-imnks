@@ -95,8 +95,8 @@ class DsmRepositoryTest {
                     "7.2-69057"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.length()").value(2))
-            .andExpect(jsonPath("$.data[0].id").value("previous"))
-            .andExpect(jsonPath("$.data[1].id").value("update"));
+            .andExpect(jsonPath("$.data[0].id").value("update"))
+            .andExpect(jsonPath("$.data[1].id").value("previous"));
     }
 
     @Test

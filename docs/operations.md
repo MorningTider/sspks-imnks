@@ -76,7 +76,7 @@ SQLite 数据库、SPK 与 DSM 索引存放在 `platform-data` 数据卷。冷�
 
 使用 [Nginx HTTPS 站点示例](../deploy/nginx-platform-https.conf)，将示例站点名称和证书路径换成部署环境的实际值。在云安全组放行 TCP 443，平台服务监听本机 8090。工作台位于 HTTPS 站点的 `/#admin`，`SPK_PUBLIC_BASE_URL` 填该站点的 HTTPS 根地址。证书需配置自动续期和续期后重载 Nginx。
 
-浏览器和群晖共用 HTTPS 站点根地址。浏览器直接访问时显示套件目录。带 DSM 查询参数的请求、DSM 的表单请求和请求 JSON 的客户端会得到 DSM 套件数据。原 `/repository` 也可继续访问。
+浏览器和群晖共用 HTTPS 站点根地址。浏览器直接访问时显示套件目录。 同一套件的公开版本按 SPK 数字版本从新到旧展示，补录历史安装包时仍然优先显示新版。带 DSM 查询参数的请求、DSM 的表单请求和请求 JSON 的客户端会得到 DSM 套件数据。原 `/repository` 也可继续访问。
 
 `deploy/nginx-public-source.conf` 可继续在原站点提供 `/spk-platform/repository` 和 `/spk-platform/downloads/`，用于兼容已配置的群晖。确认 HTTPS 目录和下载从公网可达后，再切换 `SPK_PUBLIC_BASE_URL`，这样旧源返回的下载地址才不会指向尚不可达的新入口。运行数据位于 `/var/lib/sspks-platform/data`。
 

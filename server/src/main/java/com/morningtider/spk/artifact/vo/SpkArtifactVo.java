@@ -3,7 +3,11 @@ package com.morningtider.spk.artifact.vo;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.support.SpkVersion;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import lombok.Data;
 import org.springframework.beans.BeanUtils;
 
@@ -80,5 +84,38 @@ public class SpkArtifactVo {
         SpkArtifactVo result = new SpkArtifactVo();
         BeanUtils.copyProperties(artifact, result);
         return result;
+    }
+
+    /**
+     * 保留网页目录的套件顺序，并将每个套件的数字版本按从新到旧排列。
+     *
+     * @param artifacts 按入库时间排列的已发布产物
+     * @return 网页目录中的产物列表
+     */
+    public static List<SpkArtifactVo> catalog(List<SpkArtifactDto> artifacts) {
+        Map<String, List<SpkArtifactDto>> groups = new LinkedHashMap<>();
+        for (SpkArtifactDto artifact : artifacts) {
+            groups
+                .computeIfAbsent(artifact.getPackageId(), id ->
+                    new ArrayList<>())
+                .add(artifact);
+        }
+        return groups
+            .values()
+            .stream()
+            .flatMap(group -> group.stream().sorted(SpkArtifactVo::newestFirst))
+            .map(SpkArtifactVo::from)
+            .toList();
+    }
+
+    private static int newestFirst(SpkArtifactDto left, SpkArtifactDto right) {
+        String leftVersion = left.getVersion();
+        String rightVersion = right.getVersion();
+        boolean leftNumeric = SpkVersion.isNumeric(leftVersion);
+        boolean rightNumeric = SpkVersion.isNumeric(rightVersion);
+        if (leftNumeric && rightNumeric) {
+            return SpkVersion.compare(rightVersion, leftVersion);
+        }
+        return Boolean.compare(rightNumeric, leftNumeric);
     }
 }
