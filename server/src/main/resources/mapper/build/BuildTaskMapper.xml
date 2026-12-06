@@ -24,6 +24,14 @@
         LEFT JOIN spk_build_application_versions v ON v.task_id = t.id
         LEFT JOIN spk_build_pipeline_revisions r ON r.id = t.pipeline_revision_id
         WHERE t.state = 'QUEUED'
+          <if test="!scriptTasks">AND NOT EXISTS (SELECT 1 FROM spk_build_scripts s WHERE s.task_id = t.id)</if>
+          <if test="!scriptFileTransfers">
+              AND t.source != 'WORKSPACE'
+              AND NOT EXISTS (SELECT 1 FROM spk_build_script_io io WHERE io.task_id = t.id)
+          </if>
+          <if test="!scriptValueTransfers">
+              AND NOT EXISTS (SELECT 1 FROM spk_build_script_values v2 WHERE v2.task_id = t.id)
+          </if>
           AND (t.automatic_task = 0 OR EXISTS (
               SELECT 1 FROM spk_build_automation a
               WHERE a.project_id = t.project_id AND a.enabled = 1
@@ -45,6 +53,13 @@
         ORDER BY t.queued_at, t.id
         LIMIT 1
     </select>
+    <select id="script" resultType="com.morningtider.spk.build.dto.BuildScriptDto">
+        SELECT image, work_directory, command FROM spk_build_scripts WHERE task_id=#{id}
+    </select>
+    <insert id="saveScript">
+        INSERT INTO spk_build_scripts (task_id, image, work_directory, command)
+        VALUES (#{id}, #{script.image}, #{script.workDirectory}, #{script.command})
+    </insert>
     <update id="claimQueued">
         UPDATE spk_build_tasks
         SET state = 'RUNNING', lease_id = #{leaseId}, lease_until = #{until}

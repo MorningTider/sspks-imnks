@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamWorkflowEntryMapper">
+    <select id="list" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowEntryDo">
+        SELECT * FROM upstream_workflow_entries WHERE project_id = #{projectId} ORDER BY id
+    </select>
+    <select id="read" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowEntryDo">
+        SELECT * FROM upstream_workflow_entries WHERE project_id = #{projectId} AND id = #{id}
+    </select>
+    <insert id="save">
+        INSERT INTO upstream_workflow_entries(project_id, id, rule_json, next_at, last_checked_at)
+        VALUES (#{projectId}, #{id}, #{ruleJson}, #{nextAt}, #{lastCheckedAt})
+        ON CONFLICT(project_id, id) DO UPDATE SET rule_json = excluded.rule_json, next_at = excluded.next_at
+    </insert>
+    <delete id="remove">
+        DELETE FROM upstream_workflow_entries WHERE project_id = #{projectId} AND id = #{id}
+    </delete>
+    <select id="due" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowEntryDo">
+        SELECT * FROM upstream_workflow_entries WHERE next_at &lt;= #{now} ORDER BY next_at, project_id, id LIMIT 32
+    </select>
+    <update id="advance">
+        UPDATE upstream_workflow_entries SET next_at = #{next}, last_checked_at = #{now}
+        WHERE project_id = #{entry.projectId} AND id = #{entry.id}
+            AND next_at = #{entry.nextAt} AND rule_json = #{entry.ruleJson}
+    </update>
+</mapper>

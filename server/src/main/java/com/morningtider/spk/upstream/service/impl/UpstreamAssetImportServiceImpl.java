@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.service.impl;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
@@ -19,6 +20,7 @@ import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -27,6 +29,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.zip.GZIPOutputStream;
@@ -72,15 +75,80 @@ public class UpstreamAssetImportServiceImpl
         }
         UpstreamCandidateDto candidate = checkedRelease(projectId, commitSha, digest);
         UpstreamAssetDto asset = releaseAsset(candidate, name, digest);
+        SpkArtifactDto existing = findImportedAsset(projectId, candidate, asset);
+        if (existing != null) {
+            return existing;
+        }
         Path temporary = Files.createTempFile("upstream-spk-", ".tmp");
         try {
             download(asset, temporary);
-            SpkArtifactDto artifact = packages.importFile(temporary, digest.substring("sha256:".length()));
-            recordImport(projectId, candidate, asset, artifact);
-            return artifact;
+            return storeDetectedAsset(projectId, candidate, asset, temporary);
         } finally {
             Files.deleteIfExists(temporary);
         }
+    }
+
+    @Override
+    public SpkArtifactDto storeDetectedAsset(String projectId,
+        UpstreamCandidateDto candidate,
+        UpstreamAssetDto asset,
+        Path file) throws Exception {
+        if (!"RELEASE".equals(candidate.source()) ||
+            !candidate.assets().contains(asset) ||
+            !asset.name().toLowerCase(Locale.ROOT).endsWith(".spk") ||
+            asset.digest() == null ||
+            !asset.digest().matches("sha256:[a-fA-F0-9]{64}")) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_CHANGED);
+        }
+        SpkArtifactDto existing = findImportedAsset(projectId,
+            candidate,
+            asset);
+        if (existing != null) {
+            return existing;
+        }
+        SpkArtifactDto artifact = packages.importFile(file,
+            attachmentSha256(asset));
+        recordImport(projectId, candidate, asset, artifact);
+        return artifact;
+    }
+
+    private SpkArtifactDto findImportedAsset(String projectId,
+        UpstreamCandidateDto candidate,
+        UpstreamAssetDto asset) {
+        List<UpstreamImportDo> matches = upstreamImportMapper.selectList(Wrappers.lambdaQuery(UpstreamImportDo.class)
+                .eq(UpstreamImportDo::getProjectId, projectId)
+                .eq(UpstreamImportDo::getCommitSha, candidate.commitSha())
+                .eq(UpstreamImportDo::getReleaseTag, candidate.ref())
+                .eq(UpstreamImportDo::getSha256, attachmentSha256(asset))
+                .eq(UpstreamImportDo::getAssetName, asset.name())
+                .eq(UpstreamImportDo::getDownloadUrl, asset.downloadUrl()));
+        if (!matches.isEmpty()) {
+            String id = matches.getFirst().getArtifactId();
+            packages.verifyFile(id);
+            return packages.find(id, false);
+        }
+        return null;
+    }
+
+    private String attachmentSha256(UpstreamAssetDto asset) {
+        return asset
+            .digest()
+            .substring("sha256:".length())
+            .toLowerCase(Locale.ROOT);
+    }
+
+    @Override
+    public boolean matchesAsset(UpstreamAssetDto asset,
+        Path file) throws IOException {
+        if (Files.size(file) != asset.size()) {
+            return false;
+        }
+        MessageDigest digest = sha256();
+        try (DigestInputStream source = new DigestInputStream(Files.newInputStream(file),
+                digest)) {
+            source.transferTo(OutputStream.nullOutputStream());
+        }
+        return attachmentSha256(asset).equals(HexFormat.of().formatHex(digest.digest()));
     }
 
     @Override
@@ -166,7 +234,8 @@ public class UpstreamAssetImportServiceImpl
                 new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_CHANGED));
     }
 
-    private void download(UpstreamAssetDto asset, Path target) {
+    @Override
+    public void download(UpstreamAssetDto asset, Path target) {
         try {
             downloader.download(asset, target);
         } catch (IOException | IllegalArgumentException exception) {
@@ -182,12 +251,7 @@ public class UpstreamAssetImportServiceImpl
         if (Files.size(raw) != asset.size()) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
         }
-        MessageDigest digest;
-        try {
-            digest = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException(exception);
-        }
+        MessageDigest digest = sha256();
         try (DigestInputStream source = new DigestInputStream(Files.newInputStream(raw),
                 digest);
             TarArchiveOutputStream output = new TarArchiveOutputStream(new GZIPOutputStream(Files.newOutputStream(archive)))) {
@@ -209,6 +273,14 @@ public class UpstreamAssetImportServiceImpl
             output.putArchiveEntry(fileEntry(".spk-release.json", provenance.length));
             output.write(provenance);
             output.closeArchiveEntry();
+        }
+    }
+
+    private MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
         }
     }
 

@@ -375,7 +375,7 @@ class BuildTranscriptTest(unittest.TestCase):
             self.assertIn(spoofed_id, report["phaseOutputs"]["custom-stage-2"])
 
     def test_archive_contains_early_output_omitted_from_preview(self):
-        def build(task, workspace, log_stage, lock_fd, *inputs, native_package_required=False):
+        def build(task, workspace, log_stage, lock_fd, *inputs, native_package_required=False, script=None):
             log_stage("build-spk")
             worker.run_build_command(
                 [sys.executable, "-c", "print('early'); print('x' * 280000); print('last')"],

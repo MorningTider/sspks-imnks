@@ -3,9 +3,10 @@ import { computed, onMounted, ref, watch } from "vue";
 import { request } from "../api/request";
 import AdminFormDialog from "./AdminFormDialog.vue";
 
+const props = defineProps<{ initialProjectId?: string }>();
 const emit = defineEmits<{
     imported: [];
-    openProjectSection: [section: "schedules" | "builds", projectId: string];
+    openProjectSection: [section: "schedules" | "workflow", projectId: string];
 }>();
 
 interface Asset {
@@ -485,14 +486,19 @@ async function loadFailures(id: string) {
 
 async function loadProjects() {
     try {
-        projects.value =
-            (await request<Project[]>("/api/admin/upstream/projects")) ?? [];
+        projects.value = (
+            (await request<Project[]>("/api/admin/upstream/projects")) ?? []
+        ).filter((project) => project.source !== "WORKSPACE");
     } catch (failure) {
         projectsError.value =
             failure instanceof Error ? failure.message : "无法读取保存的项目";
     } finally {
         projectsLoading.value = false;
     }
+    const initial = projects.value.find(
+        (project) => project.id === props.initialProjectId,
+    );
+    if (initial) await openProject(initial);
 }
 
 async function openProject(project?: Project) {
@@ -601,7 +607,7 @@ async function loadCredentials() {
 }
 
 function openProjectSection(
-    section: "schedules" | "builds",
+    section: "schedules" | "workflow",
     projectId: string,
 ) {
     emit("openProjectSection", section, projectId);
@@ -682,7 +688,10 @@ onMounted(loadCredentials);
                                     type="button"
                                     class="secondary"
                                     @click="
-                                        openProjectSection('builds', project.id)
+                                        openProjectSection(
+                                            'workflow',
+                                            project.id,
+                                        )
                                     "
                                 >
                                     配置流水线

@@ -1,0 +1,82 @@
+package com.morningtider.spk.upstream.service;
+
+import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Run;
+import java.util.List;
+
+/**
+ * 保存项目编排，固定版本输入，并驱动每个更新节点。
+ */
+public interface UpstreamWorkflowService {
+    /** 读取项目的流程配置。 */
+    UpstreamWorkflowDto configuration(String projectId);
+
+    /** 校验节点参数并保存新修订。 */
+    UpstreamWorkflowDto save(String projectId, UpstreamWorkflowDto workflow);
+
+    /**
+     * 项目已采用新编排时接管此次检测，按配置提交一次自动运行。
+     *
+     * @param projectId 项目标识
+     * @param check 本次检测到的候选
+     * @return 存在编排配置时返回真
+     */
+    boolean enqueueScheduled(String projectId, UpstreamCheckDto check);
+
+    /**
+     * 触发已到期的独立流水线周期任务。
+     *
+     * @param now 本轮调度时间
+     */
+    public void dispatchWorkspaceSchedules(long now);
+
+    /**
+     * 领取并触发到期的日历调度。
+     *
+     * @param now 当前 Unix 毫秒时间
+     */
+    public void dispatchCalendarSchedules(long now);
+
+    /** 立即检测，并运行已保存的流程。 */
+    Run start(String projectId);
+
+    /**
+     * 处理已认证并带去重标识的外部触发。
+     *
+     * @param projectId 项目标识
+     * @param event 外部事件去重标识
+     * @return 已固定输入的运行
+     */
+    Run startForEvent(String projectId, String event);
+
+    /** 运行指定触发入口。 */
+    Run startEntry(String projectId,
+        String entryId,
+        String event,
+        boolean webhook);
+
+    /** 读取指定的运行及节点状态。 */
+    Run readRun(String projectId, String runId);
+
+    /** 查询最近运行及其固定的节点和状态。 */
+    List<Run> recent(String projectId);
+
+    /** 从失败节点重新运行。 */
+    Run retry(String projectId, String runId, String nodeId);
+
+    /** 查询一个批量或调用节点的子运行状态。 */
+    List<ChildRun> children(String projectId, String runId, String nodeId);
+
+    /** 提交等待中的人工审批并恢复流程。 */
+    Run decide(String projectId,
+        String runId,
+        String nodeId,
+        String actor,
+        ApprovalDecision decision);
+
+    /** 尝试领取并执行一个到期的流程节点。 */
+    void executeNext();
+}

@@ -609,6 +609,8 @@ class WorkerApiError(RuntimeError):
         return self.status == 413 or (self.status, self.error_code) in {
             (400, "0010001"),
             (400, "0040020"),
+            (400, "0040050"),
+            (400, "0040051"),
             (409, "0010002"),
             (409, "0010015"),
             (409, "0010021"),
@@ -676,9 +678,52 @@ def request(password, route, fields=(), timeout=90):
     return result["data"]
 
 
-def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=None, access=None,
-          package_icon=None, *, native_package_required=False):
-    """Fetch the exact source snapshot and produce the SPK."""
+MAX_SCRIPT_FILE_BYTES = 8 * 1024 * 1024
+MAX_SCRIPT_VALUES_BYTES = 64 * 1024
+
+
+def stage_script_inputs(workspace, names, read_input):
+    inputs = {}
+    if len(names) > 4:
+        raise ValueError("Too many script inputs")
+    for name in names:
+        if not STEP_KEY.fullmatch(name) or name in inputs:
+            raise ValueError("Invalid or duplicate script input name")
+        require_active_attempt()
+        payload = read_input(name)
+        if len(payload) > MAX_SCRIPT_FILE_BYTES:
+            raise ValueError("Script input exceeds 8 MiB")
+        directory = workspace / "script-inputs" / name
+        directory.mkdir(parents=True)
+        (directory / "file").write_bytes(payload)
+        inputs[name] = directory
+    return inputs
+
+
+def copy_script_output(source, destination, limit=MAX_SCRIPT_FILE_BYTES):
+    descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as output:
+        info = os.fstat(output.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
+            raise ValueError("Script output must be a regular file within the size limit")
+        payload = output.read(limit + 1)
+        if len(payload) > limit:
+            raise ValueError("Script output exceeds its size limit")
+    require_active_attempt()
+    destination.write_bytes(payload)
+    return destination
+
+
+def fetch_script_input(password, task_id, lease, name):
+    result = request(password, f"/{task_id}/script-input", [f"leaseId={lease}", f"name={name}"])
+    payload = base64.b64decode(result["bytes"], validate=True)
+    if hashlib.sha256(payload).hexdigest() != result["sha256"]:
+        raise ValueError("Script input checksum mismatch")
+    return payload
+
+
+def fetch_pinned_source(task, workspace, environment, lock_fd, access):
+    """Populate the private checkout at the commit pinned by the platform."""
     repository = task["repository"]
     commit = task["commitSha"]
     url = urlsplit(repository)
@@ -687,13 +732,6 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             or any(part in (".", "..") for part in url.path.split("/"))
             or not COMMIT.fullmatch(commit)):
         raise ValueError("Invalid source snapshot")
-    environment = {
-        "PATH": os.environ["PATH"],
-        "HOME": os.environ["HOME"],
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_TERMINAL_PROMPT": "0",
-    }
     remote = repository
     protocol = "https"
     mirror_directory = os.environ.get("SPK_WORKER_MIRROR_DIRECTORY")
@@ -751,6 +789,25 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
                 raise
             if exit_code != 0:
                 raise subprocess.CalledProcessError(exit_code, fetch_command)
+
+
+def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=None, access=None,
+          package_icon=None, *, native_package_required=False, script=None):
+    """Run the fixed build recipe or script within the Worker container."""
+    environment = {
+        "PATH": os.environ["PATH"],
+        "HOME": os.environ["HOME"],
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    commit = task["commitSha"]
+    if task.get("source") == "WORKSPACE":
+        if script is None or pipeline is not None or task["repository"] or commit != "0" * 40:
+            raise ValueError("Invalid independent workspace task")
+        environment["SPK_WORKER_EMPTY_SOURCE"] = "1"
+    else:
+        fetch_pinned_source(task, workspace, environment, lock_fd, access)
     environment.update(
         (name, os.environ[name])
         for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR", "SPK_WORKER_DEPENDENCY_ROOT",
@@ -761,6 +818,29 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     environment["SPK_WORKER_CONTAINER_SCOPE"] = workspace.parent.name.removeprefix("sspks-worker-")
     environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / "image-evidence")
     deadline = time.monotonic() + 900
+    if script is not None:
+        metadata = workspace / "script-metadata"
+        metadata.mkdir()
+        step = {
+            **script, "executor": TEST_STEP_EXECUTOR, "artifactPath": "",
+        }
+        output_directory = None
+        values = script.get("structuredValues")
+        if values is not None:
+            inputs_path = workspace / "script-values-input.json"
+            inputs_path.write_text(json.dumps(values["inputs"], ensure_ascii=False), encoding="utf-8")
+            environment["SPK_WORKER_VALUES_INPUT"] = str(inputs_path)
+        if script.get("producesFile") or (values is not None and values["outputs"]):
+            output_directory = workspace / "script-output"
+            output_directory.mkdir()
+            environment["SPK_WORKER_SCRIPT_OUTPUT_DIRECTORY"] = str(output_directory)
+        execute_step(STEP_EXECUTORS[TEST_STEP_EXECUTOR], step, workspace, commit, metadata,
+                     environment, lock_fd, log_stage, deadline, 1, script.get("fileInputs", {}))
+        if values is not None and values["outputs"]:
+            copy_script_output(output_directory / "values.json", workspace / "script-values-output.json",
+                               MAX_SCRIPT_VALUES_BYTES)
+        output = copy_script_output(output_directory / "file", workspace / "script-output.bin") if script.get("producesFile") else None
+        return output, None
     artifact = workspace / "package.spk"
     log_path = workspace / "build-spk.log"
     recipe_digest = workspace / "recipe.sha256"
@@ -1304,7 +1384,7 @@ def run_task(password, workspace, lock_fd):
     schema = worker_schema_version()
     if schema:
         capabilities.extend(("platformPipeline=true", "spkVersionOverride=true", "upgradeHooks=true",
-                             f"pipelineSchemaVersion={schema}", "composePipeline=true"))
+                             f"pipelineSchemaVersion={schema}", "composePipeline=true", "scriptTasks=true", "scriptFileTransfers=true", "scriptValueTransfers=true"))
     claim = request(password, "/claim", capabilities)
     if claim is None:
         return
@@ -1388,13 +1468,14 @@ def read_image_evidence(evidence):
 
 
 def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon=None,
-                    report_phase=None, *, native_package_required=False):
+                    report_phase=None, *, native_package_required=False, script=None,
+                    script_files=None, read_script_input=None, script_values=None):
     """Archive this execution for either the local executor or HTTP worker."""
     with gzip.open(workspace / ARCHIVE_LOG_NAME, "wb", compresslevel=3) as stream:
         token = BUILD_TRANSCRIPT.set(BuildTranscript(stream))
         try:
             return build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
-                                 report_phase, native_package_required)
+                                 report_phase, native_package_required, script, script_files, read_script_input, script_values)
         except BuildLeaseRevoked:
             record_build_output(b"\n[Build execution stopped after its lease was revoked.]\n")
             raise
@@ -1403,7 +1484,7 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
 
 
 def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
-                  report_phase, native_package_required):
+                  report_phase, native_package_required, script=None, script_files=None, read_script_input=None, script_values=None):
     started = time.monotonic_ns()
     phases = []
 
@@ -1421,10 +1502,19 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
 
     log_stage("claimed")
     try:
-        log_stage("fetch-source")
-        access = fetch_access()
+        independent = task.get("source") == "WORKSPACE"
+        log_stage("prepare-workspace" if independent else "fetch-source")
+        access = None if independent else fetch_access()
+        if script is not None and script_files is not None:
+            script = {
+                **script,
+                "fileInputs": stage_script_inputs(workspace, script_files["inputs"], read_script_input),
+                "producesFile": script_files["output"],
+            }
+        if script is not None and script_values is not None:
+            script = {**script, "structuredValues": script_values}
         artifact, digest = build(task, workspace, log_stage, lock_fd, pipeline, package_version, access,
-                                 package_icon, native_package_required=native_package_required)
+                                 package_icon, native_package_required=native_package_required, script=script)
     except (OSError, EOFError, ValueError, tarfile.TarError, lzma.LZMAError, zlib.error, subprocess.SubprocessError,
             WorkerApiError) as error:
         stage = phases[-1].split(":")[0]
@@ -1437,6 +1527,9 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
         phases.append(f"attempt-end:{elapsed_millis()}")
         return None, {"phaseTrace": phases, "failureStage": stage,
                       **read_image_evidence(workspace / "image-evidence")}
+    if script is not None:
+        log_stage("report-script")
+        return artifact, {"phaseTrace": phases, "scriptSucceeded": True}
     log_stage("upload-spk")
     return artifact, {"phaseTrace": phases, "recipeSha256": digest,
                       **read_image_evidence(workspace / "image-evidence")}
@@ -1444,6 +1537,9 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
 
 def run_local(exchange, workspace, lock_fd):
     """Accept an in-process Java task over stdin and return files to that caller."""
+    (exchange / "script-tasks").touch()
+    (exchange / "script-file-transfers").touch()
+    (exchange / "script-value-transfers").touch()
     if offline_image_root():
         (exchange / "offline-images").touch()
     ready = exchange / ".ready"
@@ -1468,7 +1564,10 @@ def run_local(exchange, workspace, lock_fd):
         artifact, result = execute_attempt(
             workspace, spec["task"], spec.get("pipeline"), spec.get("packageVersion"),
             lambda: spec.get("access"), lock_fd, spec.get("packageIcon"), report_phase,
-            native_package_required=spec.get("nativePackageRequired", False),
+            native_package_required=spec.get("nativePackageRequired", False), script=spec.get("script"),
+            script_files=spec.get("scriptFiles"),
+            read_script_input=lambda name: (exchange / "script-inputs" / name).read_bytes(),
+            script_values=spec.get("scriptValues"),
         )
     except BuildLeaseRevoked:
         remove_scoped_containers(workspace.parent.name.removeprefix("sspks-worker-"))
@@ -1482,7 +1581,10 @@ def run_local(exchange, workspace, lock_fd):
     if log_path is not None:
         log_path.replace(exchange / log_path.name)
     if artifact is not None:
-        artifact.replace(exchange / "package.spk")
+        artifact.replace(exchange / ("script-output.bin" if spec.get("script") else "package.spk"))
+    values = workspace / "script-values-output.json"
+    if result.get("scriptSucceeded") and values.is_file():
+        values.replace(exchange / values.name)
     (exchange / "result.json").write_text(json.dumps(result), encoding="utf-8")
 
 
@@ -1493,7 +1595,10 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
     artifact, result = execute_attempt(
         workspace, task, claim.get("pipeline"), claim.get("packageVersion"),
         lambda: request(password, f"/{task['id']}/git-access", fields), lock_fd, claim.get("packageIcon"),
-        report_phase, native_package_required=claim.get("nativePackageRequired", False),
+        report_phase, native_package_required=claim.get("nativePackageRequired", False), script=claim.get("script"),
+        script_files=claim.get("scriptFiles"),
+        read_script_input=lambda name: fetch_script_input(password, task["id"], lease, name),
+        script_values=claim.get("scriptValues"),
     )
     phase_trace = result.pop("phaseTrace")
     for phase in phase_trace:
@@ -1505,10 +1610,15 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
     if log_path is not None:
         fields.append(f"buildLog=@{log_path}")
     require_active_attempt()
-    if artifact is None:
+    values = workspace / "script-values-output.json"
+    upload = list(fields)
+    if result.get("scriptSucceeded") and values.is_file():
+        upload.append(f"valuesOutput=@{values}")
+    if artifact is not None:
+        upload.append(f"file=@{artifact}")
+    if len(upload) == len(fields):
         request(password, route, fields)
         return
-    upload = [*fields, f"file=@{artifact}"]
     try:
         try:
             result = request(password, route, upload)
@@ -1521,12 +1631,14 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
         if not error.rejects_artifact():
             raise
         print(f"Build {task['id']} artifact rejected: {error}", flush=True)
-        request(password, route, [field for field in fields if not field.startswith("recipeSha256=")] + ["failureStage=upload-spk"])
+        stage = "report-script" if claim.get("script") else "upload-spk"
+        failure = [field for field in fields if not field.startswith(("recipeSha256=", "scriptSucceeded="))]
+        request(password, route, [*failure, f"failureStage={stage}"])
         return
     if result["state"] != "SUCCEEDED":
         raise RuntimeError(f"Build {task['id']} finished as {result['state']}")
 
-    print(f"Build {task['id']} returned its SPK", flush=True)
+    print(f"Build {task['id']} returned its artifact", flush=True)
 
 
 if __name__ == "__main__":

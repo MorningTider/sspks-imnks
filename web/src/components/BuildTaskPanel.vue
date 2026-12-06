@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { defineAsyncComponent } from "vue";
+import AdminFormDialog from "./AdminFormDialog.vue";
 import BuildEnvironmentStatus from "./BuildEnvironmentStatus.vue";
 import BuildPackageMetadataFields from "./BuildPackageMetadataFields.vue";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
@@ -50,11 +52,16 @@ const props = defineProps<{
     initialTrace?: BuildTask | null;
     initialProjectId?: string;
 }>();
-const emit = defineEmits<{ openArtifact: [id: string] }>();
+const emit = defineEmits<{
+    openArtifact: [id: string];
+    openHistory: [task: BuildTask];
+    openUpstream: [];
+}>();
 
 const failureStages: Record<string, string> = {
     claimed: "领取任务",
     "fetch-source": "拉取源码",
+    "prepare-workspace": "准备空白工作区",
     "check-image": "检查构建镜像",
     "prepare-icon": "准备 SPK 图标",
     "build-spk": "执行构建",
@@ -62,12 +69,17 @@ const failureStages: Record<string, string> = {
     "validate-spk": "静态校验 SPK",
     "read-recipe-digest": "读取配方摘要",
     "upload-spk": "上传套件",
+    "report-script": "回传脚本结果",
 };
 
 function phaseLabel(stage: string) {
     const step = /^custom-stage-(\d+)$/.exec(stage);
     return step ? `构建步骤 ${step[1]}` : (failureStages[stage] ?? stage);
 }
+
+const ScriptCodeEditor = defineAsyncComponent(
+    () => import("./ScriptCodeEditor.vue"),
+);
 
 const executorLabels: Record<StepExecutor, string> = {
     shell: "Shell (Bash)",
@@ -284,6 +296,15 @@ const historyPageCount = computed(() =>
         : 1,
 );
 const selected = ref("");
+const selectedProject = computed(() =>
+    projects.value.find((project) => project.id === selected.value),
+);
+const submitOpen = ref(false);
+const pipelineOpen = ref(false);
+const submittedTask = ref<BuildTask>();
+const approvedRevisions = computed(() =>
+    revisions.value.filter((item) => item.approvedBy),
+);
 const commit = ref("");
 const image = ref("");
 const packageVersion = ref("");
@@ -334,6 +355,41 @@ function emptyDraft(): PipelineEditor {
 }
 
 const draft = ref<PipelineEditor>(emptyDraft());
+const draftSelection = ref("");
+const packagingSelected = ref(false);
+const selectedDraftKey = computed(
+    () =>
+        draft.value.stages.find((step) => step.stepKey === draftSelection.value)
+            ?.stepKey ?? draft.value.stages[0]?.stepKey,
+);
+const draftGraph = computed(() => {
+    const depths = new Map<string, number>();
+    const levels: StepDraft[][] = [];
+    for (const step of draft.value.stages) {
+        const depth = step.inputSteps.reduce(
+            (next, key) => Math.max(next, (depths.get(key) ?? -1) + 1),
+            0,
+        );
+        depths.set(step.stepKey, depth);
+        (levels[depth] ??= []).push(step);
+    }
+    return levels;
+});
+
+function selectDraftStep(key: string) {
+    draftSelection.value = key;
+    packagingSelected.value = false;
+}
+
+function selectPackaging() {
+    packagingSelected.value = true;
+}
+
+function stepName(key: string) {
+    const step = draft.value.stages.find((item) => item.stepKey === key);
+    return step?.name || key;
+}
+
 const artifactSteps = computed(() =>
     draft.value.stages.filter(producesArtifact),
 );
@@ -402,10 +458,13 @@ async function run(operation: () => Promise<void>) {
 }
 
 async function refresh() {
+    if (props.mode === "history") {
+        await reloadHistory();
+        return;
+    }
     const [taskList, projectList] = await Promise.all([
         listBuildTasks(),
         listBuildProjects(),
-        reloadHistory(),
     ]);
     tasks.value = taskList ?? [];
     projects.value = projectList ?? [];
@@ -459,16 +518,77 @@ function loadCandidate() {
     const id = selected.value;
     if (!id) return;
     return run(async () => {
-        revisions.value = (await listPipelines(id)) ?? [];
-        revisionId.value = revisions.value[0]?.id ?? "";
-        const candidate = await latestBuildCandidate(id);
-        commit.value = candidate?.commitSha ?? "";
-        if (candidate?.source === "RELEASE" || candidate?.source === "TAG") {
-            upstreamVersion.value = candidate.ref ?? "";
-        }
-        fillRecipePolicy(await recipePolicy(id));
-        buildRecipes.value = (await listBuildRecipes()) ?? [];
+        const [options, candidate] = await Promise.all([
+            listPipelines(id),
+            latestBuildCandidate(id),
+        ]);
+        revisions.value = options ?? [];
+        revisionId.value = pipelineOpen.value
+            ? (revisions.value[0]?.id ?? "")
+            : (approvedRevisions.value[0]?.id ?? "");
+        applyCandidate(candidate);
+        if (pipelineOpen.value) await loadPipelineOptions(id);
     });
+}
+
+function applyCandidate(
+    candidate: Awaited<ReturnType<typeof latestBuildCandidate>>,
+) {
+    commit.value = candidate?.commitSha ?? "";
+    upstreamVersion.value = candidate?.ref ?? "";
+}
+
+function detectCandidate() {
+    return run(async () => {
+        applyCandidate(await latestBuildCandidate(selected.value, true));
+    });
+}
+
+async function loadPipelineOptions(id: string) {
+    const [policy, recipes] = await Promise.all([
+        recipePolicy(id),
+        listBuildRecipes(),
+    ]);
+    fillRecipePolicy(policy);
+    buildRecipes.value = recipes ?? [];
+}
+
+function openBuildForm(project: BuildProject) {
+    if (busy.value) return;
+    selected.value = project.id;
+    legacy.value = false;
+    image.value = "";
+    submitOpen.value = true;
+    return loadCandidate();
+}
+
+function openPipeline(project: BuildProject) {
+    if (busy.value) return;
+    submitOpen.value = false;
+    pipelineOpen.value = true;
+    selected.value = project.id;
+    legacy.value = false;
+    void loadSuggestionProviders();
+    return loadCandidate();
+}
+
+function editSelectedPipeline() {
+    if (selectedProject.value) return openPipeline(selectedProject.value);
+}
+
+function closePipeline() {
+    pipelineOpen.value = false;
+    selected.value = "";
+    error.value = "";
+    notice.value = "";
+}
+
+function showSubmittedTask() {
+    if (submittedTask.value) emit("openHistory", submittedTask.value);
+}
+
+function openUpstreamProjects() {
+    emit("openUpstream");
 }
 
 async function loadSuggestionProviders() {
@@ -683,6 +803,7 @@ function addStage() {
     const step = newStep(`step-${index}`);
     step.executor = "shell";
     draft.value.stages.push(step);
+    selectDraftStep(step.stepKey);
     if (!draft.value.packageStep) draft.value.packageStep = step.stepKey;
 }
 
@@ -760,8 +881,13 @@ function approveRevision() {
 }
 
 function enqueue() {
+    if (
+        !commit.value ||
+        (legacy.value ? !image.value : !revision.value?.approvedBy)
+    )
+        return;
     return run(async () => {
-        await enqueueBuild(
+        const task = await enqueueBuild(
             selected.value,
             commit.value,
             legacy.value ? image.value.trim() : "",
@@ -769,8 +895,11 @@ function enqueue() {
             packageVersion.value || undefined,
             applicationVersion.value || undefined,
         );
-        await refresh();
-        notice.value = "任务已提交，可在「构建任务记录」查看状态。";
+        if (task) {
+            submittedTask.value = task;
+            tasks.value = [task, ...tasks.value];
+            submitOpen.value = false;
+        }
     });
 }
 
@@ -796,20 +925,13 @@ function retry(task: BuildTask) {
 onMounted(() => {
     void initializeProjects();
     if (props.initialTrace) void showPhases(props.initialTrace);
-    if (props.mode === "submit") void loadSuggestionProviders();
 });
 
 async function initializeProjects() {
     await run(refresh);
     const id = props.initialProjectId;
-    if (
-        props.mode === "submit" &&
-        id &&
-        projects.value.some((project) => project.id === id)
-    ) {
-        selected.value = id;
-        await loadCandidate();
-    }
+    const project = projects.value.find((item) => item.id === id);
+    if (props.mode === "submit" && project) await openPipeline(project);
 }
 
 watch(
@@ -824,98 +946,207 @@ watch(
         onCleanup(() => window.clearInterval(timer));
     },
 );
-
-watch(
-    () => props.mode,
-    (mode) => {
-        if (mode === "submit") void loadSuggestionProviders();
-        else void refreshView();
-    },
-);
 </script>
 
 <template>
-    <form v-if="mode === 'submit'" class="card" @submit.prevent="enqueue">
-        <h2>提交构建</h2>
-        <fieldset class="build-fields" :disabled="busy">
-            <label
-                >项目
-                <select v-model="selected" required @change="loadCandidate">
-                    <option value="" disabled>选择已配置的项目</option>
-                    <option
-                        v-for="project in projects"
-                        :key="project.id"
-                        :value="project.id"
-                    >
-                        {{ project.name }}
-                    </option>
-                </select>
-            </label>
-            <label>已检测的提交 <input :value="commit" readonly /></label>
-            <label v-if="commit">
-                应用版本（可选）
-                <input
-                    v-model.trim="applicationVersion"
-                    maxlength="128"
-                    :placeholder="upstreamVersion || '例如 3.3.0'"
-                />
-            </label>
-            <label
-                >执行方式
-                <select v-model="legacy">
-                    <option :value="false">平台流水线</option>
-                    <option :value="true">仓库自带 .spk/build.sh</option>
-                </select>
-            </label>
-            <label v-if="!legacy"
-                >流水线修订
-                <select v-model="revisionId">
-                    <option value="" disabled>选择修订</option>
-                    <option
-                        v-for="item in revisions"
-                        :key="item.id"
-                        :value="item.id"
-                    >
-                        {{ executorLabels[item.template] }} ·
-                        {{ item.id.slice(0, 8) }} ·
-                        {{ item.approvedBy ? "已审批" : "草稿" }}
-                    </option>
-                </select>
-            </label>
-            <label v-else
-                >固定镜像
-                <input
-                    v-model.trim="image"
-                    required
-                    maxlength="512"
-                    placeholder="镜像@sha256:… 或 sha256:…"
-            /></label>
-            <label
-                >{{ legacy ? "预期 SPK 版本（可选）" : "SPK 版本" }}
-                <input
-                    v-model.trim="packageVersion"
-                    maxlength="64"
-                    :placeholder="
-                        legacy ? '例如 3.3.0-1' : '留空使用 INFO 中的版本'
-                    "
-                />
-            </label>
+    <section v-if="mode === 'submit' && !pipelineOpen" class="card">
+        <div class="section-head">
+            <h2>可构建项目</h2>
             <button
-                type="submit"
-                :disabled="!commit || (legacy ? !image : !revision?.approvedBy)"
+                type="button"
+                class="secondary"
+                @click="openUpstreamProjects"
             >
-                加入构建队列
+                管理上游项目
             </button>
-        </fieldset>
-        <p v-if="selected && !commit && !busy && !error">
-            草稿和审批可先完成。提交构建前，请在「上游项目」检测当前提交。
+        </div>
+        <p v-if="error && !submitOpen" class="error" role="alert">
+            {{ error }}
         </p>
+        <div
+            v-if="submittedTask"
+            class="action-row build-feedback"
+            role="status"
+        >
+            <span>构建已加入队列</span>
+            <button type="button" class="secondary" @click="showSubmittedTask">
+                查看构建任务
+            </button>
+        </div>
+        <p v-if="busy && !projects.length" role="status">正在读取项目…</p>
+        <p v-else-if="!projects.length && !error" class="empty">
+            添加上游项目后即可提交构建。
+        </p>
+        <div v-if="projects.length" class="config-table">
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">项目</th>
+                        <th scope="col">仓库</th>
+                        <th scope="col">操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="project in projects" :key="project.id">
+                        <th scope="row">{{ project.name }}</th>
+                        <td>{{ project.repository ?? "—" }}</td>
+                        <td>
+                            <div class="action-row">
+                                <button
+                                    type="button"
+                                    :disabled="busy"
+                                    @click="openBuildForm(project)"
+                                >
+                                    提交构建
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="busy"
+                                    @click="openPipeline(project)"
+                                >
+                                    配置流水线
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <AdminFormDialog
+        v-if="mode === 'submit'"
+        v-model="submitOpen"
+        :busy="busy"
+        :title="(selectedProject?.name ?? '') + ' · 提交构建'"
+    >
+        <form class="build-submit" @submit.prevent="enqueue">
+            <p v-if="error" class="error" role="alert">{{ error }}</p>
+            <p v-if="busy" role="status">正在处理…</p>
+            <div class="build-candidate">
+                <div>
+                    <strong>上游候选</strong>
+                    <p v-if="commit">
+                        {{ upstreamVersion }}
+                        <code :title="commit">{{ commit.slice(0, 12) }}</code>
+                    </p>
+                    <p v-else-if="!busy">尚未检测到提交。</p>
+                </div>
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="busy"
+                    @click="detectCandidate"
+                >
+                    {{ commit ? "重新检测" : "检测上游" }}
+                </button>
+            </div>
+            <fieldset class="build-fields" :disabled="busy">
+                <label v-if="!legacy && approvedRevisions.length">
+                    流水线修订
+                    <select v-model="revisionId" required>
+                        <option disabled value="">选择已审批修订</option>
+                        <option
+                            v-for="item in approvedRevisions"
+                            :key="item.id"
+                            :value="item.id"
+                        >
+                            {{ executorLabels[item.template] }} ·
+                            {{ item.id.slice(0, 8) }}
+                        </option>
+                    </select>
+                </label>
+                <div
+                    v-else-if="!legacy && !busy"
+                    class="action-row build-feedback"
+                >
+                    <span>这个项目还没有已审批的流水线。</span>
+                    <button
+                        type="button"
+                        class="secondary"
+                        @click="editSelectedPipeline"
+                    >
+                        配置流水线
+                    </button>
+                </div>
+                <div class="build-versions">
+                    <label
+                        >应用版本（选填）
+                        <input
+                            v-model.trim="applicationVersion"
+                            maxlength="128"
+                            :placeholder="upstreamVersion || '例如 3.3.0'"
+                        />
+                    </label>
+                    <label
+                        >SPK 版本（选填）
+                        <input
+                            v-model.trim="packageVersion"
+                            maxlength="64"
+                            :placeholder="
+                                legacy ? '例如 3.3.0-1' : '默认使用 INFO 版本'
+                            "
+                        />
+                    </label>
+                </div>
+                <details class="build-advanced">
+                    <summary>高级选项</summary>
+                    <label
+                        >执行方式
+                        <select v-model="legacy">
+                            <option :value="false">平台流水线</option>
+                            <option :value="true">
+                                仓库自带 .spk/build.sh
+                            </option>
+                        </select>
+                    </label>
+                    <label v-if="legacy"
+                        >固定镜像
+                        <input
+                            v-model.trim="image"
+                            required
+                            maxlength="512"
+                            placeholder="镜像@sha256:… 或 sha256:…"
+                        />
+                    </label>
+                </details>
+                <div class="action-row build-submit-actions">
+                    <button
+                        type="button"
+                        class="secondary"
+                        @click="submitOpen = false"
+                    >
+                        取消
+                    </button>
+                    <button
+                        type="submit"
+                        :disabled="
+                            !commit || (legacy ? !image : !revision?.approvedBy)
+                        "
+                    >
+                        加入构建队列
+                    </button>
+                </div>
+            </fieldset>
+        </form>
+    </AdminFormDialog>
+
+    <section v-if="mode === 'submit' && pipelineOpen && selected" class="card">
+        <div class="section-head">
+            <h2>{{ selectedProject?.name }} · 项目流水线</h2>
+            <button
+                type="button"
+                class="secondary"
+                :disabled="busy"
+                @click="closePipeline"
+            >
+                返回项目列表
+            </button>
+        </div>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="notice" role="status">{{ notice }}</p>
         <p v-if="busy" role="status">正在处理…</p>
-    </form>
-    <section v-if="mode === 'submit' && selected && !legacy" class="card">
-        <h2>项目流水线</h2>
         <details>
             <summary>项目模型顺序与预算</summary>
             <form @submit.prevent="saveRecipePolicy">
@@ -1299,150 +1530,212 @@ watch(
                     </button>
                 </fieldset>
             </details>
-            <fieldset class="build-fields" :disabled="busy">
-                <fieldset
-                    v-for="(step, index) in draft.stages"
-                    :key="step.stepKey"
-                    class="build-fields pipeline-step"
-                >
-                    <legend>构建步骤 {{ index + 1 }}</legend>
-                    <label
-                        >步骤名称
-                        <input
-                            v-model.trim="step.name"
-                            maxlength="40"
-                            required
-                        />
-                    </label>
-                    <label
-                        >执行器
-                        <select
-                            v-model="step.executor"
-                            @change="changeStepExecutor(step)"
+            <fieldset class="build-fields build-recipe-editor" :disabled="busy">
+                <div class="recipe-graph" aria-label="构建步骤流程图">
+                    <div
+                        v-for="(level, depth) in draftGraph"
+                        :key="depth"
+                        class="recipe-graph-level"
+                    >
+                        <button
+                            v-for="step in level"
+                            :key="step.stepKey"
+                            type="button"
+                            class="secondary recipe-node"
+                            :aria-pressed="
+                                !packagingSelected &&
+                                selectedDraftKey === step.stepKey
+                            "
+                            @click="selectDraftStep(step.stepKey)"
                         >
-                            <option
-                                v-for="(label, key) in executorLabels"
-                                :key="key"
-                                :value="key"
+                            <strong>{{
+                                step.name || executorLabels[step.executor]
+                            }}</strong>
+                            <small>{{ executorLabels[step.executor] }}</small>
+                            <small v-if="step.inputSteps.length"
+                                >读取
+                                {{
+                                    step.inputSteps.map(stepName).join("、")
+                                }}</small
                             >
-                                {{ label }}
-                            </option>
-                        </select>
-                    </label>
-                    <label
-                        >固定构建镜像
-                        <input
-                            v-model.trim="step.image"
-                            maxlength="512"
-                            required
-                        />
-                    </label>
-                    <label
-                        >工作目录
-                        <input
-                            v-model.trim="step.workDirectory"
-                            maxlength="512"
-                            required
-                        />
-                    </label>
-                    <label>
-                        依赖归档 SHA-256（可选）
-                        <input
-                            v-model.trim="step.dependencyArchiveSha256"
-                            maxlength="64"
-                            pattern="[0-9a-f]{64}"
-                        />
-                    </label>
-                    <p v-if="step.executor === 'python-script'" class="muted">
-                        固定镜像须包含 Bash 和 Python 3。
-                    </p>
-                    <label v-if="runsScript(step.executor)"
-                        >{{
-                            step.executor === "test-shell"
-                                ? "测试命令"
-                                : "脚本内容"
-                        }}
-                        <textarea
-                            v-model="step.command"
-                            maxlength="16384"
-                            rows="4"
-                            required
-                        />
-                    </label>
-                    <label v-if="usesNodeScript(step.executor)">
-                        package.json 构建脚本（可选）
-                        <input
-                            v-model.trim="step.command"
-                            maxlength="64"
-                            pattern="[A-Za-z0-9][A-Za-z0-9:._\-]{0,63}"
-                            placeholder="build"
-                        />
-                    </label>
-                    <label v-if="producesArtifact(step)"
-                        >归档产物路径
-                        <input
-                            v-model.trim="step.artifactPath"
-                            maxlength="512"
-                            required
-                        />
-                    </label>
-                    <p
-                        v-if="
-                            step.executor === 'compose' &&
-                            step.inputSteps.length
-                        "
-                        class="muted"
-                    >
-                        要归档前序步骤生成的 Compose 文件，可填写
-                        <code>input:{{ step.inputSteps[0] }}/compose.yaml</code
-                        >， 路径相对于该步骤的归档根目录。
-                    </p>
-                    <fieldset
-                        v-if="earlierArtifactSteps(index).length"
-                        class="build-fields"
-                    >
-                        <legend>读取前序产物</legend>
-                        <label
-                            v-for="source in earlierArtifactSteps(index)"
-                            :key="source.stepKey"
-                            class="input-reference"
-                        >
-                            <input
-                                type="checkbox"
-                                v-model="step.inputSteps"
-                                :value="source.stepKey"
-                            />
-                            {{ source.name || source.stepKey }}
-                            <code>/stage-inputs/{{ source.stepKey }}</code>
-                        </label>
-                    </fieldset>
-                    <div class="action-row">
-                        <button
-                            type="button"
-                            class="secondary"
-                            :disabled="!canMoveStage(index, -1)"
-                            @click="moveStage(index, -1)"
-                        >
-                            上移
-                        </button>
-                        <button
-                            type="button"
-                            class="secondary"
-                            :disabled="!canMoveStage(index, 1)"
-                            @click="moveStage(index, 1)"
-                        >
-                            下移
-                        </button>
-                        <button
-                            type="button"
-                            class="secondary"
-                            :disabled="draft.stages.length === 1"
-                            @click="removeStage(index)"
-                        >
-                            移除此步骤
+                            <small v-if="draft.packageStep === step.stepKey"
+                                >SPK 打包来源</small
+                            >
                         </button>
                     </div>
-                </fieldset>
+                    <div class="recipe-graph-level">
+                        <button
+                            type="button"
+                            class="secondary recipe-node"
+                            :aria-pressed="packagingSelected"
+                            @click="selectPackaging"
+                        >
+                            <strong>生成 SPK</strong>
+                            <small v-if="draft.packageStep"
+                                >读取 {{ stepName(draft.packageStep) }}</small
+                            >
+                            <small v-else>选择打包来源</small>
+                        </button>
+                    </div>
+                </div>
+                <template
+                    v-for="(step, index) in draft.stages"
+                    :key="step.stepKey"
+                >
+                    <fieldset
+                        v-if="
+                            !packagingSelected &&
+                            selectedDraftKey === step.stepKey
+                        "
+                        class="build-fields pipeline-step"
+                    >
+                        <legend>构建步骤 {{ index + 1 }}</legend>
+                        <label
+                            >步骤名称
+                            <input
+                                v-model.trim="step.name"
+                                maxlength="40"
+                                required
+                            />
+                        </label>
+                        <label
+                            >执行器
+                            <select
+                                v-model="step.executor"
+                                @change="changeStepExecutor(step)"
+                            >
+                                <option
+                                    v-for="(label, key) in executorLabels"
+                                    :key="key"
+                                    :value="key"
+                                >
+                                    {{ label }}
+                                </option>
+                            </select>
+                        </label>
+                        <label
+                            >固定构建镜像
+                            <input
+                                v-model.trim="step.image"
+                                maxlength="512"
+                                required
+                            />
+                        </label>
+                        <label
+                            >工作目录
+                            <input
+                                v-model.trim="step.workDirectory"
+                                maxlength="512"
+                                required
+                            />
+                        </label>
+                        <label>
+                            依赖归档 SHA-256（可选）
+                            <input
+                                v-model.trim="step.dependencyArchiveSha256"
+                                maxlength="64"
+                                pattern="[0-9a-f]{64}"
+                            />
+                        </label>
+                        <p
+                            v-if="step.executor === 'python-script'"
+                            class="muted"
+                        >
+                            固定镜像须包含 Bash 和 Python 3。
+                        </p>
+                        <ScriptCodeEditor
+                            v-if="runsScript(step.executor)"
+                            v-model="step.command"
+                            :runtime="
+                                step.executor === 'python-script'
+                                    ? 'python'
+                                    : 'shell'
+                            "
+                            :label="
+                                step.executor === 'test-shell'
+                                    ? '测试命令'
+                                    : '脚本内容'
+                            "
+                        />
+                        <ScriptCodeEditor
+                            v-if="
+                                step.executor === 'npm' ||
+                                step.executor === 'pnpm'
+                            "
+                            v-model="step.command"
+                            :runtime="step.executor"
+                            label="package.json 构建脚本（留空使用 build）"
+                            optional
+                        />
+                        <label v-if="producesArtifact(step)"
+                            >归档产物路径
+                            <input
+                                v-model.trim="step.artifactPath"
+                                maxlength="512"
+                                required
+                            />
+                        </label>
+                        <p
+                            v-if="
+                                step.executor === 'compose' &&
+                                step.inputSteps.length
+                            "
+                            class="muted"
+                        >
+                            要归档前序步骤生成的 Compose 文件，可填写
+                            <code
+                                >input:{{
+                                    step.inputSteps[0]
+                                }}/compose.yaml</code
+                            >， 路径相对于该步骤的归档根目录。
+                        </p>
+                        <fieldset
+                            v-if="earlierArtifactSteps(index).length"
+                            class="build-fields"
+                        >
+                            <legend>读取前序产物</legend>
+                            <label
+                                v-for="source in earlierArtifactSteps(index)"
+                                :key="source.stepKey"
+                                class="input-reference"
+                            >
+                                <input
+                                    type="checkbox"
+                                    v-model="step.inputSteps"
+                                    :value="source.stepKey"
+                                />
+                                {{ source.name || source.stepKey }}
+                                <code>/stage-inputs/{{ source.stepKey }}</code>
+                            </label>
+                        </fieldset>
+                        <div class="action-row">
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="!canMoveStage(index, -1)"
+                                @click="moveStage(index, -1)"
+                            >
+                                上移
+                            </button>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="!canMoveStage(index, 1)"
+                                @click="moveStage(index, 1)"
+                            >
+                                下移
+                            </button>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="draft.stages.length === 1"
+                                @click="removeStage(index)"
+                            >
+                                移除此步骤
+                            </button>
+                        </div>
+                    </fieldset>
+                </template>
                 <button
                     v-if="draft.stages.length < 12"
                     type="button"
@@ -1451,108 +1744,122 @@ watch(
                 >
                     添加构建步骤
                 </button>
-                <label
-                    >SPK 打包来源
-                    <select v-model="draft.packageStep" required>
-                        <option value="" disabled>选择提供部署物的步骤</option>
-                        <option
-                            v-for="step in artifactSteps"
-                            :key="step.stepKey"
-                            :value="step.stepKey"
-                        >
-                            {{ draft.stages.indexOf(step) + 1 }}.
-                            {{ step.name || executorLabels[step.executor] }}
-                        </option>
-                    </select>
-                </label>
-                <p v-if="packageSource?.executor === 'compose'">
-                    项目需允许容器运行。产物路径填写 Compose 文件，INFO 声明
-                    ContainerManager&gt;=1432。DSM
-                    管理容器启停，套件脚本负责应用准备和状态检查。
-                </p>
-                <BuildPackageMetadataFields v-model="draft.packageInfo" />
-                <label
-                    >套件 INFO
-                    <textarea
-                        v-model="draft.packageInfo"
-                        placeholder="填写 package、version、arch 和 os_min_ver。署名读取上游项目配置。"
-                        required
-                        maxlength="16384"
-                        rows="5"
-                    ></textarea>
-                    <small>构建验收目标为 DS920+（DSM 7.4-90080）。</small>
-                </label>
-                <details
-                    v-if="packageSource && packageSource.executor !== 'compose'"
+                <fieldset
+                    v-if="packagingSelected"
+                    class="build-fields pipeline-step"
                 >
-                    <summary>按启动命令生成 DSM 启停脚本</summary>
-                    <label>
-                        前台启动命令
-                        <input
-                            v-model="nativeStartCommand"
-                            placeholder='例如 ./bin/start --data "$SPK_DATA_DIR"'
-                            maxlength="2048"
-                        />
+                    <legend>SPK 配置</legend>
+                    <label
+                        >SPK 打包来源
+                        <select v-model="draft.packageStep" required>
+                            <option value="" disabled>
+                                选择提供部署物的步骤
+                            </option>
+                            <option
+                                v-for="step in artifactSteps"
+                                :key="step.stepKey"
+                                :value="step.stepKey"
+                            >
+                                {{ draft.stages.indexOf(step) + 1 }}.
+                                {{ step.name || executorLabels[step.executor] }}
+                            </option>
+                        </select>
                     </label>
-                    <label>
-                        持久化子目录（可选）
-                        <input
-                            v-model.trim="nativeDataDirectory"
-                            placeholder="默认 data"
-                            maxlength="256"
-                        />
+                    <p v-if="packageSource?.executor === 'compose'">
+                        项目需允许容器运行。产物路径填写 Compose 文件，INFO 声明
+                        ContainerManager&gt;=1432。DSM
+                        管理容器启停，套件脚本负责应用准备和状态检查。
+                    </p>
+                    <BuildPackageMetadataFields v-model="draft.packageInfo" />
+                    <label
+                        >套件 INFO
+                        <textarea
+                            v-model="draft.packageInfo"
+                            placeholder="填写 package、version、arch 和 os_min_ver。署名读取上游项目配置。"
+                            required
+                            maxlength="16384"
+                            rows="5"
+                        ></textarea>
+                        <small
+                            >架构由 INFO
+                            声明。可在流水线的校验节点选择目标。</small
+                        >
                     </label>
-                    <label>
-                        就绪检查命令（可选）
-                        <input
-                            v-model="nativeReadinessCommand"
-                            placeholder="例如 ./bin/check-ready"
-                            maxlength="2048"
-                        />
-                    </label>
-                    <label v-if="nativeReadinessCommand.trim()">
-                        就绪超时（秒）
-                        <input
-                            v-model.number="nativeReadinessTimeout"
-                            type="number"
-                            min="1"
-                            max="600"
-                            step="1"
-                        />
-                    </label>
-                    <button
-                        type="button"
-                        class="secondary"
-                        @click="generateNativeServiceScript"
+                    <details
+                        v-if="
+                            packageSource &&
+                            packageSource.executor !== 'compose'
+                        "
                     >
-                        生成启停脚本
-                    </button>
-                </details>
-                <label
-                    >DSM 启停脚本
-                    <textarea
-                        v-model="draft.serviceScript"
-                        required
-                        maxlength="16384"
-                        rows="5"
-                    ></textarea>
-                </label>
-                <label
-                    >升级前脚本（可选）
-                    <textarea
-                        v-model="draft.preUpgrade"
-                        maxlength="16384"
-                        rows="4"
-                    ></textarea>
-                </label>
-                <label
-                    >升级后脚本（可选）
-                    <textarea
-                        v-model="draft.postUpgrade"
-                        maxlength="16384"
-                        rows="4"
-                    ></textarea>
-                </label>
+                        <summary>按启动命令生成 DSM 启停脚本</summary>
+                        <label>
+                            前台启动命令
+                            <input
+                                v-model="nativeStartCommand"
+                                placeholder='例如 ./bin/start --data "$SPK_DATA_DIR"'
+                                maxlength="2048"
+                            />
+                        </label>
+                        <label>
+                            持久化子目录（可选）
+                            <input
+                                v-model.trim="nativeDataDirectory"
+                                placeholder="默认 data"
+                                maxlength="256"
+                            />
+                        </label>
+                        <label>
+                            就绪检查命令（可选）
+                            <input
+                                v-model="nativeReadinessCommand"
+                                placeholder="例如 ./bin/check-ready"
+                                maxlength="2048"
+                            />
+                        </label>
+                        <label v-if="nativeReadinessCommand.trim()">
+                            就绪超时（秒）
+                            <input
+                                v-model.number="nativeReadinessTimeout"
+                                type="number"
+                                min="1"
+                                max="600"
+                                step="1"
+                            />
+                        </label>
+                        <button
+                            type="button"
+                            class="secondary"
+                            @click="generateNativeServiceScript"
+                        >
+                            生成启停脚本
+                        </button>
+                    </details>
+                    <label
+                        >DSM 启停脚本
+                        <textarea
+                            v-model="draft.serviceScript"
+                            required
+                            maxlength="16384"
+                            rows="5"
+                        ></textarea>
+                    </label>
+                    <label
+                        >升级前脚本（可选）
+                        <textarea
+                            v-model="draft.preUpgrade"
+                            maxlength="16384"
+                            rows="4"
+                        ></textarea>
+                    </label>
+                    <label
+                        >升级后脚本（可选）
+                        <textarea
+                            v-model="draft.postUpgrade"
+                            maxlength="16384"
+                            rows="4"
+                        ></textarea>
+                    </label>
+                </fieldset>
                 <button type="submit">保存新草稿</button>
             </fieldset>
         </form>
@@ -2041,6 +2348,40 @@ watch(
     overflow-wrap: anywhere;
 }
 
+.build-feedback {
+    align-items: center;
+    margin-block: 12px;
+}
+.build-candidate,
+.build-versions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 16px;
+}
+.build-candidate {
+    justify-content: space-between;
+    padding: 12px;
+    margin-bottom: 14px;
+    border-radius: 8px;
+    background: #eef4f4;
+}
+.build-candidate p {
+    margin: 4px 0 0;
+}
+.build-versions > label {
+    flex: 1 1 12rem;
+    min-width: 0;
+}
+.build-submit .build-fields {
+    max-width: none;
+}
+.build-advanced label {
+    margin-top: 10px;
+}
+.build-submit-actions {
+    justify-content: flex-end;
+}
 .build-fields {
     display: grid;
     gap: 12px;
@@ -2068,6 +2409,43 @@ pre {
 }
 .build-trace::backdrop {
     background: rgb(9 30 37 / 48%);
+}
+.build-recipe-editor {
+    max-width: none;
+}
+.recipe-graph {
+    display: flex;
+    gap: 20px;
+    overflow-x: auto;
+    background: #f1f7f6;
+    border: 1px solid #d4e0e1;
+    border-radius: 9px;
+    padding: 16px;
+}
+.recipe-graph-level {
+    display: grid;
+    flex: 0 0 12rem;
+    align-content: start;
+    gap: 10px;
+    position: relative;
+}
+.recipe-graph-level + .recipe-graph-level::before {
+    position: absolute;
+    left: -17px;
+    top: 22px;
+    content: "→";
+    color: #4c7976;
+}
+.recipe-node {
+    display: grid;
+    gap: 4px;
+    text-align: left;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.recipe-node[aria-pressed="true"] {
+    background: #e1f4ed;
+    outline: 2px solid #298879;
 }
 .pipeline-step {
     min-inline-size: 0;

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleMapper">
+    <select id="due" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowScheduleDo">
+        SELECT s.project_id, s.rule_json, s.next_check_at
+        FROM upstream_workflow_schedules s
+        JOIN upstream_workflows w ON w.project_id = s.project_id AND w.scheduled = 1
+        WHERE s.next_check_at &lt;= #{now}
+        ORDER BY s.next_check_at, s.project_id LIMIT 32
+    </select>
+    <update id="advance">
+        UPDATE upstream_workflow_schedules
+        SET next_check_at = #{next}
+        WHERE project_id = #{schedule.projectId}
+          AND next_check_at = #{schedule.nextCheckAt}
+          AND rule_json = #{schedule.ruleJson}
+          AND EXISTS (SELECT 1 FROM upstream_workflows w WHERE w.project_id = #{schedule.projectId} AND w.scheduled = 1)
+    </update>
+</mapper>

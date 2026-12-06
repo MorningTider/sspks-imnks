@@ -1,5 +1,9 @@
 package com.morningtider.spk.build.vo;
 
+import com.morningtider.spk.build.dto.BuildScriptDto;
+import com.morningtider.spk.build.dto.BuildScriptFilesDto;
+import com.morningtider.spk.build.dto.BuildScriptValuesDto;
+
 /**
  * 领取任务接口返回的任务与临时租约。
  */
@@ -10,4 +14,7 @@ public record BuildClaimVo(BuildTaskVo task,
     String packageVersion,
     boolean heartbeat,
     String packageIcon,
-    boolean nativePackageRequired) {}
+    boolean nativePackageRequired,
+    BuildScriptDto script,
+    BuildScriptFilesDto scriptFiles,
+    BuildScriptValuesDto scriptValues) {}

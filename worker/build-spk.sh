@@ -28,7 +28,15 @@ if [[ -e "$destination" || -L "$destination" ]]; then
     exit 2
 fi
 
-git -C "$checkout" cat-file -e "$commit^{commit}"
+empty_source=${SPK_WORKER_EMPTY_SOURCE:-0}
+if [[ "$empty_source" == 1 ]]; then
+    if [[ $# -lt 9 || "$6" != custom || ${SPK_WORKER_TEST_ONLY:-} != 1 || "$7" != . ]]; then
+        echo "Independent workspaces require a script and a root working directory." >&2
+        exit 2
+    fi
+else
+    git -C "$checkout" cat-file -e "$commit^{commit}"
+fi
 target_platform=linux/amd64
 
 inspect_build_image() {
@@ -79,7 +87,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 mkdir "$job/source" "$job/output"
-git -C "$checkout" archive --format=tar "$commit" | tar -xf - -C "$job/source"
+if [[ "$empty_source" != 1 ]]; then
+    git -C "$checkout" archive --format=tar "$commit" | tar -xf - -C "$job/source"
+fi
 source_mount="type=bind,src=$job/source,dst=/source,readonly"
 template_options=()
 container_directory=/source
@@ -119,6 +129,31 @@ if [[ $# -ge 9 ]]; then
             ;;
         *) echo "Unknown application build template." >&2; exit 2 ;;
     esac
+    if [[ -n ${SPK_WORKER_VALUES_INPUT:-} ]]; then
+        values_input=$(realpath "$SPK_WORKER_VALUES_INPUT")
+        if [[ ${SPK_WORKER_TEST_ONLY:-} != 1 || ! -f "$values_input" ||
+              "$values_input" != "$(realpath "$checkout")/"* ]]; then
+            echo "Script values input must be within the current attempt." >&2
+            exit 2
+        fi
+        template_options+=(
+            --env SPK_INPUTS=/workflow-values.json
+            --mount "type=bind,src=$values_input,dst=/workflow-values.json,readonly"
+        )
+    fi
+    if [[ -n ${SPK_WORKER_SCRIPT_OUTPUT_DIRECTORY:-} ]]; then
+        output_directory=$(realpath "$SPK_WORKER_SCRIPT_OUTPUT_DIRECTORY")
+        if [[ ${SPK_WORKER_TEST_ONLY:-} != 1 || ! -d "$output_directory" ||
+              "$output_directory" != "$(realpath "$checkout")/"* ]]; then
+            echo "Script output directory must be within the current attempt." >&2
+            exit 2
+        fi
+        template_options+=(
+            --env SPK_OUTPUT=/script-output/file
+            --env SPK_OUTPUTS=/script-output/values.json
+            --mount "type=bind,src=$output_directory,dst=/script-output"
+        )
+    fi
     if [[ -n ${SPK_WORKER_STAGE_INPUT:-} ]]; then
         test -d "$SPK_WORKER_STAGE_INPUT"
         template_options+=(--env SPK_STAGE_INPUT=/stage-input --mount "type=bind,src=$SPK_WORKER_STAGE_INPUT,dst=/stage-input,readonly")

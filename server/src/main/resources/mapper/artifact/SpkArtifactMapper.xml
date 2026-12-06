@@ -39,9 +39,10 @@
                 <when test="queue == 'review'">state IN ('DRAFT', 'WITHDRAWN')</when>
                 <when test="queue == 'publish'"><include refid="pendingPublication"/></when>
                 <when test="queue == 'pending'">
-                    state IN ('DRAFT', 'WITHDRAWN') OR (<include refid="pendingPublication"/>)
+                    (state IN ('DRAFT', 'WITHDRAWN') OR (<include refid="pendingPublication"/>))
                 </when>
             </choose>
+            <if test="packageId != null">AND package_id = #{packageId}</if>
         </where>
     </sql>
     <select id="countAdmin" resultType="long">
@@ -100,6 +101,14 @@
         FROM spk_artifacts a
         WHERE a.package_id = #{package}
           <if test="exceptArtifact != null">AND a.id != #{exceptArtifact}</if>
+          AND (a.state = 'PUBLISHED'
+              OR EXISTS (SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
+                  AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED')))
+    </select>
+    <select id="publicationVariants" resultType="com.morningtider.spk.artifact.mapper.SpkArtifactMapper$PublishedVariant">
+        SELECT DISTINCT a.version, a.arch
+        FROM spk_artifacts a
+        WHERE a.package_id = #{package} AND a.id != #{exceptArtifact}
           AND (a.state = 'PUBLISHED'
               OR EXISTS (SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
                   AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED')))

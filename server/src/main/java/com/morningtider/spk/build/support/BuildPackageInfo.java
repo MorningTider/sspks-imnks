@@ -2,6 +2,7 @@ package com.morningtider.spk.build.support;
 
 import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
+import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
@@ -143,6 +144,26 @@ public final class BuildPackageInfo {
     public static void requireAcceptanceTarget(Map<String, String> info) {
         if (!Ds920Compatibility.matches(info,
                 Ds920Compatibility.ACCEPTANCE_FIRMWARE)) {
+            throw new BuildException(BuildErrorCode.BUILD_DSM_TARGET_INCOMPATIBLE);
+        }
+    }
+
+    /**
+     * 根据配方的架构声明检查构建候选。
+     *
+     * @param info 审批时固定的套件声明
+     */
+    public static void requireConfiguredTarget(Map<String, String> info) {
+        String arch = info.get("arch");
+        if (SpkArchitecture.accepts(arch, Ds920Compatibility.ARCHITECTURE)) {
+            requireAcceptanceTarget(info);
+            return;
+        }
+        String arm = SpkArchitecture.armTarget(arch);
+        if (arm == null ||
+            !Ds920Compatibility.matches(info,
+                Ds920Compatibility.ACCEPTANCE_FIRMWARE,
+                arm)) {
             throw new BuildException(BuildErrorCode.BUILD_DSM_TARGET_INCOMPATIBLE);
         }
     }

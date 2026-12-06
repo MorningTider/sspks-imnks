@@ -7,7 +7,12 @@ import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
+import com.morningtider.spk.build.dto.BuildScriptDto;
+import com.morningtider.spk.build.dto.BuildScriptFilesDto;
+import com.morningtider.spk.build.dto.BuildScriptFilesDto.Content;
+import com.morningtider.spk.build.dto.BuildScriptValuesDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
+import com.morningtider.spk.build.service.BuildScriptFileService;
 import com.morningtider.spk.build.support.LocalBuildFile;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import jakarta.annotation.PostConstruct;
@@ -55,6 +60,9 @@ public class PythonBuildExecutor implements BuildExecutor {
 
     @Resource
     private ObjectMapper objectMapper;
+
+    @Resource
+    private BuildScriptFileService scriptFiles;
 
     @Resource
     private BuildEnvironmentMonitor environmentMonitor;
@@ -107,7 +115,8 @@ public class PythonBuildExecutor implements BuildExecutor {
             return new PythonBuildSession(helper,
                 exchange,
                 schema,
-                objectMapper);
+                objectMapper,
+                scriptFiles);
         } finally {
             if (!ready) {
                 try {
@@ -185,11 +194,22 @@ public class PythonBuildExecutor implements BuildExecutor {
     private record PythonBuildSession(Process helper,
         Path exchange,
         int schemaVersion,
-        ObjectMapper objectMapper) implements Session {
+        ObjectMapper objectMapper,
+        BuildScriptFileService scriptFiles) implements Session {
         @Override
         public Result execute(BuildClaimDto claim,
             GitRepositoryAccessDto access) throws InterruptedException {
             try {
+                if (claim.scriptFiles() != null &&
+                    !claim.scriptFiles().inputs().isEmpty()) {
+                    Path directory = Files.createDirectory(exchange.resolve("script-inputs"));
+                    for (String name : claim.scriptFiles().inputs()) {
+                        Content file = scriptFiles.input(claim.task().id(),
+                            claim.leaseId(),
+                            name);
+                        Files.write(directory.resolve(name), file.bytes());
+                    }
+                }
                 try (OutputStream input = helper.getOutputStream()) {
                     objectMapper.writeValue(input,
                         new LocalBuildInput(claim.task(),
@@ -197,7 +217,10 @@ public class PythonBuildExecutor implements BuildExecutor {
                             claim.packageVersion(),
                             claim.packageIcon(),
                             claim.nativePackageRequired(),
-                            access));
+                            access,
+                            claim.script(),
+                            claim.scriptFiles(),
+                            claim.scriptValues()));
                 }
                 if (!helper.waitFor(19, TimeUnit.MINUTES)) {
                     terminate(helper);
@@ -219,12 +242,15 @@ public class PythonBuildExecutor implements BuildExecutor {
                 }
                 MultipartFile artifact =
                     result.failureStage() == null
-                        ? file(exchange.resolve("package.spk"))
+                        ? file(exchange.resolve(claim.script() == null
+                                      ? "package.spk"
+                                      : "script-output.bin"))
                         : null;
                 MultipartFile archive = file(exchange.resolve("build-output.log.gz"));
                 if (artifact == null &&
                     result.failureStage() == null &&
-                    !result.cancelled()) {
+                    !result.cancelled() &&
+                    !result.scriptSucceeded()) {
                     return null;
                 }
                 return new Result(result.recipeSha256(),
@@ -234,10 +260,30 @@ public class PythonBuildExecutor implements BuildExecutor {
                     result.actualImagePlatform(),
                     log,
                     archive,
-                    artifact);
+                    artifact,
+                    result.scriptSucceeded(),
+                    file(exchange.resolve("script-values-output.json")));
             } catch (IOException failure) {
                 return null;
             }
+        }
+
+        @Override
+        public boolean scriptTasks() {
+            return Files.isRegularFile(exchange.resolve("script-tasks"),
+                LinkOption.NOFOLLOW_LINKS);
+        }
+
+        @Override
+        public boolean scriptFileTransfers() {
+            return Files.isRegularFile(exchange.resolve("script-file-transfers"),
+                LinkOption.NOFOLLOW_LINKS);
+        }
+
+        @Override
+        public boolean scriptValueTransfers() {
+            return Files.isRegularFile(exchange.resolve("script-value-transfers"),
+                LinkOption.NOFOLLOW_LINKS);
         }
 
         @Override
@@ -335,12 +381,16 @@ public class PythonBuildExecutor implements BuildExecutor {
         String packageVersion,
         String packageIcon,
         boolean nativePackageRequired,
-        GitRepositoryAccessDto access) {}
+        GitRepositoryAccessDto access,
+        BuildScriptDto script,
+        BuildScriptFilesDto scriptFiles,
+        BuildScriptValuesDto scriptValues) {}
 
     private record ToolReport(String recipeSha256,
         String failureStage,
         List<String> phaseTrace,
         String actualImageId,
         String actualImagePlatform,
-        boolean cancelled) {}
+        boolean cancelled,
+        boolean scriptSucceeded) {}
 }

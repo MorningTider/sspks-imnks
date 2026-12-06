@@ -1,0 +1,2083 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, watch } from "vue";
+import WorkflowChildRuns from "../components/WorkflowChildRuns.vue";
+import WorkflowHttpFields from "../components/WorkflowHttpFields.vue";
+import WorkflowCallFields from "../components/WorkflowCallFields.vue";
+import WorkflowEntryFields from "../components/WorkflowEntryFields.vue";
+import BuildAutomationPanel from "../components/BuildAutomationPanel.vue";
+import WorkflowCalendarPicker from "../components/WorkflowCalendarPicker.vue";
+import { calendarLabel, defaultCalendar } from "../utils/workflowCalendar";
+import WorkflowDecisionFields from "../components/WorkflowDecisionFields.vue";
+import WorkflowGraph from "../components/WorkflowGraph.vue";
+import WorkflowNodeLibrary from "../components/WorkflowNodeLibrary.vue";
+import AdminFormDialog from "../components/AdminFormDialog.vue";
+import WorkflowScriptFields from "../components/WorkflowScriptFields.vue";
+import WorkflowScriptFiles from "../components/WorkflowScriptFiles.vue";
+import WorkflowScriptValues from "../components/WorkflowScriptValues.vue";
+import WorkflowWebhookDialog from "../components/WorkflowWebhookDialog.vue";
+import {
+    getBuildProgress,
+    listBuildProjects,
+    listPipelines,
+    type BuildProject,
+    type BuildTask,
+    type PipelineRevision,
+} from "../api/buildTasks";
+import {
+    createIndependentWorkflow,
+    deleteWorkflowNodeTemplate,
+    listWorkflowNodeTemplates,
+    listWorkflowRuns,
+    readWorkflow,
+    readWorkflowRun,
+    decideWorkflowNode,
+    workflowOutputs,
+    retryWorkflow,
+    saveWorkflow,
+    saveWorkflowNodeTemplate,
+    startWorkflow,
+    type WorkflowBranch,
+    type WorkflowConfiguration,
+    type WorkflowEntry,
+    type WorkflowKind,
+    type WorkflowOutcome,
+    type WorkflowNodeTemplate,
+    type WorkflowPosition,
+    type WorkflowRun,
+    type WorkflowScript,
+    type WorkflowStep,
+} from "../api/upstreamWorkflow";
+
+const props = defineProps<{
+    initialProjectId?: string;
+    initialEntryId?: string;
+}>();
+const emit = defineEmits<{
+    openRecipe: [projectId: string];
+    openProject: [projectId: string];
+    openArtifact: [artifactId: string];
+    openBuild: [task: BuildTask];
+}>();
+
+const nodeTypes: Record<
+    WorkflowKind,
+    { name: string; input: string; output: string; color: string }
+> = {
+    DETECT: {
+        name: "检测版本",
+        input: "项目版本规则",
+        output: "固定的版本与提交",
+        color: "blue",
+    },
+    DOWNLOAD_SPK: {
+        name: "下载发行附件",
+        input: "固定版本的 SPK 附件",
+        output: "暂存的 SPK 文件",
+        color: "teal",
+    },
+    BUILD_SPK: {
+        name: "构建并生成 SPK",
+        input: "固定提交与已审批构建配方",
+        output: "构建产出的草稿",
+        color: "teal",
+    },
+    VERIFY_SPK: {
+        name: "校验套件",
+        input: "下载或构建的 SPK",
+        output: "目标 DSM 兼容性与摘要校验结果",
+        color: "blue",
+    },
+    IMPORT_SPK: {
+        name: "草稿入库",
+        input: "已校验的 SPK",
+        output: "保留上游来源的安装包草稿",
+        color: "teal",
+    },
+    APPROVAL: {
+        name: "等待审批",
+        input: "待审草稿",
+        output: "已通过审批的安装包",
+        color: "amber",
+    },
+    PUBLISH: {
+        name: "发布套件",
+        input: "已审批的 SPK",
+        output: "可在套件目录发现的版本",
+        color: "teal",
+    },
+    GATE: {
+        name: "人工审批",
+        input: "管理员审批决定",
+        output: "通过 / 拒绝",
+        color: "amber",
+    },
+    HTTP: {
+        name: "HTTP 请求",
+        input: "连接与请求正文",
+        output: "HTTP 状态与响应",
+        color: "blue",
+    },
+    NOTIFY: {
+        name: "Webhook 通知",
+        input: "消息正文与连接",
+        output: "投递状态与响应",
+        color: "teal",
+    },
+    MERGE: {
+        name: "分支汇合",
+        input: "多个前置分支",
+        output: "汇合后继续执行",
+        color: "amber",
+    },
+    FOR_EACH: {
+        name: "遍历列表",
+        input: "JSON 数组",
+        output: "有序汇总 results",
+        color: "teal",
+    },
+    REPEAT: {
+        name: "循环执行",
+        input: "初始值与循环次数",
+        output: "历次结果 results",
+        color: "teal",
+    },
+    CALL: {
+        name: "调用子流水线",
+        input: "可配置参数",
+        output: "子流程结果 result",
+        color: "blue",
+    },
+    IF: {
+        name: "条件判断",
+        input: "前置脚本的输出值",
+        output: "成立 / 不成立",
+        color: "amber",
+    },
+    SCRIPT: {
+        name: "Worker 脚本",
+        input: "固定 Git 提交与构建镜像",
+        output: "退出状态和执行日志",
+        color: "blue",
+    },
+    CHECK_PACKAGE: {
+        name: "核对套件标识",
+        input: "已下载或构建的 SPK",
+        output: "包内标识匹配结果",
+        color: "blue",
+    },
+};
+const labels: Record<WorkflowRun["state"], string> = {
+    QUEUED: "排队中",
+    RUNNING: "执行中",
+    WAITING: "等待中",
+    FAILED: "失败",
+    SUCCEEDED: "完成",
+};
+const projects = ref<BuildProject[]>([]);
+const projectId = ref("");
+const approvedRevisions = ref<PipelineRevision[]>([]);
+const configuration = ref<WorkflowConfiguration>();
+const stored = ref("");
+const selectedId = ref("");
+const triggerSelected = ref(false);
+const entryId = ref("");
+const selectedEntry = computed(() =>
+    configuration.value?.entries?.find((entry) => entry.id === entryId.value),
+);
+const entryRoots = computed(() =>
+    (configuration.value?.steps ?? [])
+        .filter((step) => !step.after.length)
+        .map((step) => ({
+            id: step.id,
+            title: step.name || nodeTypes[step.kind].name,
+        })),
+);
+const childRun = ref<WorkflowRun>();
+const genericKinds = new Set<WorkflowKind>([
+    "SCRIPT",
+    "IF",
+    "MERGE",
+    "FOR_EACH",
+    "REPEAT",
+    "CALL",
+    "GATE",
+    "HTTP",
+    "NOTIFY",
+]);
+const serviceKinds = new Set<WorkflowKind>(["HTTP", "NOTIFY"]);
+const approvalNote = ref("");
+const callKinds = new Set<WorkflowKind>(["FOR_EACH", "REPEAT", "CALL"]);
+const valuesDialog = ref(false);
+const graph = ref<InstanceType<typeof WorkflowGraph>>();
+const acceptingNode = ref(false);
+const nodeTemplates = ref<WorkflowNodeTemplate[]>([]);
+const nodeDialog = ref(false);
+const workspaceDialog = ref(false);
+const workspaceName = ref("");
+const workspaceError = ref("");
+const scriptDialog = ref(false);
+const webhookDialog = ref(false);
+const scriptDraft = ref<WorkflowScript>();
+const libraryBusy = ref(false);
+const libraryError = ref("");
+const templateDraft = ref<WorkflowNodeTemplate>();
+const templateKind = ref<"release" | "build" | "matrix" | "empty">("build");
+const busy = ref(false);
+const loadingProjects = ref(true);
+const error = ref("");
+const historyError = ref("");
+const notice = ref("");
+const history = ref<WorkflowRun[]>([]);
+const runId = ref("");
+const selectedRun = computed(() =>
+    childRun.value?.id === runId.value
+        ? childRun.value
+        : history.value.find((run) => run.id === runId.value),
+);
+const selectedProject = computed(() =>
+    projects.value.find((project) => project.id === projectId.value),
+);
+const independent = computed(
+    () => selectedProject.value?.source === "WORKSPACE",
+);
+const taggedSource = computed(() =>
+    ["RELEASE", "TAG", "LATEST_TAG"].includes(
+        selectedProject.value?.source ?? "",
+    ),
+);
+const dirty = computed(
+    () => JSON.stringify(configuration.value) !== stored.value,
+);
+const visibleSteps = computed(
+    () => selectedRun.value?.steps ?? configuration.value?.steps ?? [],
+);
+const selectedRunIndex = computed(() =>
+    visibleSteps.value.findIndex((step) => step.id === selectedId.value),
+);
+const selectedStep = computed(() => visibleSteps.value[selectedRunIndex.value]);
+const selectedNodeRun = computed(() =>
+    selectedRun.value?.nodes.find((node) => node.id === selectedId.value),
+);
+const addable = computed(() =>
+    independent.value
+        ? [...genericKinds]
+        : (Object.keys(nodeTypes) as WorkflowKind[]).filter(
+              (kind) =>
+                  (kind !== "DETECT" ||
+                      !visibleSteps.value.some(
+                          (step) => step.kind === "DETECT",
+                      )) &&
+                  (kind !== "DOWNLOAD_SPK" ||
+                      selectedProject.value?.source === "RELEASE"),
+          ),
+);
+const libraryItems = computed(() => [
+    ...addable.value.map((kind) => ({
+        key: kind,
+        title: nodeTypes[kind].name,
+        color: nodeTypes[kind].color,
+        group: genericKinds.has(kind) ? "general" : "spk",
+    })),
+    ...nodeTemplates.value.map((item) => ({
+        key: "custom:" + item.id,
+        title: item.name,
+        color: "amber",
+        custom: true,
+        group: "custom",
+    })),
+]);
+const inputChoices = computed(() => {
+    const selected = selectedStep.value;
+    const steps = configuration.value?.steps ?? [];
+    return steps.filter(
+        (step) =>
+            selected &&
+            !["DETECT", "SCRIPT"].includes(step.kind) &&
+            dependsOn(selected, step.id, steps),
+    );
+});
+const fileSources = computed(() => {
+    const step = selectedStep.value;
+    if (!step) return [];
+    return (configuration.value?.steps ?? [])
+        .filter(
+            (item) =>
+                item.kind === "SCRIPT" &&
+                item.files?.output &&
+                step.after.includes(item.id) &&
+                (step.conditions?.[item.id] ?? "SUCCEEDED") === "SUCCEEDED",
+        )
+        .map((item) => ({
+            id: item.id,
+            label: item.name || nodeTypes.SCRIPT.name,
+        }));
+});
+const fileOutputUsed = computed(() =>
+    (configuration.value?.steps ?? []).some((step) =>
+        step.files?.inputs.some((input) => input.stepId === selectedId.value),
+    ),
+);
+const valueSources = computed(() => {
+    const step = selectedStep.value;
+    if (!step) return [];
+    return (configuration.value?.steps ?? [])
+        .filter(
+            (item) => step.after.includes(item.id) && readsOutputs(step, item),
+        )
+        .flatMap((item) =>
+            workflowOutputs(item).map((port) => ({
+                stepId: item.id,
+                name: port.name,
+                type: port.type,
+                label:
+                    (item.name || nodeTypes[item.kind].name) +
+                    " → " +
+                    port.name,
+            })),
+        );
+});
+function readsOutputs(target: WorkflowStep, source: WorkflowStep) {
+    const outcome = target.conditions?.[source.id] ?? "SUCCEEDED";
+    return (
+        outcome === "SUCCEEDED" ||
+        (source.kind === "GATE" &&
+            (outcome === "TRUE" || outcome === "FALSE")) ||
+        (serviceKinds.has(source.kind) && outcome === "FAILED")
+    );
+}
+const usedOutputs = computed(() =>
+    (configuration.value?.steps ?? []).flatMap((step) => [
+        ...(step.values?.inputs ?? []).flatMap(({ binding }) =>
+            binding?.stepId === selectedId.value ? [binding.output] : [],
+        ),
+        ...(step.action?.input?.stepId === selectedId.value
+            ? [step.action.input.output]
+            : []),
+        ...(step.call?.input?.stepId === selectedId.value
+            ? [step.call.input.output]
+            : []),
+        ...(step.decision?.source.stepId === selectedId.value
+            ? [step.decision.source.output]
+            : []),
+    ]),
+);
+const triggerDetails = computed(() => {
+    if (selectedRun.value) return selectedRun.value.ref;
+    if (!configuration.value?.scheduled) return "手动或 Webhook";
+    return calendarLabel(
+        configuration.value.calendar,
+        configuration.value.intervalMinutes,
+    );
+});
+const dependencyChoices = computed(() => {
+    const selected = selectedStep.value;
+    const steps = configuration.value?.steps ?? [];
+    return steps.filter(
+        (step) =>
+            selected &&
+            step.id !== selected.id &&
+            !dependsOn(step, selected.id, steps),
+    );
+});
+const dateFormat = new Intl.DateTimeFormat("zh-CN", {
+    dateStyle: "medium",
+    timeStyle: "short",
+});
+
+function revisionArchitecture(revision: PipelineRevision) {
+    return (
+        /^arch=(?:"([^"]+)"|'([^']+)'|([^\s]+))/m
+            .exec(revision.packageInfo)
+            ?.slice(1)
+            .find(Boolean) ?? "未声明架构"
+    );
+}
+
+function defaultValue(kind: WorkflowKind) {
+    switch (kind) {
+        case "VERIFY_SPK":
+            return "7.4-90080";
+        case "BUILD_SPK":
+            return approvedRevisions.value[0]?.id ?? "";
+        default:
+            return "";
+    }
+}
+
+function useConfiguration(value: WorkflowConfiguration) {
+    configuration.value = value;
+    stored.value = JSON.stringify(value);
+    if (
+        !triggerSelected.value &&
+        !value.steps.some((step) => step.id === selectedId.value)
+    ) {
+        selectedId.value = value.steps[0]?.id ?? "";
+    }
+}
+
+function selectTrigger(id = "") {
+    entryId.value = id;
+    triggerSelected.value = true;
+    selectedId.value = "";
+}
+
+function addEntry() {
+    const current = configuration.value;
+    if (!current || (current.entries?.length ?? 0) >= 24) return;
+    const id = crypto.randomUUID();
+    current.entries ??= [];
+    current.entries.push({
+        id,
+        name: "定时触发",
+        mode: "CRON",
+        enabled: true,
+        roots: entryRoots.value.length === 1 ? [entryRoots.value[0].id] : [],
+        calendar: defaultCalendar(),
+        newVersionOnly: true,
+    });
+    selectTrigger(id);
+}
+
+function updateEntry(value: WorkflowEntry) {
+    const entries = configuration.value?.entries;
+    const index = entries?.findIndex((entry) => entry.id === value.id) ?? -1;
+    if (entries && index >= 0) entries[index] = value;
+}
+
+function removeEntry() {
+    if (!configuration.value) return;
+    configuration.value.entries = configuration.value.entries?.filter(
+        (entry) => entry.id !== entryId.value,
+    );
+    selectTrigger();
+}
+
+function entryDetail(entry: WorkflowEntry) {
+    if (!entry.enabled) return "已停用";
+    if (entry.mode === "CRON") return calendarLabel(entry.calendar);
+    return entry.mode === "WEBHOOK" ? "Webhook" : "手动触发";
+}
+
+function changeScheduled(event: Event) {
+    if (!configuration.value) return;
+    configuration.value.scheduled = (event.target as HTMLInputElement).checked;
+    if (
+        configuration.value.scheduled &&
+        !configuration.value.calendar &&
+        !configuration.value.intervalMinutes
+    ) {
+        configuration.value.calendar = defaultCalendar();
+    }
+}
+
+watch(selectedId, (id) => {
+    approvalNote.value = "";
+    if (id) triggerSelected.value = false;
+});
+
+function selectNode(id: string) {
+    selectedId.value = id;
+}
+
+function dependsOn(step: WorkflowStep, id: string, steps: WorkflowStep[]) {
+    const pending = [...step.after];
+    const seen = new Set<string>();
+    while (pending.length) {
+        const dependency = pending.pop()!;
+        if (dependency === id) return true;
+        if (seen.has(dependency)) continue;
+        seen.add(dependency);
+        pending.push(
+            ...(steps.find((item) => item.id === dependency)?.after ?? []),
+        );
+    }
+    return false;
+}
+
+function newNode(kind: WorkflowKind, after: WorkflowStep[]): WorkflowStep {
+    return {
+        id: crypto.randomUUID(),
+        kind,
+        name: null,
+        after: after.map((step) => step.id),
+        value: defaultValue(kind),
+        versionFromTag: kind === "BUILD_SPK" ? taggedSource.value : null,
+        script:
+            kind === "SCRIPT"
+                ? { image: "", workDirectory: ".", command: "" }
+                : null,
+    };
+}
+
+function preservePositions() {
+    const positions = graph.value?.snapshot();
+    if (!positions || !configuration.value) return;
+    for (const step of configuration.value.steps) {
+        step.position ??= positions[step.id];
+    }
+}
+
+function addNode(key: string, position?: WorkflowPosition) {
+    if (
+        busy.value ||
+        !configuration.value ||
+        configuration.value.steps.length >= 24
+    )
+        return;
+    const template = nodeTemplates.value.find(
+        (item) => "custom:" + item.id === key,
+    );
+    const kind = template
+        ? "SCRIPT"
+        : addable.value.find((item) => item === key);
+    if (!kind) return;
+    const step = newNode(kind, []);
+    if (template) {
+        step.name = template.name;
+        step.script = { ...template.script };
+    }
+    preservePositions();
+    step.position = position ?? graph.value?.suggestedPosition();
+    configuration.value.steps.push(step);
+    selectedId.value = step.id;
+    if (!position) void nextTick(() => graph.value?.reveal(step.id));
+}
+
+function dropNode(key: string, clientX: number, clientY: number) {
+    const position = graph.value?.dropPosition(clientX, clientY);
+    if (position) addNode(key, position);
+}
+
+function moveNode(id: string, position: WorkflowPosition) {
+    const step = configuration.value?.steps.find((item) => item.id === id);
+    if (step) step.position = position;
+}
+
+function resetLayout() {
+    for (const step of configuration.value?.steps ?? []) {
+        step.position = null;
+    }
+}
+
+function clearInvalidInputs(steps: WorkflowStep[]) {
+    for (const step of steps) {
+        if (step.input && !dependsOn(step, step.input, steps))
+            step.input = null;
+    }
+}
+
+function connectNodes(from: string, to: string, branch?: WorkflowBranch) {
+    const steps = configuration.value?.steps ?? [];
+    const source = steps.find((step) => step.id === from);
+    const target = steps.find((step) => step.id === to);
+    if (!source || !target || target.after.includes(from)) return;
+    notice.value = "";
+    if (
+        target.kind === "DETECT" ||
+        from === to ||
+        dependsOn(source, to, steps)
+    ) {
+        error.value =
+            target.kind === "DETECT"
+                ? "检测版本节点没有前置节点。"
+                : "这条连线会形成循环依赖。";
+        return;
+    }
+    error.value = "";
+    preservePositions();
+    target.after.push(from);
+    for (const entry of configuration.value?.entries ?? []) {
+        entry.roots = entry.roots.filter((id) => id !== to);
+    }
+    if (source.kind === "IF" || source.kind === "GATE") {
+        target.conditions ??= {};
+        target.conditions[from] = branch ?? "TRUE";
+    }
+    selectedId.value = to;
+}
+
+function disconnectNodes(from: string, to: string) {
+    const steps = configuration.value?.steps ?? [];
+    const target = steps.find((step) => step.id === to);
+    if (!target) return;
+    preservePositions();
+    target.after = target.after.filter((id) => id !== from);
+    delete target.conditions?.[from];
+    removeInputBindings(target, from);
+    clearInvalidInputs(steps);
+}
+
+function changeDependency(from: string, event: Event) {
+    if (!selectedStep.value) return;
+    if ((event.target as HTMLInputElement).checked) {
+        connectNodes(from, selectedStep.value.id);
+    } else {
+        disconnectNodes(from, selectedStep.value.id);
+    }
+}
+
+function configureCondition(predecessor: string, event: Event) {
+    const step = selectedStep.value;
+    if (!step) return;
+    const outcome = (event.target as HTMLSelectElement)
+        .value as WorkflowOutcome;
+    if (outcome === "SUCCEEDED") delete step.conditions?.[predecessor];
+    else {
+        step.conditions ??= {};
+        step.conditions[predecessor] = outcome;
+    }
+}
+
+function removeInputBindings(step: WorkflowStep, predecessor: string) {
+    if (step.decision?.source.stepId === predecessor) step.decision = null;
+    if (step.call?.input?.stepId === predecessor) step.call.input = null;
+    if (step.action?.input?.stepId === predecessor) step.action.input = null;
+    if (step.files) {
+        step.files.inputs = step.files.inputs.filter(
+            (input) => input.stepId !== predecessor,
+        );
+        if (!step.files.output && !step.files.inputs.length) step.files = null;
+    }
+    if (step.values) {
+        step.values.inputs = step.values.inputs.filter(
+            (input) => input.binding?.stepId !== predecessor,
+        );
+        if (!step.values.inputs.length && !step.values.outputs.length)
+            step.values = null;
+    }
+}
+
+function hasInputBinding(step: WorkflowStep, predecessor: string) {
+    return (
+        step.decision?.source.stepId === predecessor ||
+        step.call?.input?.stepId === predecessor ||
+        step.action?.input?.stepId === predecessor ||
+        step.files?.inputs.some((input) => input.stepId === predecessor) ||
+        step.values?.inputs.some(
+            (input) => input.binding?.stepId === predecessor,
+        )
+    );
+}
+
+function removeNode(id: string) {
+    if (!configuration.value) return;
+    preservePositions();
+    const steps = configuration.value.steps.filter((step) => step.id !== id);
+    for (const step of steps) {
+        step.after = step.after.filter((item) => item !== id);
+        delete step.conditions?.[id];
+        removeInputBindings(step, id);
+    }
+    clearInvalidInputs(steps);
+    configuration.value.steps = steps;
+    for (const entry of configuration.value.entries ?? []) {
+        entry.roots = entry.roots.filter((root) => root !== id);
+    }
+    if (selectedId.value === id) selectedId.value = steps[0]?.id ?? "";
+}
+
+function duplicateNode(id: string) {
+    const steps = configuration.value?.steps;
+    const source = steps?.find((step) => step.id === id);
+    if (!source || !steps || steps.length >= 24) return;
+    const copy: WorkflowStep = JSON.parse(JSON.stringify(source));
+    copy.id = crypto.randomUUID();
+    copy.name =
+        (source.name || nodeTypes[source.kind].name).slice(0, 75) + " 副本";
+    preservePositions();
+    copy.position = graph.value?.suggestedPosition();
+    steps.push(copy);
+    selectedId.value = copy.id;
+    void nextTick(() => graph.value?.reveal(copy.id));
+}
+
+function openScriptEditor() {
+    if (!selectedStep.value?.script) return;
+    scriptDraft.value = { ...selectedStep.value.script };
+    scriptDialog.value = true;
+}
+
+function applyScript() {
+    if (!selectedStep.value || !scriptDraft.value) return;
+    selectedStep.value.script = { ...scriptDraft.value };
+    scriptDialog.value = false;
+}
+
+function openNodeDialog(key?: string) {
+    const template = nodeTemplates.value.find(
+        (item) => "custom:" + item.id === key,
+    );
+    templateDraft.value = template
+        ? { ...template, script: { ...template.script } }
+        : {
+              id: null,
+              name: "",
+              script: { image: "", workDirectory: ".", command: "" },
+          };
+    libraryError.value = "";
+    nodeDialog.value = true;
+}
+
+function saveScriptToLibrary() {
+    const step = selectedStep.value;
+    if (!step?.script) return;
+    openNodeDialog();
+    templateDraft.value = {
+        id: null,
+        name: step.name ?? "",
+        script: { ...step.script },
+    };
+}
+
+async function changeNodeLibrary(remove: boolean) {
+    const template = templateDraft.value;
+    if (libraryBusy.value || !template) return;
+    libraryBusy.value = true;
+    libraryError.value = "";
+    try {
+        if (remove && template.id) {
+            await deleteWorkflowNodeTemplate(template.id);
+            nodeTemplates.value = nodeTemplates.value.filter(
+                (item) => item.id !== template.id,
+            );
+        } else {
+            const saved = await saveWorkflowNodeTemplate(template);
+            if (saved) {
+                nodeTemplates.value = [
+                    ...nodeTemplates.value.filter(
+                        (item) => item.id !== saved.id,
+                    ),
+                    saved,
+                ].sort((left, right) =>
+                    left.name.localeCompare(right.name, "zh-CN"),
+                );
+            }
+        }
+        nodeDialog.value = false;
+    } catch (failure) {
+        libraryError.value =
+            failure instanceof Error ? failure.message : "无法保存节点库。";
+    } finally {
+        libraryBusy.value = false;
+    }
+}
+
+function applyTemplate() {
+    if (!configuration.value) return;
+    if (templateKind.value === "empty") {
+        configuration.value.steps = [];
+        selectedId.value = "";
+        return;
+    }
+    const detect = newNode("DETECT", []);
+    const release = templateKind.value === "release";
+    const targets =
+        templateKind.value === "matrix" ? ["x86_64", "armv8"] : [null];
+    const steps = targets.flatMap((target) => {
+        const produce = newNode(release ? "DOWNLOAD_SPK" : "BUILD_SPK", [
+            detect,
+        ]);
+        const verify = newNode("VERIFY_SPK", [produce]);
+        if (target) {
+            produce.name = target + " 构建";
+            produce.value = "";
+            verify.name = target + " 校验";
+            verify.targetArchitecture = target;
+        }
+        const draft = release ? newNode("IMPORT_SPK", [verify]) : null;
+        const approval = newNode("APPROVAL", [draft ?? verify]);
+        const publish = newNode("PUBLISH", [approval]);
+        if (target) {
+            approval.name = target + " 审批";
+            publish.name = target + " 发布";
+        }
+        return draft
+            ? [produce, verify, draft, approval, publish]
+            : [produce, verify, approval, publish];
+    });
+    configuration.value.steps = [detect, ...steps];
+    selectedId.value = detect.id;
+}
+
+function stepStatus(index: number) {
+    const node = selectedRun.value?.nodes.find(
+        (item) => item.id === visibleSteps.value[index]?.id,
+    );
+    if (!node) return "";
+    if (node.state === "PENDING") return "待执行";
+    if (node.state === "STALE") return "待重新下载";
+    if (node.state === "SKIPPED") return "已跳过";
+    if (
+        visibleSteps.value[index]?.kind === "GATE" &&
+        node.state === "SUCCEEDED"
+    ) {
+        return node.outputs?.approved ? "审批通过" : "审批拒绝";
+    }
+    return labels[node.state];
+}
+
+async function operation(action: () => Promise<void>) {
+    if (busy.value) return;
+    busy.value = true;
+    error.value = "";
+    notice.value = "";
+    try {
+        await action();
+    } catch (failure) {
+        error.value =
+            failure instanceof Error ? failure.message : "无法操作流水线。";
+    } finally {
+        busy.value = false;
+    }
+}
+
+async function loadHistory(id: string) {
+    const currentChild =
+        childRun.value?.id === runId.value ? childRun.value : undefined;
+    const [rows, refreshed] = await Promise.all([
+        listWorkflowRuns(id),
+        currentChild ? readWorkflowRun(id, currentChild.id) : undefined,
+    ]);
+    if (projectId.value === id) {
+        history.value = rows ?? [];
+        if (refreshed?.id === runId.value) childRun.value = refreshed;
+        historyError.value = "";
+    }
+}
+
+function openWorkspaceDialog() {
+    workspaceName.value = "";
+    workspaceError.value = "";
+    workspaceDialog.value = true;
+}
+
+async function createWorkspace() {
+    if (busy.value || !workspaceName.value) return;
+    let id: string | undefined;
+    workspaceError.value = "";
+    await operation(async () => {
+        try {
+            const saved = await createIndependentWorkflow(workspaceName.value);
+            if (saved) {
+                projects.value.push(saved);
+                workspaceDialog.value = false;
+                id = saved.id;
+            }
+        } catch (failure) {
+            workspaceError.value =
+                failure instanceof Error
+                    ? failure.message
+                    : "无法新建独立流水线。";
+        }
+    });
+    if (id) await openProject(id);
+}
+
+function openProject(id: string) {
+    return operation(async () => {
+        projectId.value = id;
+        runId.value = "";
+        history.value = [];
+        historyError.value = "";
+        configuration.value = undefined;
+        stored.value = "";
+        selectedId.value = "";
+        triggerSelected.value = true;
+        childRun.value = undefined;
+        entryId.value =
+            props.initialProjectId === id ? (props.initialEntryId ?? "") : "";
+        templateKind.value = independent.value
+            ? "empty"
+            : selectedProject.value?.source === "RELEASE"
+              ? "release"
+              : "build";
+        const [value, revisions] = await Promise.all([
+            readWorkflow(id),
+            listPipelines(id),
+            loadHistory(id),
+        ]);
+        approvedRevisions.value = (revisions ?? []).filter(
+            (item) => item.approvedBy,
+        );
+        if (value) useConfiguration(value);
+    });
+}
+
+function backToProjects() {
+    projectId.value = "";
+    configuration.value = undefined;
+    runId.value = "";
+    error.value = "";
+    notice.value = "";
+}
+
+function saveConfiguration() {
+    return operation(async () => {
+        if (!configuration.value) return;
+        const calendar = configuration.value.calendar;
+        if (calendar?.frequency === "WEEKLY" && !calendar.weekdays?.length) {
+            throw new Error("请至少选择一个触发星期。");
+        }
+        const invalid = configuration.value.steps.find(
+            (step) =>
+                step.kind === "IF" &&
+                (!step.decision || step.decision.expected === null),
+        );
+        if (invalid) {
+            selectedId.value = invalid.id;
+            throw new Error("请为条件判断选择输出并填写比较值。");
+        }
+        const invalidEntry = configuration.value.entries?.find(
+            (entry) =>
+                !entry.name.trim() ||
+                !entry.roots.length ||
+                (entry.mode === "CRON" &&
+                    entry.calendar?.frequency === "WEEKLY" &&
+                    !entry.calendar.weekdays?.length),
+        );
+        if (invalidEntry) {
+            selectTrigger(invalidEntry.id);
+            throw new Error("请为触发节点选择起始节点并补齐时间配置。");
+        }
+        const saved = await saveWorkflow(projectId.value, configuration.value);
+        if (saved) useConfiguration(saved);
+        notice.value = "流水线已保存。";
+    });
+}
+
+function runNow() {
+    return operation(async () => {
+        const run = await startWorkflow(
+            projectId.value,
+            triggerSelected.value ? entryId.value : undefined,
+        );
+        await loadHistory(projectId.value);
+        if (run) showRun(run);
+    });
+}
+
+function submitDecision(approved: boolean) {
+    return operation(async () => {
+        const note = approvalNote.value.trim();
+        const decided = await decideWorkflowNode(
+            projectId.value,
+            runId.value,
+            selectedId.value,
+            approved,
+            note,
+        );
+        if (decided && childRun.value?.id === decided.id)
+            childRun.value = decided;
+        await loadHistory(projectId.value);
+        approvalNote.value = "";
+    });
+}
+
+function retryRun() {
+    return operation(async () => {
+        await retryWorkflow(projectId.value, runId.value, selectedId.value);
+        await loadHistory(projectId.value);
+    });
+}
+
+function openRelatedRun(id: string) {
+    return operation(async () => {
+        const run = await readWorkflowRun(projectId.value, id);
+        if (run) {
+            childRun.value = run;
+            showRun(run);
+        }
+    });
+}
+
+function backToEditor() {
+    runId.value = "";
+    selectedId.value = configuration.value?.steps[0]?.id ?? "";
+}
+
+function showRun(run: WorkflowRun) {
+    runId.value = run.id;
+    selectedId.value =
+        run.steps[Math.min(run.nextStep, run.steps.length - 1)].id;
+}
+
+function openRecipe() {
+    emit("openRecipe", projectId.value);
+}
+
+function openProjectSettings() {
+    emit("openProject", projectId.value);
+}
+
+function openArtifact() {
+    const id = selectedNodeRun.value?.artifactId;
+    if (id) emit("openArtifact", id);
+}
+
+function openBuildLogs() {
+    const id = selectedNodeRun.value?.buildId;
+    if (!id) return;
+    return operation(async () => {
+        const progress = await getBuildProgress(id);
+        if (progress) emit("openBuild", progress.task);
+    });
+}
+
+onMounted(() => {
+    listWorkflowNodeTemplates()
+        .then((items) => {
+            nodeTemplates.value = items ?? [];
+        })
+        .catch(() => {
+            libraryError.value = "无法读取自定义节点库。";
+        });
+});
+
+onMounted(async () => {
+    try {
+        projects.value = (await listBuildProjects()) ?? [];
+        const initial = projects.value.find(
+            ({ id }) => id === props.initialProjectId,
+        );
+        if (initial) await openProject(initial.id);
+    } catch (failure) {
+        error.value =
+            failure instanceof Error ? failure.message : "无法读取项目。";
+    } finally {
+        loadingProjects.value = false;
+    }
+});
+
+watch(projectId, (id, _, onCleanup) => {
+    if (!id) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+        try {
+            await loadHistory(id);
+        } catch {
+            if (active && projectId.value === id)
+                historyError.value = "刷新运行状态失败。";
+        } finally {
+            if (active) timer = setTimeout(poll, 3000);
+        }
+    }
+    timer = setTimeout(poll, 3000);
+    onCleanup(() => {
+        active = false;
+        clearTimeout(timer);
+    });
+});
+</script>
+
+<template>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <section v-if="!projectId" class="card">
+        <div class="section-head">
+            <h2>项目流水线</h2>
+            <button type="button" :disabled="busy" @click="openWorkspaceDialog">
+                新建独立流水线
+            </button>
+        </div>
+        <AdminFormDialog
+            v-model="workspaceDialog"
+            title="新建独立流水线"
+            :busy="busy"
+        >
+            <form class="node-template-form" @submit.prevent="createWorkspace">
+                <p v-if="workspaceError" class="error" role="alert">
+                    {{ workspaceError }}
+                </p>
+                <label
+                    >流水线名称
+                    <input
+                        v-model.trim="workspaceName"
+                        required
+                        maxlength="120"
+                /></label>
+                <p class="node-template-note">
+                    脚本从空白工作区启动，在节点之间通过文件传递结果。
+                </p>
+                <div class="workflow-actions">
+                    <button type="submit" :disabled="busy || !workspaceName">
+                        创建并编排
+                    </button>
+                </div>
+            </form>
+        </AdminFormDialog>
+        <p v-if="loadingProjects" role="status">正在读取项目…</p>
+        <p v-else-if="!projects.length && !error" class="empty">
+            添加上游项目后即可配置流水线。
+        </p>
+        <div v-if="projects.length" class="config-table">
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">项目</th>
+                        <th scope="col">工作区来源</th>
+                        <th scope="col">操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="project in projects" :key="project.id">
+                        <th scope="row">{{ project.name }}</th>
+                        <td>
+                            {{
+                                project.source === "WORKSPACE"
+                                    ? "空白工作区"
+                                    : project.repository
+                            }}
+                        </td>
+                        <td>
+                            <button
+                                type="button"
+                                @click="openProject(project.id)"
+                            >
+                                编排流水线
+                            </button>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+    <section v-else class="card workflow" :aria-busy="busy">
+        <header class="workflow-header">
+            <div>
+                <button
+                    type="button"
+                    class="secondary back"
+                    :disabled="busy"
+                    @click="backToProjects"
+                >
+                    返回项目列表
+                </button>
+                <h2>{{ selectedProject?.name }}</h2>
+            </div>
+            <div v-if="configuration" class="workflow-actions">
+                <button
+                    v-if="selectedRun"
+                    type="button"
+                    class="secondary"
+                    @click="backToEditor"
+                >
+                    返回编辑
+                </button>
+                <template v-else>
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="busy || !configuration.revision"
+                        @click="webhookDialog = true"
+                    >
+                        Webhook
+                    </button>
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="busy || !configuration.revision || dirty"
+                        @click="runNow"
+                    >
+                        立即运行
+                    </button>
+                    <button
+                        type="button"
+                        :disabled="busy"
+                        @click="saveConfiguration"
+                    >
+                        保存流水线
+                    </button>
+                </template>
+            </div>
+        </header>
+        <p v-if="notice" role="status">{{ notice }}</p>
+        <p v-if="busy && !configuration" role="status">正在读取流程…</p>
+        <div v-if="configuration && !selectedRun" class="canvas-toolbar">
+            <button
+                type="button"
+                class="secondary"
+                @click="addEntry"
+                :disabled="busy || (configuration.entries?.length ?? 0) >= 24"
+            >
+                添加触发节点
+            </button>
+            <div class="template-control">
+                <select
+                    v-model="templateKind"
+                    aria-label="选择流水线模板"
+                    :disabled="busy"
+                >
+                    <option value="empty">空白画布</option>
+                    <option
+                        v-if="!independent"
+                        value="release"
+                        :disabled="selectedProject?.source !== 'RELEASE'"
+                    >
+                        下载现成 SPK
+                    </option>
+                    <option v-if="!independent" value="build">
+                        从源码构建
+                    </option>
+                    <option v-if="!independent" value="matrix">
+                        双架构构建
+                    </option>
+                </select>
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="busy"
+                    @click="applyTemplate"
+                >
+                    套用模板
+                </button>
+            </div>
+            <button
+                type="button"
+                class="secondary"
+                :disabled="busy || !visibleSteps.length"
+                @click="resetLayout"
+            >
+                自动排列
+            </button>
+        </div>
+        <div
+            v-if="configuration"
+            class="workflow-layout"
+            :class="{ editing: !selectedRun }"
+        >
+            <WorkflowNodeLibrary
+                v-if="!selectedRun"
+                :items="libraryItems"
+                :disabled="busy || libraryBusy"
+                @add="addNode"
+                @drop="dropNode"
+                @dragging="acceptingNode = $event"
+                @create="openNodeDialog()"
+                @edit="openNodeDialog"
+            >
+                <p v-if="libraryError && !nodeDialog" role="alert">
+                    {{ libraryError }}
+                </p>
+            </WorkflowNodeLibrary>
+            <div class="workflow-canvas" aria-label="流水线流程图">
+                <WorkflowGraph
+                    :key="selectedRun?.id ?? projectId"
+                    ref="graph"
+                    :editable="!selectedRun && !busy"
+                    :accepting="acceptingNode"
+                    :steps="visibleSteps"
+                    :active="selectedId"
+                    :trigger="{
+                        selected: triggerSelected && !entryId,
+                        detail: triggerDetails,
+                        title: selectedRun?.entryName || '默认触发',
+                    }"
+                    :entries="
+                        selectedRun
+                            ? []
+                            : (configuration.entries ?? []).map((entry) => ({
+                                  id: entry.id,
+                                  title: entry.name,
+                                  roots: entry.roots,
+                                  detail: entryDetail(entry),
+                                  selected:
+                                      triggerSelected && entryId === entry.id,
+                                  enabled: entry.enabled,
+                              }))
+                    "
+                    :labels="nodeTypes"
+                    :status="stepStatus"
+                    @select="selectNode"
+                    @select-trigger="selectTrigger"
+                    @move="moveNode"
+                    @connect="connectNodes"
+                    @disconnect="disconnectNodes"
+                    @remove="removeNode"
+                    @duplicate="duplicateNode"
+                    @layout="resetLayout"
+                    @add-at="dropNode"
+                />
+            </div>
+            <div class="workflow-properties">
+                <template v-if="triggerSelected">
+                    <h3>{{ selectedEntry?.name || "触发节点" }}</h3>
+                    <p v-if="selectedRun">{{ selectedRun.ref }}</p>
+                    <WorkflowEntryFields
+                        v-else-if="selectedEntry"
+                        :key="selectedEntry.id"
+                        :model-value="selectedEntry"
+                        :roots="entryRoots"
+                        :workspace="independent"
+                        :project-id="projectId"
+                        :disabled="busy"
+                        @update:model-value="updateEntry"
+                        @remove="removeEntry"
+                        @webhook="webhookDialog = true"
+                    />
+                    <template v-else>
+                        <label class="schedule-switch">
+                            <input
+                                type="checkbox"
+                                :checked="configuration.scheduled"
+                                :disabled="busy"
+                                @change="changeScheduled"
+                            />
+                            {{ independent ? "按周期运行" : "定期检测新版" }}
+                        </label>
+                        <WorkflowCalendarPicker
+                            v-if="configuration.scheduled"
+                            v-model="configuration.calendar"
+                            :interval="configuration.intervalMinutes"
+                            :disabled="busy"
+                        />
+                        <details v-if="!independent && !configuration.revision">
+                            <summary>旧版自动构建策略</summary>
+                            <BuildAutomationPanel :project-id="projectId" />
+                        </details>
+                    </template>
+                </template>
+                <template v-else-if="selectedRun && selectedStep">
+                    <h3>
+                        {{
+                            selectedStep.name ||
+                            nodeTypes[selectedStep.kind].name
+                        }}
+                    </h3>
+                    <button
+                        v-if="selectedRun.parentRunId"
+                        type="button"
+                        class="secondary"
+                        @click="openRelatedRun(selectedRun.parentRunId)"
+                    >
+                        返回父流水线
+                    </button>
+                    <WorkflowChildRuns
+                        v-if="selectedNodeRun?.children?.length"
+                        :key="selectedRun.id + '/' + selectedNodeRun.id"
+                        :project-id="projectId"
+                        :run-id="selectedRun.id"
+                        :node-id="selectedNodeRun.id"
+                        :count="selectedNodeRun.children.length"
+                        @open="openRelatedRun"
+                    />
+                    <fieldset
+                        v-if="
+                            selectedStep.kind === 'GATE' &&
+                            selectedNodeRun?.state === 'WAITING'
+                        "
+                        class="node-dependencies"
+                    >
+                        <legend>待审批</legend>
+                        <p v-if="selectedStep.value">
+                            {{ selectedStep.value }}
+                        </p>
+                        <label>
+                            审批说明
+                            <input
+                                v-model.trim="approvalNote"
+                                maxlength="500"
+                                :disabled="
+                                    busy || selectedRun.state === 'RUNNING'
+                                "
+                            />
+                        </label>
+                        <div class="workflow-actions">
+                            <button
+                                type="button"
+                                :disabled="
+                                    busy || selectedRun.state === 'RUNNING'
+                                "
+                                @click="submitDecision(true)"
+                            >
+                                批准
+                            </button>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="
+                                    busy || selectedRun.state === 'RUNNING'
+                                "
+                                @click="submitDecision(false)"
+                            >
+                                拒绝
+                            </button>
+                        </div>
+                    </fieldset>
+                    <details v-if="selectedNodeRun?.outputs">
+                        <summary>输出值</summary>
+                        <pre class="workflow-output">{{
+                            JSON.stringify(selectedNodeRun.outputs, null, 2)
+                        }}</pre>
+                    </details>
+                    <dl class="node-fields">
+                        <dt>节点状态</dt>
+                        <dd>{{ stepStatus(selectedRunIndex) }}</dd>
+                        <dt>输入</dt>
+                        <dd>{{ nodeTypes[selectedStep.kind].input }}</dd>
+                        <dt>输出</dt>
+                        <dd>{{ nodeTypes[selectedStep.kind].output }}</dd>
+                    </dl>
+                    <p
+                        v-if="selectedNodeRun?.message"
+                        :class="{ error: selectedNodeRun.state === 'FAILED' }"
+                    >
+                        {{ selectedNodeRun.message }}
+                    </p>
+                    <details v-if="selectedNodeRun?.log?.length">
+                        <summary>
+                            节点日志 · {{ selectedNodeRun.attempts }} 次执行
+                        </summary>
+                        <ul>
+                            <li v-for="line in selectedNodeRun.log" :key="line">
+                                {{ line }}
+                            </li>
+                        </ul>
+                    </details>
+                    <button
+                        v-if="selectedNodeRun?.state === 'FAILED'"
+                        :disabled="busy || selectedRun.state === 'RUNNING'"
+                        type="button"
+                        @click="retryRun"
+                    >
+                        重试此节点
+                    </button>
+                    <button
+                        v-if="selectedNodeRun?.artifactId"
+                        type="button"
+                        class="secondary"
+                        @click="openArtifact"
+                    >
+                        查看安装包
+                    </button>
+                    <a
+                        v-if="
+                            selectedStep.files?.output &&
+                            selectedNodeRun?.state === 'SUCCEEDED' &&
+                            selectedNodeRun.buildId
+                        "
+                        class="button-link secondary"
+                        :href="
+                            '/api/admin/builds/' +
+                            encodeURIComponent(selectedNodeRun.buildId) +
+                            '/script-output'
+                        "
+                    >
+                        下载输出文件
+                    </a>
+                    <a
+                        v-if="
+                            selectedStep.values?.outputs.length &&
+                            selectedNodeRun?.state === 'SUCCEEDED' &&
+                            selectedNodeRun.buildId
+                        "
+                        class="button-link secondary"
+                        :href="
+                            '/api/admin/builds/' +
+                            encodeURIComponent(selectedNodeRun.buildId) +
+                            '/script-values'
+                        "
+                        target="_blank"
+                        rel="noopener"
+                    >
+                        查看输出值
+                    </a>
+                    <button
+                        v-if="selectedNodeRun?.buildId"
+                        type="button"
+                        class="secondary"
+                        @click="openBuildLogs"
+                    >
+                        查看构建日志
+                    </button>
+                </template>
+                <template v-else-if="selectedStep">
+                    <h3>
+                        {{
+                            selectedStep.name ||
+                            nodeTypes[selectedStep.kind].name
+                        }}
+                    </h3>
+                    <label>
+                        节点名称
+                        <input
+                            v-model="selectedStep.name"
+                            maxlength="80"
+                            :placeholder="nodeTypes[selectedStep.kind].name"
+                        />
+                    </label>
+                    <fieldset
+                        v-if="selectedStep.kind !== 'DETECT'"
+                        class="node-dependencies"
+                    >
+                        <legend>前置节点</legend>
+                        <div
+                            v-for="step in dependencyChoices"
+                            :key="step.id"
+                            class="dependency-row"
+                        >
+                            <label class="schedule-switch">
+                                <input
+                                    :checked="
+                                        selectedStep.after.includes(step.id)
+                                    "
+                                    type="checkbox"
+                                    @change="changeDependency(step.id, $event)"
+                                />
+                                {{ step.name || nodeTypes[step.kind].name }}
+                            </label>
+                            <select
+                                v-if="
+                                    selectedStep.after.includes(step.id) &&
+                                    (selectedStep.kind === 'SCRIPT' ||
+                                        genericKinds.has(selectedStep.kind) ||
+                                        step.kind === 'IF' ||
+                                        step.kind === 'GATE')
+                                "
+                                :value="
+                                    selectedStep.conditions?.[step.id] ??
+                                    'SUCCEEDED'
+                                "
+                                :aria-label="
+                                    (step.name || nodeTypes[step.kind].name) +
+                                    '完成条件'
+                                "
+                                @change="configureCondition(step.id, $event)"
+                            >
+                                <option value="SUCCEEDED">
+                                    {{
+                                        step.kind === "IF"
+                                            ? "判断完成后"
+                                            : "成功后"
+                                    }}
+                                </option>
+                                <option
+                                    v-if="
+                                        step.kind === 'IF' ||
+                                        step.kind === 'GATE'
+                                    "
+                                    value="TRUE"
+                                >
+                                    {{
+                                        step.kind === "GATE"
+                                            ? "审批通过时"
+                                            : "条件成立时"
+                                    }}
+                                </option>
+                                <option
+                                    v-if="
+                                        step.kind === 'IF' ||
+                                        step.kind === 'GATE'
+                                    "
+                                    value="FALSE"
+                                >
+                                    {{
+                                        step.kind === "GATE"
+                                            ? "审批拒绝时"
+                                            : "条件不成立时"
+                                    }}
+                                </option>
+                                <option
+                                    v-if="genericKinds.has(selectedStep.kind)"
+                                    value="FAILED"
+                                    :disabled="
+                                        hasInputBinding(
+                                            selectedStep,
+                                            step.id,
+                                        ) && !serviceKinds.has(step.kind)
+                                    "
+                                >
+                                    失败后
+                                </option>
+                                <option
+                                    v-if="genericKinds.has(selectedStep.kind)"
+                                    value="FINISHED"
+                                    :disabled="
+                                        hasInputBinding(selectedStep, step.id)
+                                    "
+                                >
+                                    成功或失败后
+                                </option>
+                            </select>
+                        </div>
+                    </fieldset>
+                    <label
+                        v-if="
+                            inputChoices.length &&
+                            ![
+                                'DETECT',
+                                'DOWNLOAD_SPK',
+                                'BUILD_SPK',
+                                'SCRIPT',
+                                'IF',
+                                'MERGE',
+                                'CALL',
+                                'FOR_EACH',
+                                'REPEAT',
+                                'GATE',
+                                'HTTP',
+                                'NOTIFY',
+                            ].includes(selectedStep.kind)
+                        "
+                    >
+                        产物来源节点
+                        <select v-model="selectedStep.input">
+                            <option :value="null">根据依赖推断</option>
+                            <option
+                                v-for="step in inputChoices"
+                                :key="step.id"
+                                :value="step.id"
+                            >
+                                {{ step.name || nodeTypes[step.kind].name }}
+                            </option>
+                        </select>
+                    </label>
+                    <dl class="node-fields">
+                        <dt>输入</dt>
+                        <dd>{{ nodeTypes[selectedStep.kind].input }}</dd>
+                        <dt>输出</dt>
+                        <dd>{{ nodeTypes[selectedStep.kind].output }}</dd>
+                    </dl>
+                    <template v-if="selectedStep.kind === 'DETECT'">
+                        <p class="source-line">
+                            {{ selectedProject?.repository }}
+                        </p>
+                        <button
+                            type="button"
+                            class="secondary"
+                            @click="openProjectSettings"
+                        >
+                            编辑仓库与版本规则
+                        </button>
+                    </template>
+                    <template
+                        v-else-if="
+                            selectedStep.kind === 'DOWNLOAD_SPK' ||
+                            selectedStep.kind === 'BUILD_SPK'
+                        "
+                    >
+                        <label v-if="selectedStep.kind === 'DOWNLOAD_SPK'"
+                            >附件文件名后缀（可选）
+                            <input
+                                v-model.trim="selectedStep.value"
+                                maxlength="180"
+                                placeholder="沿用项目的附件筛选"
+                            />
+                        </label>
+                        <template v-else>
+                            <label v-if="taggedSource" class="schedule-switch">
+                                <input
+                                    type="checkbox"
+                                    v-model="selectedStep.versionFromTag"
+                                />
+                                使用上游标签中的 SPK 版本
+                            </label>
+                            <label
+                                >已审批构建配方
+                                <select v-model="selectedStep.value">
+                                    <option value="">选择修订</option>
+                                    <option
+                                        v-for="revision in approvedRevisions"
+                                        :key="revision.id"
+                                        :value="revision.id"
+                                    >
+                                        {{ revision.template }} ·
+                                        {{ revisionArchitecture(revision) }} ·
+                                        {{ revision.id.slice(0, 8) }}
+                                    </option>
+                                </select>
+                            </label>
+                            <button
+                                type="button"
+                                class="secondary"
+                                @click="openRecipe"
+                            >
+                                编辑构建步骤
+                            </button>
+                        </template>
+                    </template>
+                    <template
+                        v-else-if="
+                            selectedStep.kind === 'SCRIPT' &&
+                            selectedStep.script
+                        "
+                    >
+                        <p>
+                            执行方式 ·
+                            {{
+                                selectedStep.script.runtime === "python"
+                                    ? "Python 3"
+                                    : selectedStep.script.runtime === "npm"
+                                      ? "npm"
+                                      : "Bash / Shell"
+                            }}
+                        </p>
+                        <button
+                            type="button"
+                            class="secondary"
+                            @click="openScriptEditor"
+                        >
+                            编辑脚本
+                        </button>
+                        <button
+                            type="button"
+                            class="secondary"
+                            @click="valuesDialog = true"
+                        >
+                            配置输入与输出值
+                        </button>
+                        <button
+                            type="button"
+                            class="secondary"
+                            @click="saveScriptToLibrary"
+                        >
+                            将脚本存到节点库
+                        </button>
+                        <WorkflowScriptValues
+                            v-if="valuesDialog"
+                            v-model:open="valuesDialog"
+                            v-model="selectedStep.values"
+                            :sources="valueSources"
+                            :used-outputs="usedOutputs"
+                        />
+                        <WorkflowScriptFiles
+                            v-model="selectedStep.files"
+                            :sources="fileSources"
+                            :output-locked="fileOutputUsed"
+                        />
+                    </template>
+                    <WorkflowHttpFields
+                        v-else-if="serviceKinds.has(selectedStep.kind)"
+                        :key="selectedStep.id"
+                        v-model="selectedStep.action"
+                        :notification="selectedStep.kind === 'NOTIFY'"
+                        :sources="valueSources"
+                    />
+                    <label v-else-if="selectedStep.kind === 'GATE'">
+                        审批说明
+                        <textarea
+                            v-model.trim="selectedStep.value"
+                            rows="3"
+                            maxlength="500"
+                            placeholder="填写审批人需要确认的内容"
+                        />
+                    </label>
+                    <WorkflowCallFields
+                        v-else-if="callKinds.has(selectedStep.kind)"
+                        :key="selectedStep.id"
+                        :kind="selectedStep.kind"
+                        v-model="selectedStep.call"
+                        :projects="
+                            projects.filter(
+                                (item) =>
+                                    item.source === 'WORKSPACE' &&
+                                    item.id !== projectId,
+                            )
+                        "
+                        :sources="valueSources"
+                    />
+                    <label v-else-if="selectedStep.kind === 'MERGE'">
+                        汇合规则
+                        <select v-model="selectedStep.value">
+                            <option value="">
+                                等待各分支结束，至少一条匹配
+                            </option>
+                            <option value="ALL">全部分支匹配后继续</option>
+                        </select>
+                    </label>
+                    <WorkflowDecisionFields
+                        v-else-if="selectedStep.kind === 'IF'"
+                        v-model="selectedStep.decision"
+                        :sources="valueSources"
+                    />
+                    <template v-else-if="selectedStep.kind === 'VERIFY_SPK'">
+                        <label
+                            >目标架构
+                            <select v-model="selectedStep.targetArchitecture">
+                                <option :value="null">
+                                    DS920+（geminilake）
+                                </option>
+                                <option value="x86_64">x86_64</option>
+                                <option value="armv8">ARMv8</option>
+                            </select>
+                        </label>
+                        <label
+                            >目标 DSM 版本
+                            <input
+                                v-model.trim="selectedStep.value"
+                                placeholder="例如 7.4-90080"
+                            />
+                        </label>
+                    </template>
+                    <label v-else-if="selectedStep.kind === 'CHECK_PACKAGE'">
+                        预期套件标识
+                        <input
+                            v-model.trim="selectedStep.value"
+                            maxlength="128"
+                            placeholder="例如 MoviePilot"
+                        />
+                    </label>
+                    <p v-else-if="selectedStep.kind === 'APPROVAL'">
+                        在「发布审批」审核该草稿后，流程继续执行。
+                    </p>
+                    <p v-else-if="selectedStep.kind === 'IMPORT_SPK'">
+                        入库时关联发行版、Git 提交和附件 SHA-256。
+                    </p>
+                    <p v-else>审批通过后将此安装包发布到套件目录。</p>
+                    <button
+                        type="button"
+                        class="secondary remove-node"
+                        @click="removeNode(selectedStep.id)"
+                    >
+                        移除节点
+                    </button>
+                </template>
+                <p v-else>选择画布上的节点以编辑参数。</p>
+            </div>
+        </div>
+        <AdminFormDialog
+            v-model="nodeDialog"
+            wide
+            :title="templateDraft?.id ? '编辑自定义节点' : '新建自定义节点'"
+            :busy="libraryBusy"
+        >
+            <form
+                v-if="templateDraft"
+                class="node-template-form"
+                @submit.prevent="changeNodeLibrary(false)"
+            >
+                <p v-if="libraryError" class="error" role="alert">
+                    {{ libraryError }}
+                </p>
+                <label
+                    >节点名称
+                    <input
+                        v-model.trim="templateDraft.name"
+                        required
+                        maxlength="80"
+                    />
+                </label>
+                <WorkflowScriptFields
+                    v-model="templateDraft.script"
+                    :disabled="libraryBusy"
+                />
+                <p class="node-template-note" v-if="templateDraft.id">
+                    修改节点库的定义后，新拖入的节点会使用更新后的配置。
+                </p>
+                <div class="workflow-actions">
+                    <button type="submit" :disabled="libraryBusy">
+                        保存到节点库
+                    </button>
+                    <button
+                        v-if="templateDraft.id"
+                        type="button"
+                        class="secondary remove-node"
+                        :disabled="libraryBusy"
+                        @click="changeNodeLibrary(true)"
+                    >
+                        从节点库删除
+                    </button>
+                </div>
+            </form>
+        </AdminFormDialog>
+        <AdminFormDialog v-model="scriptDialog" title="编辑节点脚本" wide>
+            <form
+                v-if="scriptDraft"
+                class="node-template-form"
+                @submit.prevent="applyScript"
+            >
+                <WorkflowScriptFields v-model="scriptDraft" />
+                <div class="workflow-actions">
+                    <button type="submit">应用到节点</button>
+                </div>
+            </form>
+        </AdminFormDialog>
+        <WorkflowWebhookDialog
+            v-model="webhookDialog"
+            :project-id="projectId"
+        />
+        <section v-if="configuration" class="workflow-history">
+            <h3>运行记录</h3>
+            <p v-if="historyError" class="error" role="status">
+                {{ historyError }}
+            </p>
+            <p v-else-if="!history.length">暂无运行记录。</p>
+            <div v-else class="config-table">
+                <table>
+                    <thead>
+                        <tr>
+                            <th scope="col">上游版本</th>
+                            <th scope="col">时间</th>
+                            <th scope="col">状态</th>
+                            <th scope="col">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="run in history" :key="run.id">
+                            <th scope="row">{{ run.entryName || run.ref }}</th>
+                            <td>
+                                {{ dateFormat.format(new Date(run.createdAt)) }}
+                            </td>
+                            <td>{{ labels[run.state] }}</td>
+                            <td>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    @click="showRun(run)"
+                                >
+                                    查看流程
+                                </button>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </section>
+</template>
+
+<style scoped>
+.workflow-header,
+.workflow-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+.workflow-header {
+    justify-content: space-between;
+    margin: 0 0 18px;
+}
+.workflow-header h2 {
+    margin: 8px 0 0;
+}
+.back {
+    padding: 6px 10px;
+}
+.workflow-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(14rem, 19rem);
+    border: 1px solid #d4e0e1;
+    border-radius: 12px;
+    overflow: hidden;
+}
+.workflow-layout.editing {
+    grid-template-columns: minmax(9rem, 11rem) minmax(0, 1fr) minmax(
+            12rem,
+            16rem
+        );
+}
+.workflow-canvas {
+    min-width: 0;
+    background: #f1f7f6;
+}
+.node-dependencies {
+    min-inline-size: 0;
+    margin: 0;
+    padding: 8px 12px;
+    border: 1px solid #c9dada;
+    border-radius: 8px;
+}
+.dependency-row + .dependency-row {
+    margin-top: 7px;
+}
+.dependency-row select {
+    margin-top: 5px;
+    font-size: 0.85rem;
+}
+.canvas-toolbar,
+.template-control {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+.canvas-toolbar {
+    justify-content: space-between;
+    margin-bottom: 10px;
+}
+.canvas-toolbar .template-control select {
+    width: auto;
+    max-width: 100%;
+}
+.canvas-toolbar button {
+    white-space: nowrap;
+}
+.node-template-form,
+.node-template-form label {
+    display: grid;
+    gap: 8px;
+}
+.node-template-form {
+    gap: 14px;
+}
+.node-template-note {
+    margin: 0;
+    color: #506970;
+}
+.workflow-properties {
+    display: grid;
+    align-content: start;
+    gap: 12px;
+    min-width: 0;
+    padding: 18px;
+    border-left: 1px solid #d4e0e1;
+}
+.workflow-properties :is(h3, p) {
+    margin: 0;
+}
+.workflow-properties label {
+    display: grid;
+    gap: 6px;
+}
+.workflow-properties .schedule-switch {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.node-fields {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 6px 10px;
+    margin: 0;
+    font-size: 0.85rem;
+}
+.node-fields dd {
+    margin: 0;
+}
+.source-line {
+    overflow-wrap: anywhere;
+}
+.workflow-output {
+    max-height: 20rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.remove-node {
+    color: #8d3636;
+}
+.workflow-history {
+    margin-top: 18px;
+}
+@media (max-width: 1100px) {
+    .workflow-layout.editing {
+        grid-template-columns: minmax(8rem, 10rem) minmax(0, 1fr);
+    }
+    .workflow-layout.editing .workflow-properties {
+        grid-column: 1 / -1;
+    }
+}
+@media (max-width: 680px) {
+    .workflow-layout,
+    .workflow-layout.editing {
+        grid-template-columns: 1fr;
+    }
+    .workflow-layout.editing .node-library :deep(ul) {
+        grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+    }
+    .workflow-properties {
+        border-left: 0;
+        border-top: 1px solid #d4e0e1;
+    }
+}
+</style>

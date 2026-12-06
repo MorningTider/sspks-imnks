@@ -14,7 +14,8 @@ public record SpkArtifactPageVo(List<SpkArtifactVo> items,
     long awaitingReview,
     long awaitingPublication,
     String runtimeFirmware,
-    Map<String, String> runtimeResults) {
+    Map<String, String> runtimeResults,
+    Map<String, Long> versionCounts) {
     /** 将业务记录转换为分页响应。 */
     public static SpkArtifactPageVo from(SpkArtifactPageDto page) {
         return new SpkArtifactPageVo(page.items().stream().map(SpkArtifactVo::from).toList(),
@@ -24,6 +25,7 @@ public record SpkArtifactPageVo(List<SpkArtifactVo> items,
             page.awaitingReview(),
             page.awaitingPublication(),
             page.runtimeFirmware(),
-            page.runtimeResults());
+            page.runtimeResults(),
+            page.versionCounts());
     }
 }

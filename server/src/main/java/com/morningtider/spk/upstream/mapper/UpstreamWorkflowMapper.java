@@ -1,0 +1,30 @@
+package com.morningtider.spk.upstream.mapper;
+
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.morningtider.spk.upstream.entity.UpstreamWorkflowDo;
+import java.util.List;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+
+/**
+ * 保存项目当前使用的编排修订。
+ */
+@Mapper
+public interface UpstreamWorkflowMapper extends BaseMapper<UpstreamWorkflowDo> {
+    /** 查询已启用且仍需领取的独立流水线调度。 */
+    public List<String> dueWorkspaceSchedules(@Param("now") long now);
+
+    /** 在启用且到期时推进触发节点下一次运行时间。 */
+    public int claimWorkspaceSchedule(@Param("id") String id,
+        @Param("now") long now);
+
+    /** 查询项目外部触发令牌的摘要。 */
+    public String triggerDigest(@Param("projectId") String projectId);
+
+    /** 保存或轮换项目令牌摘要。 */
+    public void saveTrigger(@Param("projectId") String projectId,
+        @Param("digest") String digest);
+
+    /** 关闭项目外部触发入口。 */
+    public void removeTrigger(@Param("projectId") String projectId);
+}

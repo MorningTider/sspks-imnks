@@ -30,8 +30,11 @@ import com.morningtider.spk.upstream.vo.UpstreamRecipeRepairRequest;
 import com.morningtider.spk.upstream.vo.UpstreamRecipeSuggestionRequest;
 import com.morningtider.spk.upstream.vo.UpstreamScheduleVo;
 import jakarta.annotation.Resource;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.support.CronExpression;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -58,10 +61,19 @@ public class UpstreamProjectController {
     @GetMapping("/schedule-status")
     public Result<ScheduleStatus> scheduleStatus() {
         boolean enabled = !"-".equals(checkCron);
-        return ResultUtils.success(new ScheduleStatus(enabled, enabled ? checkCron : null, checkZone));
+        ZonedDateTime next = enabled
+            ? CronExpression.parse(checkCron).next(ZonedDateTime.now(ZoneId.of(checkZone)))
+            : null;
+        return ResultUtils.success(new ScheduleStatus(enabled,
+                enabled ? checkCron : null,
+                checkZone,
+                next == null ? null : next.toInstant().toEpochMilli()));
     }
 
-    public record ScheduleStatus(boolean enabled, String cron, String zone) {}
+    public record ScheduleStatus(boolean enabled,
+        String cron,
+        String zone,
+        Long nextCheckAt) {}
 
     @Resource
     private UpstreamProjectService projects;

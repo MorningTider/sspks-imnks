@@ -19,7 +19,7 @@ export interface AdminArtifact {
     public_release_blocked: boolean;
 }
 
-interface AdminPackagePage {
+export interface AdminPackagePage {
     items: AdminArtifact[];
     total: number;
     page: number;
@@ -27,11 +27,18 @@ interface AdminPackagePage {
     awaitingReview: number;
     awaitingPublication: number;
     runtimeFirmware: string | null;
+    versionCounts: Record<string, number>;
     runtimeResults: Partial<Record<string, RuntimeCheck["result"]>>;
 }
 
-export function getAdminPackagePage(page: number, queue: string) {
+export function getAdminPackagePage(
+    page: number,
+    queue: string,
+    packageId?: string,
+) {
     const query = new URLSearchParams({ page: String(page), queue });
+    if (packageId) query.set("packageId", packageId);
+    else query.set("grouped", "true");
     return request<AdminPackagePage>(path + "/page?" + query);
 }
 

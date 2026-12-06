@@ -5,8 +5,12 @@ import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.dto.BuildProgressDto;
+import com.morningtider.spk.build.dto.BuildScriptDto;
+import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
+import com.morningtider.spk.build.dto.BuildScriptValuesDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
+import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import java.util.List;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -36,6 +40,30 @@ public interface BuildTaskService {
         String commitSha,
         String pipelineRevisionId,
         String packageVersion);
+
+    /**
+     * 从已保存的流程快照领取源码，提交固定构建配方或独立脚本。
+     *
+     * @param projectId 项目标识
+     * @param checked 流程固定的 Git 候选
+     * @param pipelineRevisionId 已审批的构建配方
+     * @param version 套件版本覆盖
+     * @param script 独立脚本，构建配方任务留空
+     * @param executionKey 脚本节点本次执行的唯一标识
+     * @param output 是否要求脚本输出文件
+     * @param inputs 已固定的文件来源
+     * @param values 已固定的结构化输入和输出声明
+     * @return 可恢复的 Worker 任务
+     */
+    BuildTaskDto enqueueWorkflow(String projectId,
+        UpstreamCheckDto checked,
+        String pipelineRevisionId,
+        String version,
+        BuildScriptDto script,
+        String executionKey,
+        boolean output,
+        List<Source> inputs,
+        BuildScriptValuesDto values);
 
     /**
      * 查询最近的构建任务。
@@ -85,6 +113,42 @@ public interface BuildTaskService {
         boolean httpsGit,
         boolean heartbeat,
         boolean composePipeline,
+        String worker);
+
+    /** 领取任务时同时声明是否支持独立脚本。 */
+    BuildClaimDto claim(boolean platformPipeline,
+        boolean spkVersionOverride,
+        int pipelineSchemaVersion,
+        boolean upgradeHooks,
+        boolean httpsGit,
+        boolean heartbeat,
+        boolean composePipeline,
+        boolean scriptTasks,
+        String worker);
+
+    /** 领取任务时声明是否支持脚本文件交接协议。 */
+    BuildClaimDto claim(boolean platformPipeline,
+        boolean spkVersionOverride,
+        int pipelineSchemaVersion,
+        boolean upgradeHooks,
+        boolean httpsGit,
+        boolean heartbeat,
+        boolean composePipeline,
+        boolean scriptTasks,
+        boolean scriptFiles,
+        String worker);
+
+    /** 领取任务时同时声明能否传递结构化脚本值。 */
+    BuildClaimDto claim(boolean platformPipeline,
+        boolean spkVersionOverride,
+        int pipelineSchemaVersion,
+        boolean upgradeHooks,
+        boolean httpsGit,
+        boolean heartbeat,
+        boolean composePipeline,
+        boolean scriptTasks,
+        boolean scriptFiles,
+        boolean scriptValues,
         String worker);
 
     /**
@@ -139,6 +203,33 @@ public interface BuildTaskService {
         MultipartFile buildLog,
         MultipartFile archiveLog,
         MultipartFile file) throws Exception;
+
+    /** 回传构建结果，或确认独立脚本以退出码零完成。 */
+    BuildTaskDto finish(String id,
+        String leaseId,
+        String recipeSha256,
+        String failureStage,
+        List<String> phaseTrace,
+        String actualImageId,
+        String actualImagePlatform,
+        MultipartFile buildLog,
+        MultipartFile archiveLog,
+        MultipartFile file,
+        boolean scriptSucceeded) throws Exception;
+
+    /** 原子回传脚本结果、文件与结构化值。 */
+    BuildTaskDto finish(String id,
+        String leaseId,
+        String recipeSha256,
+        String failureStage,
+        List<String> phaseTrace,
+        String actualImageId,
+        String actualImagePlatform,
+        MultipartFile buildLog,
+        MultipartFile archiveLog,
+        MultipartFile file,
+        boolean scriptSucceeded,
+        MultipartFile valuesOutput) throws Exception;
 
     /**
      * 将失败、超时或已取消的构建按原有输入重新排队。

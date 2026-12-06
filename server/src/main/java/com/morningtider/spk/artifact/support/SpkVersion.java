@@ -59,6 +59,15 @@ public final class SpkVersion {
         return 0;
     }
 
+    /** 按最新版本优先排列，非数字版本沿用记录顺序。 */
+    public static int newestFirst(String left, String right) {
+        boolean leftNumeric = isNumeric(left);
+        boolean rightNumeric = isNumeric(right);
+        return leftNumeric && rightNumeric
+            ? compare(right, left)
+            : Boolean.compare(rightNumeric, leftNumeric);
+    }
+
     private static List<BigInteger> parts(String version) {
         return Arrays.stream(version.split("[._-]"))
             .map(BigInteger::new)

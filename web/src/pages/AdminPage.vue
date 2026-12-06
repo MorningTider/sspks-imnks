@@ -16,6 +16,7 @@ import UpstreamPreview from "../components/UpstreamPreview.vue";
 import AdminPackagesPage from "./AdminPackagesPage.vue";
 import AdminUploadPage from "./AdminUploadPage.vue";
 import AdminSchedulesPage from "./AdminSchedulesPage.vue";
+import AdminWorkflowPage from "./AdminWorkflowPage.vue";
 
 const user = ref(null);
 const username = ref("");
@@ -25,6 +26,7 @@ const busy = ref(false);
 const initialBuildTrace = ref(null);
 const initialArtifactId = ref("");
 const initialProjectId = ref("");
+const initialEntryId = ref("");
 const loginNotice = ref("");
 const registrationAvailable = ref(false);
 const showRegistration = ref(false);
@@ -43,6 +45,7 @@ const menuGroups = [
         title: "构建与上游",
         items: [
             { id: "upstream", label: "上游项目" },
+            { id: "workflow", label: "流水线编排" },
             { id: "schedules", label: "调度任务" },
             { id: "git-credentials", label: "Git 凭证" },
             { id: "builds", label: "提交构建" },
@@ -75,6 +78,7 @@ function showSection(id) {
     initialBuildTrace.value = null;
     initialArtifactId.value = "";
     initialProjectId.value = "";
+    initialEntryId.value = "";
     section.value = id;
     error.value = "";
 }
@@ -101,6 +105,7 @@ function resetSessionView(notice) {
     initialArtifactId.value = "";
     initialBuildTrace.value = null;
     initialProjectId.value = "";
+    initialEntryId.value = "";
     error.value = "";
     loginNotice.value = notice;
 }
@@ -129,6 +134,15 @@ function openBuildTrace(build) {
 function openProjectSection(id, projectId) {
     showSection(id);
     initialProjectId.value = projectId;
+}
+
+function openScheduleTrigger(projectId, entryId) {
+    openProjectSection("workflow", projectId);
+    initialEntryId.value = entryId;
+}
+
+function openWorkflowRecipe(projectId) {
+    openProjectSection("builds", projectId);
 }
 
 async function run(fn) {
@@ -283,18 +297,33 @@ onMounted(() =>
             <GitCredentialSettings v-else-if="section === 'git-credentials'" />
             <UpstreamPreview
                 v-else-if="section === 'upstream'"
+                :initial-project-id="initialProjectId"
                 @open-project-section="openProjectSection"
+            />
+            <AdminWorkflowPage
+                v-else-if="section === 'workflow'"
+                :initial-project-id="initialProjectId"
+                :initial-entry-id="initialEntryId"
+                @open-recipe="openWorkflowRecipe"
+                @open-project="openProjectSection('upstream', $event)"
+                @open-build="openBuildTrace"
+                @open-artifact="openBuildArtifact"
             />
             <AdminSchedulesPage
                 v-else-if="section === 'schedules'"
                 :initial-project-id="initialProjectId"
+                @open-sources="showSection('sources')"
+                @open-workflow="openScheduleTrigger"
             />
             <BuildTaskPanel
                 v-else-if="section === 'builds' || section === 'build-history'"
+                :key="section"
                 :mode="section === 'builds' ? 'submit' : 'history'"
                 :initial-trace="initialBuildTrace"
                 :initial-project-id="initialProjectId"
                 @open-artifact="openBuildArtifact"
+                @open-history="openBuildTrace"
+                @open-upstream="showSection('upstream')"
             />
             <AdminUploadPage v-else-if="section === 'upload'" />
             <AdminPackagesPage

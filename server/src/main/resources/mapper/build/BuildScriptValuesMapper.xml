@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.build.mapper.BuildScriptValuesMapper">
+    <insert id="configure">
+        INSERT INTO spk_build_script_values (task_id, spec_json) VALUES (#{taskId}, #{spec})
+    </insert>
+    <select id="specification" resultType="string">
+        SELECT spec_json FROM spk_build_script_values WHERE task_id = #{taskId}
+    </select>
+    <update id="saveOutputs">
+        UPDATE spk_build_script_values SET outputs_json = #{data} WHERE task_id = #{taskId}
+    </update>
+    <select id="outputs" resultType="string">
+        SELECT values_data.outputs_json FROM spk_build_script_values values_data
+        JOIN spk_build_tasks t ON t.id = values_data.task_id AND t.state = 'SUCCEEDED'
+        WHERE t.id = #{taskId}
+    </select>
+</mapper>

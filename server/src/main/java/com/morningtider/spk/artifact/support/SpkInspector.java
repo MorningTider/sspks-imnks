@@ -323,7 +323,7 @@ public final class SpkInspector {
         for (String key : List.of("package", "version", "arch"))
             if (info.getOrDefault(key, "").isBlank()) throw new InvalidSpkException("缺少 SPK 字段: " + key);
         if (!info.get("package").matches("[A-Za-z0-9_.-]{1,128}")) throw new InvalidSpkException("包标识无效");
-        if (!Arrays.stream(info.get("arch").split("\\s+")).anyMatch(Set.of("noarch", "x86_64", "geminilake")::contains)) throw new InvalidSpkException("当前仅接受 DS920+ 兼容架构");
+        if (!SpkArchitecture.supported(info.get("arch"))) throw new InvalidSpkException("不支持该 SPK 架构");
         return info;
     }
 }

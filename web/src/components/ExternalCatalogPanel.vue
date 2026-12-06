@@ -18,10 +18,27 @@ import {
     type ExternalPackage,
     type ExternalSourceConfiguration,
 } from "../api/externalSources";
+import AdminFormDialog from "./AdminFormDialog.vue";
 
 const file = ref<File>();
 const sourceUrl = ref("");
 const sourceName = ref("");
+const editorOpen = ref(false);
+const editorMode = ref<"new" | "edit" | "temporary">("new");
+const editorTitle = computed(
+    () =>
+        ({
+            new: "新增套件源",
+            edit: "编辑套件源",
+            temporary: "临时读取套件源",
+        })[editorMode.value],
+);
+const editingId = ref("");
+const editingUrl = ref("");
+const editingFirmware = ref("");
+const saving = ref(false);
+const loadingSources = ref(true);
+const editorError = ref("");
 const selectedConfiguration = ref("");
 const configurations = ref<ExternalSourceConfiguration[]>([]);
 const configurationError = ref("");
@@ -194,51 +211,83 @@ async function submitMatrix(save: boolean) {
 
 const maxCatalogBytes = 2 * 1024 * 1024;
 
-async function loadSelectedConfiguration() {
-    const configuration = configurations.value.find(
-        (item) => item.id === selectedConfiguration.value,
-    );
-    sourceName.value = configuration?.name ?? "";
-    sourceUrl.value = configuration?.url ?? "";
-    firmware.value = configuration?.firmware ?? "";
+function fillEditor(
+    mode: typeof editorMode.value,
+    source?: ExternalSourceConfiguration,
+) {
+    editorMode.value = mode;
+    editingId.value = source?.id ?? "";
+    sourceName.value = source?.name ?? "";
+    editingUrl.value = source?.url ?? "";
+    editingFirmware.value = source?.firmware ?? "";
     sourceToken.value = "";
     clearToken.value = false;
-    configurationNotice.value = "";
+    editorError.value = "";
+    editorOpen.value = true;
+}
+
+function openNewSource() {
+    fillEditor("new");
+}
+
+function openTemporarySource() {
+    fillEditor("temporary");
+}
+
+function editSource(source: ExternalSourceConfiguration) {
+    fillEditor("edit", source);
+}
+
+async function selectSource(source: ExternalSourceConfiguration) {
+    selectedConfiguration.value = source.id;
+    sourceUrl.value = source.url;
+    firmware.value = source.firmware;
     resetPreview();
     await restoreMatrix();
 }
 
+async function openSourceCatalog(source: ExternalSourceConfiguration) {
+    await selectSource(source);
+    await fetchCatalog();
+}
+
 async function saveConfiguration() {
-    configurationError.value = "";
-    configurationNotice.value = "";
-    busy.value = true;
+    if (saving.value) return;
+    if (editorMode.value === "temporary") {
+        selectedConfiguration.value = "";
+        sourceUrl.value = editingUrl.value;
+        firmware.value = editingFirmware.value;
+        resetMatrix();
+        editorOpen.value = false;
+        await fetchCatalog();
+        return;
+    }
+    editorError.value = "";
+    saving.value = true;
     try {
-        const saved = await saveExternalSourceConfiguration(
-            selectedConfiguration.value,
-            {
-                name: sourceName.value,
-                url: sourceUrl.value,
-                firmware: firmware.value,
-                token: clearToken.value ? "" : sourceToken.value || undefined,
-            },
-        );
+        const saved = await saveExternalSourceConfiguration(editingId.value, {
+            name: sourceName.value,
+            url: editingUrl.value,
+            firmware: editingFirmware.value,
+            token: clearToken.value ? "" : sourceToken.value || undefined,
+        });
         if (saved) {
             configurations.value = [
                 ...configurations.value.filter((item) => item.id !== saved.id),
                 saved,
             ].sort((left, right) => left.name.localeCompare(right.name));
-            selectedConfiguration.value = saved.id;
+            if (selectedConfiguration.value === saved.id)
+                await selectSource(saved);
+            configurationNotice.value = "套件源已保存。";
             sourceToken.value = "";
             clearToken.value = false;
-            resetPreview();
-            await restoreMatrix();
-            configurationNotice.value = "套件源已保存";
+            editorOpen.value = false;
         }
     } catch (failure) {
-        configurationError.value =
-            failure instanceof Error ? failure.message : "无法保存套件源";
+        editorError.value =
+            failure instanceof Error ? failure.message : "无法保存套件源。";
     } finally {
-        busy.value = false;
+        saving.value = false;
     }
 }
 
@@ -249,7 +298,9 @@ onMounted(async () => {
         configurationError.value =
             failure instanceof Error
                 ? failure.message
-                : "无法读取已保存的套件源";
+                : "无法读取已保存的套件源。";
+    } finally {
+        loadingSources.value = false;
     }
 });
 
@@ -277,15 +328,6 @@ async function fetchCatalog() {
         const saved = configurations.value.find(
             (item) => item.id === selectedConfiguration.value,
         );
-        if (
-            sourceToken.value ||
-            clearToken.value ||
-            (saved &&
-                (saved.url !== sourceUrl.value ||
-                    saved.firmware !== firmware.value))
-        ) {
-            throw new Error("请先保存套件源修改，再读取目录。");
-        }
         const snapshot = saved
             ? await fetchSavedExternalCatalog(saved.id)
             : await fetchExternalCatalog(sourceUrl.value, firmware.value);
@@ -367,95 +409,158 @@ async function importPackage(remote: boolean) {
 </script>
 
 <template>
-    <form class="card" @submit.prevent="fetchCatalog">
-        <h2>读取远程 DSM 套件源</h2>
-        <label class="catalog-picker">
-            已保存的套件源
-            <select
-                v-model="selectedConfiguration"
-                :disabled="busy || importing"
-                @change="loadSelectedConfiguration"
-            >
-                <option value="">新建或临时读取</option>
-                <option
-                    v-for="item in configurations"
-                    :key="item.id"
-                    :value="item.id"
+    <section class="card" :aria-busy="loadingSources || busy">
+        <div class="section-head config-list-header">
+            <h2>已保存的套件源</h2>
+            <div class="row-actions">
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="busy || importing"
+                    @click="openTemporarySource"
                 >
-                    {{ item.name }}
-                </option>
-            </select>
-        </label>
-        <label class="catalog-picker">
-            套件源名称
-            <input
-                v-model.trim="sourceName"
-                maxlength="120"
-                placeholder="保存时填写"
-                :disabled="busy || importing"
-            />
-        </label>
-        <label class="catalog-picker">
-            套件源 HTTPS 地址
-            <input
-                v-model.trim="sourceUrl"
-                type="url"
-                maxlength="2048"
-                required
-                :disabled="busy || importing"
-            />
-        </label>
-        <label class="catalog-picker">
-            DS920+ 的 DSM 版本
-            <input
-                v-model.trim="firmware"
-                pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
-                placeholder="如 7.2-72806"
-                required
-                :disabled="busy || importing"
-            />
-        </label>
-        <label class="catalog-picker">
-            目录 Bearer Token（可选）
-            <input
-                v-model.trim="sourceToken"
-                type="password"
-                autocomplete="new-password"
-                maxlength="4096"
-                placeholder="留空保留，修改地址时需重新填写"
-                :disabled="busy || importing || clearToken"
-            />
-        </label>
-        <label v-if="selectedConfiguration">
-            <input
-                v-model="clearToken"
-                type="checkbox"
-                :disabled="busy || importing"
-            />
-            保存时清除目录令牌
-        </label>
-        <button type="submit" :disabled="busy || importing">
-            读取远程目录
-        </button>
-        <button
-            type="button"
-            class="secondary"
-            :disabled="
-                busy || importing || !sourceName || !sourceUrl || !firmware
-            "
-            @click="saveConfiguration"
-        >
-            保存套件源
-        </button>
-        <p v-if="configurationError" class="error" role="alert">
-            {{ configurationError }}
-        </p>
+                    临时读取
+                </button>
+                <button
+                    type="button"
+                    :disabled="busy || importing"
+                    @click="openNewSource"
+                >
+                    新增套件源
+                </button>
+            </div>
+        </div>
         <p v-if="configurationNotice" role="status">
             {{ configurationNotice }}
         </p>
-    </form>
+        <p v-if="loadingSources" role="status">正在读取套件源…</p>
+        <p v-else-if="configurationError" class="error" role="alert">
+            {{ configurationError }}
+        </p>
+        <p v-else-if="!configurations.length" class="empty">
+            暂无已保存的套件源。
+        </p>
+        <div v-if="configurations.length" class="config-table">
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">名称</th>
+                        <th scope="col">HTTPS 地址</th>
+                        <th scope="col">DSM 版本</th>
+                        <th scope="col">操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="source in configurations" :key="source.id">
+                        <th scope="row">{{ source.name }}</th>
+                        <td>{{ source.url }}</td>
+                        <td>{{ source.firmware }}</td>
+                        <td>
+                            <div class="row-actions config-row-actions">
+                                <button
+                                    type="button"
+                                    :disabled="busy || importing"
+                                    @click="openSourceCatalog(source)"
+                                >
+                                    读取目录
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="busy || importing"
+                                    @click="editSource(source)"
+                                >
+                                    编辑
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        <p v-if="busy" role="status">正在读取套件源…</p>
+    </section>
+    <AdminFormDialog v-model="editorOpen" :title="editorTitle" :busy="saving">
+        <form class="source-editor" @submit.prevent="saveConfiguration">
+            <p v-if="editorError" class="error" role="alert">
+                {{ editorError }}
+            </p>
+            <label v-if="editorMode !== 'temporary'">
+                套件源名称
+                <input
+                    v-model.trim="sourceName"
+                    maxlength="120"
+                    required
+                    :disabled="saving"
+                />
+            </label>
+            <label>
+                套件源 HTTPS 地址
+                <input
+                    v-model.trim="editingUrl"
+                    type="url"
+                    maxlength="2048"
+                    pattern="https:.+"
+                    required
+                    :disabled="saving"
+                />
+            </label>
+            <label>
+                DS920+ 的 DSM 版本
+                <input
+                    v-model.trim="editingFirmware"
+                    pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
+                    required
+                    placeholder="例如 7.4-90080"
+                    :disabled="saving"
+                />
+            </label>
+            <label v-if="editorMode !== 'temporary'">
+                目录 Bearer Token（选填）
+                <input
+                    v-model.trim="sourceToken"
+                    type="password"
+                    autocomplete="new-password"
+                    maxlength="4096"
+                    :disabled="saving || clearToken"
+                    :placeholder="
+                        editorMode === 'edit'
+                            ? '留空保留，修改地址时需重新填写'
+                            : ''
+                    "
+                />
+            </label>
+            <label v-if="editorMode === 'edit'" class="source-clear-token">
+                <input
+                    v-model="clearToken"
+                    type="checkbox"
+                    :disabled="saving"
+                />
+                清除已保存的令牌
+            </label>
+            <div class="row-actions source-editor-actions">
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="saving"
+                    @click="editorOpen = false"
+                >
+                    取消
+                </button>
+                <button type="submit" :disabled="saving">
+                    {{ editorMode === "temporary" ? "读取目录" : "保存套件源" }}
+                </button>
+            </div>
+        </form>
+    </AdminFormDialog>
     <details v-if="selectedConfiguration" class="card">
-        <summary>按 DSM 目标矩阵预览</summary>
+        <summary>
+            {{
+                configurations.find((item) => item.id === selectedConfiguration)
+                    ?.name
+            }}
+            · DSM 目标矩阵
+        </summary>
         <form @submit.prevent="queryMatrix">
             <fieldset
                 v-for="(target, index) in matrixTargets"
@@ -730,6 +835,22 @@ async function importPackage(remote: boolean) {
 </template>
 
 <style scoped>
+.source-editor {
+    display: grid;
+    gap: 14px;
+}
+.source-editor > label {
+    display: grid;
+    gap: 6px;
+}
+.source-editor > .source-clear-token {
+    display: flex;
+    align-items: center;
+}
+.source-editor-actions {
+    justify-content: flex-end;
+}
+
 .matrix-import {
     margin-top: 16px;
 }

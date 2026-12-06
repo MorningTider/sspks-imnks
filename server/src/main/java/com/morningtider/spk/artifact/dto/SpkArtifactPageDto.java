@@ -13,4 +13,5 @@ public record SpkArtifactPageDto(List<SpkArtifactDto> items,
     long awaitingReview,
     long awaitingPublication,
     String runtimeFirmware,
-    Map<String, String> runtimeResults) {}
+    Map<String, String> runtimeResults,
+    Map<String, Long> versionCounts) {}

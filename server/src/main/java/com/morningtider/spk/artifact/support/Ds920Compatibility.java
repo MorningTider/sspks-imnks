@@ -38,17 +38,40 @@ public final class Ds920Compatibility {
      * @return 声明与目标相容
      */
     public static boolean matches(Map<String, String> info, String firmware) {
+        return matches(info, firmware, ARCHITECTURE);
+    }
+
+    /**
+     * 检查指定架构的声明和 DSM 固件范围。
+     *
+     * @param info 套件元数据
+     * @param firmware 目标固件
+     * @param architecture 目标架构，空值沿用 DS920+
+     * @return 声明与目标相容
+     */
+    public static boolean matches(Map<String, String> info,
+        String firmware,
+        String architecture) {
+        String targetArchitecture =
+            architecture == null ? ARCHITECTURE : architecture;
+        boolean ds920 = ARCHITECTURE.equals(targetArchitecture);
         String min = info.getOrDefault("os_min_ver", "").strip();
         String max = info.getOrDefault("os_max_ver", "").strip();
         String models = info.getOrDefault("model", "");
         String excluded = info.getOrDefault("exclude_model", "");
-        if (!supportedMinimum(min) ||
+        if (!SpkArchitecture.accepts(info.get("arch"), targetArchitecture) ||
+            !supportedMinimum(min) ||
             (!max.isBlank() && !DSM_VERSION.matcher(max).matches()) ||
-            (!models.isBlank() && !containsModel(models)) ||
-            containsModel(excluded) ||
+            (ds920 &&
+                ((!models.isBlank() && !containsModel(models)) ||
+                    containsModel(excluded))) ||
             Arrays.stream(info.getOrDefault("exclude_arch", "").strip().split("\\s+")).anyMatch(arch ->
-                    ARCHITECTURE.equalsIgnoreCase(arch) ||
-                    "x86_64".equalsIgnoreCase(arch))) {
+                    targetArchitecture.equalsIgnoreCase(arch) ||
+                    (ds920 && "x86_64".equalsIgnoreCase(arch)) ||
+                    ("aarch64".equalsIgnoreCase(targetArchitecture) &&
+                        "armv8".equalsIgnoreCase(arch)) ||
+                    ("armv8".equalsIgnoreCase(targetArchitecture) &&
+                        "aarch64".equalsIgnoreCase(arch)))) {
             return false;
         }
         List<BigInteger> minimum = parts(min);

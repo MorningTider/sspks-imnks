@@ -1,152 +1,207 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { request } from "../api/request";
-import AdminFormDialog from "./AdminFormDialog.vue";
-import BuildAutomationPanel from "./BuildAutomationPanel.vue";
+import { readWorkflow } from "../api/upstreamWorkflow";
+import { listBuildProjects } from "../api/buildTasks";
+import { calendarDate, calendarLabel } from "../utils/workflowCalendar";
 
-const props = defineProps<{ initialProjectId?: string }>();
+defineProps<{ initialProjectId?: string }>();
+const emit = defineEmits<{
+    openWorkflow: [projectId: string, entryId: string];
+}>();
 
-const projects = ref<{ id: string; name: string }[]>([]);
-const selectedId = ref("");
-const busy = ref(false);
-const loading = ref(true);
-const editorOpen = ref(false);
-const editorTitle = ref("");
-const scheduleLoading = ref(false);
-const error = ref("");
-const intervalMinutes = ref(0);
-const scheduleNotice = ref("");
-const scheduleLoaded = ref(false);
-const nextCheckAt = ref<number | null>(null);
-type ProjectSchedule = { intervalMinutes: number; nextCheckAt?: number | null };
-const platformSchedule = ref<{
+type Row = {
+    projectId: string;
+    projectName: string;
+    entryId: string;
+    name: string;
+    status: string;
+    rule: string;
+    zone?: string | null;
+    next?: number | null;
+    last?: number | null;
+};
+type PlatformSchedule = {
     enabled: boolean;
     cron: string | null;
     zone: string;
-}>();
-const platformScheduleError = ref("");
+    nextCheckAt: number | null;
+};
 
-async function selectProject(project: { id: string; name: string }) {
-    selectedId.value = project.id;
-    editorTitle.value = project.name + " · 调度配置";
-    editorOpen.value = true;
-    scheduleLoaded.value = false;
-    scheduleNotice.value = "";
-    nextCheckAt.value = null;
-    intervalMinutes.value = 0;
-    scheduleLoading.value = true;
-    await loadSchedule(project.id);
-    scheduleLoading.value = false;
-}
+const rows = ref<Row[]>([]);
+const loading = ref(true);
+const error = ref("");
+const platform = ref<PlatformSchedule>();
 
-function schedulePath(id: string) {
-    return (
-        "/api/admin/upstream/projects/" + encodeURIComponent(id) + "/schedule"
-    );
-}
-
-async function loadSchedule(id: string) {
+async function refresh() {
+    loading.value = true;
+    error.value = "";
     try {
-        const schedule = await request<ProjectSchedule>(schedulePath(id));
-        if (selectedId.value === id && schedule) {
-            intervalMinutes.value = schedule.intervalMinutes;
-            nextCheckAt.value = schedule.nextCheckAt ?? null;
-            scheduleLoaded.value = true;
-        }
-    } catch (failure) {
-        if (selectedId.value === id) {
-            scheduleNotice.value =
-                failure instanceof Error ? failure.message : "无法读取检测周期";
-        }
-    }
-}
-
-async function saveSchedule() {
-    const id = selectedId.value;
-    if (!id || !scheduleLoaded.value || busy.value) return;
-    busy.value = true;
-    scheduleNotice.value = "";
-    try {
-        const schedule = await request<ProjectSchedule>(schedulePath(id), {
-            method: "PUT",
-            body: new URLSearchParams({
-                intervalMinutes: String(intervalMinutes.value),
+        const [projects, status] = await Promise.all([
+            listBuildProjects(),
+            request<PlatformSchedule>(
+                "/api/admin/upstream/projects/schedule-status",
+            ).catch(() => null),
+        ]);
+        platform.value = status ?? undefined;
+        const data = await Promise.all(
+            (projects ?? []).map(async (project): Promise<Row[]> => {
+                const base = {
+                    projectId: project.id,
+                    projectName: project.name,
+                };
+                try {
+                    const settings = await readWorkflow(project.id);
+                    const triggers = (settings?.entries ?? [])
+                        .filter((entry) => entry.mode === "CRON")
+                        .map((entry): Row => ({
+                            ...base,
+                            entryId: entry.id,
+                            name: entry.name,
+                            status: entry.enabled ? "已启用" : "已停用",
+                            rule: calendarLabel(entry.calendar),
+                            zone: entry.calendar?.zone,
+                            next: entry.enabled ? entry.nextAt : null,
+                            last: entry.lastCheckedAt,
+                        }));
+                    if (settings?.scheduled || !triggers.length) {
+                        const calendar = settings?.calendar;
+                        const active = Boolean(settings?.scheduled);
+                        const legacy =
+                            !settings?.revision &&
+                            project.source !== "WORKSPACE" &&
+                            platform.value?.enabled;
+                        triggers.unshift({
+                            ...base,
+                            entryId: "",
+                            name: "默认触发",
+                            status: active
+                                ? "已启用"
+                                : legacy
+                                  ? "平台检测"
+                                  : "未配置",
+                            rule: active
+                                ? calendarLabel(
+                                      calendar,
+                                      settings?.intervalMinutes,
+                                  )
+                                : legacy
+                                  ? "跟随平台调度"
+                                  : "—",
+                            next:
+                                active && calendar
+                                    ? calendar.nextCheckAt
+                                    : legacy ||
+                                        (active && !settings?.intervalMinutes)
+                                      ? platform.value?.nextCheckAt
+                                      : null,
+                            zone: calendar?.zone ?? platform.value?.zone,
+                        });
+                    }
+                    return triggers;
+                } catch {
+                    return [
+                        {
+                            ...base,
+                            entryId: "",
+                            name: "默认触发",
+                            status: "读取失败",
+                            rule: "—",
+                        },
+                    ];
+                }
             }),
-        });
-        nextCheckAt.value = schedule?.nextCheckAt ?? null;
-        scheduleNotice.value = "检测周期已保存。";
-    } catch (failure) {
-        scheduleNotice.value =
-            failure instanceof Error ? failure.message : "无法保存检测周期";
-    } finally {
-        busy.value = false;
-    }
-}
-
-onMounted(async () => {
-    try {
-        projects.value =
-            (await request<{ id: string; name: string }[]>(
-                "/api/admin/upstream/projects",
-            )) ?? [];
-        const id = props.initialProjectId;
-        const initialProject = projects.value.find(
-            (project) => project.id === id,
         );
-        if (initialProject) await selectProject(initialProject);
+        rows.value = data.flat();
     } catch (failure) {
         error.value =
-            failure instanceof Error ? failure.message : "无法读取上游项目。";
+            failure instanceof Error ? failure.message : "无法读取调度任务。";
     } finally {
         loading.value = false;
     }
-});
-onMounted(async () => {
-    try {
-        platformSchedule.value = await request(
-            "/api/admin/upstream/projects/schedule-status",
-        );
-    } catch {
-        platformScheduleError.value = "无法读取平台调度状态。";
-    }
-});
+}
+onMounted(refresh);
 </script>
 
 <template>
-    <section class="card">
-        <h2>上游项目调度</h2>
-        <p v-if="platformSchedule?.enabled">
-            平台调度已启用 · <code>{{ platformSchedule.cron }}</code> ·
-            {{ platformSchedule.zone }}
-        </p>
-        <p v-else-if="platformSchedule">平台调度已关闭，仍可手动检测。</p>
-        <p v-else-if="platformScheduleError" role="status">
-            {{ platformScheduleError }}
-        </p>
-        <p v-if="loading" role="status">正在读取项目…</p>
-        <p v-else-if="error" class="error" role="alert">{{ error }}</p>
-        <p v-else-if="!projects.length" class="empty">
-            暂无可配置调度的上游项目。
-        </p>
-        <div v-if="projects.length" class="config-table">
+    <section class="card" aria-label="流水线调度">
+        <div class="section-head config-list-header">
+            <h2>流水线调度</h2>
+            <button
+                type="button"
+                class="secondary"
+                :disabled="loading"
+                @click="refresh"
+            >
+                刷新
+            </button>
+        </div>
+        <p v-if="loading" role="status">正在读取调度任务…</p>
+        <p v-else-if="error" role="alert">{{ error }}</p>
+        <p v-else-if="!rows.length" class="empty">添加流水线后即可配置调度。</p>
+        <div v-else class="config-table">
             <table>
                 <thead>
                     <tr>
-                        <th scope="col">上游项目</th>
+                        <th scope="col">项目 / 触发节点</th>
+                        <th scope="col">调度规则</th>
+                        <th scope="col">状态</th>
+                        <th scope="col">上次检查</th>
+                        <th scope="col">下次触发</th>
                         <th scope="col">操作</th>
                     </tr>
                 </thead>
                 <tbody>
-                    <tr v-for="project in projects" :key="project.id">
-                        <th scope="row">{{ project.name }}</th>
+                    <tr
+                        v-for="row in rows"
+                        :key="row.projectId + '/' + row.entryId"
+                        :class="{
+                            'selected-schedule':
+                                row.projectId === initialProjectId,
+                        }"
+                    >
+                        <th scope="row">
+                            {{ row.projectName
+                            }}<small class="schedule-details">{{
+                                row.name
+                            }}</small>
+                        </th>
+                        <td>
+                            {{ row.rule
+                            }}<small
+                                v-if="row.zone && row.rule !== '—'"
+                                class="schedule-details"
+                                >{{ row.zone }}</small
+                            >
+                        </td>
+                        <td>{{ row.status }}</td>
+                        <td>
+                            {{
+                                row.last
+                                    ? calendarDate(row.last, row.zone)
+                                    : "—"
+                            }}
+                        </td>
+                        <td>
+                            {{
+                                row.next
+                                    ? calendarDate(row.next, row.zone)
+                                    : "—"
+                            }}
+                        </td>
                         <td>
                             <button
                                 type="button"
                                 class="secondary"
-                                :disabled="scheduleLoading"
-                                @click="selectProject(project)"
+                                @click="
+                                    emit(
+                                        'openWorkflow',
+                                        row.projectId,
+                                        row.entryId,
+                                    )
+                                "
                             >
-                                配置调度
+                                配置触发节点
                             </button>
                         </td>
                     </tr>
@@ -154,65 +209,15 @@ onMounted(async () => {
             </table>
         </div>
     </section>
-    <AdminFormDialog
-        v-model="editorOpen"
-        :title="editorTitle"
-        :busy="busy || scheduleLoading"
-        wide
-    >
-        <p v-if="scheduleLoading" role="status">正在读取调度配置…</p>
-        <form
-            @submit.prevent="saveSchedule"
-            class="project-selector schedule-form"
-        >
-            <label>
-                项目检测间隔（分钟）
-                <input
-                    v-model.number="intervalMinutes"
-                    type="number"
-                    min="0"
-                    max="10080"
-                    required
-                    :disabled="busy || !scheduleLoaded"
-                />
-            </label>
-            <button
-                type="submit"
-                class="secondary"
-                :disabled="busy || !scheduleLoaded"
-            >
-                保存检测周期
-            </button>
-            <p>
-                填 0
-                时每轮检测。自定义间隔到期后，在下一轮平台调度执行。平台调度关闭时仍可手动检测。
-            </p>
-            <p v-if="scheduleLoaded && nextCheckAt">
-                本地时间
-                {{ new Date(nextCheckAt).toLocaleString() }} 起可再次检测。
-            </p>
-            <p v-if="scheduleNotice" role="status">{{ scheduleNotice }}</p>
-        </form>
-        <BuildAutomationPanel
-            v-if="selectedId"
-            :key="selectedId"
-            :project-id="selectedId"
-        />
-    </AdminFormDialog>
 </template>
+
 <style scoped>
-.project-selector {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: end;
-    gap: 12px;
+.schedule-details {
+    display: block;
+    color: #526a75;
+    font-weight: 400;
 }
-.project-selector label {
-    display: grid;
-    gap: 6px;
-    width: min(100%, 20rem);
-}
-.schedule-form {
-    margin-bottom: 1.25rem;
+.selected-schedule {
+    background: #edf7f4;
 }
 </style>

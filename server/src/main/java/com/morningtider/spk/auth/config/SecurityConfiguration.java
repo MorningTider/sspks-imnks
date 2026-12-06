@@ -31,6 +31,7 @@ import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfAuthenticationStrategy;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 
 /**
  * 管理端会话认证及 CSRF 防护配置。
@@ -98,6 +99,7 @@ public class SecurityConfiguration {
                         "/api/worker/builds/*/finish",
                         "/api/worker/builds/*/heartbeat",
                         "/api/worker/builds/*/git-access",
+                        "/api/worker/builds/*/script-input",
                         "/api/worker/builds/image-preparations/claim",
                         "/api/worker/builds/image-preparations/*/finish")
                     .hasRole("WORKER")
@@ -178,6 +180,8 @@ public class SecurityConfiguration {
                     .ignoringRequestMatchers(request ->
                             "POST".equals(request.getMethod()) &&
                             "/repository".equals(request.getServletPath()))
+                    .ignoringRequestMatchers(PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST,
+                            "/api/public/workflows/{projectId}/runs"))
                     .csrfTokenRepository(accountCsrfTokenRepository())
                     .csrfTokenRequestHandler(handler))
             .authorizeHttpRequests(auth ->

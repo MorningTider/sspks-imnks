@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper">
+    <select id="dueWorkspaceSchedules" resultType="string">
+        SELECT s.project_id
+        FROM upstream_schedules s
+        JOIN upstream_workflows w ON w.project_id = s.project_id AND w.scheduled = 1
+        JOIN upstream_projects p ON p.id = s.project_id AND p.source = 'WORKSPACE'
+        WHERE s.interval_minutes > 0 AND s.next_check_at &lt;= #{now}
+          AND NOT EXISTS (SELECT 1 FROM upstream_workflow_schedules c WHERE c.project_id = s.project_id)
+        ORDER BY s.next_check_at, s.project_id LIMIT 32
+    </select>
+    <update id="claimWorkspaceSchedule">
+        UPDATE upstream_schedules
+        SET next_check_at = #{now} + interval_minutes * 60000
+        WHERE project_id = #{id} AND interval_minutes &gt; 0 AND next_check_at &lt;= #{now}
+          AND NOT EXISTS (SELECT 1 FROM upstream_workflow_schedules c WHERE c.project_id = #{id})
+          AND EXISTS (SELECT 1 FROM upstream_workflows w WHERE w.project_id = #{id} AND w.scheduled = 1)
+    </update>
+    <select id="triggerDigest" resultType="string">
+        SELECT digest FROM upstream_workflow_triggers WHERE project_id = #{projectId}
+    </select>
+    <insert id="saveTrigger">
+        INSERT INTO upstream_workflow_triggers (project_id, digest)
+        VALUES (#{projectId}, #{digest})
+        ON CONFLICT (project_id) DO UPDATE SET digest = excluded.digest
+    </insert>
+    <delete id="removeTrigger">
+        DELETE FROM upstream_workflow_triggers WHERE project_id = #{projectId}
+    </delete>
+</mapper>

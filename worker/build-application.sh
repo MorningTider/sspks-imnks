@@ -15,6 +15,7 @@ if [[ ${SPK_STAGE_TEST_ONLY:-} == 1 ]]; then
         echo "Test steps require a Bash script and an empty artifact path." >&2
         exit 2
     fi
+    /bin/bash -n /stage-command
     exec /bin/bash -e /stage-command
 fi
 
@@ -62,7 +63,10 @@ case "$template" in
         ;;
     custom)
         case "${SPK_STAGE_EXECUTOR:-shell}" in
-            shell) /bin/bash -e /stage-command ;;
+            shell)
+                /bin/bash -n /stage-command
+                /bin/bash -e /stage-command
+                ;;
             python) python3 /stage-command ;;
             *) echo "Unknown custom script executor." >&2; exit 2 ;;
         esac

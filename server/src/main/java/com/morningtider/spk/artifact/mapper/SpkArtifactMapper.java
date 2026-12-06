@@ -20,11 +20,13 @@ public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
 
     /** 查询审批队列或全部安装包的记录数。 */
     long countAdmin(@Param("queue") String queue,
-        @Param("privateIds") List<String> privateIds);
+        @Param("privateIds") List<String> privateIds,
+        @Param("packageId") String packageId);
 
     /** 查询后台当前页。 */
     List<SpkArtifactDo> pageAdmin(@Param("queue") String queue,
         @Param("privateIds") List<String> privateIds,
+        @Param("packageId") String packageId,
         @Param("offset") long offset,
         @Param("limit") int limit);
 
@@ -39,6 +41,12 @@ public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
      */
     List<String> publicationVersions(@Param("package") String packageId,
         @Param("exceptArtifact") String exceptArtifact);
+
+    /** 查询历史公开版本及其架构，用于核对同版本的不同产物。 */
+    List<PublishedVariant> publicationVariants(@Param("package") String packageId,
+        @Param("exceptArtifact") String exceptArtifact);
+
+    record PublishedVariant(String version, String arch) {}
 
     int automaticPublicationHold(@Param("package") String packageId);
 

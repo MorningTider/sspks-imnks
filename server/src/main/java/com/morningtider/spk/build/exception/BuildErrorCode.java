@@ -144,7 +144,22 @@ public enum BuildErrorCode implements ServiceCode {
         "配方标识须以小写字母开头，最多 64 位，可使用小写字母、数字和连字符"),
     BUILD_RECIPE_VERSION_NOT_FOUND("0040046",
         HttpStatus.NOT_FOUND,
-        "配方版本不存在");
+        "配方版本不存在"),
+    BUILD_SCRIPT_SYNTAX("0040047",
+        HttpStatus.BAD_REQUEST,
+        "脚本未通过语法检查，请在代码编辑器中查看位置"),
+    BUILD_SCRIPT_VALIDATOR_UNAVAILABLE("0040048",
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "代码检查器暂不可用"),
+    BUILD_SCRIPT_FILE_NOT_FOUND("0040049",
+        HttpStatus.NOT_FOUND,
+        "找不到该任务授权的脚本文件"),
+    BUILD_SCRIPT_FILE_INVALID("0040050",
+        HttpStatus.BAD_REQUEST,
+        "请按配置输出一个不超过 8 MiB 的文件"),
+    BUILD_SCRIPT_VALUES_INVALID("0040051",
+        HttpStatus.BAD_REQUEST,
+        "脚本输入或输出的 JSON 值与声明不符，或超过 64 KiB");
 
     private final String code;
     private final HttpStatus status;

@@ -5,6 +5,7 @@ import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamScheduleMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleMapper;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
@@ -20,6 +21,9 @@ public class UpstreamScheduleServiceImpl implements UpstreamScheduleService {
 
     @Resource
     private UpstreamScheduleMapper upstreamScheduleMapper;
+
+    @Resource
+    private UpstreamWorkflowScheduleMapper calendars;
 
     @Override
     public Schedule schedule(String id) {
@@ -49,8 +53,9 @@ public class UpstreamScheduleServiceImpl implements UpstreamScheduleService {
 
     @Override
     public boolean claim(String id, long now) {
-        return (upstreamScheduleMapper.claim(id, now) == 1 ||
-            upstreamScheduleMapper.selectById(id) == null);
+        return (calendars.selectById(id) == null &&
+            (upstreamScheduleMapper.claim(id, now) == 1 ||
+                upstreamScheduleMapper.selectById(id) == null));
     }
 
     private void requireProject(String id) {

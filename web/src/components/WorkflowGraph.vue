@@ -1,0 +1,1113 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import ContextActionMenu, { type ContextAction } from "./ContextActionMenu.vue";
+import type {
+    WorkflowBranch,
+    WorkflowKind,
+    WorkflowPosition,
+    WorkflowStep,
+} from "../api/upstreamWorkflow";
+
+const props = defineProps<{
+    steps: WorkflowStep[];
+    active: string;
+    editable: boolean;
+    accepting?: boolean;
+    trigger?: { detail: string; selected: boolean; title?: string };
+    entries?: {
+        id: string;
+        title: string;
+        detail: string;
+        selected: boolean;
+        enabled: boolean;
+        roots: string[];
+    }[];
+    labels: Record<
+        WorkflowKind,
+        { name: string; output: string; color: string }
+    >;
+    status: (index: number) => string;
+}>();
+const emit = defineEmits<{
+    select: [id: string];
+    selectTrigger: [id?: string];
+    move: [id: string, position: WorkflowPosition];
+    connect: [from: string, to: string, branch?: WorkflowBranch];
+    disconnect: [from: string, to: string];
+    remove: [id: string];
+    duplicate: [id: string];
+    layout: [];
+    addAt: [key: string, clientX: number, clientY: number];
+}>();
+
+type Edge = { from: string; to: string };
+type Gesture = {
+    mode: "move" | "wire";
+    branch?: WorkflowBranch;
+    id: string;
+    pointerId: number;
+    start: WorkflowPosition;
+    offset: WorkflowPosition;
+    point: WorkflowPosition;
+    moved: boolean;
+};
+
+const nodeWidth = 212;
+const nodeHeight = 70;
+const rowHeight = 116;
+const columnWidth = 244;
+const triggers = computed(() => [
+    ...(props.trigger
+        ? [
+              {
+                  ...props.trigger,
+                  id: "",
+                  title: props.trigger.title || "触发节点",
+                  enabled: true,
+                  roots: null,
+              },
+          ]
+        : []),
+    ...(props.entries ?? []),
+]);
+const viewport = ref<HTMLDivElement>();
+const surface = ref<HTMLDivElement>();
+const viewportWidth = ref(0);
+const viewportHeight = ref(0);
+const gesture = ref<Gesture>();
+const activeEdge = ref<Edge>();
+const armed = ref<{ id: string; branch?: WorkflowBranch }>();
+const context = ref<{
+    x: number;
+    y: number;
+    id?: string;
+    edge?: Edge;
+    trigger?: string;
+}>();
+const contextActions = computed<ContextAction[]>(() => {
+    const target = context.value;
+    if (target?.edge)
+        return [
+            { id: "edit-edge", title: "配置后续节点" },
+            {
+                id: "remove-edge",
+                title: "删除连线",
+                disabled: !props.editable,
+                danger: true,
+            },
+        ];
+    if (target?.trigger !== undefined)
+        return [{ id: "trigger", title: "查看触发设置" }];
+    if (target?.id) {
+        const kind = props.steps.find((step) => step.id === target.id)?.kind;
+        return [
+            { id: "select", title: props.editable ? "配置节点" : "查看节点" },
+            ...(props.editable
+                ? [
+                      {
+                          id: "duplicate",
+                          title: "复制节点",
+                          disabled:
+                              kind === "DETECT" ||
+                              kind === "IMPORT_SPK" ||
+                              props.steps.length >= 24,
+                      },
+                      { id: "remove", title: "移除节点", danger: true },
+                  ]
+                : []),
+        ];
+    }
+    return props.editable
+        ? [
+              {
+                  id: "SCRIPT",
+                  title: "在此添加脚本",
+                  disabled: props.steps.length >= 24,
+              },
+              {
+                  id: "IF",
+                  title: "在此添加条件判断",
+                  disabled: props.steps.length >= 24,
+              },
+              {
+                  id: "layout",
+                  title: "自动排列",
+                  disabled: !props.steps.length,
+              },
+          ]
+        : [{ id: "origin", title: "回到画布起点" }];
+});
+const outputBranches = [
+    { id: "TRUE", label: "成立" },
+    { id: "FALSE", label: "不成立" },
+] as const;
+let observer: ResizeObserver | undefined;
+
+onMounted(() => {
+    if (!viewport.value) return;
+    observer = new ResizeObserver(([entry]) => {
+        viewportWidth.value = entry.contentRect.width;
+        viewportHeight.value = entry.contentRect.height;
+    });
+    observer.observe(viewport.value);
+    window.addEventListener("pointermove", moveGesture);
+    window.addEventListener("pointerup", finishGesture);
+    window.addEventListener("pointercancel", cancelGesture);
+    window.addEventListener("blur", cancelGesture);
+});
+
+onBeforeUnmount(() => {
+    observer?.disconnect();
+    window.removeEventListener("pointermove", moveGesture);
+    window.removeEventListener("pointerup", finishGesture);
+    window.removeEventListener("pointercancel", cancelGesture);
+    window.removeEventListener("blur", cancelGesture);
+});
+
+const diagram = computed(() => {
+    const levels: WorkflowStep[][] = [];
+    const depth = new Map<string, number>();
+    const pending = [...props.steps];
+    while (pending.length) {
+        const ready = pending.findIndex((step) =>
+            step.after.every((id) => depth.has(id)),
+        );
+        const [step] = pending.splice(Math.max(ready, 0), 1);
+        const level =
+            ready === -1
+                ? levels.length
+                : Math.max(-1, ...step.after.map((id) => depth.get(id) ?? -1)) +
+                  1;
+        depth.set(step.id, level);
+        (levels[level] ??= []).push(step);
+    }
+    const automaticWidth = Math.max(
+        Math.max(viewportWidth.value, triggers.value.length * 176),
+        Math.max(1, ...levels.map((level) => level.length)) * columnWidth,
+    );
+    const nodes = levels.flatMap((level, row) =>
+        level.map((step, column) => {
+            const moving = gesture.value;
+            const position =
+                moving?.mode === "move" && moving.id === step.id && moving.moved
+                    ? moving.point
+                    : step.position;
+            return {
+                step,
+                x:
+                    position?.x ??
+                    (automaticWidth - level.length * columnWidth) / 2 +
+                        column * columnWidth +
+                        16,
+                y: position?.y ?? row * rowHeight + 24,
+            };
+        }),
+    );
+    const byId = new Map(nodes.map((node) => [node.step.id, node]));
+    const paths = nodes.flatMap((node) =>
+        node.step.after.flatMap((id) => {
+            const from = byId.get(id);
+            if (!from) return [];
+            const condition = node.step.conditions?.[id];
+            const conditionLabel =
+                condition === "FAILED"
+                    ? "失败后"
+                    : condition === "FINISHED"
+                      ? "完成后"
+                      : condition === "TRUE"
+                        ? branchLabel(from.step, "TRUE", "成立")
+                        : condition === "FALSE"
+                          ? branchLabel(from.step, "FALSE", "不成立")
+                          : "";
+            const start = output(
+                from,
+                condition === "TRUE" || condition === "FALSE"
+                    ? condition
+                    : undefined,
+            );
+            return [
+                {
+                    from: id,
+                    to: node.step.id,
+                    key: id + "/" + node.step.id,
+                    label:
+                        nodeTitle(from.step) +
+                        " → " +
+                        nodeTitle(node.step) +
+                        (conditionLabel ? " · " + conditionLabel : ""),
+                    conditionLabel,
+                    condition,
+                    midpoint: {
+                        x: (start.x + input(node).x) / 2,
+                        y: (start.y + input(node).y) / 2,
+                    },
+                    d: curve(start, input(node)),
+                },
+            ];
+        }),
+    );
+    const origin = byId.get(gesture.value?.id ?? armed.value?.id ?? "");
+    const pendingWire =
+        gesture.value?.mode === "wire" && gesture.value.moved && origin
+            ? curve(output(origin, gesture.value.branch), gesture.value.point)
+            : "";
+    return {
+        width: Math.max(
+            automaticWidth,
+            ...nodes.map((node) => node.x + nodeWidth + 28),
+        ),
+        height: Math.max(
+            viewportHeight.value,
+            430,
+            ...nodes.map((node) => node.y + nodeHeight + 32),
+        ),
+        nodes,
+        paths,
+        pendingWire,
+    };
+});
+
+const selectedEdge = computed(() =>
+    diagram.value.paths.find(
+        (edge) =>
+            edge.from === activeEdge.value?.from &&
+            edge.to === activeEdge.value?.to,
+    ),
+);
+
+function output(node: WorkflowPosition, branch?: WorkflowBranch) {
+    const fraction = branch === "TRUE" ? 0.25 : branch === "FALSE" ? 0.75 : 0.5;
+    return { x: node.x + nodeWidth * fraction, y: node.y + nodeHeight };
+}
+
+function input(node: WorkflowPosition) {
+    return { x: node.x + nodeWidth / 2, y: node.y };
+}
+
+function curve(from: WorkflowPosition, to: WorkflowPosition) {
+    const bend = Math.min(112, Math.max(28, Math.abs(to.y - from.y) / 2));
+    if (to.y <= from.y && Math.abs(to.x - from.x) < nodeWidth) {
+        const side = Math.max(from.x, to.x) + nodeWidth / 2 + 14;
+        return `M ${from.x} ${from.y} C ${from.x} ${from.y + 28} ${side} ${from.y + 28} ${side} ${from.y} L ${side} ${to.y} C ${side} ${to.y - 28} ${to.x} ${to.y - 28} ${to.x} ${to.y}`;
+    }
+    return `M ${from.x} ${from.y} C ${from.x} ${from.y + bend} ${to.x} ${to.y - bend} ${to.x} ${to.y}`;
+}
+
+const triggerPaths = computed(() => {
+    const layout = diagram.value;
+    return triggers.value.flatMap((trigger, index) =>
+        layout.nodes
+            .filter(
+                (node) =>
+                    !node.step.after.length &&
+                    (!trigger.roots || trigger.roots.includes(node.step.id)),
+            )
+            .map((node) => ({
+                id: trigger.id + "/" + node.step.id,
+                enabled: trigger.enabled,
+                selected: trigger.selected,
+                path: curve(
+                    {
+                        x:
+                            (layout.width * (index + 0.5)) /
+                            triggers.value.length,
+                        y: 0,
+                    },
+                    input(node),
+                ),
+            })),
+    );
+});
+
+function pointOnSurface(clientX: number, clientY: number) {
+    const bounds = surface.value?.getBoundingClientRect();
+    return {
+        x: clientX - (bounds?.left ?? 0),
+        y: clientY - (bounds?.top ?? 0),
+    };
+}
+
+function clampPosition(point: WorkflowPosition): WorkflowPosition {
+    return {
+        x: Math.round(Math.max(16, Math.min(12000, point.x))),
+        y: Math.round(Math.max(20, Math.min(12000, point.y))),
+    };
+}
+
+function dropPosition(
+    clientX: number,
+    clientY: number,
+): WorkflowPosition | null {
+    const bounds = viewport.value?.getBoundingClientRect();
+    if (
+        !bounds ||
+        clientX < bounds.left ||
+        clientX >= bounds.right ||
+        clientY < bounds.top ||
+        clientY >= bounds.bottom
+    )
+        return null;
+    const point = pointOnSurface(clientX, clientY);
+    if (point.y < 0) return null;
+    return clampPosition({
+        x: point.x - nodeWidth / 2,
+        y: point.y - nodeHeight / 2,
+    });
+}
+
+function suggestedPosition(): WorkflowPosition {
+    const nodes = diagram.value.nodes;
+    const current = nodes.find((node) => node.step.id === props.active);
+    const beside = current && {
+        x: current.x + columnWidth,
+        y: current.y,
+    };
+    if (
+        beside &&
+        beside.x + nodeWidth < viewportWidth.value &&
+        !nodes.some(
+            (node) =>
+                Math.abs(node.x - beside.x) < nodeWidth + 16 &&
+                Math.abs(node.y - beside.y) < nodeHeight + 16,
+        )
+    )
+        return clampPosition(beside);
+    return clampPosition({
+        x: (viewportWidth.value - nodeWidth) / 2,
+        y: Math.max(24, ...nodes.map((node) => node.y + rowHeight)),
+    });
+}
+
+function snapshot(): Record<string, WorkflowPosition> {
+    return Object.fromEntries(
+        diagram.value.nodes.map((node) => [node.step.id, clampPosition(node)]),
+    );
+}
+
+function reveal(id: string) {
+    const card = Array.from(
+        surface.value?.querySelectorAll<HTMLElement>("[data-workflow-node]") ??
+            [],
+    ).find((item) => item.dataset.workflowNode === id);
+    card?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+defineExpose({ dropPosition, suggestedPosition, snapshot, reveal });
+
+function branchLabel(
+    step: WorkflowStep,
+    branch: WorkflowBranch,
+    label: string,
+) {
+    return step.kind === "GATE" ? (branch === "TRUE" ? "通过" : "拒绝") : label;
+}
+
+function nodeTitle(step: WorkflowStep) {
+    return step.name || props.labels[step.kind].name;
+}
+
+function chooseNode(id: string) {
+    activeEdge.value = undefined;
+    emit("select", id);
+}
+
+function startGesture(
+    event: PointerEvent,
+    id: string,
+    mode: Gesture["mode"],
+    nodePosition: WorkflowPosition,
+    branch?: WorkflowBranch,
+) {
+    if (!props.editable || event.button !== 0 || !event.isPrimary) return;
+    const target = event.currentTarget as HTMLButtonElement;
+    target.setPointerCapture(event.pointerId);
+    const point = pointOnSurface(event.clientX, event.clientY);
+    gesture.value = {
+        mode,
+        id,
+        branch,
+        pointerId: event.pointerId,
+        start: { x: event.clientX, y: event.clientY },
+        offset: { x: point.x - nodePosition.x, y: point.y - nodePosition.y },
+        point: nodePosition,
+        moved: false,
+    };
+    armed.value = undefined;
+    chooseNode(id);
+}
+
+function moveGesture(event: PointerEvent) {
+    const active = gesture.value;
+    if (!active || active.pointerId !== event.pointerId) return;
+    if (
+        !active.moved &&
+        Math.hypot(
+            event.clientX - active.start.x,
+            event.clientY - active.start.y,
+        ) < 5
+    )
+        return;
+    active.moved = true;
+    const bounds = viewport.value?.getBoundingClientRect();
+    if (bounds && viewport.value) {
+        const scroll = viewport.value;
+        if (event.clientX > bounds.right - 24 && event.clientX < bounds.right)
+            scroll.scrollLeft += 18;
+        if (event.clientX < bounds.left + 24 && event.clientX > bounds.left)
+            scroll.scrollLeft -= 18;
+        if (event.clientY > bounds.bottom - 24 && event.clientY < bounds.bottom)
+            scroll.scrollTop += 18;
+        if (event.clientY < bounds.top + 24 && event.clientY > bounds.top)
+            scroll.scrollTop -= 18;
+    }
+    const point = pointOnSurface(event.clientX, event.clientY);
+    active.point =
+        active.mode === "move"
+            ? clampPosition({
+                  x: point.x - active.offset.x,
+                  y: point.y - active.offset.y,
+              })
+            : point;
+}
+
+function finishGesture(event: PointerEvent) {
+    const active = gesture.value;
+    if (!active || active.pointerId !== event.pointerId) return;
+    gesture.value = undefined;
+    if (active.mode === "move") {
+        if (active.moved) emit("move", active.id, active.point);
+        return;
+    }
+    if (!active.moved) {
+        armed.value = { id: active.id, branch: active.branch };
+        return;
+    }
+    const target = document
+        .elementFromPoint(event.clientX, event.clientY)
+        ?.closest<HTMLElement>("[data-workflow-node]");
+    if (
+        target &&
+        surface.value?.contains(target) &&
+        target.dataset.workflowNode
+    ) {
+        emit("connect", active.id, target.dataset.workflowNode, active.branch);
+    }
+}
+
+function cancelGesture() {
+    gesture.value = undefined;
+    armed.value = undefined;
+}
+
+function armConnection(id: string, branch?: WorkflowBranch) {
+    chooseNode(id);
+    armed.value =
+        armed.value?.id === id && armed.value.branch === branch
+            ? undefined
+            : { id, branch };
+}
+
+function closeConnection(id: string) {
+    if (!armed.value) {
+        chooseNode(id);
+        return;
+    }
+    emit("connect", armed.value.id, id, armed.value.branch);
+    armed.value = undefined;
+}
+
+function openContextMenu(event: MouseEvent) {
+    if (!(event.target instanceof Element)) return;
+    const element = event.target;
+    const link = element.closest<SVGElement>("[data-edge-from]");
+    const id = element.closest<HTMLElement>("[data-workflow-node]")?.dataset
+        .workflowNode;
+    const edge =
+        link?.dataset.edgeFrom && link.dataset.edgeTo
+            ? { from: link.dataset.edgeFrom, to: link.dataset.edgeTo }
+            : undefined;
+    const rect = element.getBoundingClientRect();
+    const fromKeyboard = event.clientX === 0 && event.clientY === 0;
+    context.value = {
+        x: fromKeyboard ? rect.left + 8 : event.clientX,
+        y: fromKeyboard ? rect.top + 8 : event.clientY,
+        id,
+        edge,
+        trigger: element.closest<HTMLElement>(".trigger-node")?.dataset.entryId,
+    };
+    if (id) chooseNode(id);
+}
+
+function closeContextMenu(restore: boolean) {
+    context.value = undefined;
+    if (restore) viewport.value?.focus({ preventScroll: true });
+}
+
+function runContextAction(action: string) {
+    const target = context.value;
+    if (!target) return;
+    closeContextMenu(true);
+    if (target.edge) {
+        if (action === "remove-edge")
+            emit("disconnect", target.edge.from, target.edge.to);
+        else chooseNode(target.edge.to);
+    } else if (target.id) {
+        if (action === "duplicate") emit("duplicate", target.id);
+        else if (action === "remove") emit("remove", target.id);
+        else chooseNode(target.id);
+    } else if (action === "trigger") {
+        emit("selectTrigger", target.trigger);
+    } else if (action === "layout") {
+        emit("layout");
+    } else if (action === "origin") {
+        viewport.value?.scrollTo({ top: 0, left: 0 });
+    } else {
+        emit("addAt", action, target.x, target.y);
+    }
+}
+
+function selectEdge(edge: Edge) {
+    activeEdge.value = edge;
+    armed.value = undefined;
+}
+
+function removeEdge() {
+    if (!selectedEdge.value) return;
+    emit("disconnect", selectedEdge.value.from, selectedEdge.value.to);
+    activeEdge.value = undefined;
+}
+
+function canvasKey(event: KeyboardEvent) {
+    if (!props.editable) return;
+    if (event.key === "Escape") {
+        cancelGesture();
+        activeEdge.value = undefined;
+    }
+    if (event.key !== "Delete" && event.key !== "Backspace") return;
+    if (selectedEdge.value) {
+        event.preventDefault();
+        removeEdge();
+    } else if (props.active) {
+        event.preventDefault();
+        emit("remove", props.active);
+    }
+}
+</script>
+
+<template>
+    <div class="graph-shell" @keydown="canvasKey">
+        <ContextActionMenu
+            :position="context"
+            :actions="contextActions"
+            label="画布快捷菜单"
+            @select="runContextAction"
+            @dismiss="closeContextMenu"
+        />
+        <div v-if="editable && selectedEdge" class="edge-action">
+            <button type="button" class="secondary" @click="removeEdge">
+                删除连线
+            </button>
+        </div>
+        <div
+            ref="viewport"
+            class="diagram-scroll"
+            :class="{ accepting, wiring: armed || gesture?.mode === 'wire' }"
+            tabindex="0"
+            aria-label="流水线画布"
+            @contextmenu.prevent="openContextMenu"
+        >
+            <div
+                v-if="triggers.length"
+                class="trigger-lane"
+                :style="{
+                    width: diagram.width + 'px',
+                    gridTemplateColumns:
+                        'repeat(' + triggers.length + ', minmax(0, 1fr))',
+                }"
+            >
+                <button
+                    v-for="item in triggers"
+                    :key="item.id"
+                    type="button"
+                    class="secondary trigger-node"
+                    :class="{
+                        selected: item.selected,
+                        inactive: !item.enabled,
+                    }"
+                    :data-entry-id="item.id"
+                    :aria-pressed="item.selected"
+                    @click="emit('selectTrigger', item.id)"
+                >
+                    <strong>{{ item.title }}</strong>
+                    <small>{{ item.detail }}</small>
+                </button>
+            </div>
+            <div
+                ref="surface"
+                class="diagram"
+                :style="{
+                    width: diagram.width + 'px',
+                    height: diagram.height + 'px',
+                }"
+            >
+                <p v-if="!steps.length" class="empty-canvas">
+                    从节点库拖入第一个节点
+                </p>
+                <svg
+                    :width="diagram.width"
+                    :height="diagram.height"
+                    :aria-hidden="!editable"
+                >
+                    <path
+                        v-for="line in triggerPaths"
+                        :key="'trigger-' + line.id"
+                        :d="line.path"
+                        class="trigger-edge"
+                        :class="{
+                            selected: line.selected,
+                            inactive: !line.enabled,
+                        }"
+                    />
+                    <path
+                        v-for="line in diagram.paths"
+                        :key="line.key"
+                        :d="line.d"
+                        class="edge"
+                        :class="{
+                            selected: line.key === selectedEdge?.key,
+                            failure:
+                                line.condition === 'FAILED' ||
+                                line.condition === 'FALSE',
+                            success: line.condition === 'TRUE',
+                        }"
+                    />
+                    <g
+                        v-for="line in diagram.paths.filter(
+                            (item) => item.conditionLabel,
+                        )"
+                        :key="'condition-' + line.key"
+                    >
+                        <rect
+                            :x="line.midpoint.x - 22"
+                            :y="line.midpoint.y - 8"
+                            width="44"
+                            height="16"
+                            rx="4"
+                            class="edge-label-background"
+                        />
+                        <text
+                            :x="line.midpoint.x"
+                            :y="line.midpoint.y"
+                            class="edge-label"
+                        >
+                            {{ line.conditionLabel }}
+                        </text>
+                    </g>
+                    <template v-if="editable">
+                        <path
+                            v-for="line in diagram.paths"
+                            :key="'hit-' + line.key"
+                            :d="line.d"
+                            class="edge-hit"
+                            :data-edge-from="line.from"
+                            :data-edge-to="line.to"
+                            role="button"
+                            tabindex="0"
+                            :aria-label="line.label"
+                            @click.stop="selectEdge(line)"
+                            @keydown.enter.prevent="selectEdge(line)"
+                            @keydown.space.prevent="selectEdge(line)"
+                        />
+                    </template>
+                    <path
+                        v-if="diagram.pendingWire"
+                        :d="diagram.pendingWire"
+                        class="edge preview"
+                    />
+                </svg>
+                <div
+                    v-for="node in diagram.nodes"
+                    :key="node.step.id"
+                    class="node-card"
+                    :class="{
+                        active: active === node.step.id,
+                        movable: editable,
+                        moving: gesture?.id === node.step.id && gesture?.moved,
+                    }"
+                    :data-workflow-node="node.step.id"
+                    :style="{
+                        left: node.x + 'px',
+                        top: node.y + 'px',
+                        width: nodeWidth + 'px',
+                        height: nodeHeight + 'px',
+                    }"
+                >
+                    <button
+                        type="button"
+                        class="secondary workflow-node"
+                        :data-color="labels[node.step.kind].color"
+                        :aria-pressed="active === node.step.id"
+                        @click="chooseNode(node.step.id)"
+                        @pointerdown="
+                            startGesture($event, node.step.id, 'move', node)
+                        "
+                    >
+                        <strong
+                            :title="
+                                node.step.name || labels[node.step.kind].name
+                            "
+                            >{{
+                                node.step.name || labels[node.step.kind].name
+                            }}</strong
+                        >
+                        <small>{{
+                            status(steps.indexOf(node.step)) ||
+                            (node.step.name
+                                ? labels[node.step.kind].name
+                                : labels[node.step.kind].output)
+                        }}</small>
+                    </button>
+                    <template v-if="editable">
+                        <button
+                            type="button"
+                            class="node-remove"
+                            :aria-label="
+                                '删除节点 ' +
+                                (node.step.name || labels[node.step.kind].name)
+                            "
+                            title="删除节点"
+                            @click.stop="emit('remove', node.step.id)"
+                        >
+                            ×
+                        </button>
+                        <button
+                            v-if="node.step.kind !== 'DETECT'"
+                            type="button"
+                            class="port input-port"
+                            :aria-label="
+                                '连接到 ' +
+                                (node.step.name || labels[node.step.kind].name)
+                            "
+                            title="输入连接点"
+                            @click.stop="closeConnection(node.step.id)"
+                        ></button>
+                        <template
+                            v-if="
+                                node.step.kind === 'IF' ||
+                                node.step.kind === 'GATE'
+                            "
+                        >
+                            <button
+                                v-for="branch in outputBranches"
+                                :key="branch.id"
+                                type="button"
+                                class="port output-port branch-port"
+                                :data-branch="branch.id"
+                                :aria-label="
+                                    branchLabel(
+                                        node.step,
+                                        branch.id,
+                                        branch.label,
+                                    ) +
+                                    '分支 · ' +
+                                    nodeTitle(node.step)
+                                "
+                                :title="
+                                    branchLabel(
+                                        node.step,
+                                        branch.id,
+                                        branch.label,
+                                    ) + '时运行'
+                                "
+                                @pointerdown.stop="
+                                    startGesture(
+                                        $event,
+                                        node.step.id,
+                                        'wire',
+                                        node,
+                                        branch.id,
+                                    )
+                                "
+                                @click.stop="
+                                    $event.detail === 0 &&
+                                    armConnection(node.step.id, branch.id)
+                                "
+                            >
+                                {{
+                                    branchLabel(
+                                        node.step,
+                                        branch.id,
+                                        branch.label,
+                                    )
+                                }}
+                            </button>
+                        </template>
+                        <button
+                            v-else
+                            type="button"
+                            class="port output-port"
+                            :aria-label="
+                                '从 ' +
+                                (node.step.name ||
+                                    labels[node.step.kind].name) +
+                                ' 拉线'
+                            "
+                            title="拖动到后续节点"
+                            @pointerdown.stop="
+                                startGesture($event, node.step.id, 'wire', node)
+                            "
+                            @click.stop="
+                                $event.detail === 0 &&
+                                armConnection(node.step.id)
+                            "
+                        ></button>
+                    </template>
+                </div>
+            </div>
+        </div>
+    </div>
+</template>
+
+<style scoped>
+.graph-shell {
+    position: relative;
+    min-width: 0;
+}
+.trigger-lane {
+    box-sizing: border-box;
+    display: grid;
+    justify-items: center;
+    padding: 12px 0 0;
+}
+.trigger-lane .trigger-node {
+    display: grid;
+    gap: 2px;
+    width: calc(100% - 12px);
+    max-width: 11rem;
+    padding: 7px 10px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-align: center;
+    border-style: dashed;
+    border-color: #73a39a;
+    border-radius: 8px;
+    background: #f6fbf9;
+}
+.trigger-lane .trigger-node.inactive,
+.trigger-edge.inactive {
+    opacity: 0.55;
+}
+.trigger-edge.selected {
+    stroke: #168374;
+}
+.trigger-lane .trigger-node.selected {
+    border-style: solid;
+    border-color: #237e72;
+    outline: 2px solid #6bb1a365;
+}
+.trigger-node small {
+    color: #506969;
+    font-size: 0.76rem;
+}
+.trigger-edge {
+    fill: none;
+    stroke: #7ca69d;
+    stroke-width: 1.5px;
+    stroke-dasharray: 4 3;
+}
+.diagram-scroll {
+    height: clamp(410px, 63vh, 740px);
+    max-width: 100%;
+    overflow: auto;
+    background-color: #f0f5f5;
+    background-image: radial-gradient(#b7cecc 0.85px, transparent 0.85px);
+    background-size: 18px 18px;
+    overscroll-behavior: contain;
+}
+.diagram-scroll.accepting {
+    box-shadow: inset 0 0 0 2px #258477;
+}
+.diagram {
+    position: relative;
+}
+.diagram svg {
+    position: absolute;
+    pointer-events: none;
+    color: #709391;
+}
+.edge {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2px;
+}
+.edge.success {
+    stroke: #168374;
+}
+.edge.failure {
+    stroke: #a15e26;
+    stroke-dasharray: 5 3;
+}
+.edge-label-background {
+    fill: #fff;
+    stroke: #c1d5d2;
+}
+.edge-label {
+    fill: #40595d;
+    dominant-baseline: central;
+    text-anchor: middle;
+    font-size: 10px;
+}
+.edge.selected,
+.edge.preview {
+    stroke: #087f70;
+    stroke-width: 3px;
+}
+.edge.preview {
+    stroke-dasharray: 5 4;
+}
+.edge-hit {
+    fill: none;
+    stroke: transparent;
+    stroke-width: 14px;
+    pointer-events: stroke;
+    cursor: pointer;
+}
+.edge-hit:focus-visible {
+    outline: none;
+    stroke: #087f7038;
+}
+.edge-action {
+    position: absolute;
+    top: 10px;
+    right: 12px;
+    z-index: 5;
+}
+.edge-action button {
+    padding: 6px 8px;
+}
+.node-card {
+    position: absolute;
+}
+.node-card.active {
+    z-index: 3;
+}
+.node-card.moving {
+    z-index: 4;
+}
+.workflow-node {
+    position: absolute;
+    inset: 0;
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    display: grid;
+    align-content: center;
+    justify-items: start;
+    gap: 4px;
+    padding: 8px 28px 8px 12px;
+    text-align: left;
+    border: 1px solid #c4d9d9;
+    border-inline-start: 4px solid #36788d;
+    background: #fff;
+}
+.movable .workflow-node {
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+.moving .workflow-node {
+    cursor: grabbing;
+}
+.workflow-node[data-color="teal"] {
+    border-inline-start-color: #168374;
+}
+.workflow-node[data-color="amber"] {
+    border-inline-start-color: #b77b23;
+}
+.workflow-node[aria-pressed="true"] {
+    outline: 2px solid #198577;
+    background: #e8f6f2;
+}
+.workflow-node strong,
+.workflow-node small {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.workflow-node small {
+    font-size: 0.73rem;
+    color: #466369;
+}
+.node-card .node-remove,
+.node-card .port {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    min-width: 0;
+    min-height: 0;
+    background: #fff;
+    border: 1px solid #b8cecd;
+    color: #49676c;
+}
+.node-card .node-remove {
+    top: 5px;
+    right: 5px;
+    width: 22px;
+    height: 22px;
+    font-size: 1.12rem;
+    line-height: 1;
+    border-radius: 6px;
+}
+.node-card .node-remove:hover {
+    background: #fff2ef;
+    border-color: #dba8a2;
+    color: #8a3930;
+}
+.node-card .port {
+    left: calc(50% - 7px);
+    z-index: 1;
+    width: 14px;
+    height: 14px;
+    border: 2px solid #5e9190;
+    border-radius: 50%;
+    cursor: crosshair;
+    touch-action: none;
+}
+.node-card .port:hover,
+.wiring .input-port {
+    background: #d0f2e7;
+    border-color: #087f70;
+}
+.input-port {
+    top: -7px;
+}
+.output-port {
+    bottom: -7px;
+}
+.node-card .branch-port {
+    left: 25%;
+    bottom: -10px;
+    width: auto;
+    height: 20px;
+    padding-inline: 5px;
+    transform: translateX(-50%);
+    border-width: 1px;
+    border-radius: 5px;
+    font-size: 0.7rem;
+    white-space: nowrap;
+    color: #16655a;
+}
+.node-card .branch-port[data-branch="FALSE"] {
+    left: 75%;
+    border-color: #c79b79;
+    color: #85513b;
+}
+.empty-canvas {
+    margin: 0;
+    padding-top: 70px;
+    text-align: center;
+    color: #47666a;
+}
+</style>

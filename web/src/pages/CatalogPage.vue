@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { request } from "../api/request";
+import {
+    architectureSummary,
+    packageArchitectures,
+} from "../utils/packageArchitecture";
 
 interface CatalogArtifact {
     id: string;
@@ -41,7 +45,10 @@ const availableCategories = computed(() =>
 
 const packages = computed(() => {
     const search = query.value.trim().toLowerCase();
-    const groups = new Map<string, CatalogArtifact[]>();
+    const groups = new Map<
+        string,
+        (CatalogArtifact & { architectures: string[] })[]
+    >();
     for (const item of artifacts.value) {
         if (requestedPackage && item.package_id !== requestedPackage) continue;
         if (category.value && item.category !== category.value) continue;
@@ -56,8 +63,12 @@ const packages = computed(() => {
             continue;
 
         const versions = groups.get(item.package_id);
-        if (versions) versions.push(item);
-        else groups.set(item.package_id, [item]);
+        const version = {
+            ...item,
+            architectures: packageArchitectures(item.arch),
+        };
+        if (versions) versions.push(version);
+        else groups.set(item.package_id, [version]);
     }
     return groups;
 });
@@ -96,16 +107,15 @@ onMounted(loadCatalog);
         </header>
         <p v-if="requestedPackage"><a href="./">查看全部套件</a></p>
 
-        <label class="catalog-search">
-            搜索套件
-            <input
-                v-model="query"
-                type="search"
-                placeholder="名称、版本或架构"
-            />
-        </label>
-
         <form class="device-filter" @submit.prevent="loadCatalog">
+            <label class="catalog-search">
+                搜索套件
+                <input
+                    v-model="query"
+                    type="search"
+                    placeholder="名称、版本或架构"
+                />
+            </label>
             <div class="device-field">
                 <label for="catalog-model">群晖机型</label>
                 <select id="catalog-model" v-model="model" :disabled="loading">
@@ -170,32 +180,65 @@ onMounted(loadCatalog);
                     "
                     @error="iconUnavailable(versions[0].id)"
                 />
-                <h2>{{ versions[0].display_name || packageId }}</h2>
+                <div>
+                    <h2>{{ versions[0].display_name || packageId }}</h2>
+                    <p
+                        v-if="versions[0].maintainer || versions[0].category"
+                        class="package-credit"
+                    >
+                        <span v-if="versions[0].maintainer"
+                            >开发者 {{ versions[0].maintainer }}</span
+                        >
+                        <span v-if="versions[0].category">{{
+                            versions[0].category
+                        }}</span>
+                    </p>
+                </div>
             </div>
-            <p>
-                {{ packageId
-                }}<template v-if="versions[0].category">
-                    · {{ versions[0].category }}</template
-                >
+            <p v-if="versions[0].description" class="catalog-description">
+                {{ versions[0].description }}
             </p>
-            <p v-if="versions[0].description">{{ versions[0].description }}</p>
-            <p v-if="versions[0].maintainer">
-                开发者 {{ versions[0].maintainer }}
-            </p>
-            <table>
+            <table class="catalog-versions">
                 <thead>
                     <tr>
-                        <th>版本</th>
-                        <th>架构</th>
-                        <th>安装包</th>
+                        <th scope="col">版本</th>
+                        <th scope="col">架构</th>
+                        <th scope="col">安装包</th>
                     </tr>
                 </thead>
                 <tbody>
                     <tr v-for="item in versions" :key="item.id">
-                        <td>{{ item.version }}</td>
-                        <td>{{ item.arch }}</td>
+                        <td>
+                            <span class="catalog-version-value">{{
+                                item.version
+                            }}</span>
+                        </td>
+                        <td>
+                            <details
+                                v-if="item.architectures.length > 2"
+                                class="catalog-architectures"
+                            >
+                                <summary>
+                                    {{
+                                        architectureSummary(item.architectures)
+                                    }}
+                                </summary>
+                                <ul>
+                                    <li
+                                        v-for="arch in item.architectures"
+                                        :key="arch"
+                                    >
+                                        {{ arch }}
+                                    </li>
+                                </ul>
+                            </details>
+                            <span v-else class="catalog-version-value">{{
+                                architectureSummary(item.architectures)
+                            }}</span>
+                        </td>
                         <td>
                             <a
+                                class="catalog-download"
                                 :href="
                                     '/downloads/' +
                                     encodeURIComponent(item.id) +
@@ -232,9 +275,8 @@ onMounted(loadCatalog);
     align-items: center;
 }
 .catalog-search {
-    display: grid;
-    gap: 8px;
-    margin-bottom: 24px;
+    flex: 1 1 17rem;
+    min-width: 0;
 }
 .device-filter {
     display: flex;
@@ -257,7 +299,74 @@ onMounted(loadCatalog);
     border-radius: 6px;
     font: inherit;
 }
-td a {
-    margin-left: 0;
+.package-credit {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin: 3px 0 0;
+    font-size: 13px;
+}
+.catalog-description {
+    margin: 12px 0 0;
+}
+.catalog-versions {
+    --version-control-height: 2rem;
+}
+.catalog-versions th:first-child,
+.catalog-versions th:last-child {
+    width: 1%;
+    white-space: nowrap;
+}
+.catalog-versions td:first-child,
+.catalog-versions td:last-child {
+    white-space: nowrap;
+}
+.catalog-versions td {
+    vertical-align: top;
+}
+.catalog-versions :is(th, td) {
+    padding: 10px 6px;
+}
+.catalog-versions :is(th, td):last-child {
+    text-align: right;
+}
+.catalog-version-value {
+    display: block;
+}
+.catalog-version-value,
+.catalog-architectures summary {
+    line-height: var(--version-control-height);
+}
+.catalog-architectures summary {
+    cursor: pointer;
+}
+.catalog-architectures ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    list-style: none;
+    margin: 8px 0 0;
+    padding: 0;
+    color: #546d76;
+}
+.catalog-architectures li {
+    overflow-wrap: anywhere;
+}
+.catalog-download {
+    display: flex;
+    align-items: center;
+    width: max-content;
+    height: var(--version-control-height);
+    margin: 0 0 0 auto;
+    text-decoration: none;
+    padding: 0 10px;
+    border: 1px solid #bdd5d4;
+    border-radius: 6px;
+    color: #10665a;
+    font-weight: 600;
+}
+.catalog-download:hover,
+.catalog-download:focus-visible {
+    background: #e8f4f1;
 }
 </style>

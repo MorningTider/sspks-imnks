@@ -106,6 +106,9 @@ public class LocalBuildScheduler {
                 true,
                 true,
                 pipeline,
+                session.scriptTasks(),
+                session.scriptFileTransfers(),
+                session.scriptValueTransfers(),
                 WorkerLease.LOCAL_ACCOUNT);
             if (claim != null) {
                 runClaimedBuild(session, claim);
@@ -155,9 +158,15 @@ public class LocalBuildScheduler {
                     result.actualImagePlatform(),
                     result.log(),
                     result.archive(),
-                    result.artifact());
+                    result.artifact(),
+                    result.scriptSucceeded(),
+                    result.valuesOutput());
             } catch (ArtifactException | BuildException rejection) {
+                boolean scriptOutputRejected =
+                    BuildErrorCode.BUILD_SCRIPT_FILE_INVALID.getCode().equals(rejection.getErrorCode()) ||
+                    BuildErrorCode.BUILD_SCRIPT_VALUES_INVALID.getCode().equals(rejection.getErrorCode());
                 if (rejection instanceof BuildException &&
+                    !scriptOutputRejected &&
                     !BuildErrorCode.BUILD_NATIVE_CONTAINER_DEPENDENCY.getCode().equals(rejection.getErrorCode())) {
                     throw rejection;
                 }
@@ -167,7 +176,7 @@ public class LocalBuildScheduler {
                 tasks.finish(task,
                     lease,
                     null,
-                    "upload-spk",
+                    scriptOutputRejected ? "report-script" : "upload-spk",
                     result.phaseTrace(),
                     result.actualImageId(),
                     result.actualImagePlatform(),

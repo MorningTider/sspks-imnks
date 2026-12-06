@@ -1,0 +1,100 @@
+package com.morningtider.spk.upstream.controller;
+
+import com.morningtider.spk.common.util.ResultUtils;
+import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
+import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
+import com.morningtider.spk.upstream.vo.UpstreamWorkflowVo;
+import com.morningtider.spk.upstream.vo.UpstreamWorkflowVo.Run;
+import jakarta.annotation.Resource;
+import java.security.Principal;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 管理端可视化更新流程及运行记录。
+ */
+@RestController
+@RequestMapping("/api/admin/upstream/projects/{projectId}/workflow")
+public class UpstreamWorkflowController {
+
+    @Resource
+    private UpstreamWorkflowService workflow;
+
+    /** 读取流程节点和调度配置。 */
+    @GetMapping
+    public Result<UpstreamWorkflowVo> configuration(@PathVariable String projectId) {
+        return ResultUtils.success(UpstreamWorkflowVo.from(workflow.configuration(projectId)));
+    }
+
+    /** 校验并保存项目的可视化流程。 */
+    @PutMapping
+    public Result<UpstreamWorkflowVo> save(@PathVariable String projectId,
+        @RequestBody UpstreamWorkflowVo configuration) {
+        return ResultUtils.success(UpstreamWorkflowVo.from(workflow.save(projectId, configuration.toDraft())));
+    }
+
+    /** 检测候选并提交一次流程运行。 */
+    @PostMapping("/runs")
+    public Result<Run> start(@PathVariable String projectId,
+        @RequestParam(required = false) String entryId) {
+        return ResultUtils.success(Run.from(entryId == null
+                    ? workflow.start(projectId)
+                    : workflow.startEntry(projectId,
+                          entryId,
+                          "manual:" + UUID.randomUUID(),
+                          false)));
+    }
+
+    /** 查看运行详情，包括父流程下的子流水线。 */
+    @GetMapping("/runs/{runId}")
+    public Result<Run> read(@PathVariable String projectId,
+        @PathVariable String runId) {
+        return ResultUtils.success(Run.from(workflow.readRun(projectId, runId)));
+    }
+
+    /** 读取带节点快照的近期运行。 */
+    @GetMapping("/runs")
+    public Result<List<Run>> recent(@PathVariable String projectId) {
+        return ResultUtils.success(workflow.recent(projectId).stream().map(Run::from).toList());
+    }
+
+    /** 查看一个节点的子任务及状态。 */
+    @GetMapping("/runs/{runId}/nodes/{nodeId}/children")
+    public Result<List<ChildRun>> children(@PathVariable String projectId,
+        @PathVariable String runId,
+        @PathVariable String nodeId) {
+        return ResultUtils.success(workflow.children(projectId, runId, nodeId));
+    }
+
+    /** 由当前管理员批准或拒绝等待中的通用审批节点。 */
+    @PostMapping("/runs/{runId}/nodes/{nodeId}/decision")
+    public Result<Run> decide(@PathVariable String projectId,
+        @PathVariable String runId,
+        @PathVariable String nodeId,
+        @RequestBody ApprovalDecision decision,
+        Principal principal) {
+        return ResultUtils.success(Run.from(workflow.decide(projectId,
+                    runId,
+                    nodeId,
+                    principal.getName(),
+                    decision)));
+    }
+
+    /** 重试指定运行的失败节点。 */
+    @PostMapping("/runs/{runId}/retry")
+    public Result<Run> retry(@PathVariable String projectId,
+        @PathVariable String runId,
+        @RequestParam(required = false) String nodeId) {
+        return ResultUtils.success(Run.from(workflow.retry(projectId, runId, nodeId)));
+    }
+}

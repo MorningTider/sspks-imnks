@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.build.mapper.BuildScriptFileMapper">
+    <resultMap id="scriptFile" type="com.morningtider.spk.build.dto.BuildScriptFilesDto$Content">
+        <constructor>
+            <arg column="bytes" javaType="_byte[]" typeHandler="org.apache.ibatis.type.ByteArrayTypeHandler" />
+            <arg column="sha256" javaType="string" />
+        </constructor>
+    </resultMap>
+    <insert id="configure">
+        INSERT INTO spk_build_script_io (task_id, produces_file) VALUES (#{taskId}, #{output})
+    </insert>
+    <insert id="saveInputs">
+        INSERT INTO spk_build_script_inputs (task_id, name, source_task_id) VALUES
+        <foreach collection="inputs" item="input" separator=",">
+            (#{taskId}, #{input.name}, #{input.taskId})
+        </foreach>
+    </insert>
+    <select id="outputRequired" resultType="boolean">
+        SELECT produces_file FROM spk_build_script_io WHERE task_id = #{taskId}
+    </select>
+    <select id="inputNames" resultType="string">
+        SELECT name FROM spk_build_script_inputs WHERE task_id = #{taskId} ORDER BY name
+    </select>
+    <insert id="saveOutput">
+        INSERT INTO spk_build_script_outputs (task_id, content, sha256)
+        VALUES (#{taskId}, #{content.bytes,typeHandler=org.apache.ibatis.type.ByteArrayTypeHandler}, #{content.sha256})
+    </insert>
+    <select id="output" resultMap="scriptFile">
+        SELECT o.content AS bytes, o.sha256 FROM spk_build_script_outputs o
+        JOIN spk_build_tasks t ON t.id = o.task_id AND t.state = 'SUCCEEDED'
+        WHERE o.task_id = #{taskId}
+    </select>
+    <select id="input" resultMap="scriptFile">
+        SELECT o.content AS bytes, o.sha256
+        FROM spk_build_script_inputs i
+        JOIN spk_build_tasks t ON t.id = i.task_id
+        JOIN spk_build_tasks source ON source.id = i.source_task_id
+            AND source.project_id = t.project_id AND source.state = 'SUCCEEDED'
+        JOIN spk_build_script_outputs o ON o.task_id = source.id
+        WHERE t.id = #{taskId} AND t.state = 'RUNNING'
+            AND t.lease_id = #{lease} AND t.lease_until &gt; #{now} AND i.name = #{name}
+    </select>
+</mapper>

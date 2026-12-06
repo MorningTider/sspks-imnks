@@ -1,0 +1,359 @@
+import { request } from "./request";
+import type { BuildProject } from "./buildTasks";
+
+export type WorkflowKind =
+    | "DETECT"
+    | "DOWNLOAD_SPK"
+    | "BUILD_SPK"
+    | "VERIFY_SPK"
+    | "IMPORT_SPK"
+    | "APPROVAL"
+    | "PUBLISH"
+    | "CHECK_PACKAGE"
+    | "SCRIPT"
+    | "IF"
+    | "MERGE"
+    | "FOR_EACH"
+    | "REPEAT"
+    | "CALL"
+    | "GATE"
+    | "HTTP"
+    | "NOTIFY";
+
+export interface WorkflowPosition {
+    x: number;
+    y: number;
+}
+
+export interface WorkflowScript {
+    runtime?: "shell" | "python" | "npm";
+    image: string;
+    workDirectory: string;
+    command: string;
+}
+
+export interface WorkflowNodeTemplate {
+    id: string | null;
+    name: string;
+    script: WorkflowScript;
+}
+
+export type WorkflowBranch = "TRUE" | "FALSE";
+export type WorkflowOutcome =
+    "SUCCEEDED" | "FAILED" | "FINISHED" | WorkflowBranch;
+export type WorkflowComparison =
+    "EQ" | "NE" | "GT" | "GE" | "LT" | "LE" | "CONTAINS";
+
+export interface WorkflowDecision {
+    source: WorkflowValueBinding;
+    comparison: WorkflowComparison;
+    expected: string | number | boolean | null;
+}
+
+export interface WorkflowScriptFiles {
+    output: boolean;
+    inputs: { name: string; stepId: string }[];
+}
+
+export type WorkflowValueType = "STRING" | "NUMBER" | "BOOLEAN" | "JSON";
+export type WorkflowValue =
+    string | number | boolean | null | unknown[] | { [key: string]: unknown };
+export interface WorkflowValuePort {
+    name: string;
+    type: WorkflowValueType;
+}
+export interface WorkflowValueBinding {
+    stepId: string;
+    output: string;
+}
+export interface WorkflowScriptValues {
+    inputs: (WorkflowValuePort & {
+        literal?: WorkflowValue;
+        binding?: WorkflowValueBinding;
+    })[];
+    outputs: WorkflowValuePort[];
+}
+
+export interface WorkflowCall {
+    projectId: string;
+    revision?: string | null;
+    input?: WorkflowValueBinding | null;
+    argument?: WorkflowValue;
+    output?: WorkflowValueBinding | null;
+    concurrency?: number | null;
+    times?: number | null;
+    untilTrue?: boolean;
+}
+
+export type WorkflowHttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+export interface WorkflowAction {
+    target: string;
+    method: WorkflowHttpMethod;
+    path?: string | null;
+    body?: WorkflowValue;
+    input?: WorkflowValueBinding | null;
+}
+export interface WorkflowConnection {
+    id: string;
+    allowPath: boolean;
+}
+export interface WorkflowStep {
+    id: string;
+    name: string | null;
+    after: string[];
+    kind: WorkflowKind;
+    value: string;
+    versionFromTag?: boolean | null;
+    input?: string | null;
+    targetArchitecture?: string | null;
+    script?: WorkflowScript | null;
+    position?: WorkflowPosition | null;
+    conditions?: Record<string, WorkflowOutcome>;
+    files?: WorkflowScriptFiles | null;
+    values?: WorkflowScriptValues | null;
+    decision?: WorkflowDecision | null;
+    call?: WorkflowCall | null;
+    action?: WorkflowAction | null;
+}
+
+export interface WorkflowCalendar {
+    frequency: "PLATFORM" | "HOURLY" | "DAILY" | "WEEKLY" | "MONTHLY";
+    hour?: number | null;
+    minute?: number | null;
+    weekdays?: number[] | null;
+    monthDay?: number | null;
+    zone?: string | null;
+    cron?: string | null;
+    nextCheckAt?: number | null;
+}
+
+export interface WorkflowEntry {
+    id: string;
+    name: string;
+    mode: "MANUAL" | "WEBHOOK" | "CRON";
+    enabled: boolean;
+    roots: string[];
+    newVersionOnly: boolean;
+    calendar?: WorkflowCalendar | null;
+    nextAt?: number | null;
+    lastCheckedAt?: number | null;
+}
+
+export interface WorkflowConfiguration {
+    scheduled: boolean;
+    intervalMinutes?: number | null;
+    calendar?: WorkflowCalendar | null;
+    entries?: WorkflowEntry[] | null;
+    revision: string | null;
+    steps: WorkflowStep[];
+}
+
+export interface WorkflowNodeRun {
+    id: string;
+    state:
+        | "PENDING"
+        | "STALE"
+        | "RUNNING"
+        | "WAITING"
+        | "FAILED"
+        | "SUCCEEDED"
+        | "SKIPPED";
+    artifactId: string | null;
+    buildId: string | null;
+    message: string | null;
+    attempts: number;
+    completedAt: number | null;
+    log: string[];
+    children?: string[] | null;
+    outputs?: Record<string, WorkflowValue> | null;
+}
+
+export interface WorkflowRun {
+    id: string;
+    revision: string;
+    steps: WorkflowStep[];
+    ref: string;
+    state: "QUEUED" | "RUNNING" | "WAITING" | "FAILED" | "SUCCEEDED";
+    nextStep: number;
+    artifactId: string | null;
+    buildId: string | null;
+    message: string | null;
+    createdAt: number;
+    nodes: WorkflowNodeRun[];
+    entryName?: string | null;
+    parentRunId?: string | null;
+}
+
+function workflowPath(projectId: string) {
+    return (
+        "/api/admin/upstream/projects/" +
+        encodeURIComponent(projectId) +
+        "/workflow"
+    );
+}
+
+const libraryPath = "/api/admin/upstream/workflow-node-types";
+
+export function listWorkflowNodeTemplates() {
+    return request<WorkflowNodeTemplate[]>(libraryPath);
+}
+
+export function saveWorkflowNodeTemplate(template: WorkflowNodeTemplate) {
+    return request<WorkflowNodeTemplate>(
+        template.id
+            ? libraryPath + "/" + encodeURIComponent(template.id)
+            : libraryPath,
+        {
+            method: template.id ? "PUT" : "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(template),
+        },
+    );
+}
+
+export function deleteWorkflowNodeTemplate(id: string) {
+    return request<void>(libraryPath + "/" + encodeURIComponent(id), {
+        method: "DELETE",
+    });
+}
+
+export function readWorkflow(projectId: string) {
+    return request<WorkflowConfiguration>(workflowPath(projectId));
+}
+
+export function saveWorkflow(
+    projectId: string,
+    workflow: WorkflowConfiguration,
+) {
+    return request<WorkflowConfiguration>(workflowPath(projectId), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(workflow),
+    });
+}
+
+export function listWorkflowRuns(projectId: string) {
+    return request<WorkflowRun[]>(workflowPath(projectId) + "/runs");
+}
+
+export function startWorkflow(projectId: string, entryId?: string) {
+    const query = entryId ? "?entryId=" + encodeURIComponent(entryId) : "";
+    return request<WorkflowRun>(workflowPath(projectId) + "/runs" + query, {
+        method: "POST",
+    });
+}
+
+export function readWorkflowRun(projectId: string, id: string) {
+    return request<WorkflowRun>(
+        workflowPath(projectId) + "/runs/" + encodeURIComponent(id),
+    );
+}
+
+export function workflowOutputs(step: WorkflowStep): WorkflowValuePort[] {
+    if (step.kind === "HTTP" || step.kind === "NOTIFY") {
+        return [
+            { name: "status", type: "NUMBER" },
+            { name: "body", type: "JSON" },
+        ];
+    }
+    if (step.kind === "GATE") {
+        return [
+            { name: "approved", type: "BOOLEAN" },
+            { name: "note", type: "STRING" },
+        ];
+    }
+    if (step.kind === "CALL") return [{ name: "result", type: "JSON" }];
+    if (step.kind === "FOR_EACH" || step.kind === "REPEAT") {
+        return [{ name: "results", type: "JSON" }];
+    }
+    return step.values?.outputs ?? [];
+}
+
+export interface WorkflowChildRun {
+    id: string;
+    index: number;
+    state: WorkflowRun["state"];
+}
+
+export function listWorkflowChildRuns(
+    projectId: string,
+    runId: string,
+    nodeId: string,
+) {
+    return request<WorkflowChildRun[]>(
+        workflowPath(projectId) +
+            "/runs/" +
+            encodeURIComponent(runId) +
+            "/nodes/" +
+            encodeURIComponent(nodeId) +
+            "/children",
+    );
+}
+
+export function listWorkflowConnections() {
+    return request<WorkflowConnection[]>(
+        "/api/admin/workflow-http/connections",
+    );
+}
+
+export function decideWorkflowNode(
+    projectId: string,
+    runId: string,
+    nodeId: string,
+    approved: boolean,
+    note: string,
+) {
+    return request<WorkflowRun>(
+        workflowPath(projectId) +
+            "/runs/" +
+            encodeURIComponent(runId) +
+            "/nodes/" +
+            encodeURIComponent(nodeId) +
+            "/decision",
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ approved, note }),
+        },
+    );
+}
+
+export function retryWorkflow(projectId: string, id: string, nodeId: string) {
+    return request<WorkflowRun>(
+        workflowPath(projectId) +
+            "/runs/" +
+            encodeURIComponent(id) +
+            "/retry?nodeId=" +
+            encodeURIComponent(nodeId),
+        { method: "POST" },
+    );
+}
+
+export interface WorkflowWebhook {
+    enabled: boolean;
+    token: string | null;
+}
+
+export function getWorkflowWebhook(projectId: string) {
+    return request<WorkflowWebhook>(workflowPath(projectId) + "/webhook");
+}
+
+export function changeWorkflowWebhook(projectId: string, enabled: boolean) {
+    return request<WorkflowWebhook>(workflowPath(projectId) + "/webhook", {
+        method: enabled ? "POST" : "DELETE",
+    });
+}
+
+export function createIndependentWorkflow(name: string) {
+    return request<BuildProject>("/api/admin/upstream/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            name,
+            source: "WORKSPACE",
+            repository: "",
+            refName: "",
+            fallbackBranch: "",
+        }),
+    });
+}

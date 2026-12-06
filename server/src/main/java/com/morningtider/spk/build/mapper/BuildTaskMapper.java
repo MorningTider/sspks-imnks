@@ -5,6 +5,7 @@ import com.morningtider.spk.build.dto.BuildAttemptLogDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
+import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
@@ -42,7 +43,17 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
         @Param("pipelineSchemaVersion") int pipelineSchemaVersion,
         @Param("upgradeHooks") boolean upgradeHooks,
         @Param("httpsGit") boolean httpsGit,
-        @Param("composePipeline") boolean composePipeline);
+        @Param("composePipeline") boolean composePipeline,
+        @Param("scriptTasks") boolean scriptTasks,
+        @Param("scriptFileTransfers") boolean scriptFileTransfers,
+        @Param("scriptValueTransfers") boolean scriptValueTransfers);
+
+    /** 读取任务固定的脚本配置。 */
+    BuildScriptDto script(@Param("id") String id);
+
+    /** 保存与队列任务对应的脚本。 */
+    void saveScript(@Param("id") String id,
+        @Param("script") BuildScriptDto script);
 
     void clearAutomaticTask(@Param("id") String id);
 

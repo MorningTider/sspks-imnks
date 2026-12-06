@@ -7,6 +7,11 @@ import {
 } from "../api/buildAutomation";
 
 const props = defineProps<{ projectId: string }>();
+const emit = defineEmits<{
+    saved: [
+        settings: NonNullable<Awaited<ReturnType<typeof readBuildAutomation>>>,
+    ];
+}>();
 const revisions = ref<PipelineRevision[]>([]);
 const mode = ref<"DISCOVER" | "DRAFT" | "PUBLISH">("DISCOVER");
 const publishFirmware = ref("");
@@ -78,6 +83,7 @@ async function save() {
             nextRevision.value = saved.nextRevision;
             redistributionConfirmed.value = false;
             notice.value = "构建策略已保存。";
+            emit("saved", saved);
         }
     } catch (failure) {
         error.value =

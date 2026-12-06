@@ -36,7 +36,11 @@ public interface PackageStore {
     List<SpkArtifactDto> listForAdmin();
 
     /** 分页查询后台列表或审批队列。 */
-    SpkArtifactPageDto pageForAdmin(int page, int pageSize, String queue);
+    SpkArtifactPageDto pageForAdmin(int page,
+        int pageSize,
+        String queue,
+        boolean grouped,
+        String packageId);
 
     /** 查询安装包详情，供后台直接打开构建产物。 */
     SpkArtifactDto adminArtifact(String id);
@@ -160,6 +164,15 @@ public interface PackageStore {
 
     /** 在发布事务中复查已验证的文件并更新发布状态。 */
     void publish(SpkFileVerification verification, String actor);
+
+    /**
+     * 从流水线发布已审批套件，事务内检查暂停标记和历史发布版本。
+     *
+     * @param verification 同一安装包的校验快照
+     * @param actor 发布操作者
+     * @return 套件已发布时返回真
+     */
+    boolean publishReviewed(SpkFileVerification verification, String actor);
 
     /** 查询套件是否因供源回退而暂停自动发布。 */
     boolean automaticPublicationPaused(String packageId);

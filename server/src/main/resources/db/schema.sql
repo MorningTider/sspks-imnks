@@ -98,6 +98,114 @@ CREATE TABLE IF NOT EXISTS upstream_imports (
     imported_at VARCHAR(40) NOT NULL
 );
 
+-- 上游项目的可视化更新流水线。
+CREATE TABLE IF NOT EXISTS upstream_workflows (
+    project_id TEXT PRIMARY KEY REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    scheduled INTEGER NOT NULL CHECK (scheduled IN (0, 1)),
+    revision TEXT NOT NULL,
+    steps_json TEXT NOT NULL
+);
+
+-- 流水线节点的日历规则独立于旧版间隔配置。
+CREATE TABLE IF NOT EXISTS upstream_workflow_schedules (
+    project_id TEXT PRIMARY KEY REFERENCES upstream_workflows(project_id) ON DELETE CASCADE,
+    rule_json TEXT NOT NULL,
+    next_check_at BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_upstream_workflow_schedules_due
+    ON upstream_workflow_schedules(next_check_at);
+
+-- 每条流水线可有多个触发入口。
+CREATE TABLE IF NOT EXISTS upstream_workflow_entries (
+    project_id TEXT NOT NULL REFERENCES upstream_workflows(project_id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    rule_json TEXT NOT NULL,
+    next_at BIGINT,
+    last_checked_at BIGINT,
+    PRIMARY KEY (project_id, id)
+);
+CREATE INDEX IF NOT EXISTS idx_upstream_workflow_entries_due ON upstream_workflow_entries(next_at);
+
+-- 项目外部触发令牌只保存摘要。
+CREATE TABLE IF NOT EXISTS upstream_workflow_triggers (
+    project_id TEXT PRIMARY KEY REFERENCES upstream_workflows(project_id) ON DELETE CASCADE,
+    digest TEXT NOT NULL
+);
+
+-- 一次更新流水线的固定输入和执行进度。
+CREATE TABLE IF NOT EXISTS upstream_workflow_runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    revision TEXT NOT NULL,
+    steps_json TEXT NOT NULL,
+    candidate_json TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('QUEUED','RUNNING','WAITING','FAILED','SUCCEEDED')),
+    next_step INTEGER NOT NULL,
+    artifact_id TEXT,
+    build_id TEXT,
+    message TEXT,
+    created_at INTEGER NOT NULL,
+    available_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_upstream_workflow_runs_queue
+    ON upstream_workflow_runs(state, available_at, created_at);
+CREATE INDEX IF NOT EXISTS idx_upstream_workflow_runs_project
+    ON upstream_workflow_runs(project_id, created_at DESC);
+
+-- 同一次运行中各节点的进度及输出，和运行队列状态一起提交。
+CREATE TABLE IF NOT EXISTS upstream_workflow_runtime (
+    run_id TEXT PRIMARY KEY REFERENCES upstream_workflow_runs(id) ON DELETE CASCADE,
+    nodes_json TEXT NOT NULL
+);
+
+-- 工作台中可拖入任意项目的脚本节点定义。
+CREATE TABLE IF NOT EXISTS upstream_workflow_node_templates (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    image TEXT NOT NULL,
+    work_directory TEXT NOT NULL,
+    command TEXT NOT NULL
+);
+
+-- 自定义节点的运行环境，旧节点默认使用 Bash。
+CREATE TABLE IF NOT EXISTS upstream_workflow_node_runtimes (
+    template_id TEXT PRIMARY KEY REFERENCES upstream_workflow_node_templates(id) ON DELETE CASCADE,
+    runtime TEXT NOT NULL CHECK (runtime IN ('shell', 'python', 'npm'))
+);
+
+-- 独立脚本任务以普通 Worker 租约执行，不要求返回 SPK。
+CREATE TABLE IF NOT EXISTS spk_build_scripts (
+    task_id TEXT PRIMARY KEY REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
+    image TEXT NOT NULL,
+    work_directory TEXT NOT NULL,
+    command TEXT NOT NULL
+);
+
+-- 脚本节点之间交接文件，配置与任务修订一起固定。
+CREATE TABLE IF NOT EXISTS spk_build_script_io (
+    task_id TEXT PRIMARY KEY REFERENCES spk_build_scripts(task_id) ON DELETE CASCADE,
+    produces_file INTEGER NOT NULL CHECK (produces_file IN (0, 1))
+);
+CREATE TABLE IF NOT EXISTS spk_build_script_inputs (
+    task_id TEXT NOT NULL REFERENCES spk_build_script_io(task_id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    source_task_id TEXT NOT NULL,
+    PRIMARY KEY (task_id, name)
+);
+CREATE TABLE IF NOT EXISTS spk_build_script_outputs (
+    task_id TEXT PRIMARY KEY REFERENCES spk_build_script_io(task_id) ON DELETE CASCADE,
+    content BLOB NOT NULL CHECK (length(content) <= 8388608),
+    sha256 TEXT NOT NULL
+);
+
+-- 脚本值与任务修订一起固定，输出随成功状态原子提交。
+CREATE TABLE IF NOT EXISTS spk_build_script_values (
+    task_id TEXT PRIMARY KEY REFERENCES spk_build_scripts(task_id) ON DELETE CASCADE,
+    spec_json TEXT NOT NULL,
+    outputs_json TEXT
+);
+
 -- 构建任务、固定输入、租约及产物关联。
 CREATE TABLE IF NOT EXISTS spk_build_tasks (
     id VARCHAR(36) PRIMARY KEY,
@@ -609,7 +717,72 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('upstream_imports', 'download_url', '原始附件下载地址'),
     ('upstream_imports', 'sha256', '下载并校验的安装包 SHA-256 摘要'),
     ('upstream_imports', 'imported_at', '导入完成时间（UTC）'),
+    ('upstream_workflows', '', '按项目保存的可视化更新流水线。'),
+    ('upstream_workflows', 'project_id', '流程所属上游项目'),
+    ('upstream_workflows', 'scheduled', '是否由该项目的定时检测触发'),
+    ('upstream_workflows', 'revision', '流程修订标识'),
+    ('upstream_workflows', 'steps_json', '有序的步骤类型及参数'),
+    ('upstream_workflow_schedules', '', '流水线触发节点的日历调度。'),
+    ('upstream_workflow_schedules', 'project_id', '流水线所属项目'),
+    ('upstream_workflow_schedules', 'rule_json', '可编辑时间规则和生成的 Cron'),
+    ('upstream_workflow_schedules', 'next_check_at', '下次触发时间（Unix 毫秒）'),
+    ('upstream_workflow_entries', '', '按分支配置的触发节点。'),
+    ('upstream_workflow_entries', 'project_id', '流水线所属项目'),
+    ('upstream_workflow_entries', 'id', '触发节点标识'),
+    ('upstream_workflow_entries', 'rule_json', '触发规则、启动分支和日历配置'),
+    ('upstream_workflow_entries', 'next_at', '下次触发时间（Unix 毫秒）'),
+    ('upstream_workflow_entries', 'last_checked_at', '上次触发检查时间（Unix 毫秒）'),
+    ('upstream_workflow_triggers', '', '项目流水线外部触发入口。'),
+    ('upstream_workflow_triggers', 'project_id', '对应项目配置'),
+    ('upstream_workflow_triggers', 'digest', '项目专用令牌的 SHA-256 摘要'),
+    ('upstream_workflow_runs', '', '已固定输入的单次更新流水线运行记录。'),
+    ('upstream_workflow_runs', 'id', '按项目、修订和上游候选确定的运行标识'),
+    ('upstream_workflow_runs', 'project_id', '运行所属上游项目'),
+    ('upstream_workflow_runs', 'revision', '运行固定的流程修订'),
+    ('upstream_workflow_runs', 'steps_json', '本次运行固定的步骤配置'),
+    ('upstream_workflow_runs', 'candidate_json', '本次运行的 Git 提交及发行附件快照'),
+    ('upstream_workflow_runs', 'state', '运行当前状态'),
+    ('upstream_workflow_runs', 'next_step', '即将执行或等待中的步骤序号'),
+    ('upstream_workflow_runs', 'artifact_id', '当前运行关联安装包'),
+    ('upstream_workflow_runs', 'build_id', '当前运行关联构建任务'),
+    ('upstream_workflow_runs', 'message', '等待原因或执行失败说明'),
+    ('upstream_workflow_runs', 'created_at', '创建时间（Unix 毫秒）'),
+    ('upstream_workflow_runs', 'available_at', '下次可执行时间或运行领取截止时间（Unix 毫秒）'),
+    ('upstream_workflow_runtime', '', '一次运行的节点状态和产物快照。'),
+    ('upstream_workflow_runtime', 'run_id', '所属流水线运行'),
+    ('upstream_workflow_runtime', 'nodes_json', '各节点的执行时间、重试次数、状态和产物标识'),
+    ('upstream_workflow_node_templates', '', '工作台可复用的脚本节点定义。'),
+    ('upstream_workflow_node_templates', 'id', '节点库记录标识'),
+    ('upstream_workflow_node_templates', 'name', '节点库显示名称'),
+    ('upstream_workflow_node_templates', 'image', 'Worker 执行脚本时固定的镜像'),
+    ('upstream_workflow_node_templates', 'work_directory', '脚本在源码内的工作目录'),
+    ('upstream_workflow_node_templates', 'command', '在 Worker 沙箱中执行的命令'),
 
+    ('upstream_workflow_node_runtimes', '', '自定义节点的运行环境，旧节点默认 Bash。'),
+    ('upstream_workflow_node_runtimes', 'template_id', '所属节点模板'),
+    ('upstream_workflow_node_runtimes', 'runtime', '脚本运行环境'),
+
+    ('spk_build_script_values', '', '脚本节点固定的类型化输入与输出。'),
+    ('spk_build_script_values', 'task_id', '对应脚本任务'),
+    ('spk_build_script_values', 'spec_json', '已解析输入与输出声明'),
+    ('spk_build_script_values', 'outputs_json', '随成功状态保存的 JSON 输出值'),
+    ('spk_build_script_io', '', '脚本构建任务固定的文件交接配置。'),
+    ('spk_build_script_io', 'task_id', '脚本任务'),
+    ('spk_build_script_io', 'produces_file', '是否要求任务生成文件'),
+    ('spk_build_script_inputs', '', '已固定的上游脚本文件和本地输入名。'),
+    ('spk_build_script_inputs', 'task_id', '消费文件的脚本任务'),
+    ('spk_build_script_inputs', 'name', '容器内输入名'),
+    ('spk_build_script_inputs', 'source_task_id', '生成文件的同次运行任务'),
+    ('spk_build_script_outputs', '', '脚本节点生成的普通文件。'),
+    ('spk_build_script_outputs', 'task_id', '生成文件的脚本任务'),
+    ('spk_build_script_outputs', 'content', '文件字节'),
+    ('spk_build_script_outputs', 'sha256', '内容摘要'),
+
+    ('spk_build_scripts', '', '独立 Worker 脚本的固定输入。'),
+    ('spk_build_scripts', 'task_id', '对应构建队列任务'),
+    ('spk_build_scripts', 'image', '固定的容器镜像摘要'),
+    ('spk_build_scripts', 'work_directory', '源码内工作目录'),
+    ('spk_build_scripts', 'command', 'Worker 在容器内执行的检查命令'),
     ('spk_build_tasks', '', '构建任务的固定输入、执行状态、租约及结果。'),
     ('spk_build_tasks', 'id', '构建任务标识'),
     ('spk_build_tasks', 'project_id', '构建所属上游项目标识'),

@@ -9,4 +9,7 @@ public record BuildClaimDto(BuildTaskDto task,
     BuildPipelineDto pipeline,
     String packageVersion,
     String packageIcon,
-    boolean nativePackageRequired) {}
+    boolean nativePackageRequired,
+    BuildScriptDto script,
+    BuildScriptFilesDto scriptFiles,
+    BuildScriptValuesDto scriptValues) {}

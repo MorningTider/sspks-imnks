@@ -5,7 +5,9 @@ import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
 import com.morningtider.spk.build.dto.BuildImageDto;
+import com.morningtider.spk.build.dto.BuildScriptFilesDto.Content;
 import com.morningtider.spk.build.service.BuildImageService;
+import com.morningtider.spk.build.service.BuildScriptFileService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.WorkerLease;
 import com.morningtider.spk.build.vo.BuildClaimVo;
@@ -41,6 +43,9 @@ public class BuildWorkerController {
 
     @Resource
     private BuildTaskService buildTaskService;
+
+    @Resource
+    private BuildScriptFileService scriptFiles;
 
     @Resource
     private BuildImageService images;
@@ -135,8 +140,11 @@ public class BuildWorkerController {
             , @RequestParam(defaultValue = "false") boolean httpsGit
             , @RequestParam(defaultValue = "false") boolean heartbeat
             , @RequestParam(defaultValue = "false") boolean composePipeline
+            , @RequestParam(defaultValue = "false") boolean scriptTasks
+            , @RequestParam(defaultValue = "false") boolean scriptFileTransfers
+            , @RequestParam(defaultValue = "false") boolean scriptValueTransfers
             , Principal principal) {
-        BuildClaimDto claim = buildTaskService.claim(platformPipeline, spkVersionOverride, pipelineSchemaVersion, upgradeHooks, httpsGit, heartbeat, composePipeline, principal.getName());
+        BuildClaimDto claim = buildTaskService.claim(platformPipeline, spkVersionOverride, pipelineSchemaVersion, upgradeHooks, httpsGit, heartbeat, composePipeline, scriptTasks, scriptFileTransfers, scriptValueTransfers, principal.getName());
         return ResultUtils.success(claim == null
                 ? null
                 : new BuildClaimVo(BuildTaskVo.from(claim.task()),
@@ -145,7 +153,7 @@ public class BuildWorkerController {
                       claim.pipeline() == null
                           ? null
                           : BuildPipelineVo.from(claim.pipeline()),
-                      claim.packageVersion(), heartbeat, claim.packageIcon(), claim.nativePackageRequired()));
+                      claim.packageVersion(), heartbeat, claim.packageIcon(), claim.nativePackageRequired(), claim.script(), claim.scriptFiles(), claim.scriptValues()));
     }
 
     /**
@@ -186,6 +194,27 @@ public class BuildWorkerController {
     }
 
     /**
+     * 读取本次任务明确声明的一个前置脚本文件。
+     *
+     * @param id 领取的任务
+     * @param leaseId 当前任务租约
+     * @param name 配置中的输入别名
+     * @param principal 已认证的 Worker
+     * @return 输入文件及摘要
+     */
+    @PostMapping("/{id}/script-input")
+    public ResponseEntity<Result<Content>> scriptInput(@PathVariable String id,
+        @RequestParam String leaseId,
+        @RequestParam String name,
+        Principal principal) {
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(ResultUtils.success(scriptFiles.input(id,
+                        WorkerLease.scope(principal.getName(), leaseId),
+                        name)));
+    }
+
+    /**
      * 回传构建结果，上传的 SPK 交由平台校验。
      *
      * @param id 任务标识
@@ -216,11 +245,13 @@ public class BuildWorkerController {
             , @RequestParam(required = false) MultipartFile buildLog
             , @RequestParam(required = false) MultipartFile archiveLog
             , @RequestParam(required = false) MultipartFile file
+            , @RequestParam(defaultValue = "false") boolean scriptSucceeded
+            , @RequestParam(required = false) MultipartFile valuesOutput
             , Principal principal) throws Exception {
         if (phaseEndMillis != null) {
             phaseTrace = new ArrayList<>(phaseTrace == null ? List.of() : phaseTrace);
             phaseTrace.add("attempt-end:" + phaseEndMillis);
         }
-        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, WorkerLease.scope(principal.getName(), leaseId), recipeSha256, failureStage, phaseTrace, actualImageId, actualImagePlatform, buildLog, archiveLog, file)));
+        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, WorkerLease.scope(principal.getName(), leaseId), recipeSha256, failureStage, phaseTrace, actualImageId, actualImagePlatform, buildLog, archiveLog, file, scriptSucceeded, valuesOutput)));
     }
 }

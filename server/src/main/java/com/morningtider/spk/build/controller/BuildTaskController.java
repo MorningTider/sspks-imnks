@@ -1,7 +1,11 @@
 package com.morningtider.spk.build.controller;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.dto.BuildProgressDto;
+import com.morningtider.spk.build.dto.BuildScriptFilesDto.Content;
+import com.morningtider.spk.build.service.BuildScriptFileService;
+import com.morningtider.spk.build.service.BuildScriptValuesService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.vo.BuildAttemptLogVo;
 import com.morningtider.spk.build.vo.BuildAttemptPhaseVo;
@@ -38,7 +42,44 @@ public class BuildTaskController {
     private BuildTaskService buildTaskService;
 
     @Resource
+    private BuildScriptFileService scriptFiles;
+
+    @Resource
+    private BuildScriptValuesService scriptValues;
+
+    @Resource
     private BuildEnvironmentMonitor environmentMonitor;
+
+    /**
+     * 读取成功脚本任务的结构化输出。
+     *
+     * @param id 构建任务标识
+     * @return 脚本输出对象
+     */
+    @GetMapping("/{id}/script-values")
+    public ResponseEntity<Result<JsonNode>> scriptValues(@PathVariable String id) {
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .body(ResultUtils.success(scriptValues.outputs(id)));
+    }
+
+    /**
+     * 下载脚本任务的独立输出文件。
+     *
+     * @param id 构建任务标识
+     * @return 文件及完整性摘要
+     */
+    @GetMapping("/{id}/script-output")
+    public ResponseEntity<byte[]> scriptOutput(@PathVariable String id) {
+        Content file = scriptFiles.output(id);
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .contentType(MediaType.APPLICATION_OCTET_STREAM)
+            .header(HttpHeaders.CONTENT_DISPOSITION,
+                "attachment; filename=\"script-output.bin\"")
+            .header("X-Content-SHA256", file.sha256())
+            .body(file.bytes());
+    }
 
     /**
      * 查看当前构建执行方式的最后一次环境预检。

@@ -12,7 +12,31 @@ import {
 } from "../api/externalSources";
 import AdminFormDialog from "./AdminFormDialog.vue";
 
+const emit = defineEmits<{ openSources: [] }>();
+
+function openSources() {
+    emit("openSources");
+}
+
 const selectedConfiguration = ref("");
+const sourceSchedules = ref<Record<string, ExternalSourceSync | null>>({});
+const dateFormat = new Intl.DateTimeFormat("zh-CN", {
+    dateStyle: "medium",
+    timeStyle: "short",
+});
+
+function sourceStatus(id: string) {
+    const schedule = sourceSchedules.value[id];
+    if (!schedule) return "读取失败";
+    return schedule.intervalMinutes ? "已启用" : "已停用";
+}
+
+function nextSync(id: string) {
+    const schedule = sourceSchedules.value[id];
+    return schedule?.nextCheck && schedule.intervalMinutes
+        ? dateFormat.format(new Date(schedule.nextCheck))
+        : "—";
+}
 const configurations = ref<ExternalSourceConfiguration[]>([]);
 const configurationError = ref("");
 const busy = ref(false);
@@ -45,6 +69,7 @@ async function loadSync(interval?: number) {
     try {
         syncState.value = (await externalSourceSync(id, interval)) ?? undefined;
         syncInterval.value = syncState.value?.intervalMinutes ?? 0;
+        sourceSchedules.value[id] = syncState.value ?? null;
         if (interval !== undefined) syncNotice.value = "发现计划已保存。";
     } catch (failure) {
         syncError.value =
@@ -164,6 +189,16 @@ async function selectSource(source: ExternalSourceConfiguration) {
 onMounted(async () => {
     try {
         configurations.value = (await listExternalSourceConfigurations()) ?? [];
+        await Promise.all(
+            configurations.value.map(async (source) => {
+                try {
+                    sourceSchedules.value[source.id] =
+                        (await externalSourceSync(source.id)) ?? null;
+                } catch {
+                    sourceSchedules.value[source.id] = null;
+                }
+            }),
+        );
     } catch (failure) {
         configurationError.value =
             failure instanceof Error
@@ -177,7 +212,12 @@ onMounted(async () => {
 
 <template>
     <section class="card">
-        <h2>第三方套件源调度</h2>
+        <div class="section-head config-list-header">
+            <h2>第三方套件源调度</h2>
+            <button type="button" class="secondary" @click="openSources">
+                管理套件源
+            </button>
+        </div>
         <p v-if="loading" role="status">正在读取套件源…</p>
         <p v-else-if="configurationError" class="error" role="alert">
             {{ configurationError }}
@@ -191,6 +231,9 @@ onMounted(async () => {
                     <tr>
                         <th scope="col">套件源</th>
                         <th scope="col">DSM 版本</th>
+                        <th scope="col">状态</th>
+                        <th scope="col">发现周期</th>
+                        <th scope="col">下次发现</th>
                         <th scope="col">操作</th>
                     </tr>
                 </thead>
@@ -198,6 +241,18 @@ onMounted(async () => {
                     <tr v-for="source in configurations" :key="source.id">
                         <th scope="row">{{ source.name }}</th>
                         <td>{{ source.firmware }}</td>
+                        <td>{{ sourceStatus(source.id) }}</td>
+                        <td>
+                            {{
+                                sourceSchedules[source.id]?.intervalMinutes
+                                    ? "每 " +
+                                      sourceSchedules[source.id]
+                                          ?.intervalMinutes +
+                                      " 分钟"
+                                    : "—"
+                            }}
+                        </td>
+                        <td>{{ nextSync(source.id) }}</td>
                         <td>
                             <button
                                 type="button"
@@ -205,7 +260,7 @@ onMounted(async () => {
                                 :disabled="busy"
                                 @click="selectSource(source)"
                             >
-                                配置调度
+                                编辑调度
                             </button>
                         </td>
                     </tr>

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper">
+    <select id="recent" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo">
+        SELECT * FROM upstream_workflow_runs WHERE project_id = #{projectId}
+            AND json_extract(candidate_json, '$.parentRunId') IS NULL
+        ORDER BY created_at DESC, id LIMIT 20
+    </select>
+    <insert id="enqueue">
+        INSERT INTO upstream_workflow_runs
+            (id, project_id, revision, steps_json, candidate_json, state, next_step, created_at, available_at)
+        VALUES (#{id}, #{projectId}, #{revision}, #{stepsJson}, #{candidateJson}, #{state},
+                #{nextStep}, #{createdAt}, #{availableAt})
+        ON CONFLICT(id) DO NOTHING
+    </insert>
+    <sql id="runnable">
+        state IN ('QUEUED', 'WAITING', 'RUNNING') AND available_at &lt;= #{now}
+    </sql>
+    <select id="next" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo">
+        SELECT * FROM upstream_workflow_runs
+        WHERE <include refid="runnable"/>
+        ORDER BY available_at, created_at, id LIMIT 1
+    </select>
+    <update id="claim">
+        UPDATE upstream_workflow_runs SET state='RUNNING', available_at=#{until}
+        WHERE id=#{id} AND <include refid="runnable"/>
+    </update>
+    <select id="runtime" resultType="string">
+        SELECT nodes_json FROM upstream_workflow_runtime WHERE run_id=#{id}
+    </select>
+    <insert id="saveRuntime">
+        INSERT INTO upstream_workflow_runtime (run_id, nodes_json) VALUES (#{id}, #{json})
+        ON CONFLICT(run_id) DO UPDATE SET nodes_json=excluded.nodes_json
+    </insert>
+</mapper>

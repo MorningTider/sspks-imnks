@@ -42,6 +42,8 @@ platform:
     tools-directory: ${SPK_LOCAL_BUILD_TOOLS:/opt/sspks-platform}
     state-directory: ${SPK_LOCAL_BUILD_STATE:./data/local-build}
     python: ${SPK_LOCAL_BUILD_PYTHON:python3}
+  workflow:
+    http-targets: "${SPK_WORKFLOW_HTTP_TARGETS:}"
   upstream:
     check-cron: "${SPK_UPSTREAM_CHECK_CRON:-}"
     check-zone: "${SPK_UPSTREAM_CHECK_ZONE:UTC}"

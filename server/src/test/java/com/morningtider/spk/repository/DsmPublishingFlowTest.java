@@ -3,6 +3,7 @@ package com.morningtider.spk.repository;
 import static org.hamcrest.Matchers.contains;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -12,6 +13,7 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withResourceNotFound;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withTooManyRequests;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -63,6 +65,7 @@ import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
@@ -70,6 +73,7 @@ import com.morningtider.spk.upstream.mapper.UpstreamImportMapper;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
+import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
 import com.morningtider.spk.upstream.service.impl.HttpsGitVersionLookup;
 import com.morningtider.spk.upstream.service.impl.UpstreamAnalysisServiceImpl;
@@ -88,7 +92,10 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -191,6 +198,9 @@ class DsmPublishingFlowTest {
     private UpstreamProjectService upstreamProjectService;
 
     @Resource
+    private UpstreamWorkflowService workflowService;
+
+    @Resource
     private ExternalImportService externalImportService;
 
     @Resource
@@ -243,6 +253,7 @@ class DsmPublishingFlowTest {
 
     @DynamicPropertySource
     static void configureStorage(DynamicPropertyRegistry registry) {
+        registry.add("platform.upstream.workflow-runner.enabled", () -> false);
         registry.add("spring.datasource.url",
             () -> "jdbc:sqlite:" + directory.resolve("test.db"));
         registry.add("platform.storage", () ->
@@ -793,6 +804,89 @@ class DsmPublishingFlowTest {
         } finally {
             jdbcTemplate.execute("DROP TRIGGER reject_test_artifact");
             jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE id = ?", id);
+        }
+    }
+
+    @Test
+    void groupsPackagesBeforePagingAndShowsOnlyMatchingReviewVersions() throws Exception {
+        String suite = "grouped-versions";
+        String otherSuite = "grouped-other";
+        String insert = """
+        INSERT INTO spk_artifacts
+            (id, package_id, version, arch, display_name, sha256, size_bytes, state, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+        """;
+        try {
+            jdbcTemplate.update(insert,
+                "grouped-newest",
+                suite,
+                "1.0-10",
+                "geminilake",
+                suite,
+                "1".repeat(64),
+                "APPROVED",
+                "2090-01-01T00:00:00Z");
+            jdbcTemplate.update(insert,
+                "grouped-newest-arm",
+                suite,
+                "1.0-10",
+                "armv8",
+                suite,
+                "2".repeat(64),
+                "DRAFT",
+                "2090-01-02T00:00:00Z");
+            jdbcTemplate.update(insert,
+                "grouped-old",
+                suite,
+                "1.0-9",
+                "geminilake",
+                suite,
+                "3".repeat(64),
+                "DRAFT",
+                "2090-01-03T00:00:00Z");
+            jdbcTemplate.update(insert,
+                "grouped-neighbor",
+                otherSuite,
+                "1.0-1",
+                "geminilake",
+                otherSuite,
+                "4".repeat(64),
+                "DRAFT",
+                "2090-01-01T00:00:00Z");
+            MockHttpSession session = login();
+            String page = "/api/admin/packages/page";
+            mvc.perform(get(page)
+                    .session(session)
+                    .param("grouped", "true")
+                    .param("pageSize", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].version").value("1.0-10"))
+                .andExpect(jsonPath("$.data.versionCounts['" + suite + "']").value(2));
+            mvc.perform(get(page)
+                    .session(session)
+                    .param("grouped", "true")
+                    .param("pageSize", "1")
+                    .param("page", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].package_id").value(otherSuite));
+            mvc.perform(get(page)
+                    .session(session)
+                    .param("packageId", suite)
+                    .param("queue", "pending"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(3))
+                .andExpect(jsonPath("$.data.items[2].version").value("1.0-9"));
+            mvc.perform(get(page)
+                    .session(session)
+                    .param("packageId", suite)
+                    .param("queue", "publish"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value("grouped-newest"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_artifacts WHERE package_id IN (?, ?)",
+                suite,
+                otherSuite);
         }
     }
 
@@ -3009,7 +3103,7 @@ class DsmPublishingFlowTest {
                 .cookie(token)
                 .header("X-XSRF-TOKEN", token.getValue())
                 .contentType(MediaType.APPLICATION_JSON)
-                .content(request.replace("geminilake", "armv8")))
+                .content(request.replace("geminilake", "mips")))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.errorCode").value("0040009"));
         mvc.perform(post(path)
@@ -5404,6 +5498,1227 @@ class DsmPublishingFlowTest {
             }
             Files.delete(archives);
         }
+    }
+
+    @Test
+    void scopedCronEntryRunsOnlyItsConnectedRootsAndKeepsOtherEntriesIndependent() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        MvcResult created = mvc
+            .perform(authenticatedPost(projects, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"name":"Branch trigger test","source":"WORKSPACE","repository":""}
+                        """))
+            .andExpect(status().isOk())
+            .andReturn();
+        String id = JsonPath.read(created.getResponse().getContentAsString(),
+            "$.data.id");
+        String path = projects + "/" + id + "/workflow";
+        String graph = """
+        {"scheduled":false,"entries":[
+            {"id":"two","name":"第二条分支","mode":"CRON","enabled":true,"roots":["b"],
+             "calendar":{"frequency":"DAILY","hour":9,"minute":0,"zone":"Asia/Shanghai"}},
+            {"id":"one","name":"第一条分支","mode":"CRON","enabled":true,"roots":["a"],
+             "calendar":{"frequency":"DAILY","hour":8,"minute":0,"zone":"Asia/Shanghai"}}],
+         "steps":[
+            {"id":"a","kind":"SCRIPT","after":[],"script":{"image":"sha256:%s","workDirectory":".","command":"true"}},
+            {"id":"b","kind":"SCRIPT","after":[],"script":{"image":"sha256:%s","workDirectory":".","command":"true"}}]}
+        """.formatted("d".repeat(64), "c".repeat(64));
+        try {
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.entries.length()").value(2));
+            UpstreamWorkflowDto saved = workflowService.configuration(id);
+            long due = saved
+                .entries()
+                .stream()
+                .mapToLong(entry -> entry.nextAt())
+                .min()
+                .orElseThrow();
+            workflowService.dispatchCalendarSchedules(due);
+            workflowService.dispatchCalendarSchedules(due);
+            assertEquals(1, workflowService.recent(id).size());
+            UpstreamWorkflowDto.Run cron = workflowService
+                .recent(id)
+                .getFirst();
+            assertEquals(1,
+                cron
+                    .nodes()
+                    .stream()
+                    .filter(node -> node.state().equals("SKIPPED"))
+                    .count());
+            assertNotNull(cron.entryName());
+            UpstreamWorkflowDto.Run run = workflowService.startEntry(id,
+                "one",
+                "manual:test",
+                false);
+            assertEquals("第一条分支", run.entryName());
+            assertEquals("SKIPPED",
+                run
+                    .nodes()
+                    .stream()
+                    .filter(node -> node.id().equals("b"))
+                    .findFirst()
+                    .orElseThrow()
+                    .state());
+            assertEquals(run.id(),
+                workflowService.startEntry(id, "one", "manual:test", false).id());
+        } finally {
+            jdbcTemplate.update("DELETE FROM upstream_projects WHERE id = ?",
+                id);
+        }
+    }
+
+    @Test
+    void genericApprovalWaitsForExplicitDecisionAndDoesNotRunTheDefaultApprovalBranchOnRejection() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        MvcResult created = mvc
+            .perform(authenticatedPost(projects, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"name":"Generic approval regression","source":"WORKSPACE","repository":""}
+                        """))
+            .andExpect(status().isOk())
+            .andReturn();
+        String id = JsonPath.read(created.getResponse().getContentAsString(),
+            "$.data.id");
+        String path = projects + "/" + id + "/workflow";
+        String graph = """
+        {"scheduled":false,"steps":[
+            {"id":"review","kind":"GATE","value":"确认执行","after":[]},
+            {"id":"apply","kind":"SCRIPT","after":["review"],"script":{"image":"sha256:%s","workDirectory":".","command":"true"}},
+            {"id":"reject","kind":"SCRIPT","after":["review"],"conditions":{"review":"FALSE"},
+                "script":{"image":"sha256:%s","workDirectory":".","command":"true"}}]}
+        """.formatted("d".repeat(64), "d".repeat(64));
+        try {
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph)).andExpect(status().isOk());
+            String run = workflowService.start(id).id();
+            workflowService.executeNext();
+            assertEquals("WAITING", workflowService.readRun(id, run).state());
+            String decision = path + "/runs/" + run + "/nodes/review/decision";
+            mvc.perform(authenticatedPost(decision, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{}")).andExpect(status().isBadRequest());
+            mvc.perform(authenticatedPost(decision, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"approved":false,"note":"拒绝执行"}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nodes[0].outputs.approved").value(false))
+                .andExpect(jsonPath("$.data.nodes[1].state").value("SKIPPED"))
+                .andExpect(jsonPath("$.data.nodes[2].state").value("PENDING"));
+            mvc.perform(authenticatedPost(decision, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"approved":true}
+                        """)).andExpect(status().isConflict());
+        } finally {
+            jdbcTemplate.update("DELETE FROM upstream_projects WHERE id = ?",
+                id);
+        }
+    }
+
+    @Test
+    void calendarScheduleRunsWorkspaceOnSelectedWeekdays() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        MvcResult created = mvc
+            .perform(authenticatedPost(projects, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"name":"Calendar workspace","source":"WORKSPACE","repository":""}
+                        """))
+            .andExpect(status().isOk())
+            .andReturn();
+        String id = JsonPath.read(created.getResponse().getContentAsString(),
+            "$.data.id");
+        String path = projects + "/" + id + "/workflow";
+        String graph = """
+        {"scheduled":true,"intervalMinutes":7,
+         "calendar":{"frequency":"WEEKLY","hour":9,"minute":25,"weekdays":[3,1],"zone":"Asia/Shanghai"},
+         "steps":[{"id":"step","kind":"SCRIPT","after":[],
+            "script":{"image":"sha256:%s","workDirectory":".","command":"true"}}]}
+        """.formatted("d".repeat(64));
+        try {
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph.replace("[3,1]", "[]"))).andExpect(status().isBadRequest());
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.calendar.cron").value("0 25 9 * * 1,3"));
+            UpstreamWorkflowDto settings = workflowService.configuration(id);
+            long due = settings.calendar().nextCheckAt();
+            ZonedDateTime local = Instant.ofEpochMilli(due).atZone(ZoneId.of("Asia/Shanghai"));
+            assertTrue(List.of(1, 3).contains(local.getDayOfWeek().getValue()));
+            assertEquals(9, local.getHour());
+            assertEquals(25, local.getMinute());
+            workflowService.dispatchWorkspaceSchedules(due - 1);
+            workflowService.dispatchCalendarSchedules(due - 1);
+            assertTrue(workflowService.recent(id).isEmpty());
+            workflowService.dispatchCalendarSchedules(due + 4800);
+            workflowService.dispatchCalendarSchedules(due + 4800);
+            assertEquals(1, workflowService.recent(id).size());
+            ZonedDateTime following = local.plusDays(local.getDayOfWeek().getValue() == 1 ? 2 : 5);
+            assertEquals(following.toInstant().toEpochMilli(),
+                workflowService.configuration(id).calendar().nextCheckAt());
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph.replace("\"scheduled\":true",
+                            "\"scheduled\":false"))).andExpect(status().isOk());
+            workflowService.dispatchCalendarSchedules(following.toInstant().toEpochMilli());
+            assertEquals(1, workflowService.recent(id).size());
+        } finally {
+            jdbcTemplate.update("DELETE FROM upstream_schedules WHERE project_id = ?",
+                id);
+            jdbcTemplate.update("DELETE FROM upstream_projects WHERE id = ?",
+                id);
+        }
+    }
+
+    @Test
+    void calendarScheduleChecksGitAndDeduplicatesTheSameVersion() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        MvcResult created = mvc
+            .perform(authenticatedPost(projects, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"name":"Calendar Git","repository":"https://github.com/example/calendar",
+                         "source":"BRANCH","refName":"main","fallbackBranch":""}
+                        """))
+            .andExpect(status().isOk())
+            .andReturn();
+        String id = JsonPath.read(created.getResponse().getContentAsString(),
+            "$.data.id");
+        String path = projects + "/" + id + "/workflow";
+        String graph = """
+        {"scheduled":true,
+         "calendar":{"frequency":"MONTHLY","hour":7,"minute":0,"monthDay":0,"zone":"UTC"},
+         "steps":[{"id":"step","kind":"SCRIPT","after":[],
+            "script":{"image":"sha256:%s","workDirectory":".","command":"true"}}]}
+        """.formatted("d".repeat(64));
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder).build();
+        upstream
+            .expect(ExpectedCount.twice(),
+                requestTo("https://api.github.com/repos/example/calendar/git/ref/heads/main"))
+            .andRespond(withSuccess("""
+                    {"object":{"type":"commit","sha":"%s"}}
+                    """.formatted("a".repeat(40)),
+                    MediaType.APPLICATION_JSON));
+        Object original = ReflectionTestUtils.getField(github, "client");
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        try {
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.calendar.cron").value("0 0 7 L * *"));
+            long due = workflowService
+                .configuration(id)
+                .calendar()
+                .nextCheckAt();
+            ZonedDateTime local = Instant.ofEpochMilli(due).atZone(ZoneId.of("UTC"));
+            assertEquals(local.toLocalDate().lengthOfMonth(),
+                local.getDayOfMonth());
+            assertFalse(upstreamScheduleService.claim(id, due));
+            workflowService.dispatchCalendarSchedules(due);
+            workflowService.dispatchCalendarSchedules(due);
+            assertEquals(1, workflowService.recent(id).size());
+            workflowService.dispatchCalendarSchedules(workflowService.configuration(id).calendar().nextCheckAt());
+            assertEquals(1, workflowService.recent(id).size());
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", original);
+            jdbcTemplate.update("DELETE FROM upstream_projects WHERE id = ?",
+                id);
+        }
+    }
+
+    @Test
+    void schedulesWorkspaceAndRoutesBranchesFromValidatedTypedOutputs() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        String image = "sha256:" + "4".repeat(64);
+        MvcResult created = mvc
+            .perform(authenticatedPost(projects, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"name":"Typed values and timer","source":"WORKSPACE","repository":""}
+                        """))
+            .andExpect(status().isOk())
+            .andReturn();
+        String projectId = JsonPath.read(created.getResponse().getContentAsString(),
+            "$.data.id");
+        String workflow = projects + "/" + projectId + "/workflow";
+        String graph = """
+        {"scheduled":true,"intervalMinutes":7,"steps":[
+        {"id":"sender","kind":"SCRIPT","after":[],"script":{"image":"%s","workDirectory":".","command":"true"},
+            "values":{"inputs":[{"name":"base","type":"NUMBER","literal":2}],"outputs":[{"name":"total","type":"NUMBER"}]}},
+        {"id":"enough","kind":"IF","after":["sender"],
+            "decision":{"source":{"stepId":"sender","output":"total"},"comparison":"GE","expected":2}},
+        {"id":"small","kind":"IF","after":["sender"],
+            "decision":{"source":{"stepId":"sender","output":"total"},"comparison":"LE","expected":4}},
+        {"id":"skip","kind":"SCRIPT","after":["enough"],"conditions":{"enough":"FALSE"},
+            "script":{"image":"%s","workDirectory":".","command":"false"}},
+        {"id":"receiver","kind":"SCRIPT","after":["sender","enough","small"],"conditions":{"enough":"TRUE","small":"FALSE"},
+            "script":{"image":"%s","workDirectory":".","command":"true"},
+            "values":{"inputs":[{"name":"count","type":"NUMBER","binding":{"stepId":"sender","output":"total"}}],"outputs":[]}}]}
+        """.formatted(image, image, image);
+        try {
+            mvc.perform(put(workflow)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph.replace("\"expected\":4", "\"expected\":true")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0030044"));
+            mvc.perform(put(workflow)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph.replace("\"count\",\"type\":\"NUMBER\"",
+                            "\"count\",\"type\":\"BOOLEAN\""))).andExpect(status().isBadRequest());
+            mvc.perform(put(workflow)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.intervalMinutes").value(7));
+            long now = System.currentTimeMillis();
+            workflowService.dispatchWorkspaceSchedules(now);
+            workflowService.dispatchWorkspaceSchedules(now + 60_000);
+            assertEquals(1, workflowService.recent(projectId).size());
+            String runId = workflowService.recent(projectId).getFirst().id();
+
+            workflowService.executeNext();
+            prioritizeMatrixJobs(projectId);
+            BuildClaimDto sender = buildTaskService.claim(true,
+                true,
+                9,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                "spk-worker");
+            assertNotNull(sender);
+            assertEquals(2,
+                sender.scriptValues().inputs().get("base").intValue());
+            List<String> trace = List.of("claimed:0",
+                "prepare-workspace:1",
+                "custom-stage-1:2",
+                "report-script:3");
+            MockMultipartFile invalid = new MockMultipartFile("valuesOutput",
+                "{\"total\":\"five\"}".getBytes(StandardCharsets.UTF_8));
+            assertThrows(BuildException.class, () ->
+                buildTaskService.finish(sender.task().id(),
+                    sender.leaseId(),
+                    null,
+                    null,
+                    trace,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    true,
+                    invalid));
+            MockMultipartFile valid = new MockMultipartFile("valuesOutput",
+                "{\"total\":5}".getBytes(StandardCharsets.UTF_8));
+            buildTaskService.finish(sender.task().id(),
+                sender.leaseId(),
+                null,
+                null,
+                trace,
+                null,
+                null,
+                null,
+                null,
+                null,
+                true,
+                valid);
+            wakeWorkflow(runId, "sender");
+            workflowService.executeNext();
+            workflowService.executeNext();
+            workflowService.executeNext();
+            workflowService.executeNext();
+            assertEquals("条件成立。",
+                matrixNode(projectId, "enough").message());
+            assertEquals("条件不成立。",
+                matrixNode(projectId, "small").message());
+            assertEquals("SKIPPED", matrixNode(projectId, "skip").state());
+            prioritizeMatrixJobs(projectId);
+            BuildClaimDto receiver = buildTaskService.claim(true,
+                true,
+                9,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                "spk-worker");
+            assertNotNull(receiver);
+            assertEquals(5,
+                receiver.scriptValues().inputs().get("count").intValue());
+            mvc.perform(get("/api/admin/builds/" + sender.task().id() + "/script-values").session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(5));
+            workflowService.dispatchWorkspaceSchedules(now + 7 * 60_000);
+            assertEquals(2, workflowService.recent(projectId).size());
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE project_id = ?",
+                projectId);
+            jdbcTemplate.update("DELETE FROM upstream_projects WHERE id = ?",
+                projectId);
+        }
+    }
+
+    @Test
+    void passesAnIndependentScriptFileOnlyToTheClaimedConsumer() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        String image = "sha256:" + "a".repeat(64);
+        MvcResult created = mvc
+            .perform(authenticatedPost(projects, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"name":"Standalone file pipeline","source":"WORKSPACE","repository":""}
+                        """))
+            .andExpect(status().isOk())
+            .andReturn();
+        String projectId = JsonPath.read(created.getResponse().getContentAsString(),
+            "$.data.id");
+        String workflow = projects + "/" + projectId + "/workflow";
+        String graph = """
+        {"steps":[
+        {"id":"writer","kind":"SCRIPT","after":[],"script":{"image":"%s","workDirectory":".","command":"true"},
+            "files":{"output":true}},
+        {"id":"reader","kind":"SCRIPT","after":["writer"],"script":{"image":"%s","workDirectory":".","command":"true"},
+            "files":{"output":false,"inputs":[{"name":"version","stepId":"writer"}]}}]}
+        """.formatted(image, image);
+        try {
+            mvc.perform(put(workflow)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph.replace("\"name\":\"version\"",
+                            "\"name\":\"../other\""))).andExpect(status().isBadRequest());
+            mvc.perform(put(workflow)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph)).andExpect(status().isOk());
+            String runId = workflowService.start(projectId).id();
+            workflowService.executeNext();
+            prioritizeMatrixJobs(projectId);
+            BuildClaimDto writer = buildTaskService.claim(true,
+                true,
+                9,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                "spk-worker");
+            assertNotNull(writer);
+            assertEquals("WORKSPACE", writer.task().source());
+            assertTrue(writer.scriptFiles().output());
+            byte[] bytes = "{\"version\":\"1.0\"}".getBytes(StandardCharsets.UTF_8);
+            buildTaskService.finish(writer.task().id(),
+                writer.leaseId(),
+                null,
+                null,
+                List.of("claimed:0",
+                    "prepare-workspace:1",
+                    "custom-stage-1:2",
+                    "report-script:3"),
+                null,
+                null,
+                null,
+                null,
+                new MockMultipartFile("file",
+                    "data.json",
+                    "application/json",
+                    bytes),
+                true);
+            wakeWorkflow(runId, "writer");
+            workflowService.executeNext();
+            workflowService.executeNext();
+            prioritizeMatrixJobs(projectId);
+            BuildClaimDto reader = buildTaskService.claim(true,
+                true,
+                9,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                "spk-worker");
+            assertNotNull(reader);
+            assertEquals(List.of("version"), reader.scriptFiles().inputs());
+            String input =
+                "/api/worker/builds/" + reader.task().id() + "/script-input";
+            String credential = "0123456789abcdef".repeat(4);
+            mvc.perform(post(input)
+                    .with(httpBasic("spk-worker", credential))
+                    .param("leaseId", writer.leaseId())
+                    .param("name", "version")).andExpect(status().isNotFound());
+            mvc.perform(post(input)
+                    .with(httpBasic("spk-worker", credential))
+                    .param("leaseId", reader.leaseId())
+                    .param("name", "version"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.bytes").value(Base64.getEncoder().encodeToString(bytes)));
+            mvc.perform(get("/api/admin/builds/" + writer.task().id() + "/script-output").session(session))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(bytes));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE project_id = ?",
+                projectId);
+            jdbcTemplate.update("DELETE FROM upstream_projects WHERE id = ?",
+                projectId);
+        }
+    }
+
+    @Test
+    void checksCodeWithoutExecutingItAndRejectsInvalidSavedScripts() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String route = "/api/admin/build/script-validation";
+        for (String runtime : List.of("shell", "python", "npm")) {
+            String invalid = switch (runtime) {
+                case "shell" -> "if true; then";
+                case "python" -> "def missing_colon()";
+                default -> "npm run build";
+            };
+            ObjectNode request = objectMapper
+                .createObjectNode()
+                .put("runtime", runtime)
+                .put("code", invalid);
+            mvc.perform(authenticatedPost(route, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(request.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.valid").value(false))
+                .andExpect(jsonPath("$.data.line").isNumber());
+        }
+        Path absent = Files.createTempDirectory("spk-parser-test").resolve("executed");
+        try {
+            ObjectNode request = objectMapper
+                .createObjectNode()
+                .put("runtime", "python")
+                .put("code",
+                    "from pathlib import Path\nPath(" +
+                        objectMapper.writeValueAsString(absent.toString()) +
+                        ").touch()");
+            mvc.perform(authenticatedPost(route, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(request.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.valid").value(true));
+            assertFalse(Files.exists(absent));
+        } finally {
+            Files.deleteIfExists(absent);
+            Files.delete(absent.getParent());
+        }
+        String template = """
+        {"name":"无效脚本","script":{"image":"sha256:%s","workDirectory":".","runtime":"python","command":"def wrong()"}}
+        """.formatted("b".repeat(64));
+        mvc.perform(authenticatedPost("/api/admin/upstream/workflow-node-types",
+                session,
+                token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(template))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040047"));
+    }
+
+    @Test
+    void acceptsAuthenticatedWebhookOnceAndRunsOnlyTheMatchingScriptBranch() throws Exception {
+        MockHttpSession session = login();
+        Cookie csrf = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        String image = "sha256:" + "c".repeat(64);
+        MvcResult project = mvc
+            .perform(authenticatedPost(projects, session, csrf)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"name":"Generic scripts","repository":"https://github.com/example/script-events",
+                        "source":"BRANCH","refName":"main","fallbackBranch":""}
+                        """))
+            .andExpect(status().isOk())
+            .andReturn();
+        String projectId = JsonPath.read(project.getResponse().getContentAsString(),
+            "$.data.id");
+        String workflow = projects + "/" + projectId + "/workflow";
+        String callback = "/api/public/workflows/" + projectId + "/runs";
+        String graph = """
+        {"scheduled":false,"steps":[
+          {"kind":"SCRIPT","id":"start","after":[],"script":{"image":"%s","workDirectory":".","runtime":"python","command":"raise SystemExit(4)"}},
+          {"kind":"SCRIPT","id":"success","after":["start"],"script":{"image":"%s","workDirectory":".","runtime":"npm","command":"build"}},
+          {"kind":"SCRIPT","id":"recover","after":["start"],"conditions":{"start":"FAILED"},"script":{"image":"%s","workDirectory":".","command":"echo recovery"}}]}
+        """.formatted(image, image, image);
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder).build();
+        upstream
+            .expect(requestTo("https://api.github.com/repos/example/script-events/git/ref/heads/main"))
+            .andRespond(withSuccess("""
+                    {"object":{"type":"commit","sha":"%s"}}
+                    """.formatted("f".repeat(40)),
+                    MediaType.APPLICATION_JSON));
+        Object original = ReflectionTestUtils.getField(github, "client");
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        try {
+            mvc.perform(put(workflow)
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.steps[2].conditions.start").value("FAILED"));
+            MvcResult issued = mvc
+                .perform(authenticatedPost(workflow + "/webhook", session, csrf))
+                .andExpect(status().isOk())
+                .andReturn();
+            String token = JsonPath.read(issued.getResponse().getContentAsString(),
+                "$.data.token");
+            mvc.perform(post(callback).header("Idempotency-Key", "delivery-1")).andExpect(status().isUnauthorized());
+            mvc.perform(post(callback).header("Authorization", "Bearer " + token)).andExpect(status().isBadRequest());
+            MvcResult accepted = mvc
+                .perform(post(callback)
+                        .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", "delivery-1"))
+                .andExpect(status().isAccepted())
+                .andReturn();
+            String runId = JsonPath.read(accepted.getResponse().getContentAsString(),
+                "$.data.id");
+            mvc.perform(post(callback)
+                    .header("Authorization", "Bearer " + token)
+                    .header("Idempotency-Key", "delivery-1"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.data.id").value(runId));
+            assertEquals(1, workflowService.recent(projectId).size());
+            workflowService.executeNext();
+            prioritizeMatrixJobs(projectId);
+            BuildClaimDto first = buildTaskService.claim(true,
+                true,
+                9,
+                true,
+                true,
+                true,
+                true,
+                true,
+                "generic-worker");
+            assertNotNull(first);
+            assertTrue(first.script().command().contains("exec python3 - <<"));
+            assertTrue(first.script().command().contains("raise SystemExit(4)"));
+            buildTaskService.finish(first.task().id(),
+                first.leaseId(),
+                null,
+                "custom-stage-1",
+                List.of("claimed:0", "fetch-source:1", "custom-stage-1:2"),
+                null,
+                null,
+                null,
+                null,
+                null,
+                false);
+            wakeWorkflow(runId, "start");
+            workflowService.executeNext();
+            workflowService.executeNext();
+            assertEquals("SKIPPED", matrixNode(projectId, "success").state());
+            assertEquals("WAITING", matrixNode(projectId, "recover").state());
+            prioritizeMatrixJobs(projectId);
+            BuildClaimDto recovery = buildTaskService.claim(true,
+                true,
+                9,
+                true,
+                true,
+                true,
+                true,
+                true,
+                "generic-worker");
+            assertNotNull(recovery);
+            assertEquals("echo recovery", recovery.script().command());
+            buildTaskService.finish(recovery.task().id(),
+                recovery.leaseId(),
+                null,
+                null,
+                List.of("claimed:0",
+                    "fetch-source:1",
+                    "custom-stage-1:2",
+                    "report-script:3"),
+                null,
+                null,
+                null,
+                null,
+                null,
+                true);
+            wakeWorkflow(runId, "recover");
+            workflowService.executeNext();
+            assertEquals("SUCCEEDED", matrixNode(projectId, "recover").state());
+            assertEquals("FAILED",
+                workflowService.recent(projectId).getFirst().state());
+            mvc.perform(delete(workflow + "/webhook")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isOk());
+            mvc.perform(post(callback)
+                    .header("Authorization", "Bearer " + token)
+                    .header("Idempotency-Key", "delivery-2")).andExpect(status().isUnauthorized());
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", original);
+            jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE project_id = ?",
+                projectId);
+            jdbcTemplate.update("DELETE FROM upstream_projects WHERE id = ?",
+                projectId);
+        }
+    }
+
+    @Test
+    void managesReusableWorkflowScriptNodes() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String route = "/api/admin/upstream/workflow-node-types";
+        String draft = """
+        {"name":"检查版本文件","script":{"image":"sha256:%s","workDirectory":".","command":"test -f VERSION"}}
+        """.formatted("a".repeat(64));
+        MvcResult created = mvc
+            .perform(authenticatedPost(route, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.script.command").value("test -f VERSION"))
+            .andReturn();
+        String id = JsonPath.read(created.getResponse().getContentAsString(),
+            "$.data.id");
+        mvc.perform(get(route).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[?(@.id == '%s')].name".formatted(id)).value(contains("检查版本文件")));
+        mvc.perform(put(route + "/" + id)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.replace("test -f VERSION", "test -s VERSION")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.script.command").value("test -s VERSION"));
+        mvc.perform(delete(route + "/" + id)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())).andExpect(status().isOk());
+        mvc.perform(get(route).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[?(@.id == '%s')]".formatted(id)).isEmpty());
+    }
+
+    @Test
+    void orchestratesVerifiedReleaseWithRetryAndManualApproval() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        String artifactId = null;
+        MvcResult created = mvc
+            .perform(authenticatedPost(projects, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"name":"Workflow import fixture","repository":"https://github.com/example/workflow",
+                         "source":"RELEASE","refName":"","fallbackBranch":""}
+                        """))
+            .andExpect(status().isOk())
+            .andReturn();
+        String projectId = JsonPath.read(created.getResponse().getContentAsString(),
+            "$.data.id");
+        String route = projects + "/" + projectId + "/workflow";
+        byte[] bytes = spk("3.8-1", "workflow-fixture");
+        String digest =
+            "sha256:" +
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        String commit = "e".repeat(40);
+        String url =
+            "https://github.com/example/workflow/releases/download/v3.8/workflow.spk";
+        UpstreamCheckDto check = new UpstreamCheckDto(new UpstreamCandidateDto("RELEASE",
+                "v3.8",
+                commit,
+                List.of(new UpstreamAssetDto("workflow.spk",
+                        bytes.length,
+                        digest,
+                        url))),
+            "FIRST",
+            Instant.now().toString());
+        Object original = ReflectionTestUtils.getField(assetImports,
+            "downloader");
+        int[] downloads = { 0 };
+        ReflectionTestUtils.setField(assetImports,
+            "downloader",
+            new GithubAssetDownloader() {
+                @Override
+                public void download(UpstreamAssetDto asset,
+                    Path target) throws IOException {
+                    if (++downloads[0] == 1) throw new IOException("interrupted");
+                    assertEquals(url, asset.downloadUrl());
+                    Files.write(target,
+                        downloads[0] == 2 ? new byte[] { 3 } : bytes);
+                }
+            });
+        try {
+            String draft = """
+            {"scheduled":true,"steps":[
+              {"id":"store","kind":"IMPORT_SPK","after":["compat","identity"]},
+              {"id":"detect","kind":"DETECT","after":[]},
+              {"id":"download","kind":"DOWNLOAD_SPK","value":".spk","after":["detect"]},
+              {"id":"compat","kind":"VERIFY_SPK","value":"7.4-90080","after":["download"]},
+              {"id":"identity","name":"确认包标识","kind":"CHECK_PACKAGE","value":"workflow-fixture","after":["download"]},
+              {"id":"review","kind":"APPROVAL","after":["store"]},
+              {"id":"publish","kind":"PUBLISH","after":["review"]}]}
+            """;
+            mvc.perform(put(route)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft.replace("[\"store\"]", "[\"publish\"]"))).andExpect(status().isBadRequest());
+            MvcResult saved = mvc
+                .perform(put(route)
+                        .session(session)
+                        .cookie(token)
+                        .header("X-XSRF-TOKEN", token.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(draft))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.steps.length()").value(7))
+                .andExpect(jsonPath("$.data.steps[3].name").value("确认包标识"))
+                .andExpect(jsonPath("$.data.steps[4].id").value("store"))
+                .andExpect(jsonPath("$.data.steps[4].after[1]").value("identity"))
+                .andReturn();
+            String revision = JsonPath.read(saved.getResponse().getContentAsString(),
+                "$.data.revision");
+            assertTrue(workflowService.enqueueScheduled(projectId, check));
+            String layout = draft.replace("{\"id\":\"detect\"",
+                "{\"position\":{\"x\":123,\"y\":245},\"id\":\"detect\"");
+            mvc.perform(put(route)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(layout))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.revision").value(revision));
+            mvc.perform(get(route).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.steps[0].position.x").value(123))
+                .andExpect(jsonPath("$.data.steps[0].position.y").value(245));
+            assertTrue(workflowService.enqueueScheduled(projectId, check));
+            assertEquals(1, workflowService.recent(projectId).size());
+
+            workflowService.executeNext();
+            String runId = workflowService.recent(projectId).getFirst().id();
+            mvc.perform(get(route + "/runs").session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].nextStep").value(1))
+                .andExpect(jsonPath("$.data[0].state").value("FAILED"));
+            mvc.perform(authenticatedPost(route + "/runs/" + runId + "/retry",
+                    session,
+                    token)).andExpect(status().isOk());
+            workflowService.executeNext();
+            workflowService.executeNext();
+            mvc.perform(get(route + "/runs").session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].nextStep").value(2))
+                .andExpect(jsonPath("$.data[0].state").value("FAILED"))
+                .andExpect(jsonPath("$.data[0].artifactId").isEmpty());
+            mvc.perform(authenticatedPost(route + "/runs/" + runId + "/retry",
+                    session,
+                    token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nextStep").value(1));
+            workflowService.executeNext();
+            workflowService.executeNext();
+            workflowService.executeNext();
+            assertNull(workflowService.recent(projectId).getFirst().artifactId());
+            workflowService.executeNext();
+            artifactId = workflowService
+                .recent(projectId)
+                .getFirst()
+                .artifactId();
+            assertNotNull(artifactId);
+            assertEquals("DRAFT",
+                packageStore.find(artifactId, false).getState());
+            workflowService.executeNext();
+            mvc.perform(get(route + "/runs").session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].nextStep").value(5))
+                .andExpect(jsonPath("$.data[0].state").value("WAITING"));
+            assertEquals("DRAFT",
+                packageStore.find(artifactId, false).getState());
+
+            packageStore.state(artifactId, "APPROVED", "admin");
+            wakeWorkflow(runId, "review");
+            workflowService.executeNext();
+            workflowService.executeNext();
+            assertEquals("PUBLISHED",
+                packageStore.find(artifactId, false).getState());
+            assertEquals("SUCCEEDED",
+                workflowService.recent(projectId).getFirst().state());
+            assertEquals(3, downloads[0]);
+            assertFalse(Files.exists(directory
+                        .resolve("artifacts")
+                        .resolve("workflow-staging")
+                        .resolve(runId + ".spk")));
+        } finally {
+            ReflectionTestUtils.setField(assetImports, "downloader", original);
+            if (artifactId != null) {
+                jdbcTemplate.update("DELETE FROM spk_publication_events WHERE artifact_id=?",
+                    artifactId);
+                jdbcTemplate.update("DELETE FROM upstream_imports WHERE artifact_id=?",
+                    artifactId);
+                jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id=?",
+                    artifactId);
+                Files.deleteIfExists(directory.resolve("artifacts").resolve(artifactId + ".spk"));
+            }
+            jdbcTemplate.update("DELETE FROM upstream_projects WHERE id=?",
+                projectId);
+        }
+    }
+
+    @Test
+    void runsIndependentArchitectureBranchesAndAnIsolatedScript() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String repo = "https://github.com/example/dynamic-spk";
+        String projects = "/api/admin/upstream/projects";
+        String projectId = JsonPath.read(mvc
+                .perform(authenticatedPost(projects, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"Dynamic matrix fixture","repository":"https://github.com/example/dynamic-spk",
+                             "source":"BRANCH","refName":"main"}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        String pipelines =
+            "/api/admin/builds/projects/" + projectId + "/pipelines";
+        List<String> artifacts = new ArrayList<>();
+        try {
+            String x86 = matrixRecipe(pipelines, "x86_64", session, token);
+            String arm = matrixRecipe(pipelines, "armv8", session, token);
+            String graph = """
+            {"scheduled":true,"steps":[
+              {"id":"detect","kind":"DETECT","after":[]},
+              {"id":"script","kind":"SCRIPT","after":["detect"],"script":{
+                "image":"sha256:%s","workDirectory":".","command":"test -f Makefile"}},
+              {"id":"x","kind":"BUILD_SPK","value":"%s","after":["script"]},
+              {"id":"vx","kind":"VERIFY_SPK","targetArchitecture":"x86_64","value":"7.4-90080","after":["x"]},
+              {"id":"ax","kind":"APPROVAL","after":["vx"]},
+              {"id":"px","kind":"PUBLISH","after":["ax"]},
+              {"id":"a","kind":"BUILD_SPK","value":"%s","after":["script"]},
+              {"id":"va","kind":"VERIFY_SPK","targetArchitecture":"armv8","value":"7.4-90080","after":["a"]},
+              {"id":"aa","kind":"APPROVAL","after":["va"]},
+              {"id":"pa","kind":"PUBLISH","after":["aa","ax"],"input":"aa"}]}
+            """.formatted("a".repeat(64), x86, arm);
+            String route = projects + "/" + projectId + "/workflow";
+            mvc.perform(put(route)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph.replace(",\"input\":\"aa\"", ""))).andExpect(status().isBadRequest());
+            mvc.perform(put(route)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph)).andExpect(status().isOk());
+            UpstreamCheckDto check = new UpstreamCheckDto(new UpstreamCandidateDto("BRANCH",
+                    "main",
+                    "c".repeat(40),
+                    List.of()),
+                "FIRST",
+                Instant.now().toString(),
+                repo,
+                null);
+            assertTrue(workflowService.enqueueScheduled(projectId, check));
+
+            workflowService.executeNext();
+            String runId = workflowService.recent(projectId).getFirst().id();
+            prioritizeMatrixJobs(projectId);
+            assertNull(buildTaskService.claim(true,
+                    true,
+                    9,
+                    true,
+                    true,
+                    true,
+                    true,
+                    "matrix-worker"));
+            BuildClaimDto script = buildTaskService.claim(true,
+                true,
+                9,
+                true,
+                true,
+                true,
+                true,
+                true,
+                "matrix-worker");
+            assertNotNull(script);
+            assertEquals("test -f Makefile", script.script().command());
+            buildTaskService.finish(script.task().id(),
+                script.leaseId(),
+                null,
+                null,
+                List.of("claimed:0",
+                    "fetch-source:1",
+                    "custom-stage-1:2",
+                    "report-script:3"),
+                null,
+                null,
+                null,
+                null,
+                null,
+                true);
+            assertNull(buildTaskService
+                    .progress(script.task().id())
+                    .task()
+                    .artifactId());
+            wakeWorkflow(runId, "script");
+            workflowService.executeNext();
+            workflowService.executeNext();
+            workflowService.executeNext();
+            prioritizeMatrixJobs(projectId);
+            assertEquals(2,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_build_tasks WHERE project_id=? AND state='QUEUED'",
+                    Integer.class,
+                    projectId));
+            jdbcTemplate.update("UPDATE spk_build_tasks SET queued_at='1899-01-01T00:00:00Z' WHERE pipeline_revision_id=?",
+                x86);
+            BuildClaimDto x86Claim = buildTaskService.claim(true,
+                true,
+                9,
+                true,
+                true,
+                true,
+                true,
+                true,
+                "matrix-worker");
+            assertNotNull(x86Claim);
+            assertEquals(x86, x86Claim.pipeline().id());
+            artifacts.add(finishMatrixPackage(x86Claim));
+            BuildClaimDto armClaim = buildTaskService.claim(true,
+                true,
+                9,
+                true,
+                true,
+                true,
+                true,
+                true,
+                "matrix-worker");
+            assertNotNull(armClaim);
+            assertEquals(arm, armClaim.pipeline().id());
+            assertNotEquals(x86Claim.task().id(), armClaim.task().id());
+            buildTaskService.finish(armClaim.task().id(),
+                armClaim.leaseId(),
+                null,
+                "build-spk",
+                List.of("claimed:0", "fetch-source:1", "build-spk:2"),
+                null,
+                null,
+                null,
+                null,
+                null);
+            wakeWorkflow(runId, "x");
+            wakeWorkflow(runId, "a");
+            for (int index = 0; index < 4; index++) {
+                workflowService.executeNext();
+            }
+            assertEquals("WAITING", matrixNode(projectId, "ax").state());
+            assertEquals("FAILED", matrixNode(projectId, "a").state());
+            assertEquals("PENDING", matrixNode(projectId, "va").state());
+            workflowService.retry(projectId, runId, "a");
+            workflowService.executeNext();
+            prioritizeMatrixJobs(projectId);
+            BuildClaimDto retry = buildTaskService.claim(true,
+                true,
+                9,
+                true,
+                true,
+                true,
+                true,
+                true,
+                "matrix-worker");
+            assertEquals(armClaim.task().id(), retry.task().id());
+            artifacts.add(finishMatrixPackage(retry));
+            wakeWorkflow(runId, "a");
+            for (int index = 0; index < 3; index++) {
+                workflowService.executeNext();
+            }
+            assertEquals("WAITING", matrixNode(projectId, "aa").state());
+            assertEquals(2, matrixNode(projectId, "a").attempts());
+            assertEquals(1, matrixNode(projectId, "x").attempts());
+            for (String artifact : artifacts) {
+                packageStore.state(artifact, "APPROVED", "admin");
+            }
+            wakeWorkflow(runId, "ax");
+            wakeWorkflow(runId, "aa");
+            for (int index = 0; index < 4; index++) {
+                workflowService.executeNext();
+            }
+            assertEquals("SUCCEEDED",
+                workflowService.recent(projectId).getFirst().state());
+            assertEquals(artifacts.get(0),
+                matrixNode(projectId, "px").artifactId());
+            assertEquals(artifacts.get(1),
+                matrixNode(projectId, "pa").artifactId());
+            for (String artifact : artifacts) {
+                assertEquals("PUBLISHED",
+                    packageStore.find(artifact, false).getState());
+            }
+        } finally {
+            List<String> jobs = jdbcTemplate.queryForList("SELECT id FROM spk_build_tasks WHERE project_id=?",
+                String.class,
+                projectId);
+            for (String job : jobs) {
+                deleteQueuedLocalTask(job);
+            }
+            for (String artifact : artifacts) {
+                jdbcTemplate.update("DELETE FROM spk_publication_events WHERE artifact_id=?",
+                    artifact);
+                jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id=?",
+                    artifact);
+                Files.deleteIfExists(directory.resolve("artifacts").resolve(artifact + ".spk"));
+            }
+            jdbcTemplate.update("DELETE FROM spk_build_pipeline_revisions WHERE project_id=?",
+                projectId);
+            jdbcTemplate.update("DELETE FROM upstream_projects WHERE id=?",
+                projectId);
+        }
+    }
+
+    private void prioritizeMatrixJobs(String projectId) {
+        jdbcTemplate.update("UPDATE spk_build_tasks SET queued_at='1900-01-01T00:00:00Z' WHERE project_id=? AND state='QUEUED'",
+            projectId);
+    }
+
+    private UpstreamWorkflowDto.NodeRun matrixNode(String projectId,
+        String id) {
+        return workflowService
+            .recent(projectId)
+            .getFirst()
+            .nodes()
+            .stream()
+            .filter(node -> node.id().equals(id))
+            .findFirst()
+            .orElseThrow();
+    }
+
+    private void wakeWorkflow(String runId, String node) {
+        jdbcTemplate.update("UPDATE upstream_workflow_runtime SET nodes_json=json_set(nodes_json, ?, 0) WHERE run_id=?",
+            "$.\"" + node + "\".readyAt",
+            runId);
+        jdbcTemplate.update("UPDATE upstream_workflow_runs SET available_at=0 WHERE id=?",
+            runId);
+    }
+
+    private String matrixRecipe(String path,
+        String arch,
+        MockHttpSession session,
+        Cookie token) throws Exception {
+        ObjectNode body = objectMapper
+            .createObjectNode()
+            .put("template", "python")
+            .put("image", "sha256:" + "a".repeat(64))
+            .put("workDirectory", ".")
+            .put("artifactPath", "dist")
+            .put("serviceScript", "#!/bin/sh\nexit 0")
+            .put("packageInfo",
+                """
+                package="dynamic-matrix-fixture"
+                version="8.0-1"
+                arch="%s"
+                os_min_ver="7.0-40000"
+                description="Dynamic matrix"
+                """.formatted(arch));
+        String revision = JsonPath.read(mvc
+                .perform(authenticatedPost(path, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body.toString()))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(path + "/" + revision + "/approve",
+                session,
+                token)).andExpect(status().isOk());
+        return revision;
+    }
+
+    private String finishMatrixPackage(BuildClaimDto claim) throws Exception {
+        byte[] bytes = spkWithInfo(claim.pipeline().packageInfo());
+        return buildTaskService
+            .finish(claim.task().id(),
+                claim.leaseId(),
+                null,
+                null,
+                List.of("claimed:0", "fetch-source:1", "upload-spk:2"),
+                null,
+                null,
+                null,
+                null,
+                new MockMultipartFile("file",
+                    "matrix.spk",
+                    "application/octet-stream",
+                    bytes))
+            .artifactId();
     }
 
     private void importSavedAsset(String path,

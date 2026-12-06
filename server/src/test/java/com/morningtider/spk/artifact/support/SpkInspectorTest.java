@@ -49,9 +49,12 @@ class SpkInspectorTest {
     }
 
     @Test
-    void rejectsArmPackage() throws Exception {
+    void acceptsArmMetadataAndRejectsUnknownArchitecture() throws Exception {
+        assertEquals("armv8",
+            SpkInspector.inspect(archive("INFO",
+                    "package=\"demo\"\nversion=\"1\"\narch=\"armv8\"")).get("arch"));
         assertThrows(IOException.class, () ->
             SpkInspector.inspect(archive("INFO",
-                    "package=\"demo\"\nversion=\"1\"\narch=\"armv8\"")));
+                    "package=\"demo\"\nversion=\"1\"\narch=\"mips\"")));
     }
 }

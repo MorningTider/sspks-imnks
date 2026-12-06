@@ -103,19 +103,13 @@ public class SpkArtifactVo {
         return groups
             .values()
             .stream()
-            .flatMap(group -> group.stream().sorted(SpkArtifactVo::newestFirst))
+            .flatMap(group ->
+                group
+                    .stream()
+                    .sorted((left, right) ->
+                        SpkVersion.newestFirst(left.getVersion(),
+                            right.getVersion())))
             .map(SpkArtifactVo::from)
             .toList();
-    }
-
-    private static int newestFirst(SpkArtifactDto left, SpkArtifactDto right) {
-        String leftVersion = left.getVersion();
-        String rightVersion = right.getVersion();
-        boolean leftNumeric = SpkVersion.isNumeric(leftVersion);
-        boolean rightNumeric = SpkVersion.isNumeric(rightVersion);
-        if (leftNumeric && rightNumeric) {
-            return SpkVersion.compare(rightVersion, leftVersion);
-        }
-        return Boolean.compare(rightNumeric, leftNumeric);
     }
 }

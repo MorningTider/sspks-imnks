@@ -132,18 +132,36 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             draft.releaseAssetSuffix() == null
                 ? previousSuffix
                 : clean(draft.releaseAssetSuffix()).toLowerCase(Locale.ROOT);
-        requireReleaseSupport(repository,
-            source,
-            credential,
-            includePrereleases,
-            assetSuffix);
-        if (usesHttpsGit(repository, credential.isEmpty() ? null : credential)) {
-            httpsGit.validate(repository, source, ref);
-        } else {
-            versions.validate(repository, source, ref, branch);
+        boolean workspace = UpstreamCandidateDto.WORKSPACE.equals(source);
+        if (previous != null &&
+            workspace !=
+                UpstreamCandidateDto.WORKSPACE.equals(previous.getSource())) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
         }
-        if (!credential.isEmpty()) {
-            gitCredentials.resolve(credential, repository);
+        if (workspace) {
+            if (!repository.isEmpty() ||
+                !credential.isEmpty() ||
+                !ref.isEmpty() ||
+                !branch.isEmpty() ||
+                includePrereleases ||
+                !assetSuffix.isEmpty()) {
+                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+            }
+        } else {
+            requireReleaseSupport(repository,
+                source,
+                credential,
+                includePrereleases,
+                assetSuffix);
+            if (usesHttpsGit(repository,
+                    credential.isEmpty() ? null : credential)) {
+                httpsGit.validate(repository, source, ref);
+            } else {
+                versions.validate(repository, source, ref, branch);
+            }
+            if (!credential.isEmpty()) {
+                gitCredentials.resolve(credential, repository);
+            }
         }
         UpstreamProjectDo project = new UpstreamProjectDo();
         project.setId(id == null ? UUID.randomUUID().toString() : id);
@@ -263,6 +281,13 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     @Override
     public UpstreamCheckDto check(String id) {
         UpstreamProjectDo project = findProject(id);
+        if (UpstreamCandidateDto.WORKSPACE.equals(project.getSource())) {
+            return new UpstreamCheckDto(UpstreamCandidateDto.workspace(),
+                "UNCHANGED",
+                Instant.now().toString(),
+                "",
+                null);
+        }
         String credential = credentialId(id);
         try {
             UpstreamProjectDto settings = toDto(project, credential);

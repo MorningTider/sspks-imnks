@@ -22,6 +22,7 @@ import com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper.LatestResult;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkArtifactDoService;
 import com.morningtider.spk.artifact.support.Ds920Compatibility;
+import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
@@ -46,6 +47,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -200,7 +202,9 @@ public class PackageStoreImpl implements PackageStore {
     @Transactional(readOnly = true)
     public SpkArtifactPageDto pageForAdmin(int page,
         int pageSize,
-        String queue) {
+        String queue,
+        boolean grouped,
+        String packageId) {
         if (page < 1 ||
             pageSize < 1 ||
             pageSize > 100 ||
@@ -208,20 +212,69 @@ public class PackageStoreImpl implements PackageStore {
             throw new ArtifactException(ArtifactErrorCode.SPK_PAGE_INVALID);
         }
         List<String> privateIds = List.copyOf(privatePackages);
-        long reviewing = artifactMapper.countAdmin("review", privateIds);
-        long publishing = artifactMapper.countAdmin("publish", privateIds);
-        long total = switch (queue) {
-            case "review" -> reviewing;
-            case "publish" -> publishing;
-            case "pending" -> reviewing + publishing;
-            default -> artifactMapper.countAdmin("", privateIds);
-        };
+        long reviewing = artifactMapper.countAdmin("review", privateIds, null);
+        long publishing = artifactMapper.countAdmin("publish",
+            privateIds,
+            null);
+        Map<String, Long> versionCounts = new LinkedHashMap<>();
+        List<SpkArtifactDo> sorted = null;
+        if (grouped || packageId != null) {
+            List<SpkArtifactDo> records = artifactMapper.pageAdmin(queue,
+                privateIds,
+                packageId,
+                0,
+                Integer.MAX_VALUE);
+            if (grouped) {
+                Map<String, List<SpkArtifactDo>> packages = records
+                    .stream()
+                    .collect(Collectors.groupingBy(SpkArtifactDo::getPackageId,
+                            LinkedHashMap::new,
+                            Collectors.toList()));
+                sorted = packages
+                    .values()
+                    .stream()
+                    .map(versions -> {
+                        SpkArtifactDo latest = versions
+                            .stream()
+                            .min((left, right) ->
+                                SpkVersion.newestFirst(left.getVersion(),
+                                    right.getVersion()))
+                            .orElseThrow();
+                        versionCounts.put(latest.getPackageId(),
+                            versions
+                                .stream()
+                                .map(SpkArtifactDo::getVersion)
+                                .distinct()
+                                .count());
+                        return latest;
+                    })
+                    .toList();
+            } else {
+                sorted = records
+                    .stream()
+                    .sorted((left, right) ->
+                        SpkVersion.newestFirst(left.getVersion(),
+                            right.getVersion()))
+                    .toList();
+            }
+        }
+        long total =
+            sorted == null
+                ? artifactMapper.countAdmin(queue, privateIds, null)
+                : sorted.size();
         int currentPage = (int) Math.min(page,
             Math.max(1, (total + pageSize - 1) / pageSize));
-        List<SpkArtifactDto> items = toArtifacts(artifactMapper.pageAdmin(queue,
-                privateIds,
-                (long) (currentPage - 1) * pageSize,
-                pageSize));
+        int offset = (currentPage - 1) * pageSize;
+        List<SpkArtifactDo> records =
+            sorted == null
+                ? artifactMapper.pageAdmin(queue,
+                      privateIds,
+                      null,
+                      offset,
+                      pageSize)
+                : sorted.subList(offset,
+                      Math.min(offset + pageSize, sorted.size()));
+        List<SpkArtifactDto> items = toArtifacts(records);
         List<String> ids = items.stream().map(SpkArtifactDto::getId).toList();
         Map<String, String> latestResults =
             queue.isEmpty() || ids.isEmpty()
@@ -238,7 +291,12 @@ public class PackageStoreImpl implements PackageStore {
             reviewing,
             publishing,
             queue.isEmpty() ? null : targetFirmware,
-            latestResults);
+            latestResults,
+            items
+                .stream()
+                .filter(item -> versionCounts.containsKey(item.getPackageId()))
+                .collect(Collectors.toMap(SpkArtifactDto::getPackageId, item ->
+                        versionCounts.get(item.getPackageId()))));
     }
 
     @Override
@@ -594,6 +652,43 @@ public class PackageStoreImpl implements PackageStore {
             requireVerification(artifact, verification);
             transition(artifact, "PUBLISHED", actor);
         });
+    }
+
+    @Override
+    public boolean publishReviewed(SpkFileVerification verification,
+        String actor) {
+        return Boolean.TRUE.equals(transactionTemplate.execute(status -> {
+                SpkArtifactDto artifact = find(verification.id(), false);
+                if ("PUBLISHED".equals(artifact.getState())) {
+                    return true;
+                }
+                if (!"APPROVED".equals(artifact.getState()) ||
+                    automaticPublicationPaused(artifact.getPackageId()) ||
+                    !canPublishVariant(artifact)) {
+                    return false;
+                }
+                requireVerification(artifact, verification);
+                transition(artifact, "PUBLISHED", actor);
+                return true;
+            }));
+    }
+
+    private boolean canPublishVariant(SpkArtifactDto artifact) {
+        if (!SpkVersion.isNumeric(artifact.getVersion())) {
+            return false;
+        }
+        return artifactMapper
+            .publicationVariants(artifact.getPackageId(), artifact.getId())
+            .stream()
+            .filter(previous -> SpkVersion.isNumeric(previous.version()))
+            .allMatch(previous -> {
+                int order = SpkVersion.compare(artifact.getVersion(),
+                    previous.version());
+                return (order > 0 ||
+                    (order == 0 &&
+                        !SpkArchitecture.overlaps(artifact.getArch(),
+                            previous.arch())));
+            });
     }
 
     @Override

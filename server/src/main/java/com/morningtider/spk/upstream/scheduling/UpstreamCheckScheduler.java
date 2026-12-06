@@ -2,11 +2,13 @@ package com.morningtider.spk.upstream.scheduling;
 
 import com.morningtider.spk.build.service.BuildAutomationService;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
+import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import jakarta.annotation.Resource;
 import java.time.Instant;
 import lombok.extern.slf4j.Slf4j;
@@ -31,6 +33,9 @@ public class UpstreamCheckScheduler {
     @Resource
     private BuildAutomationService buildAutomation;
 
+    @Resource
+    private UpstreamWorkflowService workflows;
+
     /**
      * 顺序检查上游项目，遇到共享 GitHub 请求额度用尽时结束本轮。
      */
@@ -39,12 +44,19 @@ public class UpstreamCheckScheduler {
     public void checkProjects() {
         for (UpstreamProjectDto project : projects.list()) {
             try {
+                if (UpstreamCandidateDto.WORKSPACE.equals(project.source()) &&
+                    upstreamScheduleService
+                        .schedule(project.id())
+                        .intervalMinutes() > 0) {
+                    continue;
+                }
                 if (!upstreamScheduleService.claim(project.id(),
                         Instant.now().toEpochMilli())) {
                     continue;
                 }
                 UpstreamCheckDto result = projects.check(project.id());
-                if (result.candidate().commitSha() != null) {
+                if (result.candidate().commitSha() != null &&
+                    !workflows.enqueueScheduled(project.id(), result)) {
                     buildAutomation.queue(project.id(), result);
                 }
                 if (!"UNCHANGED".equals(result.change())) {

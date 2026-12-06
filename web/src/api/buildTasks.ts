@@ -41,6 +41,8 @@ export interface BuildProgress {
 export interface BuildProject {
     id: string;
     name: string;
+    repository?: string;
+    source?: string;
 }
 
 export interface BuildHistory {
@@ -248,9 +250,10 @@ export function listBuildProjects() {
     return request<BuildProject[]>(projectsPath);
 }
 
-export function latestBuildCandidate(id: string) {
+export function latestBuildCandidate(id: string, refresh = false) {
     return request<Candidate>(
         projectsPath + "/" + encodeURIComponent(id) + "/candidate",
+        refresh ? { method: "POST" } : undefined,
     );
 }
 

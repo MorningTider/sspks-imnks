@@ -2,6 +2,10 @@ package com.morningtider.spk.upstream.service;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
+import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import java.io.IOException;
+import java.nio.file.Path;
 
 /**
  * 导入已确认的发行版 SPK 或准备构建用附件。
@@ -22,6 +26,39 @@ public interface UpstreamAssetImportService {
             , String commitSha
             , String name
             , String digest) throws Exception;
+
+    /**
+     * 下载发行附件到调用方管理的暂存文件。
+     *
+     * @param asset 已固定的发行附件
+     * @param target 暂存文件
+     */
+    void download(UpstreamAssetDto asset, Path target);
+
+    /**
+     * 对照发行附件检查暂存文件的大小及摘要。
+     *
+     * @param asset 已固定的发行附件
+     * @param file 暂存文件
+     * @return 文件与附件的大小及摘要一致时返回真
+     * @throws IOException 文件无法读取时抛出
+     */
+    boolean matchesAsset(UpstreamAssetDto asset, Path file) throws IOException;
+
+    /**
+     * 入库发行附件，复用已入库的同一来源。
+     *
+     * @param projectId 项目标识
+     * @param candidate 检测时固定的发行版
+     * @param asset 已选定的发行附件
+     * @param file 已下载的附件
+     * @return 入库安装包
+     * @throws Exception 校验或入库失败时抛出
+     */
+    SpkArtifactDto storeDetectedAsset(String projectId,
+        UpstreamCandidateDto candidate,
+        UpstreamAssetDto asset,
+        Path file) throws Exception;
 
     /**
      * 校验发行附件的原始摘要，将其封装为流水线可固定的依赖归档。

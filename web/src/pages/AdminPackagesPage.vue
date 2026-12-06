@@ -1,9 +1,18 @@
-<script setup>
+<script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from "vue";
 import { request } from "../api/request";
-import { getAdminArtifact, getAdminPackagePage } from "../api/adminPackages";
+import {
+    getAdminArtifact,
+    getAdminPackagePage,
+    type AdminArtifact,
+    type AdminPackagePage,
+} from "../api/adminPackages";
 import { stateLabel } from "../api/artifactState";
 import { runtimeResultLabels } from "../api/runtimeChecks";
+import {
+    architectureSummary,
+    packageArchitectures,
+} from "../utils/packageArchitecture";
 import PackageVersionDialog from "../components/PackageVersionDialog.vue";
 
 const props = defineProps({
@@ -11,24 +20,24 @@ const props = defineProps({
     initialArtifactId: { type: String, default: "" },
 });
 const emit = defineEmits(["open-build"]);
-const items = ref([]);
+const data = ref<AdminPackagePage>();
+const packageRows = computed(() => data.value?.items ?? []);
+const selectedPackage = ref<AdminArtifact>();
+const summaryHeading = ref<HTMLHeadingElement>();
 const error = ref("");
 const busy = ref(false);
-const activeArtifact = ref(null);
+const activeArtifact = ref<AdminArtifact>();
 const reviewFilter = ref("");
-const page = ref(1);
-const total = ref(0);
-const pageSize = ref(25);
-const awaitingReview = ref(0);
-const awaitingPublication = ref(0);
-const runtimeFirmware = ref(null);
-const runtimeResults = ref({});
+const review = computed(() => props.section === "reviews");
+const page = computed(() => data.value?.page ?? 1);
+const total = computed(() => data.value?.total ?? 0);
 const lastPage = computed(() =>
-    Math.max(1, Math.ceil(total.value / pageSize.value)),
+    Math.max(1, Math.ceil(total.value / (data.value?.pageSize ?? 25))),
 );
-const packageRows = items;
-let versionTrigger = null;
-const sourceLabels = {
+let summaryPage = 1;
+let packageTrigger: HTMLElement | undefined;
+let versionTrigger: HTMLElement | undefined;
+const sourceLabels: Record<string, string> = {
     MANUAL: "手动上传",
     BUILD: "平台构建",
     UPSTREAM: "上游发行版",
@@ -40,20 +49,60 @@ const dateFormat = new Intl.DateTimeFormat("zh-CN", {
 });
 
 async function refresh(requestedPage = page.value) {
-    const queue =
-        props.section === "reviews" ? reviewFilter.value || "pending" : "";
-    const data = await getAdminPackagePage(requestedPage, queue);
-    items.value = data.items;
-    page.value = data.page;
-    total.value = data.total;
-    pageSize.value = data.pageSize;
-    awaitingReview.value = data.awaitingReview;
-    awaitingPublication.value = data.awaitingPublication;
-    runtimeFirmware.value = data.runtimeFirmware;
-    runtimeResults.value = data.runtimeResults ?? {};
+    const queue = review.value ? reviewFilter.value || "pending" : "";
+    data.value = await getAdminPackagePage(
+        requestedPage,
+        queue,
+        selectedPackage.value?.package_id,
+    );
 }
 
-async function run(work) {
+function runtimeResult(id: string) {
+    const result = data.value?.runtimeResults[id];
+    return result ? runtimeResultLabels[result] : "待验证";
+}
+
+function artifactSource(item: AdminArtifact) {
+    return (
+        item.sources
+            ?.filter(
+                (source) =>
+                    source !== "MANUAL" || !item.sources?.includes("UPSTREAM"),
+            )
+            .map((source) => sourceLabels[source])
+            .filter(Boolean)
+            .join("、") || "未记录"
+    );
+}
+
+function openVersions(item: AdminArtifact, event: MouseEvent) {
+    packageTrigger =
+        (event.currentTarget as HTMLElement)
+            .closest("tr")
+            ?.querySelector<HTMLElement>(".package-name") ?? undefined;
+    summaryPage = page.value;
+    return run(async () => {
+        selectedPackage.value = item;
+        data.value = undefined;
+        await nextTick();
+        summaryHeading.value?.focus();
+        await refresh(1);
+    });
+}
+
+function backToPackages() {
+    return run(async () => {
+        selectedPackage.value = undefined;
+        data.value = undefined;
+        await refresh(summaryPage);
+        await nextTick();
+        const replacement = packageTrigger?.id
+            ? document.getElementById(packageTrigger.id)
+            : undefined;
+        (replacement ?? summaryHeading.value)?.focus();
+    });
+}
+async function run(work: () => Promise<void>) {
     if (busy.value) return;
     busy.value = true;
     error.value = "";
@@ -81,20 +130,26 @@ function nextPage() {
 onMounted(() =>
     run(async () => {
         await refresh();
-        if (props.initialArtifactId)
-            showHistory(await getAdminArtifact(props.initialArtifactId));
+        if (props.initialArtifactId) {
+            const item = await getAdminArtifact(props.initialArtifactId);
+            if (item) {
+                selectedPackage.value = item;
+                await refresh(1);
+                showHistory(item);
+            }
+        }
     }),
 );
 
-function showHistory(item, event) {
+function showHistory(item: AdminArtifact, event?: MouseEvent) {
     if (!item) throw new Error("找不到此构建关联的安装包。");
     error.value = "";
-    versionTrigger = event?.currentTarget;
+    versionTrigger = event?.currentTarget as HTMLElement | undefined;
     activeArtifact.value = item;
 }
 
 function closeHistory() {
-    activeArtifact.value = null;
+    activeArtifact.value = undefined;
     nextTick(() => versionTrigger?.focus());
 }
 
@@ -102,12 +157,12 @@ function reloadPage() {
     return run(() => refresh());
 }
 
-function openBuild(build) {
+function openBuild(build: import("../api/buildTasks").BuildTask) {
     closeHistory();
     emit("open-build", build);
 }
 
-function restoreDraft(item) {
+function restoreDraft(item: AdminArtifact) {
     return run(async () => {
         await request(
             "/api/admin/packages/" + encodeURIComponent(item.id) + "/restore",
@@ -117,7 +172,7 @@ function restoreDraft(item) {
     });
 }
 
-function purgeArchived(item) {
+function purgeArchived(item: AdminArtifact) {
     if (
         !window.confirm(
             `永久清理 ${item.display_name} ${item.version} 的安装包文件？仅超过恢复期的归档可以清理。`,
@@ -133,7 +188,7 @@ function purgeArchived(item) {
     });
 }
 
-function changePublication(id, action) {
+function changePublication(id: string, action: string) {
     return run(async () => {
         await request(
             "/api/admin/packages/" + encodeURIComponent(id) + "/" + action,
@@ -145,29 +200,45 @@ function changePublication(id, action) {
     });
 }
 
-function publish(item) {
+function publish(item: AdminArtifact) {
     return changePublication(item.id, "publish");
 }
 
-function withdraw(item) {
+function withdraw(item: AdminArtifact) {
     return changePublication(item.id, "withdraw");
 }
 
-function unlist(item) {
+function unlist(item: AdminArtifact) {
     return changePublication(item.id, "unlist");
 }
 </script>
 
 <template>
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
-    <section class="card">
-        <div class="section-head">
-            <h2>
-                {{ section === "reviews" ? "待处理版本" : "安装包" }}
-            </h2>
-            <span>{{ total }} 个版本</span>
+    <section class="card" :aria-busy="busy">
+        <div class="section-head package-heading">
+            <div>
+                <button
+                    v-if="selectedPackage"
+                    type="button"
+                    class="secondary back"
+                    :disabled="busy"
+                    @click="backToPackages"
+                >
+                    {{ review ? "返回待处理套件" : "返回安装包列表" }}
+                </button>
+                <h2 ref="summaryHeading" tabindex="-1">
+                    {{
+                        selectedPackage?.display_name ??
+                        (review ? "待处理套件" : "安装包")
+                    }}
+                </h2>
+            </div>
+            <span v-if="data"
+                >{{ total }} {{ selectedPackage ? "个安装包" : "个套件" }}</span
+            >
         </div>
-        <label v-if="section === 'reviews'" class="package-review-filter">
+
+        <label v-if="review" class="package-review-filter">
             审批状态
             <select
                 v-model="reviewFilter"
@@ -175,86 +246,106 @@ function unlist(item) {
                 @change="filterChanged"
             >
                 <option value="">全部待处理</option>
-                <option value="review">待审核（{{ awaitingReview }}）</option>
+                <option value="review">
+                    待审核（{{ data?.awaitingReview ?? 0 }}）
+                </option>
                 <option value="publish">
-                    待发布（{{ awaitingPublication }}）
+                    待发布（{{ data?.awaitingPublication ?? 0 }}）
                 </option>
             </select>
         </label>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="busy && !packageRows.length" role="status">正在读取安装包…</p>
         <p v-else-if="!packageRows.length && !error" class="empty">
-            {{
-                section === "reviews"
-                    ? "没有符合条件的待处理版本。"
-                    : "还没有安装包，上传第一个 SPK 开始管理。"
-            }}
+            {{ review ? "没有符合条件的待处理版本。" : "还没有安装包。" }}
         </p>
+
         <div v-if="packageRows.length" class="package-table-container">
-            <table class="package-table">
+            <table class="package-table package-overview">
                 <thead>
                     <tr>
-                        <th scope="col">套件</th>
-                        <th scope="col">版本</th>
-                        <th scope="col">来源</th>
-                        <th scope="col">作者 / 维护者</th>
-                        <th scope="col">描述</th>
-                        <th scope="col">入库时间</th>
-                        <th scope="col">架构</th>
-                        <th scope="col">状态</th>
-                        <th v-if="section === 'reviews'" scope="col">
+                        <th scope="col">
+                            {{ selectedPackage ? "版本" : "套件" }}
+                        </th>
+                        <th scope="col">
+                            {{
+                                selectedPackage
+                                    ? "架构"
+                                    : review
+                                      ? "最新待处理版本"
+                                      : "最新版本"
+                            }}
+                        </th>
+                        <th v-if="selectedPackage" scope="col">来源</th>
+                        <th v-else scope="col">
+                            {{ review ? "待处理版本数" : "版本数" }}
+                        </th>
+                        <th scope="col">
+                            {{ selectedPackage ? "状态" : "该版本状态" }}
+                        </th>
+                        <th v-if="review && selectedPackage" scope="col">
                             DS920+ 实机
-                            <small v-if="runtimeFirmware"
-                                >DSM {{ runtimeFirmware }}</small
+                            <small v-if="data?.runtimeFirmware"
+                                >DSM {{ data.runtimeFirmware }}</small
                             >
                         </th>
+                        <th scope="col">入库时间</th>
                         <th scope="col">操作</th>
                     </tr>
                 </thead>
                 <tbody>
                     <tr v-for="item in packageRows" :key="item.id">
-                        <td data-label="套件">
-                            <strong>{{ item.display_name }}</strong><small
-                                v-if="
-                                    item.package_id !== item.display_name ||
-                                    item.category
-                                "
-                                >{{
-                                    [
-                                        item.package_id !== item.display_name
-                                            ? item.package_id
-                                            : "",
-                                        item.category,
-                                    ]
-                                        .filter(Boolean)
-                                        .join(" · ")
-                                }}</small
-                            >
+                        <td :data-label="selectedPackage ? '版本' : '套件'">
+                            <strong v-if="selectedPackage">{{
+                                item.version
+                            }}</strong>
+                            <template v-else>
+                                <button
+                                    :id="'package-' + item.package_id"
+                                    type="button"
+                                    class="package-name secondary"
+                                    :disabled="busy"
+                                    @click="openVersions(item, $event)"
+                                >
+                                    {{ item.display_name }}
+                                </button>
+                                <small v-if="item.maintainer">{{
+                                    item.maintainer
+                                }}</small>
+                            </template>
                         </td>
-                        <td data-label="版本">
-                            {{ item.version }}
-                        </td>
-                        <td data-label="来源">
+                        <td
+                            v-if="selectedPackage"
+                            data-label="架构"
+                            :title="item.arch"
+                        >
                             {{
-                                item.sources
-                                    ?.map((source) => sourceLabels[source])
-                                    .join("、") || "未记录"
+                                architectureSummary(
+                                    packageArchitectures(item.arch),
+                                )
                             }}
                         </td>
-                        <td data-label="作者／维护者">
-                            {{ item.maintainer || "未声明" }}
+                        <td
+                            v-else
+                            :data-label="review ? '最新待处理版本' : '最新版本'"
+                        >
+                            {{ item.version }}
                         </td>
-                        <td data-label="描述" class="package-description">
-                            {{ item.description || "未提供描述" }}
+                        <td
+                            v-if="selectedPackage"
+                            data-label="来源"
+                            :title="
+                                item.sources?.includes('UPSTREAM') &&
+                                item.sources?.includes('MANUAL')
+                                    ? '发行附件已校验，文件通过上传入口入库'
+                                    : undefined
+                            "
+                        >
+                            {{ artifactSource(item) }}
                         </td>
-                        <td data-label="入库时间">
-                            <time
-                                v-if="item.created_at"
-                                :datetime="item.created_at"
-                                >{{
-                                    dateFormat.format(new Date(item.created_at))
-                                }}</time><span v-else>未记录</span>
+                        <td v-else data-label="版本数">
+                            {{ data?.versionCounts[item.package_id] }}
                         </td>
-                        <td data-label="架构">{{ item.arch }}</td>
                         <td data-label="状态">
                             <span
                                 class="package-status"
@@ -266,16 +357,41 @@ function unlist(item) {
                             >
                         </td>
                         <td
-                            v-if="section === 'reviews'"
+                            v-if="review && selectedPackage"
                             data-label="DS920+ 实机"
                         >
-                            {{
-                                runtimeResultLabels[runtimeResults[item.id]] ??
-                                "待验证"
-                            }}
+                            {{ runtimeResult(item.id) }}
+                        </td>
+                        <td data-label="入库时间">
+                            <time
+                                v-if="item.created_at"
+                                :datetime="item.created_at"
+                            >
+                                {{
+                                    dateFormat.format(new Date(item.created_at))
+                                }}
+                            </time>
+                            <span v-else>未记录</span>
                         </td>
                         <td data-label="操作">
-                            <div class="row-actions">
+                            <button
+                                v-if="!selectedPackage"
+                                type="button"
+                                class="secondary"
+                                :disabled="busy"
+                                @click="openVersions(item, $event)"
+                            >
+                                查看版本
+                            </button>
+                            <div v-else class="row-actions version-actions">
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="busy"
+                                    @click="showHistory(item, $event)"
+                                >
+                                    版本详情
+                                </button>
                                 <button
                                     v-if="item.state === 'ARCHIVED'"
                                     type="button"
@@ -286,44 +402,49 @@ function unlist(item) {
                                     恢复草稿
                                 </button>
                                 <button
-                                    v-else-if="
+                                    v-if="
                                         item.state === 'APPROVED' ||
                                         item.state === 'UNLISTED'
                                     "
-                                    @click="publish(item)"
+                                    type="button"
                                     :disabled="
                                         busy || item.public_release_blocked
                                     "
+                                    @click="publish(item)"
                                 >
-                                    发布</button
-                                ><button
-                                    v-else-if="item.state === 'PUBLISHED'"
-                                    @click="withdraw(item)"
-                                    :disabled="busy"
-                                    class="secondary"
-                                >
-                                    撤回</button
-                                ><a
-                                    v-if="item.state === 'PUBLISHED'"
-                                    :href="
-                                        item.public_release_blocked
-                                            ? '/api/admin/packages/' +
-                                              item.id +
-                                              '/runtime-checks/file'
-                                            : '/downloads/' + item.id + '.spk'
-                                    "
-                                    class="button-link secondary"
-                                    >下载</a
-                                >
-                                <button
-                                    v-if="item.state === 'PUBLISHED'"
-                                    type="button"
-                                    class="secondary"
-                                    :disabled="busy"
-                                    @click="unlist(item)"
-                                >
-                                    下架
+                                    发布
                                 </button>
+                                <template v-if="item.state === 'PUBLISHED'">
+                                    <a
+                                        class="button-link secondary"
+                                        :href="
+                                            item.public_release_blocked
+                                                ? '/api/admin/packages/' +
+                                                  item.id +
+                                                  '/runtime-checks/file'
+                                                : '/downloads/' +
+                                                  item.id +
+                                                  '.spk'
+                                        "
+                                        >下载</a
+                                    >
+                                    <button
+                                        type="button"
+                                        class="secondary"
+                                        :disabled="busy"
+                                        @click="unlist(item)"
+                                    >
+                                        下架
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="secondary"
+                                        :disabled="busy"
+                                        @click="withdraw(item)"
+                                    >
+                                        撤回
+                                    </button>
+                                </template>
                                 <button
                                     v-if="
                                         item.state === 'ARCHIVED' ||
@@ -335,14 +456,6 @@ function unlist(item) {
                                     @click="purgeArchived(item)"
                                 >
                                     清理文件
-                                </button>
-                                <button
-                                    type="button"
-                                    class="secondary history-button"
-                                    :disabled="busy"
-                                    @click="showHistory(item, $event)"
-                                >
-                                    版本详情
                                 </button>
                             </div>
                         </td>
@@ -384,6 +497,57 @@ function unlist(item) {
 </template>
 
 <style scoped>
+.package-heading {
+    align-items: center;
+}
+.package-heading h2 {
+    margin: 0;
+}
+.back {
+    margin-bottom: 10px;
+}
+.package-heading {
+    margin-bottom: 16px;
+}
+.package-overview {
+    table-layout: auto;
+}
+.package-overview th {
+    width: auto;
+    white-space: nowrap;
+}
+.package-overview th:first-child {
+    min-width: 8rem;
+}
+.package-overview th:nth-child(2) {
+    min-width: 8rem;
+}
+.package-overview th:last-child {
+    width: 1%;
+}
+.package-overview .version-actions {
+    display: inline-flex;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+}
+@container (max-width: 980px) {
+    .package-overview .version-actions {
+        display: flex;
+        width: 100%;
+        overflow-x: auto;
+        padding-bottom: 3px;
+    }
+}
+.package-name {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--admin-link, #0e716a);
+    text-align: left;
+}
+.package-name:hover {
+    text-decoration: underline;
+}
 .package-pagination {
     justify-content: flex-end;
     margin-top: 12px;

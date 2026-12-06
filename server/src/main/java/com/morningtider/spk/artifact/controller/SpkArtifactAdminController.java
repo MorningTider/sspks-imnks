@@ -165,8 +165,10 @@ public class SpkArtifactAdminController {
     @GetMapping("/page")
     public Result<SpkArtifactPageVo> page(@RequestParam(defaultValue = "1") int page,
         @RequestParam(defaultValue = "25") int pageSize,
-        @RequestParam(defaultValue = "") String queue) {
-        return ResultUtils.success(SpkArtifactPageVo.from(packages.pageForAdmin(page, pageSize, queue)));
+        @RequestParam(defaultValue = "") String queue,
+        @RequestParam(defaultValue = "false") boolean grouped,
+        @RequestParam(required = false) String packageId) {
+        return ResultUtils.success(SpkArtifactPageVo.from(packages.pageForAdmin(page, pageSize, queue, grouped, packageId)));
     }
 
     /** 读取指定套件的版本历史。 */

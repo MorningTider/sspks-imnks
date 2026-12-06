@@ -10,6 +10,7 @@ import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.service.BuildPipelineService;
+import com.morningtider.spk.build.service.BuildScriptSyntaxService;
 import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectCredentialMapper;
@@ -61,6 +62,9 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
 
     @Resource
     private UpstreamProjectCredentialMapper projectCredentials;
+
+    @Resource
+    private BuildScriptSyntaxService syntax;
 
     @Value("${platform.publisher-name}")
     private String publisherName;
@@ -287,6 +291,8 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                 !stage.inputSteps().isEmpty()) {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
             }
+            syntax.requireValid("python".equals(stage.executor()) ? "python" : "shell",
+                stage.command());
         }
     }
 
@@ -312,6 +318,12 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             }
             if (!validStepCommand(step)) {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+            }
+            if (PIPELINE_SCRIPT_EXECUTORS.contains(step.executor())) {
+                syntax.requireValid("python-script".equals(step.executor())
+                        ? "python"
+                        : "shell",
+                    step.command());
             }
             if (!TEST_EXECUTOR.equals(step.executor())) {
                 outputs.put(step.stepKey(), step);
@@ -407,7 +419,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             !Ds920Compatibility.supportedMinimum(info.getOrDefault("os_min_ver", ""))) {
             throw new BuildException(BuildErrorCode.BUILD_DSM_INFO_REQUIRED);
         }
-        BuildPackageInfo.requireAcceptanceTarget(info);
+        BuildPackageInfo.requireConfiguredTarget(info);
         BuildPackageInfo.validateDsmPresentation(info);
         if (!serviceScript.startsWith("#!/") || serviceScript.indexOf('\r') >= 0) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);

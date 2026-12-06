@@ -7,6 +7,7 @@ import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
+import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
@@ -16,6 +17,10 @@ import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildProgressDto;
+import com.morningtider.spk.build.dto.BuildScriptDto;
+import com.morningtider.spk.build.dto.BuildScriptFilesDto.Content;
+import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
+import com.morningtider.spk.build.dto.BuildScriptValuesDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
 import com.morningtider.spk.build.entity.BuildTaskDo;
@@ -23,6 +28,8 @@ import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
+import com.morningtider.spk.build.service.BuildScriptFileService;
+import com.morningtider.spk.build.service.BuildScriptValuesService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.BuildAttemptLogCodec;
 import com.morningtider.spk.build.support.BuildPackageInfo;
@@ -78,6 +85,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     private BuildTaskMapper buildTaskMapper;
 
     @Resource
+    private BuildScriptFileService scriptFiles;
+
+    @Resource
+    private BuildScriptValuesService scriptValues;
+
+    @Resource
     private TransactionTemplate transactionTemplate;
 
     @Resource
@@ -124,7 +137,13 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             pipelineRevisionId,
             packageVersion,
             version,
-            false);
+            false,
+            null,
+            null,
+            null,
+            false,
+            List.of(),
+            null);
     }
 
     @Override
@@ -139,7 +158,42 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             pipelineRevisionId,
             packageVersion,
             null,
-            true);
+            true,
+            null,
+            null,
+            null,
+            false,
+            List.of(),
+            null);
+    }
+
+    @Override
+    @Transactional
+    public BuildTaskDto enqueueWorkflow(String projectId,
+        UpstreamCheckDto checked,
+        String pipelineRevisionId,
+        String version,
+        BuildScriptDto script,
+        String executionKey,
+        boolean output,
+        List<Source> inputs,
+        BuildScriptValuesDto values) {
+        if (script != null) {
+            script.validate();
+        }
+        return enqueue(projectId,
+            checked.candidate().commitSha(),
+            script == null ? null : script.image(),
+            pipelineRevisionId,
+            version,
+            null,
+            false,
+            checked,
+            script == null ? null : script.forWorker(),
+            executionKey,
+            output,
+            inputs,
+            values);
     }
 
     private BuildTaskDto enqueue(String projectId,
@@ -148,7 +202,13 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String pipelineRevisionId,
         String packageVersion,
         String applicationVersion,
-        boolean automatic) {
+        boolean automatic,
+        UpstreamCheckDto checked,
+        BuildScriptDto script,
+        String executionKey,
+        boolean output,
+        List<Source> inputs,
+        BuildScriptValuesDto values) {
         if (packageVersion != null &&
             (packageVersion.length() > 64 ||
                 !packageVersion.matches("[0-9]+(?:[._-][0-9]+)+"))) {
@@ -161,7 +221,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             if (revision == null || revision.approvedBy() == null) {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
             }
-            BuildPackageInfo.requireAcceptanceTarget(BuildPackageInfo.inspect(revision.packageInfo()));
+            BuildPackageInfo.requireConfiguredTarget(BuildPackageInfo.inspect(revision.packageInfo()));
             if ("compose".equals(revision.template()) &&
                 !"CONTAINER_ALLOWED".equals(projects.deploymentPolicy(projectId))) {
                 throw new BuildException(BuildErrorCode.BUILD_COMPOSE_CONFIGURATION_REQUIRED);
@@ -177,11 +237,23 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             !IMAGE.matcher(image).matches()) {
             throw new BuildException(BuildErrorCode.BUILD_INPUT);
         }
-        UpstreamCheckDto check = upstreamProjectService.latestCheck(projectId);
-        if (check == null || !commitSha.equals(check.candidate().commitSha())) {
+        UpstreamCheckDto check =
+            checked == null
+                ? upstreamProjectService.latestCheck(projectId)
+                : checked;
+        if (check == null ||
+            check.repository() == null ||
+            !commitSha.equals(check.candidate().commitSha())) {
             throw new BuildException(BuildErrorCode.BUILD_CANDIDATE_CHANGED);
         }
         UpstreamCandidateDto candidate = check.candidate();
+        boolean workspace = UpstreamCandidateDto.WORKSPACE.equals(candidate.source());
+        if (workspace &&
+            (script == null ||
+                !check.repository().isEmpty() ||
+                !UpstreamCandidateDto.EMPTY_WORKSPACE.equals(commitSha))) {
+            throw new BuildException(BuildErrorCode.BUILD_INPUT);
+        }
         String identity = String.join("\n",
             projectId,
             check.repository(),
@@ -201,6 +273,15 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (check.credentialId() != null) {
             identity += "\ncredential:" + check.credentialId();
         }
+        if (script != null) {
+            identity +=
+                "\nscript\n" +
+                executionKey +
+                "\n" +
+                script.workDirectory() +
+                "\n" +
+                script.command();
+        }
         BuildTaskDo task = new BuildTaskDo();
         task.setId(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
         task.setProjectId(projectId);
@@ -214,8 +295,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         task.setPackageVersion(packageVersion);
         task.setAutomaticTask(automatic);
         task.setGitCredentialId(check.credentialId());
-        task.setHttpsGitRequired(check.credentialId() != null ||
-                !check.repository().matches("https://github[.]com/[^/]+/[^/]+"));
+        task.setHttpsGitRequired(!workspace &&
+                (check.credentialId() != null ||
+                    !check
+                        .repository()
+                        .matches("https://github[.]com/[^/]+/[^/]+")));
         Instant now = Instant.now();
         task.setQueuedAt(now.toString());
         if (revision != null || packageVersion != null) {
@@ -225,6 +309,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             }
             requireAvailableVersion(projectId,
                 effectiveVersion(packageVersion, revision),
+                architecture(revision),
                 task.getId(),
                 now);
         }
@@ -236,6 +321,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 throw exception;
             }
             return existingTask(existing, applicationVersion);
+        }
+        if (script != null) {
+            buildTaskMapper.saveScript(task.getId(), script);
+            scriptFiles.configure(task.getId(), output, inputs);
+            scriptValues.configure(task.getId(), values);
         }
         if (applicationVersion != null) {
             buildTaskMapper.saveApplicationVersion(task.getId(),
@@ -325,6 +415,78 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         boolean heartbeat,
         boolean composePipeline,
         String worker) {
+        return claim(platformPipeline,
+            spkVersionOverride,
+            pipelineSchemaVersion,
+            upgradeHooks,
+            httpsGit,
+            heartbeat,
+            composePipeline,
+            false,
+            worker);
+    }
+
+    @Override
+    @Transactional
+    public BuildClaimDto claim(boolean platformPipeline,
+        boolean spkVersionOverride,
+        int pipelineSchemaVersion,
+        boolean upgradeHooks,
+        boolean httpsGit,
+        boolean heartbeat,
+        boolean composePipeline,
+        boolean scriptTasks,
+        String worker) {
+        return claim(platformPipeline,
+            spkVersionOverride,
+            pipelineSchemaVersion,
+            upgradeHooks,
+            httpsGit,
+            heartbeat,
+            composePipeline,
+            scriptTasks,
+            false,
+            worker);
+    }
+
+    @Override
+    @Transactional
+    public BuildClaimDto claim(boolean platformPipeline,
+        boolean spkVersionOverride,
+        int pipelineSchemaVersion,
+        boolean upgradeHooks,
+        boolean httpsGit,
+        boolean heartbeat,
+        boolean composePipeline,
+        boolean scriptTasks,
+        boolean scriptFileTransfers,
+        String worker) {
+        return claim(platformPipeline,
+            spkVersionOverride,
+            pipelineSchemaVersion,
+            upgradeHooks,
+            httpsGit,
+            heartbeat,
+            composePipeline,
+            scriptTasks,
+            scriptFileTransfers,
+            false,
+            worker);
+    }
+
+    @Override
+    @Transactional
+    public BuildClaimDto claim(boolean platformPipeline,
+        boolean spkVersionOverride,
+        int pipelineSchemaVersion,
+        boolean upgradeHooks,
+        boolean httpsGit,
+        boolean heartbeat,
+        boolean composePipeline,
+        boolean scriptTasks,
+        boolean scriptFileTransfers,
+        boolean scriptValueTransfers,
+        String worker) {
         long now = Instant.now().toEpochMilli();
         buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getState, "RUNNING")
@@ -339,7 +501,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             pipelineSchemaVersion,
             upgradeHooks,
             httpsGit,
-            composePipeline);
+            composePipeline,
+            scriptTasks,
+            scriptFileTransfers,
+            scriptValueTransfers);
         if (task == null) {
             return null;
         }
@@ -372,7 +537,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                       pipelineMapper.findStages(pipeline.id())),
             pipeline == null ? null : task.getPackageVersion(),
             pipeline == null ? null : pipeline.packageIcon(),
-            requiresNativePackage(task.getProjectId(), pipeline));
+            requiresNativePackage(task.getProjectId(), pipeline),
+            buildTaskMapper.script(task.getId()),
+            scriptFiles.configuration(task.getId()),
+            scriptValues.configuration(task.getId()));
     }
 
     @Override
@@ -440,6 +608,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             task.getLeaseUntil() <= Instant.now().toEpochMilli()) {
             throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
         }
+        if (UpstreamCandidateDto.WORKSPACE.equals(task.getSource())) {
+            return null;
+        }
         String credential = task.getGitCredentialId();
         if (credential != null ||
             !task.getRepository().startsWith("https://github.com/")) {
@@ -463,13 +634,67 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         MultipartFile buildLog,
         MultipartFile archiveLog,
         MultipartFile file) throws Exception {
+        return finish(id,
+            leaseId,
+            recipeSha256,
+            failureStage,
+            phaseTrace,
+            actualImageId,
+            actualImagePlatform,
+            buildLog,
+            archiveLog,
+            file,
+            false);
+    }
+
+    @Override
+    public BuildTaskDto finish(String id,
+        String leaseId,
+        String recipeSha256,
+        String failureStage,
+        List<String> phaseTrace,
+        String actualImageId,
+        String actualImagePlatform,
+        MultipartFile buildLog,
+        MultipartFile archiveLog,
+        MultipartFile file,
+        boolean scriptSucceeded) throws Exception {
+        return finish(id,
+            leaseId,
+            recipeSha256,
+            failureStage,
+            phaseTrace,
+            actualImageId,
+            actualImagePlatform,
+            buildLog,
+            archiveLog,
+            file,
+            scriptSucceeded,
+            null);
+    }
+
+    @Override
+    public BuildTaskDto finish(String id,
+        String leaseId,
+        String recipeSha256,
+        String failureStage,
+        List<String> phaseTrace,
+        String actualImageId,
+        String actualImagePlatform,
+        MultipartFile buildLog,
+        MultipartFile archiveLog,
+        MultipartFile file,
+        boolean scriptSucceeded,
+        MultipartFile valuesOutput) throws Exception {
         BuildTaskDo task = buildTaskMapper.findSnapshot(id);
         if (leaseId == null ||
             task == null ||
             !leaseId.equals(task.getLeaseId())) {
             throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
         }
-        if (file == null && "CANCELLING".equals(task.getState())) {
+        if (file == null &&
+            valuesOutput == null &&
+            "CANCELLING".equals(task.getState())) {
             String archive = logCodec.encodeArchive(archiveLog);
             return transactionTemplate.execute(status -> {
                 int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
@@ -510,13 +735,26 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
         }
 
+        boolean scriptTask = buildTaskMapper.script(id) != null;
+        if ((scriptSucceeded && (!scriptTask || failureStage != null)) ||
+            (!scriptTask && valuesOutput != null)) {
+            throw invalidTrace();
+        }
+        Content scriptOutput = scriptTask
+            ? scriptFiles.prepare(id, scriptSucceeded, file)
+            : null;
+        String structured = scriptTask
+            ? scriptValues.prepare(id, scriptSucceeded, valuesOutput)
+            : null;
         if (recipeSha256 != null &&
-            (file == null || !recipeSha256.matches("[a-f0-9]{64}"))) {
+            (scriptTask ||
+                file == null ||
+                !recipeSha256.matches("[a-f0-9]{64}"))) {
             throw new BuildException(BuildErrorCode.BUILD_RECIPE_DIGEST_INVALID);
         }
         if (failureStage != null &&
             (file != null ||
-                !failureStage.matches("fetch-source|prepare-icon|custom-stage-(?:[1-9]|1[0-2])|check-image|build-spk|assemble-spk|validate-spk|read-recipe-digest|upload-spk"))) {
+                !failureStage.matches("fetch-source|prepare-workspace|prepare-icon|custom-stage-(?:[1-9]|1[0-2])|check-image|build-spk|assemble-spk|validate-spk|read-recipe-digest|upload-spk|report-script"))) {
             throw new BuildException(BuildErrorCode.BUILD_FAILURE_STAGE_INVALID);
         }
         if ((actualImageId != null &&
@@ -532,13 +770,17 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         List<BuildAttemptPhaseDto> phases = parsePhases(phaseTrace,
             failureStage,
-            file != null);
+            file != null || scriptSucceeded,
+            scriptSucceeded);
+        if (scriptSucceeded && phases.isEmpty()) {
+            throw invalidTrace();
+        }
         String output = logCodec.encode(buildLog, phases);
         String archive = logCodec.encodeArchive(archiveLog);
         if (archive != null && phases.isEmpty()) {
             throw new BuildException(BuildErrorCode.BUILD_PHASE_TRACE_INVALID);
         }
-        try (PreparedSpk prepared = file == null
+        try (PreparedSpk prepared = scriptTask || file == null
                 ? null
                 : packageStore.prepare(file, effectiveVersion(task))) {
             if (prepared != null) {
@@ -576,7 +818,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                         .gt(BuildTaskDo::getLeaseUntil,
                             Instant.now().toEpochMilli())
                         .set(BuildTaskDo::getState,
-                            prepared == null ? "FAILED" : "SUCCEEDED")
+                            prepared != null || scriptSucceeded
+                                ? "SUCCEEDED"
+                                : "FAILED")
                         .set(recipeSha256 != null,
                             BuildTaskDo::getRecipeSha256,
                             recipeSha256));
@@ -589,6 +833,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                     }
                     throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
                 }
+                scriptFiles.saveOutput(id, scriptOutput);
+                scriptValues.saveOutputs(id, structured);
                 if (prepared != null) {
                     SpkArtifactDto artifact = packageStore.storePrepared(prepared);
                     buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
@@ -650,7 +896,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     private List<BuildAttemptPhaseDto> parsePhases(List<String> trace,
         String failureStage,
-        boolean success) {
+        boolean success,
+        boolean script) {
         if (trace == null || trace.isEmpty()) {
             return List.of();
         }
@@ -691,7 +938,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             previous = rank;
             elapsed = millis;
         }
-        if ((success && previous != BUILD_PHASES.size() - 1) ||
+        if ((success &&
+                !(script ? "report-script" : "upload-spk").equals(parsed.getLast().stage())) ||
             (failureStage != null &&
                 !failureStage.equals(parsed.getLast().stage())) ||
             (endElapsed >= 0 && endElapsed < elapsed)) {
@@ -711,7 +959,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     }
 
     private static List<String> buildPhases() {
-        List<String> phases = new ArrayList<>(List.of("claimed", "fetch-source", "prepare-icon"));
+        List<String> phases = new ArrayList<>(List.of("claimed",
+                "fetch-source",
+                "prepare-workspace",
+                "prepare-icon"));
         for (int index = 1; index <= BuildPipelineDto.MAX_STEPS; index++) {
             phases.add(STEP_PREFIX + index);
         }
@@ -720,7 +971,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 "assemble-spk",
                 "validate-spk",
                 "read-recipe-digest",
-                "upload-spk"));
+                "upload-spk",
+                "report-script"));
         return List.copyOf(phases);
     }
 
@@ -734,6 +986,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         requireAvailableVersion(current.getProjectId(),
             effectiveVersion(current),
+            architecture(revision(current)),
             id,
             now);
         int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
@@ -769,14 +1022,17 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     private void requireAvailableVersion(String projectId,
         String version,
+        String arch,
         String id,
         Instant now) {
         if (version != null &&
             buildTaskMapper
                 .findActiveProjectTasks(projectId, id, now.toEpochMilli())
                 .stream()
-                .map(this::effectiveVersion)
-                .anyMatch(version::equals)) {
+                .anyMatch(task ->
+                        version.equals(effectiveVersion(task)) &&
+                        SpkArchitecture.overlaps(arch,
+                            architecture(revision(task))))) {
             throw new BuildException(BuildErrorCode.BUILD_PACKAGE_VERSION_BUSY);
         }
     }
@@ -786,6 +1042,19 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         return revision == null
             ? !"CONTAINER_ALLOWED".equals(projects.deploymentPolicy(projectId))
             : !"compose".equals(revision.template());
+    }
+
+    private BuildPipelineDo revision(BuildTaskDo task) {
+        return task.getPipelineRevisionId() == null
+            ? null
+            : pipelineMapper.findRevision(task.getProjectId(),
+                  task.getPipelineRevisionId());
+    }
+
+    private String architecture(BuildPipelineDo revision) {
+        return revision == null
+            ? null
+            : BuildPackageInfo.inspect(revision.packageInfo()).get("arch");
     }
 
     private String effectiveVersion(BuildTaskDo task) {

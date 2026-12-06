@@ -40,6 +40,21 @@ public interface BuildExecutor {
             return false;
         }
 
+        /** Worker 是否支持执行独立脚本。 */
+        public default boolean scriptTasks() {
+            return false;
+        }
+
+        /** Worker 是否支持脚本节点之间传递文件。 */
+        public default boolean scriptFileTransfers() {
+            return false;
+        }
+
+        /** Worker 是否支持在脚本节点间传递结构化值。 */
+        public default boolean scriptValueTransfers() {
+            return false;
+        }
+
         /**
          * 读取本次执行已进入的最新阶段。
          *
@@ -94,5 +109,28 @@ public interface BuildExecutor {
         String actualImagePlatform,
         MultipartFile log,
         MultipartFile archive,
-        MultipartFile artifact) {}
+        MultipartFile artifact,
+        boolean scriptSucceeded,
+        MultipartFile valuesOutput) {
+        public Result(String recipeSha256,
+            String failureStage,
+            List<String> phaseTrace,
+            String actualImageId,
+            String actualImagePlatform,
+            MultipartFile log,
+            MultipartFile archive,
+            MultipartFile artifact,
+            boolean scriptSucceeded) {
+            this(recipeSha256,
+                failureStage,
+                phaseTrace,
+                actualImageId,
+                actualImagePlatform,
+                log,
+                archive,
+                artifact,
+                scriptSucceeded,
+                null);
+        }
+    }
 }
