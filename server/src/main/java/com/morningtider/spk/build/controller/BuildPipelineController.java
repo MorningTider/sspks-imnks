@@ -43,7 +43,7 @@ public class BuildPipelineController {
             request.artifactPath(), request.packageInfo(), request.serviceScript(), null, request.preUpgrade(), request.postUpgrade(), request.packageStep(), request.schemaVersion(),
             request.stages() == null ? List.of() : request.stages().stream().map(stage -> stage == null ? null :
                 new BuildPipelineStageDto(stage.name(), stage.image(), stage.workDirectory(), stage.command(),
-                    stage.artifactPath(), stage.executor(), stage.stepKey(), stage.inputSteps(), stage.dependencyArchiveSha256())).toList(), null, null);
+                    stage.artifactPath(), stage.executor(), stage.stepKey(), stage.inputSteps(), stage.dependencyArchiveSha256(), stage.dependencyInput())).toList(), null, null);
         return ResultUtils.success(BuildPipelineVo.from(pipelineService.create(projectId, draft)));
     }
 

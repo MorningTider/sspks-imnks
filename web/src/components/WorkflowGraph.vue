@@ -208,6 +208,10 @@ const diagram = computed(() => {
         node.step.after.flatMap((id) => {
             const from = byId.get(id);
             if (!from) return [];
+            const inputNames =
+                node.step.values?.inputs
+                    .filter((port) => port.binding?.stepId === id)
+                    .map((port) => port.name) ?? [];
             const condition = node.step.conditions?.[id];
             const conditionLabel =
                 condition === "FAILED"
@@ -234,7 +238,11 @@ const diagram = computed(() => {
                         nodeTitle(from.step) +
                         " → " +
                         nodeTitle(node.step) +
-                        (conditionLabel ? " · " + conditionLabel : ""),
+                        (conditionLabel ? " · " + conditionLabel : "") +
+                        (inputNames.length
+                            ? " · 输入 " + inputNames.join("、")
+                            : ""),
+                    inputNames,
                     conditionLabel,
                     condition,
                     midpoint: {
@@ -679,8 +687,11 @@ function canvasKey(event: KeyboardEvent) {
                                 line.condition === 'FAILED' ||
                                 line.condition === 'FALSE',
                             success: line.condition === 'TRUE',
+                            'has-data': line.inputNames.length > 0,
                         }"
-                    />
+                    >
+                        <title>{{ line.label }}</title>
+                    </path>
                     <g
                         v-for="line in diagram.paths.filter(
                             (item) => item.conditionLabel,
@@ -717,7 +728,9 @@ function canvasKey(event: KeyboardEvent) {
                             @click.stop="selectEdge(line)"
                             @keydown.enter.prevent="selectEdge(line)"
                             @keydown.space.prevent="selectEdge(line)"
-                        />
+                        >
+                            <title>{{ line.label }}</title>
+                        </path>
                     </template>
                     <path
                         v-if="diagram.pendingWire"
@@ -939,6 +952,12 @@ function canvasKey(event: KeyboardEvent) {
     fill: none;
     stroke: currentColor;
     stroke-width: 2px;
+}
+.edge.has-data {
+    stroke-width: 3.5px;
+}
+.edge.has-data:not(.failure):not(.success) {
+    stroke: #4070a0;
 }
 .edge.success {
     stroke: #168374;

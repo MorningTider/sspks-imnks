@@ -289,35 +289,7 @@ public class HttpsGitVersionLookup {
         try {
             Path directory = Files.createTempDirectory("sspks-git-analysis-");
             try {
-                requireSuccess(runGit(directory,
-                        null,
-                        "init",
-                        "--bare",
-                        "--quiet",
-                        "--template="));
-                requireSuccess(runGit(directory,
-                        null,
-                        "remote",
-                        "add",
-                        "analysis",
-                        repository));
-                requireSuccess(runGit(directory,
-                        access,
-                        "fetch",
-                        "--quiet",
-                        "--depth=1",
-                        "--filter=blob:none",
-                        "--no-tags",
-                        "--no-recurse-submodules",
-                        "--",
-                        "analysis",
-                        commit));
-                requireSuccess(runGit(directory,
-                        null,
-                        "merge-base",
-                        "--is-ancestor",
-                        commit,
-                        "FETCH_HEAD"));
+                fetchFixedCommit(directory, repository, commit, access);
                 List<String> arguments = new ArrayList<>(List.of("ls-tree", "--full-tree", "-z", commit, "--"));
                 arguments.addAll(BUILD_FILES);
                 Path output = directory.resolve("build-files");
@@ -415,6 +387,106 @@ public class HttpsGitVersionLookup {
             name.length() <= 512 &&
             BUILD_PATH.matcher(name).matches() &&
             TEMPLATE_FILES.contains(name.substring(separator + 1)));
+    }
+
+    /**
+     * 从固定 Git 提交读取普通文件，不检出或执行项目源码。
+     *
+     * @param repository 仓库地址
+     * @param commit 完整的提交 SHA
+     * @param name 源码内的相对路径
+     * @param access 可选的 Git 凭证
+     * @return 文件原始字节
+     */
+    public byte[] sourceFile(String repository,
+        String commit,
+        String name,
+        GitRepositoryAccessDto access) {
+        validate(repository, "BRANCH", "source-file");
+        if (commit == null ||
+            !commit.matches("[a-f0-9]{40}") ||
+            name == null ||
+            name.length() > 512 ||
+            !name.matches("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*") ||
+            Arrays.stream(name.split("/")).anyMatch(part -> ".".equals(part) || "..".equals(part))) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SOURCE_FILE);
+        }
+        try {
+            Path directory = Files.createTempDirectory("sspks-git-source-");
+            try {
+                return readSourceFile(directory,
+                    repository,
+                    commit,
+                    name,
+                    access);
+            } finally {
+                deleteTemporaryRepository(directory);
+            }
+        } catch (IOException error) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SOURCE_FILE,
+                error);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SOURCE_FILE,
+                error);
+        }
+    }
+
+    private byte[] readSourceFile(Path directory,
+        String repository,
+        String commit,
+        String name,
+        GitRepositoryAccessDto access) throws IOException, InterruptedException {
+        fetchFixedCommit(directory, repository, commit, access);
+        Path output = directory.resolve("source-file");
+        requireSuccess(runGit(directory,
+                null,
+                output,
+                "ls-tree",
+                "--full-tree",
+                "-z",
+                commit,
+                "--",
+                name));
+        String entry = Files.readString(output);
+        if (!entry.startsWith("100644 blob ") &&
+            !entry.startsWith("100755 blob ")) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SOURCE_FILE);
+        }
+        String blob = commit + ":" + name;
+        requireSuccess(runGit(directory, access, output, "cat-file", "-s", blob));
+        String size = Files.readString(output).strip();
+        if (!size.matches("[0-9]{1,7}") ||
+            Integer.parseInt(size) > 4 * 1024 * 1024) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SOURCE_FILE);
+        }
+        requireSuccess(runGit(directory, access, output, "cat-file", "blob", blob));
+        return Files.readAllBytes(output);
+    }
+
+    private void fetchFixedCommit(Path directory,
+        String repository,
+        String commit,
+        GitRepositoryAccessDto access) throws IOException, InterruptedException {
+        requireSuccess(runGit(directory, null, "init", "--bare", "--quiet", "--template="));
+        requireSuccess(runGit(directory, null, "remote", "add", "analysis", repository));
+        requireSuccess(runGit(directory,
+                access,
+                "fetch",
+                "--quiet",
+                "--depth=1",
+                "--filter=blob:none",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--",
+                "analysis",
+                commit));
+        requireSuccess(runGit(directory,
+                null,
+                "merge-base",
+                "--is-ancestor",
+                commit,
+                "FETCH_HEAD"));
     }
 
     private String readManifest(Path directory,

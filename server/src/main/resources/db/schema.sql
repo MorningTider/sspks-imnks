@@ -608,6 +608,24 @@ CREATE TABLE IF NOT EXISTS spk_build_stage_dependencies (
         ON DELETE CASCADE
 );
 
+-- 已审批构建步骤声明可从工作流接收的命名归档。
+CREATE TABLE IF NOT EXISTS spk_build_stage_archive_inputs (
+    revision_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    input_name TEXT NOT NULL,
+    PRIMARY KEY (revision_id, position),
+    FOREIGN KEY (revision_id, position) REFERENCES spk_build_pipeline_stages(revision_id, position)
+        ON DELETE CASCADE
+);
+
+-- 工作流为构建任务固定本次运行选择的归档。
+CREATE TABLE IF NOT EXISTS spk_build_task_archives (
+    task_id TEXT NOT NULL REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
+    input_name TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    PRIMARY KEY (task_id, input_name)
+);
+
 -- 调度领取、版本追溯、套件目录及审计的查询索引。
 CREATE INDEX IF NOT EXISTS idx_spk_ai_recipe_calls_project ON spk_ai_recipe_calls(project_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_spk_ai_recipe_repairs_task ON spk_ai_recipe_repairs(task_id);
@@ -1074,6 +1092,14 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_build_stage_dependencies', 'revision_id', '所属流水线修订标识'),
     ('spk_build_stage_dependencies', 'position', '对应步骤的执行位置'),
     ('spk_build_stage_dependencies', 'sha256', '依赖归档文件的 SHA-256 摘要'),
+    ('spk_build_stage_archive_inputs', '', '已审批步骤的命名依赖归档输入。'),
+    ('spk_build_stage_archive_inputs', 'revision_id', '所属构建修订'),
+    ('spk_build_stage_archive_inputs', 'position', '构建步骤位置'),
+    ('spk_build_stage_archive_inputs', 'input_name', '工作流须提供的归档端口'),
+    ('spk_build_task_archives', '', '任务入队时固定的归档输入。'),
+    ('spk_build_task_archives', 'task_id', '构建任务标识'),
+    ('spk_build_task_archives', 'input_name', '经审批的归档端口名'),
+    ('spk_build_task_archives', 'sha256', '本次任务使用的归档摘要'),
     ('spk_build_pipeline_stages', '', '流水线步骤、执行器和归档产物交接配置。'),
     ('spk_build_pipeline_stages', 'revision_id', '所属流水线修订标识'),
     ('spk_build_pipeline_stages', 'position', '步骤在该修订中的执行顺序'),

@@ -306,6 +306,10 @@ const submittedTask = ref<BuildTask>();
 const approvedRevisions = computed(() =>
     revisions.value.filter((item) => item.approvedBy),
 );
+function requiresWorkflowInputs(item: PipelineRevision) {
+    return item.stages.some((stage) => !!stage.dependencyInput);
+}
+
 const commit = ref("");
 const image = ref("");
 const packageVersion = ref("");
@@ -526,7 +530,9 @@ function loadCandidate() {
         revisions.value = options ?? [];
         revisionId.value = pipelineOpen.value
             ? (revisions.value[0]?.id ?? "")
-            : (approvedRevisions.value[0]?.id ?? "");
+            : (approvedRevisions.value.find(
+                  (item) => !requiresWorkflowInputs(item),
+              )?.id ?? "");
         applyCandidate(candidate);
         if (pipelineOpen.value) await loadPipelineOptions(id);
     });
@@ -881,12 +887,17 @@ function approveRevision() {
     });
 }
 
+const canEnqueue = computed(
+    () =>
+        !!commit.value &&
+        (legacy.value
+            ? !!image.value.trim()
+            : !!revision.value?.approvedBy &&
+              !requiresWorkflowInputs(revision.value)),
+);
+
 function enqueue() {
-    if (
-        !commit.value ||
-        (legacy.value ? !image.value : !revision.value?.approvedBy)
-    )
-        return;
+    if (!canEnqueue.value) return;
     return run(async () => {
         const task = await enqueueBuild(
             selected.value,
@@ -1052,9 +1063,15 @@ watch(
                             v-for="item in approvedRevisions"
                             :key="item.id"
                             :value="item.id"
+                            :disabled="requiresWorkflowInputs(item)"
                         >
                             {{ executorLabels[item.template] }} ·
                             {{ item.id.slice(0, 8) }}
+                            {{
+                                requiresWorkflowInputs(item)
+                                    ? " · 需要工作流输入"
+                                    : ""
+                            }}
                         </option>
                     </select>
                 </label>
@@ -1071,6 +1088,15 @@ watch(
                         配置流水线
                     </button>
                 </div>
+                <p
+                    v-if="
+                        !legacy &&
+                        approvedRevisions.length &&
+                        approvedRevisions.every(requiresWorkflowInputs)
+                    "
+                >
+                    这些修订需要归档输入。请在「流水线编排」绑定归档后运行。
+                </p>
                 <div class="build-versions">
                     <label
                         >应用版本（选填）
@@ -1120,12 +1146,7 @@ watch(
                     >
                         取消
                     </button>
-                    <button
-                        type="submit"
-                        :disabled="
-                            !commit || (legacy ? !image : !revision?.approvedBy)
-                        "
-                    >
+                    <button type="submit" :disabled="!canEnqueue">
                         加入构建队列
                     </button>
                 </div>
@@ -1374,7 +1395,10 @@ watch(
                 <p>
                     <code>{{ step.image }}</code>
                 </p>
-                <p v-if="step.dependencyArchiveSha256">
+                <p v-if="step.dependencyInput">
+                    工作流归档输入 {{ step.dependencyInput }}
+                </p>
+                <p v-else-if="step.dependencyArchiveSha256">
                     依赖归档 SHA-256
                     <code>{{ step.dependencyArchiveSha256 }}</code>
                 </p>
@@ -1634,8 +1658,18 @@ watch(
                             依赖归档 SHA-256（可选）
                             <input
                                 v-model.trim="step.dependencyArchiveSha256"
+                                :disabled="!!step.dependencyInput"
                                 maxlength="64"
                                 pattern="[0-9a-f]{64}"
+                            />
+                        </label>
+                        <label>
+                            工作流归档输入名（可选）
+                            <input
+                                v-model.trim="step.dependencyInput"
+                                :disabled="!!step.dependencyArchiveSha256"
+                                maxlength="32"
+                                pattern="[a-zA-Z][a-zA-Z0-9_-]{0,31}"
                             />
                         </label>
                         <p

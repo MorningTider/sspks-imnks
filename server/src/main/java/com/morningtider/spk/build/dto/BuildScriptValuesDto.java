@@ -17,7 +17,14 @@ public record BuildScriptValuesDto(Map<String, JsonNode> inputs,
         STRING,
         NUMBER,
         BOOLEAN,
-        JSON;
+        JSON,
+        RELEASE,
+        ARCHIVE;
+
+        /** 标记只能由平台节点产生的值，脚本可以读其元数据。 */
+        public boolean reference() {
+            return this == RELEASE || this == ARCHIVE;
+        }
 
         /**
          * 校验 JSON 文档中实际出现的值。
@@ -34,6 +41,17 @@ public record BuildScriptValuesDto(Map<String, JsonNode> inputs,
                         Double.isFinite(value.doubleValue());
                     case BOOLEAN -> value.isBoolean();
                     case JSON -> true;
+                    case RELEASE -> value.isObject() &&
+                        value.path("repository").isTextual() &&
+                        value.path("candidate").path("assets").isArray();
+                    case ARCHIVE -> value.isObject() &&
+                        value
+                            .path("sha256")
+                            .asText("")
+                            .matches("[a-f0-9]{64}") &&
+                        value.path("size").isIntegralNumber() &&
+                        value.path("size").canConvertToLong() &&
+                        value.path("size").longValue() > 0;
                 });
         }
     }

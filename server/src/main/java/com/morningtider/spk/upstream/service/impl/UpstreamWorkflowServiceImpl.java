@@ -13,20 +13,26 @@ import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.SpkInspector;
+import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
+import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.ValueType;
 import com.morningtider.spk.build.dto.BuildTaskDto;
+import com.morningtider.spk.build.service.BuildDependencyArchiveService;
+import com.morningtider.spk.build.service.BuildLockedDependencyService;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.service.BuildScriptSyntaxService;
 import com.morningtider.spk.build.service.BuildScriptValuesService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.upstream.component.UpstreamSourceValue;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowCalendar;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowHttp;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowHttp.Response;
+import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
@@ -58,9 +64,11 @@ import com.morningtider.spk.upstream.mapper.UpstreamWorkflowEntryMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleMapper;
+import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
+import com.morningtider.spk.upstream.service.UpstreamVersionService;
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import jakarta.annotation.Resource;
 import java.io.IOException;
@@ -83,6 +91,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -107,6 +116,21 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
 
     @Resource
     private UpstreamWorkflowHttp http;
+
+    @Resource
+    private UpstreamVersionService versions;
+
+    @Resource
+    private BuildDependencyArchiveService dependencyArchives;
+
+    @Resource
+    private BuildLockedDependencyService lockedDependencies;
+
+    @Resource
+    private HttpsGitVersionLookup git;
+
+    @Resource
+    private GitCredentialService credentials;
 
     @Resource
     private UpstreamWorkflowEntryMapper entries;
@@ -581,7 +605,8 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                         .stream()
                         .anyMatch(revision ->
                                 revision.id().equals(value) &&
-                                revision.approvedBy() != null);
+                                revision.approvedBy() != null &&
+                                archiveInputsMatch(step, revision.stages()));
                 case VERIFY_SPK -> (value.isEmpty() ||
                     value.matches("7[.][0-9]{1,3}-[0-9]{1,10}")) &&
                     (step.targetArchitecture() == null ||
@@ -598,6 +623,23 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
             }
         }
+    }
+
+    private boolean archiveInputsMatch(Step step,
+        List<BuildPipelineStageDto> stages) {
+        Set<String> required = stages
+            .stream()
+            .map(BuildPipelineStageDto::dependencyInput)
+            .filter(Objects::nonNull)
+            .collect(Collectors.toSet());
+        return step.values() == null
+            ? required.isEmpty()
+            : required.equals(step
+                      .values()
+                      .inputs()
+                      .stream()
+                      .map(ValueInput::name)
+                      .collect(Collectors.toSet()));
     }
 
     @Override
@@ -1233,7 +1275,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                     null,
                     List.of(),
                     null,
-                    null,
+                    kind == Kind.DETECT ? detectionOutputs(source(run)) : null,
                     null));
         }
         return nodes;
@@ -1313,7 +1355,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                     : null,
                 entries,
                 null,
-                null,
+                "SUCCEEDED".equals(status) && artifact != null
+                    ? Map.of("artifactId", TextNode.valueOf(artifact))
+                    : null,
                 null);
         }
 
@@ -1424,6 +1468,15 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             case IF -> slot.evaluated(evaluate(step.decision(), nodes));
             case GATE -> slot.waitForReview();
             case HTTP, NOTIFY -> send(run, step, nodes, slot);
+            case
+                RESOLVE_RELEASE,
+                RELEASE_ARCHIVE,
+                FETCH_ARCHIVE -> executeArchiveNode(step, nodes, slot);
+            case READ_SOURCE_VALUE -> readSourceValue(run, step, nodes, slot);
+            case PREPARE_NPM, PREPARE_UV -> prepareLockedDependencies(run,
+                step,
+                nodes,
+                slot);
             case MERGE -> slot.result("SUCCEEDED",
                 null,
                 null,
@@ -1480,6 +1533,116 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             case PUBLISH -> publish(artifactId, slot);
             case DETECT -> throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
         };
+    }
+
+    private record ReleaseReference(String repository,
+        UpstreamCandidateDto candidate) {}
+
+    private Map<String, JsonNode> detectionOutputs(SourceSnapshot source) {
+        Map<String, JsonNode> result = new LinkedHashMap<>();
+        UpstreamCandidateDto candidate = source.candidate();
+        if (source.repository() != null) result.put("repository",
+            TextNode.valueOf(source.repository()));
+        if (candidate.ref() != null) result.put("ref",
+            TextNode.valueOf(candidate.ref()));
+        if (candidate.commitSha() != null) result.put("commit",
+            TextNode.valueOf(candidate.commitSha()));
+        if ("RELEASE".equals(candidate.source()) && source.repository() != null) {
+            result.put("release",
+                mapper.valueToTree(new ReleaseReference(source.repository(), candidate)));
+        }
+        return result;
+    }
+
+    private Slot executeArchiveNode(Step step,
+        Map<String, Slot> nodes,
+        Slot slot) {
+        Map<String, JsonNode> inputs = resolveValues(step,
+            nodes,
+            null).inputs();
+        if (step.kind() == Kind.RESOLVE_RELEASE) {
+            String repository = inputs.get("repository").asText();
+            UpstreamCandidateDto candidate = versions.releaseByTag(repository,
+                inputs.get("tag").asText());
+            return slot.invocation("SUCCEEDED",
+                "已固定发行版和附件清单。",
+                List.of(),
+                Map.of("release",
+                    mapper.valueToTree(new ReleaseReference(repository, candidate))));
+        }
+        BuildDependencyArchiveDto archive;
+        if (step.kind() == Kind.RELEASE_ARCHIVE) {
+            ReleaseReference source = mapper.convertValue(inputs.get("release"),
+                ReleaseReference.class);
+            archive = imports.prepareSnapshotAsset(source.candidate(),
+                inputs.get("name").asText());
+        } else {
+            archive = dependencyArchives.fetch(inputs.get("url").asText(),
+                inputs.get("sha256").asText());
+        }
+        return slot.invocation("SUCCEEDED",
+            "已校验依赖归档。",
+            List.of(),
+            Map.of("archive", mapper.valueToTree(archive)));
+    }
+
+    private Slot readSourceValue(UpstreamWorkflowRunDo run,
+        Step step,
+        Map<String, Slot> nodes,
+        Slot slot) {
+        Map<String, JsonNode> inputs = resolveValues(step,
+            nodes,
+            null).inputs();
+        String value = UpstreamSourceValue.extract(mapper,
+            sourceFile(run, inputs),
+            inputs.get("format").asText(),
+            inputs.get("selector").asText());
+        return slot.invocation("SUCCEEDED",
+            "已从固定提交读取字段。",
+            List.of(),
+            Map.of("text", TextNode.valueOf(value)));
+    }
+
+    private byte[] sourceFile(UpstreamWorkflowRunDo run,
+        Map<String, JsonNode> inputs) {
+        String repository = inputs.get("repository").asText();
+        SourceSnapshot source = source(run);
+        GitRepositoryAccessDto access =
+            source.credentialId() != null &&
+            repository.equals(source.repository())
+                ? credentials.resolve(source.credentialId(), repository)
+                : null;
+        return git.sourceFile(repository,
+            inputs.get("commit").asText(),
+            inputs.get("path").asText(),
+            access);
+    }
+
+    private Slot prepareLockedDependencies(UpstreamWorkflowRunDo run,
+        Step step,
+        Map<String, Slot> nodes,
+        Slot slot) {
+        Map<String, JsonNode> inputs = resolveValues(step,
+            nodes,
+            null).inputs();
+        byte[] lock = sourceFile(run, inputs);
+        BuildDependencyArchiveDto archive;
+        if (step.kind() == Kind.PREPARE_NPM) {
+            archive = lockedDependencies.npm(lock);
+        } else {
+            String mode = inputs.get("sourceMode").asText();
+            if (!List.of("wheels", "fallback").contains(mode)) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SCRIPT_VALUES_INVALID);
+            }
+            archive = lockedDependencies.uv(lock,
+                inputs.get("platform").asText(),
+                inputs.get("python").asText(),
+                "fallback".equals(mode));
+        }
+        return slot.invocation("SUCCEEDED",
+            "已按锁文件准备离线依赖。",
+            List.of(),
+            Map.of("archive", mapper.valueToTree(archive)));
     }
 
     private boolean evaluate(Decision condition, Map<String, Slot> nodes) {
@@ -1794,7 +1957,10 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                                     new Source(input.name(),
                                         nodes.get(input.stepId()).buildId()))
                                 .toList(),
-                      resolveValues(step, nodes, source.parameters()))
+                      script
+                          ? resolveValues(step, nodes, source.parameters())
+                          : null,
+                      script ? Map.of() : archiveDigests(step, nodes))
                 : builds.progress(slot.buildId()).task();
         return switch (task.state()) {
             case "SUCCEEDED" -> slot.result("SUCCEEDED",
@@ -1810,6 +1976,18 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 task.id(),
                 "等待构建任务完成。");
         };
+    }
+
+    private Map<String, String> archiveDigests(Step step,
+        Map<String, Slot> nodes) {
+        BuildScriptValuesDto values = resolveValues(step, nodes, null);
+        if (values == null) return Map.of();
+        return values
+            .inputs()
+            .entrySet()
+            .stream()
+            .collect(Collectors.toMap(Map.Entry::getKey, entry ->
+                    entry.getValue().get("sha256").asText()));
     }
 
     private BuildScriptValuesDto resolveValues(Step step,

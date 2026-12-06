@@ -75,4 +75,14 @@ public interface UpstreamAssetImportService {
         String releaseTag,
         String name,
         String digest);
+
+    /**
+     * 根据已固定的发行版准备唯一匹配的已校验附件。
+     *
+     * @param candidate 上游节点保存的发行版快照
+     * @param name 附件文件名
+     * @return 可传给构建节点的归档
+     */
+    BuildDependencyArchiveDto prepareSnapshotAsset(UpstreamCandidateDto candidate,
+        String name);
 }

@@ -85,6 +85,9 @@ public enum BuildErrorCode implements ServiceCode {
     BUILD_IMAGE_REFERENCE_FORBIDDEN("0040026",
         HttpStatus.BAD_REQUEST,
         "请输入允许的镜像仓库地址及完整 SHA-256 摘要"),
+    BUILD_DEPENDENCY_INPUT_REQUIRED("0040070",
+        HttpStatus.BAD_REQUEST,
+        "构建配方的命名依赖归档输入未完整绑定"),
     BUILD_DEPENDENCY_INVALID("0040027",
         HttpStatus.BAD_REQUEST,
         "请输入有效的 tar.gz 依赖归档或 SHA-256"),
@@ -159,7 +162,19 @@ public enum BuildErrorCode implements ServiceCode {
         "请按配置输出一个不超过 8 MiB 的文件"),
     BUILD_SCRIPT_VALUES_INVALID("0040051",
         HttpStatus.BAD_REQUEST,
-        "脚本输入或输出的 JSON 值与声明不符，或超过 64 KiB");
+        "脚本输入或输出的 JSON 值与声明不符，或超过 64 KiB"),
+    BUILD_DEPENDENCY_LOCK_INVALID("0040071",
+        HttpStatus.BAD_REQUEST,
+        "依赖锁格式或摘要无效，或包含当前节点不支持的依赖来源"),
+    BUILD_DEPENDENCY_LOCK_TARGET("0040072",
+        HttpStatus.BAD_REQUEST,
+        "请选择受支持的 Linux 架构和 CPython 版本，或检查锁文件中的 wheel"),
+    BUILD_DEPENDENCY_LOCK_TIMEOUT("0040073",
+        HttpStatus.GATEWAY_TIMEOUT,
+        "依赖准备超时，请重试或检查下载源"),
+    BUILD_DEPENDENCY_LOCK_INTEGRITY("0040074",
+        HttpStatus.BAD_GATEWAY,
+        "下载的依赖字节数或内容摘要与锁文件不符");
 
     private final String code;
     private final HttpStatus status;

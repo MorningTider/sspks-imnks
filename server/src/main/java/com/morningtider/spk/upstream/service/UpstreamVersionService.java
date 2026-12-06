@@ -37,6 +37,15 @@ public interface UpstreamVersionService {
         String fallbackBranch);
 
     /**
+     * 读取指定 GitHub 发行标签并固定其提交和资产清单。
+     *
+     * @param repository GitHub 仓库地址
+     * @param tag 发行标签
+     * @return 发行版信息
+     */
+    UpstreamCandidateDto releaseByTag(String repository, String tag);
+
+    /**
      * 本地校验项目配置，不访问 GitHub。
      *
      * @param repository GitHub 仓库地址

@@ -13,4 +13,5 @@ public record BuildPipelineStageVo(String name,
     String executor,
     String stepKey,
     List<String> inputSteps,
-    String dependencyArchiveSha256) {}
+    String dependencyArchiveSha256,
+    String dependencyInput) {}

@@ -15,6 +15,7 @@ import AdminFormDialog from "../components/AdminFormDialog.vue";
 import WorkflowScriptFields from "../components/WorkflowScriptFields.vue";
 import WorkflowScriptFiles from "../components/WorkflowScriptFiles.vue";
 import WorkflowScriptValues from "../components/WorkflowScriptValues.vue";
+import WorkflowPortBindings from "../components/WorkflowPortBindings.vue";
 import WorkflowWebhookDialog from "../components/WorkflowWebhookDialog.vue";
 import {
     getBuildProgress,
@@ -33,6 +34,10 @@ import {
     readWorkflowRun,
     decideWorkflowNode,
     workflowOutputs,
+    workflowValueTypeLabels,
+    listWorkflowNodePorts,
+    type WorkflowNodePorts,
+    type WorkflowValuePort,
     retryWorkflow,
     saveWorkflow,
     saveWorkflowNodeTemplate,
@@ -69,6 +74,42 @@ const nodeTypes: Record<
         input: "项目版本规则",
         output: "固定的版本与提交",
         color: "blue",
+    },
+    RESOLVE_RELEASE: {
+        name: "解析指定发行版",
+        input: "仓库地址和发行标签",
+        output: "固定的发行版和附件清单",
+        color: "blue",
+    },
+    RELEASE_ARCHIVE: {
+        name: "获取发行版依赖",
+        input: "发行版与附件名称",
+        output: "已校验的依赖归档",
+        color: "teal",
+    },
+    FETCH_ARCHIVE: {
+        name: "获取镜像依赖",
+        input: "归档地址和预期 SHA-256",
+        output: "已校验的依赖归档",
+        color: "teal",
+    },
+    READ_SOURCE_VALUE: {
+        name: "读取源码字段",
+        input: "固定源码、文件格式和字段",
+        output: "可绑定的字段文本",
+        color: "blue",
+    },
+    PREPARE_NPM: {
+        name: "准备 npm 依赖",
+        input: "固定源码与 package-lock.json 路径",
+        output: "npm 离线缓存归档",
+        color: "teal",
+    },
+    PREPARE_UV: {
+        name: "准备 Python 依赖",
+        input: "固定源码、uv.lock 路径、架构和 CPython 版本",
+        output: "Python 离线 wheel 归档",
+        color: "teal",
     },
     DOWNLOAD_SPK: {
         name: "下载发行附件",
@@ -177,6 +218,7 @@ const labels: Record<WorkflowRun["state"], string> = {
 const projects = ref<BuildProject[]>([]);
 const projectId = ref("");
 const approvedRevisions = ref<PipelineRevision[]>([]);
+const nodePorts = ref<WorkflowNodePorts[]>([]);
 const configuration = ref<WorkflowConfiguration>();
 const stored = ref("");
 const selectedId = ref("");
@@ -196,6 +238,12 @@ const entryRoots = computed(() =>
 const childRun = ref<WorkflowRun>();
 const genericKinds = new Set<WorkflowKind>([
     "SCRIPT",
+    "RESOLVE_RELEASE",
+    "RELEASE_ARCHIVE",
+    "FETCH_ARCHIVE",
+    "READ_SOURCE_VALUE",
+    "PREPARE_NPM",
+    "PREPARE_UV",
     "IF",
     "MERGE",
     "FOR_EACH",
@@ -205,6 +253,38 @@ const genericKinds = new Set<WorkflowKind>([
     "HTTP",
     "NOTIFY",
 ]);
+const sourceFileKinds = new Set<WorkflowKind>([
+    "READ_SOURCE_VALUE",
+    "PREPARE_NPM",
+    "PREPARE_UV",
+]);
+const sourcePortLabels = {
+    repository: "Git 仓库",
+    commit: "固定提交 SHA",
+    path: "源码内文件路径",
+    format: "读取格式",
+    selector: "字段名称或路径",
+    platform: "目标架构",
+    python: "CPython ABI",
+    sourceMode: "无匹配 wheel 时",
+};
+const sourceFormatChoices = {
+    format: [
+        { label: "键值赋值", value: "ASSIGNMENT" },
+        { label: "JSON（Pointer）", value: "JSON" },
+        { label: "TOML（点分键）", value: "TOML" },
+    ],
+};
+const pythonPortChoices = {
+    platform: [
+        { label: "Linux x86_64", value: "linux-x86_64" },
+        { label: "Linux aarch64", value: "linux-aarch64" },
+    ],
+    sourceMode: [
+        { label: "仅收录 wheel", value: "wheels" },
+        { label: "收录锁定的源码归档", value: "fallback" },
+    ],
+};
 const serviceKinds = new Set<WorkflowKind>(["HTTP", "NOTIFY"]);
 const approvalNote = ref("");
 const callKinds = new Set<WorkflowKind>(["FOR_EACH", "REPEAT", "CALL"]);
@@ -258,6 +338,31 @@ const selectedRunIndex = computed(() =>
 const selectedStep = computed(() => visibleSteps.value[selectedRunIndex.value]);
 const selectedNodeRun = computed(() =>
     selectedRun.value?.nodes.find((node) => node.id === selectedId.value),
+);
+function outputsFor(step: WorkflowStep) {
+    return workflowOutputs(
+        step,
+        nodePorts.value.find((entry) => entry.kind === step.kind),
+    );
+}
+
+function inputsFor(step: WorkflowStep): WorkflowValuePort[] {
+    if (step.kind === "BUILD_SPK") {
+        const revision = approvedRevisions.value.find(
+            (item) => item.id === step.value,
+        );
+        const names =
+            revision?.stages?.flatMap((stage) =>
+                stage.dependencyInput ? [stage.dependencyInput] : [],
+            ) ?? [];
+        return [...new Set(names)].map((name) => ({ name, type: "ARCHIVE" }));
+    }
+    return (
+        nodePorts.value.find((entry) => entry.kind === step.kind)?.inputs ?? []
+    );
+}
+const fixedInputs = computed(() =>
+    selectedStep.value ? inputsFor(selectedStep.value) : [],
 );
 const addable = computed(() =>
     independent.value
@@ -326,7 +431,7 @@ const valueSources = computed(() => {
             (item) => step.after.includes(item.id) && readsOutputs(step, item),
         )
         .flatMap((item) =>
-            workflowOutputs(item).map((port) => ({
+            outputsFor(item).map((port) => ({
                 stepId: item.id,
                 name: port.name,
                 type: port.type,
@@ -337,6 +442,43 @@ const valueSources = computed(() => {
             })),
         );
 });
+const portSources = computed(() => {
+    const step = selectedStep.value;
+    const steps = configuration.value?.steps ?? [];
+    if (!step) return [];
+    return steps
+        .filter(
+            (item) =>
+                item.id !== step.id &&
+                !dependsOn(item, step.id, steps) &&
+                readsOutputs(step, item),
+        )
+        .flatMap((item) =>
+            outputsFor(item).map((port) => ({
+                ...port,
+                stepId: item.id,
+                label:
+                    (item.name || nodeTypes[item.kind].name) +
+                    " → " +
+                    port.name,
+            })),
+        );
+});
+
+function connectPort(from: string) {
+    const step = selectedStep.value;
+    if (step) connectNodes(from, step.id);
+}
+
+function changeBuildRecipe() {
+    const step = selectedStep.value;
+    if (!step?.values) return;
+    const names = new Set(fixedInputs.value.map(({ name }) => name));
+    step.values.inputs = step.values.inputs.filter((input) =>
+        names.has(input.name),
+    );
+}
+
 function readsOutputs(target: WorkflowStep, source: WorkflowStep) {
     const outcome = target.conditions?.[source.id] ?? "SUCCEEDED";
     return (
@@ -492,12 +634,33 @@ function dependsOn(step: WorkflowStep, id: string, steps: WorkflowStep[]) {
 }
 
 function newNode(kind: WorkflowKind, after: WorkflowStep[]): WorkflowStep {
+    const defaults: Record<string, string> =
+        kind === "PREPARE_UV"
+            ? {
+                  path: "uv.lock",
+                  platform: "linux-x86_64",
+                  python: "cp314",
+                  sourceMode: "wheels",
+              }
+            : kind === "PREPARE_NPM"
+              ? { path: "package-lock.json" }
+              : {};
     return {
         id: crypto.randomUUID(),
         kind,
         name: null,
         after: after.map((step) => step.id),
         value: defaultValue(kind),
+        values: sourceFileKinds.has(kind)
+            ? {
+                  inputs: Object.entries(defaults).map(([name, literal]) => ({
+                      name,
+                      literal,
+                      type: "STRING",
+                  })),
+                  outputs: [],
+              }
+            : undefined,
         versionFromTag: kind === "BUILD_SPK" ? taggedSource.value : null,
         script:
             kind === "SCRIPT"
@@ -924,6 +1087,30 @@ function saveConfiguration() {
             selectedId.value = invalid.id;
             throw new Error("请为条件判断选择输出并填写比较值。");
         }
+        for (const step of configuration.value.steps) {
+            const missing = inputsFor(step).find(
+                (port) =>
+                    !step.values?.inputs.some(
+                        (input) =>
+                            input.name === port.name &&
+                            input.type === port.type &&
+                            (input.binding ||
+                                (port.type === "STRING" &&
+                                    typeof input.literal === "string" &&
+                                    input.literal.trim())),
+                    ),
+            );
+            if (missing) {
+                selectedId.value = step.id;
+                throw new Error(
+                    "请先配置「" +
+                        (step.name || nodeTypes[step.kind].name) +
+                        "」的输入端口 " +
+                        missing.name +
+                        "。",
+                );
+            }
+        }
         const invalidEntry = configuration.value.entries?.find(
             (entry) =>
                 !entry.name.trim() ||
@@ -1027,6 +1214,16 @@ onMounted(() => {
         })
         .catch(() => {
             libraryError.value = "无法读取自定义节点库。";
+        });
+});
+
+onMounted(() => {
+    void listWorkflowNodePorts()
+        .then((contracts) => {
+            nodePorts.value = contracts ?? [];
+        })
+        .catch(() => {
+            error.value = "无法读取节点输入输出声明。";
         });
 });
 
@@ -1634,6 +1831,39 @@ watch(projectId, (id, _, onCleanup) => {
                         <dt>输出</dt>
                         <dd>{{ nodeTypes[selectedStep.kind].output }}</dd>
                     </dl>
+                    <WorkflowPortBindings
+                        v-if="fixedInputs.length"
+                        :key="selectedStep.id"
+                        v-model="selectedStep.values"
+                        :inputs="fixedInputs"
+                        :sources="portSources"
+                        :hints="
+                            sourceFileKinds.has(selectedStep.kind)
+                                ? sourcePortLabels
+                                : undefined
+                        "
+                        :choices="
+                            selectedStep.kind === 'PREPARE_UV'
+                                ? pythonPortChoices
+                                : selectedStep.kind === 'READ_SOURCE_VALUE'
+                                  ? sourceFormatChoices
+                                  : undefined
+                        "
+                        @connect="connectPort"
+                    />
+                    <dl
+                        v-if="outputsFor(selectedStep).length"
+                        class="workflow-io"
+                    >
+                        <dt>输出端口</dt>
+                        <dd
+                            v-for="port in outputsFor(selectedStep)"
+                            :key="port.name"
+                        >
+                            {{ port.name }} ·
+                            {{ workflowValueTypeLabels[port.type] }}
+                        </dd>
+                    </dl>
                     <template v-if="selectedStep.kind === 'DETECT'">
                         <p class="source-line">
                             {{ selectedProject?.repository }}
@@ -1670,7 +1900,10 @@ watch(projectId, (id, _, onCleanup) => {
                             </label>
                             <label
                                 >已审批构建配方
-                                <select v-model="selectedStep.value">
+                                <select
+                                    v-model="selectedStep.value"
+                                    @change="changeBuildRecipe"
+                                >
                                     <option value="">选择修订</option>
                                     <option
                                         v-for="revision in approvedRevisions"

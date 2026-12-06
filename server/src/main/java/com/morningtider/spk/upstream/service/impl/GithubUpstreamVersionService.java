@@ -366,6 +366,25 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         return releaseCandidate(owner, repo, release);
     }
 
+    @Override
+    public UpstreamCandidateDto releaseByTag(String repository, String tag) {
+        validate(repository, "TAG", tag, "");
+        Matcher address = REPOSITORY.matcher(repository.strip());
+        address.matches();
+        String owner = address.group(1);
+        String repo = address.group(2).replaceFirst("[.]git$", "");
+        JsonNode release = get("/repos/{owner}/{repo}/releases/tags/{tag}",
+            owner,
+            repo,
+            tag);
+        if (release == null ||
+            release.path("draft").asBoolean() ||
+            !tag.equals(release.path("tag_name").asText())) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_NOT_FOUND);
+        }
+        return releaseCandidate(owner, repo, release);
+    }
+
     private UpstreamCandidateDto releaseCandidate(String owner,
         String repo,
         JsonNode release) {

@@ -41,6 +41,7 @@ import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.impl.PackageStoreImpl;
 import com.morningtider.spk.auth.entity.AdminAccountDo;
 import com.morningtider.spk.auth.mapper.AdminAccountMapper;
+import com.morningtider.spk.build.component.BuildDependencyMirrorClient;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.dto.BuildAutomationDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
@@ -81,8 +82,10 @@ import com.morningtider.spk.upstream.service.impl.UpstreamAssetImportServiceImpl
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.Cookie;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
@@ -107,6 +110,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
@@ -5376,6 +5380,372 @@ class DsmPublishingFlowTest {
             ReflectionTestUtils.setField(github, "client", client);
             ReflectionTestUtils.setField(upstreamAnalysis, "git", git);
         }
+    }
+
+    @Test
+    @Transactional
+    void preparesTheNpmLockFromTheDetectedCommitAndPublishesAnArchiveOutput() throws Exception {
+        Path cache = Files.createDirectory(directory.resolve("workspace-npm-archives"));
+        String projectPath = "/api/admin/upstream/projects";
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String repository = "https://github.com/example/lock-project";
+        String project = JsonPath.read(mvc
+                .perform(authenticatedPost(projectPath, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"Locked dependency fixture","source":"RELEASE","repository":"%s"}
+                            """.formatted(repository)))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        mvc.perform(put(projectPath + "/" + project + "/workflow")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"scheduled":true,"steps":[{"id":"source","kind":"DETECT","after":[]},
+                     {"id":"selection","kind":"READ_SOURCE_VALUE","after":["source"],"values":{"inputs":[
+                      {"name":"repository","type":"STRING","binding":{"stepId":"source","output":"repository"}},
+                      {"name":"commit","type":"STRING","binding":{"stepId":"source","output":"commit"}},
+                      {"name":"path","type":"STRING","literal":"version.py"},
+                      {"name":"format","type":"STRING","literal":"ASSIGNMENT"},
+                      {"name":"selector","type":"STRING","literal":"DEPENDENCY_LOCK"}
+                     ]}},
+                     {"id":"cache","kind":"PREPARE_NPM","after":["source","selection"],"values":{"inputs":[
+                      {"name":"repository","type":"STRING","binding":{"stepId":"source","output":"repository"}},
+                      {"name":"commit","type":"STRING","binding":{"stepId":"source","output":"commit"}},
+                      {"name":"path","type":"STRING","binding":{"stepId":"selection","output":"text"}}
+                     ]}}]}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.steps[2].outputPorts[0].type").value("ARCHIVE"));
+
+        String commit = "c".repeat(40);
+        String address =
+            "https://registry.npmjs.org/fixture/-/fixture-1.0.0.tgz";
+        byte[] data = "npm fixture dependency".getBytes(StandardCharsets.UTF_8);
+        String integrity = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-512").digest(data));
+        byte[] lock = """
+        {"lockfileVersion":3,"packages":{"":{},"node_modules/fixture":{
+          "resolved":"%s","integrity":"sha512-%s"
+        }}}
+        """
+            .formatted(address, integrity)
+            .getBytes(StandardCharsets.UTF_8);
+        Object savedGit = ReflectionTestUtils.getField(workflowService, "git");
+        Object locked = ReflectionTestUtils.getField(workflowService,
+            "lockedDependencies");
+        assertNotNull(locked);
+        Object archives = ReflectionTestUtils.getField(locked, "archives");
+        assertNotNull(archives);
+        Object savedDirectory = ReflectionTestUtils.getField(archives,
+            "directory");
+        Object savedMirror = ReflectionTestUtils.getField(locked, "mirrors");
+        ReflectionTestUtils.setField(archives, "directory", cache.toString());
+        ReflectionTestUtils.setField(workflowService,
+            "git",
+            new HttpsGitVersionLookup() {
+                @Override
+                public byte[] sourceFile(String repo,
+                    String revision,
+                    String path,
+                    GitRepositoryAccessDto credentials) {
+                    assertEquals(repository, repo);
+                    assertEquals(commit, revision);
+                    assertNull(credentials);
+                    if ("version.py".equals(path)) {
+                        return """
+                        DEPENDENCY_LOCK = "web/package-lock.json" # Build source
+                        """.getBytes(StandardCharsets.UTF_8);
+                    }
+                    assertEquals("web/package-lock.json", path);
+                    return lock;
+                }
+            });
+        ReflectionTestUtils.setField(locked,
+            "mirrors",
+            new BuildDependencyMirrorClient() {
+                @Override
+                public <T> T readRegistry(String url,
+                    BiFunction<InputStream, Long, T> read) {
+                    assertEquals(address, url);
+                    return read.apply(new ByteArrayInputStream(data),
+                        (long) data.length);
+                }
+            });
+        try {
+            assertTrue(workflowService.enqueueScheduled(project,
+                    new UpstreamCheckDto(new UpstreamCandidateDto("RELEASE", "v1.0.0", commit),
+                        "FIRST",
+                        Instant.now().toString(),
+                        repository,
+                        null)));
+            workflowService.executeNext();
+            workflowService.executeNext();
+            String id = workflowService.recent(project).getFirst().id();
+            UpstreamWorkflowDto.Run finished = workflowService.readRun(project,
+                id);
+            assertEquals("SUCCEEDED", finished.state());
+            assertEquals("web/package-lock.json",
+                finished.nodes().get(1).outputs().get("text").asText());
+            JsonNode archive = finished.nodes().get(2).outputs().get("archive");
+            assertTrue(Files.isRegularFile(cache.resolve(archive.path("sha256").asText() + ".tar.gz")));
+        } finally {
+            ReflectionTestUtils.setField(workflowService, "git", savedGit);
+            ReflectionTestUtils.setField(locked, "mirrors", savedMirror);
+            ReflectionTestUtils.setField(archives, "directory", savedDirectory);
+        }
+    }
+
+    @Test
+    @Transactional
+    void bindsVerifiedArchivesToTheSameRecipeAcrossReleaseVersions() throws Exception {
+        Path archiveDirectory = Files.createDirectory(directory.resolve("workflow-test-archives"));
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projectsPath = "/api/admin/upstream/projects";
+        String project = JsonPath.read(mvc
+                .perform(authenticatedPost(projectsPath, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"Typed ports fixture","repository":"https://github.com/example/ports",
+                             "source":"RELEASE","refName":"","fallbackBranch":""}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        String workflow = projectsPath + "/" + project + "/workflow";
+        String recipes = "/api/admin/builds/projects/" + project + "/pipelines";
+        ObjectNode recipeDraft = objectMapper
+            .createObjectNode()
+            .put("packageStep", "bundle")
+            .put("packageInfo",
+                """
+                package="ports-fixture"
+                version="1.0.0"
+                arch="geminilake"
+                os_min_ver="7.0-40000"
+                description="Workflow ports fixture"
+                """)
+            .put("serviceScript", "#!/bin/sh\nexit 0");
+        recipeDraft
+            .putArray("stages")
+            .addObject()
+            .put("name", "Bundle")
+            .put("stepKey", "bundle")
+            .put("executor", "shell")
+            .put("image", "sha256:" + "a".repeat(64))
+            .put("workDirectory", ".")
+            .put("artifactPath", "dist")
+            .put("command",
+                "test -s /dependency-cache/app.zip && mkdir dist && cp /dependency-cache/app.zip dist/")
+            .put("dependencyInput", "frontend");
+        String recipe = JsonPath.read(mvc
+                .perform(authenticatedPost(recipes, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(recipeDraft.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.schemaVersion").value(8))
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(recipes + "/" + recipe + "/approve",
+                session,
+                token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.stages[0].dependencyInput").value("frontend"));
+
+        String graph = """
+        {"steps":[
+          {"id":"source","kind":"DETECT","after":[]},
+          {"id":"frontend-release","kind":"RESOLVE_RELEASE","after":["source"],
+           "values":{"inputs":[
+             {"name":"repository","type":"STRING","literal":"https://github.com/example/frontend"},
+             {"name":"tag","type":"STRING","binding":{"stepId":"source","output":"ref"}}]}},
+          {"id":"download","kind":"RELEASE_ARCHIVE","after":["frontend-release"],
+           "values":{"inputs":[
+             {"name":"release","type":"RELEASE","binding":{"stepId":"frontend-release","output":"release"}},
+             {"name":"name","type":"STRING","literal":"app.zip"}]}},
+          {"id":"build","kind":"BUILD_SPK","after":["source","download"],"value":"%s","versionFromTag":true,
+           "values":{"inputs":[
+             {"name":"frontend","type":"ARCHIVE","binding":{"stepId":"download","output":"archive"}}]}}
+        ]}
+        """.formatted(recipe);
+        for (String invalid : List.of(graph.replace("\"frontend\",\"type\":\"ARCHIVE\"",
+                "\"other\",\"type\":\"ARCHIVE\""),
+            graph.replace("\"stepId\":\"download\",\"output\":\"archive\"",
+                "\"stepId\":\"source\",\"output\":\"ref\""))) {
+            mvc.perform(put(workflow)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(invalid)).andExpect(status().isBadRequest());
+        }
+        mvc.perform(put(workflow)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(graph))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.steps[2].outputPorts[0].type").value("ARCHIVE"));
+        mvc.perform(get("/api/admin/upstream/workflow-node-ports").session(session)).andExpect(status().isOk());
+
+        RestClient.Builder rest = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer githubApi = MockRestServiceServer.bindTo(rest).build();
+        Map<String, byte[]> attachments = Map.of("v1.0.0",
+            "frontend one".getBytes(StandardCharsets.UTF_8),
+            "v1.1.0",
+            "frontend two".getBytes(StandardCharsets.UTF_8));
+        List<String> versions = List.of("v1.0.0", "v1.1.0");
+        for (String tag : versions) {
+            byte[] asset = attachments.get(tag);
+            String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(asset));
+            githubApi
+                .expect(requestTo("https://api.github.com/repos/example/ports/releases/latest"))
+                .andRespond(withSuccess("""
+                        {"tag_name":"%s","assets":[]}
+                        """.formatted(tag),
+                        MediaType.APPLICATION_JSON));
+            githubApi
+                .expect(requestTo("https://api.github.com/repos/example/ports/git/ref/tags/" +
+                            tag))
+                .andRespond(withSuccess(commitResponse("a"), MediaType.APPLICATION_JSON));
+            githubApi
+                .expect(requestTo("https://api.github.com/repos/example/frontend/releases/tags/" +
+                            tag))
+                .andRespond(withSuccess("""
+                        {"tag_name":"%s","assets":[{"name":"app.zip","size":%d,"digest":"sha256:%s",
+                          "browser_download_url":"https://github.com/example/frontend/releases/download/%s/app.zip"}]}
+                        """.formatted(tag, asset.length, digest, tag),
+                        MediaType.APPLICATION_JSON));
+            githubApi
+                .expect(requestTo("https://api.github.com/repos/example/frontend/git/ref/tags/" +
+                            tag))
+                .andRespond(withSuccess(commitResponse("b"), MediaType.APPLICATION_JSON));
+        }
+        Object client = ReflectionTestUtils.getField(github, "client");
+        Object downloader = ReflectionTestUtils.getField(assetImports,
+            "downloader");
+        Object dependencyArchives = ReflectionTestUtils.getField(assetImports,
+            "dependencyArchives");
+        assertNotNull(dependencyArchives);
+        Object savedDirectory = ReflectionTestUtils.getField(dependencyArchives,
+            "directory");
+        List<String> resolved = new ArrayList<>();
+        ReflectionTestUtils.setField(github, "client", rest.build());
+        ReflectionTestUtils.setField(dependencyArchives,
+            "directory",
+            archiveDirectory.toString());
+        ReflectionTestUtils.setField(assetImports,
+            "downloader",
+            new GithubAssetDownloader() {
+                @Override
+                public void download(UpstreamAssetDto asset,
+                    Path target) throws IOException {
+                    String tag = URI.create(asset.downloadUrl())
+                        .getPath()
+                        .split("/")[5];
+                    Files.write(target, attachments.get(tag));
+                }
+            });
+        try {
+            for (String tag : versions) {
+                UpstreamWorkflowDto.Run run = workflowService.start(project);
+                assertEquals(tag, run.ref());
+                workflowService.executeNext();
+                workflowService.executeNext();
+                workflowService.executeNext();
+                prioritizeMatrixJobs(project);
+                BuildClaimDto claim = buildTaskService.claim(true,
+                    true,
+                    8,
+                    true,
+                    true,
+                    true,
+                    true,
+                    WorkerLease.LOCAL_ACCOUNT);
+                assertNotNull(claim);
+                assertEquals(recipe, claim.pipeline().id());
+                String digest = claim
+                    .pipeline()
+                    .stages()
+                    .getFirst()
+                    .dependencyArchiveSha256();
+                resolved.add(digest);
+                assertNull(claim.pipeline().stages().getFirst().dependencyInput());
+                assertEquals(digest,
+                    matrixNode(project, "download")
+                        .outputs()
+                        .get("archive")
+                        .path("sha256")
+                        .asText());
+                try (TarArchiveInputStream tar = new TarArchiveInputStream(new GZIPInputStream(Files.newInputStream(archiveDirectory.resolve(digest + ".tar.gz"))))) {
+                    assertEquals("app.zip", tar.getNextEntry().getName());
+                    assertEquals(new String(attachments.get(tag),
+                            StandardCharsets.UTF_8),
+                        new String(tar.readAllBytes(), StandardCharsets.UTF_8));
+                }
+                String info = claim
+                    .pipeline()
+                    .packageInfo()
+                    .replace("version=\"1.0.0\"",
+                        "version=\"" + claim.packageVersion() + "\"");
+                BuildTaskDto completed = buildTaskService.finish(claim.task().id(),
+                    claim.leaseId(),
+                    null,
+                    null,
+                    List.of("claimed:0",
+                        "fetch-source:1",
+                        "custom-stage-1:2",
+                        "assemble-spk:3",
+                        "validate-spk:4",
+                        "upload-spk:5"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    new MockMultipartFile("file",
+                        "ports-fixture.spk",
+                        "application/octet-stream",
+                        spkWithInfo(info)));
+                assertEquals("SUCCEEDED", completed.state());
+                assertEquals("DRAFT",
+                    packageStore.find(completed.artifactId(), false).getState());
+                wakeWorkflow(run.id(), "build");
+                workflowService.executeNext();
+                assertEquals("SUCCEEDED", matrixNode(project, "build").state());
+                assertEquals(completed.artifactId(),
+                    matrixNode(project, "build")
+                        .outputs()
+                        .get("artifactId")
+                        .asText());
+            }
+            assertNotEquals(resolved.getFirst(), resolved.getLast());
+            githubApi.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", client);
+            ReflectionTestUtils.setField(assetImports,
+                "downloader",
+                downloader);
+            ReflectionTestUtils.setField(dependencyArchives,
+                "directory",
+                savedDirectory);
+        }
+    }
+
+    private static String commitResponse(String hexDigit) {
+        return ("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+            hexDigit.repeat(40) +
+            "\"}}");
     }
 
     @Test

@@ -4,6 +4,12 @@ import type { BuildProject } from "./buildTasks";
 export type WorkflowKind =
     | "DETECT"
     | "DOWNLOAD_SPK"
+    | "RESOLVE_RELEASE"
+    | "RELEASE_ARCHIVE"
+    | "FETCH_ARCHIVE"
+    | "READ_SOURCE_VALUE"
+    | "PREPARE_NPM"
+    | "PREPARE_UV"
     | "BUILD_SPK"
     | "VERIFY_SPK"
     | "IMPORT_SPK"
@@ -55,7 +61,29 @@ export interface WorkflowScriptFiles {
     inputs: { name: string; stepId: string }[];
 }
 
-export type WorkflowValueType = "STRING" | "NUMBER" | "BOOLEAN" | "JSON";
+export type WorkflowValueType =
+    "STRING" | "NUMBER" | "BOOLEAN" | "JSON" | "RELEASE" | "ARCHIVE";
+
+export const workflowValueTypeLabels: Record<WorkflowValueType, string> = {
+    STRING: "字符串",
+    NUMBER: "数字",
+    BOOLEAN: "布尔值",
+    JSON: "JSON",
+    RELEASE: "发行版",
+    ARCHIVE: "依赖归档",
+};
+
+export interface WorkflowNodePorts {
+    kind: WorkflowKind;
+    inputs: WorkflowValuePort[];
+    outputs: WorkflowValuePort[];
+}
+
+export function listWorkflowNodePorts() {
+    return request<WorkflowNodePorts[]>(
+        "/api/admin/upstream/workflow-node-ports",
+    );
+}
 export type WorkflowValue =
     string | number | boolean | null | unknown[] | { [key: string]: unknown };
 export interface WorkflowValuePort {
@@ -114,6 +142,7 @@ export interface WorkflowStep {
     decision?: WorkflowDecision | null;
     call?: WorkflowCall | null;
     action?: WorkflowAction | null;
+    outputPorts?: WorkflowValuePort[];
 }
 
 export interface WorkflowCalendar {
@@ -249,7 +278,13 @@ export function readWorkflowRun(projectId: string, id: string) {
     );
 }
 
-export function workflowOutputs(step: WorkflowStep): WorkflowValuePort[] {
+export function workflowOutputs(
+    step: WorkflowStep,
+    contract?: WorkflowNodePorts,
+): WorkflowValuePort[] {
+    if (step.kind === "SCRIPT") return step.values?.outputs ?? [];
+    if (step.outputPorts) return step.outputPorts;
+    if (contract) return contract.outputs;
     if (step.kind === "HTTP" || step.kind === "NOTIFY") {
         return [
             { name: "status", type: "NUMBER" },

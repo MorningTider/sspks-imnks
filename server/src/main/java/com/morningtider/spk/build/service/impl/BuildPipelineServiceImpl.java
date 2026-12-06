@@ -154,6 +154,11 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                     position,
                     stage.dependencyArchiveSha256());
             }
+            if (stage.dependencyInput() != null) {
+                mapper.insertStageArchiveInput(revision.id(),
+                    position,
+                    stage.dependencyInput());
+            }
         }
         return BuildPipelineDto.from(revision, stages);
     }
@@ -262,7 +267,9 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         }
         if (steps
                 .stream()
-                .anyMatch(step -> step.dependencyArchiveSha256() != null)) {
+                .anyMatch(step ->
+                        step.dependencyArchiveSha256() != null ||
+                        step.dependencyInput() != null)) {
             return BuildPipelineDto.DEPENDENCY_ARCHIVE_SCHEMA_VERSION;
         }
         if (steps
@@ -288,6 +295,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                 !validScript(stage.command()) ||
                 stage.stepKey() != null ||
                 stage.dependencyArchiveSha256() != null ||
+                stage.dependencyInput() != null ||
                 !stage.inputSteps().isEmpty()) {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
             }
@@ -308,6 +316,11 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                 !validStepArtifact(step) ||
                 (step.dependencyArchiveSha256() != null &&
                     !step.dependencyArchiveSha256().matches("[a-f0-9]{64}")) ||
+                (step.dependencyInput() != null &&
+                    (step.dependencyArchiveSha256() != null ||
+                        !step
+                            .dependencyInput()
+                            .matches("[a-zA-Z][a-zA-Z0-9_-]{0,31}"))) ||
                 step.stepKey() == null ||
                 !step.stepKey().matches("[a-z][a-z0-9-]{0,31}") ||
                 !seen.add(step.stepKey()) ||

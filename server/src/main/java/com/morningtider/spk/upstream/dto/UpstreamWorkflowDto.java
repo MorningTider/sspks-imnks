@@ -40,6 +40,12 @@ public record UpstreamWorkflowDto(boolean scheduled,
     public enum Kind {
         DETECT,
         DOWNLOAD_SPK,
+        RESOLVE_RELEASE,
+        RELEASE_ARCHIVE,
+        FETCH_ARCHIVE,
+        READ_SOURCE_VALUE,
+        PREPARE_NPM,
+        PREPARE_UV,
         BUILD_SPK,
         VERIFY_SPK,
         IMPORT_SPK,
@@ -59,6 +65,12 @@ public record UpstreamWorkflowDto(boolean scheduled,
         /** 可以在独立工作区或 Git 项目编排的通用节点。 */
         public boolean generic() {
             return (this == SCRIPT ||
+                this == RESOLVE_RELEASE ||
+                this == RELEASE_ARCHIVE ||
+                this == FETCH_ARCHIVE ||
+                this == READ_SOURCE_VALUE ||
+                this == PREPARE_NPM ||
+                this == PREPARE_UV ||
                 this == IF ||
                 this == MERGE ||
                 this == GATE ||

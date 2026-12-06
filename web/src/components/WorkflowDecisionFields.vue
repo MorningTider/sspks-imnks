@@ -16,7 +16,9 @@ const props = defineProps<{
 }>();
 const decision = defineModel<WorkflowDecision | null>();
 const sources = computed(() =>
-    props.sources.filter((source) => source.type !== "JSON"),
+    props.sources.filter(({ type }) =>
+        ["STRING", "NUMBER", "BOOLEAN"].includes(type),
+    ),
 );
 const selected = computed(() =>
     sources.value.find(
@@ -85,7 +87,7 @@ function chooseExpected(event: Event) {
     <fieldset class="decision-config">
         <legend>比较规则</legend>
         <p v-if="!sources.length">
-            连接声明了文本、数字或布尔输出的脚本，然后选择要判断的值。
+            连接声明了文本、数字或布尔输出的节点，然后选择要判断的值。
         </p>
         <template v-else>
             <label>

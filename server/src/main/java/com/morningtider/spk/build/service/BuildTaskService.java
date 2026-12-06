@@ -12,6 +12,7 @@ import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import java.util.List;
+import java.util.Map;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
@@ -53,6 +54,7 @@ public interface BuildTaskService {
      * @param output 是否要求脚本输出文件
      * @param inputs 已固定的文件来源
      * @param values 已固定的结构化输入和输出声明
+     * @param archives 命名输入及本次运行固定的归档摘要
      * @return 可恢复的 Worker 任务
      */
     BuildTaskDto enqueueWorkflow(String projectId,
@@ -63,7 +65,8 @@ public interface BuildTaskService {
         String executionKey,
         boolean output,
         List<Source> inputs,
-        BuildScriptValuesDto values);
+        BuildScriptValuesDto values,
+        Map<String, String> archives);
 
     /**
      * 查询最近的构建任务。

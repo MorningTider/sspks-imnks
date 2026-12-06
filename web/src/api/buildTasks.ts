@@ -68,6 +68,7 @@ export interface PipelineStage {
     command: string;
     artifactPath: string;
     dependencyArchiveSha256?: string | null;
+    dependencyInput?: string | null;
 }
 
 export interface RecipeSuggestion {

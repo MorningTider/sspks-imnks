@@ -79,6 +79,14 @@
         INSERT INTO spk_build_stage_dependencies (revision_id, position, sha256)
         VALUES (#{revision}, #{position}, #{sha256})
     </insert>
+    <insert id="insertStageArchiveInput">
+        INSERT INTO spk_build_stage_archive_inputs (revision_id, position, input_name)
+        VALUES (#{revision}, #{position}, #{inputName})
+    </insert>
+    <insert id="insertTaskArchive">
+        INSERT INTO spk_build_task_archives (task_id, input_name, sha256)
+        VALUES (#{taskId}, #{inputName}, #{sha256})
+    </insert>
     <resultMap id="pipelineStage" type="com.morningtider.spk.build.dto.BuildPipelineStageDto">
         <constructor>
             <arg name="name" column="name" javaType="java.lang.String"/>
@@ -91,6 +99,7 @@
             <arg name="inputSteps" column="input_steps" javaType="java.util.List"
                  typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
             <arg name="dependencyArchiveSha256" column="dependency_archive_sha256" javaType="java.lang.String"/>
+            <arg name="dependencyInput" column="dependency_input" javaType="java.lang.String"/>
         </constructor>
     </resultMap>
     <!-- 支持测试的修订以空归档路径标识 Bash 测试步骤。 -->
@@ -101,11 +110,29 @@
     <select id="findStages" resultMap="pipelineStage">
         SELECT step.name, step.image, step.work_directory, step.command, step.artifact_path,
                <include refid="stageExecutor"/> AS executor, step.step_key, step.input_steps,
-               dependency.sha256 AS dependency_archive_sha256
+               dependency.sha256 AS dependency_archive_sha256, archive_input.input_name AS dependency_input
         FROM spk_build_pipeline_stages step
         JOIN spk_build_pipeline_revisions revision ON revision.id = step.revision_id
         LEFT JOIN spk_build_stage_dependencies dependency
             ON dependency.revision_id = step.revision_id AND dependency.position = step.position
+        LEFT JOIN spk_build_stage_archive_inputs archive_input
+            ON archive_input.revision_id = step.revision_id AND archive_input.position = step.position
         WHERE step.revision_id = #{revision} ORDER BY step.position
+    </select>
+    <select id="findTaskStages" resultMap="pipelineStage">
+        SELECT step.name, step.image, step.work_directory, step.command, step.artifact_path,
+               <include refid="stageExecutor"/> AS executor, step.step_key, step.input_steps,
+               COALESCE(dependency.sha256, bound.sha256) AS dependency_archive_sha256,
+               NULL AS dependency_input
+        FROM spk_build_tasks task
+        JOIN spk_build_pipeline_revisions revision ON revision.id = task.pipeline_revision_id
+        JOIN spk_build_pipeline_stages step ON step.revision_id = revision.id
+        LEFT JOIN spk_build_stage_dependencies dependency
+            ON dependency.revision_id = step.revision_id AND dependency.position = step.position
+        LEFT JOIN spk_build_stage_archive_inputs archive_input
+            ON archive_input.revision_id = step.revision_id AND archive_input.position = step.position
+        LEFT JOIN spk_build_task_archives bound
+            ON bound.task_id = task.id AND bound.input_name = archive_input.input_name
+        WHERE task.id = #{taskId} ORDER BY step.position
     </select>
 </mapper>

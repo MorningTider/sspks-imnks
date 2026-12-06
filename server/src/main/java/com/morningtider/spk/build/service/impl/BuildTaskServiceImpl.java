@@ -49,9 +49,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -143,7 +146,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             null,
             false,
             List.of(),
-            null);
+            null,
+            Map.of());
     }
 
     @Override
@@ -164,7 +168,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             null,
             false,
             List.of(),
-            null);
+            null,
+            Map.of());
     }
 
     @Override
@@ -177,7 +182,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String executionKey,
         boolean output,
         List<Source> inputs,
-        BuildScriptValuesDto values) {
+        BuildScriptValuesDto values,
+        Map<String, String> archives) {
         if (script != null) {
             script.validate();
         }
@@ -193,7 +199,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             executionKey,
             output,
             inputs,
-            values);
+            values,
+            archives);
     }
 
     private BuildTaskDto enqueue(String projectId,
@@ -208,7 +215,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String executionKey,
         boolean output,
         List<Source> inputs,
-        BuildScriptValuesDto values) {
+        BuildScriptValuesDto values,
+        Map<String, String> archives) {
         if (packageVersion != null &&
             (packageVersion.length() > 64 ||
                 !packageVersion.matches("[0-9]+(?:[._-][0-9]+)+"))) {
@@ -228,6 +236,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             }
             image = revision.image();
         }
+        requireArchiveInputs(revision, archives);
         if (projectId == null ||
             projectId.isBlank() ||
             commitSha == null ||
@@ -282,6 +291,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 "\n" +
                 script.command();
         }
+        for (Map.Entry<String, String> archive : new TreeMap<>(archives).entrySet()) {
+            identity +=
+                "\narchive:" + archive.getKey() + "=" + archive.getValue();
+        }
         BuildTaskDo task = new BuildTaskDo();
         task.setId(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
         task.setProjectId(projectId);
@@ -327,12 +340,34 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             scriptFiles.configure(task.getId(), output, inputs);
             scriptValues.configure(task.getId(), values);
         }
+        archives.forEach((name, sha256) ->
+            pipelineMapper.insertTaskArchive(task.getId(), name, sha256));
         if (applicationVersion != null) {
             buildTaskMapper.saveApplicationVersion(task.getId(),
                 applicationVersion);
             task.setApplicationVersion(applicationVersion);
         }
         return BuildTaskDto.from(task);
+    }
+
+    private void requireArchiveInputs(BuildPipelineDo revision,
+        Map<String, String> archives) {
+        Set<String> required =
+            revision == null
+                ? Set.of()
+                : pipelineMapper
+                      .findStages(revision.id())
+                      .stream()
+                      .map(BuildPipelineStageDto::dependencyInput)
+                      .filter(name -> name != null)
+                      .collect(Collectors.toSet());
+        if (!archives.keySet().equals(required) ||
+            archives
+                .values()
+                .stream()
+                .anyMatch(sha256 -> !sha256.matches("[a-f0-9]{64}"))) {
+            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_INPUT_REQUIRED);
+        }
     }
 
     private BuildTaskDto existingTask(BuildTaskDo task,
@@ -534,7 +569,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             pipeline == null
                 ? null
                 : BuildPipelineDto.from(pipeline,
-                      pipelineMapper.findStages(pipeline.id())),
+                      pipelineMapper.findTaskStages(task.getId())),
             pipeline == null ? null : task.getPackageVersion(),
             pipeline == null ? null : pipeline.packageIcon(),
             requiresNativePackage(task.getProjectId(), pipeline),

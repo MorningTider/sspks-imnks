@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BiFunction;
 import javax.net.ssl.HttpsURLConnection;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,6 +29,8 @@ public class BuildDependencyMirrorClient {
 
     private static final Duration DEADLINE = Duration.ofSeconds(90);
     private static final int CONNECTION_TIMEOUT_MS = 5_000;
+    private static final Set<String> REGISTRIES = Set.of("https://registry.npmjs.org",
+        "https://files.pythonhosted.org");
 
     @Value("${SPK_BUILD_DEPENDENCY_MIRROR_ORIGINS:}")
     private String allowedOrigins;
@@ -113,12 +116,32 @@ public class BuildDependencyMirrorClient {
      * @return 调用方读取的结果
      */
     public <T> T read(String address, BiFunction<InputStream, Long, T> read) {
+        return read(address, read, false);
+    }
+
+    /**
+     * 为锁文件读取精确的包文件。默认仅访问公共包存储和经部署授权的镜像。
+     *
+     * @param address 包文件 HTTPS 地址
+     * @param read 读取并核验下载内容的操作
+     * @param <T> 调用返回类型
+     * @return 经读取处理的结果
+     */
+    public <T> T readRegistry(String address,
+        BiFunction<InputStream, Long, T> read) {
+        return read(address, read, true);
+    }
+
+    private <T> T read(String address,
+        BiFunction<InputStream, Long, T> read,
+        boolean registry) {
         URI uri = parse(address);
         String allowed = origin(uri);
         if (allowed == null ||
             uri.getRawPath().isEmpty() ||
             "/".equals(uri.getRawPath()) ||
-            !tokensByOrigin.containsKey(allowed)) {
+            (!tokensByOrigin.containsKey(allowed) &&
+                (!registry || !REGISTRIES.contains(allowed)))) {
             throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
         }
         HttpsURLConnection connection = null;

@@ -81,6 +81,36 @@ public interface BuildPipelineMapper {
         @Param("sha256") String sha256);
 
     /**
+     * 保存修订中声明的命名归档输入。
+     *
+     * @param revision 修订标识
+     * @param position 步骤位置
+     * @param inputName 归档输入名
+     */
+    void insertStageArchiveInput(@Param("revision") String revision,
+        @Param("position") int position,
+        @Param("inputName") String inputName);
+
+    /**
+     * 固定任务收到的归档。
+     *
+     * @param taskId 构建任务标识
+     * @param inputName 归档输入名
+     * @param sha256 实际归档摘要
+     */
+    void insertTaskArchive(@Param("taskId") String taskId,
+        @Param("inputName") String inputName,
+        @Param("sha256") String sha256);
+
+    /**
+     * 读取已解析归档输入的任务步骤。
+     *
+     * @param taskId 构建任务标识
+     * @return Worker 按原协议读取的步骤列表
+     */
+    List<BuildPipelineStageDto> findTaskStages(@Param("taskId") String taskId);
+
+    /**
      * 读取指定修订的执行阶段。
      *
      * @param revision 修订标识

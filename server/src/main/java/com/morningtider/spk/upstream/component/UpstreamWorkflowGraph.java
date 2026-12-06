@@ -155,6 +155,12 @@ public final class UpstreamWorkflowGraph {
                 case DETECT -> before.isEmpty() && step.input() == null;
                 case
                     SCRIPT,
+                    RESOLVE_RELEASE,
+                    RELEASE_ARCHIVE,
+                    FETCH_ARCHIVE,
+                    READ_SOURCE_VALUE,
+                    PREPARE_NPM,
+                    PREPARE_UV,
                     IF,
                     FOR_EACH,
                     REPEAT,
@@ -195,6 +201,12 @@ public final class UpstreamWorkflowGraph {
             case
                 DETECT,
                 SCRIPT,
+                RESOLVE_RELEASE,
+                RELEASE_ARCHIVE,
+                FETCH_ARCHIVE,
+                READ_SOURCE_VALUE,
+                PREPARE_NPM,
+                PREPARE_UV,
                 IF,
                 MERGE,
                 FOR_EACH,
@@ -259,12 +271,19 @@ public final class UpstreamWorkflowGraph {
     }
 
     private static void validateValues(Step step, Map<String, Binding> graph) {
+        List<Port> declared = UpstreamWorkflowPorts.contract(step.kind()).inputs();
         if (step.values() == null) {
+            if (!declared.isEmpty()) throw invalidValues();
             return;
         }
         List<ValueInput> inputs = step.values().inputs();
         List<Port> outputs = step.values().outputs();
-        if (step.kind() != Kind.SCRIPT ||
+        boolean script = step.kind() == Kind.SCRIPT;
+        boolean build = step.kind() == Kind.BUILD_SPK;
+        if ((!script && !outputs.isEmpty()) ||
+            (!script &&
+                !build &&
+                (declared.isEmpty() || inputs.size() != declared.size())) ||
             inputs.size() > 16 ||
             outputs.size() > 16) {
             throw invalidValues();
@@ -273,6 +292,7 @@ public final class UpstreamWorkflowGraph {
         for (Port output : outputs) {
             if (output == null ||
                 output.type() == null ||
+                output.type().reference() ||
                 !validPort(output.name()) ||
                 !names.add(output.name())) {
                 throw invalidValues();
@@ -286,9 +306,19 @@ public final class UpstreamWorkflowGraph {
                 !names.add(input.name())) {
                 throw invalidValues();
             }
+            if ((build && input.type() != ValueType.ARCHIVE) ||
+                (!script &&
+                    !build &&
+                    !declared.contains(new Port(input.name(), input.type())))) {
+                throw invalidValues();
+            }
             ValueBinding binding = input.binding();
             if (binding == null) {
-                if (!input.type().accepts(input.literal())) {
+                if (input.type().reference() ||
+                    !input.type().accepts(input.literal()) ||
+                    (!script &&
+                        input.type() == ValueType.STRING &&
+                        input.literal().asText().isBlank())) {
                     throw invalidValues();
                 }
             } else {
@@ -352,6 +382,7 @@ public final class UpstreamWorkflowGraph {
             .orElse(null);
         if (type == null ||
             type == ValueType.JSON ||
+            type.reference() ||
             !type.accepts(decision.expected()) ||
             decision.comparison() == null) {
             throw invalidDecision();
@@ -368,21 +399,7 @@ public final class UpstreamWorkflowGraph {
 
     /** 运行时可供其他节点绑定的输出。 */
     public static List<Port> outputPorts(Step step) {
-        if (step.kind().callsService()) {
-            return List.of(new Port("status", ValueType.NUMBER),
-                new Port("body", ValueType.JSON));
-        }
-        if (step.kind() == Kind.GATE) {
-            return List.of(new Port("approved", ValueType.BOOLEAN),
-                new Port("note", ValueType.STRING));
-        }
-        if (step.kind() == Kind.CALL) {
-            return List.of(new Port("result", ValueType.JSON));
-        }
-        if (step.kind() == Kind.FOR_EACH || step.kind() == Kind.REPEAT) {
-            return List.of(new Port("results", ValueType.JSON));
-        }
-        return step.values() == null ? List.of() : step.values().outputs();
+        return UpstreamWorkflowPorts.outputs(step);
     }
 
     private static void validateCallInput(Step step,

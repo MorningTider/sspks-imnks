@@ -159,14 +159,8 @@ public class UpstreamAssetImportServiceImpl
         String digest) {
         if (releaseTag == null ||
             releaseTag.isBlank() ||
-            name == null ||
-            !name.matches("[A-Za-z0-9][A-Za-z0-9._+-]{0,199}") ||
-            name.toLowerCase(Locale.ROOT).endsWith(".spk")) {
+            !validDependencyName(name)) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
-        }
-        BuildDependencyArchiveDto.Settings settings = dependencyArchives.list();
-        if (!settings.enabled()) {
-            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_STORAGE);
         }
         UpstreamCandidateDto candidate = checkedRelease(projectId,
             commitSha,
@@ -174,7 +168,38 @@ public class UpstreamAssetImportServiceImpl
         if (!releaseTag.equals(candidate.ref())) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_CHANGED);
         }
-        UpstreamAssetDto asset = releaseAsset(candidate, name, digest);
+        return prepareArchive(candidate, releaseAsset(candidate, name, digest));
+    }
+
+    @Override
+    public BuildDependencyArchiveDto prepareSnapshotAsset(UpstreamCandidateDto candidate,
+        String name) {
+        if (!validDependencyName(name)) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+        }
+        List<UpstreamAssetDto> matches = candidate
+            .assets()
+            .stream()
+            .filter(asset -> asset.name().equals(name))
+            .toList();
+        if (matches.size() != 1) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_ASSET_AMBIGUOUS);
+        }
+        return prepareArchive(candidate, matches.getFirst());
+    }
+
+    private synchronized BuildDependencyArchiveDto prepareArchive(UpstreamCandidateDto candidate,
+        UpstreamAssetDto asset) {
+        if (!"RELEASE".equals(candidate.source()) ||
+            candidate.commitSha() == null ||
+            asset.digest() == null ||
+            !asset.digest().matches("sha256:[a-fA-F0-9]{64}")) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+        }
+        BuildDependencyArchiveDto.Settings settings = dependencyArchives.list();
+        if (!settings.enabled()) {
+            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_STORAGE);
+        }
         if (asset.size() <= 0 || asset.size() > settings.maxUploadBytes()) {
             throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_TOO_LARGE);
         }
@@ -204,6 +229,12 @@ public class UpstreamAssetImportServiceImpl
             throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_STORAGE,
                 exception);
         }
+    }
+
+    private static boolean validDependencyName(String name) {
+        return (name != null &&
+            name.matches("[A-Za-z0-9][A-Za-z0-9._+-]{0,199}") &&
+            !name.toLowerCase(Locale.ROOT).endsWith(".spk"));
     }
 
     private UpstreamCandidateDto checkedRelease(String projectId,

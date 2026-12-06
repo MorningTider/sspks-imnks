@@ -2,6 +2,8 @@ package com.morningtider.spk.upstream.vo;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.build.dto.BuildScriptDto;
+import com.morningtider.spk.build.dto.BuildScriptValuesDto.Port;
+import com.morningtider.spk.upstream.component.UpstreamWorkflowPorts;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowActionDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
@@ -43,7 +45,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
         ScriptValues values,
         Decision decision,
         FlowCall call,
-        UpstreamWorkflowActionDto action) {}
+        UpstreamWorkflowActionDto action,
+        List<Port> outputPorts) {}
 
     /**
      * 转换已保存的流程配置。
@@ -116,7 +119,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
                     step.values(),
                     step.decision(),
                     step.call() == null ? null : step.call().withoutSteps(),
-                    step.action()))
+                    step.action(),
+                    UpstreamWorkflowPorts.outputs(step)))
             .toList();
     }
 
