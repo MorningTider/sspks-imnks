@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "../utils/dateTime";
 import { computed, onMounted, ref, watch } from "vue";
 import { request } from "../api/request";
 import AdminFormDialog from "./AdminFormDialog.vue";
@@ -943,7 +944,7 @@ onMounted(loadCredentials);
                         : "上次检测"
                 }}
                 ·
-                {{ candidate.checkedAt }}
+                {{ formatDateTime(candidate.checkedAt) }}
             </span>
         </p>
         <p v-if="releaseWithoutSpk">
@@ -962,7 +963,7 @@ onMounted(loadCredentials);
             {{ analysisError }}
             <template v-if="savedAnalysis?.errorCode">
                 · {{ savedAnalysis.errorCode }} ·
-                {{ new Date(savedAnalysis.attemptedAt).toLocaleString() }}
+                {{ formatDateTime(savedAnalysis.attemptedAt) }}
             </template>
         </p>
         <section v-if="analysis">
@@ -972,7 +973,7 @@ onMounted(loadCredentials);
             </p>
             <p v-if="savedAnalysis?.analyzedAt">
                 成功分析于
-                {{ new Date(savedAnalysis.analyzedAt).toLocaleString() }}
+                {{ formatDateTime(savedAnalysis.analyzedAt) }}
             </p>
             <p>构建文件：{{ analysis.evidence.join("、") || "未识别" }}</p>
             <ul
@@ -1057,7 +1058,7 @@ onMounted(loadCredentials);
             <ul>
                 <li v-for="failure in failures" :key="failure.id">
                     <time :datetime="failure.occurredAt">{{
-                        failure.occurredAt
+                        formatDateTime(failure.occurredAt)
                     }}</time>
                     · {{ failure.message }}（{{ failure.errorCode }}）
                 </li>

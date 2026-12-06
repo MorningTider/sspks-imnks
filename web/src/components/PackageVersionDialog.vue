@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from "vue";
+import { formatDateTime } from "../utils/dateTime";
 import {
     getAdminArtifact,
     getAdminPackageVersions,
@@ -503,7 +504,7 @@ function approveHistory() {
                     <tr>
                         <th>状态变更</th>
                         <th>操作人</th>
-                        <th>时间（UTC）</th>
+                        <th>北京时间</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -515,7 +516,7 @@ function approveHistory() {
                         <td>{{ event.actor }}</td>
                         <td>
                             <time :datetime="event.occurredAt">{{
-                                event.occurredAt
+                                formatDateTime(event.occurredAt)
                             }}</time>
                         </td>
                     </tr>
@@ -603,11 +604,7 @@ function approveHistory() {
                         </p>
                         <p>
                             首次导入
-                            {{
-                                new Date(source.importedAt).toLocaleString(
-                                    "zh-CN",
-                                )
-                            }}
+                            {{ formatDateTime(source.importedAt) }}
                         </p>
                         <p class="source-value">
                             MD5 <code>{{ source.md5 }}</code>

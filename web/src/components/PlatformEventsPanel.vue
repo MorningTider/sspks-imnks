@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "../utils/dateTime";
 import { computed, onMounted, ref } from "vue";
 import WebhookStatusPanel from "./WebhookStatusPanel.vue";
 import {
@@ -165,7 +166,7 @@ onMounted(refresh);
                                     new Date(item.occurredAt).toISOString()
                                 "
                             >
-                                {{ new Date(item.occurredAt).toLocaleString() }}
+                                {{ formatDateTime(item.occurredAt) }}
                             </time>
                         </td>
                     </tr>

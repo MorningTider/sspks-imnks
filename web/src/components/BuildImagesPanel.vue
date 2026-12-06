@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "../utils/dateTime";
 import { computed, onMounted, ref, useTemplateRef, watch } from "vue";
 import {
     importBuildImage,
@@ -215,7 +216,7 @@ watch(pending, (active, _, onCleanup) => {
                                 </small>
                             </td>
                             <td>
-                                {{ new Date(entry.updatedAt).toLocaleString() }}
+                                {{ formatDateTime(entry.updatedAt) }}
                             </td>
                             <td>
                                 <button

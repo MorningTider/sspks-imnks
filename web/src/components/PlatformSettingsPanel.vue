@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "../utils/dateTime";
 import { onMounted, ref } from "vue";
 import { request } from "../api/request";
 import BuildDependencyArchivesPanel from "./BuildDependencyArchivesPanel.vue";
@@ -219,12 +220,8 @@ onMounted(load);
                             >{{ item.display_name }} {{ item.version }}</strong
                         >
                         <span
-                            >{{
-                                new Date(item.created_at).toLocaleString(
-                                    "zh-CN",
-                                )
-                            }}
-                            · {{ formatLimit(item.size_bytes) }}</span
+                            >{{ formatDateTime(item.created_at) }} ·
+                            {{ formatLimit(item.size_bytes) }}</span
                         >
                     </div>
                     <button

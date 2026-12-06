@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "../utils/dateTime";
 import { onMounted, ref } from "vue";
 import {
     listExternalSourceConfigurations,
@@ -20,10 +21,6 @@ function openSources() {
 
 const selectedConfiguration = ref("");
 const sourceSchedules = ref<Record<string, ExternalSourceSync | null>>({});
-const dateFormat = new Intl.DateTimeFormat("zh-CN", {
-    dateStyle: "medium",
-    timeStyle: "short",
-});
 
 function sourceStatus(id: string) {
     const schedule = sourceSchedules.value[id];
@@ -34,7 +31,7 @@ function sourceStatus(id: string) {
 function nextSync(id: string) {
     const schedule = sourceSchedules.value[id];
     return schedule?.nextCheck && schedule.intervalMinutes
-        ? dateFormat.format(new Date(schedule.nextCheck))
+        ? formatDateTime(schedule.nextCheck)
         : "—";
 }
 const configurations = ref<ExternalSourceConfiguration[]>([]);
@@ -322,7 +319,7 @@ onMounted(async () => {
                 >
             </p>
             <p v-if="syncState?.checkedAt">
-                上次检查 {{ new Date(syncState.checkedAt).toLocaleString() }}
+                上次检查 {{ formatDateTime(syncState.checkedAt) }}
             </p>
         </details>
         <details class="card">

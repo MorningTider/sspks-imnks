@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "../utils/dateTime";
 import { computed, nextTick, onMounted, ref } from "vue";
 import { request } from "../api/request";
 import {
@@ -20,7 +21,7 @@ const props = defineProps({
     initialArtifactId: { type: String, default: "" },
 });
 const emit = defineEmits(["open-build"]);
-const data = ref<AdminPackagePage>();
+const data = ref<AdminPackagePage | null>();
 const packageRows = computed(() => data.value?.items ?? []);
 const selectedPackage = ref<AdminArtifact>();
 const summaryHeading = ref<HTMLHeadingElement>();
@@ -43,10 +44,6 @@ const sourceLabels: Record<string, string> = {
     UPSTREAM: "上游发行版",
     EXTERNAL: "第三方套件源",
 };
-const dateFormat = new Intl.DateTimeFormat("zh-CN", {
-    dateStyle: "medium",
-    timeStyle: "short",
-});
 
 async function refresh(requestedPage = page.value) {
     const queue = review.value ? reviewFilter.value || "pending" : "";
@@ -367,9 +364,7 @@ function unlist(item: AdminArtifact) {
                                 v-if="item.created_at"
                                 :datetime="item.created_at"
                             >
-                                {{
-                                    dateFormat.format(new Date(item.created_at))
-                                }}
+                                {{ formatDateTime(item.created_at) }}
                             </time>
                             <span v-else>未记录</span>
                         </td>

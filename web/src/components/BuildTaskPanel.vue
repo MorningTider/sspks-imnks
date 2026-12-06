@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime, formatTime } from "../utils/dateTime";
 import { defineAsyncComponent } from "vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import BuildEnvironmentStatus from "./BuildEnvironmentStatus.vue";
@@ -1312,7 +1313,7 @@ watch(
                 <p v-if="recipeCalls && !recipeCalls.length">暂无调用记录。</p>
                 <ul v-else-if="recipeCalls">
                     <li v-for="call in recipeCalls" :key="call.id">
-                        {{ new Date(call.startedAt).toLocaleString() }} ·
+                        {{ formatDateTime(call.startedAt) }} ·
                         {{ call.provider }}／{{ call.model }} ·
                         {{ call.commitSha.slice(0, 8) }} ·
                         {{
@@ -1991,11 +1992,7 @@ watch(
                                 "
                             >
                                 最近心跳
-                                {{
-                                    new Date(
-                                        task.heartbeatAt,
-                                    ).toLocaleTimeString()
-                                }}
+                                {{ formatTime(task.heartbeatAt) }}
                             </small>
                             <small
                                 v-if="
@@ -2008,7 +2005,7 @@ watch(
                         </td>
                         <td>
                             <time :datetime="task.queuedAt">{{
-                                new Date(task.queuedAt).toLocaleString()
+                                formatDateTime(task.queuedAt)
                             }}</time>
                         </td>
                         <td>
@@ -2163,7 +2160,7 @@ watch(
                 :open="index === 0"
             >
                 <summary>
-                    {{ new Date(attempt[0].finishedAt).toLocaleString() }}
+                    {{ formatDateTime(attempt[0].finishedAt) }}
                 </summary>
                 <p>
                     项目测试 · {{ projectTestResult(attempt) }} ／ SPK 静态校验
@@ -2318,7 +2315,7 @@ watch(
                 <h4>AI 修复历史</h4>
                 <details v-for="record in repairHistory" :key="record.id">
                     <summary>
-                        {{ new Date(record.startedAt).toLocaleString() }} ·
+                        {{ formatDateTime(record.startedAt) }} ·
                         {{ repairStatuses[record.status] }}
                     </summary>
                     <p>

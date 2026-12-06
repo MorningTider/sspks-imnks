@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "../utils/dateTime";
 import { onMounted, ref } from "vue";
 import {
     listRuntimeChecks,
@@ -74,7 +75,7 @@ async function saveCheck() {
                 <strong>{{ runtimeResultLabels[record.result] }}</strong>
                 · DSM {{ record.firmware }} · {{ record.actor }} ·
                 <time :datetime="record.checkedAt">{{
-                    new Date(record.checkedAt).toLocaleString()
+                    formatDateTime(record.checkedAt)
                 }}</time>
                 <p>{{ record.notes }}</p>
             </li>

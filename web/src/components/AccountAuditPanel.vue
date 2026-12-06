@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "../utils/dateTime";
 import { onMounted, ref } from "vue";
 import { getAccountAudit, type AccountAuditEvent } from "../api/adminAccount";
 
@@ -11,10 +12,6 @@ const actionLabels: Record<string, string> = {
     LOGOUT: "退出登录",
     PASSWORD_CHANGED: "修改密码",
 };
-const timeFormat = new Intl.DateTimeFormat("zh-CN", {
-    dateStyle: "medium",
-    timeStyle: "medium",
-});
 
 async function loadAudit() {
     loading.value = true;
@@ -58,7 +55,7 @@ onMounted(loadAudit);
             </thead>
             <tbody>
                 <tr v-for="event in events" :key="event.id">
-                    <td>{{ timeFormat.format(event.occurredAt) }}</td>
+                    <td>{{ formatDateTime(event.occurredAt) }}</td>
                     <td>{{ event.username ?? "未知账号" }}</td>
                     <td>{{ actionLabels[event.action] ?? event.action }}</td>
                 </tr>

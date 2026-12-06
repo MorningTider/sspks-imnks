@@ -1,4 +1,5 @@
 import type { WorkflowCalendar } from "../api/upstreamWorkflow";
+import { formatScheduleTime, platformTimeZone } from "./dateTime";
 
 export const calendarWeekdays = ["一", "二", "三", "四", "五", "六", "日"];
 
@@ -9,7 +10,7 @@ export function defaultCalendar(): WorkflowCalendar {
         minute: 0,
         weekdays: [1],
         monthDay: 1,
-        zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+        zone: platformTimeZone,
     };
 }
 
@@ -48,10 +49,5 @@ export function calendarLabel(
 }
 
 export function calendarDate(value: number, zone?: string | null) {
-    return new Intl.DateTimeFormat("zh-CN", {
-        dateStyle: "medium",
-        timeStyle: "short",
-        hourCycle: "h23",
-        timeZone: zone ?? undefined,
-    }).format(value);
+    return formatScheduleTime(value, zone ?? platformTimeZone);
 }

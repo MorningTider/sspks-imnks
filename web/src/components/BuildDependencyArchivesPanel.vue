@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "../utils/dateTime";
 import { onMounted, ref, useTemplateRef } from "vue";
 import {
     fetchBuildDependencyArchive,
@@ -19,10 +20,6 @@ const uploading = ref(false);
 const fetching = ref(false);
 
 const size = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
-const date = new Intl.DateTimeFormat("zh-CN", {
-    dateStyle: "short",
-    timeStyle: "short",
-});
 
 async function refresh() {
     loading.value = true;
@@ -199,7 +196,7 @@ onMounted(refresh);
                             <code>{{ archive.sha256 }}</code>
                         </td>
                         <td>{{ size.format(archive.size / 1024) }} KiB</td>
-                        <td>{{ date.format(new Date(archive.importedAt)) }}</td>
+                        <td>{{ formatDateTime(archive.importedAt) }}</td>
                         <td>
                             <button
                                 type="button"

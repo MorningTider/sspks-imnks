@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatDateTime } from "../utils/dateTime";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import WorkflowChildRuns from "../components/WorkflowChildRuns.vue";
 import WorkflowHttpFields from "../components/WorkflowHttpFields.vue";
@@ -378,10 +379,6 @@ const dependencyChoices = computed(() => {
             step.id !== selected.id &&
             !dependsOn(step, selected.id, steps),
     );
-});
-const dateFormat = new Intl.DateTimeFormat("zh-CN", {
-    dateStyle: "medium",
-    timeStyle: "short",
 });
 
 function revisionArchitecture(revision: PipelineRevision) {
@@ -1915,7 +1912,7 @@ watch(projectId, (id, _, onCleanup) => {
                         <tr v-for="run in history" :key="run.id">
                             <th scope="row">{{ run.entryName || run.ref }}</th>
                             <td>
-                                {{ dateFormat.format(new Date(run.createdAt)) }}
+                                {{ formatDateTime(run.createdAt) }}
                             </td>
                             <td>{{ labels[run.state] }}</td>
                             <td>
