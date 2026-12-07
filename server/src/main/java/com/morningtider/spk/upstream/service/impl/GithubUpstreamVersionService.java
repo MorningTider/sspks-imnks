@@ -7,24 +7,31 @@ import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.service.UpstreamVersionService;
+import java.io.IOException;
 import java.math.BigInteger;
 import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 /**
- * 仅访问 GitHub REST API，解析正式发行版、版本标签或分支。
+ * 通过 GitHub REST API 解析版本、发行附件及固定提交的文件。
  */
 @Service
 public class GithubUpstreamVersionService implements UpstreamVersionService {
@@ -33,6 +40,8 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
 
     private static final int TAGS_PER_PAGE = 100;
     private static final int TAG_PAGE_LIMIT = 10;
+    private static final int MAX_SOURCE_FILE_BYTES = 4 * 1024 * 1024;
+    private static final int MAX_SOURCE_TREE_DEPTH = 16;
     private static final Pattern STABLE_VERSION = Pattern.compile("v?([0-9]+)[.]([0-9]+)[.]([0-9]+)(?:-r([0-9]+))?");
 
     private static final Pattern RELEASE_VERSION = Pattern.compile("v?([0-9]+)[.]([0-9]+)[.]([0-9]+)(?:-([A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*))?(?:[+][A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*)?");
@@ -147,6 +156,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
             .followRedirects(HttpClient.Redirect.NEVER)
+            .version(HttpClient.Version.HTTP_1_1)
             .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
         factory.setReadTimeout(Duration.ofSeconds(10));
@@ -156,6 +166,112 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             .defaultHeader("Accept", "application/vnd.github+json")
             .defaultHeader("X-GitHub-Api-Version", "2022-11-28")
             .build();
+    }
+
+    Optional<byte[]> trySourceFile(String repository,
+        String commit,
+        String name) {
+        Matcher address = REPOSITORY.matcher(repository);
+        String[] parts = name.split("/");
+        if (!address.matches() || parts.length > MAX_SOURCE_TREE_DEPTH) {
+            return Optional.empty();
+        }
+        String owner = address.group(1);
+        String repo = address.group(2).replaceFirst("[.]git$", "");
+        try {
+            JsonNode entry = sourceTreeEntry(owner, repo, commit, parts);
+            String mode = entry.path("mode").asText();
+            JsonNode size = entry.path("size");
+            if (!"blob".equals(entry.path("type").asText()) ||
+                !List.of("100644", "100755").contains(mode) ||
+                !size.isIntegralNumber() ||
+                !size.canConvertToInt() ||
+                size.intValue() < 0 ||
+                size.intValue() > MAX_SOURCE_FILE_BYTES) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SOURCE_FILE);
+            }
+            String sha = entry.path("sha").asText();
+            byte[] bytes = getSourceBlob(owner, repo, sha, size.intValue());
+            if (bytes.length != size.intValue() || !sha.equals(blobSha(bytes))) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SOURCE_FILE);
+            }
+            return Optional.of(bytes);
+        } catch (UpstreamException exception) {
+            String code = exception.getErrorCode();
+            if (UpstreamErrorCode.UPSTREAM_UNAVAILABLE.getCode().equals(code) ||
+                UpstreamErrorCode.UPSTREAM_RATE_LIMITED.getCode().equals(code)) {
+                return Optional.empty();
+            }
+            throw exception;
+        }
+    }
+
+    private JsonNode sourceTreeEntry(String owner,
+        String repo,
+        String commit,
+        String[] parts) {
+        String tree = commit;
+        JsonNode entry = null;
+        for (int index = 0; index < parts.length; index++) {
+            JsonNode listing = get("/repos/{owner}/{repo}/git/trees/{sha}",
+                owner,
+                repo,
+                tree);
+            if (listing == null ||
+                listing.path("truncated").asBoolean() ||
+                !listing.path("tree").isArray()) {
+                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+            }
+            entry = fileAtPath(listing.path("tree"), parts[index]);
+            tree = entry.path("sha").asText();
+            if (!tree.matches("[a-f0-9]{40}") ||
+                (index + 1 < parts.length &&
+                    (!"tree".equals(entry.path("type").asText()) ||
+                        !"040000".equals(entry.path("mode").asText())))) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SOURCE_FILE);
+            }
+        }
+        return entry;
+    }
+
+    private JsonNode fileAtPath(JsonNode entries, String name) {
+        for (JsonNode entry : entries) {
+            if (name.equals(entry.path("path").asText())) {
+                return entry;
+            }
+        }
+        throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SOURCE_FILE);
+    }
+
+    private byte[] getSourceBlob(String owner,
+        String repo,
+        String sha,
+        int size) {
+        try {
+            return client
+                .get()
+                .uri("/repos/{owner}/{repo}/git/blobs/{sha}", owner, repo, sha)
+                .header(HttpHeaders.ACCEPT, "application/vnd.github.raw+json")
+                .exchange((request, response) -> {
+                    if (!githubResponseAvailable(response)) {
+                        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+                    }
+                    return response.getBody().readNBytes(size + 1);
+                });
+        } catch (RestClientException exception) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
+                exception);
+        }
+    }
+
+    private static String blobSha(byte[] bytes) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-1");
+            digest.update(("blob " + bytes.length + "\0").getBytes(StandardCharsets.US_ASCII));
+            return HexFormat.of().formatHex(digest.digest(bytes));
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException(error);
+        }
     }
 
     private UpstreamCandidateDto latestTag(String owner,
@@ -523,20 +639,8 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                 .get()
                 .uri(path, variables)
                 .exchange((request, response) -> {
-                    int status = response.getStatusCode().value();
-                    if (status == 404) {
+                    if (!githubResponseAvailable(response)) {
                         return null;
-                    }
-                    HttpHeaders headers = response.getHeaders();
-                    if (status == 429 ||
-                        (status == 403 &&
-                            ("0".equals(headers.getFirst("X-RateLimit-Remaining")) ||
-                                headers.containsKey(HttpHeaders.RETRY_AFTER)))) {
-                        rememberRateLimit(headers);
-                        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_RATE_LIMITED);
-                    }
-                    if (!response.getStatusCode().is2xxSuccessful()) {
-                        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
                     }
                     JsonNode payload = response.bodyTo(JsonNode.class);
                     if (payload == null || payload.getNodeType() != expectedType) {
@@ -548,6 +652,25 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
                 exception);
         }
+    }
+
+    private boolean githubResponseAvailable(ClientHttpResponse response) throws IOException {
+        int status = response.getStatusCode().value();
+        if (status == 404) {
+            return false;
+        }
+        HttpHeaders headers = response.getHeaders();
+        if (status == 429 ||
+            (status == 403 &&
+                ("0".equals(headers.getFirst("X-RateLimit-Remaining")) ||
+                    headers.containsKey(HttpHeaders.RETRY_AFTER)))) {
+            rememberRateLimit(headers);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_RATE_LIMITED);
+        }
+        if (!response.getStatusCode().is2xxSuccessful()) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+        }
+        return true;
     }
 
     /**

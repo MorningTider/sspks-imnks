@@ -4,6 +4,7 @@ import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
+import jakarta.annotation.Resource;
 import java.io.File;
 import java.io.IOException;
 import java.net.URI;
@@ -18,6 +19,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -80,6 +82,9 @@ public class HttpsGitVersionLookup {
 
     @Value("${SPK_GIT_HTTPS_PROXY:}")
     private String httpsProxy;
+
+    @Resource
+    private GithubUpstreamVersionService github;
 
     /**
      * 校验 Git 仓库地址和版本来源。
@@ -410,6 +415,14 @@ public class HttpsGitVersionLookup {
             !name.matches("[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*") ||
             Arrays.stream(name.split("/")).anyMatch(part -> ".".equals(part) || "..".equals(part))) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SOURCE_FILE);
+        }
+        if (access == null && httpsProxy.isBlank() && caFile.isBlank()) {
+            Optional<byte[]> bytes = github.trySourceFile(repository,
+                commit,
+                name);
+            if (bytes.isPresent()) {
+                return bytes.get();
+            }
         }
         try {
             Path directory = Files.createTempDirectory("sspks-git-source-");
