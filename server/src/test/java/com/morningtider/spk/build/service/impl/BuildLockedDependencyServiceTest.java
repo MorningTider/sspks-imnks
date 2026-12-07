@@ -3,6 +3,7 @@ package com.morningtider.spk.build.service.impl;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -95,12 +96,14 @@ class BuildLockedDependencyServiceTest {
         assertArrayEquals(fixture, entries(archive).get(key));
         registry.put(url,
             "altered package file".getBytes(StandardCharsets.UTF_8));
+        assertEquals(archive, service.npm(lock));
+        Files.delete(storage.resolve(archive.sha256() + ".tar.gz"));
         BuildException error = assertThrows(BuildException.class, () ->
             service.npm(lock));
         assertEquals(BuildErrorCode.BUILD_DEPENDENCY_LOCK_INTEGRITY.getCode(),
             error.getErrorCode());
         try (Stream<Path> archives = Files.list(storage)) {
-            assertEquals(1, archives.count());
+            assertEquals(0, archives.count());
         }
     }
 
@@ -147,7 +150,11 @@ class BuildLockedDependencyServiceTest {
                 sha256(source),
                 source.length)
             .getBytes(StandardCharsets.UTF_8);
-        Map<String, byte[]> wheels = entries(service.uv(lock, "linux-x86_64", "cp314", false));
+        BuildDependencyArchiveDto wheelsArchive = service.uv(lock,
+            "linux-x86_64",
+            "cp314",
+            false);
+        Map<String, byte[]> wheels = entries(wheelsArchive);
         assertArrayEquals(fixture, wheels.get(wheel));
         assertFalse(wheels.containsKey(sdist));
         JsonNode manifest = mapper.readTree(wheels.get(".spk-dependencies.json"));
@@ -155,12 +162,22 @@ class BuildLockedDependencyServiceTest {
             manifest.path("unavailable").path(0).asText());
         assertEquals(sha256(lock), manifest.path("lockSha256").asText());
 
-        Map<String, byte[]> withSources = entries(service.uv(lock, "linux-x86_64", "cp314", true));
+        BuildDependencyArchiveDto sourcesArchive = service.uv(lock,
+            "linux-x86_64",
+            "cp314",
+            true);
+        Map<String, byte[]> withSources = entries(sourcesArchive);
         assertArrayEquals(source, withSources.get(sdist));
         assertTrue(mapper
                 .readTree(withSources.get(".spk-dependencies.json"))
                 .path("unavailable")
                 .isEmpty());
+        assertNotEquals(wheelsArchive.sha256(), sourcesArchive.sha256());
+        registry.clear();
+        assertEquals(wheelsArchive,
+            service.uv(lock, "linux-x86_64", "cp314", false));
+        assertEquals(sourcesArchive,
+            service.uv(lock, "linux-x86_64", "cp314", true));
         BuildException error = assertThrows(BuildException.class, () ->
             service.uv(lock, "darwin-arm64", "cp314", true));
         assertEquals(BuildErrorCode.BUILD_DEPENDENCY_LOCK_TARGET.getCode(),

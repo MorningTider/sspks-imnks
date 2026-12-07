@@ -108,7 +108,7 @@ public class BuildDependencyArchiveServiceImpl
     private boolean matches(Path path,
         BuildDependencyArchiveDto archive,
         List<EntryDigest> entries) {
-        MessageDigest digest = sha256();
+        MessageDigest digest = digest("SHA-256");
         try (DigestInputStream compressed = new DigestInputStream(Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS),
                 digest);
             ArchiveInput expanded = new ArchiveInput(new GZIPInputStream(compressed));
@@ -118,16 +118,18 @@ public class BuildDependencyArchiveServiceImpl
                 TarArchiveEntry entry = tar.getNextEntry();
                 if (entry == null ||
                     !expected.name().equals(entry.getName()) ||
-                    entry.getSize() != expected.size() ||
+                    entry.getSize() <= 0 ||
+                    (expected.size() != null &&
+                        entry.getSize() != expected.size()) ||
                     (entry.getLinkFlag() != 0 && entry.getLinkFlag() != '0') ||
                     entry.isSparse()) {
                     return false;
                 }
                 expanded.limit(entry.getSize());
-                MessageDigest entryDigest = sha256();
+                MessageDigest entryDigest = digest(expected.algorithm());
                 new DigestInputStream(tar, entryDigest).transferTo(OutputStream.nullOutputStream());
                 if (!expected
-                        .sha256()
+                        .hash()
                         .equals(HexFormat.of().formatHex(entryDigest.digest()))) {
                     return false;
                 }
@@ -240,7 +242,7 @@ public class BuildDependencyArchiveServiceImpl
     private String transfer(InputStream content,
         long size,
         Path file) throws IOException {
-        MessageDigest digest = sha256();
+        MessageDigest digest = digest("SHA-256");
         DigestInputStream source = new DigestInputStream(content, digest);
         try (OutputStream target = Files.newOutputStream(file)) {
             byte[] buffer = new byte[64 * 1024];
@@ -262,9 +264,9 @@ public class BuildDependencyArchiveServiceImpl
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    private static MessageDigest sha256() {
+    private static MessageDigest digest(String algorithm) {
         try {
-            return MessageDigest.getInstance("SHA-256");
+            return MessageDigest.getInstance(algorithm);
         } catch (NoSuchAlgorithmException error) {
             throw new IllegalStateException(error);
         }

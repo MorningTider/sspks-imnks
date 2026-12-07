@@ -132,6 +132,19 @@ public class BuildDependencyMirrorClient {
         return read(address, read, true);
     }
 
+    /**
+     * 判断锁定依赖是否来自无需认证的公共包存储。
+     *
+     * @param address 包文件 HTTPS 地址
+     * @return 当前允许离线复用该来源的内容时返回 true
+     */
+    public boolean isUnauthenticatedRegistry(String address) {
+        String registry = origin(parse(address));
+        return (registry != null &&
+            REGISTRIES.contains(registry) &&
+            tokensByOrigin.get(registry) == null);
+    }
+
     private <T> T read(String address,
         BiFunction<InputStream, Long, T> read,
         boolean registry) {

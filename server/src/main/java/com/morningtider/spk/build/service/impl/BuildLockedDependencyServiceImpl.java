@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.component.BuildDependencyMirrorClient;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
+import com.morningtider.spk.build.dto.BuildDependencyArchiveDto.EntryDigest;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.service.BuildDependencyArchiveService;
@@ -25,6 +26,7 @@ import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -48,6 +50,7 @@ public class BuildLockedDependencyServiceImpl
     private static final int MAX_ENTRIES = 2_000;
     private static final long MAX_LOCK_BYTES = 4L * 1024 * 1024;
     private static final long RESERVE_BYTES = 512L * 1024 * 1024;
+    private static final String MANIFEST_NAME = ".spk-dependencies.json";
     private static final Pattern PYTHON = Pattern.compile("cp3([0-9]{1,2})");
     private static final Pattern NPM_DIGEST = Pattern.compile("(sha512|sha384|sha256)-([A-Za-z0-9+/]+=*)");
     private static final Pattern WHEEL = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_.+-]*-([A-Za-z0-9.]+)-([A-Za-z0-9.]+)-([A-Za-z0-9_.]+)[.]whl");
@@ -261,6 +264,34 @@ public class BuildLockedDependencyServiceImpl
         if (!settings.enabled()) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_STORAGE);
         long deadline = System.nanoTime() + Duration.ofMinutes(8).toNanos();
         try {
+            byte[] manifest = mapper.writeValueAsBytes(new Manifest(resolver,
+                    HexFormat.of().formatHex(digest("sha256").digest(lock)),
+                    target,
+                    python,
+                    sourceFallback,
+                    List.copyOf(files.values()),
+                    unavailable));
+            if (files
+                    .values()
+                    .stream()
+                    .allMatch(file ->
+                        mirrors.isUnauthenticatedRegistry(file.url()))) {
+                List<EntryDigest> entries = new ArrayList<>();
+                for (LockedFile file : files.values()) {
+                    entries.add(new EntryDigest(file.path(),
+                            file.bytes(),
+                            digestAlgorithm(file.algorithm()),
+                            file.hash()));
+                }
+                entries.add(new EntryDigest(MANIFEST_NAME,
+                        manifest.length,
+                        HexFormat.of().formatHex(digest("sha256").digest(manifest))));
+                Optional<BuildDependencyArchiveDto> cached =
+                    archives.findMatching(settings, entries);
+                if (cached.isPresent()) {
+                    return cached.get();
+                }
+            }
             Path file = Files.createTempFile("sspks-locked-dependencies-",
                 ".tar.gz");
             try {
@@ -277,14 +308,7 @@ public class BuildLockedDependencyServiceImpl
                             remaining,
                             deadline);
                     }
-                    byte[] manifest = mapper.writeValueAsBytes(new Manifest(resolver,
-                            HexFormat.of().formatHex(digest("sha256").digest(lock)),
-                            target,
-                            python,
-                            sourceFallback,
-                            List.copyOf(files.values()),
-                            unavailable));
-                    writeEntry(tar, ".spk-dependencies.json", manifest.length);
+                    writeEntry(tar, MANIFEST_NAME, manifest.length);
                     tar.write(manifest);
                     tar.closeArchiveEntry();
                 }
@@ -374,10 +398,14 @@ public class BuildLockedDependencyServiceImpl
 
     private static MessageDigest digest(String algorithm) {
         try {
-            return MessageDigest.getInstance("SHA-" + algorithm.substring(3));
+            return MessageDigest.getInstance(digestAlgorithm(algorithm));
         } catch (NoSuchAlgorithmException error) {
             throw new IllegalStateException(error);
         }
+    }
+
+    private static String digestAlgorithm(String algorithm) {
+        return "SHA-" + algorithm.substring(3);
     }
 
     private static BuildException invalid() {

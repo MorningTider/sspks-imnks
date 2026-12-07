@@ -26,5 +26,19 @@ public record BuildDependencyArchiveDto(String sha256,
     /**
      * 要匹配的普通归档文件条目及其内容摘要。
      */
-    public record EntryDigest(String name, long size, String sha256) {}
+    public record EntryDigest(String name,
+        Long size,
+        String algorithm,
+        String hash) {
+        /**
+         * 声明大小已知的 SHA-256 条目。
+         *
+         * @param name 归档内相对路径
+         * @param size 内容字节数
+         * @param sha256 SHA-256 十六进制摘要
+         */
+        public EntryDigest(String name, long size, String sha256) {
+            this(name, size, "SHA-256", sha256);
+        }
+    }
 }
