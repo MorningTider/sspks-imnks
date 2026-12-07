@@ -112,9 +112,10 @@ class SourceArchiveTest(unittest.TestCase):
         }
         self.git(["init", "--quiet", "--template=", str(fixture)])
         self.git(["init", "--quiet", "--template=", str(self.workspace)])
-        (fixture / "test.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        (fixture / "test.sh").chmod(0o755)
-        (fixture / "test-link").symlink_to("test.sh")
+        (fixture / "scripts").mkdir()
+        (fixture / "scripts" / "test.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (fixture / "scripts" / "test.sh").chmod(0o755)
+        (fixture / "test-link").symlink_to("scripts/test.sh")
         self.git(["-C", str(fixture), "add", "."])
         self.tree = self.git(["-C", str(fixture), "write-tree"]).decode().strip()
         self.archive = self.git(["-C", str(fixture), "archive", "--format=tar.gz",
@@ -147,10 +148,19 @@ class SourceArchiveTest(unittest.TestCase):
         data = self.git(["-C", str(self.workspace), "archive", "--format=tar",
                          "--mtime=2026-12-07T00:00:00Z", self.tree])
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-            self.assertEqual(archive.getmember("test.sh").mode & 0o111, 0o111)
-            self.assertEqual(archive.getmember("test-link").linkname, "test.sh")
-        self.assertEqual(worker.read_source_icon(self.workspace, self.commit, "test.sh", self.environment),
+            self.assertEqual(archive.getmember("scripts/test.sh").mode & 0o111, 0o111)
+            self.assertEqual(archive.getmember("test-link").linkname, "scripts/test.sh")
+        self.assertEqual(worker.read_source_icon(self.workspace, self.commit, "scripts/test.sh", self.environment),
                          b"#!/bin/sh\nexit 0\n")
+
+    def test_rejects_two_archive_members_with_the_same_path(self):
+        output = io.BytesIO()
+        with tarfile.open(fileobj=output, mode="w:gz") as archive:
+            write_entry(archive, "repo-fixture/scripts/test.sh", b"first")
+            write_entry(archive, "repo-fixture/scripts/test.sh", b"second")
+        with self.assertRaisesRegex(ValueError, "duplicate path"):
+            self.prepare(output.getvalue())
+        self.assertNotIn("SPK_WORKER_VERIFIED_TREE", self.environment)
 
     def test_rejects_a_different_tree_and_a_path_outside_the_checkout(self):
         for archive_name, reason in (("repo-fixture/test.sh", "does not match the fixed Git tree"),

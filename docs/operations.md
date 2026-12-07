@@ -307,7 +307,7 @@ BindReadOnlyPaths=/run/user/1234
 
 腾讯云无法稳定连接 GitHub Git 服务时，可以在 Worker 环境中配置 `SPK_WORKER_MIRROR_DIRECTORY`。管理员将可信仓库的 bare 镜像保存为 `<仓库 URL 的 SHA-256>.git`，并向 Worker 提供只读权限。镜像包含任务固定提交时优先从本地获取，否则继续使用 GitHub HTTPS。上游版本检测仍使用项目配置的 GitHub API。
 
-公开 GitHub 仓库的 Git HTTPS 传输超时或发生可重试的网络错误时，Worker 会尝试官方源码归档。Worker 调用 GitHub API 获取固定提交的树摘要，核对归档重建的 Git 树，校验通过后才进入构建。源码归档使用独立的 180 秒时限，认证仓库和配置了 Git 代理或自定义证书的仓库继续使用相应 Git 配置。
+公开 GitHub 仓库的 Git HTTPS 传输超时或发生可重试的网络错误时，Worker 会尝试官方源码归档。Worker 调用 GitHub API 获取固定提交的树摘要，核对归档重建的 Git 树，校验通过后才进入构建。源码归档最多准备七分钟，后续阶段使用本次构建任务的剩余时间。认证仓库和配置了 Git 代理或自定义证书的仓库继续使用相应 Git 配置。
 
 管理员可以向 `POST /api/admin/builds/{id}/retry` 提交重试。接口保留原仓库、提交和镜像，将失败或超时且无关联产物的任务重新排队。旧租约随重试失效。
 

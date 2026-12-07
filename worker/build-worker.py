@@ -67,7 +67,7 @@ MAX_STEPS = 12
 STEP_KEY = re.compile(r"[a-z][a-z0-9-]{0,31}")
 SOURCE_FETCH_TIMEOUT = 90
 SOURCE_FETCH_ATTEMPTS = 3
-SOURCE_ARCHIVE_TIMEOUT = 180
+SOURCE_ARCHIVE_TIMEOUT = 420
 SOURCE_ARCHIVE_MAX_BYTES = 256 * 1024 * 1024
 SOURCE_TREE_MAX_BYTES = 2 * 1024 * 1024 * 1024
 GITHUB_REPOSITORY = re.compile(r"https://github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9_.-]{1,100})/?")
@@ -810,7 +810,7 @@ def extract_source_tree(snapshot, source, deadline):
     storage_remaining = shutil.disk_usage(source).free - minimum_workspace_bytes()
     block_size = os.statvfs(source).f_frsize
 
-    def source_member(entry, directory):
+    def source_member(entry):
         nonlocal root, storage_remaining
         source_time_remaining(deadline)
         parts = PurePosixPath(entry.name).parts
@@ -831,7 +831,7 @@ def extract_source_tree(snapshot, source, deadline):
         storage_remaining -= max(1, (entry.size + block_size - 1) // block_size) * block_size
         if storage_remaining < 0 or len(seen) > 100_000:
             raise ValueError("The source archive exceeds the Worker extraction limit")
-        return tarfile.data_filter(entry.replace(name=relative), directory)
+        return entry.replace(name=relative)
 
     remaining = min(SOURCE_TREE_MAX_BYTES, storage_remaining)
     with gzip.GzipFile(fileobj=snapshot) as compressed, tempfile.TemporaryFile(dir=source.parent) as expanded:
@@ -844,7 +844,10 @@ def extract_source_tree(snapshot, source, deadline):
         expanded.seek(0)
         storage_remaining = shutil.disk_usage(source).free - minimum_workspace_bytes()
         with tarfile.open(fileobj=BoundedTarReader(expanded), mode="r:") as archive:
-            archive.extractall(source, filter=source_member)
+            for entry in archive:
+                member = source_member(entry)
+                if member is not None:
+                    archive.extract(member, path=source, filter="data")
 
 
 def prepare_github_source(owner, repo, commit, workspace, environment, lock_fd):
