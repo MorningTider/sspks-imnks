@@ -6850,6 +6850,36 @@ class DsmPublishingFlowTest {
         mvc.perform(get(route).session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[?(@.id == '%s')].name".formatted(id)).value(contains("检查版本文件")));
+        String contract = """
+        {"inputs":[{"name":"commit","type":"STRING"},{"name":"flags","type":"JSON"},{"name":"attempts","type":"NUMBER"}],
+         "outputs":[{"name":"passed","type":"BOOLEAN"}],"defaults":{"flags":null,"attempts":2},
+         "fileInputs":["source-file"],"fileOutput":true}
+        """;
+        String withPorts = draft
+            .strip()
+            .replaceFirst("}$", ",\"contract\":" + contract + "}");
+        mvc.perform(put(route + "/" + id)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(withPorts))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.contract.inputs[0].name").value("commit"))
+            .andExpect(jsonPath("$.data.contract.defaults.commit").doesNotHaveJsonPath())
+            .andExpect(jsonPath("$.data.contract.defaults.flags").hasJsonPath())
+            .andExpect(jsonPath("$.data.contract.defaults.attempts").value(2))
+            .andExpect(jsonPath("$.data.contract.outputs[0].type").value("BOOLEAN"))
+            .andExpect(jsonPath("$.data.contract.fileInputs[0]").value("source-file"))
+            .andExpect(jsonPath("$.data.contract.fileOutput").value(true));
+        mvc.perform(put(route + "/" + id)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(withPorts.replace("\"attempts\":2", "\"attempts\":\"2\"")))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0030054"));
         mvc.perform(put(route + "/" + id)
                 .session(session)
                 .cookie(token)
@@ -6857,7 +6887,11 @@ class DsmPublishingFlowTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(draft.replace("test -f VERSION", "test -s VERSION")))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.script.command").value("test -s VERSION"));
+            .andExpect(jsonPath("$.data.script.command").value("test -s VERSION"))
+            .andExpect(jsonPath("$.data.contract.fileInputs[0]").value("source-file"));
+        mvc.perform(get(route).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[?(@.id == '%s')].contract.defaults.attempts".formatted(id)).value(contains(2)));
         mvc.perform(delete(route + "/" + id)
                 .session(session)
                 .cookie(token)

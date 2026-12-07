@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
+import { workflowValueTypeLabels } from "../api/upstreamWorkflow";
 import type {
     WorkflowScriptValues,
     WorkflowValue,
@@ -17,6 +18,7 @@ const props = defineProps<{
         type: WorkflowValueType;
     }[];
     usedOutputs: string[];
+    template?: boolean;
 }>();
 const values = defineModel<WorkflowScriptValues | null | undefined>({
     required: true,
@@ -38,6 +40,15 @@ const types: { value: WorkflowValueType; label: string }[] = [
     { value: "BOOLEAN", label: "布尔值" },
     { value: "JSON", label: "JSON" },
 ];
+const referenceTypes = ["RELEASE", "ARCHIVE", "SOURCE_ARCHIVE"] as const;
+const inputTypes = [
+    ...types,
+    ...referenceTypes.map((value) => ({
+        value,
+        label: workflowValueTypeLabels[value],
+    })),
+];
+const unbound = "-";
 const validName = /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/;
 
 function bindingKey(binding: WorkflowValueBinding) {
@@ -56,7 +67,11 @@ watch(
         inputs.value = (values.value?.inputs ?? []).map((input) => ({
             name: input.name,
             type: input.type,
-            source: input.binding ? bindingKey(input.binding) : "",
+            source: input.binding
+                ? bindingKey(input.binding)
+                : input.literal === undefined
+                  ? unbound
+                  : "",
             text:
                 input.type === "STRING"
                     ? String(input.literal ?? "")
@@ -79,7 +94,7 @@ function addInput() {
     inputs.value.push({
         name: nextName("input", inputs.value),
         type: "STRING",
-        source: "",
+        source: props.template ? unbound : "",
         text: "",
     });
 }
@@ -92,9 +107,13 @@ function addOutput() {
 }
 
 function changeType(input: InputDraft) {
-    input.source = "";
+    input.source = isReference(input.type) || props.template ? unbound : "";
     input.text =
         input.type === "BOOLEAN" ? "false" : input.type === "JSON" ? "{}" : "";
+}
+
+function isReference(type: WorkflowValueType) {
+    return referenceTypes.some((reference) => reference === type);
 }
 
 function options(type: WorkflowValueType) {
@@ -132,7 +151,9 @@ function applyValues() {
         outputs: outputs.value.map((port) => ({ ...port })),
     };
     for (const input of inputs.value) {
-        if (input.source) {
+        if (input.source === unbound) {
+            draft.inputs.push({ name: input.name, type: input.type });
+        } else if (input.source) {
             const source = options(input.type).find(
                 (port) => sourceKey(port) === input.source,
             );
@@ -165,7 +186,11 @@ function applyValues() {
 </script>
 
 <template>
-    <AdminFormDialog v-model="open" title="配置结构化输入与输出" wide>
+    <AdminFormDialog
+        v-model="open"
+        :title="template ? '定义节点值端口' : '配置结构化输入与输出'"
+        wide
+    >
         <form class="value-form" @submit.prevent="applyValues">
             <p v-if="error" class="error" role="alert">{{ error }}</p>
             <section class="value-group">
@@ -180,7 +205,10 @@ function applyValues() {
                         添加输入值
                     </button>
                 </div>
-                <p>
+                <p v-if="template">
+                    可为输入保存默认值，或让调用方添加节点后绑定上游输出。
+                </p>
+                <p v-else>
                     脚本通过 <code>$SPK_INPUTS</code> 读取
                     JSON。可填固定值，或选择已连接的前置节点输出。
                 </p>
@@ -203,7 +231,7 @@ function applyValues() {
                             @change="changeType(input)"
                         >
                             <option
-                                v-for="type in types"
+                                v-for="type in inputTypes"
                                 :key="type.value"
                                 :value="type.value"
                             >
@@ -214,9 +242,16 @@ function applyValues() {
                     <label
                         >来源
                         <select v-model="input.source">
-                            <option value="">固定值</option>
+                            <option :value="unbound">
+                                {{ template ? "添加节点后配置" : "待配置" }}
+                            </option>
+                            <option v-if="!isReference(input.type)" value="">
+                                {{ template ? "默认值" : "固定值" }}
+                            </option>
                             <option
-                                v-for="source in options(input.type)"
+                                v-for="source in template
+                                    ? []
+                                    : options(input.type)"
                                 :key="sourceKey(source)"
                                 :value="sourceKey(source)"
                             >
@@ -225,7 +260,7 @@ function applyValues() {
                         </select>
                     </label>
                     <label v-if="!input.source"
-                        >固定值
+                        >{{ template ? "默认值" : "固定值" }}
                         <textarea
                             v-if="input.type === 'JSON'"
                             v-model="input.text"
@@ -311,7 +346,9 @@ function applyValues() {
                     </button>
                 </div>
             </section>
-            <button type="submit" class="apply-values">应用到节点</button>
+            <button type="submit" class="apply-values">
+                {{ template ? "应用端口定义" : "应用到节点" }}
+            </button>
         </form>
     </AdminFormDialog>
 </template>

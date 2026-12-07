@@ -47,10 +47,13 @@ import {
     type WorkflowEntry,
     type WorkflowKind,
     type WorkflowOutcome,
+    type WorkflowNodeContract,
     type WorkflowNodeTemplate,
     type WorkflowPosition,
     type WorkflowRun,
     type WorkflowScript,
+    type WorkflowScriptFiles as ScriptFilePorts,
+    type WorkflowScriptValues as ScriptValuePorts,
     type WorkflowStep,
 } from "../api/upstreamWorkflow";
 
@@ -260,6 +263,32 @@ const genericKinds = new Set<WorkflowKind>([
     "HTTP",
     "NOTIFY",
 ]);
+const nodeGroups: Record<WorkflowKind, string> = {
+    DETECT: "source",
+    RESOLVE_RELEASE: "source",
+    READ_SOURCE_VALUE: "source",
+    PREPARE_SOURCE: "source",
+    PREPARE_NPM: "dependencies",
+    PREPARE_UV: "dependencies",
+    RELEASE_ARCHIVE: "dependencies",
+    FETCH_ARCHIVE: "dependencies",
+    SCRIPT: "execution",
+    HTTP: "execution",
+    NOTIFY: "execution",
+    IF: "control",
+    MERGE: "control",
+    FOR_EACH: "control",
+    REPEAT: "control",
+    CALL: "control",
+    GATE: "control",
+    DOWNLOAD_SPK: "spk",
+    BUILD_SPK: "spk",
+    VERIFY_SPK: "spk",
+    IMPORT_SPK: "spk",
+    APPROVAL: "spk",
+    PUBLISH: "spk",
+    CHECK_PACKAGE: "spk",
+};
 const sourceFileKinds = new Set<WorkflowKind>([
     "READ_SOURCE_VALUE",
     "PREPARE_NPM",
@@ -310,8 +339,14 @@ const webhookDialog = ref(false);
 const scriptDraft = ref<WorkflowScript>();
 const libraryBusy = ref(false);
 const libraryError = ref("");
-const templateDraft = ref<WorkflowNodeTemplate>();
-const templateKind = ref<"release" | "build" | "matrix" | "empty">("build");
+const templateDraft = ref<
+    Omit<WorkflowNodeTemplate, "contract"> & {
+        values?: ScriptValuePorts | null;
+        files?: ScriptFilePorts | null;
+    }
+>();
+const templatePortsDialog = ref(false);
+const templateKind = ref<"release" | "build" | "matrix" | "empty" | "">("");
 const busy = ref(false);
 const loadingProjects = ref(true);
 const error = ref("");
@@ -365,7 +400,7 @@ function inputsFor(step: WorkflowStep): WorkflowValuePort[] {
                 stage.dependencyInput ? [stage.dependencyInput] : [],
             ) ?? [];
         return [
-            { name: "sourceArchive", type: "SOURCE_ARCHIVE" },
+            { name: "sourceArchive", type: "SOURCE_ARCHIVE", optional: true },
             ...[...new Set(names)].map((name): WorkflowValuePort => ({
                 name,
                 type: "ARCHIVE",
@@ -396,8 +431,9 @@ const libraryItems = computed(() => [
     ...addable.value.map((kind) => ({
         key: kind,
         title: nodeTypes[kind].name,
+        description: nodeTypes[kind].output,
         color: nodeTypes[kind].color,
-        group: genericKinds.has(kind) ? "general" : "spk",
+        group: nodeGroups[kind],
     })),
     ...nodeTemplates.value.map((item) => ({
         key: "custom:" + item.id,
@@ -405,6 +441,14 @@ const libraryItems = computed(() => [
         color: "amber",
         custom: true,
         group: "custom",
+        description: item.contract
+            ? "输入 " +
+              (item.contract.inputs.length + item.contract.fileInputs.length) +
+              " 个 · 输出 " +
+              (item.contract.outputs.length +
+                  Number(item.contract.fileOutput)) +
+              " 个"
+            : undefined,
     })),
 ]);
 const inputChoices = computed(() => {
@@ -710,6 +754,7 @@ function addNode(key: string, position?: WorkflowPosition) {
     if (template) {
         step.name = template.name;
         step.script = { ...template.script };
+        Object.assign(step, templatePorts(template.contract));
     }
     preservePositions();
     step.position = position ?? graph.value?.suggestedPosition();
@@ -808,15 +853,21 @@ function removeInputBindings(step: WorkflowStep, predecessor: string) {
     if (step.call?.input?.stepId === predecessor) step.call.input = null;
     if (step.action?.input?.stepId === predecessor) step.action.input = null;
     if (step.files) {
-        step.files.inputs = step.files.inputs.filter(
-            (input) => input.stepId !== predecessor,
+        step.files.inputs = step.files.inputs.map((input) =>
+            input.stepId === predecessor ? { ...input, stepId: "" } : input,
         );
-        if (!step.files.output && !step.files.inputs.length) step.files = null;
     }
     if (step.values) {
-        step.values.inputs = step.values.inputs.filter(
-            (input) => input.binding?.stepId !== predecessor,
-        );
+        step.values.inputs =
+            step.kind === "SCRIPT"
+                ? step.values.inputs.map((input) =>
+                      input.binding?.stepId === predecessor
+                          ? { name: input.name, type: input.type }
+                          : input,
+                  )
+                : step.values.inputs.filter(
+                      (input) => input.binding?.stepId !== predecessor,
+                  );
         if (!step.values.inputs.length && !step.values.outputs.length)
             step.values = null;
     }
@@ -878,12 +929,55 @@ function applyScript() {
     scriptDialog.value = false;
 }
 
+function templatePorts(contract?: WorkflowNodeContract | null) {
+    if (!contract) return {};
+    return {
+        values: {
+            inputs: contract.inputs.map((port) =>
+                Object.hasOwn(contract.defaults, port.name)
+                    ? { ...port, literal: contract.defaults[port.name] }
+                    : { ...port },
+            ),
+            outputs: contract.outputs.map((port) => ({ ...port })),
+        },
+        files: {
+            output: contract.fileOutput,
+            inputs: contract.fileInputs.map((name) => ({ name, stepId: "" })),
+        },
+    };
+}
+
+function portableContract(
+    values?: ScriptValuePorts | null,
+    files?: ScriptFilePorts | null,
+): WorkflowNodeContract {
+    return {
+        inputs: (values?.inputs ?? []).map(({ name, type }) => ({
+            name,
+            type,
+        })),
+        outputs: values?.outputs ?? [],
+        defaults: Object.fromEntries(
+            (values?.inputs ?? []).flatMap(({ name, binding, literal }) =>
+                !binding && literal !== undefined ? [[name, literal]] : [],
+            ),
+        ),
+        fileInputs: (files?.inputs ?? []).map(({ name }) => name),
+        fileOutput: files?.output ?? false,
+    };
+}
+
 function openNodeDialog(key?: string) {
     const template = nodeTemplates.value.find(
         (item) => "custom:" + item.id === key,
     );
     templateDraft.value = template
-        ? { ...template, script: { ...template.script } }
+        ? {
+              id: template.id,
+              name: template.name,
+              script: { ...template.script },
+              ...templatePorts(template.contract),
+          }
         : {
               id: null,
               name: "",
@@ -901,6 +995,7 @@ function saveScriptToLibrary() {
         id: null,
         name: step.name ?? "",
         script: { ...step.script },
+        ...templatePorts(portableContract(step.values, step.files)),
     };
 }
 
@@ -916,7 +1011,12 @@ async function changeNodeLibrary(remove: boolean) {
                 (item) => item.id !== template.id,
             );
         } else {
-            const saved = await saveWorkflowNodeTemplate(template);
+            const saved = await saveWorkflowNodeTemplate({
+                id: template.id,
+                name: template.name,
+                script: template.script,
+                contract: portableContract(template.values, template.files),
+            });
             if (saved) {
                 nodeTemplates.value = [
                     ...nodeTemplates.value.filter(
@@ -938,7 +1038,7 @@ async function changeNodeLibrary(remove: boolean) {
 }
 
 function applyTemplate() {
-    if (!configuration.value) return;
+    if (!configuration.value || !templateKind.value) return;
     if (templateKind.value === "empty") {
         configuration.value.steps = [];
         selectedId.value = "";
@@ -1061,11 +1161,7 @@ function openProject(id: string) {
         childRun.value = undefined;
         entryId.value =
             props.initialProjectId === id ? (props.initialEntryId ?? "") : "";
-        templateKind.value = independent.value
-            ? "empty"
-            : selectedProject.value?.source === "RELEASE"
-              ? "release"
-              : "build";
+        templateKind.value = "";
         const [value, revisions] = await Promise.all([
             readWorkflow(id),
             listPipelines(id),
@@ -1103,8 +1199,28 @@ function saveConfiguration() {
             throw new Error("请为条件判断选择输出并填写比较值。");
         }
         for (const step of configuration.value.steps) {
+            if (step.kind === "SCRIPT") {
+                const unboundValue = step.values?.inputs.find(
+                    (port) => !port.binding && port.literal === undefined,
+                );
+                const unboundFile = step.files?.inputs.find(
+                    (port) => !port.stepId,
+                );
+                const missing = unboundValue || unboundFile;
+                if (missing) {
+                    selectNode(step.id);
+                    throw new Error(
+                        "请先配置「" +
+                            (step.name || nodeTypes.SCRIPT.name) +
+                            "」的输入端口 " +
+                            missing.name +
+                            "。",
+                    );
+                }
+            }
             const missing = inputsFor(step).find(
                 (port) =>
+                    !port.optional &&
                     !step.values?.inputs.some(
                         (input) =>
                             input.name === port.name &&
@@ -1416,6 +1532,7 @@ watch(projectId, (id, _, onCleanup) => {
                     aria-label="选择流水线模板"
                     :disabled="busy"
                 >
+                    <option value="" disabled>选择流水线模板</option>
                     <option value="empty">空白画布</option>
                     <option
                         v-if="!independent"
@@ -1434,7 +1551,7 @@ watch(projectId, (id, _, onCleanup) => {
                 <button
                     type="button"
                     class="secondary"
-                    :disabled="busy"
+                    :disabled="busy || !templateKind"
                     @click="applyTemplate"
                 >
                     套用模板
@@ -1442,7 +1559,7 @@ watch(projectId, (id, _, onCleanup) => {
             </div>
             <button
                 type="button"
-                class="secondary"
+                class="secondary auto-layout"
                 :disabled="busy || !visibleSteps.length"
                 @click="resetLayout"
             >
@@ -1976,7 +2093,7 @@ watch(projectId, (id, _, onCleanup) => {
                             class="secondary"
                             @click="saveScriptToLibrary"
                         >
-                            将脚本存到节点库
+                            将节点存到节点库
                         </button>
                         <WorkflowScriptValues
                             v-if="valuesDialog"
@@ -2106,6 +2223,24 @@ watch(projectId, (id, _, onCleanup) => {
                     v-model="templateDraft.script"
                     :disabled="libraryBusy"
                 />
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="libraryBusy"
+                    @click="templatePortsDialog = true"
+                >
+                    配置值端口
+                    <span v-if="templateDraft.values">
+                        · {{ templateDraft.values.inputs.length }} 入 /
+                        {{ templateDraft.values.outputs.length }} 出
+                    </span>
+                </button>
+                <WorkflowScriptFiles
+                    v-model="templateDraft.files"
+                    :sources="[]"
+                    :output-locked="false"
+                    template
+                />
                 <p class="node-template-note" v-if="templateDraft.id">
                     修改节点库的定义后，新拖入的节点会使用更新后的配置。
                 </p>
@@ -2125,6 +2260,14 @@ watch(projectId, (id, _, onCleanup) => {
                 </div>
             </form>
         </AdminFormDialog>
+        <WorkflowScriptValues
+            v-if="nodeDialog && templatePortsDialog && templateDraft"
+            v-model:open="templatePortsDialog"
+            v-model="templateDraft.values"
+            :sources="[]"
+            :used-outputs="[]"
+            template
+        />
         <AdminFormDialog v-model="scriptDialog" title="编辑节点脚本" wide>
             <form
                 v-if="scriptDraft"
@@ -2200,6 +2343,7 @@ watch(projectId, (id, _, onCleanup) => {
     padding: 6px 10px;
 }
 .workflow-layout {
+    --workflow-panel-height: clamp(450px, 68vh, 780px);
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(14rem, 19rem);
     border: 1px solid #d4e0e1;
@@ -2207,14 +2351,17 @@ watch(projectId, (id, _, onCleanup) => {
     overflow: hidden;
 }
 .workflow-layout.editing {
-    grid-template-columns: minmax(9rem, 11rem) minmax(0, 1fr) minmax(
+    grid-template-columns: minmax(10rem, 12rem) minmax(0, 1fr) minmax(
             12rem,
             16rem
         );
 }
+.workflow-layout > :is(.node-library, .workflow-canvas, .workflow-properties) {
+    box-sizing: border-box;
+    height: var(--workflow-panel-height);
+}
 .workflow-canvas {
     min-width: 0;
-    background: #f1f7f6;
 }
 .node-dependencies {
     min-inline-size: 0;
@@ -2238,8 +2385,10 @@ watch(projectId, (id, _, onCleanup) => {
     align-items: center;
 }
 .canvas-toolbar {
-    justify-content: space-between;
     margin-bottom: 10px;
+}
+.canvas-toolbar .auto-layout {
+    margin-inline-start: auto;
 }
 .canvas-toolbar .template-control select {
     width: auto;
@@ -2265,6 +2414,7 @@ watch(projectId, (id, _, onCleanup) => {
     align-content: start;
     gap: 12px;
     min-width: 0;
+    overflow: auto;
     padding: 18px;
     border-left: 1px solid #d4e0e1;
 }
@@ -2311,6 +2461,9 @@ watch(projectId, (id, _, onCleanup) => {
     }
     .workflow-layout.editing .workflow-properties {
         grid-column: 1 / -1;
+        height: auto;
+        border-left: 0;
+        border-top: 1px solid #d4e0e1;
     }
 }
 @media (max-width: 680px) {
@@ -2321,7 +2474,12 @@ watch(projectId, (id, _, onCleanup) => {
     .workflow-layout.editing .node-library :deep(ul) {
         grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
     }
+    .workflow-layout > .node-library {
+        height: auto;
+        max-height: 16rem;
+    }
     .workflow-properties {
+        height: auto;
         border-left: 0;
         border-top: 1px solid #d4e0e1;
     }

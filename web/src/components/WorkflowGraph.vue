@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import ContextActionMenu, { type ContextAction } from "./ContextActionMenu.vue";
 import type {
     WorkflowBranch,
@@ -56,6 +56,9 @@ const nodeWidth = 212;
 const nodeHeight = 70;
 const rowHeight = 116;
 const columnWidth = 244;
+const triggerHeight = 78;
+const minZoom = 0.05;
+const maxZoom = 1.75;
 const triggers = computed(() => [
     ...(props.trigger
         ? [
@@ -74,6 +77,12 @@ const viewport = ref<HTMLDivElement>();
 const surface = ref<HTMLDivElement>();
 const viewportWidth = ref(0);
 const viewportHeight = ref(0);
+const zoom = ref(1);
+const pan = ref<{
+    pointer: number;
+    start: WorkflowPosition;
+    scroll: WorkflowPosition;
+}>();
 const gesture = ref<Gesture>();
 const activeEdge = ref<Edge>();
 const armed = ref<{ id: string; branch?: WorkflowBranch }>();
@@ -229,6 +238,8 @@ const diagram = computed(() => {
                     ? condition
                     : undefined,
             );
+            const end = input(node);
+            const route = routeEdge(start, end, nodes);
             return [
                 {
                     from: id,
@@ -245,11 +256,8 @@ const diagram = computed(() => {
                     inputNames,
                     conditionLabel,
                     condition,
-                    midpoint: {
-                        x: (start.x + input(node).x) / 2,
-                        y: (start.y + input(node).y) / 2,
-                    },
-                    d: curve(start, input(node)),
+                    midpoint: route.midpoint,
+                    d: route.path,
                 },
             ];
         }),
@@ -264,16 +272,21 @@ const diagram = computed(() => {
             automaticWidth,
             ...nodes.map((node) => node.x + nodeWidth + 28),
         ),
-        height: Math.max(
-            viewportHeight.value,
-            430,
-            ...nodes.map((node) => node.y + nodeHeight + 32),
-        ),
+        height: Math.max(150, ...nodes.map((node) => node.y + nodeHeight + 32)),
         nodes,
         paths,
         pendingWire,
     };
 });
+
+const laneHeight = computed(() => (triggers.value.length ? triggerHeight : 0));
+const worldWidth = computed(() => diagram.value.width * zoom.value);
+const worldHeight = computed(
+    () => (diagram.value.height + laneHeight.value) * zoom.value,
+);
+const worldLeft = computed(() =>
+    Math.max(0, (viewportWidth.value - worldWidth.value) / 2),
+);
 
 const selectedEdge = computed(() =>
     diagram.value.paths.find(
@@ -299,6 +312,58 @@ function curve(from: WorkflowPosition, to: WorkflowPosition) {
         return `M ${from.x} ${from.y} C ${from.x} ${from.y + 28} ${side} ${from.y + 28} ${side} ${from.y} L ${side} ${to.y} C ${side} ${to.y - 28} ${to.x} ${to.y - 28} ${to.x} ${to.y}`;
     }
     return `M ${from.x} ${from.y} C ${from.x} ${from.y + bend} ${to.x} ${to.y - bend} ${to.x} ${to.y}`;
+}
+
+function routeEdge(
+    from: WorkflowPosition,
+    to: WorkflowPosition,
+    nodes: WorkflowPosition[],
+) {
+    const direct = {
+        path: curve(from, to),
+        midpoint: { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 },
+    };
+    const blockers = nodes.filter(
+        (node) => node.y > from.y && node.y + nodeHeight < to.y,
+    );
+    const blocked = blockers.some(
+        (node) =>
+            node.x < Math.max(from.x, to.x) + 8 &&
+            node.x + nodeWidth > Math.min(from.x, to.x) - 8,
+    );
+    if (!blocked) return direct;
+
+    const lanes = blockers.flatMap((node) => [
+        node.x - 16,
+        node.x + nodeWidth + 16,
+    ]);
+    const lane = lanes
+        .filter(
+            (x) =>
+                x >= 8 &&
+                blockers.every(
+                    (node) => x < node.x - 7 || x > node.x + nodeWidth + 7,
+                ),
+        )
+        .sort(
+            (a, b) =>
+                Math.abs(a - from.x) +
+                Math.abs(a - to.x) -
+                Math.abs(b - from.x) -
+                Math.abs(b - to.x),
+        )[0];
+    if (lane === undefined) return direct;
+
+    const startBend =
+        (from.y + Math.min(...blockers.map((node) => node.y))) / 2;
+    const endBend =
+        (to.y + Math.max(...blockers.map((node) => node.y + nodeHeight))) / 2;
+    const bend = Math.min(8, (endBend - startBend) / 2);
+    return {
+        path: `M ${from.x} ${from.y} C ${from.x} ${startBend} ${lane} ${startBend} ${lane} ${startBend + bend}
+            L ${lane} ${endBend - bend} C ${lane} ${endBend} ${to.x} ${endBend} ${to.x} ${to.y}`,
+        midpoint: { x: lane, y: (startBend + endBend) / 2 },
+    };
 }
 
 const triggerPaths = computed(() => {
@@ -330,9 +395,73 @@ const triggerPaths = computed(() => {
 function pointOnSurface(clientX: number, clientY: number) {
     const bounds = surface.value?.getBoundingClientRect();
     return {
-        x: clientX - (bounds?.left ?? 0),
-        y: clientY - (bounds?.top ?? 0),
+        x: (clientX - (bounds?.left ?? 0)) / zoom.value,
+        y: (clientY - (bounds?.top ?? 0)) / zoom.value,
     };
+}
+
+async function changeZoom(factor: number) {
+    const scroll = viewport.value;
+    if (!scroll) return;
+    const centerX =
+        Math.max(
+            0,
+            scroll.scrollLeft + scroll.clientWidth / 2 - worldLeft.value,
+        ) / zoom.value;
+    const centerY = (scroll.scrollTop + scroll.clientHeight / 2) / zoom.value;
+    zoom.value = Math.max(minZoom, Math.min(maxZoom, zoom.value * factor));
+    await nextTick();
+    scroll.scrollTo({
+        left: worldLeft.value + centerX * zoom.value - scroll.clientWidth / 2,
+        top: centerY * zoom.value - scroll.clientHeight / 2,
+    });
+}
+
+async function fitView() {
+    const scroll = viewport.value;
+    if (!scroll) return;
+    zoom.value = Math.max(
+        minZoom,
+        Math.min(
+            1,
+            scroll.clientWidth / diagram.value.width,
+            (scroll.clientHeight - 44) /
+                (diagram.value.height + laneHeight.value),
+        ),
+    );
+    await nextTick();
+    scroll.scrollTo({ left: 0, top: 0 });
+}
+
+function startPan(event: PointerEvent) {
+    const scroll = viewport.value;
+    if (
+        !scroll ||
+        event.button !== 0 ||
+        !event.isPrimary ||
+        !(event.target instanceof Element) ||
+        event.target.closest("button, [data-edge-from]")
+    )
+        return;
+    scroll.setPointerCapture(event.pointerId);
+    pan.value = {
+        pointer: event.pointerId,
+        start: { x: event.clientX, y: event.clientY },
+        scroll: { x: scroll.scrollLeft, y: scroll.scrollTop },
+    };
+}
+
+function panCanvas(event: PointerEvent) {
+    const active = pan.value;
+    if (active?.pointer !== event.pointerId) return;
+    viewport.value?.scrollTo({
+        left: active.scroll.x + active.start.x - event.clientX,
+        top: active.scroll.y + active.start.y - event.clientY,
+    });
+}
+
+function stopPan() {
+    pan.value = undefined;
 }
 
 function clampPosition(point: WorkflowPosition): WorkflowPosition {
@@ -611,272 +740,343 @@ function canvasKey(event: KeyboardEvent) {
             @select="runContextAction"
             @dismiss="closeContextMenu"
         />
-        <div v-if="editable && selectedEdge" class="edge-action">
-            <button type="button" class="secondary" @click="removeEdge">
+        <div v-if="selectedEdge" class="edge-action">
+            <span role="status">{{ selectedEdge.label }}</span>
+            <button
+                v-if="editable"
+                type="button"
+                class="secondary"
+                @click="removeEdge"
+            >
                 删除连线
             </button>
         </div>
         <div
             ref="viewport"
             class="diagram-scroll"
-            :class="{ accepting, wiring: armed || gesture?.mode === 'wire' }"
+            :class="{
+                accepting,
+                panning: pan,
+                wiring: armed || gesture?.mode === 'wire',
+            }"
             tabindex="0"
             aria-label="流水线画布"
             @contextmenu.prevent="openContextMenu"
+            @pointerdown="startPan"
+            @pointermove="panCanvas"
+            @lostpointercapture="stopPan"
         >
             <div
-                v-if="triggers.length"
-                class="trigger-lane"
+                class="diagram-spacer"
                 :style="{
-                    width: diagram.width + 'px',
-                    gridTemplateColumns:
-                        'repeat(' + triggers.length + ', minmax(0, 1fr))',
+                    width: worldWidth + 'px',
+                    height: worldHeight + 44 + 'px',
                 }"
             >
-                <button
-                    v-for="item in triggers"
-                    :key="item.id"
-                    type="button"
-                    class="secondary trigger-node"
-                    :class="{
-                        selected: item.selected,
-                        inactive: !item.enabled,
-                    }"
-                    :data-entry-id="item.id"
-                    :aria-pressed="item.selected"
-                    @click="emit('selectTrigger', item.id)"
-                >
-                    <strong>{{ item.title }}</strong>
-                    <small>{{ item.detail }}</small>
-                </button>
-            </div>
-            <div
-                ref="surface"
-                class="diagram"
-                :style="{
-                    width: diagram.width + 'px',
-                    height: diagram.height + 'px',
-                }"
-            >
-                <p v-if="!steps.length" class="empty-canvas">
-                    从节点库拖入第一个节点
-                </p>
-                <svg
-                    :width="diagram.width"
-                    :height="diagram.height"
-                    :aria-hidden="!editable"
-                >
-                    <path
-                        v-for="line in triggerPaths"
-                        :key="'trigger-' + line.id"
-                        :d="line.path"
-                        class="trigger-edge"
-                        :class="{
-                            selected: line.selected,
-                            inactive: !line.enabled,
-                        }"
-                    />
-                    <path
-                        v-for="line in diagram.paths"
-                        :key="line.key"
-                        :d="line.d"
-                        class="edge"
-                        :class="{
-                            selected: line.key === selectedEdge?.key,
-                            failure:
-                                line.condition === 'FAILED' ||
-                                line.condition === 'FALSE',
-                            success: line.condition === 'TRUE',
-                            'has-data': line.inputNames.length > 0,
-                        }"
-                    >
-                        <title>{{ line.label }}</title>
-                    </path>
-                    <g
-                        v-for="line in diagram.paths.filter(
-                            (item) => item.conditionLabel,
-                        )"
-                        :key="'condition-' + line.key"
-                    >
-                        <rect
-                            :x="line.midpoint.x - 22"
-                            :y="line.midpoint.y - 8"
-                            width="44"
-                            height="16"
-                            rx="4"
-                            class="edge-label-background"
-                        />
-                        <text
-                            :x="line.midpoint.x"
-                            :y="line.midpoint.y"
-                            class="edge-label"
-                        >
-                            {{ line.conditionLabel }}
-                        </text>
-                    </g>
-                    <template v-if="editable">
-                        <path
-                            v-for="line in diagram.paths"
-                            :key="'hit-' + line.key"
-                            :d="line.d"
-                            class="edge-hit"
-                            :data-edge-from="line.from"
-                            :data-edge-to="line.to"
-                            role="button"
-                            tabindex="0"
-                            :aria-label="line.label"
-                            @click.stop="selectEdge(line)"
-                            @keydown.enter.prevent="selectEdge(line)"
-                            @keydown.space.prevent="selectEdge(line)"
-                        >
-                            <title>{{ line.label }}</title>
-                        </path>
-                    </template>
-                    <path
-                        v-if="diagram.pendingWire"
-                        :d="diagram.pendingWire"
-                        class="edge preview"
-                    />
-                </svg>
                 <div
-                    v-for="node in diagram.nodes"
-                    :key="node.step.id"
-                    class="node-card"
-                    :class="{
-                        active: active === node.step.id,
-                        movable: editable,
-                        moving: gesture?.id === node.step.id && gesture?.moved,
-                    }"
-                    :data-workflow-node="node.step.id"
+                    class="diagram-world"
                     :style="{
-                        left: node.x + 'px',
-                        top: node.y + 'px',
-                        width: nodeWidth + 'px',
-                        height: nodeHeight + 'px',
+                        left: worldLeft + 'px',
+                        transform: 'scale(' + zoom + ')',
                     }"
                 >
-                    <button
-                        type="button"
-                        class="secondary workflow-node"
-                        :data-color="labels[node.step.kind].color"
-                        :aria-pressed="active === node.step.id"
-                        @click="chooseNode(node.step.id)"
-                        @pointerdown="
-                            startGesture($event, node.step.id, 'move', node)
-                        "
+                    <div
+                        v-if="triggers.length"
+                        class="trigger-lane"
+                        :style="{
+                            width: diagram.width + 'px',
+                            height: laneHeight + 'px',
+                            gridTemplateColumns:
+                                'repeat(' +
+                                triggers.length +
+                                ', minmax(0, 1fr))',
+                        }"
                     >
-                        <strong
-                            :title="
-                                node.step.name || labels[node.step.kind].name
-                            "
-                            >{{
-                                node.step.name || labels[node.step.kind].name
-                            }}</strong
-                        >
-                        <small>{{
-                            status(steps.indexOf(node.step)) ||
-                            (node.step.name
-                                ? labels[node.step.kind].name
-                                : labels[node.step.kind].output)
-                        }}</small>
-                    </button>
-                    <template v-if="editable">
                         <button
+                            v-for="item in triggers"
+                            :key="item.id"
                             type="button"
-                            class="node-remove"
-                            :aria-label="
-                                '删除节点 ' +
-                                (node.step.name || labels[node.step.kind].name)
-                            "
-                            title="删除节点"
-                            @click.stop="emit('remove', node.step.id)"
+                            class="secondary trigger-node"
+                            :class="{
+                                selected: item.selected,
+                                inactive: !item.enabled,
+                            }"
+                            :data-entry-id="item.id"
+                            :aria-pressed="item.selected"
+                            @click="emit('selectTrigger', item.id)"
                         >
-                            ×
+                            <strong>{{ item.title }}</strong>
+                            <small>{{ item.detail }}</small>
                         </button>
-                        <button
-                            v-if="node.step.kind !== 'DETECT'"
-                            type="button"
-                            class="port input-port"
-                            :aria-label="
-                                '连接到 ' +
-                                (node.step.name || labels[node.step.kind].name)
-                            "
-                            title="输入连接点"
-                            @click.stop="closeConnection(node.step.id)"
-                        ></button>
-                        <template
-                            v-if="
-                                node.step.kind === 'IF' ||
-                                node.step.kind === 'GATE'
-                            "
+                    </div>
+                    <div
+                        ref="surface"
+                        class="diagram"
+                        :style="{
+                            width: diagram.width + 'px',
+                            height: diagram.height + 'px',
+                        }"
+                    >
+                        <p v-if="!steps.length" class="empty-canvas">
+                            从节点库拖入第一个节点
+                        </p>
+                        <svg :width="diagram.width" :height="diagram.height">
+                            <path
+                                v-for="line in triggerPaths"
+                                :key="'trigger-' + line.id"
+                                :d="line.path"
+                                class="trigger-edge"
+                                :class="{
+                                    selected: line.selected,
+                                    inactive: !line.enabled,
+                                }"
+                            />
+                            <path
+                                v-for="line in diagram.paths"
+                                :key="line.key"
+                                :d="line.d"
+                                class="edge"
+                                :class="{
+                                    selected: line.key === selectedEdge?.key,
+                                    failure:
+                                        line.condition === 'FAILED' ||
+                                        line.condition === 'FALSE',
+                                    success: line.condition === 'TRUE',
+                                    'has-data': line.inputNames.length > 0,
+                                }"
+                            >
+                                <title>{{ line.label }}</title>
+                            </path>
+                            <g
+                                v-for="line in diagram.paths.filter(
+                                    (item) => item.conditionLabel,
+                                )"
+                                :key="'condition-' + line.key"
+                            >
+                                <rect
+                                    :x="line.midpoint.x - 22"
+                                    :y="line.midpoint.y - 8"
+                                    width="44"
+                                    height="16"
+                                    rx="4"
+                                    class="edge-label-background"
+                                />
+                                <text
+                                    :x="line.midpoint.x"
+                                    :y="line.midpoint.y"
+                                    class="edge-label"
+                                >
+                                    {{ line.conditionLabel }}
+                                </text>
+                            </g>
+                            <path
+                                v-for="line in diagram.paths"
+                                :key="'hit-' + line.key"
+                                :d="line.d"
+                                class="edge-hit"
+                                :data-edge-from="line.from"
+                                :data-edge-to="line.to"
+                                role="button"
+                                tabindex="0"
+                                :aria-label="line.label"
+                                @click.stop="selectEdge(line)"
+                                @keydown.enter.prevent="selectEdge(line)"
+                                @keydown.space.prevent="selectEdge(line)"
+                            >
+                                <title>{{ line.label }}</title>
+                            </path>
+                            <path
+                                v-if="diagram.pendingWire"
+                                :d="diagram.pendingWire"
+                                class="edge preview"
+                            />
+                        </svg>
+                        <div
+                            v-for="node in diagram.nodes"
+                            :key="node.step.id"
+                            class="node-card"
+                            :class="{
+                                active: active === node.step.id,
+                                movable: editable,
+                                moving:
+                                    gesture?.id === node.step.id &&
+                                    gesture?.moved,
+                            }"
+                            :data-workflow-node="node.step.id"
+                            :style="{
+                                left: node.x + 'px',
+                                top: node.y + 'px',
+                                width: nodeWidth + 'px',
+                                height: nodeHeight + 'px',
+                            }"
                         >
                             <button
-                                v-for="branch in outputBranches"
-                                :key="branch.id"
                                 type="button"
-                                class="port output-port branch-port"
-                                :data-branch="branch.id"
-                                :aria-label="
-                                    branchLabel(
-                                        node.step,
-                                        branch.id,
-                                        branch.label,
-                                    ) +
-                                    '分支 · ' +
-                                    nodeTitle(node.step)
-                                "
-                                :title="
-                                    branchLabel(
-                                        node.step,
-                                        branch.id,
-                                        branch.label,
-                                    ) + '时运行'
-                                "
-                                @pointerdown.stop="
+                                class="secondary workflow-node"
+                                :data-color="labels[node.step.kind].color"
+                                :aria-pressed="active === node.step.id"
+                                @click="chooseNode(node.step.id)"
+                                @pointerdown="
                                     startGesture(
                                         $event,
                                         node.step.id,
-                                        'wire',
+                                        'move',
                                         node,
-                                        branch.id,
                                     )
-                                "
-                                @click.stop="
-                                    $event.detail === 0 &&
-                                    armConnection(node.step.id, branch.id)
                                 "
                             >
-                                {{
-                                    branchLabel(
-                                        node.step,
-                                        branch.id,
-                                        branch.label,
-                                    )
-                                }}
+                                <strong
+                                    :title="
+                                        node.step.name ||
+                                        labels[node.step.kind].name
+                                    "
+                                    >{{
+                                        node.step.name ||
+                                        labels[node.step.kind].name
+                                    }}</strong
+                                >
+                                <small>{{
+                                    status(steps.indexOf(node.step)) ||
+                                    (node.step.name
+                                        ? labels[node.step.kind].name
+                                        : labels[node.step.kind].output)
+                                }}</small>
                             </button>
-                        </template>
-                        <button
-                            v-else
-                            type="button"
-                            class="port output-port"
-                            :aria-label="
-                                '从 ' +
-                                (node.step.name ||
-                                    labels[node.step.kind].name) +
-                                ' 拉线'
-                            "
-                            title="拖动到后续节点"
-                            @pointerdown.stop="
-                                startGesture($event, node.step.id, 'wire', node)
-                            "
-                            @click.stop="
-                                $event.detail === 0 &&
-                                armConnection(node.step.id)
-                            "
-                        ></button>
-                    </template>
+                            <template v-if="editable">
+                                <button
+                                    type="button"
+                                    class="node-remove"
+                                    :aria-label="
+                                        '删除节点 ' +
+                                        (node.step.name ||
+                                            labels[node.step.kind].name)
+                                    "
+                                    title="删除节点"
+                                    @click.stop="emit('remove', node.step.id)"
+                                >
+                                    ×
+                                </button>
+                                <button
+                                    v-if="node.step.kind !== 'DETECT'"
+                                    type="button"
+                                    class="port input-port"
+                                    :aria-label="
+                                        '连接到 ' +
+                                        (node.step.name ||
+                                            labels[node.step.kind].name)
+                                    "
+                                    title="输入连接点"
+                                    @click.stop="closeConnection(node.step.id)"
+                                ></button>
+                                <template
+                                    v-if="
+                                        node.step.kind === 'IF' ||
+                                        node.step.kind === 'GATE'
+                                    "
+                                >
+                                    <button
+                                        v-for="branch in outputBranches"
+                                        :key="branch.id"
+                                        type="button"
+                                        class="port output-port branch-port"
+                                        :data-branch="branch.id"
+                                        :aria-label="
+                                            branchLabel(
+                                                node.step,
+                                                branch.id,
+                                                branch.label,
+                                            ) +
+                                            '分支 · ' +
+                                            nodeTitle(node.step)
+                                        "
+                                        :title="
+                                            branchLabel(
+                                                node.step,
+                                                branch.id,
+                                                branch.label,
+                                            ) + '时运行'
+                                        "
+                                        @pointerdown.stop="
+                                            startGesture(
+                                                $event,
+                                                node.step.id,
+                                                'wire',
+                                                node,
+                                                branch.id,
+                                            )
+                                        "
+                                        @click.stop="
+                                            $event.detail === 0 &&
+                                            armConnection(
+                                                node.step.id,
+                                                branch.id,
+                                            )
+                                        "
+                                    >
+                                        {{
+                                            branchLabel(
+                                                node.step,
+                                                branch.id,
+                                                branch.label,
+                                            )
+                                        }}
+                                    </button>
+                                </template>
+                                <button
+                                    v-else
+                                    type="button"
+                                    class="port output-port"
+                                    :aria-label="
+                                        '从 ' +
+                                        (node.step.name ||
+                                            labels[node.step.kind].name) +
+                                        ' 拉线'
+                                    "
+                                    title="拖动到后续节点"
+                                    @pointerdown.stop="
+                                        startGesture(
+                                            $event,
+                                            node.step.id,
+                                            'wire',
+                                            node,
+                                        )
+                                    "
+                                    @click.stop="
+                                        $event.detail === 0 &&
+                                        armConnection(node.step.id)
+                                    "
+                                ></button>
+                            </template>
+                        </div>
+                    </div>
                 </div>
             </div>
+        </div>
+        <div class="view-controls" role="group" aria-label="画布视图">
+            <button
+                type="button"
+                class="secondary"
+                aria-label="缩小画布"
+                title="缩小画布"
+                :disabled="zoom <= minZoom"
+                @click="changeZoom(0.8)"
+            >
+                −
+            </button>
+            <span>{{ Math.round(zoom * 100) }}%</span>
+            <button
+                type="button"
+                class="secondary"
+                aria-label="放大画布"
+                title="放大画布"
+                :disabled="zoom >= maxZoom"
+                @click="changeZoom(1.25)"
+            >
+                ＋
+            </button>
+            <button type="button" class="secondary" @click="fitView">
+                适合画布
+            </button>
         </div>
     </div>
 </template>
@@ -885,11 +1085,13 @@ function canvasKey(event: KeyboardEvent) {
 .graph-shell {
     position: relative;
     min-width: 0;
+    height: 100%;
 }
 .trigger-lane {
     box-sizing: border-box;
     display: grid;
     justify-items: center;
+    align-items: end;
     padding: 12px 0 0;
 }
 .trigger-lane .trigger-node {
@@ -905,6 +1107,11 @@ function canvasKey(event: KeyboardEvent) {
     border-color: #73a39a;
     border-radius: 8px;
     background: #f6fbf9;
+}
+.trigger-node :is(strong, small) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 .trigger-lane .trigger-node.inactive,
 .trigger-edge.inactive {
@@ -929,16 +1136,31 @@ function canvasKey(event: KeyboardEvent) {
     stroke-dasharray: 4 3;
 }
 .diagram-scroll {
-    height: clamp(410px, 63vh, 740px);
+    height: 100%;
     max-width: 100%;
     overflow: auto;
-    background-color: #f0f5f5;
-    background-image: radial-gradient(#b7cecc 0.85px, transparent 0.85px);
-    background-size: 18px 18px;
+    background-color: #f3f7f7;
+    background-image: radial-gradient(#b7ccce 0.7px, transparent 0.8px);
+    background-size: 20px 20px;
     overscroll-behavior: contain;
+    cursor: grab;
+}
+.diagram-scroll.panning {
+    cursor: grabbing;
+    user-select: none;
 }
 .diagram-scroll.accepting {
     box-shadow: inset 0 0 0 2px #258477;
+}
+.diagram-spacer {
+    position: relative;
+    min-width: 100%;
+    overflow: clip;
+}
+.diagram-world {
+    position: absolute;
+    top: 0;
+    transform-origin: top left;
 }
 .diagram {
     position: relative;
@@ -951,10 +1173,10 @@ function canvasKey(event: KeyboardEvent) {
 .edge {
     fill: none;
     stroke: currentColor;
-    stroke-width: 2px;
+    stroke-width: 1.6px;
 }
 .edge.has-data {
-    stroke-width: 3.5px;
+    stroke-width: 2.1px;
 }
 .edge.has-data:not(.failure):not(.success) {
     stroke: #4070a0;
@@ -1000,9 +1222,49 @@ function canvasKey(event: KeyboardEvent) {
     top: 10px;
     right: 12px;
     z-index: 5;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100% - 24px);
+    padding: 5px 8px;
+    border: 1px solid #c4d9d9;
+    border-radius: 8px;
+    background: #fff;
+    color: #36595e;
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+    box-shadow: 0 3px 12px #2447491a;
 }
 .edge-action button {
     padding: 6px 8px;
+}
+.view-controls {
+    position: absolute;
+    z-index: 5;
+    bottom: 14px;
+    left: 12px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid #c4d9d9;
+    border-radius: 8px;
+    padding: 4px;
+    background: #fff;
+    box-shadow: 0 3px 12px #2447491a;
+}
+.view-controls button {
+    min-height: 28px;
+    padding: 2px 7px;
+    font-size: 0.75rem;
+    border-color: transparent;
+}
+.view-controls span {
+    min-width: 3em;
+    text-align: center;
+    color: #506970;
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
 }
 .node-card {
     position: absolute;
@@ -1026,8 +1288,10 @@ function canvasKey(event: KeyboardEvent) {
     padding: 8px 28px 8px 12px;
     text-align: left;
     border: 1px solid #c4d9d9;
-    border-inline-start: 4px solid #36788d;
+    border-inline-start: 3px solid #36788d;
+    border-radius: 9px;
     background: #fff;
+    box-shadow: 0 2px 5px #28515612;
 }
 .movable .workflow-node {
     cursor: grab;
@@ -1078,6 +1342,15 @@ function canvasKey(event: KeyboardEvent) {
     font-size: 1.12rem;
     line-height: 1;
     border-radius: 6px;
+    opacity: 0;
+}
+.node-card:is(:hover, :focus-within, .active) .node-remove {
+    opacity: 1;
+}
+@media (hover: none) {
+    .node-card .node-remove {
+        opacity: 1;
+    }
 }
 .node-card .node-remove:hover {
     background: #fff2ef;

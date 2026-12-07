@@ -32,14 +32,15 @@ function update(
     binding?: WorkflowValueBinding,
     literal = "",
 ) {
+    const { name, type } = port;
     const inputs = (values.value?.inputs ?? []).filter(
-        (item) => item.name !== port.name,
+        (item) => item.name !== name,
     );
     if (binding) {
         emit("connect", binding.stepId);
-        inputs.push({ ...port, binding });
-    } else if (port.type === "STRING") {
-        inputs.push({ ...port, literal });
+        inputs.push({ name, type, binding });
+    } else if (type === "STRING") {
+        inputs.push({ name, type, literal });
     }
     values.value = { inputs, outputs: [] };
 }
@@ -70,7 +71,13 @@ function setLiteral(port: WorkflowValuePort, event: Event) {
                     @change="select(port, $event)"
                 >
                     <option value="">
-                        {{ port.type === "STRING" ? "固定值" : "选择上游输出" }}
+                        {{
+                            port.type === "STRING"
+                                ? "固定值"
+                                : port.optional
+                                  ? "由 Worker 获取源码"
+                                  : "选择上游输出"
+                        }}
                     </option>
                     <option
                         v-for="source in available(port)"

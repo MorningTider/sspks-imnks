@@ -182,6 +182,12 @@ CREATE TABLE IF NOT EXISTS upstream_workflow_node_runtimes (
     runtime TEXT NOT NULL CHECK (runtime IN ('shell', 'python', 'npm'))
 );
 
+-- 节点模板端口独立存储，已有模板仍可读取。
+CREATE TABLE IF NOT EXISTS upstream_workflow_node_contracts (
+    template_id TEXT PRIMARY KEY REFERENCES upstream_workflow_node_templates(id) ON DELETE CASCADE,
+    contract_json TEXT NOT NULL
+);
+
 -- 独立脚本任务以普通 Worker 租约执行，不要求返回 SPK。
 CREATE TABLE IF NOT EXISTS spk_build_scripts (
     task_id TEXT PRIMARY KEY REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
@@ -788,6 +794,9 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('upstream_workflow_node_templates', 'image', 'Worker 执行脚本时固定的镜像'),
     ('upstream_workflow_node_templates', 'work_directory', '脚本在源码内的工作目录'),
     ('upstream_workflow_node_templates', 'command', '在 Worker 沙箱中执行的命令'),
+    ('upstream_workflow_node_contracts', '', '可复用脚本节点的值端口、默认值和文件端口。'),
+    ('upstream_workflow_node_contracts', 'template_id', '节点库记录标识'),
+    ('upstream_workflow_node_contracts', 'contract_json', '与流水线实例绑定无关的端口定义'),
 
     ('upstream_workflow_node_runtimes', '', '自定义节点的运行环境，旧节点默认 Bash。'),
     ('upstream_workflow_node_runtimes', 'template_id', '所属节点模板'),

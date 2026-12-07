@@ -3,14 +3,23 @@
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamWorkflowNodeTemplateMapper">
     <select id="listWithRuntime" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowNodeTemplateDo">
-        SELECT t.id, t.name, t.image, t.work_directory, t.command, r.runtime
+        SELECT t.id, t.name, t.image, t.work_directory, t.command, r.runtime, c.contract_json
         FROM upstream_workflow_node_templates t
         LEFT JOIN upstream_workflow_node_runtimes r ON r.template_id = t.id
+        LEFT JOIN upstream_workflow_node_contracts c ON c.template_id = t.id
         ORDER BY t.name, t.id
     </select>
     <insert id="saveRuntime">
         INSERT INTO upstream_workflow_node_runtimes (template_id, runtime)
         VALUES (#{id}, #{runtime})
         ON CONFLICT (template_id) DO UPDATE SET runtime = excluded.runtime
+    </insert>
+    <select id="readContract" resultType="string">
+        SELECT contract_json FROM upstream_workflow_node_contracts WHERE template_id = #{id}
+    </select>
+    <insert id="saveContract">
+        INSERT INTO upstream_workflow_node_contracts (template_id, contract_json)
+        VALUES (#{id}, #{contractJson})
+        ON CONFLICT (template_id) DO UPDATE SET contract_json = excluded.contract_json
     </insert>
 </mapper>

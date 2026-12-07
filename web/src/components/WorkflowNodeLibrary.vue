@@ -5,6 +5,7 @@ const props = defineProps<{
     items: {
         key: string;
         title: string;
+        description?: string;
         color: string;
         group: string;
         custom?: boolean;
@@ -20,28 +21,38 @@ const emit = defineEmits<{
 }>();
 
 const query = ref("");
-const spkOpen = ref(false);
-const groups = computed(() => {
-    const search = query.value.trim().toLocaleLowerCase();
-    return [
-        { key: "general", title: "通用节点" },
+const openGroups = ref(new Set(["source", "execution", "custom"]));
+const search = computed(() => query.value.trim().toLocaleLowerCase());
+const groups = computed(() =>
+    [
+        { key: "source", title: "源码与版本" },
+        { key: "dependencies", title: "依赖与归档" },
+        { key: "control", title: "流程控制" },
+        { key: "execution", title: "脚本与集成" },
+        { key: "spk", title: "SPK 构建与发布" },
         { key: "custom", title: "自定义节点" },
-        { key: "spk", title: "SPK 专用" },
     ]
         .map((group) => ({
             ...group,
             items: props.items.filter(
                 (item) =>
                     item.group === group.key &&
-                    (!search ||
-                        item.title.toLocaleLowerCase().includes(search)),
+                    [item.title, item.description, group.title]
+                        .join(" ")
+                        .toLocaleLowerCase()
+                        .includes(search.value),
             ),
         }))
-        .filter((group) => group.items.length);
-});
+        .filter((group) => group.items.length),
+);
 
-function toggleSpk() {
-    spkOpen.value = !spkOpen.value;
+function toggleGroup(key: string) {
+    if (openGroups.value.has(key)) openGroups.value.delete(key);
+    else openGroups.value.add(key);
+}
+
+function groupIsOpen(key: string) {
+    return Boolean(search.value) || openGroups.value.has(key);
 }
 
 const drag = ref<{
@@ -123,7 +134,16 @@ function cancel() {
     <section class="node-library" aria-label="节点库">
         <header>
             <h3>节点库</h3>
-            <p>拖到画布，或点击添加</p>
+            <button
+                type="button"
+                class="secondary library-create"
+                :disabled="disabled"
+                title="新建自定义节点"
+                aria-label="新建自定义节点"
+                @click="emit('create')"
+            >
+                ＋ 自定义
+            </button>
         </header>
         <slot />
         <input
@@ -133,30 +153,23 @@ function cancel() {
             placeholder="搜索节点"
             aria-label="搜索节点"
         />
-        <button
-            type="button"
-            class="secondary library-create"
-            :disabled="disabled"
-            @click="emit('create')"
-        >
-            ＋ 自定义节点
-        </button>
         <p v-if="!groups.length" role="status">没有匹配的节点。</p>
         <div v-for="group in groups" :key="group.key" class="library-group">
             <button
-                v-if="group.key === 'spk'"
+                v-if="!search"
                 type="button"
                 class="secondary library-group-toggle"
-                :aria-expanded="spkOpen || Boolean(query.trim())"
-                @click="toggleSpk"
+                :aria-expanded="groupIsOpen(group.key)"
+                @click="toggleGroup(group.key)"
             >
-                {{ group.title }}
                 <span aria-hidden="true">{{
-                    spkOpen || query.trim() ? "▾" : "▸"
+                    groupIsOpen(group.key) ? "▾" : "▸"
                 }}</span>
+                <span>{{ group.title }}</span>
+                <small>{{ group.items.length }}</small>
             </button>
             <h4 v-else>{{ group.title }}</h4>
-            <ul v-if="group.key !== 'spk' || spkOpen || query.trim()">
+            <ul v-if="groupIsOpen(group.key)">
                 <li
                     v-for="item in group.items"
                     :key="item.key"
@@ -167,7 +180,7 @@ function cancel() {
                         class="secondary library-item"
                         :data-library-key="item.key"
                         :disabled="disabled"
-                        :title="'添加 ' + item.title"
+                        :title="item.description || item.title"
                         @pointerdown="begin($event, item.key, item.title)"
                         @click="$event.detail === 0 && emit('add', item.key)"
                     >
@@ -208,14 +221,18 @@ function cancel() {
 <style scoped>
 .node-library {
     min-width: 0;
-    padding: 14px 10px;
-    background: #f7fbfb;
-    border-inline-end: 1px solid #d4e0e1;
+    overflow: auto;
+    padding: 12px 10px;
+    background: #f8fbfa;
+    border-inline-end: 1px solid #dbe5e5;
+    overscroll-behavior: contain;
 }
 .node-library header {
-    display: block;
-    margin: 0;
-    padding: 0 2px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px;
+    margin: 0 0 8px;
 }
 .node-library h3 {
     margin: 0;
@@ -229,19 +246,19 @@ function cancel() {
 .node-library ul {
     list-style: none;
     display: grid;
-    gap: 5px;
-    padding: 0;
+    gap: 2px;
+    padding: 0 0 4px 10px;
     margin: 0;
 }
 .library-row {
     display: flex;
     min-width: 0;
-    background: #fff;
-    border: 1px solid #cfdfdf;
+    border: 1px solid transparent;
     border-radius: 7px;
 }
 .library-row:hover {
-    border-color: #689e97;
+    background: #e9f3f0;
+    border-color: #c7ddda;
 }
 .node-library .library-row button {
     border: 0;
@@ -255,7 +272,7 @@ function cancel() {
     gap: 6px;
     flex: 1;
     min-width: 0;
-    min-height: 34px;
+    min-height: 30px;
     cursor: grab;
     touch-action: none;
     user-select: none;
@@ -277,10 +294,10 @@ function cancel() {
     border-inline-start: 1px solid #e5eded !important;
 }
 .marker {
-    width: 6px;
-    height: 16px;
-    flex: 0 0 6px;
-    border-radius: 2px;
+    width: 7px;
+    height: 7px;
+    flex: 0 0 7px;
+    border-radius: 50%;
     background: #36788d;
 }
 .marker[data-color="teal"] {
@@ -292,28 +309,40 @@ function cancel() {
 .library-search {
     width: 100%;
     min-width: 0;
+    margin-bottom: 8px;
     font-size: 0.8rem;
 }
-.library-group h4,
-.library-group-toggle {
+.library-group h4 {
     margin: 0;
-    padding: 11px 2px 5px;
+    padding: 8px 2px 5px;
     font-size: 0.77rem;
     color: #47666a;
 }
 .node-library button.library-group-toggle {
     width: 100%;
-    display: flex;
-    justify-content: space-between;
-    min-height: 28px;
+    display: grid;
+    grid-template-columns: 10px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 5px;
+    text-align: left;
+    min-height: 34px;
+    padding: 5px 4px;
+    font-size: 0.78rem;
     border: 0;
     background: transparent;
 }
+.node-library button.library-group-toggle:hover {
+    background: #e9f3f0;
+}
+.library-group-toggle small {
+    font-size: 0.7rem;
+    color: #506970;
+}
 .library-create {
-    width: 100%;
-    margin-top: 7px;
-    padding: 6px;
-    font-size: 0.78rem;
+    min-height: 30px;
+    padding: 4px 6px;
+    font-size: 0.72rem;
+    white-space: nowrap;
 }
 .drag-preview {
     position: fixed;

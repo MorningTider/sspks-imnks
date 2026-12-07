@@ -165,7 +165,10 @@ public enum UpstreamErrorCode implements ServiceCode {
         "请检查固定提交和源码文件路径。仅支持 4 MiB 以内的普通文件"),
     WORKFLOW_SOURCE_VALUE("0030053",
         HttpStatus.BAD_REQUEST,
-        "源码字段不存在、重复或不是所选格式支持的标量");
+        "源码字段不存在、重复或不是所选格式支持的标量"),
+    WORKFLOW_LIBRARY_PORTS_INVALID("0030054",
+        HttpStatus.BAD_REQUEST,
+        "请检查自定义节点端口名称、数量、类型及默认值");
 
     private final String code;
     private final HttpStatus status;

@@ -5,6 +5,7 @@ import type { WorkflowScriptFiles } from "../api/upstreamWorkflow";
 const props = defineProps<{
     sources: { id: string; label: string }[];
     outputLocked: boolean;
+    template?: boolean;
 }>();
 const files = defineModel<WorkflowScriptFiles | null | undefined>();
 const inputs = computed(() => files.value?.inputs ?? []);
@@ -17,14 +18,14 @@ function setOutput(event: Event) {
 
 function addInput() {
     const source = props.sources[0];
-    if (!source || inputs.value.length >= 4) return;
+    if ((!source && !props.template) || inputs.value.length >= 4) return;
     let index = 1;
     while (inputs.value.some(({ name }) => name === "input-" + index)) index++;
     files.value = {
         output: files.value?.output ?? false,
         inputs: [
             ...inputs.value,
-            { name: "input-" + index, stepId: source.id },
+            { name: "input-" + index, stepId: source?.id ?? "" },
         ],
     };
 }
@@ -61,12 +62,15 @@ function removeInput(index: number) {
                     <input
                         v-model.trim="input.name"
                         maxlength="32"
+                        pattern="[a-z][a-z0-9\-]{0,31}"
+                        required
                         placeholder="例如 version"
                     />
                 </label>
-                <label>
+                <label v-if="!template">
                     来源节点
                     <select v-model="input.stepId">
+                        <option value="" disabled>选择前置脚本</option>
                         <option
                             v-for="source in sources"
                             :key="source.id"
@@ -91,12 +95,15 @@ function removeInput(index: number) {
         <button
             type="button"
             class="secondary"
-            :disabled="!sources.length || inputs.length >= 4"
+            :disabled="(!template && !sources.length) || inputs.length >= 4"
             @click="addInput"
         >
             添加输入
         </button>
-        <p v-if="!sources.length" class="file-hint">
+        <p v-if="template && inputs.length" class="file-hint">
+            添加节点后，将输入别名绑定到当前流水线的前置脚本。
+        </p>
+        <p v-else-if="!template && !sources.length" class="file-hint">
             连接一个开启了输出文件的前置脚本，才能添加输入。
         </p>
     </fieldset>

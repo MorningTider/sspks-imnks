@@ -24,4 +24,11 @@ public interface UpstreamWorkflowNodeTemplateMapper
      */
     public void saveRuntime(@Param("id") String id,
         @Param("runtime") String runtime);
+
+    /** 读取已保存的端口定义，供仅编辑脚本的旧客户端使用。 */
+    public String readContract(@Param("id") String id);
+
+    /** 保存节点库中可在不同流程复制的端口定义。 */
+    public void saveContract(@Param("id") String id,
+        @Param("contractJson") String contractJson);
 }

@@ -22,4 +22,7 @@ public class UpstreamWorkflowNodeTemplateDo {
 
     @TableField(exist = false)
     private String runtime;
+
+    @TableField(exist = false)
+    private String contractJson;
 }

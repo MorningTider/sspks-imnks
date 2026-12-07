@@ -43,6 +43,15 @@ export interface WorkflowNodeTemplate {
     id: string | null;
     name: string;
     script: WorkflowScript;
+    contract?: WorkflowNodeContract | null;
+}
+
+export interface WorkflowNodeContract {
+    inputs: WorkflowValuePort[];
+    outputs: WorkflowValuePort[];
+    defaults: Record<string, WorkflowValue>;
+    fileInputs: string[];
+    fileOutput: boolean;
 }
 
 export type WorkflowBranch = "TRUE" | "FALSE";
@@ -97,6 +106,7 @@ export type WorkflowValue =
 export interface WorkflowValuePort {
     name: string;
     type: WorkflowValueType;
+    optional?: boolean;
 }
 export interface WorkflowValueBinding {
     stepId: string;
