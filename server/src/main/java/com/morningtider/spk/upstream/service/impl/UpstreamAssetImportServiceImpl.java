@@ -57,6 +57,12 @@ public class UpstreamAssetImportServiceImpl
     private GithubAssetDownloader downloader;
 
     @Resource
+    private GithubUpstreamVersionService github;
+
+    @Resource
+    private HttpsGitVersionLookup git;
+
+    @Resource
     private PackageStore packages;
 
     @Resource
@@ -190,6 +196,57 @@ public class UpstreamAssetImportServiceImpl
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_ASSET_AMBIGUOUS);
         }
         return prepareArchive(candidate, matches.getFirst());
+    }
+
+    @Override
+    public BuildDependencyArchiveDto prepareSourceArchive(String repository,
+        String commit) {
+        git.validate(repository, "BRANCH", "source-archive");
+        GithubUpstreamVersionService.SourceReference reference =
+            github.sourceReference(repository, commit);
+        BuildDependencyArchiveDto.Settings settings = dependencyArchives.list();
+        if (!settings.enabled()) {
+            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_STORAGE);
+        }
+        try {
+            Path raw = Files.createTempFile("spk-source-", ".tar.gz");
+            try {
+                long limit = Math.min(settings.maxUploadBytes(),
+                    Math.min(256L * 1024 * 1024,
+                        Files.getFileStore(raw).getUsableSpace() / 3));
+                downloader.downloadSource(reference.owner(),
+                    reference.repository(),
+                    commit,
+                    raw,
+                    limit);
+                Path wrapper = Files.createTempFile("spk-source-wrapper-",
+                    ".tar.gz");
+                try {
+                    byte[] provenance = objectMapper.writeValueAsBytes(reference);
+                    try (TarArchiveOutputStream output =
+                            new TarArchiveOutputStream(new GZIPOutputStream(Files.newOutputStream(wrapper)))) {
+                        output.putArchiveEntry(fileEntry("source.tar.gz", Files.size(raw)));
+                        Files.copy(raw, output);
+                        output.closeArchiveEntry();
+                        output.putArchiveEntry(fileEntry("source.json", provenance.length));
+                        output.write(provenance);
+                        output.closeArchiveEntry();
+                    }
+                    try (InputStream content = Files.newInputStream(wrapper)) {
+                        return dependencyArchives.upload(content,
+                            Files.size(wrapper),
+                            null);
+                    }
+                } finally {
+                    Files.deleteIfExists(wrapper);
+                }
+            } finally {
+                Files.deleteIfExists(raw);
+            }
+        } catch (IOException exception) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE,
+                exception);
+        }
     }
 
     private synchronized BuildDependencyArchiveDto prepareArchive(UpstreamCandidateDto candidate,

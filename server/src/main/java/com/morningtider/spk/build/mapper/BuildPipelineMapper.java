@@ -103,6 +103,16 @@ public interface BuildPipelineMapper {
         @Param("sha256") String sha256);
 
     /**
+     * 读取任务已固定的单个归档摘要。
+     *
+     * @param taskId 构建任务标识
+     * @param inputName 归档输入名
+     * @return 已绑定的摘要，未绑定时返回空
+     */
+    String findTaskArchive(@Param("taskId") String taskId,
+        @Param("inputName") String inputName);
+
+    /**
      * 读取已解析归档输入的任务步骤。
      *
      * @param taskId 构建任务标识

@@ -85,4 +85,14 @@ public interface UpstreamAssetImportService {
      */
     BuildDependencyArchiveDto prepareSnapshotAsset(UpstreamCandidateDto candidate,
         String name);
+
+    /**
+     * 为公开 GitHub 仓库下载固定提交的归档，并保存供 Worker 核对的 Git 树身份。
+     *
+     * @param repository 公开 GitHub 仓库
+     * @param commit 固定提交 SHA
+     * @return 已保存的源码归档
+     */
+    BuildDependencyArchiveDto prepareSourceArchive(String repository,
+        String commit);
 }

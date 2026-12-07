@@ -1,10 +1,12 @@
 package com.morningtider.spk.upstream.component;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
+import com.morningtider.spk.upstream.exception.UpstreamException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -69,6 +71,40 @@ class GithubAssetDownloaderTest {
         assertTrue(first.disconnected);
         assertTrue(second.disconnected);
         assertTrue(third.disconnected);
+    }
+
+    @Test
+    void streamsAnOfficialSourceArchiveWithoutContentLengthAndEnforcesTheLimit() throws Exception {
+        byte[] bytes = "official fixed source archive".getBytes(StandardCharsets.UTF_8);
+        String commit = "a".repeat(40);
+        AssetConnection connection = new AssetConnection(-1,
+            new ByteArrayInputStream(bytes));
+        GithubAssetDownloader downloader = new GithubAssetDownloader() {
+            @Override
+            protected HttpURLConnection openConnection(URI uri) {
+                assertEquals("https://codeload.github.com/example/project/tar.gz/" +
+                        commit,
+                    uri.toString());
+                return connection;
+            }
+        };
+        Path target = directory.resolve("source");
+        downloader.downloadSource("example",
+            "project",
+            commit,
+            target,
+            bytes.length);
+        assertArrayEquals(bytes, Files.readAllBytes(target));
+
+        AssetConnection oversized = new AssetConnection(-1,
+            new ByteArrayInputStream(bytes));
+        assertThrows(UpstreamException.class, () ->
+            downloader(List.of(oversized)).downloadSource("example",
+                "project",
+                commit,
+                target,
+                bytes.length - 1));
+        assertTrue(oversized.disconnected);
     }
 
     private UpstreamAssetDto asset(long size) {

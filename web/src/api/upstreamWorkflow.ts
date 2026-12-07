@@ -10,6 +10,7 @@ export type WorkflowKind =
     | "READ_SOURCE_VALUE"
     | "PREPARE_NPM"
     | "PREPARE_UV"
+    | "PREPARE_SOURCE"
     | "BUILD_SPK"
     | "VERIFY_SPK"
     | "IMPORT_SPK"
@@ -62,7 +63,13 @@ export interface WorkflowScriptFiles {
 }
 
 export type WorkflowValueType =
-    "STRING" | "NUMBER" | "BOOLEAN" | "JSON" | "RELEASE" | "ARCHIVE";
+    | "STRING"
+    | "NUMBER"
+    | "BOOLEAN"
+    | "JSON"
+    | "RELEASE"
+    | "ARCHIVE"
+    | "SOURCE_ARCHIVE";
 
 export const workflowValueTypeLabels: Record<WorkflowValueType, string> = {
     STRING: "字符串",
@@ -71,6 +78,7 @@ export const workflowValueTypeLabels: Record<WorkflowValueType, string> = {
     JSON: "JSON",
     RELEASE: "发行版",
     ARCHIVE: "依赖归档",
+    SOURCE_ARCHIVE: "源码归档",
 };
 
 export interface WorkflowNodePorts {

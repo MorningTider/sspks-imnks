@@ -87,6 +87,9 @@
         INSERT INTO spk_build_task_archives (task_id, input_name, sha256)
         VALUES (#{taskId}, #{inputName}, #{sha256})
     </insert>
+    <select id="findTaskArchive" resultType="java.lang.String">
+        SELECT sha256 FROM spk_build_task_archives WHERE task_id = #{taskId} AND input_name = #{inputName}
+    </select>
     <resultMap id="pipelineStage" type="com.morningtider.spk.build.dto.BuildPipelineStageDto">
         <constructor>
             <arg name="name" column="name" javaType="java.lang.String"/>

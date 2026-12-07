@@ -17,4 +17,5 @@ public record BuildClaimVo(BuildTaskVo task,
     boolean nativePackageRequired,
     BuildScriptDto script,
     BuildScriptFilesDto scriptFiles,
-    BuildScriptValuesDto scriptValues) {}
+    BuildScriptValuesDto scriptValues,
+    String sourceArchive) {}

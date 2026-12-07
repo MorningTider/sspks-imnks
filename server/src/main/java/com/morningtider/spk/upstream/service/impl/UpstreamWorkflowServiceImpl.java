@@ -13,6 +13,7 @@ import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.SpkInspector;
+import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
@@ -639,6 +640,8 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                       .inputs()
                       .stream()
                       .map(ValueInput::name)
+                      .filter(name ->
+                              !BuildClaimDto.SOURCE_ARCHIVE_INPUT.equals(name))
                       .collect(Collectors.toSet()));
     }
 
@@ -1471,7 +1474,8 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             case
                 RESOLVE_RELEASE,
                 RELEASE_ARCHIVE,
-                FETCH_ARCHIVE -> executeArchiveNode(step, nodes, slot);
+                FETCH_ARCHIVE,
+                PREPARE_SOURCE -> executeArchiveNode(run, step, nodes, slot);
             case READ_SOURCE_VALUE -> readSourceValue(run, step, nodes, slot);
             case PREPARE_NPM, PREPARE_UV -> prepareLockedDependencies(run,
                 step,
@@ -1554,7 +1558,8 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         return result;
     }
 
-    private Slot executeArchiveNode(Step step,
+    private Slot executeArchiveNode(UpstreamWorkflowRunDo run,
+        Step step,
         Map<String, Slot> nodes,
         Slot slot) {
         Map<String, JsonNode> inputs = resolveValues(step,
@@ -1576,12 +1581,22 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 ReleaseReference.class);
             archive = imports.prepareSnapshotAsset(source.candidate(),
                 inputs.get("name").asText());
+        } else if (step.kind() == Kind.PREPARE_SOURCE) {
+            String repository = inputs.get("repository").asText();
+            SourceSnapshot pinned = source(run);
+            if (pinned.credentialId() != null) {
+                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+            }
+            archive = imports.prepareSourceArchive(repository,
+                inputs.get("commit").asText());
         } else {
             archive = dependencyArchives.fetch(inputs.get("url").asText(),
                 inputs.get("sha256").asText());
         }
         return slot.invocation("SUCCEEDED",
-            "已校验依赖归档。",
+            step.kind() == Kind.PREPARE_SOURCE
+                ? "已准备固定提交的源码归档，构建时核对 Git 树。"
+                : "已校验依赖归档。",
             List.of(),
             Map.of("archive", mapper.valueToTree(archive)));
     }

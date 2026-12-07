@@ -255,6 +255,14 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             !commitSha.equals(check.candidate().commitSha())) {
             throw new BuildException(BuildErrorCode.BUILD_CANDIDATE_CHANGED);
         }
+        if (archives.containsKey(BuildClaimDto.SOURCE_ARCHIVE_INPUT) &&
+            (revision == null ||
+                check.credentialId() != null ||
+                !check
+                    .repository()
+                    .matches("https://github[.]com/[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+/?"))) {
+            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_INPUT_REQUIRED);
+        }
         UpstreamCandidateDto candidate = check.candidate();
         boolean workspace = UpstreamCandidateDto.WORKSPACE.equals(candidate.source());
         if (workspace &&
@@ -361,7 +369,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                       .map(BuildPipelineStageDto::dependencyInput)
                       .filter(name -> name != null)
                       .collect(Collectors.toSet());
-        if (!archives.keySet().equals(required) ||
+        Set<String> dependencyNames = archives
+            .keySet()
+            .stream()
+            .filter(name -> !BuildClaimDto.SOURCE_ARCHIVE_INPUT.equals(name))
+            .collect(Collectors.toSet());
+        if (!dependencyNames.equals(required) ||
             archives
                 .values()
                 .stream()
@@ -575,7 +588,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             requiresNativePackage(task.getProjectId(), pipeline),
             buildTaskMapper.script(task.getId()),
             scriptFiles.configuration(task.getId()),
-            scriptValues.configuration(task.getId()));
+            scriptValues.configuration(task.getId()),
+            pipelineMapper.findTaskArchive(task.getId(),
+                BuildClaimDto.SOURCE_ARCHIVE_INPUT));
     }
 
     @Override

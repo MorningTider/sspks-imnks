@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.component;
 
+import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.Port;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.ValueType;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Decision;
@@ -161,6 +162,7 @@ public final class UpstreamWorkflowGraph {
                     READ_SOURCE_VALUE,
                     PREPARE_NPM,
                     PREPARE_UV,
+                    PREPARE_SOURCE,
                     IF,
                     FOR_EACH,
                     REPEAT,
@@ -207,6 +209,7 @@ public final class UpstreamWorkflowGraph {
                 READ_SOURCE_VALUE,
                 PREPARE_NPM,
                 PREPARE_UV,
+                PREPARE_SOURCE,
                 IF,
                 MERGE,
                 FOR_EACH,
@@ -306,7 +309,10 @@ public final class UpstreamWorkflowGraph {
                 !names.add(input.name())) {
                 throw invalidValues();
             }
-            if ((build && input.type() != ValueType.ARCHIVE) ||
+            ValueType buildType = BuildClaimDto.SOURCE_ARCHIVE_INPUT.equals(input.name())
+                ? ValueType.SOURCE_ARCHIVE
+                : ValueType.ARCHIVE;
+            if ((build && input.type() != buildType) ||
                 (!script &&
                     !build &&
                     !declared.contains(new Port(input.name(), input.type())))) {

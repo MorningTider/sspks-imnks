@@ -19,11 +19,12 @@ public record BuildScriptValuesDto(Map<String, JsonNode> inputs,
         BOOLEAN,
         JSON,
         RELEASE,
-        ARCHIVE;
+        ARCHIVE,
+        SOURCE_ARCHIVE;
 
         /** 标记只能由平台节点产生的值，脚本可以读其元数据。 */
         public boolean reference() {
-            return this == RELEASE || this == ARCHIVE;
+            return this == RELEASE || this == ARCHIVE || this == SOURCE_ARCHIVE;
         }
 
         /**
@@ -44,7 +45,7 @@ public record BuildScriptValuesDto(Map<String, JsonNode> inputs,
                     case RELEASE -> value.isObject() &&
                         value.path("repository").isTextual() &&
                         value.path("candidate").path("assets").isArray();
-                    case ARCHIVE -> value.isObject() &&
+                    case ARCHIVE, SOURCE_ARCHIVE -> value.isObject() &&
                         value
                             .path("sha256")
                             .asText("")

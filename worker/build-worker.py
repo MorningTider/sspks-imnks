@@ -57,6 +57,7 @@ TEST_PIPELINE_SCHEMA_VERSION = 7
 DEPENDENCY_ARCHIVE_SCHEMA_VERSION = 8
 NODE_SCRIPT_SCHEMA_VERSION = 9
 PAYLOAD_ICON_SCHEMA_VERSION = 10
+SOURCE_ARCHIVE_SCHEMA_VERSION = 11
 NODE_TEMPLATES = {"npm", "pnpm"}
 NODE_SCRIPT = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,63}")
 TEST_STEP_EXECUTOR = "test-shell"
@@ -863,13 +864,18 @@ def prepare_github_source(owner, repo, commit, workspace, environment, lock_fd):
     committer = document.get("committer")
     expected = tree.get("sha") if isinstance(tree, dict) else None
     mtime = committer.get("date") if isinstance(committer, dict) else None
-    if (not isinstance(expected, str) or not COMMIT.fullmatch(expected) or not isinstance(mtime, str)
-            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", mtime)):
-        raise ValueError("GitHub returned invalid fixed source metadata")
-    with tempfile.TemporaryFile(dir=workspace) as snapshot, tempfile.TemporaryDirectory(dir=workspace) as directory:
+    with tempfile.TemporaryFile(dir=workspace) as snapshot:
         limit = min(SOURCE_ARCHIVE_MAX_BYTES, shutil.disk_usage(workspace).free - minimum_workspace_bytes())
         read_github_source("codeload.github.com", f"/{owner}/{repo}/tar.gz/{commit}", snapshot, limit, deadline)
         snapshot.seek(0)
+        verify_source_tree(snapshot, commit, expected, mtime, workspace, environment, lock_fd, deadline)
+
+
+def verify_source_tree(snapshot, commit, expected, mtime, workspace, environment, lock_fd, deadline):
+    if (not isinstance(expected, str) or not COMMIT.fullmatch(expected) or not isinstance(mtime, str)
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", mtime)):
+        raise ValueError("The source archive has invalid fixed commit metadata")
+    with tempfile.TemporaryDirectory(dir=workspace) as directory:
         source = Path(directory)
         extract_source_tree(snapshot, source, deadline)
         git = ["git", "-C", str(source), "--git-dir", str(workspace / ".git"),
@@ -886,6 +892,29 @@ def prepare_github_source(owner, repo, commit, workspace, environment, lock_fd):
     environment["SPK_WORKER_VERIFIED_TREE"] = expected
     environment["SPK_WORKER_VERIFIED_MTIME"] = mtime
     dependency_log(workspace / "fetch-source.log", f"Verified GitHub source tree {expected} for commit {commit}.")
+
+
+def restore_source_archive(task, digest, workspace, environment, lock_fd):
+    """Mount a prepared archive for the claimed commit without network access."""
+    deadline = time.monotonic() + SOURCE_FETCH_TIMEOUT
+    prepared = stage_dependency_directory(workspace, "source", digest, environment, deadline)
+    match = GITHUB_REPOSITORY.fullmatch(task["repository"])
+    with (prepared / "source.json").open("rb") as content:
+        document = content.read(4097)
+    if len(document) > 4096:
+        raise ValueError("The prepared source archive metadata is too large")
+    metadata = json.loads(document)
+    if (not match or not isinstance(metadata, dict) or
+            metadata.get("commit") != task["commitSha"] or
+            not isinstance(metadata.get("owner"), str) or metadata["owner"].casefold() != match[1].casefold() or
+            not isinstance(metadata.get("repository"), str) or
+            metadata["repository"].casefold() != match[2].removesuffix(".git").casefold()):
+        raise ValueError("The prepared source archive belongs to a different repository or commit")
+    subprocess.run(["git", "init", "--quiet", "--template=", str(workspace)], env=environment,
+                   check=True, timeout=source_time_remaining(deadline))
+    with (prepared / "source.tar.gz").open("rb") as snapshot:
+        verify_source_tree(snapshot, task["commitSha"], metadata.get("tree"), metadata.get("mtime"),
+                           workspace, environment, lock_fd, deadline)
 
 
 def fetch_pinned_source(task, workspace, environment, lock_fd, access):
@@ -974,7 +1003,7 @@ def fetch_pinned_source(task, workspace, environment, lock_fd, access):
 
 
 def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=None, access=None,
-          package_icon=None, *, native_package_required=False, script=None):
+          package_icon=None, *, native_package_required=False, script=None, source_archive=None):
     """Run the fixed build recipe or script within the Worker container."""
     environment = {
         "PATH": os.environ["PATH"],
@@ -985,18 +1014,22 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     }
     attempt_deadline = time.monotonic() + 18 * 60
     commit = task["commitSha"]
-    if task.get("source") == "WORKSPACE":
-        if script is None or pipeline is not None or task["repository"] or commit != "0" * 40:
-            raise ValueError("Invalid independent workspace task")
-        environment["SPK_WORKER_EMPTY_SOURCE"] = "1"
-    else:
-        fetch_pinned_source(task, workspace, environment, lock_fd, access)
     environment.update(
         (name, os.environ[name])
         for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR", "SPK_WORKER_DEPENDENCY_ROOT",
                      "SPK_BUILD_DEPENDENCY_ARCHIVES")
         if name in os.environ
     )
+    if task.get("source") == "WORKSPACE":
+        if script is None or pipeline is not None or task["repository"] or commit != "0" * 40:
+            raise ValueError("Invalid independent workspace task")
+        environment["SPK_WORKER_EMPTY_SOURCE"] = "1"
+    elif source_archive is not None:
+        if access is not None:
+            raise ValueError("A prepared public archive cannot replace an authenticated checkout")
+        restore_source_archive(task, source_archive, workspace, environment, lock_fd)
+    else:
+        fetch_pinned_source(task, workspace, environment, lock_fd, access)
     environment["TMPDIR"] = str(workspace)
     environment["SPK_WORKER_CONTAINER_SCOPE"] = workspace.parent.name.removeprefix("sspks-worker-")
     environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / "image-evidence")
@@ -1324,7 +1357,7 @@ def worker_schema_version():
         return 0
     if importlib.util.find_spec("PIL") is None:
         return PIPELINE_SCHEMA_VERSION
-    return PAYLOAD_ICON_SCHEMA_VERSION
+    return SOURCE_ARCHIVE_SCHEMA_VERSION
 
 
 def main():
@@ -1659,13 +1692,14 @@ def read_image_evidence(evidence):
 
 def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon=None,
                     report_phase=None, *, native_package_required=False, script=None,
-                    script_files=None, read_script_input=None, script_values=None):
+                    script_files=None, read_script_input=None, script_values=None, source_archive=None):
     """Archive this execution for either the local executor or HTTP worker."""
     with gzip.open(workspace / ARCHIVE_LOG_NAME, "wb", compresslevel=3) as stream:
         token = BUILD_TRANSCRIPT.set(BuildTranscript(stream))
         try:
             return build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
-                                 report_phase, native_package_required, script, script_files, read_script_input, script_values)
+                                 report_phase, native_package_required, script, script_files, read_script_input,
+                                 script_values, source_archive)
         except BuildLeaseRevoked:
             record_build_output(b"\n[Build execution stopped after its lease was revoked.]\n")
             raise
@@ -1674,7 +1708,8 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
 
 
 def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
-                  report_phase, native_package_required, script=None, script_files=None, read_script_input=None, script_values=None):
+                  report_phase, native_package_required, script=None, script_files=None, read_script_input=None,
+                  script_values=None, source_archive=None):
     started = time.monotonic_ns()
     phases = []
 
@@ -1704,7 +1739,8 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
         if script is not None and script_values is not None:
             script = {**script, "structuredValues": script_values}
         artifact, digest = build(task, workspace, log_stage, lock_fd, pipeline, package_version, access,
-                                 package_icon, native_package_required=native_package_required, script=script)
+                                 package_icon, native_package_required=native_package_required, script=script,
+                                 source_archive=source_archive)
     except (OSError, EOFError, ValueError, tarfile.TarError, lzma.LZMAError, zlib.error, subprocess.SubprocessError,
             WorkerApiError) as error:
         stage = phases[-1].split(":")[0]
@@ -1758,6 +1794,7 @@ def run_local(exchange, workspace, lock_fd):
             script_files=spec.get("scriptFiles"),
             read_script_input=lambda name: (exchange / "script-inputs" / name).read_bytes(),
             script_values=spec.get("scriptValues"),
+            source_archive=spec.get("sourceArchive"),
         )
     except BuildLeaseRevoked:
         remove_scoped_containers(workspace.parent.name.removeprefix("sspks-worker-"))
@@ -1789,6 +1826,7 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
         script_files=claim.get("scriptFiles"),
         read_script_input=lambda name: fetch_script_input(password, task["id"], lease, name),
         script_values=claim.get("scriptValues"),
+        source_archive=claim.get("sourceArchive"),
     )
     phase_trace = result.pop("phaseTrace")
     for phase in phase_trace:

@@ -46,7 +46,9 @@ import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.dto.BuildAutomationDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
+import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.mapper.BuildTaskMapper;
 import com.morningtider.spk.build.scheduling.BuildLogRetention;
 import com.morningtider.spk.build.scheduling.LocalBuildScheduler;
 import com.morningtider.spk.build.scheduling.PythonBuildExecutor;
@@ -224,6 +226,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private BuildTaskService buildTaskService;
+
+    @Resource
+    private BuildTaskMapper buildTasks;
 
     @Resource
     private BuildLogRetention buildLogRetention;
@@ -5748,15 +5753,22 @@ class DsmPublishingFlowTest {
            "values":{"inputs":[
              {"name":"release","type":"RELEASE","binding":{"stepId":"frontend-release","output":"release"}},
              {"name":"name","type":"STRING","literal":"app.zip"}]}},
-          {"id":"build","kind":"BUILD_SPK","after":["source","download"],"value":"%s","versionFromTag":true,
+          {"id":"prepare-source","kind":"PREPARE_SOURCE","after":["source"],
            "values":{"inputs":[
-             {"name":"frontend","type":"ARCHIVE","binding":{"stepId":"download","output":"archive"}}]}}
+             {"name":"repository","type":"STRING","binding":{"stepId":"source","output":"repository"}},
+             {"name":"commit","type":"STRING","binding":{"stepId":"source","output":"commit"}}]}},
+          {"id":"build","kind":"BUILD_SPK","after":["source","download","prepare-source"],"value":"%s","versionFromTag":true,
+           "values":{"inputs":[
+             {"name":"frontend","type":"ARCHIVE","binding":{"stepId":"download","output":"archive"}},
+             {"name":"sourceArchive","type":"SOURCE_ARCHIVE","binding":{"stepId":"prepare-source","output":"archive"}}]}}
         ]}
         """.formatted(recipe);
         for (String invalid : List.of(graph.replace("\"frontend\",\"type\":\"ARCHIVE\"",
                 "\"other\",\"type\":\"ARCHIVE\""),
             graph.replace("\"stepId\":\"download\",\"output\":\"archive\"",
-                "\"stepId\":\"source\",\"output\":\"ref\""))) {
+                "\"stepId\":\"source\",\"output\":\"ref\""),
+            graph.replace("\"stepId\":\"prepare-source\",\"output\":\"archive\"",
+                "\"stepId\":\"download\",\"output\":\"archive\""))) {
             mvc.perform(put(workflow)
                     .session(session)
                     .cookie(token)
@@ -5806,6 +5818,13 @@ class DsmPublishingFlowTest {
                 .expect(requestTo("https://api.github.com/repos/example/frontend/git/ref/tags/" +
                             tag))
                 .andRespond(withSuccess(commitResponse("b"), MediaType.APPLICATION_JSON));
+            githubApi
+                .expect(requestTo("https://api.github.com/repos/example/ports/git/commits/" +
+                            "a".repeat(40)))
+                .andRespond(withSuccess("""
+                        {"sha":"%s","tree":{"sha":"%s"},"committer":{"date":"2026-12-07T00:00:00Z"}}
+                        """.formatted("a".repeat(40), "c".repeat(40)),
+                        MediaType.APPLICATION_JSON));
         }
         Object client = ReflectionTestUtils.getField(github, "client");
         Object downloader = ReflectionTestUtils.getField(assetImports,
@@ -5831,6 +5850,18 @@ class DsmPublishingFlowTest {
                         .split("/")[5];
                     Files.write(target, attachments.get(tag));
                 }
+
+                @Override
+                public void downloadSource(String owner,
+                    String repository,
+                    String commit,
+                    Path target,
+                    long limit) throws IOException {
+                    assertEquals("example", owner);
+                    assertEquals("ports", repository);
+                    assertEquals("a".repeat(40), commit);
+                    Files.writeString(target, "fixed source archive fixture");
+                }
             });
         try {
             for (String tag : versions) {
@@ -5839,10 +5870,21 @@ class DsmPublishingFlowTest {
                 workflowService.executeNext();
                 workflowService.executeNext();
                 workflowService.executeNext();
+                workflowService.executeNext();
                 prioritizeMatrixJobs(project);
+                BuildTaskDo legacy = buildTasks.selectClaimable(true,
+                    true,
+                    10,
+                    true,
+                    true,
+                    true,
+                    true,
+                    true,
+                    true);
+                assertTrue(legacy == null || !project.equals(legacy.getProjectId()));
                 BuildClaimDto claim = buildTaskService.claim(true,
                     true,
-                    8,
+                    11,
                     true,
                     true,
                     true,
@@ -5850,6 +5892,26 @@ class DsmPublishingFlowTest {
                     WorkerLease.LOCAL_ACCOUNT);
                 assertNotNull(claim);
                 assertEquals(recipe, claim.pipeline().id());
+                assertEquals(matrixNode(project, "prepare-source")
+                        .outputs()
+                        .get("archive")
+                        .path("sha256")
+                        .asText(),
+                    claim.sourceArchive());
+                try (TarArchiveInputStream source = new TarArchiveInputStream(new GZIPInputStream(Files.newInputStream(archiveDirectory.resolve(claim.sourceArchive() + ".tar.gz"))))) {
+                    assertEquals("source.tar.gz",
+                        source.getNextEntry().getName());
+                    assertEquals("fixed source archive fixture",
+                        new String(source.readAllBytes(),
+                            StandardCharsets.UTF_8));
+                    assertEquals("source.json",
+                        source.getNextEntry().getName());
+                    assertEquals("c".repeat(40),
+                        objectMapper
+                            .readTree(source.readAllBytes())
+                            .path("tree")
+                            .asText());
+                }
                 String digest = claim
                     .pipeline()
                     .stages()

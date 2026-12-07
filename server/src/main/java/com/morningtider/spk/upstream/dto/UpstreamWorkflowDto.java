@@ -46,6 +46,7 @@ public record UpstreamWorkflowDto(boolean scheduled,
         READ_SOURCE_VALUE,
         PREPARE_NPM,
         PREPARE_UV,
+        PREPARE_SOURCE,
         BUILD_SPK,
         VERIFY_SPK,
         IMPORT_SPK,
@@ -71,6 +72,7 @@ public record UpstreamWorkflowDto(boolean scheduled,
                 this == READ_SOURCE_VALUE ||
                 this == PREPARE_NPM ||
                 this == PREPARE_UV ||
+                this == PREPARE_SOURCE ||
                 this == IF ||
                 this == MERGE ||
                 this == GATE ||

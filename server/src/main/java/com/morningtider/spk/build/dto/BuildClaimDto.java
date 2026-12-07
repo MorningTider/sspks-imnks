@@ -12,4 +12,7 @@ public record BuildClaimDto(BuildTaskDto task,
     boolean nativePackageRequired,
     BuildScriptDto script,
     BuildScriptFilesDto scriptFiles,
-    BuildScriptValuesDto scriptValues) {}
+    BuildScriptValuesDto scriptValues,
+    String sourceArchive) {
+    public static final String SOURCE_ARCHIVE_INPUT = "sourceArchive";
+}

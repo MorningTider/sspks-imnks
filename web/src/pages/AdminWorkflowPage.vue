@@ -111,6 +111,12 @@ const nodeTypes: Record<
         output: "Python 离线 wheel 归档",
         color: "teal",
     },
+    PREPARE_SOURCE: {
+        name: "准备固定源码",
+        input: "公开 GitHub 仓库与固定提交",
+        output: "构建可用的源码归档",
+        color: "teal",
+    },
     DOWNLOAD_SPK: {
         name: "下载发行附件",
         input: "固定版本的 SPK 附件",
@@ -244,6 +250,7 @@ const genericKinds = new Set<WorkflowKind>([
     "READ_SOURCE_VALUE",
     "PREPARE_NPM",
     "PREPARE_UV",
+    "PREPARE_SOURCE",
     "IF",
     "MERGE",
     "FOR_EACH",
@@ -257,6 +264,7 @@ const sourceFileKinds = new Set<WorkflowKind>([
     "READ_SOURCE_VALUE",
     "PREPARE_NPM",
     "PREPARE_UV",
+    "PREPARE_SOURCE",
 ]);
 const sourcePortLabels = {
     repository: "Git 仓库",
@@ -267,6 +275,7 @@ const sourcePortLabels = {
     platform: "目标架构",
     python: "CPython ABI",
     sourceMode: "无匹配 wheel 时",
+    sourceArchive: "已准备源码（可选）",
 };
 const sourceFormatChoices = {
     format: [
@@ -355,7 +364,13 @@ function inputsFor(step: WorkflowStep): WorkflowValuePort[] {
             revision?.stages?.flatMap((stage) =>
                 stage.dependencyInput ? [stage.dependencyInput] : [],
             ) ?? [];
-        return [...new Set(names)].map((name) => ({ name, type: "ARCHIVE" }));
+        return [
+            { name: "sourceArchive", type: "SOURCE_ARCHIVE" },
+            ...[...new Set(names)].map((name): WorkflowValuePort => ({
+                name,
+                type: "ARCHIVE",
+            })),
+        ];
     }
     return (
         nodePorts.value.find((entry) => entry.kind === step.kind)?.inputs ?? []
@@ -1838,7 +1853,8 @@ watch(projectId, (id, _, onCleanup) => {
                         :inputs="fixedInputs"
                         :sources="portSources"
                         :hints="
-                            sourceFileKinds.has(selectedStep.kind)
+                            sourceFileKinds.has(selectedStep.kind) ||
+                            selectedStep.kind === 'BUILD_SPK'
                                 ? sourcePortLabels
                                 : undefined
                         "

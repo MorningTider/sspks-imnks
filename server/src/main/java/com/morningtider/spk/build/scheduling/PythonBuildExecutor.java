@@ -220,7 +220,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                             access,
                             claim.script(),
                             claim.scriptFiles(),
-                            claim.scriptValues()));
+                            claim.scriptValues(),
+                            claim.sourceArchive()));
                 }
                 if (!helper.waitFor(19, TimeUnit.MINUTES)) {
                     terminate(helper);
@@ -384,7 +385,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         GitRepositoryAccessDto access,
         BuildScriptDto script,
         BuildScriptFilesDto scriptFiles,
-        BuildScriptValuesDto scriptValues) {}
+        BuildScriptValuesDto scriptValues,
+        String sourceArchive) {}
 
     private record ToolReport(String recipeSha256,
         String failureStage,

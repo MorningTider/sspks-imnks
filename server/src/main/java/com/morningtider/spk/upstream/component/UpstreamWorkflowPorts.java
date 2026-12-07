@@ -67,6 +67,10 @@ public final class UpstreamWorkflowPorts {
                 sourceInputs(new Port("platform", ValueType.STRING),
                     new Port("python", ValueType.STRING),
                     new Port("sourceMode", ValueType.STRING)));
+            case PREPARE_SOURCE -> new Contract(kind,
+                List.of(new Port("repository", ValueType.STRING),
+                    new Port("commit", ValueType.STRING)),
+                List.of(new Port("archive", ValueType.SOURCE_ARCHIVE)));
             case HTTP, NOTIFY -> new Contract(kind,
                 List.of(),
                 List.of(new Port("status", ValueType.NUMBER),

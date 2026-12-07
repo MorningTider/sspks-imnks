@@ -153,7 +153,7 @@ public class BuildWorkerController {
                       claim.pipeline() == null
                           ? null
                           : BuildPipelineVo.from(claim.pipeline()),
-                      claim.packageVersion(), heartbeat, claim.packageIcon(), claim.nativePackageRequired(), claim.script(), claim.scriptFiles(), claim.scriptValues()));
+                      claim.packageVersion(), heartbeat, claim.packageIcon(), claim.nativePackageRequired(), claim.script(), claim.scriptFiles(), claim.scriptValues(), claim.sourceArchive()));
     }
 
     /**

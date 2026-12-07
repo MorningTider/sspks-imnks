@@ -183,6 +183,30 @@ class SourceArchiveTest(unittest.TestCase):
             self.prepare(packed)
         self.assertNotIn("SPK_WORKER_VERIFIED_TREE", self.environment)
 
+    def test_imports_a_prepared_archive_without_network_and_checks_the_task_commit(self):
+        directory = self.workspace.parent / "shared"
+        directory.mkdir()
+        packed = io.BytesIO()
+        with tarfile.open(fileobj=packed, mode="w:gz") as archive:
+            write_entry(archive, "source.tar.gz", self.archive)
+            write_entry(archive, "source.json", json.dumps({
+                "owner": "Example", "repository": "repo", "commit": self.commit,
+                "tree": self.tree, "mtime": "2026-12-07T00:00:00Z",
+            }).encode())
+        digest = hashlib.sha256(packed.getvalue()).hexdigest()
+        (directory / f"{digest}.tar.gz").write_bytes(packed.getvalue())
+        self.environment["SPK_BUILD_DEPENDENCY_ARCHIVES"] = str(directory)
+        task = {"repository": "https://github.com/example/repo.git", "commitSha": self.commit}
+        with tempfile.TemporaryFile() as lock, patch.object(worker, "read_github_source") as network:
+            worker.restore_source_archive(task, digest, self.workspace, self.environment, lock.fileno())
+            self.assertEqual(self.environment["SPK_WORKER_VERIFIED_TREE"], self.tree)
+            wrong_commit = self.workspace.parent / "wrong"
+            wrong_commit.mkdir()
+            with self.assertRaisesRegex(ValueError, "different repository or commit"):
+                worker.restore_source_archive({**task, "commitSha": "b" * 40}, digest,
+                                              wrong_commit, self.environment, lock.fileno())
+            network.assert_not_called()
+
 
 class NodeBuildScriptTest(unittest.TestCase):
     def test_node_executors_forward_a_script_name_only_when_configured(self):
@@ -527,7 +551,8 @@ class BuildTranscriptTest(unittest.TestCase):
             self.assertIn(spoofed_id, report["phaseOutputs"]["custom-stage-2"])
 
     def test_archive_contains_early_output_omitted_from_preview(self):
-        def build(task, workspace, log_stage, lock_fd, *inputs, native_package_required=False, script=None):
+        def build(task, workspace, log_stage, lock_fd, *inputs, native_package_required=False, script=None,
+                  source_archive=None):
             log_stage("build-spk")
             worker.run_build_command(
                 [sys.executable, "-c", "print('early'); print('x' * 280000); print('last')"],

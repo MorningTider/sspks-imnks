@@ -54,6 +54,70 @@ public class GithubAssetDownloader {
         }
     }
 
+    /**
+     * 下载公开仓库在固定提交上的官方源码归档。
+     *
+     * @param owner 已校验的仓库所有者
+     * @param repository 已校验的仓库名称
+     * @param commit 固定提交 SHA
+     * @param target 调用方管理的暂存文件
+     * @param limit 允许下载的最大字节数
+     * @throws IOException 响应读取或暂存失败时抛出
+     */
+    public void downloadSource(String owner,
+        String repository,
+        String commit,
+        Path target,
+        long limit) throws IOException {
+        if (!owner.matches("[a-zA-Z0-9-]{1,39}") ||
+            !repository.matches("[a-zA-Z0-9_.-]{1,100}") ||
+            Set.of(".", "..").contains(repository) ||
+            !commit.matches("[a-f0-9]{40}") ||
+            limit <= 0) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+        }
+        URI uri = URI.create("https://codeload.github.com/" +
+                owner +
+                "/" +
+                repository +
+                "/tar.gz/" +
+                commit);
+        long started = System.nanoTime();
+        HttpURLConnection connection = openConnection(uri);
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(5000);
+        connection.setReadTimeout(15000);
+        connection.setRequestProperty("Accept-Encoding", "identity");
+        try {
+            long length = connection.getContentLengthLong();
+            if (connection.getResponseCode() != 200 ||
+                length > limit ||
+                (connection.getContentEncoding() != null &&
+                    !"identity".equalsIgnoreCase(connection.getContentEncoding()))) {
+                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
+            }
+            try (InputStream input = connection.getInputStream();
+                OutputStream output = Files.newOutputStream(target)) {
+                long size = 0;
+                byte[] buffer = new byte[65536];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    size += count;
+                    if (size > limit ||
+                        System.nanoTime() - started >= DOWNLOAD_DEADLINE_NANOS) {
+                        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
+                    }
+                    output.write(buffer, 0, count);
+                }
+                if (size == 0 || (length >= 0 && size != length)) {
+                    throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
+                }
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
     // prettier-ignore
     private void downloadAttempt(UpstreamAssetDto asset, Path target, long started) throws IOException {
         URI uri = URI.create(asset.downloadUrl());

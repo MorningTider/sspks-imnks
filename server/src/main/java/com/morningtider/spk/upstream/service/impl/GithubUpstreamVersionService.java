@@ -168,6 +168,35 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             .build();
     }
 
+    SourceReference sourceReference(String repository, String commit) {
+        Matcher address = REPOSITORY.matcher(repository);
+        if (!address.matches() || !commit.matches("[a-f0-9]{40}")) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+        }
+        String owner = address.group(1);
+        String name = address.group(2).replaceFirst("[.]git$", "");
+        JsonNode metadata = get("/repos/{owner}/{repo}/git/commits/{sha}",
+            owner,
+            name,
+            commit);
+        if (metadata == null || !commit.equals(metadata.path("sha").asText())) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+        }
+        String tree = metadata.path("tree").path("sha").asText();
+        String mtime = metadata.path("committer").path("date").asText();
+        if (!tree.matches("[a-f0-9]{40}") ||
+            !mtime.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+        }
+        return new SourceReference(owner, name, commit, tree, mtime);
+    }
+
+    record SourceReference(String owner,
+        String repository,
+        String commit,
+        String tree,
+        String mtime) {}
+
     Optional<byte[]> trySourceFile(String repository,
         String commit,
         String name) {
