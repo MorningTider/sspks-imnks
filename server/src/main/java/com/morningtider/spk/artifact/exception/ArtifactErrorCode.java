@@ -69,7 +69,13 @@ public enum ArtifactErrorCode implements ServiceCode {
         "页码、每页数量或审批队列无效"),
     SPK_BUILD_INFO_MISMATCH("0010021",
         HttpStatus.CONFLICT,
-        "安装包 INFO 与已审批的流水线修订不一致");
+        "安装包 INFO 与已审批的流水线修订不一致"),
+    SPK_ACCEPTANCE_SOURCE_INVALID("0010022",
+        HttpStatus.CONFLICT,
+        "验收源地址未配置，或所选安装包不适合在 DS920+ 上验收"),
+    SPK_ACCEPTANCE_SOURCE_EXPIRED("0010023",
+        HttpStatus.CONFLICT,
+        "验收地址已失效，请生成新地址");
 
     private final String code;
     private final HttpStatus status;

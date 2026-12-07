@@ -2,6 +2,7 @@ package com.morningtider.spk.repository.service;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.repository.vo.DsmRepositoryVo;
+import java.nio.file.Path;
 import java.util.List;
 
 /**
@@ -17,6 +18,22 @@ public interface DsmRepositoryService {
      * @return DSM 套件源目录
      */
     DsmRepositoryVo catalog(String firmware, String baseUrl, String language);
+
+    /**
+     * 从已校验的单份产物生成验收目录，沿用正式套件源的兼容和呈现规则。
+     *
+     * @param artifact 指定安装包
+     * @param file 已核对摘要的安装包路径
+     * @param firmware DSM 版本
+     * @param baseUrl 验收地址前缀
+     * @param language DSM 界面语言
+     * @return 仅包含兼容的指定安装包的 DSM 目录
+     */
+    DsmRepositoryVo acceptanceCatalog(SpkArtifactDto artifact,
+        Path file,
+        String firmware,
+        String baseUrl,
+        String language);
 
     /**
      * 查询公开目录中符合 DS920+ 兼容声明的所有已发布版本。

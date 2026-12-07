@@ -849,6 +849,22 @@ td small {
     line-height: 1.6;
 }
 
+.version-acceptance label {
+    display: grid;
+    gap: 6px;
+    margin-bottom: 10px;
+}
+
+.version-acceptance input {
+    width: 100%;
+}
+
+.version-acceptance-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
 .version-provenance ul {
     margin: 0;
     padding-inline-start: 20px;

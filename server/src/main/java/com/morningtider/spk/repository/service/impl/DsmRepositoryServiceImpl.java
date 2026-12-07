@@ -64,6 +64,23 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     }
 
     @Override
+    public DsmRepositoryVo acceptanceCatalog(SpkArtifactDto artifact,
+        Path file,
+        String firmware,
+        String baseUrl,
+        String language) {
+        try {
+            Candidate candidate = compatibleCandidate(artifact, file, firmware);
+            return new DsmRepositoryVo(candidate == null
+                    ? List.of()
+                    : List.of(toPackage(candidate, baseUrl, language)));
+        } catch (IOException exception) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_REVIEW_FILE_INVALID,
+                exception);
+        }
+    }
+
+    @Override
     public List<SpkArtifactDto> listCompatible(String firmware) {
         return findCompatible(firmware, packages.list(true))
             .stream()
@@ -158,15 +175,13 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         List<SpkArtifactDto> published) {
         List<Candidate> matches = new ArrayList<>();
         for (SpkArtifactDto artifact : published) {
-            if (!SpkVersion.isNumeric(artifact.getVersion())) {
-                continue;
-            }
             try {
                 Path file = packages.file(artifact.getId());
-                DsmArtifactIndex.Entry index = artifactIndex.read(file,
-                    artifact.getSha256());
-                if (compatible(index.info(), firmware)) {
-                    matches.add(new Candidate(artifact, index));
+                Candidate candidate = compatibleCandidate(artifact,
+                    file,
+                    firmware);
+                if (candidate != null) {
+                    matches.add(candidate);
                 }
             } catch (ServiceException exception) {
                 if (exception.getStatus().value() != 404) {
@@ -178,6 +193,19 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
             }
         }
         return matches;
+    }
+
+    private Candidate compatibleCandidate(SpkArtifactDto artifact,
+        Path file,
+        String firmware) throws IOException {
+        if (!SpkVersion.isNumeric(artifact.getVersion())) {
+            return null;
+        }
+        DsmArtifactIndex.Entry index = artifactIndex.read(file,
+            artifact.getSha256());
+        return compatible(index.info(), firmware)
+            ? new Candidate(artifact, index)
+            : null;
     }
 
     private boolean compatible(Map<String, String> info, String firmware) {

@@ -29,6 +29,14 @@ CREATE TABLE IF NOT EXISTS spk_automatic_publication_holds (
     held_at TEXT NOT NULL
 );
 
+-- 单个套件在 DS920+ 验收地址上提供的版本。
+CREATE TABLE IF NOT EXISTS spk_dsm_acceptance_sources (
+    package_id TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    artifact_id TEXT NOT NULL REFERENCES spk_artifacts(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+);
+
 -- 上游项目及版本来源配置。
 CREATE TABLE IF NOT EXISTS upstream_projects (
     id VARCHAR(36) PRIMARY KEY,
@@ -678,6 +686,11 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_automatic_publication_holds', 'package_id', '暂停自动发布的套件标识'),
     ('spk_automatic_publication_holds', 'held_by', '执行暂停操作的账号'),
     ('spk_automatic_publication_holds', 'held_at', '暂停时间（UTC）'),
+    ('spk_dsm_acceptance_sources', '', '单个套件限时向 DS920+ 提供的验收版本。'),
+    ('spk_dsm_acceptance_sources', 'package_id', '验收源服务的套件标识'),
+    ('spk_dsm_acceptance_sources', 'token_hash', '访问凭据的 SHA-256 摘要'),
+    ('spk_dsm_acceptance_sources', 'artifact_id', '当前提供的安装包记录标识'),
+    ('spk_dsm_acceptance_sources', 'expires_at', '验收地址过期时间（Unix 毫秒）'),
 
     ('upstream_projects', '', '上游 Git 项目及候选版本的检测配置。'),
     ('upstream_projects', 'id', '上游项目标识'),

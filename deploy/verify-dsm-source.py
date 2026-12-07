@@ -107,9 +107,14 @@ def download_reference(args):
     }
 
 
+def download_evidence_path(link):
+    path = urlsplit(link).path
+    return re.sub(r"^(/api/public/acceptance)/[0-9a-f]{64}(/downloads/)", r"\1\2", path)
+
+
 def verify_download_log(log_files, package, dsm_minor, dsm_build, since, from_version=None):
     """Find a complete DS920+ package-center download in Nginx combined access logs."""
-    expected_path = urlsplit(package["link"]).path
+    expected_path = download_evidence_path(package["link"])
     expected_bytes = str(package["size"])
     mode = "upgrade" if from_version is not None else "install"
     expected_query = {
@@ -131,7 +136,7 @@ def verify_download_log(log_files, package, dsm_minor, dsm_build, since, from_ve
                 if not agent.startswith(DS920_MODEL + " "):
                     continue
                 uri = urlsplit(request)
-                if uri.path != expected_path:
+                if download_evidence_path(uri.path) != expected_path:
                     continue
                 query = parse_qs(uri.query, keep_blank_values=True)
                 if (query.get("pkg_version", [""]) != [from_version or ""]
@@ -203,7 +208,7 @@ def main():
             package = verify(args.repository, args.package, args.version, args.dsm_minor, args.dsm_build,
                              args.expected_sha256, channel=args.channel)
         if args.save_reference:
-            reference = {"target": download_reference(args), "path": urlsplit(package["link"]).path,
+            reference = {"target": download_reference(args), "path": download_evidence_path(package["link"]),
                          "size": package["size"]}
             with args.save_reference.open("x", encoding="utf-8") as output:
                 json.dump(reference, output, indent=2)

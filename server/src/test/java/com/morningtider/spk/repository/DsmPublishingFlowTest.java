@@ -1744,6 +1744,119 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    @Transactional
+    void servesOnlyTheSelectedDraftThroughAnExpiringAcceptanceAddress() throws Exception {
+        String packageId = "dsm-acceptance-address-fixture";
+        byte[] firstBytes = spk("1.0-1", packageId);
+        byte[] upgradeBytes = spk("1.0-2", packageId);
+        SpkArtifactDto first = packageStore.upload(new MockMultipartFile("file", firstBytes));
+        SpkArtifactDto upgrade = packageStore.upload(new MockMultipartFile("file", upgradeBytes));
+        String base =
+            "/api/admin/repository/ds920-plus/" + packageId + "/acceptance";
+        MockHttpSession session = login();
+        Cookie csrf = csrfCookie();
+
+        mvc.perform(get(base)).andExpect(status().isUnauthorized());
+        mvc.perform(put(base)
+                .session(session)
+                .param("artifactId", first.getId())
+                .param("create", "true")).andExpect(status().isForbidden());
+        MvcResult created = mvc
+            .perform(put(base)
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .param("artifactId", first.getId())
+                    .param("create", "true"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.version").value("1.0-1"))
+            .andReturn();
+        String url = objectMapper
+            .readTree(created.getResponse().getContentAsByteArray())
+            .path("data")
+            .path("url")
+            .asText();
+        String path = URI.create(url).getPath();
+        String firstDownload = path + "downloads/" + first.getId() + ".spk";
+        String upgradeDownload = path + "downloads/" + upgrade.getId() + ".spk";
+        String tokenHash = jdbcTemplate.queryForObject("SELECT token_hash FROM spk_dsm_acceptance_sources WHERE package_id = ?",
+            String.class,
+            packageId);
+        assertNotNull(tokenHash);
+        assertFalse(url.contains(tokenHash));
+        mvc.perform(get(base).session(session)).andExpect(jsonPath("$.data.url").doesNotExist());
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[?(@.package == '" + packageId + "')]").isEmpty());
+        mvc.perform(get("/downloads/" + first.getId() + ".spk")).andExpect(status().isNotFound());
+        mvc.perform(post(path)
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .param("unique", "synology_geminilake_920+")
+                .param("arch", "geminilake")
+                .param("major", "7")
+                .param("minor", "4")
+                .param("build", "90080"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.packages[0].link").value("https://spk.example" + firstDownload));
+        mvc.perform(get(firstDownload))
+            .andExpect(status().isOk())
+            .andExpect(content().bytes(firstBytes));
+        mvc.perform(get(firstDownload).header("Range", "bytes=0-127"))
+            .andExpect(status().isPartialContent())
+            .andExpect(content().bytes(Arrays.copyOf(firstBytes, 128)));
+        mvc.perform(get(upgradeDownload)).andExpect(status().isNotFound());
+
+        mvc.perform(put(base)
+                .session(session)
+                .cookie(csrf)
+                .header("X-XSRF-TOKEN", csrf.getValue())
+                .param("artifactId", upgrade.getId()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.url").doesNotExist())
+            .andExpect(jsonPath("$.data.version").value("1.0-2"));
+        mvc.perform(get(firstDownload)).andExpect(status().isNotFound());
+        mvc.perform(get(upgradeDownload))
+            .andExpect(status().isOk())
+            .andExpect(content().bytes(upgradeBytes));
+        assertEquals("DRAFT",
+            packageStore.find(upgrade.getId(), false).getState());
+
+        jdbcTemplate.update("UPDATE spk_dsm_acceptance_sources SET expires_at = 0 WHERE package_id = ?",
+            packageId);
+        mvc.perform(get(upgradeDownload)).andExpect(status().isNotFound());
+        mvc.perform(put(base)
+                .session(session)
+                .cookie(csrf)
+                .header("X-XSRF-TOKEN", csrf.getValue())
+                .param("artifactId", upgrade.getId())).andExpect(status().isConflict());
+        MvcResult replaced = mvc
+            .perform(put(base)
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .param("artifactId", upgrade.getId())
+                    .param("create", "true"))
+            .andExpect(status().isOk())
+            .andReturn();
+        String replacementUrl = objectMapper
+            .readTree(replaced.getResponse().getContentAsByteArray())
+            .path("data")
+            .path("url")
+            .asText();
+        assertNotEquals(url, replacementUrl);
+        String replacement =
+            URI.create(replacementUrl).getPath() +
+            "downloads/" +
+            upgrade.getId() +
+            ".spk";
+        mvc.perform(get(replacement)).andExpect(status().isOk());
+        mvc.perform(delete(base)
+                .session(session)
+                .cookie(csrf)
+                .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isOk());
+        mvc.perform(get(replacement)).andExpect(status().isNotFound());
+    }
+
+    @Test
     void verifiesDraftBytesPrivatelyAndRecordsAnOperatorAttestation() throws Exception {
         byte[] spk = spk("14.83-1");
         MockHttpSession session = login();

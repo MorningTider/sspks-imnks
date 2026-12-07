@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.repository.mapper.DsmAcceptanceSourceMapper">
+    <insert id="replaceSource">
+        INSERT INTO spk_dsm_acceptance_sources (package_id, token_hash, artifact_id, expires_at)
+        VALUES (#{packageId}, #{tokenHash}, #{artifactId}, #{expiresAt})
+        ON CONFLICT (package_id) DO UPDATE
+        SET token_hash = excluded.token_hash, artifact_id = excluded.artifact_id,
+            expires_at = excluded.expires_at
+    </insert>
+    <select id="selectArtifact" resultType="com.morningtider.spk.repository.entity.DsmAcceptanceSourceDo"
+            affectData="true" flushCache="true">
+        UPDATE spk_dsm_acceptance_sources SET artifact_id = #{artifactId}
+        WHERE package_id = #{packageId} AND expires_at &gt; #{now}
+        RETURNING package_id, token_hash, artifact_id, expires_at
+    </select>
+</mapper>

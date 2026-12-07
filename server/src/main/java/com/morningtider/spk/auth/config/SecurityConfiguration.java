@@ -181,7 +181,11 @@ public class SecurityConfiguration {
                             "POST".equals(request.getMethod()) &&
                             "/repository".equals(request.getServletPath()))
                     .ignoringRequestMatchers(PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST,
-                            "/api/public/workflows/{projectId}/runs"))
+                            "/api/public/workflows/{projectId}/runs"),
+                        PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST,
+                            "/api/public/acceptance/{token}"),
+                        PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST,
+                            "/api/public/acceptance/{token}/"))
                     .csrfTokenRepository(accountCsrfTokenRepository())
                     .csrfTokenRequestHandler(handler))
             .authorizeHttpRequests(auth ->

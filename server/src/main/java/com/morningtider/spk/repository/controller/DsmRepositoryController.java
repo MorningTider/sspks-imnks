@@ -1,22 +1,35 @@
 package com.morningtider.spk.repository.controller;
 
+import com.morningtider.spk.artifact.component.SpkDownloadStatisticsFilter;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.Ds920Compatibility;
+import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
+import com.morningtider.spk.common.component.FileDownloadResponse;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.repository.service.DsmAcceptanceSourceService;
+import com.morningtider.spk.repository.service.DsmAcceptanceSourceService.Download;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
+import com.morningtider.spk.repository.vo.DsmAcceptanceSourceVo;
 import com.morningtider.spk.repository.vo.DsmRepositoryVo;
 import jakarta.annotation.Resource;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.constraints.Pattern;
+import java.io.IOException;
 import java.security.Principal;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.CacheControl;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -28,8 +41,18 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class DsmRepositoryController {
 
+    private static final String ACCEPTANCE = "/api/public/acceptance/{token}";
+    private static final String ADMIN_ACCEPTANCE =
+        "/api/admin/repository/ds920-plus/{packageId}/acceptance";
+
     @Resource
     private DsmRepositoryService repositoryService;
+
+    @Resource
+    private DsmAcceptanceSourceService acceptanceSources;
+
+    @Resource
+    private FileDownloadResponse fileDownloadResponse;
 
     @Resource
     private PackageStore packages;
@@ -58,14 +81,109 @@ public class DsmRepositoryController {
             , @RequestParam(defaultValue = "") String build
             , @RequestParam(name = "package_update_channel", defaultValue = "stable") String channel
             , @RequestParam(defaultValue = "") String language) {
-        String model = unique.replace(' ', '+');
-        if (!List.of("stable", "beta").contains(channel) || baseUrl.isBlank() || !Ds920Compatibility.MODEL.equalsIgnoreCase(model)
-                || !Ds920Compatibility.ARCHITECTURE.equalsIgnoreCase(arch)
-                || !"7".equals(major) || !minor.matches("[0-9]{1,3}")
-                || !build.matches("[0-9]{1,10}")) {
+        String firmware = firmware(unique, arch, major, minor, build, channel);
+        if (firmware == null || baseUrl.isBlank()) {
             return new DsmRepositoryVo(List.of());
         }
-        return repositoryService.catalog(major + "." + minor + "-" + build, baseUrl, language);
+        return repositoryService.catalog(firmware, baseUrl, language);
+    }
+
+    /**
+     * 供 DS920+ 读取限时验收源，沿用正常套件源的机型参数。
+     */
+    // prettier-ignore
+    @RequestMapping(path = {ACCEPTANCE, ACCEPTANCE + "/"}, method = {RequestMethod.GET, RequestMethod.POST})
+    public ResponseEntity<DsmRepositoryVo> acceptanceCatalog(@PathVariable String token
+            , @RequestParam(defaultValue = "") String unique
+            , @RequestParam(defaultValue = "") String arch
+            , @RequestParam(defaultValue = "") String major
+            , @RequestParam(defaultValue = "") String minor
+            , @RequestParam(defaultValue = "") String build
+            , @RequestParam(name = "package_update_channel", defaultValue = "stable") String channel
+            , @RequestParam(defaultValue = "") String language) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(acceptanceSources.catalog(token, firmware(unique, arch, major, minor, build, channel), language));
+    }
+
+    /**
+     * 下载该验收地址当前提供的安装包，支持 DSM 续传。
+     */
+    @GetMapping(ACCEPTANCE + "/downloads/{id}.spk")
+    public ResponseEntity<?> acceptanceDownload(@PathVariable String token,
+        @PathVariable String id,
+        HttpServletRequest request) throws IOException {
+        Download download = acceptanceSources.download(token, id);
+        request.setAttribute(SpkDownloadStatisticsFilter.ARTIFACT_ID_ATTRIBUTE,
+            id);
+        String filename =
+            download.artifact().getPackageId() +
+            "_" +
+            download.artifact().getVersion() +
+            ".spk";
+        return fileDownloadResponse.create(download.file(),
+            filename,
+            download.artifact().getSha256(),
+            request);
+    }
+
+    /**
+     * 读取该验收地址当前提供的套件图标。
+     */
+    @GetMapping(ACCEPTANCE + "/downloads/{id}/icon.png")
+    public ResponseEntity<byte[]> acceptanceIcon(@PathVariable String token,
+        @PathVariable String id) throws IOException {
+        byte[] icon = SpkInspector.readIcon(acceptanceSources.download(token, id).file());
+        if (icon == null) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .contentType(MediaType.IMAGE_PNG)
+            .body(icon);
+    }
+
+    /**
+     * 读取验收版本及有效期。
+     */
+    @GetMapping(ADMIN_ACCEPTANCE)
+    public Result<DsmAcceptanceSourceVo> acceptanceStatus(@PathVariable @Pattern(regexp = "[A-Za-z0-9_.-]{1,128}") String packageId) {
+        return ResultUtils.success(DsmAcceptanceSourceVo.from(acceptanceSources.status(packageId)));
+    }
+
+    /**
+     * 选择指定版本，生成新地址或沿用当前仍有效的地址。
+     */
+    @PutMapping(ADMIN_ACCEPTANCE)
+    public Result<DsmAcceptanceSourceVo> selectAcceptance(@PathVariable @Pattern(regexp = "[A-Za-z0-9_.-]{1,128}") String packageId,
+        @RequestParam String artifactId,
+        @RequestParam(defaultValue = "false") boolean create) {
+        return ResultUtils.success(DsmAcceptanceSourceVo.from(acceptanceSources.select(packageId, artifactId, create)));
+    }
+
+    /**
+     * 撤销验收地址，结束目录与文件访问。
+     */
+    @DeleteMapping(ADMIN_ACCEPTANCE)
+    public Result<Void> revokeAcceptance(@PathVariable @Pattern(regexp = "[A-Za-z0-9_.-]{1,128}") String packageId) {
+        acceptanceSources.revoke(packageId);
+        return ResultUtils.success();
+    }
+
+    private String firmware(String unique,
+        String arch,
+        String major,
+        String minor,
+        String build,
+        String channel) {
+        String model = unique.replace(' ', '+');
+        if (!List.of("stable", "beta").contains(channel) ||
+            !Ds920Compatibility.MODEL.equalsIgnoreCase(model) ||
+            !Ds920Compatibility.ARCHITECTURE.equalsIgnoreCase(arch) ||
+            !"7".equals(major) ||
+            !minor.matches("[0-9]{1,3}") ||
+            !build.matches("[0-9]{1,10}")) {
+            return null;
+        }
+        return major + "." + minor + "-" + build;
     }
 
     /**

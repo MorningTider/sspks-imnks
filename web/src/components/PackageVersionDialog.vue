@@ -20,6 +20,8 @@ const busy = ref(false);
 const packageVersions = ref([]);
 const categoryInput = ref("");
 const offeredVersion = ref(null);
+const acceptance = ref(null);
+const acceptanceAddress = ref("");
 const dsmPresentation = ref(null);
 const dsmPresentationBusy = ref(false);
 const dsmPresentationError = ref("");
@@ -68,29 +70,39 @@ function showHistory(item) {
 }
 
 async function loadHistory(item) {
-    const [events, sources, downloads, compatibility, builds, versions] =
-        await Promise.all([
-            request(
-                "/api/admin/packages/" +
-                    encodeURIComponent(item.id) +
-                    "/publication-history",
-            ),
-            getExternalImportSources(item.id),
-            request(
-                "/api/admin/packages/" +
-                    encodeURIComponent(item.id) +
-                    "/download-statistics",
-            ),
-            request(
-                "/api/admin/packages/" +
-                    encodeURIComponent(item.id) +
-                    "/compatibility",
-            ).catch(() => null),
-            listArtifactBuilds(item.id),
-            getAdminPackageVersions(item.package_id),
-        ]);
+    const [
+        events,
+        sources,
+        downloads,
+        compatibility,
+        builds,
+        versions,
+        source,
+    ] = await Promise.all([
+        request(
+            "/api/admin/packages/" +
+                encodeURIComponent(item.id) +
+                "/publication-history",
+        ),
+        getExternalImportSources(item.id),
+        request(
+            "/api/admin/packages/" +
+                encodeURIComponent(item.id) +
+                "/download-statistics",
+        ),
+        request(
+            "/api/admin/packages/" +
+                encodeURIComponent(item.id) +
+                "/compatibility",
+        ).catch(() => null),
+        listArtifactBuilds(item.id),
+        getAdminPackageVersions(item.package_id),
+        request(acceptanceEndpoint(item.package_id)),
+    ]);
     packageVersions.value = versions ?? [];
     offeredVersion.value = null;
+    acceptance.value = source;
+    acceptanceAddress.value = "";
     dsmPresentation.value = null;
     dsmPresentationError.value = "";
     categoryInput.value = item.category ?? "";
@@ -108,6 +120,40 @@ async function loadHistory(item) {
         compatibility,
         builds: builds ?? [],
     };
+}
+
+function acceptanceEndpoint(packageId) {
+    return (
+        "/api/admin/repository/ds920-plus/" +
+        encodeURIComponent(packageId) +
+        "/acceptance"
+    );
+}
+
+function selectAcceptance(create) {
+    const selected = history.value;
+    return run(async () => {
+        const source = await request(acceptanceEndpoint(selected.packageId), {
+            method: "PUT",
+            body: new URLSearchParams({
+                artifactId: selected.id,
+                create: String(create),
+            }),
+        });
+        acceptance.value = source;
+        acceptanceAddress.value = source?.url ?? "";
+    });
+}
+
+function revokeAcceptance() {
+    const selected = history.value;
+    return run(async () => {
+        await request(acceptanceEndpoint(selected.packageId), {
+            method: "DELETE",
+        });
+        acceptance.value = null;
+        acceptanceAddress.value = "";
+    });
 }
 
 function inspectDsmPresentation() {
@@ -389,6 +435,66 @@ function approveHistory() {
             <p v-if="error" class="error" role="alert">
                 {{ error }}
             </p>
+            <section
+                v-if="!history.public_release_blocked"
+                class="version-publication version-acceptance"
+                aria-labelledby="acceptance-heading"
+            >
+                <h3 id="acceptance-heading">DS920+ 验收源</h3>
+                <p>
+                    将 24
+                    小时内有效的地址加到群晖套件中心。持有地址即可下载当前验收版本。
+                </p>
+                <p v-if="acceptance" role="status">
+                    当前供源 {{ acceptance.version }} ·
+                    {{ formatDateTime(acceptance.expiresAt) }} 到期
+                </p>
+                <label v-if="acceptanceAddress">
+                    验收地址仅在生成时显示，请复制到套件中心。
+                    <input :value="acceptanceAddress" type="url" readonly />
+                </label>
+                <div class="version-acceptance-actions">
+                    <button
+                        v-if="
+                            acceptance &&
+                            acceptance.artifactId !== history.id &&
+                            ['DRAFT', 'APPROVED', 'PUBLISHED'].includes(
+                                history.state,
+                            )
+                        "
+                        type="button"
+                        class="secondary"
+                        :disabled="busy"
+                        @click="selectAcceptance(false)"
+                    >
+                        用原地址供给此版本
+                    </button>
+                    <button
+                        v-if="
+                            ['DRAFT', 'APPROVED', 'PUBLISHED'].includes(
+                                history.state,
+                            )
+                        "
+                        type="button"
+                        class="secondary"
+                        :disabled="busy"
+                        @click="selectAcceptance(true)"
+                    >
+                        {{
+                            acceptance ? "更换地址并供给此版本" : "生成验收地址"
+                        }}
+                    </button>
+                    <button
+                        v-if="acceptance"
+                        type="button"
+                        class="secondary"
+                        :disabled="busy"
+                        @click="revokeAcceptance"
+                    >
+                        撤销验收地址
+                    </button>
+                </div>
+            </section>
             <form class="version-category" @submit.prevent="saveCategory">
                 <label
                     >套件分类<input
