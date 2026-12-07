@@ -1,20 +1,26 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onMounted, ref, watch } from "vue";
 import {
     checkAiProvider,
     checkAiJsonOutput,
     checkAiToolCalls,
     listAiProviders,
+    refreshAiModels,
+    deleteAiProvider,
     saveAiProvider,
     type AiProvider,
     type AiProviderProtocol,
     type AiProviderSettings,
+    type AiModelOption,
 } from "../api/aiProviders";
 import AdminFormDialog from "./AdminFormDialog.vue";
+import AiModelPicker from "./AiModelPicker.vue";
+import SecretInput from "./SecretInput.vue";
 
 interface ProviderForm extends AiProviderSettings {
     name: string;
     apiKey: string;
+    models: string[];
 }
 
 const providers = ref<AiProvider[]>([]);
@@ -24,6 +30,63 @@ const editorOpen = ref(false);
 const busy = ref(false);
 const error = ref("");
 const notice = ref("");
+const pickerOpen = ref(false);
+const catalog = ref<AiModelOption[]>([]);
+const catalogBusy = ref(false);
+const catalogError = ref("");
+const hasSavedKey = ref(false);
+
+watch(editorOpen, (open) => {
+    if (!open) {
+        pickerOpen.value = false;
+        form.value.apiKey = "";
+    }
+});
+
+function resetCatalog() {
+    catalog.value = [];
+    catalogError.value = "";
+    form.value.model = "";
+    form.value.models = [];
+}
+
+function changeProtocol() {
+    form.value.apiKey = "";
+    resetCatalog();
+}
+
+async function refreshCatalog() {
+    if (catalogBusy.value) return;
+    catalogBusy.value = true;
+    catalogError.value = "";
+    try {
+        const { name, baseUrl, protocol, timeoutSeconds, apiKey } = form.value;
+        catalog.value =
+            (await refreshAiModels({
+                savedProvider: editing.value ? name : undefined,
+                baseUrl,
+                protocol,
+                timeoutSeconds,
+                apiKey: apiKey || undefined,
+            })) ?? [];
+    } catch (failure) {
+        catalogError.value =
+            failure instanceof Error ? failure.message : "刷新模型目录失败";
+    } finally {
+        catalogBusy.value = false;
+    }
+}
+
+function openPicker(refresh = false) {
+    pickerOpen.value = true;
+    if (refresh || !catalog.value.length) void refreshCatalog();
+}
+
+function applyModels(ids: string[]) {
+    form.value.models = ids;
+    if (!ids.includes(form.value.model)) form.value.model = ids[0] ?? "";
+    pickerOpen.value = false;
+}
 
 const protocols: Record<AiProviderProtocol, string> = {
     OPENAI_COMPATIBLE: "OpenAI 兼容",
@@ -54,6 +117,7 @@ function applyPreset(name: keyof typeof providerPresets) {
         form.value.baseUrl = preset.baseUrl;
         form.value.protocol = preset.protocol;
         form.value.apiKey = "";
+        resetCatalog();
     }
     form.value.name ||= name;
 }
@@ -64,6 +128,7 @@ function newForm(): ProviderForm {
         baseUrl: "",
         protocol: "OPENAI_COMPATIBLE",
         model: "",
+        models: [],
         timeoutSeconds: 10,
         enabled: true,
         apiKey: "",
@@ -73,6 +138,8 @@ function newForm(): ProviderForm {
 function startNew() {
     editing.value = false;
     form.value = newForm();
+    resetCatalog();
+    hasSavedKey.value = false;
     error.value = "";
     notice.value = "";
     editorOpen.value = true;
@@ -81,11 +148,16 @@ function startNew() {
 function edit(provider: AiProvider) {
     editing.value = true;
     editorOpen.value = true;
+    resetCatalog();
+    hasSavedKey.value = provider.credentialConfigured;
     form.value = {
         name: provider.name,
         baseUrl: provider.baseUrl,
         protocol: provider.protocol ?? "OPENAI_COMPATIBLE",
         model: provider.model,
+        models: provider.models?.length
+            ? [...provider.models]
+            : [provider.model],
         timeoutSeconds: provider.timeoutSeconds,
         enabled: provider.enabled,
         apiKey: "",
@@ -122,6 +194,7 @@ function save() {
             enabled,
             apiKey,
             protocol,
+            models,
         } = form.value;
         if (
             !editing.value &&
@@ -129,9 +202,11 @@ function save() {
         ) {
             throw new Error("服务名称已存在，请从列表编辑该服务。");
         }
+        if (!models.length) throw new Error("请先刷新目录并选择至少一个模型。");
         const saved = await saveAiProvider(name, {
             baseUrl,
             model,
+            models,
             timeoutSeconds,
             enabled,
             protocol,
@@ -148,6 +223,22 @@ function save() {
         }
         editorOpen.value = false;
         notice.value = "配置已保存。";
+    });
+}
+
+function remove(provider: AiProvider) {
+    if (
+        !window.confirm(
+            `删除 AI 服务「${provider.name}」？使用此服务的项目将移除这条配置。`,
+        )
+    )
+        return;
+    return run(async () => {
+        await deleteAiProvider(provider.name);
+        providers.value = providers.value.filter(
+            (item) => item.name !== provider.name,
+        );
+        notice.value = "AI 服务已删除。";
     });
 }
 
@@ -232,7 +323,12 @@ onMounted(() => run(refresh));
                                 ]
                             }}
                         </td>
-                        <td data-label="模型">{{ provider.model }}</td>
+                        <td data-label="模型">
+                            {{ provider.model }}
+                            <small v-if="(provider.models?.length ?? 0) > 1">
+                                · 已选 {{ provider.models?.length }} 个</small
+                            >
+                        </td>
                         <td data-label="状态">
                             {{ provider.enabled ? "已启用" : "已停用" }} ·
                             {{
@@ -295,6 +391,14 @@ onMounted(() => run(refresh));
                                 >
                                     检查工具调用
                                 </button>
+                                <button
+                                    type="button"
+                                    class="secondary danger"
+                                    :disabled="busy"
+                                    @click="remove(provider)"
+                                >
+                                    删除
+                                </button>
                             </div>
                         </td>
                     </tr>
@@ -333,7 +437,7 @@ onMounted(() => run(refresh));
                 /></label>
                 <label>
                     接口协议
-                    <select v-model="form.protocol" @change="form.apiKey = ''">
+                    <select v-model="form.protocol" @change="changeProtocol">
                         <option
                             v-for="(label, value) in protocols"
                             :key="value"
@@ -350,13 +454,18 @@ onMounted(() => run(refresh));
                         required
                         maxlength="512"
                         placeholder="https://api.deepseek.com"
+                        @change="resetCatalog"
                 /></label>
-                <label
-                    >模型 ID<input
-                        v-model.trim="form.model"
-                        required
-                        maxlength="160"
-                /></label>
+                <div class="api-key-field">
+                    <span>API Key</span>
+                    <SecretInput
+                        v-model="form.apiKey"
+                        :placeholder="
+                            hasSavedKey ? '••••••••••••••••' : '输入 API Key'
+                        "
+                    />
+                    <small v-if="hasSavedKey">留空沿用已保存的密钥。</small>
+                </div>
                 <label
                     >超时（秒）<input
                         v-model.number="form.timeoutSeconds"
@@ -365,16 +474,45 @@ onMounted(() => run(refresh));
                         min="1"
                         max="30"
                 /></label>
-                <label
-                    >API Key<input
-                        v-model="form.apiKey"
-                        type="password"
-                        autocomplete="new-password"
-                        maxlength="1024"
-                        :placeholder="
-                            editing ? '修改地址或协议时填写新凭证' : ''
-                        "
-                /></label>
+                <div class="api-key-field">
+                    <span>模型 ID</span>
+                    <div class="provider-actions">
+                        <button
+                            type="button"
+                            class="secondary"
+                            :disabled="!form.baseUrl"
+                            @click="openPicker()"
+                        >
+                            {{
+                                form.models.length
+                                    ? `已选 ${form.models.length} 个模型`
+                                    : "选择模型"
+                            }}
+                        </button>
+                        <button
+                            type="button"
+                            class="secondary"
+                            aria-label="刷新模型"
+                            title="刷新模型"
+                            :disabled="!form.baseUrl || catalogBusy"
+                            @click="openPicker(true)"
+                        >
+                            ⟳
+                        </button>
+                    </div>
+                    <label v-if="form.models.length"
+                        >默认模型
+                        <select v-model="form.model">
+                            <option
+                                v-for="id in form.models"
+                                :key="id"
+                                :value="id"
+                            >
+                                {{ id }}
+                            </option>
+                        </select>
+                    </label>
+                </div>
                 <label class="enabled"
                     ><input
                         v-model="form.enabled"
@@ -386,6 +524,16 @@ onMounted(() => run(refresh));
         </form>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
     </AdminFormDialog>
+    <AiModelPicker
+        v-if="pickerOpen"
+        v-model="pickerOpen"
+        :models="catalog"
+        :initial="form.models"
+        :loading="catalogBusy"
+        :error="catalogError"
+        @refresh="refreshCatalog"
+        @apply="applyModels"
+    />
 </template>
 
 <style scoped>
@@ -454,6 +602,10 @@ onMounted(() => run(refresh));
     margin: 0;
 }
 .provider-form label {
+    display: grid;
+    gap: 5px;
+}
+.api-key-field {
     display: grid;
     gap: 5px;
 }

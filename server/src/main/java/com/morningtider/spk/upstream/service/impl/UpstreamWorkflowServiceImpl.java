@@ -28,12 +28,14 @@ import com.morningtider.spk.build.service.BuildScriptValuesService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.platform.service.PlatformEventService;
+import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
 import com.morningtider.spk.upstream.component.UpstreamSourceValue;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowCalendar;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowHttp;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowHttp.Response;
+import com.morningtider.spk.upstream.component.UpstreamWorkflowSpkSources;
 import com.morningtider.spk.upstream.component.WorkflowStagedFiles;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
@@ -160,6 +162,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
     private UpstreamAssetImportService imports;
 
     @Resource
+    private UpstreamWorkflowSpkSources spkSources;
+
+    @Resource
     private BuildTaskService builds;
 
     @Resource
@@ -230,55 +235,8 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
     @Transactional
     public UpstreamWorkflowDto save(String projectId,
         UpstreamWorkflowDto draft) {
-        UpstreamProjectDto project = project(projectId);
-        if (draft == null ||
-            draft.steps() == null ||
-            draft.steps().isEmpty() ||
-            draft.steps().size() > 24 ||
-            draft
-                .steps()
-                .stream()
-                .anyMatch(step -> step == null || step.kind() == null)) {
-            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
-        }
         UpstreamWorkflowDo existing = workflows.selectById(projectId);
-        Map<String, Step> priorSteps = new LinkedHashMap<>();
-        if (existing != null) {
-            for (Step prior : readSteps(existing.getStepsJson())) {
-                priorSteps.put(prior.id(), prior);
-            }
-        }
-        List<Step> steps = draft
-            .steps()
-            .stream()
-            .map(step ->
-                new Step(step.kind(),
-                    step.value() == null ? "" : step.value().trim(),
-                    step.kind() == Kind.BUILD_SPK
-                        ? Boolean.TRUE.equals(step.versionFromTag())
-                        : null,
-                    step.id(),
-                    step.name() == null ? null : step.name().strip(),
-                    step.after(),
-                    step.input() == null || step.input().isBlank()
-                        ? null
-                        : step.input(),
-                    step.targetArchitecture() == null ||
-                        step.targetArchitecture().isBlank()
-                        ? null
-                        : step.targetArchitecture(),
-                    step.kind() == Kind.SCRIPT ? step.script() : null,
-                    step.position(),
-                    step.conditions(),
-                    step.files(),
-                    step.values(),
-                    step.decision(),
-                    pinCall(projectId, step, priorSteps.get(step.id())),
-                    step.action()))
-            .toList();
-        steps = UpstreamWorkflowGraph.compile(steps);
-        validate(project, steps);
-        if (nestedInvocationCount(steps, projectId, 0) > MAX_CHILD_RUNS) throw invalidCall();
+        List<Step> steps = prepareDraft(project(projectId), draft, existing);
         int interval =
             draft.calendar() != null &&
             draft.calendar().frequency() == Frequency.PLATFORM
@@ -583,17 +541,25 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
     }
 
     private void validate(UpstreamProjectDto project, List<Step> steps) {
-        if (UpstreamCandidateDto.WORKSPACE.equals(project.source()) &&
+        boolean workspace = UpstreamCandidateDto.WORKSPACE.equals(project.source());
+        if (workspace &&
             steps
                 .stream()
                 .anyMatch(step ->
-                        !step.kind().generic() ||
+                        !step.kind().supportsWorkspace() ||
                         (step.kind() == Kind.SCRIPT &&
                             (step.script() == null ||
                                 !".".equals(step.script().workDirectory()))))) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_WORKSPACE_STEP_INVALID);
         }
-        for (Step step : steps) {
+        String detectionId = steps
+            .stream()
+            .filter(step -> step.kind() == Kind.DETECT)
+            .map(Step::id)
+            .findFirst()
+            .orElse(null);
+        for (Binding node : UpstreamWorkflowGraph.resolve(steps)) {
+            Step step = node.step();
             String value = step.value();
             if (step.kind().callsService()) {
                 http.validate(step.action(), step.kind() == Kind.NOTIFY);
@@ -607,6 +573,8 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 case DOWNLOAD_SPK -> "RELEASE".equals(project.source()) &&
                     (value.isEmpty() ||
                         value.matches("[A-Za-z0-9._+-]{1,180}"));
+                case USE_SPK -> value.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}");
+                case FETCH_SPK, CATALOG_SPK -> "CONFIRMED".equals(value);
                 case BUILD_SPK -> (!Boolean.TRUE.equals(step.versionFromTag()) ||
                     taggedSource(project.source())) &&
                     pipelines
@@ -615,7 +583,18 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                         .anyMatch(revision ->
                                 revision.id().equals(value) &&
                                 revision.approvedBy() != null &&
-                                archiveInputsMatch(step, revision.stages()));
+                                (!workspace || revision.schemaVersion() >= 4) &&
+                                archiveInputsMatch(step, revision.stages())) &&
+                    (workspace
+                        ? step.values() == null ||
+                          step
+                              .values()
+                              .inputs()
+                              .stream()
+                              .noneMatch(input ->
+                                  BuildClaimDto.SOURCE_ARCHIVE_INPUT.equals(input.name()))
+                        : detectionId != null &&
+                          node.ancestors().contains(detectionId));
                 case VERIFY_SPK -> (value.isEmpty() ||
                     value.matches("7[.][0-9]{1,3}-[0-9]{1,10}")) &&
                     (step.targetArchitecture() == null ||
@@ -631,7 +610,78 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             if (!valid) {
                 throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
             }
+            if (step.kind() == Kind.USE_SPK) {
+                packages.find(value, false);
+            }
         }
+    }
+
+    @Override
+    public UpstreamWorkflowDto previewDraft(String projectId,
+        UpstreamWorkflowDto draft) {
+        List<Step> steps = prepareDraft(project(projectId),
+            draft,
+            workflows.selectById(projectId));
+        return new UpstreamWorkflowDto(false,
+            null,
+            steps,
+            null,
+            null,
+            List.of());
+    }
+
+    private List<Step> prepareDraft(UpstreamProjectDto project,
+        UpstreamWorkflowDto draft,
+        UpstreamWorkflowDo existing) {
+        String projectId = project.id();
+        if (draft == null ||
+            draft.steps() == null ||
+            draft.steps().isEmpty() ||
+            draft.steps().size() > 24 ||
+            draft
+                .steps()
+                .stream()
+                .anyMatch(step -> step == null || step.kind() == null)) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
+        }
+        Map<String, Step> priorSteps = new LinkedHashMap<>();
+        if (existing != null) {
+            for (Step prior : readSteps(existing.getStepsJson())) {
+                priorSteps.put(prior.id(), prior);
+            }
+        }
+        List<Step> steps = draft
+            .steps()
+            .stream()
+            .map(step ->
+                new Step(step.kind(),
+                    step.value() == null ? "" : step.value().trim(),
+                    step.kind() == Kind.BUILD_SPK
+                        ? Boolean.TRUE.equals(step.versionFromTag())
+                        : null,
+                    step.id(),
+                    step.name() == null ? null : step.name().strip(),
+                    step.after(),
+                    step.input() == null || step.input().isBlank()
+                        ? null
+                        : step.input(),
+                    step.targetArchitecture() == null ||
+                        step.targetArchitecture().isBlank()
+                        ? null
+                        : step.targetArchitecture(),
+                    step.kind() == Kind.SCRIPT ? step.script() : null,
+                    step.position(),
+                    step.conditions(),
+                    step.files(),
+                    step.values(),
+                    step.decision(),
+                    pinCall(projectId, step, priorSteps.get(step.id())),
+                    step.action()))
+            .toList();
+        steps = UpstreamWorkflowGraph.compile(steps);
+        validate(project, steps);
+        if (nestedInvocationCount(steps, projectId, 0) > MAX_CHILD_RUNS) throw invalidCall();
+        return steps;
     }
 
     private boolean archiveInputsMatch(Step step,
@@ -778,7 +828,11 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         boolean scriptsOnly = readSteps(workflow.getStepsJson())
             .stream()
             .allMatch(step -> step.kind().generic() || step.kind() == Kind.DETECT);
-        String executionId = scriptsOnly ? runId(projectId, event) : null;
+        String executionId =
+            scriptsOnly ||
+            UpstreamCandidateDto.WORKSPACE.equals(project(projectId).source())
+                ? runId(projectId, event)
+                : null;
         if (executionId != null) {
             UpstreamWorkflowRunDo previous = runs.selectById(executionId);
             if (previous != null) {
@@ -1537,12 +1591,26 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 null,
                 "匹配的分支已汇合。");
             case FOR_EACH, REPEAT, CALL -> invoke(run, step, nodes, slot);
+            case DISCOVER_SPK -> {
+                Map<String, JsonNode> inputs = resolveValues(step,
+                    nodes,
+                    null).inputs();
+                String link = spkSources.discover(inputs.get("url").asText(),
+                    inputs.get("suffix").asText());
+                yield slot.invocation("SUCCEEDED",
+                    "已定位 SPK 下载链接。",
+                    List.of(),
+                    Map.of("url", TextNode.valueOf(link)));
+            }
             case DOWNLOAD_SPK -> {
                 download(run,
                     node.source(),
                     selectAsset(candidate(run), step.value()));
                 yield slot.result("SUCCEEDED", null, null, "已下载发行附件。");
             }
+            case USE_SPK, FETCH_SPK, CATALOG_SPK -> acquireSpk(step,
+                nodes,
+                slot);
             case IMPORT_SPK -> {
                 UpstreamCandidateDto candidate = candidate(run);
                 UpstreamAssetDto asset = selectAsset(candidate, input.value());
@@ -1588,6 +1656,53 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             case PUBLISH -> publish(artifactId, slot);
             case DETECT -> throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
         };
+    }
+
+    private Slot acquireSpk(Step step,
+        Map<String, Slot> nodes,
+        Slot slot) throws Exception {
+        SpkArtifactDto artifact;
+        if (step.kind() == Kind.USE_SPK) {
+            packages.verifyFile(step.value());
+            artifact = packages.find(step.value(), false);
+        } else {
+            Map<String, JsonNode> inputs = resolveValues(step,
+                nodes,
+                null).inputs();
+            if (step.kind() == Kind.FETCH_SPK) {
+                artifact = spkSources.fetch(inputs.get("url").asText(),
+                    inputs.get("sha256").asText());
+            } else {
+                artifact = spkSources.fromCatalog(inputs.get("sourceId").asText(),
+                    inputs.get("sourceUrl").asText(),
+                    inputs.get("packageId").asText(),
+                    new ExternalCatalogTargetDto(inputs.get("unique").asText(),
+                        inputs.get("arch").asText(),
+                        inputs.get("firmware").asText()));
+            }
+        }
+        Slot result = slot.result("SUCCEEDED",
+            artifact.getId(),
+            null,
+            "已取得 SPK 版本。");
+        return new Slot(result.state(),
+            result.artifactId(),
+            null,
+            result.message(),
+            result.attempts(),
+            result.readyAt(),
+            result.completedAt(),
+            result.log(),
+            null,
+            Map.of("artifactId",
+                TextNode.valueOf(artifact.getId()),
+                "packageId",
+                TextNode.valueOf(artifact.getPackageId()),
+                "version",
+                TextNode.valueOf(artifact.getVersion()),
+                "sha256",
+                TextNode.valueOf(artifact.getSha256())),
+            null);
     }
 
     private record ReleaseReference(String repository,

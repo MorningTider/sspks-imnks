@@ -32,8 +32,10 @@ empty_source=${SPK_WORKER_EMPTY_SOURCE:-0}
 source_object=$commit
 archive_options=(--format=tar)
 if [[ "$empty_source" == 1 ]]; then
-    if [[ $# -lt 9 || "$6" != custom || ${SPK_WORKER_TEST_ONLY:-} != 1 || "$7" != . ]]; then
-        echo "Independent workspaces require a script and a root working directory." >&2
+    if [[ $# -lt 9 || "$commit" != 0000000000000000000000000000000000000000 ]] ||
+        { [[ ${SPK_WORKER_WORKSPACE_PIPELINE:-} == 1 ]] && [[ ${SPK_WORKER_PAYLOAD_ONLY:-} != 1 ]]; } ||
+        { [[ ${SPK_WORKER_WORKSPACE_PIPELINE:-} != 1 ]] && [[ "$6" != custom || ${SPK_WORKER_TEST_ONLY:-} != 1 || "$7" != . ]]; }; then
+        echo "Independent workspaces require a configured build step or a root-level script." >&2
         exit 2
     fi
 elif [[ -n ${SPK_WORKER_VERIFIED_TREE:-} ]]; then

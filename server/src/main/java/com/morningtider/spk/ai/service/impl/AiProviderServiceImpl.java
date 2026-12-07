@@ -11,6 +11,7 @@ import com.morningtider.spk.ai.component.AiRecipePricing.DailyBudget;
 import com.morningtider.spk.ai.component.AnthropicMessages;
 import com.morningtider.spk.ai.component.ModelListBodySubscriber;
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
+import com.morningtider.spk.ai.dto.AiModelOption;
 import com.morningtider.spk.ai.dto.AiProviderDto;
 import com.morningtider.spk.ai.dto.AiProviderSettingsDto;
 import com.morningtider.spk.ai.dto.AiRecipeCallDto;
@@ -36,8 +37,11 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -65,6 +69,7 @@ public class AiProviderServiceImpl implements AiProviderService {
         "eu.openrouter.ai",
         "us.openrouter.ai");
     private static final int OPENROUTER_CATALOG_PAGE_SIZE = 32;
+    private static final int MAX_MODELS = 4096;
     private static final Set<String> BUDGET_REJECTIONS = Set.of(AiErrorCode.AI_RECIPE_BUDGET_EXHAUSTED.getCode(),
         AiErrorCode.AI_RECIPE_FEE_LIMIT_REACHED.getCode(),
         AiErrorCode.AI_RECIPE_FEE_UNAVAILABLE.getCode());
@@ -481,6 +486,70 @@ public class AiProviderServiceImpl implements AiProviderService {
             : null;
     }
 
+    @Override
+    public JsonNode chatDraft(String project,
+        String providerName,
+        String model,
+        ObjectNode payload) {
+        AiProviderDo provider = requireEnabledProvider(providerName);
+        String selected =
+            model == null || model.isBlank() ? provider.getModel() : model;
+        if (!selectedModels(provider).contains(selected)) throw new AiException(AiErrorCode.AI_DRAFT_INPUT);
+        String scope =
+            project == null || project.isBlank()
+                ? "_workflow_authoring"
+                : project;
+        AiRecipePolicyDto policy = recipePolicy(scope);
+        int tokens = policy == null ? 4096 : policy.maxOutputTokens();
+        payload
+            .put("model", selected)
+            .put("max_tokens", tokens)
+            .put("stream", false);
+        long startedAt = System.currentTimeMillis();
+        long started = System.nanoTime();
+        String id = UUID.randomUUID().toString();
+        String draftRef = "0".repeat(40);
+        reserveCall(scope,
+            new AiRecipeCallDto(id,
+                draftRef,
+                providerName,
+                selected,
+                startedAt,
+                0,
+                "RUNNING",
+                null,
+                null,
+                null),
+            policy == null ? null : policy.dailyCalls());
+        JsonNode usage = objectMapper.missingNode();
+        String status = "FAILED";
+        String error = null;
+        try {
+            JsonNode result = chatResponse(provider,
+                payload,
+                AiErrorCode.AI_DRAFT_INVALID);
+            usage = result.path("usage");
+            JsonNode choice = result.path("choices").path(0);
+            if (!choice.path("message").isObject()) throw new AiException(AiErrorCode.AI_DRAFT_INVALID);
+            status = "SUCCEEDED";
+            return choice;
+        } catch (AiException exception) {
+            error = exception.getErrorCode();
+            throw exception;
+        } finally {
+            recipeCallMapper.finish(new AiRecipeCallDto(id,
+                    draftRef,
+                    providerName,
+                    selected,
+                    startedAt,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started),
+                    status,
+                    error,
+                    tokenCount(usage, "prompt_tokens"),
+                    tokenCount(usage, "completion_tokens")));
+        }
+    }
+
     private AiRecipeSuggestionDto parseRecipeSuggestion(String model,
         JsonNode choice) {
         AiErrorCode invalid = AiErrorCode.AI_RECIPE_SUGGESTION_INVALID;
@@ -698,6 +767,128 @@ public class AiProviderServiceImpl implements AiProviderService {
     }
 
     @Override
+    public List<AiModelOption> models(String savedProvider,
+        String baseUrl,
+        String protocol,
+        Integer timeoutSeconds,
+        String apiKey) {
+        URI base = parseBaseUrl(baseUrl);
+        boolean anthropic = AnthropicMessages.PROTOCOL.equals(protocol);
+        if ((!anthropic && !OPENAI_COMPATIBLE.equals(protocol)) ||
+            timeoutSeconds == null ||
+            timeoutSeconds < 1 ||
+            timeoutSeconds > 30 ||
+            (apiKey != null && !apiKey.matches("[!-~]{1,1024}"))) {
+            throw new AiException(AiErrorCode.AI_PROVIDER_CONFIG);
+        }
+        String url = base.toASCIIString().replaceAll("/+$", "");
+        String key = apiKey;
+        if (key == null && savedProvider != null && !savedProvider.isBlank()) {
+            AiProviderDo previous = aiProviderMapper.findProvider(savedProvider);
+            if (previous != null && previous.getEncryptedKey() != null) {
+                if (!url.equals(previous.getBaseUrl()) ||
+                    !protocol.equals(protocol(previous))) {
+                    throw new AiException(AiErrorCode.AI_ENDPOINT_CHANGED);
+                }
+                key = decrypt(previous.getEncryptedKey());
+            }
+        }
+        boolean router = !anthropic && isOpenRouter(base);
+        if (key == null && !router) throw new AiException(AiErrorCode.AI_CREDENTIAL_MISSING);
+        long deadline =
+            System.nanoTime() + Duration.ofSeconds(timeoutSeconds).toNanos();
+        Map<String, AiModelOption> result = new LinkedHashMap<>();
+        String catalog = url + "/models";
+        int offset = 0;
+        String cursor = "";
+        try {
+            for (int pageIndex = 0; pageIndex < 128; pageIndex++) {
+                Duration remaining = Duration.ofNanos(deadline - System.nanoTime());
+                if (!remaining.isPositive()) throw new AiException(AiErrorCode.AI_PROVIDER_TIMEOUT);
+                String suffix = router
+                    ? "?limit=" +
+                      OPENROUTER_CATALOG_PAGE_SIZE +
+                      "&offset=" +
+                      offset
+                    : anthropic
+                      ? "?limit=100" + cursor
+                      : "";
+                HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(catalog + suffix))
+                    .timeout(remaining)
+                    .header("Accept", "application/json");
+                if (key != null) request.header("Authorization",
+                    "Bearer " + key);
+                if (anthropic) request.header("anthropic-version",
+                    AnthropicMessages.API_VERSION);
+                HttpResponse<byte[]> response = awaitResponse(exchange(request.GET().build()),
+                    remaining);
+                JsonNode page = parseModelPage(response.statusCode(),
+                    response.body());
+                JsonNode entries = page.path("data");
+                int previousSize = result.size();
+                for (JsonNode entry : entries) {
+                    String id = entry.path("id").asText("");
+                    if (!validModel(id) || result.size() >= MAX_MODELS) continue;
+                    JsonNode length = entry.path("context_length");
+                    result.putIfAbsent(id,
+                        new AiModelOption(id,
+                            catalogLabel(entry
+                                    .path("display_name")
+                                    .asText(entry.path("name").asText(id))),
+                            catalogLabel(entry.path("owned_by").asText(null)),
+                            length.canConvertToInt() && length.intValue() > 0
+                                ? length.intValue()
+                                : null));
+                }
+                offset += entries.size();
+                if (result.size() >= MAX_MODELS ||
+                    entries.isEmpty() ||
+                    (router && pageIndex > 0 && result.size() == previousSize)) break;
+                if (anthropic && page.path("has_more").asBoolean()) {
+                    String last = page.path("last_id").asText("");
+                    if (!validModel(last)) throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
+                    String next =
+                        "&after_id=" +
+                        URLEncoder.encode(last, StandardCharsets.UTF_8);
+                    if (cursor.equals(next)) throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
+                    cursor = next;
+                } else if (!router ||
+                    (page.path("total_count").isIntegralNumber()
+                        ? offset >= page.path("total_count").longValue()
+                        : entries.size() < OPENROUTER_CATALOG_PAGE_SIZE)) {
+                    break;
+                }
+            }
+            return List.copyOf(result.values());
+        } catch (IOException exception) {
+            throw new AiException(AiErrorCode.AI_PROVIDER_UNAVAILABLE);
+        }
+    }
+
+    private String catalogLabel(String text) {
+        return text == null ||
+            text.length() > 200 ||
+            text.chars().anyMatch(Character::isISOControl)
+            ? null
+            : text;
+    }
+
+    private boolean validModel(String model) {
+        return (model != null &&
+            !model.isBlank() &&
+            model.length() <= 160 &&
+            model.chars().noneMatch(Character::isISOControl));
+    }
+
+    @Override
+    @Transactional
+    public void delete(String name) {
+        if (aiProviderMapper.deleteById(name) != 1) throw new AiException(AiErrorCode.AI_PROVIDER_NOT_FOUND);
+        aiProviderMapper.removePolicyReferences(name);
+        aiProviderMapper.clearEmptyPolicies();
+    }
+
+    @Override
     @Transactional
     public AiProviderDto save(String name, AiProviderSettingsDto settings) {
         URI base = parseBaseUrl(settings.baseUrl());
@@ -706,9 +897,7 @@ public class AiProviderServiceImpl implements AiProviderService {
         String key = settings.apiKey();
         if (name.isBlank() ||
             name.length() > 80 ||
-            model == null ||
-            model.isBlank() ||
-            model.length() > 160 ||
+            !validModel(model) ||
             timeout == null ||
             timeout < 1 ||
             timeout > 30 ||
@@ -718,6 +907,19 @@ public class AiProviderServiceImpl implements AiProviderService {
         }
         String url = base.toASCIIString().replaceAll("/+$", "");
         AiProviderDo previous = aiProviderMapper.findProvider(name);
+        List<String> selected = settings.models();
+        if (selected == null) {
+            Set<String> models = new LinkedHashSet<>(List.of(model));
+            if (previous != null) models.addAll(selectedModels(previous));
+            selected = List.copyOf(models);
+        }
+        if (selected.isEmpty() ||
+            selected.size() > MAX_MODELS ||
+            selected.stream().anyMatch(value -> !validModel(value)) ||
+            selected.stream().distinct().count() != selected.size() ||
+            !selected.contains(model)) {
+            throw new AiException(AiErrorCode.AI_PROVIDER_CONFIG);
+        }
         String protocol =
             settings.protocol() == null
                 ? protocol(previous)
@@ -751,6 +953,9 @@ public class AiProviderServiceImpl implements AiProviderService {
             updateProvider(previous, provider);
         }
         aiProviderMapper.saveProtocol(name, protocol);
+        String modelIds = objectMapper.valueToTree(selected).toString();
+        aiProviderMapper.saveModels(name, modelIds);
+        provider.setModelIds(modelIds);
         return toDto(provider);
     }
 
@@ -772,6 +977,9 @@ public class AiProviderServiceImpl implements AiProviderService {
             .eq(AiProviderDo::getModel, previous.getModel())
             .eq(AiProviderDo::getTimeoutSeconds, previous.getTimeoutSeconds())
             .eq(AiProviderDo::getEnabled, previous.getEnabled())
+            .apply("COALESCE((SELECT model_ids FROM spk_ai_provider_models WHERE provider_name = {0}), '') = {1}",
+                previous.getName(),
+                previous.getModelIds() == null ? "" : previous.getModelIds())
             .set(AiProviderDo::getBaseUrl, provider.getBaseUrl())
             .set(AiProviderDo::getModel, provider.getModel())
             .set(AiProviderDo::getTimeoutSeconds, provider.getTimeoutSeconds())
@@ -815,7 +1023,19 @@ public class AiProviderServiceImpl implements AiProviderService {
             provider.getEncryptedKey() != null,
             !isAnthropic(provider) &&
                 isOpenRouter(parseBaseUrl(provider.getBaseUrl())),
-            protocol(provider));
+            protocol(provider),
+            selectedModels(provider));
+    }
+
+    private List<String> selectedModels(AiProviderDo provider) {
+        if (provider.getModelIds() == null) return List.of(provider.getModel());
+        try {
+            return objectMapper
+                .readerForListOf(String.class)
+                .readValue(provider.getModelIds());
+        } catch (IOException exception) {
+            throw new AiException(AiErrorCode.AI_PROVIDER_CONFIG);
+        }
     }
 
     private boolean isAnthropic(AiProviderDo provider) {

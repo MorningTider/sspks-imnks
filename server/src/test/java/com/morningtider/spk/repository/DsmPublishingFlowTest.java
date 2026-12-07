@@ -33,6 +33,7 @@ import com.morningtider.spk.ai.dto.AiProviderSettingsDto;
 import com.morningtider.spk.ai.entity.AiProviderDo;
 import com.morningtider.spk.ai.exception.AiException;
 import com.morningtider.spk.ai.mapper.AiProviderMapper;
+import com.morningtider.spk.ai.service.AiDraftService;
 import com.morningtider.spk.ai.service.impl.AiProviderServiceImpl;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkFileVerification;
@@ -259,6 +260,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private AiProviderServiceImpl aiProviderService;
+
+    @Resource
+    private AiDraftService aiDraftService;
 
     @DynamicPropertySource
     static void configureStorage(DynamicPropertyRegistry registry) {
@@ -4898,6 +4902,110 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    @Transactional
+    void generatesAValidatedCanvasDraftWithoutSavingOrStartingIt() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String path = "/api/admin/upstream/projects";
+        String id = JsonPath.read(mvc
+                .perform(authenticatedPost(path, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"AI canvas fixture","source":"WORKSPACE","repository":""}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        Object original = ReflectionTestUtils.getField(aiDraftService,
+            "providers");
+        String valid = """
+        {"steps":[{"id":"compile","kind":"SCRIPT","after":[],"script":{
+            "image":"sha256:%s","workDirectory":".","command":"echo ok"}}],"missing":[]}
+        """.formatted("a".repeat(64));
+        try {
+            ReflectionTestUtils.setField(aiDraftService,
+                "providers",
+                new AiProviderServiceImpl() {
+                    @Override
+                    public JsonNode chatDraft(String project,
+                        String provider,
+                        String model,
+                        ObjectNode payload) {
+                        assertEquals(id, project);
+                        assertTrue(payload
+                                .path("messages")
+                                .path(0)
+                                .path("content")
+                                .asText()
+                                .contains("SSPKS 流水线配置"));
+                        ObjectNode choice = objectMapper
+                            .createObjectNode()
+                            .put("finish_reason", "stop");
+                        choice.putObject("message").put("content", valid);
+                        return choice;
+                    }
+                });
+            String request = objectMapper
+                .createObjectNode()
+                .put("projectId", id)
+                .put("provider", "fixture")
+                .put("prompt", "生成编译节点")
+                .toString();
+            mvc.perform(authenticatedPost("/api/admin/ai/drafts/workflow",
+                    session,
+                    token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(request))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.configuration.scheduled").value(false))
+                .andExpect(jsonPath("$.data.configuration.steps[0].id").value("compile"));
+            assertTrue(workflowService.configuration(id).steps().isEmpty());
+            assertTrue(workflowService.recent(id).isEmpty());
+        } finally {
+            ReflectionTestUtils.setField(aiDraftService, "providers", original);
+        }
+    }
+
+    @Test
+    @Transactional
+    void savesMultipleAiModelsAndRemovesADeletedProviderFromProjectPolicies() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String name = "Multi-model fixture";
+        String path = "/api/admin/ai/providers/{name}";
+        mvc.perform(put(path, name)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"baseUrl":"https://models.example/v1","model":"second","models":["first","second"],
+                     "timeoutSeconds":10,"enabled":true,"apiKey":"test-provider-secret"}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.models[0]").value("first"))
+            .andExpect(jsonPath("$.data.model").value("second"))
+            .andExpect(jsonPath("$.data.apiKey").doesNotExist());
+        jdbcTemplate.update("INSERT INTO spk_ai_recipe_policies VALUES (?, ?, 5, 1024)",
+            "delete-provider-fixture",
+            "[\"Multi-model fixture\",\"Fallback\"]");
+        mvc.perform(delete(path, name)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())).andExpect(status().isOk());
+        assertEquals(List.of("Fallback"),
+            aiProviderService
+                .recipePolicy("delete-provider-fixture")
+                .providers());
+        assertEquals(0,
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_ai_provider_models WHERE provider_name = ?",
+                Integer.class,
+                name));
+    }
+
+    @Test
     void showsAiConfigurationWithoutExposingCredentialReference() throws Exception {
         String path = "/api/admin/ai/providers";
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
@@ -6279,6 +6387,171 @@ class DsmPublishingFlowTest {
             }
             Files.delete(archives);
         }
+    }
+
+    @Test
+    @Transactional
+    void workspaceReusesUploadedSpkAndPublishesOnlyAfterApproval() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        byte[] bytes = spk("1.0-1", "workflow-upload-fixture");
+        SpkArtifactDto artifact = packageStore.upload(new MockMultipartFile("file", bytes));
+        String projects = "/api/admin/upstream/projects";
+        String project = JsonPath.read(mvc
+                .perform(authenticatedPost(projects, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"SPK upload workflow","source":"WORKSPACE","repository":""}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        String path = projects + "/" + project + "/workflow";
+        String graph = """
+        {"scheduled":false,"steps":[
+          {"id":"upload","kind":"USE_SPK","value":"%s","after":[]},
+          {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["upload"]},
+          {"id":"approval","kind":"APPROVAL","after":["verify"]},
+          {"id":"publish","kind":"PUBLISH","after":["approval"]}]}
+        """.formatted(artifact.getId());
+        mvc.perform(put(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(graph.replace("\"after\":[\"verify\"]",
+                        "\"after\":[\"upload\"]"))).andExpect(status().isBadRequest());
+        mvc.perform(put(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(graph)).andExpect(status().isOk());
+        UpstreamWorkflowDto.Run run = workflowService.startForEvent(project,
+            "upload-once");
+        assertEquals(run.id(),
+            workflowService.startForEvent(project, "upload-once").id());
+        for (int index = 0; index < 3; index++) workflowService.executeNext();
+        assertEquals("WAITING", matrixNode(project, "approval").state());
+        assertEquals("DRAFT",
+            packageStore.find(artifact.getId(), false).getState());
+        mvc.perform(authenticatedPost("/api/admin/packages/" + artifact.getId() + "/approve",
+                session,
+                token)).andExpect(status().isOk());
+        wakeWorkflow(run.id(), "approval");
+        workflowService.executeNext();
+        workflowService.executeNext();
+        assertEquals("PUBLISHED",
+            packageStore.find(artifact.getId(), false).getState());
+        assertEquals(artifact.getSha256(),
+            matrixNode(project, "upload").outputs().get("sha256").asText());
+        mvc.perform(get("/downloads/" + artifact.getId() + ".spk"))
+            .andExpect(status().isOk())
+            .andExpect(content().bytes(bytes));
+    }
+
+    @Test
+    @Transactional
+    void independentBuildCanClaimManagedSpkRecipeOnlyOnWorkspaceCapableWorker() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        String project = JsonPath.read(mvc
+                .perform(authenticatedPost(projects, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"No Git build fixture","source":"WORKSPACE","repository":""}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        String pipelines =
+            "/api/admin/builds/projects/" + project + "/pipelines";
+        ObjectNode recipe = objectMapper
+            .createObjectNode()
+            .put("packageStep", "app")
+            .put("packageInfo",
+                """
+                package="workspace-payload-fixture"
+                version="1.0-1"
+                arch="geminilake"
+                os_min_ver="7.0-40000"
+                description="Workspace build fixture"
+                """)
+            .put("serviceScript", "#!/bin/sh\nexit 0");
+        recipe
+            .putArray("stages")
+            .addObject()
+            .put("stepKey", "app")
+            .put("name", "Prepare payload")
+            .put("executor", "shell")
+            .put("image", "sha256:" + "a".repeat(64))
+            .put("workDirectory", ".")
+            .put("artifactPath", "dist")
+            .put("command", "mkdir -p dist && printf ready > dist/status")
+            .putArray("inputSteps");
+        String revision = JsonPath.read(mvc
+                .perform(authenticatedPost(pipelines, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(recipe.toString()))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(pipelines + "/" + revision + "/approve",
+                session,
+                token)).andExpect(status().isOk());
+        mvc.perform(put(projects + "/" + project + "/workflow")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"scheduled":false,"steps":[{"id":"build","kind":"BUILD_SPK","value":"%s","after":[]}]}
+                    """.formatted(revision))).andExpect(status().isOk());
+        UpstreamWorkflowDto.Run run = workflowService.start(project);
+        workflowService.executeNext();
+        String task = workflowService
+            .readRun(project, run.id())
+            .nodes()
+            .getFirst()
+            .buildId();
+        assertNotNull(task);
+        BuildClaimDto old = buildTaskService.claim(true,
+            true,
+            11,
+            true,
+            true,
+            true,
+            true,
+            true,
+            "workspace-worker");
+        assertTrue(old == null || !task.equals(old.task().id()));
+        if (old != null) {
+            jdbcTemplate.update("UPDATE spk_build_tasks SET state='QUEUED', lease_id=NULL, lease_until=NULL WHERE id=?",
+                old.task().id());
+        }
+        jdbcTemplate.update("UPDATE spk_build_tasks SET queued_at='2000-01-01T00:00:00Z' WHERE id=?",
+            task);
+        BuildClaimDto supported = buildTaskService.claim(true,
+            true,
+            12,
+            true,
+            true,
+            true,
+            true,
+            true,
+            "workspace-worker");
+        assertNotNull(supported);
+        assertEquals(task, supported.task().id());
+        assertEquals("WORKSPACE", supported.task().source());
+        assertEquals("", supported.task().repository());
+        assertEquals(revision, supported.pipeline().id());
     }
 
     @Test

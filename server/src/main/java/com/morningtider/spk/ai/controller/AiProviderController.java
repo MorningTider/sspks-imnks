@@ -1,15 +1,18 @@
 package com.morningtider.spk.ai.controller;
 
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
+import com.morningtider.spk.ai.dto.AiModelOption;
 import com.morningtider.spk.ai.dto.AiProviderSettingsDto;
 import com.morningtider.spk.ai.service.AiProviderService;
 import com.morningtider.spk.ai.vo.AiConnectivityVo;
+import com.morningtider.spk.ai.vo.AiModelCatalogRequest;
 import com.morningtider.spk.ai.vo.AiProviderRequest;
 import com.morningtider.spk.ai.vo.AiProviderVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import jakarta.annotation.Resource;
 import java.util.List;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -74,6 +77,23 @@ public class AiProviderController {
         return ResultUtils.success(aiProviderService.list().stream().map(AiProviderVo::from).toList());
     }
 
+    /** 从供应商刷新草稿服务的模型目录。 */
+    @PostMapping("/models")
+    public Result<List<AiModelOption>> models(@RequestBody AiModelCatalogRequest request) {
+        return ResultUtils.success(aiProviderService.models(request.savedProvider(),
+                request.baseUrl(),
+                request.protocol(),
+                request.timeoutSeconds(),
+                request.apiKey()));
+    }
+
+    /** 删除 AI 服务与该服务的项目配置引用。 */
+    @DeleteMapping("/{name}")
+    public Result<Void> delete(@PathVariable String name) {
+        aiProviderService.delete(name);
+        return ResultUtils.success();
+    }
+
     /**
      * 保存指定 AI 服务。
      *
@@ -86,7 +106,7 @@ public class AiProviderController {
     public Result<AiProviderVo> save(@PathVariable String name
             , @RequestBody AiProviderRequest request) {
         AiProviderSettingsDto settings = new AiProviderSettingsDto(request.baseUrl(),
-            request.model(), request.timeoutSeconds(), request.enabled(), request.apiKey(), request.protocol());
+            request.model(), request.timeoutSeconds(), request.enabled(), request.apiKey(), request.protocol(), request.models());
         return ResultUtils.success(AiProviderVo.from(aiProviderService.save(name, settings)));
     }
 }

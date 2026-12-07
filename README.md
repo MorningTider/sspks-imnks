@@ -7,6 +7,7 @@
 - [本地运行、部署和管理接口](docs/operations.md)
 - [需求及验收清单](docs/feature-checklist.md)
 - [交付及实机验证记录](docs/delivery-plan.md)
+- [通用 SPK 流水线设计、配置与使用说明](docs/spk-workflow/design.md)
 
 ## 目录
 

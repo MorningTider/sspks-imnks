@@ -24,6 +24,10 @@ public interface UpstreamWorkflowService {
     /** 校验节点参数并保存新修订。 */
     UpstreamWorkflowDto save(String projectId, UpstreamWorkflowDto workflow);
 
+    /** 使用与保存一致的规则预检草稿，省略调度并且不写入数据库。 */
+    UpstreamWorkflowDto previewDraft(String projectId,
+        UpstreamWorkflowDto workflow);
+
     /**
      * 项目已采用新编排时接管此次检测，按配置提交一次自动运行。
      *

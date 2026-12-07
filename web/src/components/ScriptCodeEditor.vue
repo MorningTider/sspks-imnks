@@ -17,6 +17,7 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import ContextActionMenu, { type ContextAction } from "./ContextActionMenu.vue";
+import AiDraftDialog from "./AiDraftDialog.vue";
 import {
     computed,
     nextTick,
@@ -36,8 +37,15 @@ const props = defineProps<{
     label: string;
     disabled?: boolean;
     optional?: boolean;
+    aiProjectId?: string;
+    aiContext?: Record<string, unknown>;
 }>();
 const code = defineModel<string>({ required: true });
+const aiOpen = ref(false);
+
+function useDraft(value: string) {
+    code.value = value;
+}
 const host = ref<HTMLDivElement>();
 const fullscreen = ref<HTMLDialogElement>();
 const expanded = ref(false);
@@ -517,6 +525,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+    <AiDraftDialog
+        v-model="aiOpen"
+        mode="script"
+        :runtime="runtime"
+        :project-id="aiProjectId"
+        :context="{ label, ...aiContext }"
+        @script="useDraft"
+    />
     <div v-if="isNodeScript" class="node-script-field">
         <label>
             {{ label }}
@@ -530,6 +546,14 @@ onBeforeUnmount(() => {
             />
         </label>
         <div class="node-script-check">
+            <button
+                type="button"
+                class="secondary"
+                :disabled="disabled"
+                @click="aiOpen = true"
+            >
+                AI 生成
+            </button>
             <button
                 type="button"
                 class="secondary"
@@ -566,6 +590,14 @@ onBeforeUnmount(() => {
                         <span>{{ languageName }}</span>
                     </div>
                     <div class="editor-actions">
+                        <button
+                            type="button"
+                            class="editor-button"
+                            :disabled="disabled"
+                            @click="aiOpen = true"
+                        >
+                            AI 生成
+                        </button>
                         <button
                             type="button"
                             class="editor-button"

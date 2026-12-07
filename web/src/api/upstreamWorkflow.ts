@@ -4,6 +4,10 @@ import type { BuildProject } from "./buildTasks";
 export type WorkflowKind =
     | "DETECT"
     | "DOWNLOAD_SPK"
+    | "DISCOVER_SPK"
+    | "USE_SPK"
+    | "FETCH_SPK"
+    | "CATALOG_SPK"
     | "RESOLVE_RELEASE"
     | "RELEASE_ARCHIVE"
     | "FETCH_ARCHIVE"

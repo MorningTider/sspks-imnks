@@ -267,7 +267,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         UpstreamCandidateDto candidate = check.candidate();
         boolean workspace = UpstreamCandidateDto.WORKSPACE.equals(candidate.source());
         if (workspace &&
-            (script == null ||
+            ((script == null &&
+                (revision == null || revision.schemaVersion() < 4)) ||
                 !check.repository().isEmpty() ||
                 !UpstreamCandidateDto.EMPTY_WORKSPACE.equals(commitSha))) {
             throw new BuildException(BuildErrorCode.BUILD_INPUT);

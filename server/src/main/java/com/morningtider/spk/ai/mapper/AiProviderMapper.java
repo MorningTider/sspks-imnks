@@ -34,4 +34,14 @@ public interface AiProviderMapper extends BaseMapper<AiProviderDo> {
      */
     void saveProtocol(@Param("name") String name,
         @Param("protocol") String protocol);
+
+    /** 保存服务选中的模型列表。 */
+    void saveModels(@Param("name") String name,
+        @Param("modelIds") String modelIds);
+
+    /** 从项目的供应商顺序中移除服务，保留调用记录。 */
+    void removePolicyReferences(@Param("name") String name);
+
+    /** 移除已没有供应商的项目策略。 */
+    void clearEmptyPolicies();
 }

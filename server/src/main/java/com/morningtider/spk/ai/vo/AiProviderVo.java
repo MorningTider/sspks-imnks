@@ -1,6 +1,7 @@
 package com.morningtider.spk.ai.vo;
 
 import com.morningtider.spk.ai.dto.AiProviderDto;
+import java.util.List;
 
 /**
  * 管理端可见的模型服务摘要。
@@ -12,7 +13,8 @@ public record AiProviderVo(String name,
     boolean enabled,
     boolean credentialConfigured,
     boolean publicModelCatalog,
-    String protocol) {
+    String protocol,
+    List<String> models) {
     /**
      * 将服务摘要转换为管理端响应。
      *
@@ -27,6 +29,7 @@ public record AiProviderVo(String name,
             provider.enabled(),
             provider.credentialConfigured(),
             provider.publicModelCatalog(),
-            provider.protocol());
+            provider.protocol(),
+            provider.models());
     }
 }

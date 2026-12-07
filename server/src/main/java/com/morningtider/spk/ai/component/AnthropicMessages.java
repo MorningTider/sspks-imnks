@@ -47,12 +47,81 @@ public final class AnthropicMessages {
                     .put("description", function.path("description").asText())
                     .set("input_schema", function.path("parameters"));
             }
-            body.putObject("tool_choice")
-                .put("type", "tool")
-                .put("name",
-                    originalTools.path(0).path("function").path("name").asText());
+            if ("auto".equals(body.path("tool_choice").asText())) {
+                body.putObject("tool_choice").put("type", "auto");
+            } else {
+                body.putObject("tool_choice")
+                    .put("type", "tool")
+                    .put("name",
+                        originalTools
+                            .path(0)
+                            .path("function")
+                            .path("name")
+                            .asText());
+            }
         }
+        adaptMessages(mapper, body, operation);
         return body;
+    }
+
+    private static void adaptMessages(ObjectMapper mapper,
+        ObjectNode body,
+        AiErrorCode operation) {
+        if (operation != AiErrorCode.AI_DRAFT_INVALID) return;
+        JsonNode original = body.remove("messages");
+        ArrayNode messages = body.putArray("messages");
+        StringBuilder system = new StringBuilder();
+        for (JsonNode message : original) {
+            String role = message.path("role").asText();
+            String text = message.path("content").asText("");
+            if ("system".equals(role)) {
+                system.append(text).append('\n');
+            } else if ("tool".equals(role)) {
+                JsonNode previous = messages.isEmpty()
+                    ? null
+                    : messages.get(messages.size() - 1);
+                ArrayNode blocks =
+                    previous != null &&
+                    "user".equals(previous.path("role").asText()) &&
+                    previous.path("content").isArray()
+                        ? (ArrayNode) previous.path("content")
+                        : messages
+                              .addObject()
+                              .put("role", "user")
+                              .putArray("content");
+                blocks
+                    .addObject()
+                    .put("type", "tool_result")
+                    .put("tool_use_id", message.path("tool_call_id").asText())
+                    .put("content", text);
+            } else if (message.path("tool_calls").isArray()) {
+                ArrayNode blocks = messages
+                    .addObject()
+                    .put("role", "assistant")
+                    .putArray("content");
+                if (!text.isBlank()) blocks
+                    .addObject()
+                    .put("type", "text")
+                    .put("text", text);
+                for (JsonNode call : message.path("tool_calls")) {
+                    JsonNode function = call.path("function");
+                    try {
+                        blocks
+                            .addObject()
+                            .put("type", "tool_use")
+                            .put("id", call.path("id").asText())
+                            .put("name", function.path("name").asText())
+                            .set("input",
+                                mapper.readTree(function.path("arguments").asText("{}")));
+                    } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
+                        throw new com.morningtider.spk.ai.exception.AiException(operation);
+                    }
+                }
+            } else {
+                messages.addObject().put("role", role).put("content", text);
+            }
+        }
+        if (!system.isEmpty()) body.put("system", system.toString());
     }
 
     private static ObjectNode outputSchema(ObjectMapper mapper,
@@ -122,6 +191,7 @@ public final class AnthropicMessages {
                 calls
                     .addObject()
                     .put("type", "function")
+                    .put("id", block.path("id").asText())
                     .putObject("function")
                     .put("name", block.path("name").asText())
                     .put("arguments", block.path("input").toString());

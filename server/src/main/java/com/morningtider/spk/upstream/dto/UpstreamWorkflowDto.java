@@ -40,6 +40,10 @@ public record UpstreamWorkflowDto(boolean scheduled,
     public enum Kind {
         DETECT,
         DOWNLOAD_SPK,
+        DISCOVER_SPK,
+        USE_SPK,
+        FETCH_SPK,
+        CATALOG_SPK,
         RESOLVE_RELEASE,
         RELEASE_ARCHIVE,
         FETCH_ARCHIVE,
@@ -63,10 +67,29 @@ public record UpstreamWorkflowDto(boolean scheduled,
         HTTP,
         NOTIFY;
 
+        /** 是否可以在没有 Git 来源的独立工作区执行。 */
+        public boolean supportsWorkspace() {
+            return this != DETECT && this != DOWNLOAD_SPK;
+        }
+
+        /** 是否输出已经入库的套件草稿或已有版本。 */
+        public boolean providesDraft() {
+            return switch (this) {
+                case
+                    USE_SPK,
+                    FETCH_SPK,
+                    CATALOG_SPK,
+                    BUILD_SPK,
+                    IMPORT_SPK -> true;
+                default -> false;
+            };
+        }
+
         /** 可以在独立工作区或 Git 项目编排的通用节点。 */
         public boolean generic() {
             return (this == SCRIPT ||
                 this == RESOLVE_RELEASE ||
+                this == DISCOVER_SPK ||
                 this == RELEASE_ARCHIVE ||
                 this == FETCH_ARCHIVE ||
                 this == READ_SOURCE_VALUE ||

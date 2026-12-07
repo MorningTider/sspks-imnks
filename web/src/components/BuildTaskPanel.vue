@@ -53,11 +53,14 @@ const props = defineProps<{
     mode: "submit" | "history";
     initialTrace?: BuildTask | null;
     initialProjectId?: string;
+    initialRevisionId?: string;
+    embedded?: boolean;
 }>();
 const emit = defineEmits<{
     openArtifact: [id: string];
     openHistory: [task: BuildTask];
     openUpstream: [];
+    revisionApproved: [revision: PipelineRevision];
 }>();
 
 const failureStages: Record<string, string> = {
@@ -370,6 +373,7 @@ function emptyDraft(): PipelineEditor {
 const draft = ref<PipelineEditor>(emptyDraft());
 const draftSelection = ref("");
 const packagingSelected = ref(false);
+const draggedStep = ref("");
 const selectedDraftKey = computed(
     () =>
         draft.value.stages.find((step) => step.stepKey === draftSelection.value)
@@ -476,7 +480,7 @@ async function refresh() {
         return;
     }
     const [taskList, projectList] = await Promise.all([
-        listBuildTasks(),
+        props.embedded ? Promise.resolve([]) : listBuildTasks(),
         listBuildProjects(),
     ]);
     tasks.value = taskList ?? [];
@@ -533,15 +537,20 @@ function loadCandidate() {
     return run(async () => {
         const [options, candidate] = await Promise.all([
             listPipelines(id),
-            latestBuildCandidate(id),
+            props.embedded ? Promise.resolve(null) : latestBuildCandidate(id),
         ]);
         revisions.value = options ?? [];
         revisionId.value = pipelineOpen.value
-            ? (revisions.value[0]?.id ?? "")
+            ? (revisions.value.find(
+                  (item) => item.id === props.initialRevisionId,
+              )?.id ??
+              revisions.value[0]?.id ??
+              "")
             : (approvedRevisions.value.find(
                   (item) => !requiresWorkflowInputs(item),
               )?.id ?? "");
         applyCandidate(candidate);
+        if (props.embedded && revision.value) copyRevision();
         if (pipelineOpen.value) await loadPipelineOptions(id);
     });
 }
@@ -869,6 +878,41 @@ function moveStage(index: number, offset: -1 | 1) {
     [steps[index], steps[next]] = [steps[next], steps[index]];
 }
 
+function startStageDrag(event: DragEvent, key: string) {
+    if (!event.dataTransfer) return;
+    draggedStep.value = key;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", key);
+}
+
+function endStageDrag() {
+    draggedStep.value = "";
+}
+
+function dropStage(targetKey: string) {
+    const stages = [...draft.value.stages];
+    const index = stages.findIndex(
+        (stage) => stage.stepKey === draggedStep.value,
+    );
+    const target = stages.findIndex((stage) => stage.stepKey === targetKey);
+    endStageDrag();
+    if (index < 0 || target < 0 || index === target) return;
+    const [step] = stages.splice(index, 1);
+    stages.splice(target, 0, step);
+    const ordered = new Set<string>();
+    for (const stage of stages) {
+        if (stage.inputSteps.some((input) => !ordered.has(input))) {
+            error.value =
+                "此顺序会把产物放在使用它的步骤之后。请先调整输入绑定。";
+            return;
+        }
+        ordered.add(stage.stepKey);
+    }
+    error.value = "";
+    draft.value.stages = stages;
+    selectDraftStep(step.stepKey);
+}
+
 function saveRevision() {
     return run(async () => {
         const created = await createPipeline(selected.value, {
@@ -894,6 +938,9 @@ function approveRevision() {
         await approvePipeline(selected.value, revisionId.value);
         revisions.value = (await listPipelines(selected.value)) ?? [];
         notice.value = "流水线修订已审批。";
+        if (props.embedded && revision.value?.approvedBy) {
+            emit("revisionApproved", revision.value);
+        }
     });
 }
 
@@ -981,7 +1028,13 @@ watch(
 </script>
 
 <template>
-    <section v-if="mode === 'submit' && !pipelineOpen" class="card">
+    <p v-if="embedded && (busy || error) && !pipelineOpen" role="status">
+        {{ error || "正在读取构建配置…" }}
+    </p>
+    <section
+        v-if="mode === 'submit' && !pipelineOpen && !embedded"
+        class="card"
+    >
         <div class="section-head">
             <h2>可构建项目</h2>
             <button
@@ -1174,8 +1227,11 @@ watch(
         </form>
     </AdminFormDialog>
 
-    <section v-if="mode === 'submit' && pipelineOpen && selected" class="card">
-        <div class="section-head">
+    <section
+        v-if="mode === 'submit' && pipelineOpen && selected"
+        :class="{ card: !embedded }"
+    >
+        <div v-if="!embedded" class="section-head">
             <h2>{{ selectedProject?.name }} · 项目流水线</h2>
             <button
                 type="button"
@@ -1397,79 +1453,85 @@ watch(
                 </span>
                 <span v-else> · 待审批</span>
             </p>
-            <details v-for="(step, index) in selectedSteps" :key="step.stepKey">
-                <summary>
-                    {{ index + 1 }}. {{ step.name }} ·
-                    {{ executorLabels[step.executor] }}
-                    <span
-                        v-if="
-                            step.stepKey ===
-                            (revision.packageStep ??
-                                selectedSteps[selectedSteps.length - 1]
-                                    ?.stepKey)
-                        "
-                    >
-                        · SPK 打包来源
-                    </span>
-                </summary>
-                <p>
-                    <code>{{ step.image }}</code>
-                </p>
-                <p v-if="step.dependencyInput">
-                    工作流归档输入 {{ step.dependencyInput }}
-                </p>
-                <p v-else-if="step.dependencyArchiveSha256">
-                    依赖归档 SHA-256
-                    <code>{{ step.dependencyArchiveSha256 }}</code>
-                </p>
-                <p>
-                    工作目录 {{ step.workDirectory }}
-                    <span v-if="producesArtifact(step)">
-                        · 归档 {{ step.artifactPath }}</span
-                    >
-                    <span v-if="step.inputSteps.length">
-                        · 输入 {{ step.inputSteps.join("、") }}</span
-                    >
-                </p>
-                <pre v-if="runsScript(step.executor)" class="build-output">{{
-                    step.command
-                }}</pre>
-                <p v-if="usesNodeScript(step.executor)">
-                    构建脚本 <code>{{ step.command || "build" }}</code>
-                </p>
-            </details>
-            <details open>
-                <summary>套件 INFO 与启停脚本</summary>
-                <p v-if="revision.payloadIconPath">
-                    套件图标来自打包产物
-                    <code>{{ revision.payloadIconPath }}</code>
-                </p>
-                <p v-else>
-                    套件图标 ·
-                    {{
-                        revision.packageIconSource === "UPLOAD"
-                            ? "项目上传"
-                            : revision.packageIconSource || "平台默认图标"
-                    }}
-                </p>
-                <pre>{{ revision.packageInfo }}</pre>
-                <pre>{{ revision.serviceScript }}</pre>
-                <template v-if="revision.preUpgrade">
-                    <p>升级前脚本</p>
-                    <pre>{{ revision.preUpgrade }}</pre>
-                </template>
-                <template v-if="revision.postUpgrade">
-                    <p>升级后脚本</p>
-                    <pre>{{ revision.postUpgrade }}</pre>
-                </template>
-            </details>
+            <template v-if="!embedded">
+                <details
+                    v-for="(step, index) in selectedSteps"
+                    :key="step.stepKey"
+                >
+                    <summary>
+                        {{ index + 1 }}. {{ step.name }} ·
+                        {{ executorLabels[step.executor] }}
+                        <span
+                            v-if="
+                                step.stepKey ===
+                                (revision.packageStep ??
+                                    selectedSteps[selectedSteps.length - 1]
+                                        ?.stepKey)
+                            "
+                        >
+                            · SPK 打包来源
+                        </span>
+                    </summary>
+                    <p>
+                        <code>{{ step.image }}</code>
+                    </p>
+                    <p v-if="step.dependencyInput">
+                        工作流归档输入 {{ step.dependencyInput }}
+                    </p>
+                    <p v-else-if="step.dependencyArchiveSha256">
+                        依赖归档 SHA-256
+                        <code>{{ step.dependencyArchiveSha256 }}</code>
+                    </p>
+                    <p>
+                        工作目录 {{ step.workDirectory }}
+                        <span v-if="producesArtifact(step)">
+                            · 归档 {{ step.artifactPath }}</span
+                        >
+                        <span v-if="step.inputSteps.length">
+                            · 输入 {{ step.inputSteps.join("、") }}</span
+                        >
+                    </p>
+                    <pre
+                        v-if="runsScript(step.executor)"
+                        class="build-output"
+                        >{{ step.command }}</pre>
+                    <p v-if="usesNodeScript(step.executor)">
+                        构建脚本 <code>{{ step.command || "build" }}</code>
+                    </p>
+                </details>
+                <details open>
+                    <summary>套件 INFO 与启停脚本</summary>
+                    <p v-if="revision.payloadIconPath">
+                        套件图标来自打包产物
+                        <code>{{ revision.payloadIconPath }}</code>
+                    </p>
+                    <p v-else>
+                        套件图标 ·
+                        {{
+                            revision.packageIconSource === "UPLOAD"
+                                ? "项目上传"
+                                : revision.packageIconSource || "平台默认图标"
+                        }}
+                    </p>
+                    <pre>{{ revision.packageInfo }}</pre>
+                    <pre>{{ revision.serviceScript }}</pre>
+                    <template v-if="revision.preUpgrade">
+                        <p>升级前脚本</p>
+                        <pre>{{ revision.preUpgrade }}</pre>
+                    </template>
+                    <template v-if="revision.postUpgrade">
+                        <p>升级后脚本</p>
+                        <pre>{{ revision.postUpgrade }}</pre>
+                    </template>
+                </details>
+            </template>
             <button
                 v-if="!revision.approvedBy"
                 type="button"
                 :disabled="busy"
                 @click="approveRevision"
             >
-                审批所选修订
+                {{ embedded ? "审批并应用到节点" : "审批所选修订" }}
             </button>
             <button
                 type="button"
@@ -1591,11 +1653,16 @@ watch(
                             :key="step.stepKey"
                             type="button"
                             class="secondary recipe-node"
+                            :draggable="!busy"
                             :aria-pressed="
                                 !packagingSelected &&
                                 selectedDraftKey === step.stepKey
                             "
                             @click="selectDraftStep(step.stepKey)"
+                            @dragstart="startStageDrag($event, step.stepKey)"
+                            @dragend="endStageDrag"
+                            @dragover.prevent
+                            @drop.prevent="dropStage(step.stepKey)"
                         >
                             <strong>{{
                                 step.name || executorLabels[step.executor]
@@ -1705,6 +1772,13 @@ watch(
                         <ScriptCodeEditor
                             v-if="runsScript(step.executor)"
                             v-model="step.command"
+                            :ai-project-id="selected"
+                            :ai-context="{
+                                executor: step.executor,
+                                workDirectory: step.workDirectory,
+                                artifactPath: step.artifactPath,
+                                inputSteps: step.inputSteps,
+                            }"
                             :runtime="
                                 step.executor === 'python-script'
                                     ? 'python'
@@ -1722,6 +1796,11 @@ watch(
                                 step.executor === 'pnpm'
                             "
                             v-model="step.command"
+                            :ai-project-id="selected"
+                            :ai-context="{
+                                executor: step.executor,
+                                workDirectory: step.workDirectory,
+                            }"
                             :runtime="step.executor"
                             label="package.json 构建脚本（留空使用 build）"
                             optional

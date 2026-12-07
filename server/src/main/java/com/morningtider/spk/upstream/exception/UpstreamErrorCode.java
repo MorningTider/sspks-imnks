@@ -129,7 +129,7 @@ public enum UpstreamErrorCode implements ServiceCode {
         "文件输入须来自生成文件且成功的直接前置脚本，最多四个不同的输入别名"),
     WORKFLOW_WORKSPACE_STEP_INVALID("0030041",
         HttpStatus.BAD_REQUEST,
-        "独立流水线可使用脚本和条件判断，脚本起始工作目录为 ."),
+        "独立流水线不使用 Git 版本检测或项目发行附件，独立脚本起始工作目录为 ."),
     WORKFLOW_SCRIPT_VALUES_INVALID("0030042",
         HttpStatus.BAD_REQUEST,
         "请检查输入值、端口类型和输出名称。值须来自成功的直接前置节点"),
@@ -180,7 +180,16 @@ public enum UpstreamErrorCode implements ServiceCode {
         "暂存附件清理失败，记录已保留，可以重试"),
     UPSTREAM_ASSET_TRANSFER_INTERRUPTED("0030058",
         HttpStatus.GATEWAY_TIMEOUT,
-        "发行附件传输中断或超时");
+        "发行附件传输中断或超时"),
+    WORKFLOW_SPK_SOURCE_INVALID("0030059",
+        HttpStatus.BAD_REQUEST,
+        "请检查 SPK 来源地址、摘要、目标或再分发确认"),
+    WORKFLOW_CATALOG_SELECTION("0030060",
+        HttpStatus.CONFLICT,
+        "第三方源没有唯一匹配的最新可校验套件，请检查目标与来源目录"),
+    WORKFLOW_SPK_LINK_SELECTION("0030061",
+        HttpStatus.CONFLICT,
+        "网页中没有唯一匹配的 SPK 下载链接，请检查附件后缀或使用结构化版本清单");
 
     private final String code;
     private final HttpStatus status;

@@ -89,9 +89,23 @@ public class ExternalCatalogClient {
      * @return 原始目录 JSON
      */
     public byte[] fetch(URI uri, String token) {
+        return fetch(uri, token, "application/json");
+    }
+
+    /**
+     * 读取允许访问的下载页，沿用目录的大小、超时和连接限制。
+     *
+     * @param uri 页面地址
+     * @return 原始 HTML 字节
+     */
+    public byte[] fetchPage(URI uri) {
+        return fetch(uri, null, "text/html");
+    }
+
+    private byte[] fetch(URI uri, String token, String mediaType) {
         validateCatalogUri(uri);
         try {
-            return read(uri, token);
+            return read(uri, token, mediaType);
         } catch (IOException exception) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_UNAVAILABLE,
                 exception);
@@ -249,8 +263,10 @@ public class ExternalCatalogClient {
         return status;
     }
 
-    private byte[] read(URI uri, String token) throws IOException {
-        HttpURLConnection connection = connect(uri, "application/json");
+    private byte[] read(URI uri,
+        String token,
+        String mediaType) throws IOException {
+        HttpURLConnection connection = connect(uri, mediaType);
         long started = System.nanoTime();
         try {
             if (token != null) {

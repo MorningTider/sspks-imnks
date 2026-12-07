@@ -1,6 +1,6 @@
 <script setup>
 import { ref } from "vue";
-import { request } from "../api/request";
+import { uploadSpk } from "../api/adminPackages";
 import { stateLabel } from "../api/artifactState";
 
 const selected = ref([]);
@@ -32,12 +32,8 @@ function upload() {
         const retry = [];
         for (const file of batch) {
             try {
-                const form = new FormData();
-                form.append("file", file);
-                const artifact = await request("/api/admin/packages", {
-                    method: "POST",
-                    body: form,
-                });
+                const artifact = await uploadSpk(file);
+                if (!artifact) throw new Error("平台未返回安装包记录");
                 uploadResults.value.push({
                     name: file.name,
                     outcome: stateLabel(artifact.state),

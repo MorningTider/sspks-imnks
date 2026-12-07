@@ -269,6 +269,23 @@ CREATE TABLE IF NOT EXISTS spk_ai_provider_protocols (
     protocol TEXT NOT NULL CHECK (protocol IN ('OPENAI_COMPATIBLE', 'ANTHROPIC_MESSAGES'))
 );
 
+CREATE TABLE IF NOT EXISTS spk_ai_provider_models (
+    provider_name VARCHAR(80) PRIMARY KEY REFERENCES spk_ai_providers(name) ON DELETE CASCADE,
+    model_ids TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spk_ai_mcp_servers (
+    name TEXT PRIMARY KEY,
+    endpoint TEXT NOT NULL,
+    encrypted_token TEXT,
+    allowed_tools TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS spk_ai_skills (
+    name TEXT PRIMARY KEY,
+    instructions TEXT NOT NULL
+);
+
 -- 候选配方的 AI 调用结果、耗时和服务返回的令牌用量。
 CREATE TABLE IF NOT EXISTS spk_ai_recipe_calls (
     id TEXT PRIMARY KEY,
@@ -859,6 +876,17 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_ai_providers', 'encrypted_key', '加密保存的 AI API 密钥'),
     ('spk_ai_provider_protocols', '', 'AI 服务使用的接口协议。'),
     ('spk_ai_provider_protocols', 'provider_name', '所属 AI 服务的名称'),
+    ('spk_ai_provider_models', '', '管理员从模型目录选中的模型。'),
+    ('spk_ai_provider_models', 'provider_name', '所属 AI 服务的名称'),
+    ('spk_ai_provider_models', 'model_ids', '模型标识数组，默认模型另由服务配置保存'),
+    ('spk_ai_mcp_servers', '', '生成助手可连接的 MCP 服务。'),
+    ('spk_ai_mcp_servers', 'name', 'MCP 服务的唯一名称'),
+    ('spk_ai_mcp_servers', 'endpoint', '服务的 Streamable HTTP 地址'),
+    ('spk_ai_mcp_servers', 'encrypted_token', '加密保存的可选访问令牌'),
+    ('spk_ai_mcp_servers', 'allowed_tools', '管理员授权的只读工具名称数组'),
+    ('spk_ai_skills', '', '管理员维护的 AI 生成补充说明。'),
+    ('spk_ai_skills', 'name', '补充 Skill 的唯一名称'),
+    ('spk_ai_skills', 'instructions', '生成脚本和画布时可选的 Markdown 说明'),
     ('spk_ai_provider_protocols', 'protocol', '该服务使用的请求和响应协议'),
 
     ('spk_ai_recipe_calls', '', '候选配方生成的 AI 调用审计及用量。'),

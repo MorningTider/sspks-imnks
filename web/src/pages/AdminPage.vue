@@ -6,6 +6,8 @@ import AccountAuditPanel from "../components/AccountAuditPanel.vue";
 import AccountRegistrationForm from "../components/AccountRegistrationForm.vue";
 import AdminPasswordForm from "../components/AdminPasswordForm.vue";
 import AiProviderSettings from "../components/AiProviderSettings.vue";
+import AiMcpSettings from "../components/AiMcpSettings.vue";
+import AiSkillSettings from "../components/AiSkillSettings.vue";
 import GitCredentialSettings from "../components/GitCredentialSettings.vue";
 import BuildTaskPanel from "../components/BuildTaskPanel.vue";
 import PlatformEventsPanel from "../components/PlatformEventsPanel.vue";
@@ -53,9 +55,16 @@ const menuGroups = [
         ],
     },
     {
+        title: "AI 配置",
+        items: [
+            { id: "ai", label: "模型服务" },
+            { id: "ai-mcp", label: "MCP 服务" },
+            { id: "ai-skills", label: "Skill" },
+        ],
+    },
+    {
         title: "系统管理",
         items: [
-            { id: "ai", label: "AI 配置" },
             { id: "account", label: "账号设置" },
             { id: "events", label: "平台事件" },
             { id: "audit", label: "账号审计" },
@@ -139,10 +148,6 @@ function openProjectSection(id, projectId) {
 function openScheduleTrigger(projectId, entryId) {
     openProjectSection("workflow", projectId);
     initialEntryId.value = entryId;
-}
-
-function openWorkflowRecipe(projectId) {
-    openProjectSection("builds", projectId);
 }
 
 async function run(fn) {
@@ -294,6 +299,8 @@ onMounted(() =>
             <PlatformSettingsPanel v-else-if="section === 'settings'" />
             <ExternalCatalogPanel v-else-if="section === 'sources'" />
             <AiProviderSettings v-else-if="section === 'ai'" />
+            <AiMcpSettings v-else-if="section === 'ai-mcp'" />
+            <AiSkillSettings v-else-if="section === 'ai-skills'" />
             <GitCredentialSettings v-else-if="section === 'git-credentials'" />
             <UpstreamPreview
                 v-else-if="section === 'upstream'"
@@ -304,7 +311,6 @@ onMounted(() =>
                 v-else-if="section === 'workflow'"
                 :initial-project-id="initialProjectId"
                 :initial-entry-id="initialEntryId"
-                @open-recipe="openWorkflowRecipe"
                 @open-project="openProjectSection('upstream', $event)"
                 @open-build="openBuildTrace"
                 @open-artifact="openBuildArtifact"

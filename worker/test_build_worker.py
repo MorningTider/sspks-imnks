@@ -586,6 +586,44 @@ class BuildTranscriptTest(unittest.TestCase):
 
 
 class ManagedSpkValidationTest(unittest.TestCase):
+    def test_managed_workspace_packages_a_staged_payload_without_git(self):
+        image = "sha256:" + "a" * 64
+        task = {"commitSha": "0" * 40, "repository": "", "source": "WORKSPACE",
+                "image": image, "pipelineRevisionId": "recipe"}
+        stage = {"stepKey": "app", "executor": "shell", "image": image}
+        pipeline = {"id": "recipe", "schemaVersion": 4, "packageStep": "app", "image": image,
+                    "template": "shell", "stages": [stage], "serviceScript": "#!/bin/sh\nexit 0\n",
+                    "packageInfo": 'package="workspace-fixture"\nversion="1.0-1"\narch="geminilake"\n'}
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as lock:
+            workspace = Path(directory)
+            payload = workspace / "payload"
+            payload.mkdir()
+            (payload / "status").write_text("ready", encoding="utf-8")
+            evidence = workspace / "fixture-image"
+            evidence.write_text(image, encoding="utf-8")
+
+            def prepare(stages, key, root, commit, metadata, environment, *args):
+                self.assertEqual(stages, [stage])
+                self.assertEqual(key, "app")
+                self.assertEqual(root, workspace)
+                self.assertEqual(commit, "0" * 40)
+                self.assertTrue((metadata / "INFO").is_file())
+                self.assertEqual(environment["SPK_WORKER_EMPTY_SOURCE"], "1")
+                self.assertEqual(environment["SPK_WORKER_WORKSPACE_PIPELINE"], "1")
+                return payload, evidence
+
+            with patch.object(worker, "check_pipeline_images"), patch.object(
+                worker, "fetch_pinned_source"
+            ) as checkout, patch.object(worker, "run_pipeline_steps", side_effect=prepare):
+                result, digest = worker.build(task, workspace, lambda _: None, lock.fileno(), pipeline)
+            checkout.assert_not_called()
+            self.assertIsNone(digest)
+            with tarfile.open(result, "r:") as spk:
+                self.assertEqual(spk.extractfile("INFO").read(), pipeline["packageInfo"].encode())
+                inner = spk.extractfile("package.tgz").read()
+            with tarfile.open(fileobj=io.BytesIO(inner), mode="r:gz") as data:
+                self.assertEqual(data.extractfile("status").read(), b"ready")
+
     def test_payload_icon_cannot_escape_the_packaging_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

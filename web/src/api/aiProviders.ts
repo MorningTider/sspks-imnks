@@ -6,6 +6,7 @@ export interface AiProvider {
     name: string;
     baseUrl: string;
     model: string;
+    models?: string[];
     timeoutSeconds: number;
     enabled: boolean;
     credentialConfigured: boolean;
@@ -16,7 +17,14 @@ export interface AiProvider {
 export type AiProviderSettings = Pick<
     AiProvider,
     "baseUrl" | "model" | "timeoutSeconds" | "enabled" | "protocol"
-> & { apiKey?: string };
+> & { apiKey?: string; models?: string[] };
+
+export interface AiModelOption {
+    id: string;
+    label: string | null;
+    owner: string | null;
+    contextLength: number | null;
+}
 
 interface ModelAvailability {
     model: string;
@@ -35,6 +43,23 @@ export function saveAiProvider(name: string, settings: AiProviderSettings) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(settings),
     });
+}
+
+export function refreshAiModels(
+    configuration: Pick<
+        AiProviderSettings,
+        "baseUrl" | "protocol" | "timeoutSeconds" | "apiKey"
+    > & { savedProvider?: string },
+) {
+    return request<AiModelOption[]>(path + "/models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(configuration),
+    });
+}
+
+export function deleteAiProvider(name: string) {
+    return request(path + "/" + encodeURIComponent(name), { method: "DELETE" });
 }
 
 export function checkAiProvider(name: string) {

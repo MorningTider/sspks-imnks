@@ -32,6 +32,11 @@ function field(key: string) {
 }
 
 const description = field("description");
+const packageId = field("package");
+const displayName = field("displayname");
+const version = field("version");
+const arch = field("arch");
+const minimumDsm = field("os_min_ver");
 const chineseDescription = field("description_chs");
 const dependencies = field("install_dep_packages");
 const port = field("adminport");
@@ -42,6 +47,30 @@ const path = field("adminurl");
 <template>
     <fieldset class="package-fields">
         <legend>DSM 套件中心信息</legend>
+        <div class="launch-fields">
+            <label
+                >套件标识
+                <input v-model.trim="packageId" required maxlength="128"
+            /></label>
+            <label
+                >显示名称 <input v-model.trim="displayName" maxlength="128"
+            /></label>
+            <label
+                >SPK 版本
+                <input v-model.trim="version" required placeholder="例如 3.3.1"
+            /></label>
+            <label
+                >架构
+                <input
+                    v-model.trim="arch"
+                    required
+                    placeholder="例如 geminilake"
+            /></label>
+            <label
+                >最低 DSM 版本
+                <input v-model.trim="minimumDsm" placeholder="例如 7.4-90080"
+            /></label>
+        </div>
         <label>
             简体中文简介
             <input v-model="chineseDescription" maxlength="2048" />

@@ -3,9 +3,10 @@
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.ai.mapper.AiProviderMapper">
     <sql id="configuration">
-        SELECT p.*, COALESCE(x.protocol, 'OPENAI_COMPATIBLE') AS protocol
+        SELECT p.*, COALESCE(x.protocol, 'OPENAI_COMPATIBLE') AS protocol, m.model_ids
         FROM spk_ai_providers p
         LEFT JOIN spk_ai_provider_protocols x ON x.provider_name = p.name
+        LEFT JOIN spk_ai_provider_models m ON m.provider_name = p.name
     </sql>
     <select id="findProvider" resultType="com.morningtider.spk.ai.entity.AiProviderDo">
         <include refid="configuration"/>
@@ -20,4 +21,17 @@
         VALUES (#{name}, #{protocol})
         ON CONFLICT (provider_name) DO UPDATE SET protocol = excluded.protocol
     </insert>
+    <insert id="saveModels">
+        INSERT INTO spk_ai_provider_models (provider_name, model_ids)
+        VALUES (#{name}, #{modelIds})
+        ON CONFLICT (provider_name) DO UPDATE SET model_ids = excluded.model_ids
+    </insert>
+    <update id="removePolicyReferences">
+        UPDATE spk_ai_recipe_policies
+        SET provider_order = (SELECT json_group_array(value) FROM json_each(provider_order) WHERE value != #{name})
+        WHERE EXISTS (SELECT 1 FROM json_each(provider_order) WHERE value = #{name})
+    </update>
+    <delete id="clearEmptyPolicies">
+        DELETE FROM spk_ai_recipe_policies WHERE provider_order = '[]'
+    </delete>
 </mapper>

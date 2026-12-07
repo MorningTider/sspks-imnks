@@ -58,6 +58,21 @@ public final class UpstreamWorkflowPorts {
             case FETCH_ARCHIVE -> archive(kind,
                 List.of(new Port("url", ValueType.STRING),
                     new Port("sha256", ValueType.STRING)));
+            case FETCH_SPK -> spkSource(kind,
+                List.of(new Port("url", ValueType.STRING),
+                    new Port("sha256", ValueType.STRING)));
+            case DISCOVER_SPK -> new Contract(kind,
+                List.of(new Port("url", ValueType.STRING),
+                    new Port("suffix", ValueType.STRING)),
+                List.of(new Port("url", ValueType.STRING)));
+            case CATALOG_SPK -> spkSource(kind,
+                List.of(new Port("sourceId", ValueType.STRING),
+                    new Port("sourceUrl", ValueType.STRING),
+                    new Port("packageId", ValueType.STRING),
+                    new Port("unique", ValueType.STRING),
+                    new Port("arch", ValueType.STRING),
+                    new Port("firmware", ValueType.STRING)));
+            case USE_SPK -> spkSource(kind, List.of());
             case READ_SOURCE_VALUE -> new Contract(kind,
                 sourceInputs(new Port("format", ValueType.STRING),
                     new Port("selector", ValueType.STRING)),
@@ -122,5 +137,14 @@ public final class UpstreamWorkflowPorts {
         return new Contract(kind,
             inputs,
             List.of(new Port("archive", ValueType.ARCHIVE)));
+    }
+
+    private static Contract spkSource(Kind kind, List<Port> inputs) {
+        return new Contract(kind,
+            inputs,
+            List.of(new Port("artifactId", ValueType.STRING),
+                new Port("packageId", ValueType.STRING),
+                new Port("version", ValueType.STRING),
+                new Port("sha256", ValueType.STRING)));
     }
 }

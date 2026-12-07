@@ -46,6 +46,12 @@ export function getAdminArtifact(id: string) {
     return request<AdminArtifact>(path + "/" + encodeURIComponent(id));
 }
 
+export function uploadSpk(file: File) {
+    const body = new FormData();
+    body.append("file", file);
+    return request<AdminArtifact>(path, { method: "POST", body });
+}
+
 export function getAdminPackageVersions(packageId: string) {
     const query = new URLSearchParams({ packageId });
     return request<AdminArtifact[]>(path + "/versions?" + query);

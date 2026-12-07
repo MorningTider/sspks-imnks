@@ -98,9 +98,7 @@ public final class UpstreamWorkflowGraph {
             .stream()
             .filter(step -> step.kind() == Kind.DETECT)
             .count();
-        if (detections > 1 ||
-            (detections == 0 &&
-                nodes.stream().anyMatch(step -> !step.kind().generic()))) {
+        if (detections > 1) {
             throw invalid();
         }
         return resolve(nodes).stream().map(Binding::step).toList();
@@ -143,9 +141,7 @@ public final class UpstreamWorkflowGraph {
                 .toList();
             String draft = sameProduct
                 .stream()
-                .filter(node ->
-                        node.step().kind() == Kind.BUILD_SPK ||
-                        node.step().kind() == Kind.IMPORT_SPK)
+                .filter(node -> node.step().kind().providesDraft())
                 .map(node -> node.step().id())
                 .findFirst()
                 .orElse(null);
@@ -156,6 +152,7 @@ public final class UpstreamWorkflowGraph {
                 case DETECT -> before.isEmpty() && step.input() == null;
                 case
                     SCRIPT,
+                    DISCOVER_SPK,
                     RESOLVE_RELEASE,
                     RELEASE_ARCHIVE,
                     FETCH_ARCHIVE,
@@ -171,7 +168,12 @@ public final class UpstreamWorkflowGraph {
                     HTTP,
                     NOTIFY -> step.input() == null;
                 case MERGE -> step.input() == null && step.after().size() >= 2;
-                case DOWNLOAD_SPK, BUILD_SPK -> step.input() == null &&
+                case
+                    USE_SPK,
+                    FETCH_SPK,
+                    CATALOG_SPK,
+                    BUILD_SPK -> step.input() == null;
+                case DOWNLOAD_SPK -> step.input() == null &&
                     predecessors
                         .stream()
                         .anyMatch(node -> node.step().kind() == Kind.DETECT);
@@ -202,6 +204,7 @@ public final class UpstreamWorkflowGraph {
         return switch (step.kind()) {
             case
                 DETECT,
+                DISCOVER_SPK,
                 SCRIPT,
                 RESOLVE_RELEASE,
                 RELEASE_ARCHIVE,
@@ -218,7 +221,12 @@ public final class UpstreamWorkflowGraph {
                 GATE,
                 HTTP,
                 NOTIFY -> null;
-            case DOWNLOAD_SPK, BUILD_SPK -> step.id();
+            case
+                DOWNLOAD_SPK,
+                USE_SPK,
+                FETCH_SPK,
+                CATALOG_SPK,
+                BUILD_SPK -> step.id();
             default -> {
                 List<String> candidates = predecessors
                     .stream()

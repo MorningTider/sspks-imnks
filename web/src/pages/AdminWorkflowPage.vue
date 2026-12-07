@@ -12,11 +12,15 @@ import WorkflowDecisionFields from "../components/WorkflowDecisionFields.vue";
 import WorkflowGraph from "../components/WorkflowGraph.vue";
 import WorkflowNodeLibrary from "../components/WorkflowNodeLibrary.vue";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
+import AiDraftDialog from "../components/AiDraftDialog.vue";
+import BuildTaskPanel from "../components/BuildTaskPanel.vue";
 import WorkflowScriptFields from "../components/WorkflowScriptFields.vue";
 import WorkflowScriptFiles from "../components/WorkflowScriptFiles.vue";
 import WorkflowScriptValues from "../components/WorkflowScriptValues.vue";
 import WorkflowPortBindings from "../components/WorkflowPortBindings.vue";
 import WorkflowWebhookDialog from "../components/WorkflowWebhookDialog.vue";
+import WorkflowCatalogFields from "../components/WorkflowCatalogFields.vue";
+import WorkflowSpkInput from "../components/WorkflowSpkInput.vue";
 import {
     deleteBuildProject,
     getBuildProgress,
@@ -64,7 +68,6 @@ const props = defineProps<{
     initialEntryId?: string;
 }>();
 const emit = defineEmits<{
-    openRecipe: [projectId: string];
     openProject: [projectId: string];
     openArtifact: [artifactId: string];
     openBuild: [task: BuildTask];
@@ -126,6 +129,30 @@ const nodeTypes: Record<
         name: "下载发行附件",
         input: "固定版本的 SPK 附件",
         output: "暂存的 SPK 文件",
+        color: "teal",
+    },
+    USE_SPK: {
+        name: "上传或选择 SPK",
+        input: "本地上传或已入库的安装包",
+        output: "固定的 SPK 版本与摘要",
+        color: "blue",
+    },
+    DISCOVER_SPK: {
+        name: "官网下载页",
+        input: "HTML 页面地址与附件文件名后缀",
+        output: "页面中唯一匹配的 SPK 下载链接",
+        color: "blue",
+    },
+    FETCH_SPK: {
+        name: "下载直链 SPK",
+        input: "允许访问的 HTTPS 地址与预期 SHA-256",
+        output: "已检查摘要的 SPK 草稿",
+        color: "teal",
+    },
+    CATALOG_SPK: {
+        name: "第三方套件源",
+        input: "已配置套件源、套件标识与 DSM 目标",
+        output: "来源目录中最新匹配的 SPK 草稿",
         color: "teal",
     },
     BUILD_SPK: {
@@ -231,6 +258,17 @@ const projectId = ref("");
 const approvedRevisions = ref<PipelineRevision[]>([]);
 const nodePorts = ref<WorkflowNodePorts[]>([]);
 const configuration = ref<WorkflowConfiguration>();
+const aiCanvasOpen = ref(false);
+
+function applyCanvas(configurationDraft: WorkflowConfiguration) {
+    const current = configuration.value;
+    configuration.value = {
+        ...configurationDraft,
+        revision: current?.revision ?? null,
+    };
+    selectNode(configurationDraft.steps[0]?.id ?? "");
+    notice.value = "AI 草稿已应用到画布，请预览后保存。";
+}
 const stored = ref("");
 const selectedId = ref("");
 const triggerSelected = ref(false);
@@ -248,6 +286,7 @@ const entryRoots = computed(() =>
 );
 const childRun = ref<WorkflowRun>();
 const genericKinds = new Set<WorkflowKind>([
+    "DISCOVER_SPK",
     "SCRIPT",
     "RESOLVE_RELEASE",
     "RELEASE_ARCHIVE",
@@ -265,6 +304,7 @@ const genericKinds = new Set<WorkflowKind>([
     "HTTP",
     "NOTIFY",
 ]);
+const repositoryKinds = new Set<WorkflowKind>(["DETECT", "DOWNLOAD_SPK"]);
 const nodeGroups: Record<WorkflowKind, string> = {
     DETECT: "source",
     RESOLVE_RELEASE: "source",
@@ -284,6 +324,10 @@ const nodeGroups: Record<WorkflowKind, string> = {
     CALL: "control",
     GATE: "control",
     DOWNLOAD_SPK: "spk",
+    DISCOVER_SPK: "source",
+    USE_SPK: "source",
+    FETCH_SPK: "source",
+    CATALOG_SPK: "source",
     BUILD_SPK: "spk",
     VERIFY_SPK: "spk",
     IMPORT_SPK: "spk",
@@ -307,6 +351,8 @@ const sourcePortLabels = {
     python: "CPython ABI",
     sourceMode: "无匹配 wheel 时",
     sourceArchive: "已准备源码（可选）",
+    url: "SPK 下载地址",
+    sha256: "预期 SHA-256",
 };
 const sourceFormatChoices = {
     format: [
@@ -315,6 +361,7 @@ const sourceFormatChoices = {
         { label: "TOML（点分键）", value: "TOML" },
     ],
 };
+const websitePortLabels = { url: "官网下载页地址", suffix: "附件文件名后缀" };
 const pythonPortChoices = {
     platform: [
         { label: "Linux x86_64", value: "linux-x86_64" },
@@ -348,7 +395,22 @@ const templateDraft = ref<
     }
 >();
 const templatePortsDialog = ref(false);
-const templateKind = ref<"release" | "build" | "matrix" | "empty" | "">("");
+const artifactTemplates = {
+    uploaded: "USE_SPK",
+    direct: "FETCH_SPK",
+    catalog: "CATALOG_SPK",
+} as const;
+const templateKind = ref<
+    | keyof typeof artifactTemplates
+    | "website"
+    | "release"
+    | "build"
+    | "matrix"
+    | "empty"
+    | ""
+>("");
+const recipeOpen = ref(false);
+const recipeNode = ref<WorkflowStep>();
 const busy = ref(false);
 const loadingProjects = ref(true);
 const error = ref("");
@@ -401,8 +463,17 @@ function inputsFor(step: WorkflowStep): WorkflowValuePort[] {
             revision?.stages?.flatMap((stage) =>
                 stage.dependencyInput ? [stage.dependencyInput] : [],
             ) ?? [];
+        const sourceInputs: WorkflowValuePort[] = independent.value
+            ? []
+            : [
+                  {
+                      name: "sourceArchive",
+                      type: "SOURCE_ARCHIVE",
+                      optional: true,
+                  },
+              ];
         return [
-            { name: "sourceArchive", type: "SOURCE_ARCHIVE", optional: true },
+            ...sourceInputs,
             ...[...new Set(names)].map((name): WorkflowValuePort => ({
                 name,
                 type: "ARCHIVE",
@@ -417,17 +488,14 @@ const fixedInputs = computed(() =>
     selectedStep.value ? inputsFor(selectedStep.value) : [],
 );
 const addable = computed(() =>
-    independent.value
-        ? [...genericKinds]
-        : (Object.keys(nodeTypes) as WorkflowKind[]).filter(
-              (kind) =>
-                  (kind !== "DETECT" ||
-                      !visibleSteps.value.some(
-                          (step) => step.kind === "DETECT",
-                      )) &&
-                  (kind !== "DOWNLOAD_SPK" ||
-                      selectedProject.value?.source === "RELEASE"),
-          ),
+    (Object.keys(nodeTypes) as WorkflowKind[]).filter(
+        (kind) =>
+            (!independent.value || !repositoryKinds.has(kind)) &&
+            (kind !== "DETECT" ||
+                !visibleSteps.value.some((step) => step.kind === "DETECT")) &&
+            (kind !== "DOWNLOAD_SPK" ||
+                selectedProject.value?.source === "RELEASE"),
+    ),
 );
 const libraryItems = computed(() => [
     ...addable.value.map((kind) => ({
@@ -1077,13 +1145,52 @@ function applyTemplate() {
         selectedId.value = "";
         return;
     }
-    const detect = newNode("DETECT", []);
+    if (
+        templateKind.value === "uploaded" ||
+        templateKind.value === "direct" ||
+        templateKind.value === "catalog" ||
+        templateKind.value === "website"
+    ) {
+        const website =
+            templateKind.value === "website"
+                ? newNode("DISCOVER_SPK", [])
+                : null;
+        const sourceType =
+            templateKind.value === "website"
+                ? "FETCH_SPK"
+                : artifactTemplates[templateKind.value];
+        const source = newNode(sourceType, website ? [website] : []);
+        if (website) {
+            source.values = {
+                inputs: [
+                    {
+                        name: "url",
+                        type: "STRING",
+                        binding: { stepId: website.id, output: "url" },
+                    },
+                ],
+                outputs: [],
+            };
+        }
+        const verify = newNode("VERIFY_SPK", [source]);
+        const approval = newNode("APPROVAL", [verify]);
+        configuration.value.steps = [
+            ...(website ? [website] : []),
+            source,
+            verify,
+            approval,
+            newNode("PUBLISH", [approval]),
+        ];
+        selectNode(website?.id ?? source.id);
+        return;
+    }
+    const detect = independent.value ? null : newNode("DETECT", []);
     const release = templateKind.value === "release";
     const targets =
         templateKind.value === "matrix" ? ["x86_64", "armv8"] : [null];
     const steps = targets.flatMap((target) => {
         const produce = newNode(release ? "DOWNLOAD_SPK" : "BUILD_SPK", [
-            detect,
+            ...(detect ? [detect] : []),
         ]);
         const verify = newNode("VERIFY_SPK", [produce]);
         if (target) {
@@ -1103,8 +1210,8 @@ function applyTemplate() {
             ? [produce, verify, draft, approval, publish]
             : [produce, verify, approval, publish];
     });
-    configuration.value.steps = [detect, ...steps];
-    selectedId.value = detect.id;
+    configuration.value.steps = detect ? [detect, ...steps] : steps;
+    selectNode(configuration.value.steps[0].id);
 }
 
 function stepStatus(index: number) {
@@ -1361,7 +1468,24 @@ function showRun(run: WorkflowRun) {
 }
 
 function openRecipe() {
-    emit("openRecipe", projectId.value);
+    recipeNode.value = selectedStep.value;
+    recipeOpen.value = true;
+}
+
+function useApprovedRecipe(revision: PipelineRevision) {
+    const node = recipeNode.value;
+    const steps = configuration.value?.steps ?? [];
+    const target = steps.find((step) => step.id === node?.id);
+    if (target?.kind !== "BUILD_SPK") return;
+    approvedRevisions.value = [
+        revision,
+        ...approvedRevisions.value.filter((item) => item.id !== revision.id),
+    ];
+    target.value = revision.id;
+    selectNode(target.id);
+    changeBuildRecipe();
+    recipeOpen.value = false;
+    notice.value = "构建修订已应用到节点，请保存流水线。";
 }
 
 function openProjectSettings() {
@@ -1440,6 +1564,22 @@ watch(projectId, (id, _, onCleanup) => {
 </script>
 
 <template>
+    <AiDraftDialog
+        v-model="aiCanvasOpen"
+        mode="workflow"
+        :project-id="projectId"
+        @workflow="applyCanvas"
+    />
+    <AdminFormDialog v-model="recipeOpen" title="构建与 SPK 配置" wide>
+        <BuildTaskPanel
+            v-if="recipeNode"
+            mode="submit"
+            embedded
+            :initial-project-id="projectId"
+            :initial-revision-id="recipeNode.value"
+            @revision-approved="useApprovedRecipe"
+        />
+    </AdminFormDialog>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <section v-if="!projectId" class="card">
         <div class="section-head">
@@ -1574,6 +1714,14 @@ watch(projectId, (id, _, onCleanup) => {
             <button
                 type="button"
                 class="secondary"
+                :disabled="busy"
+                @click="aiCanvasOpen = true"
+            >
+                AI 生成流水线
+            </button>
+            <button
+                type="button"
+                class="secondary"
                 @click="addEntry"
                 :disabled="busy || (configuration.entries?.length ?? 0) >= 24"
             >
@@ -1587,6 +1735,10 @@ watch(projectId, (id, _, onCleanup) => {
                 >
                     <option value="" disabled>选择流水线模板</option>
                     <option value="empty">空白画布</option>
+                    <option value="uploaded">上传或选择 SPK</option>
+                    <option value="direct">HTTPS 直链 SPK</option>
+                    <option value="website">官网下载页 SPK</option>
+                    <option value="catalog">第三方套件源</option>
                     <option
                         v-if="!independent"
                         value="release"
@@ -1594,8 +1746,8 @@ watch(projectId, (id, _, onCleanup) => {
                     >
                         下载现成 SPK
                     </option>
-                    <option v-if="!independent" value="build">
-                        从源码构建
+                    <option value="build">
+                        {{ independent ? "从归档或脚本构建" : "从源码构建" }}
                     </option>
                     <option v-if="!independent" value="matrix">
                         双架构构建
@@ -1985,6 +2137,10 @@ watch(projectId, (id, _, onCleanup) => {
                             ![
                                 'DETECT',
                                 'DOWNLOAD_SPK',
+                                'DISCOVER_SPK',
+                                'USE_SPK',
+                                'FETCH_SPK',
+                                'CATALOG_SPK',
                                 'BUILD_SPK',
                                 'SCRIPT',
                                 'IF',
@@ -2017,16 +2173,22 @@ watch(projectId, (id, _, onCleanup) => {
                         <dd>{{ nodeTypes[selectedStep.kind].output }}</dd>
                     </dl>
                     <WorkflowPortBindings
-                        v-if="fixedInputs.length"
+                        v-if="
+                            fixedInputs.length &&
+                            selectedStep.kind !== 'CATALOG_SPK'
+                        "
                         :key="selectedStep.id"
                         v-model="selectedStep.values"
                         :inputs="fixedInputs"
                         :sources="portSources"
                         :hints="
-                            sourceFileKinds.has(selectedStep.kind) ||
-                            selectedStep.kind === 'BUILD_SPK'
-                                ? sourcePortLabels
-                                : undefined
+                            selectedStep.kind === 'DISCOVER_SPK'
+                                ? websitePortLabels
+                                : sourceFileKinds.has(selectedStep.kind) ||
+                                    selectedStep.kind === 'BUILD_SPK' ||
+                                    selectedStep.kind === 'FETCH_SPK'
+                                  ? sourcePortLabels
+                                  : undefined
                         "
                         :choices="
                             selectedStep.kind === 'PREPARE_UV'
@@ -2110,6 +2272,32 @@ watch(projectId, (id, _, onCleanup) => {
                                 编辑构建步骤
                             </button>
                         </template>
+                    </template>
+                    <WorkflowSpkInput
+                        v-else-if="selectedStep.kind === 'USE_SPK'"
+                        :key="selectedStep.id"
+                        v-model="selectedStep.value"
+                    />
+                    <template
+                        v-else-if="
+                            selectedStep.kind === 'FETCH_SPK' ||
+                            selectedStep.kind === 'CATALOG_SPK'
+                        "
+                    >
+                        <WorkflowCatalogFields
+                            v-if="selectedStep.kind === 'CATALOG_SPK'"
+                            :key="selectedStep.id"
+                            v-model="selectedStep.values"
+                        />
+                        <label class="schedule-switch">
+                            <input
+                                v-model="selectedStep.value"
+                                type="checkbox"
+                                true-value="CONFIRMED"
+                                false-value=""
+                            />
+                            已确认该来源套件可再分发
+                        </label>
                     </template>
                     <template
                         v-else-if="
@@ -2238,6 +2426,10 @@ watch(projectId, (id, _, onCleanup) => {
                     <p v-else-if="selectedStep.kind === 'IMPORT_SPK'">
                         入库时关联发行版、Git 提交和附件 SHA-256。
                     </p>
+                    <p v-else-if="selectedStep.kind === 'DISCOVER_SPK'">
+                        解析页面里的普通下载链接。把输出 URL 绑定到「下载直链
+                        SPK」节点，摘要由发行方清单或已核准的值提供。
+                    </p>
                     <p v-else>审批通过后将此安装包发布到套件目录。</p>
                     <button
                         type="button"
@@ -2275,6 +2467,8 @@ watch(projectId, (id, _, onCleanup) => {
                 <WorkflowScriptFields
                     v-model="templateDraft.script"
                     :disabled="libraryBusy"
+                    :project-id="projectId"
+                    :context="{ nodeName: templateDraft.name }"
                 />
                 <button
                     type="button"
@@ -2327,7 +2521,18 @@ watch(projectId, (id, _, onCleanup) => {
                 class="node-template-form"
                 @submit.prevent="applyScript"
             >
-                <WorkflowScriptFields v-model="scriptDraft" />
+                <WorkflowScriptFields
+                    v-model="scriptDraft"
+                    :project-id="projectId"
+                    :context="{
+                        nodeName: selectedStep?.name,
+                        inputs: selectedStep?.values?.inputs.map(
+                            ({ name, type }) => ({ name, type }),
+                        ),
+                        outputs: selectedStep?.values?.outputs,
+                        files: selectedStep?.files,
+                    }"
+                />
                 <div class="workflow-actions">
                     <button type="submit">应用到节点</button>
                 </div>

@@ -42,7 +42,7 @@
         WHERE t.state = 'QUEUED'
           <if test="!scriptTasks">AND NOT EXISTS (SELECT 1 FROM spk_build_scripts s WHERE s.task_id = t.id)</if>
           <if test="!scriptFileTransfers">
-              AND t.source != 'WORKSPACE'
+              AND (t.source != 'WORKSPACE' OR t.pipeline_revision_id IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM spk_build_script_io io WHERE io.task_id = t.id)
           </if>
           <if test="!scriptValueTransfers">
@@ -61,6 +61,9 @@
                   SELECT 1 FROM spk_build_task_archives a
                   WHERE a.task_id = t.id AND a.input_name = 'sourceArchive'
               )
+          </if>
+          <if test="pipelineSchemaVersion &lt; 12">
+              AND (t.source != 'WORKSPACE' OR t.pipeline_revision_id IS NULL)
           </if>
           <if test="pipelineSchemaVersion &lt; 6">AND r.package_icon IS NULL</if>
           <if test="!composePipeline">AND COALESCE(r.template, '') != 'compose'</if>

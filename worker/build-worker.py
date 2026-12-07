@@ -57,7 +57,7 @@ TEST_PIPELINE_SCHEMA_VERSION = 7
 DEPENDENCY_ARCHIVE_SCHEMA_VERSION = 8
 NODE_SCRIPT_SCHEMA_VERSION = 9
 PAYLOAD_ICON_SCHEMA_VERSION = 10
-SOURCE_ARCHIVE_SCHEMA_VERSION = 11
+WORKSPACE_PIPELINE_CAPABILITY = 12
 NODE_TEMPLATES = {"npm", "pnpm"}
 NODE_SCRIPT = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,63}")
 TEST_STEP_EXECUTOR = "test-shell"
@@ -1021,9 +1021,13 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         if name in os.environ
     )
     if task.get("source") == "WORKSPACE":
-        if script is None or pipeline is not None or task["repository"] or commit != "0" * 40:
+        if (task["repository"] or commit != "0" * 40 or source_archive is not None
+                or (script is None and (pipeline is None or pipeline.get("schemaVersion", 1) < STEP_PIPELINE_SCHEMA_VERSION))
+                or (script is not None and pipeline is not None)):
             raise ValueError("Invalid independent workspace task")
         environment["SPK_WORKER_EMPTY_SOURCE"] = "1"
+        if pipeline is not None:
+            environment["SPK_WORKER_WORKSPACE_PIPELINE"] = "1"
     elif source_archive is not None:
         if access is not None:
             raise ValueError("A prepared public archive cannot replace an authenticated checkout")
@@ -1357,7 +1361,7 @@ def worker_schema_version():
         return 0
     if importlib.util.find_spec("PIL") is None:
         return PIPELINE_SCHEMA_VERSION
-    return SOURCE_ARCHIVE_SCHEMA_VERSION
+    return WORKSPACE_PIPELINE_CAPABILITY
 
 
 def main():

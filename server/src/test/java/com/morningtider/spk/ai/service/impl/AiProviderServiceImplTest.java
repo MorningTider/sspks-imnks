@@ -30,6 +30,35 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 class AiProviderServiceImplTest {
 
+    @Test
+    void refreshesAnthropicDraftModelsAcrossPagesWithoutSavingAProvider() {
+        List<HttpRequest> requests = new ArrayList<>();
+        AiProviderServiceImpl service = provider("https://api.anthropic.com/v1",
+            null,
+            AnthropicMessages.PROTOCOL,
+            requests,
+            List.of("""
+                {"data":[{"id":"model-a","display_name":"Model A"}],"has_more":true,"last_id":"model-a"}
+                """,
+                """
+                {"data":[{"id":"model-b","display_name":"Model B"}],"has_more":false}
+                """));
+        assertEquals(List.of("model-a", "model-b"),
+            service
+                .models(null,
+                    "https://api.anthropic.com/v1",
+                    AnthropicMessages.PROTOCOL,
+                    10,
+                    "temporary-fixture-key")
+                .stream()
+                .map(model -> model.id())
+                .toList());
+        assertEquals("limit=100&after_id=model-a",
+            requests.get(1).uri().getRawQuery());
+        assertEquals("Bearer temporary-fixture-key",
+            requests.get(0).headers().firstValue("Authorization").orElseThrow());
+    }
+
     @ParameterizedTest
     @CsvSource({
         "200, '{\"data\":[{\"id\":\"fixture-model\"}]}', true",

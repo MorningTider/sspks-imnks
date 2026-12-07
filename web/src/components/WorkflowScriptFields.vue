@@ -6,7 +6,11 @@ const ScriptCodeEditor = defineAsyncComponent(
     () => import("./ScriptCodeEditor.vue"),
 );
 
-defineProps<{ disabled?: boolean }>();
+defineProps<{
+    disabled?: boolean;
+    projectId?: string;
+    context?: Record<string, unknown>;
+}>();
 const script = defineModel<WorkflowScript>({ required: true });
 
 function changeRuntime(event: Event) {
@@ -59,6 +63,8 @@ function changeRuntime(event: Event) {
                 script.runtime === 'npm' ? 'package.json 脚本名' : '脚本内容'
             "
             :disabled="disabled"
+            :ai-project-id="projectId"
+            :ai-context="{ workDirectory: script.workDirectory, ...context }"
         />
     </div>
 </template>

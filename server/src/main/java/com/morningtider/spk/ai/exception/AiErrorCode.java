@@ -67,7 +67,22 @@ public enum AiErrorCode implements ServiceCode {
         "项目当日 AI 估算费用已达到上限"),
     AI_RECIPE_FEE_UNAVAILABLE("0050021",
         HttpStatus.TOO_MANY_REQUESTS,
-        "当前模型费率或当日调用用量无法核算，项目已暂停模型调用");
+        "当前模型费率或当日调用用量无法核算，项目已暂停模型调用"),
+    AI_DRAFT_INPUT("0050022",
+        HttpStatus.BAD_REQUEST,
+        "请检查 AI 生成请求和模型选择"),
+    AI_DRAFT_INVALID("0050023",
+        HttpStatus.BAD_GATEWAY,
+        "AI 未返回有效的配置或脚本"),
+    AI_MCP_INVALID("0050024",
+        HttpStatus.BAD_REQUEST,
+        "请检查 MCP 地址、凭证和已授权工具"),
+    AI_MCP_UNAVAILABLE("0050025",
+        HttpStatus.BAD_GATEWAY,
+        "MCP 返回无效响应、请求被拒绝或超时"),
+    AI_SKILL_INVALID("0050026",
+        HttpStatus.BAD_REQUEST,
+        "请检查 Skill 名称和说明内容");
 
     private final String code;
     private final HttpStatus status;

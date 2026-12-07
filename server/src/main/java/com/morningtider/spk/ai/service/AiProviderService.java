@@ -1,6 +1,9 @@
 package com.morningtider.spk.ai.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
+import com.morningtider.spk.ai.dto.AiModelOption;
 import com.morningtider.spk.ai.dto.AiProviderDto;
 import com.morningtider.spk.ai.dto.AiProviderSettingsDto;
 import com.morningtider.spk.ai.dto.AiRecipePolicyDto;
@@ -83,6 +86,22 @@ public interface AiProviderService {
      * @return 按名称排列的服务摘要
      */
     List<AiProviderDto> list();
+
+    /** 使用草稿配置读取模型列表，保存的密钥仅用于原服务地址和协议。 */
+    List<AiModelOption> models(String savedProvider,
+        String baseUrl,
+        String protocol,
+        Integer timeoutSeconds,
+        String apiKey);
+
+    /** 删除服务及项目对服务的引用，保留历史调用记录。 */
+    void delete(String name);
+
+    /** 按已选模型调用生成接口，并记入项目调用记录及预算。 */
+    JsonNode chatDraft(String project,
+        String provider,
+        String model,
+        ObjectNode payload);
 
     /**
      * 保存服务设置，可替换现有凭证。

@@ -26,4 +26,7 @@ public class AiProviderDo {
 
     @TableField(exist = false)
     private String protocol;
+
+    @TableField(exist = false)
+    private String modelIds;
 }
