@@ -32,6 +32,55 @@ def write_entry(archive, name, content, mode=0o644):
     archive.addfile(entry, io.BytesIO(content))
 
 
+class SourceTransportTest(unittest.TestCase):
+    def test_public_fetch_retries_a_stalled_transfer_under_the_same_deadline(self):
+        command = ["git", "fetch", "https://example.test/org/repo", "a" * 40]
+        log = Path("fetch-source.log")
+        stalled = subprocess.CalledProcessError(128, command, output=b"Operation too slow.")
+        with patch.object(worker, "run_build_command", side_effect=[stalled, None]) as run, patch.object(
+                worker.time, "monotonic", side_effect=[100, 101, 114, 115]):
+            worker.fetch_public_git(command, {}, 3, log)
+
+        self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], [89, 75])
+        self.assertEqual([call.args[0] for call in run.call_args_list], [command, command])
+
+    def test_public_fetch_does_not_retry_a_missing_repository(self):
+        command = ["git", "fetch"]
+        missing = subprocess.CalledProcessError(128, command, output=b"repository not found")
+        with patch.object(worker, "run_build_command", side_effect=missing) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                worker.fetch_public_git(command, {}, 3, Path("fetch-source.log"))
+        self.assertEqual(run.call_count, 1)
+
+    def test_worker_stops_before_retrying_a_revoked_lease(self):
+        command = ["git", "fetch"]
+        cancelled = threading.Event()
+
+        def revoke(*args, **kwargs):
+            cancelled.set()
+            raise subprocess.CalledProcessError(128, command, output=b"curl 56 Read failure")
+
+        state = worker.BUILD_CANCELLED.set(cancelled)
+        try:
+            with patch.object(worker, "run_build_command", side_effect=revoke) as run:
+                with self.assertRaises(worker.BuildLeaseRevoked):
+                    worker.fetch_public_git(command, {}, 3, Path("fetch-source.log"))
+                self.assertEqual(run.call_count, 1)
+        finally:
+            worker.BUILD_CANCELLED.reset(state)
+
+    def test_command_error_only_reports_output_from_the_current_attempt(self):
+        command = [sys.executable, "-c", "import sys; print('repository not found'); sys.exit(128)"]
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as lock:
+            log = Path(directory) / "fetch-source.log"
+            log.write_bytes(b"Operation too slow.\n")
+            with patch.object(worker.sys, "stdout", SimpleNamespace(buffer=io.BytesIO())):
+                with self.assertRaises(subprocess.CalledProcessError) as caught:
+                    worker.run_build_command(command, os.environ, lock.fileno(), log, timeout=10)
+            self.assertEqual(caught.exception.output, b"repository not found\n")
+            self.assertEqual(log.read_bytes(), b"Operation too slow.\nrepository not found\n")
+
+
 class NodeBuildScriptTest(unittest.TestCase):
     def test_node_executors_forward_a_script_name_only_when_configured(self):
         for template in ("npm", "pnpm"):

@@ -64,6 +64,14 @@ MAX_ICON_EDGE = 2048
 PACKAGE_ICONS = (("PACKAGE_ICON.PNG", 64), ("PACKAGE_ICON_256.PNG", 256))
 MAX_STEPS = 12
 STEP_KEY = re.compile(r"[a-z][a-z0-9-]{0,31}")
+SOURCE_FETCH_TIMEOUT = 90
+SOURCE_FETCH_ATTEMPTS = 3
+GIT_TRANSIENT_ERROR = re.compile(
+    rb"operation too slow|curl (?:18|28|52|55|56)\b|"
+    rb"connection (?:timed out|reset by peer)|"
+    rb"(?:http(?: error)?|the requested url returned error:) (?:502|503|504)\b",
+    re.IGNORECASE,
+)
 BUILD_CANCELLED = ContextVar("build_cancelled", default=None)
 BUILD_TRANSCRIPT = ContextVar("build_transcript", default=None)
 
@@ -133,6 +141,7 @@ def run_build_command(command, environment, lock_fd, log_path, timeout=None):
     tail_limit = BUILD_LOG_LIMIT - len(marker)
     truncated = False
     output = bytearray(log_path.read_bytes() if log_path.is_file() else b"")
+    current_output_bytes = 0
     require_active_attempt()
     deadline = None if timeout is None else time.monotonic() + timeout
     with subprocess.Popen(command, env=environment, pass_fds=(lock_fd,), start_new_session=True,
@@ -153,6 +162,7 @@ def run_build_command(command, environment, lock_fd, log_path, timeout=None):
                 sys.stdout.buffer.flush()
                 record_build_output(chunk)
                 output.extend(chunk)
+                current_output_bytes += len(chunk)
                 if len(output) > tail_limit:
                     del output[:-tail_limit]
                     truncated = True
@@ -163,7 +173,8 @@ def run_build_command(command, environment, lock_fd, log_path, timeout=None):
             raise
     log_path.write_bytes((marker if truncated else b"") + output)
     if exit_code != 0:
-        raise subprocess.CalledProcessError(exit_code, command)
+        current_output = output[max(0, len(output) - current_output_bytes):]
+        raise subprocess.CalledProcessError(exit_code, command, output=bytes(current_output))
 
 
 def stage_log_report(workspace, phase_trace):
@@ -741,6 +752,23 @@ def fetch_script_input(password, task_id, lease, name):
     return payload
 
 
+def fetch_public_git(command, environment, lock_fd, log_path):
+    """Retry interrupted public HTTPS transfers within one source-stage deadline."""
+    deadline = time.monotonic() + SOURCE_FETCH_TIMEOUT
+    for attempt in range(SOURCE_FETCH_ATTEMPTS):
+        try:
+            run_build_command(command, environment, lock_fd, log_path, timeout=deadline - time.monotonic())
+            return
+        except subprocess.CalledProcessError as error:
+            if (attempt + 1 == SOURCE_FETCH_ATTEMPTS or time.monotonic() >= deadline
+                    or not GIT_TRANSIENT_ERROR.search(error.output or b"")):
+                raise
+            require_active_attempt()
+            message = f"Git HTTPS transfer was interrupted. Retrying ({attempt + 2}/{SOURCE_FETCH_ATTEMPTS}).\n"
+            print(message.rstrip(), flush=True)
+            record_build_output(message.encode())
+
+
 def fetch_pinned_source(task, workspace, environment, lock_fd, access):
     """Populate the private checkout at the commit pinned by the platform."""
     repository = task["repository"]
@@ -796,14 +824,19 @@ def fetch_pinned_source(task, workspace, environment, lock_fd, access):
         "-c", f"protocol.{protocol}.allow=always",
         "fetch", "--no-tags", "--depth=1", remote, commit,
     ]
-    if access is None and not proxy:
-        run_build_command(fetch_command, fetch_environment, lock_fd, workspace / "fetch-source.log", timeout=90)
+    if access is None and not proxy and protocol == "https":
+        fetch_command[1:1] = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=12"]
+        fetch_environment["LC_ALL"] = "C"
+        fetch_public_git(fetch_command, fetch_environment, lock_fd, workspace / "fetch-source.log")
+    elif access is None and not proxy:
+        run_build_command(fetch_command, fetch_environment, lock_fd, workspace / "fetch-source.log",
+                          timeout=SOURCE_FETCH_TIMEOUT)
     else:
         # Authenticated remotes and proxies may return credential-bearing error text.
         with subprocess.Popen(fetch_command, env=fetch_environment, start_new_session=True,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as fetch:
             try:
-                exit_code = wait_for_build_process(fetch, timeout=90)
+                exit_code = wait_for_build_process(fetch, timeout=SOURCE_FETCH_TIMEOUT)
             except BaseException:
                 stop_build_process(fetch)
                 raise
