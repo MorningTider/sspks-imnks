@@ -1040,8 +1040,15 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                     failure instanceof ServiceException serviceError
                         ? serviceError.getMessage()
                         : "节点执行失败，请检查服务日志。";
+                boolean resume =
+                    ready.step().kind() == Kind.RELEASE_ARCHIVE &&
+                    slot.attempts() < 3 &&
+                    failure instanceof UpstreamException upstreamFailure &&
+                    UpstreamErrorCode.UPSTREAM_ASSET_TRANSFER_INTERRUPTED.getCode().equals(upstreamFailure.getErrorCode());
                 nodes.put(id,
-                    slot.result("FAILED", null, slot.buildId(), message));
+                    resume
+                        ? slot.retryTransfer(message)
+                        : slot.result("FAILED", null, slot.buildId(), message));
                 if (failure instanceof ServiceException serviceError &&
                     UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY.getCode().equals(serviceError.getErrorCode()) &&
                     ready.source() != null &&
@@ -1355,6 +1362,24 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 null,
                 null,
                 children);
+        }
+
+        Slot retryTransfer(String message) {
+            Slot pending = result("PENDING",
+                null,
+                null,
+                message + "，30 秒后自动重试。");
+            return new Slot(pending.state(),
+                null,
+                null,
+                pending.message(),
+                attempts,
+                System.currentTimeMillis() + Duration.ofSeconds(30).toMillis(),
+                null,
+                pending.log(),
+                null,
+                null,
+                null);
         }
 
         Slot result(String status,

@@ -177,7 +177,10 @@ public enum UpstreamErrorCode implements ServiceCode {
         "项目仍有活动任务，或被其他流水线引用，请先处理这些任务或引用"),
     WORKFLOW_STAGING_DELETE_FAILED("0030057",
         HttpStatus.INTERNAL_SERVER_ERROR,
-        "暂存附件清理失败，记录已保留，可以重试");
+        "暂存附件清理失败，记录已保留，可以重试"),
+    UPSTREAM_ASSET_TRANSFER_INTERRUPTED("0030058",
+        HttpStatus.GATEWAY_TIMEOUT,
+        "发行附件传输中断或超时");
 
     private final String code;
     private final HttpStatus status;

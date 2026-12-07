@@ -16,7 +16,10 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Queue;
 import java.util.Random;
@@ -24,6 +27,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * 验证 GitHub 附件在网络抖动后的重试和暂存内容。
@@ -142,7 +146,7 @@ class GithubAssetDownloaderTest {
         byte[] content = largeContent();
         RangeDownloader downloader = new RangeDownloader(content, true, false);
         Path target = directory.resolve("ranged-asset");
-        downloader.download(largeAsset(), target);
+        downloader.download(largeAsset(content), target);
 
         assertArrayEquals(content, Files.readAllBytes(target));
         assertTrue(downloader.requested.contains("bytes=4096-" + (LARGE_SIZE / 6 - 1)));
@@ -154,7 +158,7 @@ class GithubAssetDownloaderTest {
         byte[] content = largeContent();
         RangeDownloader downloader = new RangeDownloader(content, false, false);
         Path target = directory.resolve("full-asset");
-        downloader.download(largeAsset(), target);
+        downloader.download(largeAsset(content), target);
 
         assertArrayEquals(content, Files.readAllBytes(target));
         assertEquals(Set.of("bytes=0-0", "full"), downloader.requested);
@@ -162,12 +166,34 @@ class GithubAssetDownloaderTest {
 
     @Test
     void rejectsARangeWithTheWrongOffset() throws IOException {
-        RangeDownloader downloader = new RangeDownloader(largeContent(),
-            true,
-            true);
+        byte[] content = largeContent();
+        RangeDownloader downloader = new RangeDownloader(content, true, true);
         Path target = directory.resolve("mismatched-asset");
         assertThrows(UpstreamException.class, () ->
-            downloader.download(largeAsset(), target));
+            downloader.download(largeAsset(content), target));
+    }
+
+    @Test
+    void preservesFinishedRangesAndResumesPartialBytesInAnotherDownload() throws Exception {
+        byte[] content = largeContent();
+        UpstreamAssetDto asset = largeAsset(content);
+        Path storage = directory.resolve("artifacts");
+        Path target = directory.resolve("retry");
+        RangeDownloader first = new RangeDownloader(content, true, false);
+        first.blockFirstPart = true;
+        ReflectionTestUtils.setField(first, "storage", storage.toString());
+        assertThrows(SocketTimeoutException.class, () ->
+            first.download(asset, target));
+
+        RangeDownloader retry = new RangeDownloader(content, true, false);
+        ReflectionTestUtils.setField(retry, "storage", storage.toString());
+        retry.download(asset, target);
+        assertArrayEquals(content, Files.readAllBytes(target));
+        assertEquals(Set.of("bytes=0-0", "bytes=4096-" + (LARGE_SIZE / 6 - 1)),
+            retry.requested);
+        assertTrue(Files.notExists(storage
+                    .resolve("release-transfer")
+                    .resolve(asset.digest().substring(7) + "-" + asset.size())));
     }
 
     @Test
@@ -217,10 +243,16 @@ class GithubAssetDownloaderTest {
             API_URL);
     }
 
-    private UpstreamAssetDto largeAsset() {
+    private UpstreamAssetDto largeAsset(byte[] content) {
+        String digest;
+        try {
+            digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
+        } catch (NoSuchAlgorithmException exception) {
+            throw new AssertionError(exception);
+        }
         return new UpstreamAssetDto("a.tar.gz",
             LARGE_SIZE,
-            "sha256:" + "a".repeat(64),
+            "sha256:" + digest,
             URL);
     }
 
@@ -289,6 +321,7 @@ class GithubAssetDownloaderTest {
         private final boolean supportsRanges;
         private final boolean wrongOffset;
         private final Set<String> requested = ConcurrentHashMap.newKeySet();
+        private boolean blockFirstPart;
 
         private RangeDownloader(byte[] content,
             boolean supportsRanges,
@@ -342,6 +375,14 @@ class GithubAssetDownloaderTest {
 
                 @Override
                 public InputStream getInputStream() {
+                    if (blockFirstPart && start > 0 && end == LARGE_SIZE / 6) {
+                        return new InputStream() {
+                            @Override
+                            public int read() throws IOException {
+                                throw new SocketTimeoutException();
+                            }
+                        };
+                    }
                     if (supportsRanges && start == 0 && end > 1) {
                         return new InputStream() {
                             private boolean interrupted;

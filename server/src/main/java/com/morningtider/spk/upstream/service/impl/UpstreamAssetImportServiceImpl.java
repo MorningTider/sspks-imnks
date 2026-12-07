@@ -19,9 +19,12 @@ import com.morningtider.spk.upstream.mapper.UpstreamImportMapper;
 import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import jakarta.annotation.Resource;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -348,6 +351,11 @@ public class UpstreamAssetImportServiceImpl
     public void download(UpstreamAssetDto asset, Path target) {
         try {
             downloader.download(asset, target);
+        } catch (SocketTimeoutException
+            | SocketException
+            | EOFException exception) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_TRANSFER_INTERRUPTED,
+                exception);
         } catch (IOException | IllegalArgumentException exception) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE,
                 exception);
