@@ -19,4 +19,5 @@ public record BuildPipelineDo(String id,
     String packageIcon,
     String packageInfoSource) {
     public static final String UPLOADED_ICON_PREFIX = "base64:";
+    public static final String PAYLOAD_ICON_PREFIX = "payload:";
 }

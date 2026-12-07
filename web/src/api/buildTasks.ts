@@ -111,6 +111,7 @@ export interface RecipePolicy {
 
 export interface PipelineDraft {
     packageStep: string;
+    payloadIconPath?: string | null;
     packageInfo: string;
     serviceScript: string;
     preUpgrade?: string | null;
@@ -138,6 +139,7 @@ export type RecipeConfiguration = Pick<
     | "workDirectory"
     | "artifactPath"
     | "packageStep"
+    | "payloadIconPath"
     | "stages"
 >;
 

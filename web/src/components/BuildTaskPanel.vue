@@ -65,6 +65,7 @@ const failureStages: Record<string, string> = {
     "prepare-workspace": "准备空白工作区",
     "check-image": "检查构建镜像",
     "prepare-icon": "准备 SPK 图标",
+    "render-icon": "从构建产物生成 SPK 图标",
     "build-spk": "执行构建",
     "assemble-spk": "组装 SPK",
     "validate-spk": "静态校验 SPK",
@@ -739,6 +740,7 @@ function copyRevision() {
     const stages = editableSteps(item);
     draft.value = {
         packageInfo: item.packageInfoSource ?? item.packageInfo,
+        payloadIconPath: item.payloadIconPath,
         serviceScript: item.serviceScript,
         preUpgrade: item.preUpgrade,
         postUpgrade: item.postUpgrade,
@@ -771,6 +773,7 @@ function copyBuildSteps(configuration: RecipeConfiguration) {
     draft.value.stages = stages;
     draft.value.packageStep =
         configuration.packageStep ?? stages[stages.length - 1].stepKey;
+    draft.value.payloadIconPath = configuration.payloadIconPath;
     error.value = "";
     notice.value = "已带入构建步骤。核对项目路径和脚本参数后保存新修订。";
 }
@@ -1420,7 +1423,11 @@ watch(
             </details>
             <details open>
                 <summary>套件 INFO 与启停脚本</summary>
-                <p>
+                <p v-if="revision.payloadIconPath">
+                    套件图标来自打包产物
+                    <code>{{ revision.payloadIconPath }}</code>
+                </p>
+                <p v-else>
                     套件图标 ·
                     {{
                         revision.packageIconSource === "UPLOAD"
@@ -1799,6 +1806,14 @@ watch(
                                 {{ step.name || executorLabels[step.executor] }}
                             </option>
                         </select>
+                    </label>
+                    <label>
+                        打包产物中的图标（可选）
+                        <input
+                            v-model.trim="draft.payloadIconPath"
+                            maxlength="512"
+                            placeholder="相对打包产物目录，例如 public/logo.png"
+                        />
                     </label>
                     <p v-if="packageSource?.executor === 'compose'">
                         项目需允许容器运行。产物路径填写 Compose 文件，INFO 声明

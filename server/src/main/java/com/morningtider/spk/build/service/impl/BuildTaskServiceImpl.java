@@ -789,7 +789,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         if (failureStage != null &&
             (file != null ||
-                !failureStage.matches("fetch-source|prepare-workspace|prepare-icon|custom-stage-(?:[1-9]|1[0-2])|check-image|build-spk|assemble-spk|validate-spk|read-recipe-digest|upload-spk|report-script"))) {
+                !failureStage.matches("fetch-source|prepare-workspace|prepare-icon|custom-stage-(?:[1-9]|1[0-2])|check-image|build-spk|render-icon|assemble-spk|validate-spk|read-recipe-digest|upload-spk|report-script"))) {
             throw new BuildException(BuildErrorCode.BUILD_FAILURE_STAGE_INVALID);
         }
         if ((actualImageId != null &&
@@ -1003,6 +1003,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         phases.addAll(List.of("build-spk",
                 "check-image",
+                "render-icon",
                 "assemble-spk",
                 "validate-spk",
                 "read-recipe-digest",

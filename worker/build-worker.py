@@ -55,6 +55,7 @@ PIPELINE_SCHEMA_VERSION = 5
 TEST_PIPELINE_SCHEMA_VERSION = 7
 DEPENDENCY_ARCHIVE_SCHEMA_VERSION = 8
 NODE_SCRIPT_SCHEMA_VERSION = 9
+PAYLOAD_ICON_SCHEMA_VERSION = 10
 NODE_TEMPLATES = {"npm", "pnpm"}
 NODE_SCRIPT = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,63}")
 TEST_STEP_EXECUTOR = "test-shell"
@@ -234,8 +235,6 @@ def read_source_icon(workspace, commit, path, environment):
 
 def write_package_icons(icon, workspace, commit, environment, metadata):
     """Produce both DSM icon sizes from an approved upload or a fixed Git blob."""
-    from PIL import Image, ImageOps
-
     if icon.startswith("base64:"):
         encoded = icon.removeprefix("base64:")
         if len(encoded) > (MAX_ICON_BYTES + 2) // 3 * 4:
@@ -243,6 +242,26 @@ def write_package_icons(icon, workspace, commit, environment, metadata):
         image_bytes = base64.b64decode(encoded, validate=True)
     else:
         image_bytes = read_source_icon(workspace, commit, icon, environment)
+    write_package_icon_variants(image_bytes, metadata)
+
+
+def write_payload_icons(payload, icon_path, metadata):
+    """Render a completed build output into both DSM icon sizes."""
+    relative = Path(icon_path)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError("The package icon path leaves the build output")
+    root = payload.resolve()
+    source = (root / relative).resolve(strict=True)
+    if not source.is_relative_to(root) or not source.is_file():
+        raise ValueError("The package icon must be a file inside the build output")
+    with source.open("rb") as stream:
+        write_package_icon_variants(stream.read(MAX_ICON_BYTES + 1), metadata)
+
+
+def write_package_icon_variants(image_bytes, metadata):
+    """Render validated PNG or JPEG bytes at the sizes required by DSM."""
+    from PIL import Image, ImageOps
+
     if not 0 < len(image_bytes) <= MAX_ICON_BYTES:
         raise ValueError("The icon exceeds 256 KiB or is empty")
     try:
@@ -854,15 +873,19 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         executors = {stage.get("executor", "shell") for stage in stages}
         step_pipeline = schema_version in (
             STEP_PIPELINE_SCHEMA_VERSION, PIPELINE_SCHEMA_VERSION, TEST_PIPELINE_SCHEMA_VERSION,
-            DEPENDENCY_ARCHIVE_SCHEMA_VERSION, NODE_SCRIPT_SCHEMA_VERSION,
+            DEPENDENCY_ARCHIVE_SCHEMA_VERSION, NODE_SCRIPT_SCHEMA_VERSION, PAYLOAD_ICON_SCHEMA_VERSION,
         )
+        payload_icon = package_icon is not None and package_icon.startswith("payload:")
+        if payload_icon != (schema_version == PAYLOAD_ICON_SCHEMA_VERSION):
+            raise ValueError("Icons from build outputs require pipeline schema version 10")
         has_dependencies = any(step.get("dependencyArchiveSha256") for step in stages)
         if (has_dependencies and schema_version < DEPENDENCY_ARCHIVE_SCHEMA_VERSION
                 or schema_version == DEPENDENCY_ARCHIVE_SCHEMA_VERSION and not has_dependencies):
             raise ValueError("Fixed dependency archives require pipeline schema version 8 or later")
         has_node_script = any(step.get("executor") in NODE_TEMPLATES and step.get("command") for step in stages)
-        if has_node_script != (schema_version == NODE_SCRIPT_SCHEMA_VERSION):
-            raise ValueError("Custom package.json script names require pipeline schema version 9")
+        if (has_node_script and schema_version < NODE_SCRIPT_SCHEMA_VERSION
+                or schema_version == NODE_SCRIPT_SCHEMA_VERSION and not has_node_script):
+            raise ValueError("Custom package.json script names require pipeline schema version 9 or later")
         has_tests = TEST_STEP_EXECUTOR in executors
         if (has_tests and schema_version < TEST_PIPELINE_SCHEMA_VERSION
                 or schema_version == TEST_PIPELINE_SCHEMA_VERSION and not has_tests):
@@ -888,7 +911,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             if count != 1:
                 raise ValueError("The approved INFO must define exactly one version")
         (metadata / "INFO").write_text(info, encoding="utf-8")
-        if package_icon:
+        if package_icon and not payload_icon:
             log_stage("prepare-icon")
             write_package_icons(package_icon, workspace, commit, environment, metadata)
         service = scripts / "start-stop-status"
@@ -912,6 +935,9 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
                 lock_fd, log_stage, deadline,
             )
             shutil.copyfile(evidence, workspace / "image-evidence")
+            if payload_icon:
+                log_stage("render-icon")
+                write_payload_icons(payload, package_icon.removeprefix("payload:"), metadata)
             log_stage("assemble-spk")
             assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd)
             return artifact, None
@@ -1134,7 +1160,7 @@ def worker_schema_version():
         return 0
     if importlib.util.find_spec("PIL") is None:
         return PIPELINE_SCHEMA_VERSION
-    return NODE_SCRIPT_SCHEMA_VERSION
+    return PAYLOAD_ICON_SCHEMA_VERSION
 
 
 def main():

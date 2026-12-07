@@ -21,12 +21,14 @@ public record BuildPipelineDto(String id,
     Integer schemaVersion,
     List<BuildPipelineStageDto> stages,
     String packageIconSource,
+    String payloadIconPath,
     String packageInfoSource) {
     public static final int STEP_SCHEMA_VERSION = 4;
     public static final int COMPOSE_INPUT_SCHEMA_VERSION = 5;
     public static final int TEST_STEP_SCHEMA_VERSION = 7;
     public static final int DEPENDENCY_ARCHIVE_SCHEMA_VERSION = 8;
     public static final int NODE_SCRIPT_SCHEMA_VERSION = 9;
+    public static final int PAYLOAD_ICON_SCHEMA_VERSION = 10;
     public static final int MAX_STEPS = 12;
 
     /**
@@ -38,6 +40,16 @@ public record BuildPipelineDto(String id,
      */
     public static BuildPipelineDto from(BuildPipelineDo revision,
         List<BuildPipelineStageDto> stages) {
+        String iconSource = revision.packageIcon();
+        String payloadIconPath = null;
+        if (iconSource != null &&
+            iconSource.startsWith(BuildPipelineDo.PAYLOAD_ICON_PREFIX)) {
+            payloadIconPath = iconSource.substring(BuildPipelineDo.PAYLOAD_ICON_PREFIX.length());
+            iconSource = "PAYLOAD";
+        } else if (iconSource != null &&
+            iconSource.startsWith(BuildPipelineDo.UPLOADED_ICON_PREFIX)) {
+            iconSource = "UPLOAD";
+        }
         return new BuildPipelineDto(revision.id(),
             revision.projectId(),
             revision.template(),
@@ -52,13 +64,8 @@ public record BuildPipelineDto(String id,
             revision.packageStep(),
             revision.schemaVersion(),
             stages,
-            revision.packageIcon() == null
-                ? null
-                : revision
-                        .packageIcon()
-                        .startsWith(BuildPipelineDo.UPLOADED_ICON_PREFIX)
-                  ? "UPLOAD"
-                  : revision.packageIcon(),
+            iconSource,
+            payloadIconPath,
             revision.packageInfoSource());
     }
 }

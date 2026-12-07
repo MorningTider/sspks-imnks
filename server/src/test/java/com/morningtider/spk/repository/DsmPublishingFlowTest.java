@@ -3775,6 +3775,68 @@ class DsmPublishingFlowTest {
             null,
             null,
             null);
+        stepsPipeline.put("payloadIconPath", "../logo.png");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(stepsPipeline.toString())).andExpect(status().isBadRequest());
+        stepsPipeline.put("payloadIconPath", "public/logo.png");
+        MvcResult iconRevision = mvc
+            .perform(authenticatedPost(path, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(stepsPipeline.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.schemaVersion").value(10))
+            .andExpect(jsonPath("$.data.packageIconSource").value("PAYLOAD"))
+            .andExpect(jsonPath("$.data.payloadIconPath").value("public/logo.png"))
+            .andReturn();
+        String iconPipelineId = JsonPath.read(iconRevision.getResponse().getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(path + "/" + iconPipelineId + "/approve",
+                session,
+                token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.payloadIconPath").value("public/logo.png"));
+        mvc.perform(authenticatedPost("/api/admin/builds", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(task
+                        .replace(revision, iconPipelineId)
+                        .replace("1.0-2", "1.0-11"))).andExpect(status().isOk());
+        assertNull(buildTaskService.claim(true,
+                true,
+                9,
+                true,
+                true,
+                true,
+                true,
+                WorkerLease.LOCAL_ACCOUNT));
+        BuildClaimDto iconClaim = buildTaskService.claim(true,
+            true,
+            10,
+            true,
+            true,
+            true,
+            true,
+            WorkerLease.LOCAL_ACCOUNT);
+        assertNotNull(iconClaim);
+        assertEquals(iconPipelineId, iconClaim.pipeline().id());
+        assertEquals("payload:public/logo.png", iconClaim.packageIcon());
+        buildTaskService.finish(iconClaim.task().id(),
+            iconClaim.leaseId(),
+            null,
+            "render-icon",
+            List.of("claimed:0",
+                "fetch-source:1",
+                "custom-stage-1:2",
+                "custom-stage-2:3",
+                "custom-stage-3:4",
+                "render-icon:5",
+                "attempt-end:6"),
+            null,
+            null,
+            null,
+            null,
+            null);
+        stepsPipeline.remove("payloadIconPath");
         first.put("executor", "shell");
         first.put("command", "mkdir -p prepared");
         first.remove("dependencyArchiveSha256");

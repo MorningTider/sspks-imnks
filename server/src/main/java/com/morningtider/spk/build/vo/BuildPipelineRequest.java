@@ -14,5 +14,6 @@ public record BuildPipelineRequest(String template,
     String preUpgrade,
     String postUpgrade,
     String packageStep,
+    String payloadIconPath,
     Integer schemaVersion,
     List<BuildPipelineStageVo> stages) {}

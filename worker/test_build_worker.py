@@ -409,6 +409,40 @@ class BuildTranscriptTest(unittest.TestCase):
 
 
 class ManagedSpkValidationTest(unittest.TestCase):
+    def test_payload_icon_cannot_escape_the_packaging_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = root / "payload"
+            payload.mkdir()
+            outside = root / "outside.png"
+            outside.write_bytes(b"outside")
+            (payload / "link.png").symlink_to(outside)
+            for path in ("../outside.png", str(outside), "link.png"):
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, "build output"):
+                    worker.write_payload_icons(payload, path, root)
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow is required to render package icons")
+    def test_payload_icon_is_rendered_at_both_dsm_sizes(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            payload = root / "payload"
+            (payload / "public").mkdir(parents=True)
+            metadata = root / "metadata"
+            metadata.mkdir()
+            icon_path = payload / "public" / "logo.png"
+            Image.new("RGB", (512, 256), (98, 50, 210)).save(icon_path)
+            worker.write_payload_icons(payload, "public/logo.png", metadata)
+            for name, side in worker.PACKAGE_ICONS:
+                with Image.open(metadata / name) as icon:
+                    self.assertEqual(icon.size, (side, side))
+                    self.assertEqual(icon.getpixel((side // 2, side // 2)), (98, 50, 210, 255))
+                    self.assertEqual(icon.getpixel((0, 0))[3], 0)
+            icon_path.write_bytes(bytes(worker.MAX_ICON_BYTES + 1))
+            with self.assertRaisesRegex(ValueError, "exceeds 256 KiB"):
+                worker.write_payload_icons(payload, "public/logo.png", metadata)
+
     def test_service_and_configured_upgrade_script_must_match_the_revision(self):
         application = io.BytesIO()
         with tarfile.open(fileobj=application, mode="w:gz") as archive:

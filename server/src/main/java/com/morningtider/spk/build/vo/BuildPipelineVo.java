@@ -21,6 +21,7 @@ public record BuildPipelineVo(String id,
     Integer schemaVersion,
     List<BuildPipelineStageVo> stages,
     String packageIconSource,
+    String payloadIconPath,
     String packageInfoSource) {
     /**
      * 转换流水线修订。
@@ -58,6 +59,7 @@ public record BuildPipelineVo(String id,
                         stage.dependencyInput()))
                 .toList(),
             revision.packageIconSource(),
+            revision.payloadIconPath(),
             revision.packageInfoSource());
     }
 }

@@ -83,10 +83,22 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         if (packageStep == null) {
             validateLegacyStages(stages);
         }
+        String payloadIcon = request.payloadIconPath();
+        if (payloadIcon != null && payloadIcon.isBlank()) {
+            payloadIcon = null;
+        }
+        if (payloadIcon != null &&
+            (packageStep == null ||
+                !validPath(payloadIcon) ||
+                !payloadIcon.matches("(?i).+[.](png|jpe?g)"))) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+        }
         int schemaVersion =
             packageStep == null
                 ? legacySchemaVersion(stages)
-                : stepSchemaVersion(stages);
+                : payloadIcon != null
+                  ? BuildPipelineDto.PAYLOAD_ICON_SCHEMA_VERSION
+                  : stepSchemaVersion(stages);
         String template =
             packageStep == null ? request.template() : packageStep.executor();
         String image =
@@ -141,7 +153,9 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             request.postUpgrade(),
             request.packageStep(),
             schemaVersion,
-            packageIcon(project),
+            payloadIcon == null
+                ? packageIcon(project)
+                : BuildPipelineDo.PAYLOAD_ICON_PREFIX + payloadIcon,
             request.packageInfo());
         if (mapper.insertRevision(revision) != 1) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);

@@ -11,6 +11,7 @@ public record BuildRecipeConfigurationVo(String template,
     String workDirectory,
     String artifactPath,
     String packageStep,
+    String payloadIconPath,
     List<BuildPipelineStageVo> stages) {
     /**
      * 提取可复用的构建配置。
@@ -25,6 +26,7 @@ public record BuildRecipeConfigurationVo(String template,
             pipeline.workDirectory(),
             pipeline.artifactPath(),
             pipeline.packageStep(),
+            pipeline.payloadIconPath(),
             pipeline.stages());
     }
 }
