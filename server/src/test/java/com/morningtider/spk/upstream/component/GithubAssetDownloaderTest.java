@@ -19,6 +19,9 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Queue;
+import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -29,6 +32,7 @@ class GithubAssetDownloaderTest {
 
     private static final String URL =
         "https://github.com/example/project/releases/download/v1/a.tar.gz";
+    private static final int LARGE_SIZE = 32 * 1024 * 1024 + 3;
 
     @TempDir
     private Path directory;
@@ -74,6 +78,39 @@ class GithubAssetDownloaderTest {
     }
 
     @Test
+    void combinesRangesAndResumesAnInterruptedRange() throws Exception {
+        byte[] content = largeContent();
+        RangeDownloader downloader = new RangeDownloader(content, true, false);
+        Path target = directory.resolve("ranged-asset");
+        downloader.download(largeAsset(), target);
+
+        assertArrayEquals(content, Files.readAllBytes(target));
+        assertTrue(downloader.requested.contains("bytes=4096-" + (LARGE_SIZE / 6 - 1)));
+        assertEquals(8, downloader.requested.size());
+    }
+
+    @Test
+    void usesAFullResponseWhenTheServerIgnoresTheProbe() throws Exception {
+        byte[] content = largeContent();
+        RangeDownloader downloader = new RangeDownloader(content, false, false);
+        Path target = directory.resolve("full-asset");
+        downloader.download(largeAsset(), target);
+
+        assertArrayEquals(content, Files.readAllBytes(target));
+        assertEquals(Set.of("bytes=0-0", "full"), downloader.requested);
+    }
+
+    @Test
+    void rejectsARangeWithTheWrongOffset() throws IOException {
+        RangeDownloader downloader = new RangeDownloader(largeContent(),
+            true,
+            true);
+        Path target = directory.resolve("mismatched-asset");
+        assertThrows(UpstreamException.class, () ->
+            downloader.download(largeAsset(), target));
+    }
+
+    @Test
     void streamsAnOfficialSourceArchiveWithoutContentLengthAndEnforcesTheLimit() throws Exception {
         byte[] bytes = "official fixed source archive".getBytes(StandardCharsets.UTF_8);
         String commit = "a".repeat(40);
@@ -111,6 +148,19 @@ class GithubAssetDownloaderTest {
         return new UpstreamAssetDto("a.tar.gz", size, null, URL);
     }
 
+    private UpstreamAssetDto largeAsset() {
+        return new UpstreamAssetDto("a.tar.gz",
+            LARGE_SIZE,
+            "sha256:" + "a".repeat(64),
+            URL);
+    }
+
+    private byte[] largeContent() {
+        byte[] content = new byte[LARGE_SIZE];
+        new Random(0).nextBytes(content);
+        return content;
+    }
+
     private GithubAssetDownloader downloader(List<HttpURLConnection> responses) {
         Queue<HttpURLConnection> pending = new ArrayDeque<>(responses);
         return new GithubAssetDownloader() {
@@ -121,7 +171,7 @@ class GithubAssetDownloaderTest {
         };
     }
 
-    private static final class AssetConnection extends HttpURLConnection {
+    private static class AssetConnection extends HttpURLConnection {
 
         private final long length;
         private final InputStream content;
@@ -162,5 +212,98 @@ class GithubAssetDownloaderTest {
 
         @Override
         public void connect() {}
+    }
+
+    private static final class RangeDownloader extends GithubAssetDownloader {
+
+        private final byte[] content;
+        private final boolean supportsRanges;
+        private final boolean wrongOffset;
+        private final Set<String> requested = ConcurrentHashMap.newKeySet();
+
+        private RangeDownloader(byte[] content,
+            boolean supportsRanges,
+            boolean wrongOffset) {
+            this.content = content;
+            this.supportsRanges = supportsRanges;
+            this.wrongOffset = wrongOffset;
+        }
+
+        @Override
+        protected HttpURLConnection openConnection(URI uri) throws IOException {
+            return new AssetConnection(-1, null) {
+                private int start;
+                private int end;
+
+                @Override
+                public int getResponseCode() {
+                    String range = getRequestProperty("Range");
+                    requested.add(range == null ? "full" : range);
+                    if (!supportsRanges || range == null) {
+                        start = 0;
+                        end = content.length;
+                        return 200;
+                    }
+                    String[] bounds = range
+                        .substring("bytes=".length())
+                        .split("-");
+                    start = Integer.parseInt(bounds[0]);
+                    end = Integer.parseInt(bounds[1]) + 1;
+                    return 206;
+                }
+
+                @Override
+                public String getHeaderField(String name) {
+                    if (!"Content-Range".equals(name)) {
+                        return null;
+                    }
+                    int first = wrongOffset && end > 1 ? start + 1 : start;
+                    return ("bytes " +
+                        first +
+                        "-" +
+                        (end - 1) +
+                        "/" +
+                        content.length);
+                }
+
+                @Override
+                public long getContentLengthLong() {
+                    return end - start;
+                }
+
+                @Override
+                public InputStream getInputStream() {
+                    if (supportsRanges && start == 0 && end > 1) {
+                        return new InputStream() {
+                            private boolean interrupted;
+
+                            @Override
+                            public int read(byte[] buffer,
+                                int offset,
+                                int length) throws IOException {
+                                if (interrupted) {
+                                    throw new SocketTimeoutException();
+                                }
+                                System.arraycopy(content,
+                                    0,
+                                    buffer,
+                                    offset,
+                                    4096);
+                                interrupted = true;
+                                return 4096;
+                            }
+
+                            @Override
+                            public int read() {
+                                throw new AssertionError();
+                            }
+                        };
+                    }
+                    return new ByteArrayInputStream(content,
+                        start,
+                        end - start);
+                }
+            };
+        }
     }
 }

@@ -10,10 +10,21 @@ import java.net.HttpURLConnection;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.springframework.stereotype.Component;
 
 /**
@@ -26,6 +37,8 @@ public class GithubAssetDownloader {
         "release-assets.githubusercontent.com",
         "objects.githubusercontent.com");
     private static final long MAX_BYTES = 1024L * 1024 * 1024;
+    private static final long PARALLEL_MIN_BYTES = 32L * 1024 * 1024;
+    private static final int PARALLEL_PARTS = 6;
     private static final int MAX_ATTEMPTS = 3;
     private static final long DOWNLOAD_DEADLINE_NANOS = Duration.ofMinutes(10).toNanos();
 
@@ -42,6 +55,13 @@ public class GithubAssetDownloader {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
         }
         long started = System.nanoTime();
+        if (asset.size() >= PARALLEL_MIN_BYTES &&
+            asset.digest() != null &&
+            asset.digest().matches("sha256:[a-fA-F0-9]{64}") &&
+            supportsRanges(asset, started)) {
+            downloadRanges(asset, target, started);
+            return;
+        }
         for (int attempt = 1; ; attempt++) {
             try {
                 downloadAttempt(asset, target, started);
@@ -118,8 +138,135 @@ public class GithubAssetDownloader {
         }
     }
 
+    private boolean supportsRanges(UpstreamAssetDto asset,
+        long started) throws IOException {
+        ByteRange probe = new ByteRange(0, 1, asset.size());
+        try {
+            HttpURLConnection connection = openAssetResponse(asset,
+                probe.header());
+            try {
+                if (connection.getResponseCode() == 200) {
+                    return false;
+                }
+                verifyRange(connection, probe);
+                writeBody(connection,
+                    OutputStream.nullOutputStream(),
+                    probe.size(),
+                    started);
+                return true;
+            } finally {
+                connection.disconnect();
+            }
+        } catch (SocketTimeoutException | SocketException failure) {
+            return false;
+        }
+    }
+
+    private void downloadRanges(UpstreamAssetDto asset,
+        Path target,
+        long started) throws IOException {
+        try (FileChannel file = FileChannel.open(target,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE)) {
+            file.truncate(0);
+        }
+        List<Callable<Void>> downloads = new ArrayList<>(PARALLEL_PARTS);
+        for (int index = 0; index < PARALLEL_PARTS; index++) {
+            ByteRange range = new ByteRange((asset.size() * index) / PARALLEL_PARTS,
+                (asset.size() * (index + 1)) / PARALLEL_PARTS,
+                asset.size());
+            downloads.add(() -> {
+                downloadRange(asset, range, target, started);
+                return null;
+            });
+        }
+        try (ExecutorService executor = Executors.newFixedThreadPool(PARALLEL_PARTS)) {
+            long remaining =
+                DOWNLOAD_DEADLINE_NANOS - (System.nanoTime() - started);
+            for (Future<Void> result : executor.invokeAll(downloads,
+                remaining,
+                TimeUnit.NANOSECONDS)) {
+                if (result.isCancelled()) {
+                    throw new SocketTimeoutException("GitHub asset download deadline exceeded");
+                }
+                result.get();
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new IOException(exception);
+        } catch (ExecutionException exception) {
+            if (exception.getCause() instanceof IOException failure) {
+                throw failure;
+            }
+            if (exception.getCause() instanceof RuntimeException failure) {
+                throw failure;
+            }
+            throw new IOException(exception.getCause());
+        }
+    }
+
+    private void downloadRange(UpstreamAssetDto asset,
+        ByteRange range,
+        Path target,
+        long started) throws IOException {
+        try (FileChannel file = FileChannel.open(target,
+                StandardOpenOption.WRITE)) {
+            file.position(range.start());
+            for (int attempt = 1; ; attempt++) {
+                checkDeadline(started);
+                ByteRange remaining = new ByteRange(file.position(),
+                    range.end(),
+                    range.total());
+                try {
+                    HttpURLConnection connection = openAssetResponse(asset,
+                        remaining.header());
+                    try {
+                        verifyRange(connection, remaining);
+                        writeBody(connection,
+                            Channels.newOutputStream(file),
+                            remaining.size(),
+                            started);
+                        return;
+                    } finally {
+                        connection.disconnect();
+                    }
+                } catch (SocketTimeoutException | SocketException failure) {
+                    if (attempt == MAX_ATTEMPTS) {
+                        throw failure;
+                    }
+                    file.position(Math.min(file.position(), range.end() - 1));
+                }
+            }
+        }
+    }
+
+    private void verifyRange(HttpURLConnection connection,
+        ByteRange range) throws IOException {
+        if (connection.getResponseCode() != 206 ||
+            !range
+                .contentRange()
+                .equals(connection.getHeaderField("Content-Range"))) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
+        }
+    }
+
     // prettier-ignore
     private void downloadAttempt(UpstreamAssetDto asset, Path target, long started) throws IOException {
+        HttpURLConnection connection = openAssetResponse(asset, null);
+        try {
+            if (connection.getResponseCode() != 200) {
+                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
+            }
+            try (OutputStream output = Files.newOutputStream(target)) {
+                writeBody(connection, output, asset.size(), started);
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    // prettier-ignore
+    private HttpURLConnection openAssetResponse(UpstreamAssetDto asset, String range) throws IOException {
         URI uri = URI.create(asset.downloadUrl());
         for (int redirects = 0; redirects <= 4; redirects++) {
             if (!"https".equals(uri.getScheme()) || uri.getHost() == null || !HOSTS.contains(uri.getHost())
@@ -128,8 +275,13 @@ public class GithubAssetDownloader {
             }
             HttpURLConnection connection = openConnection(uri);
             connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(5000);
+            connection.setConnectTimeout(range == null ? 5000 : 12000);
             connection.setReadTimeout(15000);
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            if (range != null) {
+                connection.setRequestProperty("Range", range);
+            }
+            boolean returned = false;
             try {
                 int status = connection.getResponseCode();
                 if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
@@ -138,13 +290,12 @@ public class GithubAssetDownloader {
                     uri = uri.resolve(location);
                     continue;
                 }
-                if (status == 200) {
-                    writeBody(connection, target, asset.size(), started);
-                    return;
-                }
-                break;
+                returned = true;
+                return connection;
             } finally {
-                connection.disconnect();
+                if (!returned) {
+                    connection.disconnect();
+                }
             }
         }
         throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
@@ -159,22 +310,21 @@ public class GithubAssetDownloader {
 
     // prettier-ignore
     private void writeBody(HttpURLConnection connection
-            , Path target
+            , OutputStream output
             , long size
             , long started) throws IOException {
         long contentLength = connection.getContentLengthLong();
-        if (contentLength >= 0 && contentLength != size) {
+        if ((contentLength >= 0 && contentLength != size) ||
+            (connection.getContentEncoding() != null &&
+                !"identity".equalsIgnoreCase(connection.getContentEncoding()))) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
         }
-        try (InputStream input = connection.getInputStream();
-                OutputStream output = Files.newOutputStream(target)) {
+        try (InputStream input = connection.getInputStream()) {
             long written = 0;
             byte[] buffer = new byte[65536];
             int count;
             while ((count = input.read(buffer)) != -1) {
-                if (System.nanoTime() - started >= DOWNLOAD_DEADLINE_NANOS) {
-                    throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
-                }
+                checkDeadline(started);
                 written += count;
                 if (written > size) {
                     throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
@@ -184,6 +334,27 @@ public class GithubAssetDownloader {
             if (written != size) {
                 throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
             }
+        }
+    }
+
+    private void checkDeadline(long started) throws IOException {
+        if (Thread.currentThread().isInterrupted() ||
+            System.nanoTime() - started >= DOWNLOAD_DEADLINE_NANOS) {
+            throw new SocketTimeoutException("GitHub asset download deadline exceeded");
+        }
+    }
+
+    private record ByteRange(long start, long end, long total) {
+        long size() {
+            return end - start;
+        }
+
+        String header() {
+            return "bytes=" + start + "-" + (end - 1);
+        }
+
+        String contentRange() {
+            return "bytes " + start + "-" + (end - 1) + "/" + total;
         }
     }
 }
