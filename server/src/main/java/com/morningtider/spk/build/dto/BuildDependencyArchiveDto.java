@@ -22,4 +22,9 @@ public record BuildDependencyArchiveDto(String sha256,
      * 可用镜像的公开来源与认证状态。
      */
     public record Mirror(String origin, boolean authenticated) {}
+
+    /**
+     * 要匹配的普通归档文件条目及其内容摘要。
+     */
+    public record EntryDigest(String name, long size, String sha256) {}
 }

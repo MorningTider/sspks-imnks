@@ -2,6 +2,7 @@ package com.morningtider.spk.build.service.impl;
 
 import com.morningtider.spk.build.component.BuildDependencyMirrorClient;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
+import com.morningtider.spk.build.dto.BuildDependencyArchiveDto.EntryDigest;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto.Settings;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
@@ -23,6 +24,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
@@ -83,6 +85,63 @@ public class BuildDependencyArchiveServiceImpl
         } catch (IOException | UncheckedIOException error) {
             throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_STORAGE,
                 error);
+        }
+    }
+
+    @Override
+    public Optional<BuildDependencyArchiveDto> findMatching(Settings settings,
+        List<EntryDigest> entries) {
+        Path root = storage();
+        for (BuildDependencyArchiveDto archive : settings.archives()) {
+            if (!SHA256.matcher(archive.sha256()).matches() ||
+                archive.size() > maxUploadBytes) {
+                continue;
+            }
+            Path path = root.resolve(archive.sha256() + SUFFIX);
+            if (matches(path, archive, entries)) {
+                return Optional.of(archive);
+            }
+        }
+        return Optional.empty();
+    }
+
+    private boolean matches(Path path,
+        BuildDependencyArchiveDto archive,
+        List<EntryDigest> entries) {
+        MessageDigest digest = sha256();
+        try (DigestInputStream compressed = new DigestInputStream(Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS),
+                digest);
+            ArchiveInput expanded = new ArchiveInput(new GZIPInputStream(compressed));
+            TarArchiveInputStream tar = new TarArchiveInputStream(expanded)) {
+            for (EntryDigest expected : entries) {
+                expanded.limit(TAR_HEADER_LIMIT);
+                TarArchiveEntry entry = tar.getNextEntry();
+                if (entry == null ||
+                    !expected.name().equals(entry.getName()) ||
+                    entry.getSize() != expected.size() ||
+                    (entry.getLinkFlag() != 0 && entry.getLinkFlag() != '0') ||
+                    entry.isSparse()) {
+                    return false;
+                }
+                expanded.limit(entry.getSize());
+                MessageDigest entryDigest = sha256();
+                new DigestInputStream(tar, entryDigest).transferTo(OutputStream.nullOutputStream());
+                if (!expected
+                        .sha256()
+                        .equals(HexFormat.of().formatHex(entryDigest.digest()))) {
+                    return false;
+                }
+            }
+            expanded.limit(TAR_HEADER_LIMIT);
+            if (tar.getNextEntry() != null || Files.size(path) != archive.size()) {
+                return false;
+            }
+            compressed.transferTo(OutputStream.nullOutputStream());
+            return archive
+                .sha256()
+                .equals(HexFormat.of().formatHex(digest.digest()));
+        } catch (IOException | IllegalArgumentException invalid) {
+            return false;
         }
     }
 
@@ -181,12 +240,7 @@ public class BuildDependencyArchiveServiceImpl
     private String transfer(InputStream content,
         long size,
         Path file) throws IOException {
-        MessageDigest digest;
-        try {
-            digest = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException error) {
-            throw new IllegalStateException(error);
-        }
+        MessageDigest digest = sha256();
         DigestInputStream source = new DigestInputStream(content, digest);
         try (OutputStream target = Files.newOutputStream(file)) {
             byte[] buffer = new byte[64 * 1024];
@@ -206,6 +260,14 @@ public class BuildDependencyArchiveServiceImpl
             }
         }
         return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException(error);
+        }
     }
 
     private void validateArchive(Path file) {

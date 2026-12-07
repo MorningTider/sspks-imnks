@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
+import com.morningtider.spk.build.dto.BuildDependencyArchiveDto.EntryDigest;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.service.BuildDependencyArchiveService;
@@ -31,6 +32,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.zip.GZIPOutputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -45,6 +47,8 @@ import org.springframework.stereotype.Service;
 public class UpstreamAssetImportServiceImpl
     implements UpstreamAssetImportService
 {
+
+    private static final String RELEASE_MANIFEST = ".spk-release.json";
 
     @Resource
     private UpstreamProjectService projects;
@@ -204,6 +208,24 @@ public class UpstreamAssetImportServiceImpl
             throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_TOO_LARGE);
         }
         try {
+            String expectedDigest = asset.digest().toLowerCase(Locale.ROOT);
+            byte[] provenance = objectMapper.writeValueAsBytes(new ReleaseProvenance(candidate.ref(),
+                    candidate.commitSha(),
+                    asset.name(),
+                    asset.downloadUrl(),
+                    expectedDigest,
+                    asset.size()));
+            Optional<BuildDependencyArchiveDto> cached =
+                dependencyArchives.findMatching(settings,
+                    List.of(new EntryDigest(asset.name(),
+                            asset.size(),
+                            expectedDigest.substring(7)),
+                        new EntryDigest(RELEASE_MANIFEST,
+                            provenance.length,
+                            HexFormat.of().formatHex(sha256().digest(provenance)))));
+            if (cached.isPresent()) {
+                return cached.get();
+            }
             Path raw = Files.createTempFile("upstream-build-asset-", ".tmp");
             try {
                 if (Files.getFileStore(raw).getUsableSpace() / 3 < asset.size()) {
@@ -213,7 +235,7 @@ public class UpstreamAssetImportServiceImpl
                 Path archive = Files.createTempFile("upstream-build-archive-",
                     ".tar.gz");
                 try {
-                    archiveAsset(candidate, asset, raw, archive);
+                    archiveAsset(asset, raw, archive, provenance);
                     try (InputStream content = Files.newInputStream(archive)) {
                         return dependencyArchives.upload(content,
                             Files.size(archive),
@@ -275,10 +297,10 @@ public class UpstreamAssetImportServiceImpl
         }
     }
 
-    private void archiveAsset(UpstreamCandidateDto candidate,
-        UpstreamAssetDto asset,
+    private void archiveAsset(UpstreamAssetDto asset,
         Path raw,
-        Path archive) throws IOException {
+        Path archive,
+        byte[] provenance) throws IOException {
         if (Files.size(raw) != asset.size()) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
         }
@@ -295,13 +317,7 @@ public class UpstreamAssetImportServiceImpl
             if (!observed.equalsIgnoreCase(asset.digest())) {
                 throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
             }
-            byte[] provenance = objectMapper.writeValueAsBytes(new ReleaseProvenance(candidate.ref(),
-                    candidate.commitSha(),
-                    asset.name(),
-                    asset.downloadUrl(),
-                    observed,
-                    asset.size()));
-            output.putArchiveEntry(fileEntry(".spk-release.json", provenance.length));
+            output.putArchiveEntry(fileEntry(RELEASE_MANIFEST, provenance.length));
             output.write(provenance);
             output.closeArchiveEntry();
         }

@@ -1,8 +1,11 @@
 package com.morningtider.spk.build.service;
 
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
+import com.morningtider.spk.build.dto.BuildDependencyArchiveDto.EntryDigest;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto.Settings;
 import java.io.InputStream;
+import java.util.List;
+import java.util.Optional;
 
 /**
  * 管理供离线构建使用的依赖归档。
@@ -14,6 +17,16 @@ public interface BuildDependencyArchiveService {
      * @return 可用状态、上传限制及归档列表
      */
     public Settings list();
+
+    /**
+     * 在近期归档中查找依次包含指定文件的归档，复核条目与归档摘要。
+     *
+     * @param settings 已读取的归档状态及候选归档
+     * @param entries 预期条目，按归档内顺序排列
+     * @return 条目全部匹配且归档摘要一致的归档
+     */
+    public Optional<BuildDependencyArchiveDto> findMatching(Settings settings,
+        List<EntryDigest> entries);
 
     /**
      * 校验归档并保存到其内容摘要对应的位置。
