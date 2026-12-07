@@ -564,6 +564,7 @@ public class HttpsGitVersionLookup {
 
     private void configure(ProcessBuilder command,
         GitRepositoryAccessDto access) {
+        command.command().addAll(1, List.of("-c", "http.version=HTTP/1.1"));
         Map<String, String> environment = command.environment();
         environment.clear();
         environment.put("PATH", "/usr/bin:/bin");

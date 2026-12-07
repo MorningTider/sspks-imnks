@@ -790,6 +790,7 @@ def fetch_pinned_source(task, workspace, environment, lock_fd, access):
     require_active_attempt()
     fetch_command = [
         "git", "-C", str(workspace),
+        "-c", "http.version=HTTP/1.1",
         "-c", "http.followRedirects=false",
         "-c", "protocol.allow=never",
         "-c", f"protocol.{protocol}.allow=always",

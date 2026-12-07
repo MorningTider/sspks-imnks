@@ -7,6 +7,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,6 +26,8 @@ public class GithubAssetDownloader {
         "release-assets.githubusercontent.com",
         "objects.githubusercontent.com");
     private static final long MAX_BYTES = 1024L * 1024 * 1024;
+    private static final int MAX_ATTEMPTS = 3;
+    private static final long DOWNLOAD_DEADLINE_NANOS = Duration.ofMinutes(10).toNanos();
 
     /**
      * 跟随经逐跳校验的 HTTPS 重定向，把附件流式写入暂存文件。
@@ -37,14 +41,28 @@ public class GithubAssetDownloader {
         if (asset.size() <= 0 || asset.size() > MAX_BYTES) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
         }
-        URI uri = URI.create(asset.downloadUrl());
         long started = System.nanoTime();
+        for (int attempt = 1; ; attempt++) {
+            try {
+                downloadAttempt(asset, target, started);
+                return;
+            } catch (SocketTimeoutException | SocketException failure) {
+                if (attempt == MAX_ATTEMPTS || System.nanoTime() - started >= DOWNLOAD_DEADLINE_NANOS) {
+                    throw failure;
+                }
+            }
+        }
+    }
+
+    // prettier-ignore
+    private void downloadAttempt(UpstreamAssetDto asset, Path target, long started) throws IOException {
+        URI uri = URI.create(asset.downloadUrl());
         for (int redirects = 0; redirects <= 4; redirects++) {
             if (!"https".equals(uri.getScheme()) || uri.getHost() == null || !HOSTS.contains(uri.getHost())
                     || uri.getUserInfo() != null || (uri.getPort() != -1 && uri.getPort() != 443)) {
                 throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
             }
-            HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
+            HttpURLConnection connection = openConnection(uri);
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(5000);
             connection.setReadTimeout(15000);
@@ -68,6 +86,13 @@ public class GithubAssetDownloader {
         throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
     }
 
+    /**
+     * 打开当前已通过来源校验的 HTTPS 地址。
+     */
+    protected HttpURLConnection openConnection(URI uri) throws IOException {
+        return (HttpURLConnection) uri.toURL().openConnection();
+    }
+
     // prettier-ignore
     private void writeBody(HttpURLConnection connection
             , Path target
@@ -83,7 +108,7 @@ public class GithubAssetDownloader {
             byte[] buffer = new byte[65536];
             int count;
             while ((count = input.read(buffer)) != -1) {
-                if (System.nanoTime() - started > Duration.ofMinutes(10).toNanos()) {
+                if (System.nanoTime() - started >= DOWNLOAD_DEADLINE_NANOS) {
                     throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
                 }
                 written += count;
