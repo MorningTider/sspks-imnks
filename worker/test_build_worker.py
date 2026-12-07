@@ -33,16 +33,17 @@ def write_entry(archive, name, content, mode=0o644):
 
 
 class SourceTransportTest(unittest.TestCase):
-    def test_public_fetch_retries_a_stalled_transfer_under_the_same_deadline(self):
+    def test_public_fetch_retries_interrupted_transfers_under_the_same_deadline(self):
         command = ["git", "fetch", "https://example.test/org/repo", "a" * 40]
         log = Path("fetch-source.log")
         stalled = subprocess.CalledProcessError(128, command, output=b"Operation too slow.")
-        with patch.object(worker, "run_build_command", side_effect=[stalled, None]) as run, patch.object(
-                worker.time, "monotonic", side_effect=[100, 101, 114, 115]):
+        disconnected = subprocess.CalledProcessError(128, command, output=b"Empty reply from server")
+        with patch.object(worker, "run_build_command", side_effect=[stalled, disconnected, None]) as run, patch.object(
+                worker.time, "monotonic", side_effect=[100, 101, 114, 115, 130, 131]):
             worker.fetch_public_git(command, {}, 3, log)
 
-        self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], [89, 75])
-        self.assertEqual([call.args[0] for call in run.call_args_list], [command, command])
+        self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], [89, 75, 59])
+        self.assertEqual([call.args[0] for call in run.call_args_list], [command, command, command])
 
     def test_public_fetch_does_not_retry_a_missing_repository(self):
         command = ["git", "fetch"]

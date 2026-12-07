@@ -67,7 +67,7 @@ STEP_KEY = re.compile(r"[a-z][a-z0-9-]{0,31}")
 SOURCE_FETCH_TIMEOUT = 90
 SOURCE_FETCH_ATTEMPTS = 3
 GIT_TRANSIENT_ERROR = re.compile(
-    rb"operation too slow|curl (?:18|28|52|55|56)\b|"
+    rb"operation too slow|empty reply from server|curl (?:18|28|52|55|56)\b|"
     rb"connection (?:timed out|reset by peer)|"
     rb"(?:http(?: error)?|the requested url returned error:) (?:502|503|504)\b",
     re.IGNORECASE,
