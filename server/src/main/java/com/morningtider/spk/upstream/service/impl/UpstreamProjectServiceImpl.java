@@ -434,11 +434,11 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         UpstreamObservationDo previous = observations.selectById(project.getId());
         String change = classify(candidate, previous, configuration);
         String previousAssets = observations.assetSnapshot(project.getId());
-        String currentAssets = writeAssets(candidate.assets());
+        List<UpstreamAssetDto> currentAssets = orderedAssets(candidate.assets());
         if ("UNCHANGED".equals(change) &&
             "RELEASE".equals(candidate.source()) &&
             previousAssets != null &&
-            !previousAssets.equals(currentAssets)) {
+            !assetIdentity(readAssets(previousAssets)).equals(assetIdentity(currentAssets))) {
             change = "RELEASE_ASSETS_CHANGED";
         }
         if ("COMMIT_CHANGED".equals(change) &&
@@ -484,7 +484,8 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         } else {
             observations.updateById(next);
         }
-        observations.saveAssetSnapshot(project.getId(), currentAssets);
+        observations.saveAssetSnapshot(project.getId(),
+            writeAssets(currentAssets));
         if (!"UNCHANGED".equals(change) &&
             (!"NO_CANDIDATE".equals(change) ||
                 previous == null ||
@@ -511,8 +512,8 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         }
     }
 
-    private String writeAssets(List<UpstreamAssetDto> assets) {
-        List<UpstreamAssetDto> ordered = assets
+    private List<UpstreamAssetDto> orderedAssets(List<UpstreamAssetDto> assets) {
+        return assets
             .stream()
             .sorted(Comparator.comparing(UpstreamAssetDto::name)
                     .thenComparing(UpstreamAssetDto::downloadUrl)
@@ -521,8 +522,23 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                     .thenComparingLong(UpstreamAssetDto::size)
                     .thenComparing(UpstreamAssetDto::revision))
             .toList();
+    }
+
+    private List<UpstreamAssetDto> assetIdentity(List<UpstreamAssetDto> assets) {
+        return assets
+            .stream()
+            .map(asset ->
+                new UpstreamAssetDto(asset.name(),
+                    asset.size(),
+                    asset.digest(),
+                    asset.downloadUrl(),
+                    asset.revision()))
+            .toList();
+    }
+
+    private String writeAssets(List<UpstreamAssetDto> assets) {
         try {
-            return objectMapper.writeValueAsString(ordered);
+            return objectMapper.writeValueAsString(assets);
         } catch (JsonProcessingException exception) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
                 exception);

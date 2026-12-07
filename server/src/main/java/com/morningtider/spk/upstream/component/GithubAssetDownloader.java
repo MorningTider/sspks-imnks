@@ -33,7 +33,11 @@ import org.springframework.stereotype.Component;
 @Component
 public class GithubAssetDownloader {
 
+    private static final String API_HOST = "api.github.com";
+    private static final String API_ASSET_PATH =
+        "/repos/[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+/releases/assets/[1-9][0-9]{0,18}";
     private static final Set<String> HOSTS = Set.of("github.com",
+        API_HOST,
         "release-assets.githubusercontent.com",
         "objects.githubusercontent.com");
     private static final long MAX_BYTES = 1024L * 1024 * 1024;
@@ -55,16 +59,36 @@ public class GithubAssetDownloader {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
         }
         long started = System.nanoTime();
+        if (asset.apiDownloadUrl() != null) {
+            try {
+                downloadFrom(asset, URI.create(asset.apiDownloadUrl()), target, started);
+                return;
+            } catch (SocketTimeoutException | SocketException failure) {
+                checkDeadline(started);
+            } catch (UpstreamException failure) {
+                if (!UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE.getCode().equals(failure.getErrorCode())) {
+                    throw failure;
+                }
+            }
+        }
+        downloadFrom(asset, URI.create(asset.downloadUrl()), target, started);
+    }
+
+    // prettier-ignore
+    private void downloadFrom(UpstreamAssetDto asset, URI endpoint, Path target, long started) throws IOException {
         if (asset.size() >= PARALLEL_MIN_BYTES &&
             asset.digest() != null &&
-            asset.digest().matches("sha256:[a-fA-F0-9]{64}") &&
-            supportsRanges(asset, started)) {
-            downloadRanges(asset, target, started);
-            return;
+            asset.digest().matches("sha256:[a-fA-F0-9]{64}")) {
+            URI ranges = probeRanges(endpoint, asset.size(), started);
+            if (ranges != null) {
+                downloadRanges(ranges, asset.size(), target, started);
+                return;
+            }
         }
         for (int attempt = 1; ; attempt++) {
+            checkDeadline(started);
             try {
-                downloadAttempt(asset, target, started);
+                downloadAttempt(endpoint, asset.size(), target, started);
                 return;
             } catch (SocketTimeoutException | SocketException failure) {
                 if (attempt == MAX_ATTEMPTS || System.nanoTime() - started >= DOWNLOAD_DEADLINE_NANOS) {
@@ -138,31 +162,37 @@ public class GithubAssetDownloader {
         }
     }
 
-    private boolean supportsRanges(UpstreamAssetDto asset,
+    private URI probeRanges(URI endpoint,
+        long size,
         long started) throws IOException {
-        ByteRange probe = new ByteRange(0, 1, asset.size());
+        ByteRange probe = new ByteRange(0, 1, size);
         try {
-            HttpURLConnection connection = openAssetResponse(asset,
+            HttpURLConnection connection = openAssetResponse(endpoint,
                 probe.header());
             try {
-                if (connection.getResponseCode() == 200) {
-                    return false;
+                int status = connection.getResponseCode();
+                if (status == 200) {
+                    return null;
+                }
+                if (status != 206) {
+                    throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
                 }
                 verifyRange(connection, probe);
                 writeBody(connection,
                     OutputStream.nullOutputStream(),
                     probe.size(),
                     started);
-                return true;
+                return URI.create(connection.getURL().toExternalForm());
             } finally {
                 connection.disconnect();
             }
         } catch (SocketTimeoutException | SocketException failure) {
-            return false;
+            return null;
         }
     }
 
-    private void downloadRanges(UpstreamAssetDto asset,
+    private void downloadRanges(URI endpoint,
+        long size,
         Path target,
         long started) throws IOException {
         try (FileChannel file = FileChannel.open(target,
@@ -172,11 +202,11 @@ public class GithubAssetDownloader {
         }
         List<Callable<Void>> downloads = new ArrayList<>(PARALLEL_PARTS);
         for (int index = 0; index < PARALLEL_PARTS; index++) {
-            ByteRange range = new ByteRange((asset.size() * index) / PARALLEL_PARTS,
-                (asset.size() * (index + 1)) / PARALLEL_PARTS,
-                asset.size());
+            ByteRange range = new ByteRange((size * index) / PARALLEL_PARTS,
+                (size * (index + 1)) / PARALLEL_PARTS,
+                size);
             downloads.add(() -> {
-                downloadRange(asset, range, target, started);
+                downloadRange(endpoint, range, target, started);
                 return null;
             });
         }
@@ -205,7 +235,7 @@ public class GithubAssetDownloader {
         }
     }
 
-    private void downloadRange(UpstreamAssetDto asset,
+    private void downloadRange(URI endpoint,
         ByteRange range,
         Path target,
         long started) throws IOException {
@@ -218,7 +248,7 @@ public class GithubAssetDownloader {
                     range.end(),
                     range.total());
                 try {
-                    HttpURLConnection connection = openAssetResponse(asset,
+                    HttpURLConnection connection = openAssetResponse(endpoint,
                         remaining.header());
                     try {
                         verifyRange(connection, remaining);
@@ -251,14 +281,14 @@ public class GithubAssetDownloader {
     }
 
     // prettier-ignore
-    private void downloadAttempt(UpstreamAssetDto asset, Path target, long started) throws IOException {
-        HttpURLConnection connection = openAssetResponse(asset, null);
+    private void downloadAttempt(URI endpoint, long size, Path target, long started) throws IOException {
+        HttpURLConnection connection = openAssetResponse(endpoint, null);
         try {
             if (connection.getResponseCode() != 200) {
                 throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
             }
             try (OutputStream output = Files.newOutputStream(target)) {
-                writeBody(connection, output, asset.size(), started);
+                writeBody(connection, output, size, started);
             }
         } finally {
             connection.disconnect();
@@ -266,11 +296,11 @@ public class GithubAssetDownloader {
     }
 
     // prettier-ignore
-    private HttpURLConnection openAssetResponse(UpstreamAssetDto asset, String range) throws IOException {
-        URI uri = URI.create(asset.downloadUrl());
+    private HttpURLConnection openAssetResponse(URI uri, String range) throws IOException {
         for (int redirects = 0; redirects <= 4; redirects++) {
             if (!"https".equals(uri.getScheme()) || uri.getHost() == null || !HOSTS.contains(uri.getHost())
-                    || uri.getUserInfo() != null || (uri.getPort() != -1 && uri.getPort() != 443)) {
+                    || uri.getUserInfo() != null || (uri.getPort() != -1 && uri.getPort() != 443)
+                    || (API_HOST.equals(uri.getHost()) && !uri.getRawPath().matches(API_ASSET_PATH))) {
                 throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
             }
             HttpURLConnection connection = openConnection(uri);
@@ -278,6 +308,10 @@ public class GithubAssetDownloader {
             connection.setConnectTimeout(range == null ? 5000 : 12000);
             connection.setReadTimeout(15000);
             connection.setRequestProperty("Accept-Encoding", "identity");
+            if (API_HOST.equals(uri.getHost())) {
+                connection.setRequestProperty("Accept", "application/octet-stream");
+                connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+            }
             if (range != null) {
                 connection.setRequestProperty("Range", range);
             }
@@ -289,6 +323,10 @@ public class GithubAssetDownloader {
                     if (location == null) break;
                     uri = uri.resolve(location);
                     continue;
+                }
+                if (API_HOST.equals(uri.getHost()) && connection.getContentType() != null
+                        && connection.getContentType().startsWith("application/json")) {
+                    throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_UNAVAILABLE);
                 }
                 returned = true;
                 return connection;

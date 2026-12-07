@@ -543,13 +543,15 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         return new UpstreamCandidateDto("RELEASE",
             tag,
             resolve(owner, repo, "tags", tag),
-            releaseAssets(release.path("assets")));
+            releaseAssets(owner, repo, release.path("assets")));
     }
 
     /**
      * 提取 GitHub 提供的公开发行附件，保留上游摘要供人工校验。
      */
-    private List<UpstreamAssetDto> releaseAssets(JsonNode assets) {
+    private List<UpstreamAssetDto> releaseAssets(String owner,
+        String repo,
+        JsonNode assets) {
         List<UpstreamAssetDto> result = new ArrayList<>();
         for (JsonNode asset : assets) {
             String name = asset.path("name").asText();
@@ -560,12 +562,21 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                 !url.matches("https://github[.]com/[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+/releases/download/[^\\s]+")) {
                 continue;
             }
+            String id = asset.path("id").asText("");
+            String apiDownloadUrl = id.matches("[1-9][0-9]{0,18}")
+                ? "https://api.github.com/repos/" +
+                  owner +
+                  "/" +
+                  repo +
+                  "/releases/assets/" +
+                  id
+                : null;
             result.add(new UpstreamAssetDto(name,
                     size,
                     asset.path("digest").asText(null),
                     url,
-                    asset.path("id").asText("") +
-                        asset.path("updated_at").asText("")));
+                    id + asset.path("updated_at").asText(""),
+                    apiDownloadUrl));
         }
         return List.copyOf(result);
     }

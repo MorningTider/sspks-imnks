@@ -7545,7 +7545,7 @@ class DsmPublishingFlowTest {
         String commit = "0123456789abcdef0123456789abcdef01234567";
         String api = "https://api.github.com/repos/MorningTider/bookorbit";
         String release = """
-        {"tag_name":"v2","assets":[{"name":"demo.spk","size":%d,"digest":"%s",
+        {"tag_name":"v2","assets":[{"id":123,"name":"demo.spk","size":%d,"digest":"%s",
         "browser_download_url":"https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk"},
         {"name":"readme.zip","size":128,
         "browser_download_url":"https://github.com/MorningTider/bookorbit/releases/download/v2/readme.zip"}]}
@@ -7605,6 +7605,11 @@ class DsmPublishingFlowTest {
                 .andReturn();
             String artifactId = JsonPath.read(response.getResponse().getContentAsString(),
                 "$.data.id");
+            String projectId = path.split("/")[5];
+            jdbcTemplate.update("UPDATE upstream_observation_assets SET assets_json = json_remove(assets_json, '$[0].apiDownloadUrl') WHERE project_id = ?",
+                projectId);
+            jdbcTemplate.update("UPDATE spk_build_automation SET enabled = TRUE WHERE project_id = ?",
+                projectId);
             mvc.perform(post(path)
                     .session(session)
                     .cookie(token)
@@ -7621,10 +7626,11 @@ class DsmPublishingFlowTest {
                 imported.getSha256());
             assertEquals("https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk",
                 imported.getDownloadUrl());
+            assertEquals(1,
+                jdbcTemplate.queryForObject("SELECT enabled FROM spk_build_automation WHERE project_id = ?",
+                    Integer.class,
+                    projectId));
             String candidatePath = path.replaceFirst("/import$", "/candidate");
-            String projectId = path.split("/")[5];
-            jdbcTemplate.update("UPDATE spk_build_automation SET enabled = TRUE WHERE project_id = ?",
-                projectId);
             mvc.perform(post(path)
                     .session(session)
                     .cookie(token)

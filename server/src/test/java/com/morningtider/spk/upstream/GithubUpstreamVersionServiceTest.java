@@ -71,7 +71,7 @@ class GithubUpstreamVersionServiceTest {
     void resolvesReleaseTagToAnImmutableCommit() {
         upstream.expect(requestTo(API + "/releases/latest")).andRespond(withSuccess("""
                 {"tag_name":"v1.0.0","assets":[
-                  {"name":"demo.spk","size":1024,"digest":"sha256:demo","browser_download_url":"https://github.com/example/demo/releases/download/v1.0.0/demo.spk"},
+                  {"id":123,"name":"demo.spk","size":1024,"digest":"sha256:demo","browser_download_url":"https://github.com/example/demo/releases/download/v1.0.0/demo.spk"},
                   {"name":"untrusted.spk","size":1024,"browser_download_url":"https://github.com.example.net/demo.spk"}
                 ]}
                 """,
@@ -87,7 +87,9 @@ class GithubUpstreamVersionServiceTest {
         assertEquals(List.of(new UpstreamAssetDto("demo.spk",
                     1024,
                     "sha256:demo",
-                    "https://github.com/example/demo/releases/download/v1.0.0/demo.spk")),
+                    "https://github.com/example/demo/releases/download/v1.0.0/demo.spk",
+                    "123",
+                    "https://api.github.com/repos/example/demo/releases/assets/123")),
             release.assets());
         upstream.verify();
     }

@@ -32,6 +32,8 @@ class GithubAssetDownloaderTest {
 
     private static final String URL =
         "https://github.com/example/project/releases/download/v1/a.tar.gz";
+    private static final String API_URL =
+        "https://api.github.com/repos/example/project/releases/assets/123";
     private static final int LARGE_SIZE = 32 * 1024 * 1024 + 3;
 
     @TempDir
@@ -75,6 +77,64 @@ class GithubAssetDownloaderTest {
         assertTrue(first.disconnected);
         assertTrue(second.disconnected);
         assertTrue(third.disconnected);
+    }
+
+    @Test
+    void opensTheOfficialAttachmentApiAndFollowsItsBinaryRedirect() throws Exception {
+        byte[] content = "official asset".getBytes(StandardCharsets.UTF_8);
+        String binaryUrl =
+            "https://release-assets.githubusercontent.com/attachment";
+        GithubAssetDownloader downloader = new GithubAssetDownloader() {
+            @Override
+            protected HttpURLConnection openConnection(URI uri) throws IOException {
+                if (API_URL.equals(uri.toString())) {
+                    return new AssetConnection(0, null) {
+                        @Override
+                        public int getResponseCode() {
+                            assertEquals("application/octet-stream",
+                                getRequestProperty("Accept"));
+                            return 302;
+                        }
+
+                        @Override
+                        public String getHeaderField(String name) {
+                            return "Location".equals(name) ? binaryUrl : null;
+                        }
+                    };
+                }
+                assertEquals(binaryUrl, uri.toString());
+                return new AssetConnection(content.length,
+                    new ByteArrayInputStream(content));
+            }
+        };
+        Path target = directory.resolve("api-asset");
+        downloader.download(apiAsset(content.length), target);
+        assertArrayEquals(content, Files.readAllBytes(target));
+    }
+
+    @Test
+    void fallsBackToTheBrowserEndpointWhenTheApiReturnsMetadata() throws Exception {
+        byte[] content = "official asset".getBytes(StandardCharsets.UTF_8);
+        GithubAssetDownloader downloader = new GithubAssetDownloader() {
+            @Override
+            protected HttpURLConnection openConnection(URI uri) throws IOException {
+                if (API_URL.equals(uri.toString())) {
+                    return new AssetConnection(content.length,
+                        new ByteArrayInputStream(content)) {
+                        @Override
+                        public String getContentType() {
+                            return "application/json; charset=utf-8";
+                        }
+                    };
+                }
+                assertEquals(URL, uri.toString());
+                return new AssetConnection(content.length,
+                    new ByteArrayInputStream(content));
+            }
+        };
+        Path target = directory.resolve("browser-asset");
+        downloader.download(apiAsset(content.length), target);
+        assertArrayEquals(content, Files.readAllBytes(target));
     }
 
     @Test
@@ -146,6 +206,15 @@ class GithubAssetDownloaderTest {
 
     private UpstreamAssetDto asset(long size) {
         return new UpstreamAssetDto("a.tar.gz", size, null, URL);
+    }
+
+    private UpstreamAssetDto apiAsset(long size) {
+        return new UpstreamAssetDto("a.tar.gz",
+            size,
+            null,
+            URL,
+            "123",
+            API_URL);
     }
 
     private UpstreamAssetDto largeAsset() {
