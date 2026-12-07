@@ -75,7 +75,10 @@ public enum ArtifactErrorCode implements ServiceCode {
         "验收源地址未配置，或所选安装包不适合在 DS920+ 上验收"),
     SPK_ACCEPTANCE_SOURCE_EXPIRED("0010023",
         HttpStatus.CONFLICT,
-        "验收地址已失效，请生成新地址");
+        "验收地址已失效，请生成新地址"),
+    SPK_DELETE_INELIGIBLE("0010024",
+        HttpStatus.CONFLICT,
+        "安装包曾公开发布、正在被流水线使用或当前状态不允许删除");
 
     private final String code;
     private final HttpStatus status;

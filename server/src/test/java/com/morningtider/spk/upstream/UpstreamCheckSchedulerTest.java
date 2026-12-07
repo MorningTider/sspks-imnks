@@ -23,6 +23,11 @@ class UpstreamCheckSchedulerTest {
         List<String> checked = new ArrayList<>();
         UpstreamProjectService projects = new UpstreamProjectService() {
             @Override
+            public void delete(String id) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
             public UpstreamCandidateDto preview(UpstreamProjectDto draft) {
                 throw new AssertionError("定时检测应读取已保存的项目配置");
             }

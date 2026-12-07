@@ -11,6 +11,13 @@ import java.util.List;
  * 保存项目编排，固定版本输入，并驱动每个更新节点。
  */
 public interface UpstreamWorkflowService {
+    /**
+     * 删除已结束的顶层运行及其子流水线记录。
+     *
+     * @param projectId 项目标识
+     * @param runId 运行标识
+     */
+    void deleteRun(String projectId, String runId);
     /** 读取项目的流程配置。 */
     UpstreamWorkflowDto configuration(String projectId);
 

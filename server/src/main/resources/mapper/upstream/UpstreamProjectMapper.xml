@@ -2,6 +2,21 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamProjectMapper">
+    <delete id="deleteIdle">
+        DELETE FROM upstream_projects
+        WHERE id = #{id}
+          AND NOT EXISTS (SELECT 1 FROM upstream_workflow_runs
+              WHERE project_id = #{id} AND state IN ('QUEUED', 'RUNNING', 'WAITING'))
+          AND NOT EXISTS (SELECT 1 FROM spk_build_tasks
+              WHERE project_id = #{id} AND state IN ('QUEUED', 'RUNNING', 'CANCELLING'))
+          AND NOT EXISTS (SELECT 1 FROM upstream_workflows w, json_each(w.steps_json) step
+              WHERE w.project_id != #{id} AND json_extract(step.value, '$.call.projectId') = #{id})
+    </delete>
+    <delete id="deleteSchedule">DELETE FROM upstream_schedules WHERE project_id = #{id}</delete>
+    <delete id="deleteObservationAssets">DELETE FROM upstream_observation_assets WHERE project_id = #{id}</delete>
+    <delete id="deleteAutomation">DELETE FROM spk_build_automation WHERE project_id = #{id}</delete>
+    <delete id="deleteAutomationBaseline">DELETE FROM spk_build_automation_baseline WHERE project_id = #{id}</delete>
+    <delete id="deleteRecipePolicy">DELETE FROM spk_ai_recipe_policies WHERE project_id = #{id}</delete>
     <select id="includePrereleases" resultType="boolean">
         SELECT include_prereleases FROM upstream_projects WHERE id = #{project}
     </select>

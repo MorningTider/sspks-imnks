@@ -10,6 +10,24 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface UpstreamProjectMapper extends BaseMapper<UpstreamProjectDo> {
+    /** 删除无活动任务及调用者的项目。 */
+    int deleteIdle(@Param("id") String id);
+
+    /** 移除项目的旧版调度。 */
+    void deleteSchedule(@Param("id") String id);
+
+    /** 移除项目的候选附件缓存。 */
+    void deleteObservationAssets(@Param("id") String id);
+
+    /** 移除项目的自动构建配置。 */
+    void deleteAutomation(@Param("id") String id);
+
+    /** 移除项目的自动构建检测基准。 */
+    void deleteAutomationBaseline(@Param("id") String id);
+
+    /** 移除项目的配方生成策略。 */
+    void deleteRecipePolicy(@Param("id") String id);
+
     String releaseAssetSuffix(@Param("project") String project);
 
     void saveReleaseAssetSuffix(@Param("project") String project,

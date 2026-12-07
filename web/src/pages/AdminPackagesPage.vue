@@ -185,6 +185,26 @@ function purgeArchived(item: AdminArtifact) {
     });
 }
 
+function deleteVersion(item: AdminArtifact) {
+    if (
+        !window.confirm(
+            `永久删除 ${item.display_name} ${item.version}（${item.arch}）及对应的 SPK 文件？指向该版本的验收源也会失效。`,
+        )
+    )
+        return;
+    return run(async () => {
+        await request("/api/admin/packages/" + encodeURIComponent(item.id), {
+            method: "DELETE",
+        });
+        if (activeArtifact.value?.id === item.id) closeHistory();
+        await refresh();
+        if (selectedPackage.value && !total.value) {
+            selectedPackage.value = undefined;
+            await refresh(summaryPage);
+        }
+    });
+}
+
 function changePublication(id: string, action: string) {
     return run(async () => {
         await request(
@@ -440,6 +460,25 @@ function unlist(item: AdminArtifact) {
                                         撤回
                                     </button>
                                 </template>
+                                <button
+                                    v-if="
+                                        [
+                                            'DRAFT',
+                                            'APPROVED',
+                                            'DELETING',
+                                        ].includes(item.state)
+                                    "
+                                    type="button"
+                                    class="secondary danger-action"
+                                    :disabled="busy"
+                                    @click="deleteVersion(item)"
+                                >
+                                    {{
+                                        item.state === "DELETING"
+                                            ? "重试删除"
+                                            : "删除版本"
+                                    }}
+                                </button>
                                 <button
                                     v-if="
                                         item.state === 'ARCHIVED' ||

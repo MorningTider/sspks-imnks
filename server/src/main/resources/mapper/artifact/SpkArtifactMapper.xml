@@ -36,10 +36,10 @@
     <sql id="adminFilter">
         <where>
             <choose>
-                <when test="queue == 'review'">state IN ('DRAFT', 'WITHDRAWN')</when>
+                <when test="queue == 'review'">state IN ('DRAFT', 'WITHDRAWN', 'DELETING')</when>
                 <when test="queue == 'publish'"><include refid="pendingPublication"/></when>
                 <when test="queue == 'pending'">
-                    (state IN ('DRAFT', 'WITHDRAWN') OR (<include refid="pendingPublication"/>))
+                    (state IN ('DRAFT', 'WITHDRAWN', 'DELETING') OR (<include refid="pendingPublication"/>))
                 </when>
             </choose>
             <if test="packageId != null">AND package_id = #{packageId}</if>
@@ -96,6 +96,50 @@
           AND <include refid="latestArchiveTime"/> &lt;= julianday(#{cutoff})
           AND <include refid="unreferencedArtifact"/>
     </update>
+    <update id="claimDeletion">
+        UPDATE spk_artifacts AS a SET state = 'DELETING'
+        WHERE a.id = #{id} AND a.state IN ('DRAFT', 'APPROVED', 'ARCHIVED')
+          AND NOT EXISTS (SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
+              AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED'))
+          AND NOT EXISTS (
+              SELECT 1 FROM upstream_workflow_runs r
+              LEFT JOIN upstream_workflow_runtime n ON n.run_id = r.id
+              WHERE r.state IN ('QUEUED', 'RUNNING', 'WAITING')
+                AND (r.artifact_id = a.id OR EXISTS (
+                    SELECT 1 FROM json_each(n.nodes_json) j
+                    WHERE json_extract(j.value, '$.artifactId') = a.id
+                        OR json_extract(j.value, '$.outputs.artifactId') = a.id
+                ))
+          )
+    </update>
+    <update id="unlinkBuilds">
+        UPDATE spk_build_tasks SET artifact_id = NULL, state = 'OUTPUT_DELETED', automatic_task = 0
+        WHERE artifact_id = #{id}
+    </update>
+    <update id="unlinkRuns">
+        UPDATE upstream_workflow_runs SET artifact_id = NULL WHERE artifact_id = #{id}
+    </update>
+    <update id="unlinkRunNodes">
+        UPDATE upstream_workflow_runtime AS n SET nodes_json = (
+            SELECT json_group_object(j.key,
+                CASE WHEN json_extract(j.value, '$.artifactId') = #{id}
+                       OR json_extract(j.value, '$.outputs.artifactId') = #{id}
+                    THEN json_remove(j.value, '$.artifactId', '$.outputs.artifactId')
+                    ELSE json(j.value) END)
+            FROM json_each(n.nodes_json) j
+        )
+        WHERE EXISTS (SELECT 1 FROM json_each(n.nodes_json) j
+            WHERE json_extract(j.value, '$.artifactId') = #{id}
+                OR json_extract(j.value, '$.outputs.artifactId') = #{id})
+    </update>
+    <delete id="deleteDownloads">DELETE FROM spk_downloads WHERE artifact_id = #{id}</delete>
+    <delete id="deleteUpstreamImports">DELETE FROM upstream_imports WHERE artifact_id = #{id}</delete>
+    <delete id="deleteExternalImports">DELETE FROM spk_external_imports WHERE artifact_id = #{id}</delete>
+    <update id="clearExternalReleaseArtifact">
+        UPDATE spk_external_source_release_rules SET artifact_id = NULL WHERE artifact_id = #{id}
+    </update>
+    <delete id="deleteRuntimeChecks">DELETE FROM spk_runtime_checks WHERE artifact_id = #{id}</delete>
+    <delete id="deletePublicationEvents">DELETE FROM spk_publication_events WHERE artifact_id = #{id}</delete>
     <select id="publicationVersions" resultType="string">
         SELECT DISTINCT a.version
         FROM spk_artifacts a

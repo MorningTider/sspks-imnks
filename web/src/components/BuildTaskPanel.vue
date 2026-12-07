@@ -10,6 +10,7 @@ import {
     approvePipeline,
     buildLogArchiveUrl,
     createPipeline,
+    deleteBuildTask,
     enqueueBuild,
     getBuildProgress,
     latestBuildCandidate,
@@ -266,8 +267,14 @@ const states: Record<BuildState, string> = {
     FAILED: "失败",
     TIMED_OUT: "超时",
     CANCELLED: "已取消",
+    OUTPUT_DELETED: "产物已删除",
 };
-const retryable = new Set<BuildState>(["FAILED", "TIMED_OUT", "CANCELLED"]);
+const retryable = new Set<BuildState>([
+    "FAILED",
+    "TIMED_OUT",
+    "CANCELLED",
+    "OUTPUT_DELETED",
+]);
 const tasks = ref<BuildTask[]>([]);
 const projects = ref<BuildProject[]>([]);
 const historyProject = ref("");
@@ -934,6 +941,16 @@ function retry(task: BuildTask) {
         await updateBuildTask(task.id, "retry");
         await refresh();
         notice.value = "任务已重新排队。";
+    });
+}
+
+function removeBuildTask(task: BuildTask) {
+    if (!window.confirm("永久删除这条构建记录、构建日志和该任务的脚本输出？"))
+        return;
+    return run(async () => {
+        await deleteBuildTask(task.id);
+        await refresh();
+        notice.value = "构建记录已删除。";
     });
 }
 
@@ -2094,6 +2111,19 @@ watch(
                                 @click="retry(task)"
                             >
                                 重试
+                            </button>
+                            <button
+                                v-if="
+                                    !task.artifactId &&
+                                    (retryable.has(task.state) ||
+                                        task.state === 'SUCCEEDED')
+                                "
+                                type="button"
+                                class="secondary danger-action"
+                                :disabled="busy"
+                                @click="removeBuildTask(task)"
+                            >
+                                删除记录
                             </button>
                         </td>
                     </tr>

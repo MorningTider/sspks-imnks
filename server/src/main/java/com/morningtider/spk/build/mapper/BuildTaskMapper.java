@@ -16,6 +16,29 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
+    /** 删除无安装包且不再被其他步骤使用的已结束任务。 */
+    int deleteFinished(@Param("id") String id);
+
+    /** 清除已删除任务的失败诊断。 */
+    void deleteFailure(@Param("id") String id);
+
+    /** 清除已删除任务的执行日志。 */
+    void deleteLogs(@Param("id") String id);
+
+    /** 清除已删除任务的阶段记录。 */
+    void deletePhases(@Param("id") String id);
+
+    /** 清除已删除任务的最后心跳。 */
+    void deleteHeartbeat(@Param("id") String id);
+
+    /** 清除已删除任务的镜像使用记录。 */
+    void deleteImageEvidence(@Param("id") String id);
+
+    /** 清除已删除任务的自动构建关联。 */
+    void deleteAutomationRun(@Param("id") String id);
+
+    /** 清除已删除任务的配方修复记录。 */
+    void deleteRepairs(@Param("id") String id);
     /**
      * 查询任务及当前租约和固定构建输入。
      *

@@ -35,6 +35,7 @@ import java.time.ZonedDateTime;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.support.CronExpression;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -101,6 +102,13 @@ public class UpstreamProjectController {
     @GetMapping
     public Result<List<UpstreamProjectVo>> list() {
         return ResultUtils.success(projects.list().stream().map(UpstreamProjectVo::from).toList());
+    }
+
+    /** 删除对应的项目配置和调度。 */
+    @DeleteMapping("/{id}")
+    public Result<Void> delete(@PathVariable String id) {
+        projects.delete(id);
+        return ResultUtils.success();
     }
 
     /**

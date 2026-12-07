@@ -14,6 +14,7 @@ import com.morningtider.spk.common.vo.Result;
 import jakarta.annotation.Resource;
 import java.security.Principal;
 import java.util.List;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -95,6 +96,13 @@ public class SpkArtifactAdminController {
     public Result<Void> purge(@PathVariable String id
             , Principal principal) {
         packages.purgeArchived(id, principal.getName());
+        return ResultUtils.success();
+    }
+
+    /** 永久删除指定未发布版本及安装包文件。 */
+    @DeleteMapping("/{id}")
+    public Result<Void> delete(@PathVariable String id) {
+        packages.deleteUnpublished(id);
         return ResultUtils.success();
     }
 

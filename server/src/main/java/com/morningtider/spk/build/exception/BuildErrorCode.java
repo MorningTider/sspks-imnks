@@ -174,7 +174,10 @@ public enum BuildErrorCode implements ServiceCode {
         "依赖准备超时，请重试或检查下载源"),
     BUILD_DEPENDENCY_LOCK_INTEGRITY("0040074",
         HttpStatus.BAD_GATEWAY,
-        "下载的依赖字节数或内容摘要与锁文件不符");
+        "下载的依赖字节数或内容摘要与锁文件不符"),
+    BUILD_DELETE_INELIGIBLE("0040075",
+        HttpStatus.CONFLICT,
+        "任务仍在执行、保有安装包或被使用，请先处理对应的版本或运行记录");
 
     private final String code;
     private final HttpStatus status;

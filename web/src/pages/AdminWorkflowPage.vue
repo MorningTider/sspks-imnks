@@ -18,6 +18,7 @@ import WorkflowScriptValues from "../components/WorkflowScriptValues.vue";
 import WorkflowPortBindings from "../components/WorkflowPortBindings.vue";
 import WorkflowWebhookDialog from "../components/WorkflowWebhookDialog.vue";
 import {
+    deleteBuildProject,
     getBuildProgress,
     listBuildProjects,
     listPipelines,
@@ -27,6 +28,7 @@ import {
 } from "../api/buildTasks";
 import {
     createIndependentWorkflow,
+    deleteWorkflowRun,
     deleteWorkflowNodeTemplate,
     listWorkflowNodeTemplates,
     listWorkflowRuns,
@@ -677,6 +679,37 @@ function selectNode(id: string) {
     selectedId.value = id;
 }
 
+function deleteFinishedRun(run: WorkflowRun) {
+    if (
+        !window.confirm(
+            `永久删除 ${formatDateTime(run.createdAt)} 这次运行及其子流程记录？生成的安装包可在安装包列表单独删除。`,
+        )
+    )
+        return;
+    return operation(async () => {
+        await deleteWorkflowRun(projectId.value, run.id);
+        if (runId.value === run.id) backToEditor();
+        await loadHistory(projectId.value);
+        notice.value = "运行记录已删除。";
+    });
+}
+
+function failureSummary(run: WorkflowRun) {
+    const failures = run.nodes.filter((item) => item.state === "FAILED");
+    return (
+        failures
+            .map((failure) => {
+                const step = run.steps.find((item) => item.id === failure.id);
+                const title = step?.name || (step && nodeTypes[step.kind].name);
+                return [title, failure.message].filter(Boolean).join(" · ");
+            })
+            .filter(Boolean)
+            .join("；") ||
+        run.message ||
+        ""
+    );
+}
+
 function dependsOn(step: WorkflowStep, id: string, steps: WorkflowStep[]) {
     const pending = [...step.after];
     const seen = new Set<string>();
@@ -1174,6 +1207,17 @@ function openProject(id: string) {
     });
 }
 
+function removeWorkspace(project: BuildProject) {
+    if (!window.confirm(`永久删除「${project.name}」及其调度和运行记录？`))
+        return;
+    return operation(async () => {
+        await deleteBuildProject(project.id);
+        projects.value = projects.value.filter(
+            (item) => item.id !== project.id,
+        );
+    });
+}
+
 function backToProjects() {
     projectId.value = "";
     configuration.value = undefined;
@@ -1459,6 +1503,15 @@ watch(projectId, (id, _, onCleanup) => {
                                 @click="openProject(project.id)"
                             >
                                 编排流水线
+                            </button>
+                            <button
+                                v-if="project.source === 'WORKSPACE'"
+                                type="button"
+                                class="secondary danger-action"
+                                :disabled="busy"
+                                @click="removeWorkspace(project)"
+                            >
+                                删除流水线
                             </button>
                         </td>
                     </tr>
@@ -2306,15 +2359,46 @@ watch(projectId, (id, _, onCleanup) => {
                             <td>
                                 {{ formatDateTime(run.createdAt) }}
                             </td>
-                            <td>{{ labels[run.state] }}</td>
                             <td>
-                                <button
-                                    type="button"
-                                    class="secondary"
-                                    @click="showRun(run)"
+                                {{ labels[run.state] }}
+                                <small
+                                    v-if="run.state === 'FAILED'"
+                                    class="workflow-failure"
                                 >
-                                    查看流程
-                                </button>
+                                    {{ failureSummary(run) }}
+                                </small>
+                                <small
+                                    v-else-if="
+                                        run.state === 'SUCCEEDED' &&
+                                        run.artifactId
+                                    "
+                                    class="workflow-failure"
+                                >
+                                    已生成 SPK
+                                </small>
+                            </td>
+                            <td>
+                                <div class="workflow-actions">
+                                    <button
+                                        type="button"
+                                        class="secondary"
+                                        @click="showRun(run)"
+                                    >
+                                        查看流程
+                                    </button>
+                                    <button
+                                        v-if="
+                                            run.state === 'SUCCEEDED' ||
+                                            run.state === 'FAILED'
+                                        "
+                                        type="button"
+                                        class="secondary danger-action"
+                                        :disabled="busy"
+                                        @click="deleteFinishedRun(run)"
+                                    >
+                                        删除记录
+                                    </button>
+                                </div>
                             </td>
                         </tr>
                     </tbody>
@@ -2454,6 +2538,12 @@ watch(projectId, (id, _, onCleanup) => {
 }
 .workflow-history {
     margin-top: 18px;
+}
+.workflow-failure {
+    display: block;
+    max-width: 44ch;
+    overflow-wrap: anywhere;
+    margin-top: 4px;
 }
 @media (max-width: 1100px) {
     .workflow-layout.editing {

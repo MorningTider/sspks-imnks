@@ -127,6 +127,13 @@ public interface PackageStore {
     void purgeArchived(String id, String actor);
 
     /**
+     * 删除从未发布的安装包版本及其存储文件。
+     *
+     * @param id 安装包标识
+     */
+    void deleteUnpublished(String id);
+
+    /**
      * 更新安装包发布状态。
      *
      * @param id 安装包记录标识

@@ -879,3 +879,6 @@ td small {
         grid-template-columns: minmax(5.5rem, 38%) minmax(0, 1fr);
     }
 }
+.secondary.danger-action {
+    color: #893b35;
+}

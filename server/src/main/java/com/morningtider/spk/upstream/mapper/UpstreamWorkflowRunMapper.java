@@ -16,6 +16,20 @@ public interface UpstreamWorkflowRunMapper
     /** 查询流水线的最近顶层运行。 */
     List<UpstreamWorkflowRunDo> recent(@Param("projectId") String projectId);
 
+    /** 删除已结束的顶层运行及其子运行。 */
+    int deleteFinished(@Param("projectId") String projectId,
+        @Param("id") String id);
+
+    /** 查找与顶层运行一起清理的运行标识。 */
+    List<String> familyIds(@Param("projectId") String projectId,
+        @Param("id") String id);
+
+    /** 查询项目的全部运行标识。 */
+    List<String> projectRunIds(@Param("projectId") String projectId);
+
+    /** 检测显式事件创建的运行是否已被管理员删除。 */
+    boolean wasDeleted(@Param("id") String id);
+
     /** 按固定输入去重，已存在时保留其运行结果。 */
     int enqueue(UpstreamWorkflowRunDo run);
 

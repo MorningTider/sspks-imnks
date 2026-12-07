@@ -9,6 +9,7 @@ import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
+import com.morningtider.spk.upstream.component.WorkflowStagedFiles;
 import com.morningtider.spk.upstream.dto.ProjectPackageMetadata;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
@@ -25,6 +26,7 @@ import com.morningtider.spk.upstream.mapper.UpstreamFailureMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamObservationMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectCredentialMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamVersionService;
@@ -81,6 +83,34 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
 
     @Resource
     private TransactionTemplate transactions;
+
+    @Resource
+    private UpstreamWorkflowRunMapper runs;
+
+    @Resource
+    private WorkflowStagedFiles stagedFiles;
+
+    @Override
+    @Transactional
+    public void delete(String id) {
+        List<String> runIds = runs.projectRunIds(id);
+        if (projects.deleteIdle(id) == 0) {
+            if (projects.selectById(id) == null) {
+                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_NOT_FOUND);
+            }
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_DELETE_INELIGIBLE);
+        }
+        projects.deleteSchedule(id);
+        observations.deleteById(id);
+        projects.deleteObservationAssets(id);
+        failures.delete(Wrappers.<UpstreamFailureDo>lambdaQuery().eq(UpstreamFailureDo::getProjectId,
+                id));
+        projects.deleteAutomation(id);
+        projects.deleteAutomationBaseline(id);
+        projects.deleteRecipePolicy(id);
+        stagedFiles.delete(runIds);
+        platformEvents.record("UPSTREAM", id, "DELETED", null);
+    }
 
     @Override
     public List<UpstreamProjectDto> list() {

@@ -11,6 +11,7 @@ import jakarta.annotation.Resource;
 import java.security.Principal;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -66,6 +67,14 @@ public class UpstreamWorkflowController {
     @GetMapping("/runs")
     public Result<List<Run>> recent(@PathVariable String projectId) {
         return ResultUtils.success(workflow.recent(projectId).stream().map(Run::from).toList());
+    }
+
+    /** 删除已结束的运行记录。 */
+    @DeleteMapping("/runs/{runId}")
+    public Result<Void> delete(@PathVariable String projectId,
+        @PathVariable String runId) {
+        workflow.deleteRun(projectId, runId);
+        return ResultUtils.success();
     }
 
     /** 查看一个节点的子任务及状态。 */

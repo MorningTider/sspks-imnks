@@ -7,7 +7,8 @@ export type BuildState =
     | "SUCCEEDED"
     | "FAILED"
     | "TIMED_OUT"
-    | "CANCELLED";
+    | "CANCELLED"
+    | "OUTPUT_DELETED";
 
 export interface BuildTask {
     id: string;
@@ -251,6 +252,18 @@ export function listArtifactBuilds(artifactId: string) {
 
 export function listBuildProjects() {
     return request<BuildProject[]>(projectsPath);
+}
+
+export function deleteBuildProject(id: string) {
+    return request<void>(projectsPath + "/" + encodeURIComponent(id), {
+        method: "DELETE",
+    });
+}
+
+export function deleteBuildTask(id: string) {
+    return request<void>(buildsPath + "/" + encodeURIComponent(id), {
+        method: "DELETE",
+    });
 }
 
 export function latestBuildCandidate(id: string, refresh = false) {

@@ -37,8 +37,11 @@ const categories: Record<string, string> = {
     UPSTREAM: "上游项目",
     EXTERNAL: "第三方套件源",
     PACKAGE: "套件发布",
+    WORKFLOW: "流水线",
 };
 const outcomes: Record<string, string> = {
+    DELETED: "已删除",
+    RUN_DELETED: "已删除运行记录",
     AUTO_BUILD_PUBLISHED: "验证通过并自动发布",
     AUTO_PUBLICATION_HELD: "套件回退后暂停自动发布",
     AUTO_PUBLICATION_RESUMED: "已恢复套件自动发布",

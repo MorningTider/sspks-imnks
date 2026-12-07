@@ -2,6 +2,7 @@
 import { formatDateTime } from "../utils/dateTime";
 import { computed, onMounted, ref, watch } from "vue";
 import { request } from "../api/request";
+import { deleteBuildProject } from "../api/buildTasks";
 import AdminFormDialog from "./AdminFormDialog.vue";
 
 const props = defineProps<{ initialProjectId?: string }>();
@@ -102,6 +103,7 @@ const changeLabels: Record<string, string> = {
 const projects = ref<Project[]>([]);
 const projectsLoading = ref(true);
 const projectsError = ref("");
+const deletingProject = ref(false);
 const projectNotice = ref("");
 const editorOpen = ref(false);
 const versionLabels: Record<string, string> = {
@@ -509,6 +511,29 @@ async function openProject(project?: Project) {
     await selectProject();
 }
 
+async function removeProject(project: Project) {
+    if (
+        deletingProject.value ||
+        !window.confirm(
+            `删除「${project.name}」及其调度、流水线和运行记录？已生成的安装包可以在安装包列表单独删除。`,
+        )
+    )
+        return;
+    deletingProject.value = true;
+    projectsError.value = "";
+    try {
+        await deleteBuildProject(project.id);
+        projects.value = projects.value.filter(
+            (item) => item.id !== project.id,
+        );
+    } catch (failure) {
+        projectsError.value =
+            failure instanceof Error ? failure.message : "删除项目失败。";
+    } finally {
+        deletingProject.value = false;
+    }
+}
+
 function startProject() {
     return openProject();
 }
@@ -696,6 +721,14 @@ onMounted(loadCredentials);
                                     "
                                 >
                                     配置流水线
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary danger-action"
+                                    :disabled="deletingProject"
+                                    @click="removeProject(project)"
+                                >
+                                    删除项目
                                 </button>
                             </div>
                         </td>

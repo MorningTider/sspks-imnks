@@ -11,6 +11,35 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
+    /** 将未被使用的版本标记为删除中。 */
+    int claimDeletion(@Param("id") String id);
+
+    /** 清除已完成构建与已删除安装包的关联。 */
+    void unlinkBuilds(@Param("id") String id);
+
+    /** 清除运行快照中已删除版本的入口。 */
+    void unlinkRuns(@Param("id") String id);
+
+    /** 清除归档于节点快照的安装包引用。 */
+    void unlinkRunNodes(@Param("id") String id);
+
+    /** 删除该版本的下载统计。 */
+    void deleteDownloads(@Param("id") String id);
+
+    /** 删除该版本的上游导入关联。 */
+    void deleteUpstreamImports(@Param("id") String id);
+
+    /** 删除该版本的第三方导入关联。 */
+    void deleteExternalImports(@Param("id") String id);
+
+    /** 清除第三方源发布规则已处理版本的标记。 */
+    void clearExternalReleaseArtifact(@Param("id") String id);
+
+    /** 删除该版本的实机验证记录。 */
+    void deleteRuntimeChecks(@Param("id") String id);
+
+    /** 删除该版本的审批或归档记录。 */
+    void deletePublicationEvents(@Param("id") String id);
     /**
      * 一次查询管理列表所需的安装包来源。
      *

@@ -27,12 +27,14 @@ import com.morningtider.spk.build.service.BuildScriptSyntaxService;
 import com.morningtider.spk.build.service.BuildScriptValuesService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.upstream.component.UpstreamSourceValue;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowCalendar;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowHttp;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowHttp.Response;
+import com.morningtider.spk.upstream.component.WorkflowStagedFiles;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
@@ -105,6 +107,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Slf4j
 @Service
 public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
+
+    @Resource
+    private PlatformEventService platformEvents;
+
+    @Resource
+    private WorkflowStagedFiles stagedFiles;
 
     private static final int MAX_ITERATIONS = 256;
     private static final int MAX_PARALLEL = 16;
@@ -823,6 +831,21 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
 
     @Override
     @Transactional
+    public void deleteRun(String projectId, String runId) {
+        UpstreamWorkflowRunDo run = runs.selectById(runId);
+        if (run == null || !projectId.equals(run.getProjectId())) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RUN_NOT_FOUND);
+        }
+        List<String> ids = runs.familyIds(projectId, runId);
+        if (runs.deleteFinished(projectId, runId) == 0) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RUN_DELETE_INELIGIBLE);
+        }
+        stagedFiles.delete(ids);
+        platformEvents.record("WORKFLOW", runId, "RUN_DELETED", null);
+    }
+
+    @Override
+    @Transactional
     public Run retry(String projectId, String runId, String nodeId) {
         UpstreamWorkflowRunDo run = runs.selectById(runId);
         if (run == null || !projectId.equals(run.getProjectId())) {
@@ -967,6 +990,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             executionId == null
                 ? UUID.nameUUIDFromBytes((entry == null ? key : key + "\n" + entry.id()).getBytes(StandardCharsets.UTF_8)).toString()
                 : executionId;
+        if (executionId != null && runs.wasDeleted(id)) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RUN_NOT_FOUND);
+        }
         UpstreamWorkflowRunDo run = new UpstreamWorkflowRunDo();
         run.setId(id);
         run.setProjectId(workflow.getProjectId());
@@ -1986,6 +2012,10 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 null,
                 task.id(),
                 "构建任务未成功，请查看构建日志。");
+            case "OUTPUT_DELETED" -> slot.result("FAILED",
+                null,
+                task.id(),
+                "构建产物已删除，可重新构建。");
             default -> slot.result("WAITING",
                 null,
                 task.id(),

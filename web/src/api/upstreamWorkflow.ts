@@ -283,6 +283,13 @@ export function listWorkflowRuns(projectId: string) {
     return request<WorkflowRun[]>(workflowPath(projectId) + "/runs");
 }
 
+export function deleteWorkflowRun(projectId: string, runId: string) {
+    return request<void>(
+        workflowPath(projectId) + "/runs/" + encodeURIComponent(runId),
+        { method: "DELETE" },
+    );
+}
+
 export function startWorkflow(projectId: string, entryId?: string) {
     const query = entryId ? "?entryId=" + encodeURIComponent(entryId) : "";
     return request<WorkflowRun>(workflowPath(projectId) + "/runs" + query, {

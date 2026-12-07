@@ -2,6 +2,22 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.build.mapper.BuildTaskMapper">
+    <delete id="deleteFinished">
+        DELETE FROM spk_build_tasks WHERE id = #{id}
+          AND state IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'TIMED_OUT', 'OUTPUT_DELETED')
+          AND artifact_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM spk_build_script_inputs WHERE source_task_id = #{id})
+          AND NOT EXISTS (SELECT 1 FROM upstream_workflow_runs WHERE build_id = #{id})
+          AND NOT EXISTS (SELECT 1 FROM upstream_workflow_runtime r, json_each(r.nodes_json) j
+              WHERE json_extract(j.value, '$.buildId') = #{id})
+    </delete>
+    <delete id="deleteFailure">DELETE FROM spk_build_failures WHERE task_id = #{id}</delete>
+    <delete id="deleteLogs">DELETE FROM spk_build_attempt_logs WHERE task_id = #{id}</delete>
+    <delete id="deletePhases">DELETE FROM spk_build_attempt_phases WHERE task_id = #{id}</delete>
+    <delete id="deleteHeartbeat">DELETE FROM spk_build_heartbeats WHERE task_id = #{id}</delete>
+    <delete id="deleteImageEvidence">DELETE FROM spk_build_image_evidence WHERE task_id = #{id}</delete>
+    <delete id="deleteAutomationRun">DELETE FROM spk_build_automation_runs WHERE task_id = #{id}</delete>
+    <delete id="deleteRepairs">DELETE FROM spk_ai_recipe_repairs WHERE task_id = #{id}</delete>
     <insert id="saveApplicationVersion">
         INSERT INTO spk_build_application_versions (task_id, application_version)
         VALUES (#{id}, #{version})

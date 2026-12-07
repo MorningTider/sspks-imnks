@@ -409,7 +409,7 @@ public class PackageStoreImpl implements PackageStore {
             .one();
         if (existing != null) {
             if (!existing.getSha256().equals(prepared.sha256()) ||
-                List.of("PURGING", "PURGED").contains(existing.getState())) {
+                List.of("PURGING", "PURGED", "DELETING").contains(existing.getState())) {
                 throw new ArtifactException(ArtifactErrorCode.SPK_VERSION_CONFLICT);
             }
             if ("ARCHIVED".equals(existing.getState())) {
@@ -528,14 +528,7 @@ public class PackageStoreImpl implements PackageStore {
         if (!cleanupRequired) {
             return;
         }
-        Path artifactFile = storage.resolve(id + ".spk");
-        try {
-            Files.deleteIfExists(artifactFile);
-            Files.deleteIfExists(artifactFile.resolveSibling(artifactFile.getFileName() + ".dsm-v1.json"));
-        } catch (IOException exception) {
-            throw new ArtifactException(ArtifactErrorCode.SPK_PURGE_FAILED,
-                exception);
-        }
+        deleteArtifactFiles(id);
         transactionTemplate.executeWithoutResult(status -> {
             boolean updated = artifactService
                 .lambdaUpdate()
@@ -547,6 +540,48 @@ public class PackageStoreImpl implements PackageStore {
                 recordStateChange(id, "PURGING", "PURGED", actor);
             }
         });
+    }
+
+    @Override
+    public void deleteUnpublished(String id) {
+        boolean pending = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
+                SpkArtifactDo record = artifactService.getById(id);
+                if (record == null) return false;
+                if (!"DELETING".equals(record.getState()) &&
+                    artifactMapper.claimDeletion(id) != 1) {
+                    throw new ArtifactException(ArtifactErrorCode.SPK_DELETE_INELIGIBLE);
+                }
+                return true;
+            }));
+        if (!pending) return;
+
+        deleteArtifactFiles(id);
+        transactionTemplate.executeWithoutResult(status -> {
+            SpkArtifactDo record = artifactService.getById(id);
+            if (record == null) return;
+            artifactMapper.unlinkBuilds(id);
+            artifactMapper.unlinkRuns(id);
+            artifactMapper.unlinkRunNodes(id);
+            artifactMapper.deleteDownloads(id);
+            artifactMapper.deleteUpstreamImports(id);
+            artifactMapper.deleteExternalImports(id);
+            artifactMapper.clearExternalReleaseArtifact(id);
+            artifactMapper.deleteRuntimeChecks(id);
+            artifactMapper.deletePublicationEvents(id);
+            artifactService.removeById(id);
+            platformEvents.record("PACKAGE", id, "DELETED", null);
+        });
+    }
+
+    private void deleteArtifactFiles(String id) {
+        Path artifactFile = storage.resolve(id + ".spk");
+        try {
+            Files.deleteIfExists(artifactFile);
+            Files.deleteIfExists(artifactFile.resolveSibling(artifactFile.getFileName() + ".dsm-v1.json"));
+        } catch (IOException exception) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_PURGE_FAILED,
+                exception);
+        }
     }
 
     private String archiveRecoveryCutoff() {
@@ -732,7 +767,7 @@ public class PackageStoreImpl implements PackageStore {
     }
 
     private SpkFileVerification verifyAvailableArtifact(SpkArtifactDto artifact) {
-        if (List.of("ARCHIVED", "PURGING", "PURGED").contains(artifact.getState())) {
+        if (List.of("ARCHIVED", "PURGING", "PURGED", "DELETING").contains(artifact.getState())) {
             throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
         }
         return verifyArtifactFile(artifact);

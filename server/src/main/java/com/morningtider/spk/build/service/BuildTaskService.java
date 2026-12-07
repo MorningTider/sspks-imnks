@@ -20,6 +20,12 @@ import org.springframework.web.multipart.MultipartFile;
  */
 public interface BuildTaskService {
     /**
+     * 删除已结束且没有独立 SPK 或其他使用者的构建任务。
+     *
+     * @param id 构建任务标识
+     */
+    void delete(String id);
+    /**
      * 固定最近检测的候选与镜像，并将任务入队。
      *
      * @param projectId 已保存项目的标识

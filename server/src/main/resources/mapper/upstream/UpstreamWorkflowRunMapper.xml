@@ -7,6 +7,33 @@
             AND json_extract(candidate_json, '$.parentRunId') IS NULL
         ORDER BY created_at DESC, id LIMIT 20
     </select>
+    <sql id="family">
+        WITH RECURSIVE family(id, state) AS (
+            SELECT id, state FROM upstream_workflow_runs
+            WHERE id = #{id} AND project_id = #{projectId}
+                AND json_extract(candidate_json, '$.parentRunId') IS NULL
+            UNION
+            SELECT r.id, r.state FROM upstream_workflow_runs r
+            JOIN family f ON json_extract(r.candidate_json, '$.parentRunId') = f.id
+            WHERE r.project_id = #{projectId}
+        )
+    </sql>
+    <select id="familyIds" resultType="string">
+        <include refid="family"/>
+        SELECT id FROM family
+    </select>
+    <select id="projectRunIds" resultType="string">
+        SELECT id FROM upstream_workflow_runs WHERE project_id = #{projectId}
+    </select>
+    <delete id="deleteFinished">
+        <include refid="family"/>
+        DELETE FROM upstream_workflow_runs WHERE id IN (SELECT id FROM family)
+          AND NOT EXISTS (SELECT 1 FROM family WHERE state NOT IN ('FAILED', 'SUCCEEDED'))
+    </delete>
+    <select id="wasDeleted" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM spk_platform_events
+            WHERE category = 'WORKFLOW' AND subject_id = #{id} AND outcome = 'RUN_DELETED')
+    </select>
     <insert id="enqueue">
         INSERT INTO upstream_workflow_runs
             (id, project_id, revision, steps_json, candidate_json, state, next_step, created_at, available_at)

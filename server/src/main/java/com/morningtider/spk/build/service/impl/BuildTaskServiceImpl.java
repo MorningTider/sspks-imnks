@@ -75,7 +75,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         "SUCCEEDED",
         "FAILED",
         "TIMED_OUT",
-        "CANCELLED");
+        "CANCELLED",
+        "OUTPUT_DELETED");
     private static final Pattern IMAGE = Pattern.compile("([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}");
     private static final Pattern APPLICATION_VERSION = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}._+~/-]{0,127}");
     private static final String STEP_PREFIX = "custom-stage-";
@@ -390,7 +391,27 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             !applicationVersion.equals(existing.applicationVersion())) {
             throw new BuildException(BuildErrorCode.BUILD_APPLICATION_VERSION_FIXED);
         }
-        return existing;
+        return "OUTPUT_DELETED".equals(task.getState())
+            ? retry(task.getId())
+            : existing;
+    }
+
+    @Override
+    @Transactional
+    public void delete(String id) {
+        if (buildTaskMapper.deleteFinished(id) != 1) {
+            if (buildTaskMapper.selectById(id) == null) {
+                throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
+            }
+            throw new BuildException(BuildErrorCode.BUILD_DELETE_INELIGIBLE);
+        }
+        buildTaskMapper.deleteFailure(id);
+        buildTaskMapper.deleteLogs(id);
+        buildTaskMapper.deletePhases(id);
+        buildTaskMapper.deleteHeartbeat(id);
+        buildTaskMapper.deleteImageEvidence(id);
+        buildTaskMapper.deleteAutomationRun(id);
+        buildTaskMapper.deleteRepairs(id);
     }
 
     @Override
@@ -1047,7 +1068,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                         .in(BuildTaskDo::getState,
                             "FAILED",
                             "TIMED_OUT",
-                            "CANCELLED")
+                            "CANCELLED",
+                            "OUTPUT_DELETED")
                         .or(expired ->
                             expired
                                 .in(BuildTaskDo::getState,

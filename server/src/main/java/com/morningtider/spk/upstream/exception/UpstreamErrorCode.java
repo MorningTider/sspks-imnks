@@ -168,7 +168,16 @@ public enum UpstreamErrorCode implements ServiceCode {
         "源码字段不存在、重复或不是所选格式支持的标量"),
     WORKFLOW_LIBRARY_PORTS_INVALID("0030054",
         HttpStatus.BAD_REQUEST,
-        "请检查自定义节点端口名称、数量、类型及默认值");
+        "请检查自定义节点端口名称、数量、类型及默认值"),
+    WORKFLOW_RUN_DELETE_INELIGIBLE("0030055",
+        HttpStatus.CONFLICT,
+        "只能删除已结束且子流程均已结束的顶层运行"),
+    UPSTREAM_PROJECT_DELETE_INELIGIBLE("0030056",
+        HttpStatus.CONFLICT,
+        "项目仍有活动任务，或被其他流水线引用，请先处理这些任务或引用"),
+    WORKFLOW_STAGING_DELETE_FAILED("0030057",
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        "暂存附件清理失败，记录已保留，可以重试");
 
     private final String code;
     private final HttpStatus status;

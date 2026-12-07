@@ -11,6 +11,12 @@ import java.util.List;
  */
 public interface UpstreamProjectService {
     /**
+     * 删除项目配置、调度和工作流，保留已生成的构建与套件。
+     *
+     * @param id 项目标识
+     */
+    void delete(String id);
+    /**
      * 查询已保存的项目配置。
      *
      * @return 按名称排列的项目

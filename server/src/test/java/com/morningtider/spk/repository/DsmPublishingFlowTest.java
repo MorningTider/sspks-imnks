@@ -1256,6 +1256,180 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    void deletesUnpublishedVersionFilesAndAllowsTheSameVersionToBeBuiltAgain() throws Exception {
+        MockHttpSession session = login();
+        Cookie csrf = csrfCookie();
+        String name = "delete-unpublished-fixture";
+        MockMultipartFile upload = new MockMultipartFile("file",
+            spk("1.0-9", name));
+        String id = packageStore.upload(upload).getId();
+        String task = "delete-package-build";
+        insertLeasedTask(task);
+        jdbcTemplate.update("UPDATE spk_build_tasks SET state='SUCCEEDED', artifact_id=? WHERE id=?",
+            id,
+            task);
+        String path = "/api/admin/packages/" + id;
+        Path file = directory.resolve("artifacts").resolve(id + ".spk");
+        Path index = file.resolveSibling(id + ".spk.dsm-v1.json");
+        Files.deleteIfExists(index);
+        Files.createDirectory(index);
+        Path obstruction = Files.writeString(index.resolve("test"),
+            "block cleanup");
+        String publishedId = null;
+        try {
+            mvc.perform(delete(path).session(session)).andExpect(status().isForbidden());
+            mvc.perform(delete(path)
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isInternalServerError());
+            assertFalse(Files.exists(file));
+            assertEquals("DELETING", packageStore.find(id, false).getState());
+            Files.delete(obstruction);
+            Files.delete(index);
+            Files.writeString(index, "{}");
+            mvc.perform(delete(path)
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isOk());
+            assertFalse(Files.exists(file));
+            assertFalse(Files.exists(index));
+            mvc.perform(get(path).session(session)).andExpect(status().isNotFound());
+            assertEquals("OUTPUT_DELETED",
+                jdbcTemplate.queryForObject("SELECT state FROM spk_build_tasks WHERE id=?",
+                    String.class,
+                    task));
+            SpkArtifactDto replaced = packageStore.upload(upload);
+            publishedId = replaced.getId();
+            assertFalse(id.equals(replaced.getId()));
+            packageStore.state(replaced.getId(), "APPROVED", "admin");
+            packageStore.state(replaced.getId(), "PUBLISHED", "admin");
+            mvc.perform(delete("/api/admin/packages/" + replaced.getId())
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isConflict());
+            assertTrue(Files.exists(directory
+                        .resolve("artifacts")
+                        .resolve(replaced.getId() + ".spk")));
+        } finally {
+            Files.deleteIfExists(obstruction);
+            jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE id=?", task);
+            if (publishedId != null) {
+                jdbcTemplate.update("DELETE FROM spk_publication_events WHERE artifact_id=?",
+                    publishedId);
+                jdbcTemplate.update("DELETE FROM spk_artifacts WHERE id=?",
+                    publishedId);
+                Files.deleteIfExists(directory.resolve("artifacts").resolve(publishedId + ".spk"));
+                Files.deleteIfExists(directory
+                        .resolve("artifacts")
+                        .resolve(publishedId + ".spk.dsm-v1.json"));
+            }
+        }
+    }
+
+    @Test
+    void deletesOnlyFinishedRunsAndCleansTheirStagedFilesAndBuildRecords() throws Exception {
+        MockHttpSession session = login();
+        Cookie csrf = csrfCookie();
+        String projectsRoute = "/api/admin/upstream/projects";
+        MvcResult project = mvc
+            .perform(authenticatedPost(projectsRoute, session, csrf)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"name":"删除验收项目","repository":"https://github.com/example/delete-fixture",
+                        "source":"RELEASE","refName":"","fallbackBranch":""}
+                        """))
+            .andExpect(status().isOk())
+            .andReturn();
+        String projectId = JsonPath.read(project.getResponse().getContentAsString(),
+            "$.data.id");
+        String parent = UUID.randomUUID().toString();
+        String child = UUID.randomUUID().toString();
+        String task = "delete-workflow-build";
+        insertLeasedTask(task);
+        jdbcTemplate.update("UPDATE spk_build_tasks SET state='FAILED', project_id=? WHERE id=?",
+            projectId,
+            task);
+        jdbcTemplate.update("INSERT INTO spk_build_attempt_logs VALUES (?, 'attempt', 'output')",
+            task);
+        String insert = """
+        INSERT INTO upstream_workflow_runs
+            (id, project_id, revision, steps_json, candidate_json, state, next_step, build_id, created_at, available_at)
+        VALUES (?, ?, 'test', '[]', ?, ?, 0, ?, 1, 1)
+        """;
+        jdbcTemplate.update(insert, parent, projectId, "{}", "FAILED", task);
+        jdbcTemplate.update(insert,
+            child,
+            projectId,
+            "{\"parentRunId\":\"" + parent + "\"}",
+            "RUNNING",
+            null);
+        Path staging = Files.createDirectories(directory.resolve("artifacts/workflow-staging"));
+        Path rootFile = Files.writeString(staging.resolve(parent + "-download.spk"),
+            "staged");
+        Path childFile = Files.writeString(staging.resolve(child + "123.part"),
+            "partial");
+        Path shared = Files.writeString(staging.resolve("not-owned.spk"),
+            "shared");
+        String runRoute =
+            projectsRoute + "/" + projectId + "/workflow/runs/" + parent;
+        String taskRoute = "/api/admin/builds/" + task;
+        try {
+            mvc.perform(delete(runRoute)
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isConflict());
+            mvc.perform(delete(taskRoute)
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isConflict());
+            mvc.perform(delete(projectsRoute + "/" + projectId)
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isConflict());
+            assertTrue(Files.exists(rootFile));
+            jdbcTemplate.update("UPDATE upstream_workflow_runs SET state='FAILED' WHERE id=?",
+                child);
+            mvc.perform(delete(runRoute)
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isOk());
+            assertFalse(Files.exists(rootFile));
+            assertFalse(Files.exists(childFile));
+            assertTrue(Files.exists(shared));
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM upstream_workflow_runs WHERE id IN (?, ?)",
+                    Integer.class,
+                    parent,
+                    child));
+            mvc.perform(delete(taskRoute)
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isOk());
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_build_attempt_logs WHERE task_id=?",
+                    Integer.class,
+                    task));
+            mvc.perform(delete(projectsRoute + "/" + projectId)
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isOk());
+            assertEquals(0,
+                jdbcTemplate.queryForObject("SELECT COUNT(*) FROM upstream_projects WHERE id=?",
+                    Integer.class,
+                    projectId));
+        } finally {
+            Files.deleteIfExists(rootFile);
+            Files.deleteIfExists(childFile);
+            Files.deleteIfExists(shared);
+            jdbcTemplate.update("DELETE FROM upstream_projects WHERE id=?",
+                projectId);
+            jdbcTemplate.update("DELETE FROM spk_build_attempt_logs WHERE task_id=?",
+                task);
+            jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE id=?", task);
+        }
+    }
+
+    @Test
     void previewsOnlyExpiredDraftsWithoutPublicationOrOtherReferences() throws Exception {
         String path = "/api/admin/packages/retention-candidates";
         MockHttpSession session = login();
