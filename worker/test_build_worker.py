@@ -81,6 +81,98 @@ class SourceTransportTest(unittest.TestCase):
             self.assertEqual(caught.exception.output, b"repository not found\n")
             self.assertEqual(log.read_bytes(), b"Operation too slow.\nrepository not found\n")
 
+    def test_worker_uses_the_source_archive_after_public_github_transport_failure(self):
+        commit = "a" * 40
+        task = {"repository": "https://github.com/example/repo.git", "commitSha": commit}
+        failure = subprocess.TimeoutExpired(["git", "fetch"], 90)
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True), patch.object(
+                worker.subprocess, "run"), patch.object(worker, "fetch_public_git", side_effect=failure), patch.object(
+                worker, "prepare_github_source") as prepare:
+            workspace = Path(directory)
+            environment = {}
+            worker.fetch_pinned_source(task, workspace, environment, 5, None)
+            prepare.assert_called_once_with("example", "repo", commit, workspace, environment, 5)
+
+            task["repository"] = "https://git.example.test/example/repo"
+            prepare.reset_mock()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                worker.fetch_pinned_source(task, workspace, environment, 5, None)
+            prepare.assert_not_called()
+
+
+class SourceArchiveTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        self.workspace = root / "worker"
+        fixture = root / "upstream"
+        self.environment = {
+            "PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        self.git(["init", "--quiet", "--template=", str(fixture)])
+        self.git(["init", "--quiet", "--template=", str(self.workspace)])
+        (fixture / "test.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (fixture / "test.sh").chmod(0o755)
+        (fixture / "test-link").symlink_to("test.sh")
+        self.git(["-C", str(fixture), "add", "."])
+        self.tree = self.git(["-C", str(fixture), "write-tree"]).decode().strip()
+        self.archive = self.git(["-C", str(fixture), "archive", "--format=tar.gz",
+                                 "--prefix=repo-fixture/", self.tree])
+        self.commit = "a" * 40
+
+    def git(self, arguments):
+        return subprocess.check_output(["git", *arguments], env=self.environment, timeout=10)
+
+    def prepare(self, archive):
+        def read(host, path, target, limit, deadline):
+            if host == "api.github.com":
+                self.assertEqual(path, f"/repos/example/repo/git/commits/{self.commit}")
+                data = json.dumps({"sha": self.commit, "tree": {"sha": self.tree},
+                                   "committer": {"date": "2026-12-07T00:00:00Z"}}).encode()
+            else:
+                self.assertEqual(host, "codeload.github.com")
+                self.assertEqual(path, f"/example/repo/tar.gz/{self.commit}")
+                data = archive
+            target.write(data)
+
+        with tempfile.TemporaryFile() as lock, patch.object(worker, "read_github_source", side_effect=read):
+            worker.prepare_github_source("example", "repo", self.commit, self.workspace,
+                                         self.environment, lock.fileno())
+
+    def test_imports_only_the_verified_git_tree_and_keeps_file_modes(self):
+        self.prepare(self.archive)
+        self.assertEqual(self.environment["SPK_WORKER_VERIFIED_TREE"], self.tree)
+        self.assertEqual(self.environment["SPK_WORKER_VERIFIED_MTIME"], "2026-12-07T00:00:00Z")
+        data = self.git(["-C", str(self.workspace), "archive", "--format=tar",
+                         "--mtime=2026-12-07T00:00:00Z", self.tree])
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+            self.assertEqual(archive.getmember("test.sh").mode & 0o111, 0o111)
+            self.assertEqual(archive.getmember("test-link").linkname, "test.sh")
+        self.assertEqual(worker.read_source_icon(self.workspace, self.commit, "test.sh", self.environment),
+                         b"#!/bin/sh\nexit 0\n")
+
+    def test_rejects_a_different_tree_and_a_path_outside_the_checkout(self):
+        for archive_name, reason in (("repo-fixture/test.sh", "does not match the fixed Git tree"),
+                                     ("repo-fixture/../outside", "unsupported path")):
+            with self.subTest(path=archive_name):
+                output = io.BytesIO()
+                with tarfile.open(fileobj=output, mode="w:gz") as archive:
+                    write_entry(archive, archive_name, b"changed")
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.prepare(output.getvalue())
+                self.assertNotIn("SPK_WORKER_VERIFIED_TREE", self.environment)
+        self.assertFalse((self.workspace / "outside").exists())
+
+    def test_rejects_an_oversized_extended_header_before_reading_it(self):
+        header = tarfile.TarInfo("pax-header")
+        header.type = tarfile.XHDTYPE
+        header.size = 5 * 1024 * 1024
+        packed = gzip.compress(header.tobuf())
+        with self.assertRaisesRegex(tarfile.ReadError, "metadata exceeds the read limit"):
+            self.prepare(packed)
+        self.assertNotIn("SPK_WORKER_VERIFIED_TREE", self.environment)
+
 
 class NodeBuildScriptTest(unittest.TestCase):
     def test_node_executors_forward_a_script_name_only_when_configured(self):

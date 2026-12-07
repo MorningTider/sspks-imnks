@@ -8,6 +8,7 @@ import base64
 import fcntl
 import gzip
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -66,6 +67,10 @@ MAX_STEPS = 12
 STEP_KEY = re.compile(r"[a-z][a-z0-9-]{0,31}")
 SOURCE_FETCH_TIMEOUT = 90
 SOURCE_FETCH_ATTEMPTS = 3
+SOURCE_ARCHIVE_TIMEOUT = 180
+SOURCE_ARCHIVE_MAX_BYTES = 256 * 1024 * 1024
+SOURCE_TREE_MAX_BYTES = 2 * 1024 * 1024 * 1024
+GITHUB_REPOSITORY = re.compile(r"https://github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9_.-]{1,100})/?")
 GIT_TRANSIENT_ERROR = re.compile(
     rb"operation too slow|empty reply from server|curl (?:18|28|52|55|56)\b|"
     rb"connection (?:timed out|reset by peer)|"
@@ -227,8 +232,9 @@ def stage_log_report(workspace, phase_trace):
 
 def read_source_icon(workspace, commit, path, environment):
     git = ["git", "-C", str(workspace), "--literal-pathspecs"]
+    source = environment.get("SPK_WORKER_VERIFIED_TREE", commit)
     entry = subprocess.check_output(
-        [*git, "ls-tree", "-z", commit, "--", path], env=environment, timeout=10,
+        [*git, "ls-tree", "-z", source, "--", path], env=environment, timeout=10,
     )
     header, separator, _ = entry.partition(b"\t")
     if not separator or not re.fullmatch(rb"100(?:644|755) blob [a-f0-9]{40}", header):
@@ -769,6 +775,116 @@ def fetch_public_git(command, environment, lock_fd, log_path):
             record_build_output(message.encode())
 
 
+def source_time_remaining(deadline):
+    require_active_attempt()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ValueError("The fixed source archive exceeded its time budget")
+    return remaining
+
+
+def read_github_source(host, path, target, limit, deadline):
+    """Read a fixed official HTTPS endpoint without following redirects."""
+    connection = http.client.HTTPSConnection(host, timeout=min(source_time_remaining(deadline), 15))
+    try:
+        connection.request("GET", path, headers={"User-Agent": "SSPKS-Worker", "Accept-Encoding": "identity"})
+        with connection.getresponse() as response:
+            if response.status != 200 or response.getheader("Content-Encoding", "identity") != "identity":
+                raise ValueError(f"GitHub source endpoint returned HTTP {response.status} or unsupported content")
+            while block := response.read1(64 * 1024):
+                source_time_remaining(deadline)
+                limit -= len(block)
+                if limit < 0:
+                    raise ValueError("The fixed source response exceeds its size limit")
+                target.write(block)
+    except http.client.HTTPException as error:
+        raise ValueError("The fixed source response could not be read") from error
+    finally:
+        connection.close()
+
+
+def extract_source_tree(snapshot, source, deadline):
+    """Extract one GitHub archive root, rejecting entries outside the checkout."""
+    seen = set()
+    root = None
+    storage_remaining = shutil.disk_usage(source).free - minimum_workspace_bytes()
+    block_size = os.statvfs(source).f_frsize
+
+    def source_member(entry, directory):
+        nonlocal root, storage_remaining
+        source_time_remaining(deadline)
+        parts = PurePosixPath(entry.name).parts
+        if (not parts or len(parts) > 129 or parts[0] in ("", "/", ".", "..")
+                or any(part.casefold() in (".git", "..") or "\0" in part for part in parts)
+                or not (entry.isdir() or entry.isfile() or entry.issym()) or entry.issparse()):
+            raise ValueError("The source archive contains an unsupported path or file type")
+        if root is None:
+            root = parts[0]
+        if parts[0] != root or (len(parts) == 1 and not entry.isdir()):
+            raise ValueError("The source archive must contain one checkout directory")
+        if len(parts) == 1:
+            return None
+        relative = "/".join(parts[1:])
+        if relative in seen:
+            raise ValueError("The source archive contains a duplicate path")
+        seen.add(relative)
+        storage_remaining -= max(1, (entry.size + block_size - 1) // block_size) * block_size
+        if storage_remaining < 0 or len(seen) > 100_000:
+            raise ValueError("The source archive exceeds the Worker extraction limit")
+        return tarfile.data_filter(entry.replace(name=relative), directory)
+
+    remaining = min(SOURCE_TREE_MAX_BYTES, storage_remaining)
+    with gzip.GzipFile(fileobj=snapshot) as compressed, tempfile.TemporaryFile(dir=source.parent) as expanded:
+        while block := compressed.read(64 * 1024):
+            source_time_remaining(deadline)
+            remaining -= len(block)
+            if remaining < 0:
+                raise ValueError("The expanded source archive exceeds its size limit")
+            expanded.write(block)
+        expanded.seek(0)
+        storage_remaining = shutil.disk_usage(source).free - minimum_workspace_bytes()
+        with tarfile.open(fileobj=BoundedTarReader(expanded), mode="r:") as archive:
+            archive.extractall(source, filter=source_member)
+
+
+def prepare_github_source(owner, repo, commit, workspace, environment, lock_fd):
+    """Build a local Git tree from the official archive and verify its pinned identity."""
+    deadline = time.monotonic() + SOURCE_ARCHIVE_TIMEOUT
+    metadata = io.BytesIO()
+    read_github_source("api.github.com", f"/repos/{owner}/{repo}/git/commits/{commit}",
+                       metadata, 1024 * 1024, deadline)
+    document = json.loads(metadata.getvalue())
+    if not isinstance(document, dict) or document.get("sha") != commit:
+        raise ValueError("GitHub did not resolve the requested fixed commit")
+    tree = document.get("tree")
+    committer = document.get("committer")
+    expected = tree.get("sha") if isinstance(tree, dict) else None
+    mtime = committer.get("date") if isinstance(committer, dict) else None
+    if (not isinstance(expected, str) or not COMMIT.fullmatch(expected) or not isinstance(mtime, str)
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", mtime)):
+        raise ValueError("GitHub returned invalid fixed source metadata")
+    with tempfile.TemporaryFile(dir=workspace) as snapshot, tempfile.TemporaryDirectory(dir=workspace) as directory:
+        limit = min(SOURCE_ARCHIVE_MAX_BYTES, shutil.disk_usage(workspace).free - minimum_workspace_bytes())
+        read_github_source("codeload.github.com", f"/{owner}/{repo}/tar.gz/{commit}", snapshot, limit, deadline)
+        snapshot.seek(0)
+        source = Path(directory)
+        extract_source_tree(snapshot, source, deadline)
+        git = ["git", "-C", str(source), "--git-dir", str(workspace / ".git"),
+               "-c", "core.filemode=true", "-c", "core.autocrlf=false", "-c", "core.attributesFile=/dev/null"]
+        index_environment = {**environment, "GIT_INDEX_FILE": str(workspace / "verified-source.index"),
+                             "GIT_ATTR_NOSYSTEM": "1"}
+        log_path = workspace / "fetch-source.log"
+        run_build_command([*git, "add", "--all", "--force", "--", "."],
+                          index_environment, lock_fd, log_path, timeout=source_time_remaining(deadline))
+        observed = subprocess.check_output([*git, "write-tree"], env=index_environment, text=True,
+                                           timeout=min(source_time_remaining(deadline), 15)).strip()
+        if observed != expected:
+            raise ValueError("The GitHub source archive does not match the fixed Git tree")
+    environment["SPK_WORKER_VERIFIED_TREE"] = expected
+    environment["SPK_WORKER_VERIFIED_MTIME"] = mtime
+    dependency_log(workspace / "fetch-source.log", f"Verified GitHub source tree {expected} for commit {commit}.")
+
+
 def fetch_pinned_source(task, workspace, environment, lock_fd, access):
     """Populate the private checkout at the commit pinned by the platform."""
     repository = task["repository"]
@@ -827,7 +943,17 @@ def fetch_pinned_source(task, workspace, environment, lock_fd, access):
     if access is None and not proxy and protocol == "https":
         fetch_command[1:1] = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=12"]
         fetch_environment["LC_ALL"] = "C"
-        fetch_public_git(fetch_command, fetch_environment, lock_fd, workspace / "fetch-source.log")
+        try:
+            fetch_public_git(fetch_command, fetch_environment, lock_fd, workspace / "fetch-source.log")
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            github = GITHUB_REPOSITORY.fullmatch(repository)
+            if (not github or ca_file or not hasattr(tarfile, "data_filter")
+                    or (isinstance(error, subprocess.CalledProcessError)
+                        and not GIT_TRANSIENT_ERROR.search(error.output or b""))):
+                raise
+            owner, repo = github.groups()
+            dependency_log(workspace / "fetch-source.log", "Trying the official GitHub source archive.")
+            prepare_github_source(owner, repo.removesuffix(".git"), commit, workspace, environment, lock_fd)
     elif access is None and not proxy:
         run_build_command(fetch_command, fetch_environment, lock_fd, workspace / "fetch-source.log",
                           timeout=SOURCE_FETCH_TIMEOUT)
@@ -854,6 +980,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_TERMINAL_PROMPT": "0",
     }
+    attempt_deadline = time.monotonic() + 18 * 60
     commit = task["commitSha"]
     if task.get("source") == "WORKSPACE":
         if script is None or pipeline is not None or task["repository"] or commit != "0" * 40:
@@ -870,7 +997,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     environment["TMPDIR"] = str(workspace)
     environment["SPK_WORKER_CONTAINER_SCOPE"] = workspace.parent.name.removeprefix("sspks-worker-")
     environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / "image-evidence")
-    deadline = time.monotonic() + 900
+    deadline = min(time.monotonic() + 900, attempt_deadline)
     if script is not None:
         metadata = workspace / "script-metadata"
         metadata.mkdir()
@@ -1238,13 +1365,13 @@ def offline_image_root():
     return root if root.is_absolute() and root.is_dir() and os.access(root, os.R_OK | os.X_OK) else None
 
 
-class ImageArchiveReader:
+class BoundedTarReader:
     def __init__(self, source):
         self.source = source
 
     def read(self, count=-1):
         if count < 0 or count > 4 * 1024 * 1024:
-            raise tarfile.ReadError("Image archive metadata exceeds the read limit")
+            raise tarfile.ReadError("Archive metadata exceeds the read limit")
         return self.source.read(count)
 
     def tell(self):
@@ -1256,7 +1383,7 @@ class ImageArchiveReader:
 
 def docker_load_archive(snapshot, output, image, deadline):
     """Rebuild a one-image Docker archive, removing all submitted repository tags."""
-    with tarfile.open(fileobj=ImageArchiveReader(snapshot), mode="r:") as source:
+    with tarfile.open(fileobj=BoundedTarReader(snapshot), mode="r:") as source:
         members = {}
         for count, entry in enumerate(source, start=1):
             name = PurePosixPath(entry.name)

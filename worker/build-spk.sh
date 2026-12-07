@@ -29,11 +29,21 @@ if [[ -e "$destination" || -L "$destination" ]]; then
 fi
 
 empty_source=${SPK_WORKER_EMPTY_SOURCE:-0}
+source_object=$commit
+archive_options=(--format=tar)
 if [[ "$empty_source" == 1 ]]; then
     if [[ $# -lt 9 || "$6" != custom || ${SPK_WORKER_TEST_ONLY:-} != 1 || "$7" != . ]]; then
         echo "Independent workspaces require a script and a root working directory." >&2
         exit 2
     fi
+elif [[ -n ${SPK_WORKER_VERIFIED_TREE:-} ]]; then
+    source_object=$SPK_WORKER_VERIFIED_TREE
+    if [[ ! $source_object =~ ^[0-9a-f]{40}$ ]] ||
+        [[ $(git -C "$checkout" cat-file -t "$source_object") != tree ]]; then
+        echo "The verified source tree is missing." >&2
+        exit 2
+    fi
+    archive_options+=("--mtime=${SPK_WORKER_VERIFIED_MTIME:?Missing fixed source timestamp}")
 else
     git -C "$checkout" cat-file -e "$commit^{commit}"
 fi
@@ -88,7 +98,7 @@ trap 'exit 143' TERM
 
 mkdir "$job/source" "$job/output"
 if [[ "$empty_source" != 1 ]]; then
-    git -C "$checkout" archive --format=tar "$commit" | tar -xf - -C "$job/source"
+    git -C "$checkout" archive "${archive_options[@]}" "$source_object" | tar -xf - -C "$job/source"
 fi
 source_mount="type=bind,src=$job/source,dst=/source,readonly"
 template_options=()
