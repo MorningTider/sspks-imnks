@@ -8,7 +8,7 @@ import type { WorkflowCalendar } from "../api/upstreamWorkflow";
 
 const props = defineProps<{ initialProjectId?: string }>();
 const emit = defineEmits<{
-    openWorkflow: [projectId: string, entryId: string];
+    openWorkflow: [projectId: string, entryId: string, history?: boolean];
 }>();
 
 type Row = {
@@ -187,6 +187,20 @@ onMounted(() => load(1));
                                 "
                             >
                                 配置触发节点
+                            </button>
+                            <button
+                                type="button"
+                                class="secondary"
+                                @click="
+                                    emit(
+                                        'openWorkflow',
+                                        row.projectId,
+                                        row.entryId,
+                                        true,
+                                    )
+                                "
+                            >
+                                执行记录
                             </button>
                         </td>
                     </tr>

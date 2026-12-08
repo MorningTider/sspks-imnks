@@ -6,7 +6,7 @@ import UpstreamSchedulePanel from "../components/UpstreamSchedulePanel.vue";
 defineProps<{ initialProjectId?: string }>();
 const emit = defineEmits<{
     openSources: [];
-    openWorkflow: [projectId: string, entryId: string];
+    openWorkflow: [projectId: string, entryId: string, history?: boolean];
 }>();
 const view = ref<"projects" | "sources">("projects");
 
@@ -18,8 +18,8 @@ function showSources() {
     view.value = "sources";
 }
 
-function openWorkflow(projectId: string, entryId: string) {
-    emit("openWorkflow", projectId, entryId);
+function openWorkflow(projectId: string, entryId: string, history?: boolean) {
+    emit("openWorkflow", projectId, entryId, history);
 }
 
 function openSources() {

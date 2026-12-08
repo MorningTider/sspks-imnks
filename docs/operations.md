@@ -323,7 +323,13 @@ BindReadOnlyPaths=/run/user/1234
 
 ### 流水线通知连接
 
-在「流水线编排 → 通知节点 → 新建通知连接」配置 Webhook、企业微信群机器人、企业微信应用或 WxPusher。Webhook 地址使用 `SPK_WEBHOOK_ALLOWED_HOSTS` 允许的 HTTPS 主机。机器人填 Webhook Key，企业微信应用填企业 ID、AgentId 和应用 Secret，WxPusher 填 AppToken。已有连接通过名称选择，可在一个节点配置多个投递渠道。连接凭证使用 `SPK_WEBHOOK_MASTER_KEY` 加密保存，运行日志只记录各项投递是否受理。 [企业微信应用消息](https://developer.work.weixin.qq.com/document/path/90236) · [微信群机器人](https://developer.work.weixin.qq.com/document/path/99110) · [WxPusher API](https://wxpusher.zjiecode.com/docs/api-reference.html)
+在工作台的「通知配置」保存可复用的连接和默认收件人。可选通用 Webhook、SMTP 邮件、企业微信应用、企业微信群机器人、飞书自定义机器人、Synology Chat、Telegram、IYUU 和 WxPusher。节点内选择已有连接并编辑模板，使用「插入系统字段」来插入流水线名称、节点、执行摘要、状态或处理链接。
+
+通用 Webhook 和 Synology Chat 使用 HTTPS。通用 Webhook、Synology Chat 和 SMTP 的自定义目的主机需要在部署变量 `SPK_WEBHOOK_ALLOWED_HOSTS` 中登记。SMTP 支持 587（STARTTLS）和 465（TLS），使用发件人邮箱登录。连接凭证使用 `SPK_WEBHOOK_MASTER_KEY` 加密保存。第三方消息格式见各服务文档。 [飞书自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot) · [Synology Chat](https://kb.synology.com/en-au/DSM/help/Chat/chat_integration?version=6) · [Telegram Bot API](https://core.telegram.org/bots/api#sendmessage) · [IYUU](https://iyuu.cn/article/3)
+
+在「流水线编排 → 更多操作 → 失败通知设置」选择新运行最终失败时的通知目标。审批节点可以填写已注册的平台用户名并配置「待审批时自动通知」。收件人打开处理链接后登录，由指定账号提交批准或拒绝，流程跟踪会记录提交时间、账号和意见。待审批和失败通知在流程状态写入后异步投递，渠道未受理时最多尝试三次。投递状态可在「流程跟踪 → 自动通知记录」查看。
+
+在「调度任务 → 执行记录」查看该触发入口的各次运行。点击「流程跟踪」后可以检索节点事件，点击构建节点可查看 HTTP Worker 当前阶段、最近心跳、实时日志及历史尝试的归档。旧任务使用对应 Worker 当时保存的日志。HTTP Worker 预检显示在「系统设置」。
 
 ### AI 服务部署配置
 

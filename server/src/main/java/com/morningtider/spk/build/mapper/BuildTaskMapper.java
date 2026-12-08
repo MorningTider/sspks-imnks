@@ -5,6 +5,7 @@ import com.morningtider.spk.build.dto.BuildAttemptLogDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
+import com.morningtider.spk.build.dto.BuildLiveOutput;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import java.util.List;
@@ -34,6 +35,19 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
 
     /** 清除已删除任务的最后心跳。 */
     void deleteHeartbeat(@Param("id") String id);
+
+    /** 按当前租约保存阶段和最新一段日志。 */
+    void saveLiveOutput(@Param("id") String id,
+        @Param("lease") String lease,
+        @Param("phase") String phase,
+        @Param("tail") String tail);
+
+    /** 清除已结束任务的临时日志。 */
+    void pruneLiveOutput();
+
+    /** 读取指定租约的最新输出。 */
+    BuildLiveOutput liveOutput(@Param("id") String id,
+        @Param("lease") String lease);
 
     /** 清除已删除任务的镜像使用记录。 */
     void deleteImageEvidence(@Param("id") String id);

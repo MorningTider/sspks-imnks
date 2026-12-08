@@ -16,6 +16,7 @@ import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
+import com.morningtider.spk.build.dto.BuildLiveOutput;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildProgressDto;
@@ -87,7 +88,6 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     private static final List<String> BUILD_PHASES = buildPhases();
 
     // SQLite 只允许一个有效的构建租约。阶段快照由下一次心跳重报。
-    private volatile LivePhase livePhase;
 
     @Resource
     private BuildTaskMapper buildTaskMapper;
@@ -593,6 +593,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 .eq(BuildTaskDo::getState, "CANCELLING")
                 .le(BuildTaskDo::getLeaseUntil, now)
                 .set(BuildTaskDo::getState, "CANCELLED"));
+        buildTaskMapper.pruneLiveOutput();
         BuildTaskDo task = buildTaskMapper.selectClaimable(platformPipeline,
             spkVersionOverride,
             pipelineSchemaVersion,
@@ -647,8 +648,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Override
     @Transactional
-    public void heartbeat(String id, String leaseId, String phase) {
-        if (phase != null && !BUILD_PHASES.contains(phase)) {
+    public void heartbeat(String id,
+        String leaseId,
+        String phase,
+        String logTail) {
+        if ((phase != null && !BUILD_PHASES.contains(phase)) ||
+            (logTail != null && logTail.length() > 16384)) {
             throw invalidTrace();
         }
         long now = Instant.now().toEpochMilli();
@@ -658,7 +663,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         buildTaskMapper.markHeartbeat(id, leaseId, now);
         if (phase != null) {
-            livePhase = new LivePhase(id, leaseId, phase);
+            buildTaskMapper.saveLiveOutput(id, leaseId, phase, logTail);
         }
     }
 
@@ -676,14 +681,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 task.setState("CANCELLED");
             }
         }
-        LivePhase current = livePhase;
-        String phase =
-            "RUNNING".equals(task.getState()) &&
-            current != null &&
-            id.equals(current.taskId()) &&
-            current.leaseId().equals(task.getLeaseId())
-                ? current.phase()
+        BuildLiveOutput current =
+            "RUNNING".equals(task.getState()) && task.getLeaseId() != null
+                ? buildTaskMapper.liveOutput(id, task.getLeaseId())
                 : null;
+        String phase = current == null ? null : current.phase();
         String name = null;
         if (phase != null &&
             phase.startsWith(STEP_PREFIX) &&
@@ -695,10 +697,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 name = stages.get(position).name();
             }
         }
-        return new BuildProgressDto(BuildTaskDto.from(task), phase, name);
+        return new BuildProgressDto(BuildTaskDto.from(task),
+            phase,
+            name,
+            current == null ? null : current.logTail());
     }
-
-    private record LivePhase(String taskId, String leaseId, String phase) {}
 
     @Override
     public GitRepositoryAccessDto gitAccess(String id, String leaseId) {

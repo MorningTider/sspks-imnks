@@ -212,7 +212,8 @@ public class BuildTaskController {
         BuildProgressDto progress = buildTaskService.progress(id);
         return ResultUtils.success(new BuildProgressVo(BuildTaskVo.from(progress.task()),
                 progress.phase(),
-                progress.phaseName()));
+                progress.phaseName(),
+                progress.logTail()));
     }
 
     /**

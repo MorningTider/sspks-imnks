@@ -5,4 +5,5 @@ package com.morningtider.spk.build.dto;
  */
 public record BuildProgressDto(BuildTaskDto task,
     String phase,
-    String phaseName) {}
+    String phaseName,
+    String logTail) {}

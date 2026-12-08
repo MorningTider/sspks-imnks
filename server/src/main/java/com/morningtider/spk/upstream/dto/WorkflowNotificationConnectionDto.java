@@ -8,11 +8,18 @@ public record WorkflowNotificationConnectionDto(String id,
     String corporation,
     Integer agentId,
     boolean credentialConfigured,
-    String secret) {
+    String secret,
+    String recipient,
+    String signingSecret) {
     public enum Channel {
         WEBHOOK,
         BOT,
         WECOM_APP,
         WECHAT,
+        EMAIL,
+        FEISHU,
+        SYNOLOGY_CHAT,
+        TELEGRAM,
+        IYUU,
     }
 }

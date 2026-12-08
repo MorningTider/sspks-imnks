@@ -11,6 +11,8 @@ import AiSkillSettings from "../components/AiSkillSettings.vue";
 import GitCredentialSettings from "../components/GitCredentialSettings.vue";
 import BuildTaskPanel from "../components/BuildTaskPanel.vue";
 import PlatformEventsPanel from "../components/PlatformEventsPanel.vue";
+import AssignedWorkflowApproval from "../components/AssignedWorkflowApproval.vue";
+import WorkflowNotificationSettings from "../components/WorkflowNotificationSettings.vue";
 import PlatformSettingsPanel from "../components/PlatformSettingsPanel.vue";
 import ExternalCatalogPanel from "../components/ExternalCatalogPanel.vue";
 import UpstreamPreview from "../components/UpstreamPreview.vue";
@@ -28,14 +30,19 @@ const busy = ref(false);
 const initialBuildTrace = ref(null);
 const initialArtifactId = ref("");
 const entryQuery = new URLSearchParams(window.location.search);
+const approvalLink =
+    entryQuery.get("approval") === "1" && entryQuery.get("node");
 const workflowLink = entryQuery.get("project") && entryQuery.get("run");
 const initialProjectId = ref(workflowLink ? entryQuery.get("project") : "");
 const initialRunId = ref(workflowLink ? entryQuery.get("run") : "");
 const initialEntryId = ref("");
+const initialHistory = ref(false);
 const loginNotice = ref("");
 const registrationAvailable = ref(false);
 const showRegistration = ref(false);
-const section = ref(workflowLink ? "workflow" : "packages");
+const section = ref(
+    approvalLink ? "assigned-approval" : workflowLink ? "workflow" : "packages",
+);
 const workflowEditor = ref(false);
 const workflowWorkspace = computed(
     () => section.value === "workflow" && workflowEditor.value,
@@ -57,7 +64,6 @@ const menuGroups = [
             { id: "workflow", label: "流水线编排" },
             { id: "schedules", label: "调度任务" },
             { id: "git-credentials", label: "Git 凭证" },
-            { id: "build-history", label: "构建任务记录" },
         ],
     },
     {
@@ -74,6 +80,7 @@ const menuGroups = [
             { id: "account", label: "账号设置" },
             { id: "events", label: "平台事件" },
             { id: "audit", label: "账号审计" },
+            { id: "notifications", label: "通知配置" },
             { id: "settings", label: "系统设置" },
         ],
     },
@@ -95,6 +102,7 @@ function showSection(id) {
     initialProjectId.value = "";
     initialRunId.value = "";
     initialEntryId.value = "";
+    initialHistory.value = false;
     workflowEditor.value = false;
     section.value = id;
     error.value = "";
@@ -125,6 +133,7 @@ function resetSessionView(notice) {
     initialRunId.value = "";
     workflowEditor.value = false;
     initialEntryId.value = "";
+    initialHistory.value = false;
     error.value = "";
     loginNotice.value = notice;
 }
@@ -155,9 +164,10 @@ function openProjectSection(id, projectId) {
     initialProjectId.value = projectId;
 }
 
-function openScheduleTrigger(projectId, entryId) {
+function openScheduleTrigger(projectId, entryId, history = false) {
     openProjectSection("workflow", projectId);
     initialEntryId.value = entryId;
+    initialHistory.value = history;
 }
 
 async function run(fn) {
@@ -257,7 +267,14 @@ onMounted(() =>
                         {{ activeGroup.title }}
                     </p>
                     <h1>
-                        {{ user?.administrator ? activeTitle : "套件工作台" }}
+                        {{
+                            user?.administrator
+                                ? activeTitle ||
+                                  (section === "build-history"
+                                      ? "构建任务记录"
+                                      : "套件工作台")
+                                : "套件工作台"
+                        }}
                     </h1>
                 </div>
                 <a class="button-link secondary" href="#">返回套件目录</a>
@@ -298,6 +315,17 @@ onMounted(() =>
                         autocomplete="current-password" /></label
                 ><button :disabled="busy">登录工作台</button>
             </form>
+            <AssignedWorkflowApproval
+                v-else-if="
+                    section === 'assigned-approval' &&
+                    workflowLink &&
+                    approvalLink
+                "
+                :project="entryQuery.get('project')"
+                :run="entryQuery.get('run')"
+                :node="approvalLink"
+                :actor="user.username"
+            />
             <section v-else-if="!user.administrator" class="card">
                 <h2>已登录</h2>
                 <p>{{ user.username }} · 普通用户</p>
@@ -309,7 +337,13 @@ onMounted(() =>
             />
             <AccountAuditPanel v-else-if="section === 'audit'" />
             <PlatformEventsPanel v-else-if="section === 'events'" />
-            <PlatformSettingsPanel v-else-if="section === 'settings'" />
+            <PlatformSettingsPanel
+                v-else-if="section === 'settings'"
+                @open-build-history="showSection('build-history')"
+            />
+            <WorkflowNotificationSettings
+                v-else-if="section === 'notifications'"
+            />
             <ExternalCatalogPanel v-else-if="section === 'sources'" />
             <AiProviderSettings v-else-if="section === 'ai'" />
             <AiMcpSettings v-else-if="section === 'ai-mcp'" />
@@ -325,6 +359,9 @@ onMounted(() =>
                 :initial-project-id="initialProjectId"
                 :initial-entry-id="initialEntryId"
                 :initial-run-id="initialRunId"
+                :initial-node-id="entryQuery.get('node') ?? ''"
+                :initial-history="initialHistory"
+                :actor="user.username"
                 @editor-state="workflowEditor = $event"
                 @open-project="openProjectSection('upstream', $event)"
                 @open-build="openBuildTrace"

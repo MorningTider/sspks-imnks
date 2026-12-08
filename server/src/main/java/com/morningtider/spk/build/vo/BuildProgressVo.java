@@ -5,4 +5,5 @@ package com.morningtider.spk.build.vo;
  */
 public record BuildProgressVo(BuildTaskVo task,
     String phase,
-    String phaseName) {}
+    String phaseName,
+    String logTail) {}

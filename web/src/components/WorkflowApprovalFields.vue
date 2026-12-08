@@ -1,12 +1,24 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { listAiProviders, type AiProvider } from "../api/aiProviders";
-import type { WorkflowApproval, WorkflowStep } from "../api/upstreamWorkflow";
+import WorkflowNotificationTargets from "./WorkflowNotificationTargets.vue";
+import type {
+    WorkflowApproval,
+    WorkflowNotification,
+    WorkflowStep,
+} from "../api/upstreamWorkflow";
 
 const step = defineModel<WorkflowStep>({ required: true });
 const providers = ref<AiProvider[]>([]);
 const error = ref("");
 const approval = computed(() => step.value.settings?.approval);
+const approvalNotices = computed({
+    get: () =>
+        approval.value?.notification ? [approval.value.notification] : [],
+    set: (items: WorkflowNotification[]) => {
+        if (approval.value) approval.value.notification = items[0] ?? null;
+    },
+});
 const models = computed(
     () =>
         providers.value.find((item) => item.name === approval.value?.provider)
@@ -39,11 +51,16 @@ function changeScope(event: Event) {
         step.value.settings = {
             ...step.value.settings,
             approval: {
+                ...approval.value,
                 mode: "MANUAL",
-                instructions: approval.value?.instructions,
             },
         };
     }
+}
+
+function clearUnassignedNotice() {
+    if (approval.value && !approval.value.approver)
+        approval.value.notification = null;
 }
 
 function changeProvider() {
@@ -149,5 +166,22 @@ onMounted(async () => {
                 maxlength="1500"
             />
         </label>
+        <label
+            >指定审批人
+            <input
+                v-model.trim="approval.approver"
+                maxlength="128"
+                placeholder="已注册的平台用户名"
+                autocomplete="off"
+                @change="clearUnassignedNotice"
+            />
+        </label>
+        <details
+            v-if="approval.approver"
+            :open="Boolean(approval.notification)"
+        >
+            <summary>待审批时自动通知</summary>
+            <WorkflowNotificationTargets v-model="approvalNotices" :limit="1" />
+        </details>
     </template>
 </template>

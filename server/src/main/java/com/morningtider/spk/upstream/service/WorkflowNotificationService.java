@@ -3,6 +3,7 @@ package com.morningtider.spk.upstream.service;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationConnectionDto;
+import com.morningtider.spk.upstream.dto.WorkflowNotificationDeliveryDto;
 import java.util.List;
 
 /** 配置通知连接并通过选定渠道投递流水线消息。 */
@@ -19,4 +20,23 @@ public interface WorkflowNotificationService {
 
     /** 投递一项通知，并按供应商响应判定是否成功。 */
     boolean send(Notification item, ObjectNode event, String idempotencyKey);
+
+    /** 读取流程失败通知设置。 */
+    List<Notification> configuration(String projectId);
+
+    /** 保存流程失败通知设置。 */
+    void configure(String projectId, List<Notification> items);
+
+    /** 在流程状态事务中登记需要异步发送的通知。 */
+    void enqueue(String runId,
+        String eventType,
+        String eventKey,
+        List<Notification> items,
+        ObjectNode event);
+
+    /** 查询某次运行的自动通知投递情况。 */
+    List<WorkflowNotificationDeliveryDto> history(String runId);
+
+    /** 执行一条持久化通知。 */
+    void deliverNext();
 }

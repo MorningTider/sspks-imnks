@@ -405,6 +405,15 @@ public final class UpstreamWorkflowGraph {
             if (!step
                     .after()
                     .containsAll(step.routing().predicates().keySet()) ||
+                !step
+                    .after()
+                    .containsAll(step.routing().waypoints().keySet()) ||
+                step
+                    .routing()
+                    .waypoints()
+                    .values()
+                    .stream()
+                    .anyMatch(point -> !validPosition(point)) ||
                 (step.routing().join() != null && step.after().size() < 2)) {
                 throw invalidDecision();
             }

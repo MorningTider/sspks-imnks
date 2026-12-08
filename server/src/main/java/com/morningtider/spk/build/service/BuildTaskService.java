@@ -176,7 +176,12 @@ public interface BuildTaskService {
      * @param leaseId 当前有效租约
      * @param phase 当前阶段，旧执行端可省略
      */
-    void heartbeat(String id, String leaseId, String phase);
+    default void heartbeat(String id, String leaseId, String phase) {
+        heartbeat(id, leaseId, phase, null);
+    }
+
+    /** 续约并保存当前有效尝试的日志尾部。 */
+    void heartbeat(String id, String leaseId, String phase, String logTail);
 
     /**
      * 查询构建状态和有效租约报告的阶段。

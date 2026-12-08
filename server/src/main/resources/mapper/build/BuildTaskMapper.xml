@@ -16,6 +16,21 @@
     </select>
     <delete id="deleteFailure">DELETE FROM spk_build_failures WHERE task_id = #{id}</delete>
     <delete id="deleteLogs">DELETE FROM spk_build_attempt_logs WHERE task_id = #{id}</delete>
+    <insert id="saveLiveOutput">
+        INSERT INTO spk_build_live_output (task_id, lease_id, phase, log_tail)
+        VALUES (#{id}, #{lease}, #{phase}, #{tail})
+        ON CONFLICT(task_id) DO UPDATE SET lease_id = excluded.lease_id,
+            phase = excluded.phase, log_tail = excluded.log_tail
+    </insert>
+    <delete id="pruneLiveOutput">
+        DELETE FROM spk_build_live_output WHERE NOT EXISTS (
+            SELECT 1 FROM spk_build_tasks task WHERE task.id = task_id
+                AND task.lease_id = spk_build_live_output.lease_id
+                AND task.state IN ('RUNNING', 'CANCELLING'))
+    </delete>
+    <select id="liveOutput" resultType="com.morningtider.spk.build.dto.BuildLiveOutput">
+        SELECT phase, log_tail FROM spk_build_live_output WHERE task_id = #{id} AND lease_id = #{lease}
+    </select>
     <delete id="deletePhases">DELETE FROM spk_build_attempt_phases WHERE task_id = #{id}</delete>
     <delete id="deleteHeartbeat">DELETE FROM spk_build_heartbeats WHERE task_id = #{id}</delete>
     <delete id="deleteImageEvidence">DELETE FROM spk_build_image_evidence WHERE task_id = #{id}</delete>
@@ -180,6 +195,7 @@
           AND (task.state = 'QUEUED' OR (task.state IN ('RUNNING', 'CANCELLING') AND task.lease_until &gt; #{now}))
     </select>
     <insert id="savePhases">
+
         INSERT INTO spk_build_attempt_phases (attempt_id, task_id, position, stage, elapsed_millis, finished_at)
         VALUES
         <foreach item="phase" collection="phases" separator=",">

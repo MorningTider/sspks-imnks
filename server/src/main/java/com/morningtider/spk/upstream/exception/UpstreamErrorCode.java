@@ -192,7 +192,10 @@ public enum UpstreamErrorCode implements ServiceCode {
         "网页中没有唯一匹配的 SPK 下载链接，请检查附件后缀或使用结构化版本清单"),
     WORKFLOW_CONFIGURATION_IN_USE("0030062",
         HttpStatus.CONFLICT,
-        "流水线仍有活动运行或被其他流程引用，请先处理对应运行或引用");
+        "流水线仍有活动运行或被其他流程引用，请先处理对应运行或引用"),
+    WORKFLOW_APPROVAL_FORBIDDEN("0030063",
+        HttpStatus.FORBIDDEN,
+        "该审批已指定给其他平台账号");
 
     private final String code;
     private final HttpStatus status;

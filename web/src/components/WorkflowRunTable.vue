@@ -1,18 +1,18 @@
 <script setup lang="ts">
 import PlatformDateTime from "./PlatformDateTime.vue";
-import type { WorkflowRun } from "../api/upstreamWorkflow";
+import type { WorkflowRun, WorkflowRunSummary } from "../api/upstreamWorkflow";
 
 defineProps<{
-    runs: WorkflowRun[];
+    runs: WorkflowRunSummary[];
     labels: Record<WorkflowRun["state"], string>;
-    failureSummary: (run: WorkflowRun) => string;
     deletable?: boolean;
     busy?: boolean;
 }>();
 const emit = defineEmits<{
-    track: [run: WorkflowRun];
-    remove: [run: WorkflowRun];
+    track: [run: WorkflowRunSummary];
+    remove: [run: WorkflowRunSummary];
 }>();
+const triggers = { CRON: "调度", MANUAL: "手动", WEBHOOK: "Webhook" };
 </script>
 
 <template>
@@ -21,19 +21,49 @@ const emit = defineEmits<{
             <thead>
                 <tr>
                     <th scope="col">运行入口 / 版本</th>
-                    <th scope="col">时间</th>
+                    <th scope="col">开始 / 完成</th>
+                    <th scope="col">耗时</th>
                     <th scope="col">状态</th>
                     <th scope="col">操作</th>
                 </tr>
             </thead>
             <tbody>
                 <tr v-for="run in runs" :key="run.id">
-                    <th scope="row">{{ run.entryName || run.ref }}</th>
-                    <td><PlatformDateTime :value="run.createdAt" /></td>
+                    <th scope="row">
+                        {{ run.entryName || "默认入口" }}
+                        <small
+                            >{{ run.trigger ? triggers[run.trigger] : "—" }} ·
+                            {{ run.ref || "—" }}</small
+                        >
+                        <small
+                            ><code :title="run.id">{{
+                                run.id.slice(0, 8)
+                            }}</code></small
+                        >
+                    </th>
+                    <td>
+                        <PlatformDateTime :value="run.createdAt" /><br />
+                        <PlatformDateTime
+                            v-if="run.completedAt"
+                            :value="run.completedAt"
+                        />
+                    </td>
+                    <td>
+                        {{
+                            run.completedAt
+                                ? Math.floor(
+                                      Math.max(
+                                          0,
+                                          run.completedAt - run.createdAt,
+                                      ) / 1000,
+                                  ) + " 秒"
+                                : "—"
+                        }}
+                    </td>
                     <td>
                         {{ labels[run.state] }}
                         <small v-if="run.state === 'FAILED'">
-                            {{ failureSummary(run) }}
+                            {{ run.message || "查看失败节点" }}
                         </small>
                         <small
                             v-else-if="

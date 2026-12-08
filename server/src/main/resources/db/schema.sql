@@ -1232,3 +1232,61 @@ INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description
     ('spk_external_catalog_snapshot_rows', 'md5', '目录声明的安装包校验值'),
     ('spk_external_catalog_snapshot_rows', 'arch', '合并目录中的变体目标架构'),
     ('spk_external_catalog_snapshot_rows', 'targets_json', '合并目录中匹配该变体的目标列表');
+
+CREATE TABLE IF NOT EXISTS spk_build_live_output (
+    task_id TEXT PRIMARY KEY REFERENCES spk_build_heartbeats(task_id) ON DELETE CASCADE,
+    lease_id TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    log_tail TEXT
+);
+
+INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_build_live_output', '', '每个活跃构建最近一次心跳的阶段与日志片段。'),
+    ('spk_build_live_output', 'task_id', '构建任务标识'),
+    ('spk_build_live_output', 'lease_id', '当前 Worker 的任务租约'),
+    ('spk_build_live_output', 'phase', '最近一次上报的构建阶段'),
+    ('spk_build_live_output', 'log_tail', '构建过程中最近输出的一段有界预览');
+
+CREATE TABLE IF NOT EXISTS upstream_workflow_notification_recipients (
+    connection_id TEXT PRIMARY KEY REFERENCES upstream_workflow_notification_connections(id) ON DELETE CASCADE,
+    recipient TEXT
+);
+INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('upstream_workflow_notification_recipients', '', '通知连接可复用的收件人。'),
+    ('upstream_workflow_notification_recipients', 'connection_id', '关联的通知连接标识'),
+    ('upstream_workflow_notification_recipients', 'recipient', '渠道中的默认收件人标识');
+
+CREATE TABLE IF NOT EXISTS upstream_workflow_notification_preferences (
+    project_id TEXT PRIMARY KEY REFERENCES upstream_workflows(project_id) ON DELETE CASCADE,
+    configuration TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS upstream_workflow_notification_deliveries (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES upstream_workflow_runs(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL,
+    connection TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    state TEXT NOT NULL,
+    attempts INTEGER NOT NULL,
+    available_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_delivery_queue
+    ON upstream_workflow_notification_deliveries (state, available_at);
+CREATE INDEX IF NOT EXISTS idx_workflow_delivery_run
+    ON upstream_workflow_notification_deliveries (run_id, updated_at);
+
+INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('upstream_workflow_notification_preferences', '', '流水线自动失败通知的投递配置。'),
+    ('upstream_workflow_notification_preferences', 'project_id', '所属流水线'),
+    ('upstream_workflow_notification_preferences', 'configuration', '连接标识、收件人与消息模板'),
+    ('upstream_workflow_notification_deliveries', '', '按运行保留的自动通知投递队列和结果。'),
+    ('upstream_workflow_notification_deliveries', 'id', '投递幂等标识'),
+    ('upstream_workflow_notification_deliveries', 'run_id', '关联的流水线运行标识'),
+    ('upstream_workflow_notification_deliveries', 'event_type', '触发投递的流程事件'),
+    ('upstream_workflow_notification_deliveries', 'connection', '登记时的连接名称'),
+    ('upstream_workflow_notification_deliveries', 'payload', '投递设置和经过选择的通知字段'),
+    ('upstream_workflow_notification_deliveries', 'state', '投递队列状态'),
+    ('upstream_workflow_notification_deliveries', 'attempts', '已领取的投递次数'),
+    ('upstream_workflow_notification_deliveries', 'available_at', '下次可领取时间或当前租约截止时间'),
+    ('upstream_workflow_notification_deliveries', 'updated_at', '投递状态更新时间');

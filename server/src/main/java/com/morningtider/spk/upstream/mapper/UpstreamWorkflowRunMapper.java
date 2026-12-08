@@ -16,6 +16,22 @@ public interface UpstreamWorkflowRunMapper
     /** 查询流水线的最近顶层运行。 */
     List<UpstreamWorkflowRunDo> recent(@Param("projectId") String projectId);
 
+    /** 统计匹配条件的顶层运行。 */
+    long countHistory(@Param("projectId") String projectId,
+        @Param("keyword") String keyword,
+        @Param("state") String state,
+        @Param("trigger") String trigger,
+        @Param("entry") String entry);
+
+    /** 读取当前页的顶层运行。 */
+    List<UpstreamWorkflowRunDo> history(@Param("projectId") String projectId,
+        @Param("keyword") String keyword,
+        @Param("state") String state,
+        @Param("trigger") String trigger,
+        @Param("entry") String entry,
+        @Param("offset") long offset,
+        @Param("limit") int limit);
+
     /** 删除已结束的顶层运行及其子运行。 */
     int deleteFinished(@Param("projectId") String projectId,
         @Param("id") String id);

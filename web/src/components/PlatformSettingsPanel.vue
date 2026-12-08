@@ -5,6 +5,8 @@ import { request } from "../api/request";
 import BuildDependencyArchivesPanel from "./BuildDependencyArchivesPanel.vue";
 import BuildImagesPanel from "./BuildImagesPanel.vue";
 
+const emit = defineEmits<{ openBuildHistory: [] }>();
+
 interface PlatformSettings {
     publicBaseUrl: string;
     storageDirectory: string;
@@ -184,6 +186,15 @@ onMounted(load);
         </p>
     </section>
     <BuildImagesPanel />
+    <section class="card">
+        <button
+            type="button"
+            class="secondary"
+            @click="emit('openBuildHistory')"
+        >
+            查看全部构建任务记录
+        </button>
+    </section>
     <BuildDependencyArchivesPanel />
     <section class="card">
         <h2>草稿保留预览</h2>

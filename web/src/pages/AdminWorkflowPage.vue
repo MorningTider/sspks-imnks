@@ -12,7 +12,11 @@ import WorkflowCalendarPicker from "../components/WorkflowCalendarPicker.vue";
 import { calendarLabel, defaultCalendar } from "../utils/workflowCalendar";
 import WorkflowDecisionFields from "../components/WorkflowDecisionFields.vue";
 import WorkflowGraph from "../components/WorkflowGraph.vue";
-import WorkflowRunTable from "../components/WorkflowRunTable.vue";
+import WorkflowRunHistory from "../components/WorkflowRunHistory.vue";
+import WorkflowRunMonitor from "../components/WorkflowRunMonitor.vue";
+import WorkflowBuildMonitor from "../components/WorkflowBuildMonitor.vue";
+import WorkflowFailureNotifications from "../components/WorkflowFailureNotifications.vue";
+import WorkflowNotificationDeliveryLog from "../components/WorkflowNotificationDeliveryLog.vue";
 import WorkflowLinkFields from "../components/WorkflowLinkFields.vue";
 import WorkflowLoopFields, {
     type LoopMode,
@@ -59,7 +63,6 @@ import {
     deleteWorkflowRun,
     deleteWorkflowNodeTemplate,
     listWorkflowNodeTemplates,
-    listWorkflowRuns,
     readWorkflow,
     readWorkflowRun,
     decideWorkflowNode,
@@ -83,6 +86,7 @@ import {
     type WorkflowNodeTemplate,
     type WorkflowPosition,
     type WorkflowRun,
+    type WorkflowRunSummary,
     type WorkflowScript,
     type WorkflowScriptFiles as ScriptFilePorts,
     type WorkflowScriptValues as ScriptValuePorts,
@@ -93,6 +97,9 @@ const props = defineProps<{
     initialProjectId?: string;
     initialEntryId?: string;
     initialRunId?: string;
+    initialHistory?: boolean;
+    initialNodeId?: string;
+    actor?: string;
 }>();
 const emit = defineEmits<{
     openProject: [projectId: string];
@@ -440,6 +447,10 @@ const pythonPortChoices = {
 };
 const serviceKinds = new Set<WorkflowKind>(["HTTP", "NOTIFY"]);
 const approvalNote = ref("");
+const failureNotificationsOpen = ref(false);
+const assignedApprover = computed(
+    () => selectedStep.value?.settings?.approval?.approver,
+);
 const callKinds = new Set<WorkflowKind>(["FOR_EACH", "REPEAT", "CALL"]);
 const valuesDialog = ref(false);
 const graph = ref<InstanceType<typeof WorkflowGraph>>();
@@ -532,17 +543,13 @@ const {
 const error = ref("");
 const historyError = ref("");
 const notice = ref("");
-const history = ref<WorkflowRun[]>([]);
+const historyChanged = ref(0);
 const listHistoryOpen = ref(false);
 const historyProject = ref<BuildProject>();
-const listHistory = ref<WorkflowRun[]>([]);
-const listHistoryLoading = ref(false);
-const listHistoryError = ref("");
+const scheduleHistory = ref(false);
 const runId = ref("");
 const selectedRun = computed(() =>
-    childRun.value?.id === runId.value
-        ? childRun.value
-        : history.value.find((run) => run.id === runId.value),
+    childRun.value?.id === runId.value ? childRun.value : undefined,
 );
 const selectedProject = computed(() =>
     projects.value.find((project) => project.id === projectId.value),
@@ -654,6 +661,11 @@ const selectedNodeRun = computed(() =>
 const nodeLogs = computed(() =>
     (selectedNodeRun.value?.log ?? []).map(splitTimedLog),
 );
+function runNodeTitle(id: string) {
+    const step = selectedRun.value?.steps.find((item) => item.id === id);
+    return step?.name || (step && nodeTypes[step.kind].name) || id;
+}
+
 function outputsFor(step: WorkflowStep) {
     if (
         inlineLoop(step) &&
@@ -993,7 +1005,7 @@ function selectNode(id: string) {
     selectedId.value = id;
 }
 
-async function deleteFinishedRun(run: WorkflowRun) {
+async function deleteFinishedRun(run: WorkflowRunSummary) {
     if (
         !(await confirmAdmin({
             title: "删除运行记录",
@@ -1004,26 +1016,11 @@ async function deleteFinishedRun(run: WorkflowRun) {
         return;
     return operation(async () => {
         await deleteWorkflowRun(projectId.value, run.id);
+        historyChanged.value++;
         if (runId.value === run.id) backToEditor();
-        await loadHistory(projectId.value);
+        await refreshRun(projectId.value);
         notice.value = "运行记录已删除。";
     });
-}
-
-function failureSummary(run: WorkflowRun) {
-    const failures = run.nodes.filter((item) => item.state === "FAILED");
-    return (
-        failures
-            .map((failure) => {
-                const step = run.steps.find((item) => item.id === failure.id);
-                const title = step?.name || (step && nodeTypes[step.kind].name);
-                return [title, failure.message].filter(Boolean).join(" · ");
-            })
-            .filter(Boolean)
-            .join("；") ||
-        run.message ||
-        ""
-    );
 }
 
 function newNode(kind: WorkflowKind, after: WorkflowStep[]): WorkflowStep {
@@ -1136,9 +1133,19 @@ function moveNode(id: string, position: WorkflowPosition) {
     if (step) step.position = position;
 }
 
+function moveLink(link: Link, position: WorkflowPosition) {
+    const step = configuration.value?.steps.find((item) => item.id === link.to);
+    if (!step?.after.includes(link.from)) return;
+    step.routing = {
+        ...step.routing,
+        waypoints: { ...step.routing?.waypoints, [link.from]: position },
+    };
+}
+
 function resetLayout() {
     for (const step of configuration.value?.steps ?? []) {
         step.position = null;
+        if (step.routing) delete step.routing.waypoints;
     }
     void nextTick(() => graph.value?.fitView());
 }
@@ -1514,7 +1521,9 @@ function applyLinkRule(
     if (predicate) predicates[from.id] = predicate;
     else delete predicates[from.id];
     to.routing =
-        Object.keys(predicates).length || join ? { predicates, join } : null;
+        Object.keys(predicates).length || join || to.routing?.waypoints
+            ? { ...to.routing, predicates, join }
+            : null;
     notice.value = "连线属性已应用到画布，请保存流水线。";
 }
 
@@ -1522,10 +1531,12 @@ function removeLinkRules(step: WorkflowStep, from: string) {
     delete step.conditions?.[from];
     if (!step.routing) return;
     delete step.routing.predicates?.[from];
+    delete step.routing.waypoints?.[from];
     if (step.after.length < 2) step.routing.join = null;
     if (
         !step.routing.join &&
-        !Object.keys(step.routing.predicates ?? {}).length
+        !Object.keys(step.routing.predicates ?? {}).length &&
+        !Object.keys(step.routing.waypoints ?? {}).length
     ) {
         step.routing = null;
     }
@@ -1854,16 +1865,12 @@ async function operation(action: () => Promise<void>) {
     }
 }
 
-async function loadHistory(id: string) {
-    const currentChild =
-        childRun.value?.id === runId.value ? childRun.value : undefined;
-    const [rows, refreshed] = await Promise.all([
-        listWorkflowRuns(id),
-        currentChild ? readWorkflowRun(id, currentChild.id) : undefined,
-    ]);
-    if (projectId.value === id) {
-        history.value = rows ?? [];
-        if (refreshed?.id === runId.value) childRun.value = refreshed;
+async function refreshRun(id: string) {
+    const active = runId.value;
+    if (!active) return;
+    const refreshed = await readWorkflowRun(id, active);
+    if (refreshed && projectId.value === id && runId.value === active) {
+        childRun.value = refreshed;
         historyError.value = "";
     }
 }
@@ -1904,7 +1911,6 @@ function openProject(id: string) {
         manualOpen.value = false;
         projectId.value = id;
         runId.value = "";
-        history.value = [];
         historyError.value = "";
         configuration.value = undefined;
         stored.value = "";
@@ -1918,7 +1924,6 @@ function openProject(id: string) {
             readWorkflow(id),
             listPipelines(id),
             listBuildProjects(),
-            loadHistory(id),
         ]);
         projects.value = editorProjects ?? [];
         approvedRevisions.value = (revisions ?? []).filter(
@@ -1928,27 +1933,17 @@ function openProject(id: string) {
     });
 }
 
-async function openListHistory(project: BuildProject) {
+function openListHistory(project: BuildProject) {
     historyProject.value = project;
-    listHistory.value = [];
-    listHistoryError.value = "";
-    listHistoryLoading.value = true;
+    scheduleHistory.value = false;
     listHistoryOpen.value = true;
-    try {
-        listHistory.value = (await listWorkflowRuns(project.id)) ?? [];
-    } catch (failure) {
-        listHistoryError.value =
-            failure instanceof Error ? failure.message : "无法读取执行记录。";
-    } finally {
-        listHistoryLoading.value = false;
-    }
 }
 
-async function trackListRun(run: WorkflowRun) {
+async function trackListRun(run: WorkflowRunSummary) {
     const project = historyProject.value;
     if (!project) return;
     listHistoryOpen.value = false;
-    await openProject(project.id);
+    if (projectId.value !== project.id) await openProject(project.id);
     if (configuration.value) await openRelatedRun(run.id);
 }
 
@@ -2080,8 +2075,11 @@ function runNow() {
             projectId.value,
             triggerSelected.value ? entryId.value : undefined,
         );
-        await loadHistory(projectId.value);
-        if (run) showRun(run);
+        await refreshRun(projectId.value);
+        if (run) {
+            showRun(run);
+            historyChanged.value++;
+        }
     });
 }
 
@@ -2097,7 +2095,7 @@ function submitDecision(approved: boolean) {
         );
         if (decided && childRun.value?.id === decided.id)
             childRun.value = decided;
-        await loadHistory(projectId.value);
+        await refreshRun(projectId.value);
         approvalNote.value = "";
     });
 }
@@ -2105,7 +2103,7 @@ function submitDecision(approved: boolean) {
 function retryRun() {
     return operation(async () => {
         await retryWorkflow(projectId.value, runId.value, selectedId.value);
-        await loadHistory(projectId.value);
+        await refreshRun(projectId.value);
     });
 }
 
@@ -2127,9 +2125,10 @@ function backToEditor() {
 
 function showRun(run: WorkflowRun) {
     selectLink(null);
+    childRun.value = run;
     runId.value = run.id;
     selectedId.value =
-        run.steps[Math.min(run.nextStep, run.steps.length - 1)].id;
+        run.steps[Math.min(run.nextStep, run.steps.length - 1)]?.id ?? "";
 }
 
 function openRecipe(view: "steps" | "package", id = selectedStep.value?.id) {
@@ -2228,15 +2227,6 @@ function openArtifact() {
     if (id) emit("openArtifact", id);
 }
 
-function openBuildLogs() {
-    const id = selectedNodeRun.value?.buildId;
-    if (!id) return;
-    return operation(async () => {
-        const progress = await getBuildProgress(id);
-        if (progress) emit("openBuild", progress.task);
-    });
-}
-
 onMounted(() => {
     listWorkflowNodeTemplates()
         .then((items) => {
@@ -2263,6 +2253,11 @@ onMounted(async () => {
         return;
     }
     await openProject(props.initialProjectId);
+    if (props.initialHistory && configuration.value && selectedProject.value) {
+        historyProject.value = selectedProject.value;
+        scheduleHistory.value = true;
+        listHistoryOpen.value = true;
+    }
     if (props.initialRunId && configuration.value) {
         await openRelatedRun(props.initialRunId);
         const approval = selectedRun.value?.steps.find(
@@ -2272,7 +2267,14 @@ onMounted(async () => {
                     (node) => node.id === step.id && node.state === "WAITING",
                 ),
         );
-        if (approval) selectNode(approval.id);
+        if (
+            props.initialNodeId &&
+            selectedRun.value?.steps.some(
+                (step) => step.id === props.initialNodeId,
+            )
+        )
+            selectNode(props.initialNodeId);
+        else if (approval) selectNode(approval.id);
     }
 });
 
@@ -2283,7 +2285,7 @@ watch(projectId, (id, _, onCleanup) => {
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
         try {
-            await loadHistory(id);
+            await refreshRun(id);
         } catch {
             if (active && projectId.value === id)
                 historyError.value = "刷新运行状态失败。";
@@ -2316,6 +2318,20 @@ watch(projectId, (id, _, onCleanup) => {
         @open-history="openManualBuildHistory"
     />
     <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <AdminFormDialog
+        v-model="listHistoryOpen"
+        :title="(historyProject?.name ?? '') + ' · 执行记录'"
+        wide
+    >
+        <WorkflowRunHistory
+            v-if="listHistoryOpen && historyProject"
+            :project-id="historyProject.id"
+            :entry="scheduleHistory ? initialEntryId || '~default' : undefined"
+            :scheduled="scheduleHistory"
+            :labels="labels"
+            @track="trackListRun"
+        />
+    </AdminFormDialog>
     <section v-if="!projectId" class="card">
         <p v-if="notice" role="status" class="success">{{ notice }}</p>
         <div class="section-head">
@@ -2349,24 +2365,6 @@ watch(projectId, (id, _, onCleanup) => {
                     </button>
                 </div>
             </form>
-        </AdminFormDialog>
-        <AdminFormDialog
-            v-model="listHistoryOpen"
-            :title="(historyProject?.name ?? '') + ' · 执行记录'"
-            wide
-        >
-            <p v-if="listHistoryLoading" role="status">正在读取执行记录…</p>
-            <p v-else-if="listHistoryError" class="error" role="alert">
-                {{ listHistoryError }}
-            </p>
-            <p v-else-if="!listHistory.length" class="empty">暂无执行记录。</p>
-            <WorkflowRunTable
-                v-else
-                :runs="listHistory"
-                :labels="labels"
-                :failure-summary="failureSummary"
-                @track="trackListRun"
-            />
         </AdminFormDialog>
         <form class="admin-list-filters" @submit.prevent="searchProjects">
             <label class="list-keyword">
@@ -2494,6 +2492,14 @@ watch(projectId, (id, _, onCleanup) => {
                         <summary>更多操作</summary>
                         <div class="toolbar-options" @click="closeControls">
                             <button
+                                v-if="configuration.revision"
+                                type="button"
+                                class="secondary"
+                                @click="failureNotificationsOpen = true"
+                            >
+                                失败通知设置
+                            </button>
+                            <button
                                 type="button"
                                 class="secondary"
                                 :disabled="busy"
@@ -2601,6 +2607,13 @@ watch(projectId, (id, _, onCleanup) => {
         </header>
         <p v-if="notice" role="status">{{ notice }}</p>
         <p v-if="busy && !configuration" role="status">正在读取流程…</p>
+        <WorkflowRunMonitor
+            v-if="selectedRun"
+            :key="selectedRun.id"
+            :run="selectedRun"
+            :title="runNodeTitle"
+            @select="selectNode"
+        />
         <div
             v-if="configuration"
             v-show="!recipeOpen"
@@ -2657,6 +2670,8 @@ watch(projectId, (id, _, onCleanup) => {
                     @connect="connectFromCanvas"
                     @select-link="selectLink"
                     @disconnect="disconnectNodes"
+                    @move-link="moveLink"
+                    @reconnect="reconnectLink"
                     @remove="removeNode"
                     @duplicate="duplicateNode"
                     @layout="resetLayout"
@@ -2843,6 +2858,16 @@ watch(projectId, (id, _, onCleanup) => {
                         class="node-dependencies"
                     >
                         <legend>待审批</legend>
+                        <p v-if="assignedApprover">
+                            指定审批人 <strong>{{ assignedApprover }}</strong>
+                        </p>
+                        <p
+                            v-if="
+                                assignedApprover && actor !== assignedApprover
+                            "
+                        >
+                            等待指定账号提交审批。
+                        </p>
                         <p
                             v-if="
                                 selectedStep.settings?.approval?.instructions ||
@@ -2861,7 +2886,12 @@ watch(projectId, (id, _, onCleanup) => {
                                 v-model.trim="approvalNote"
                                 maxlength="500"
                                 :disabled="
-                                    busy || selectedRun.state === 'RUNNING'
+                                    busy ||
+                                    selectedRun.state === 'RUNNING' ||
+                                    Boolean(
+                                        assignedApprover &&
+                                        actor !== assignedApprover,
+                                    )
                                 "
                             />
                         </label>
@@ -2869,7 +2899,12 @@ watch(projectId, (id, _, onCleanup) => {
                             <button
                                 type="button"
                                 :disabled="
-                                    busy || selectedRun.state === 'RUNNING'
+                                    busy ||
+                                    selectedRun.state === 'RUNNING' ||
+                                    Boolean(
+                                        assignedApprover &&
+                                        actor !== assignedApprover,
+                                    )
                                 "
                                 @click="submitDecision(true)"
                             >
@@ -2879,7 +2914,12 @@ watch(projectId, (id, _, onCleanup) => {
                                 type="button"
                                 class="secondary"
                                 :disabled="
-                                    busy || selectedRun.state === 'RUNNING'
+                                    busy ||
+                                    selectedRun.state === 'RUNNING' ||
+                                    Boolean(
+                                        assignedApprover &&
+                                        actor !== assignedApprover,
+                                    )
                                 "
                                 @click="submitDecision(false)"
                             >
@@ -2896,6 +2936,29 @@ watch(projectId, (id, _, onCleanup) => {
                     <dl class="node-fields">
                         <dt>节点状态</dt>
                         <dd>{{ stepStatus(selectedRunIndex) }}</dd>
+                        <dt>执行次数</dt>
+                        <dd>{{ selectedNodeRun?.attempts ?? 0 }}</dd>
+                        <dt>结束时间</dt>
+                        <dd>
+                            <PlatformDateTime
+                                :value="selectedNodeRun?.completedAt"
+                            />
+                        </dd>
+                        <dt v-if="selectedNodeRun?.incoming?.length">
+                            实际前序
+                        </dt>
+                        <dd v-if="selectedNodeRun?.incoming?.length">
+                            {{
+                                selectedNodeRun.incoming
+                                    .map(
+                                        (id) =>
+                                            selectedRun?.steps.find(
+                                                (step) => step.id === id,
+                                            )?.name || id,
+                                    )
+                                    .join("、")
+                            }}
+                        </dd>
                         <dt>输入</dt>
                         <dd>{{ nodeTypes[selectedStep.kind].input }}</dd>
                         <dt>输出</dt>
@@ -2969,14 +3032,11 @@ watch(projectId, (id, _, onCleanup) => {
                     >
                         查看输出值
                     </a>
-                    <button
+                    <WorkflowBuildMonitor
                         v-if="selectedNodeRun?.buildId"
-                        type="button"
-                        class="secondary"
-                        @click="openBuildLogs"
-                    >
-                        查看构建日志
-                    </button>
+                        :key="selectedNodeRun.buildId"
+                        :build-id="selectedNodeRun.buildId"
+                    />
                 </template>
                 <template v-else-if="selectedStep">
                     <h3>
@@ -3744,6 +3804,19 @@ watch(projectId, (id, _, onCleanup) => {
                 </div>
             </form>
         </AdminFormDialog>
+        <AdminFormDialog
+            v-model="failureNotificationsOpen"
+            title="失败通知设置"
+        >
+            <WorkflowFailureNotifications
+                v-if="failureNotificationsOpen"
+                :project-id="projectId"
+                @saved="
+                    failureNotificationsOpen = false;
+                    notice = '失败通知设置已保存。';
+                "
+            />
+        </AdminFormDialog>
         <WorkflowWebhookDialog
             v-model="webhookDialog"
             :project-id="projectId"
@@ -3754,18 +3827,23 @@ watch(projectId, (id, _, onCleanup) => {
             class="workflow-history"
         >
             <h3>运行记录</h3>
+            <WorkflowNotificationDeliveryLog
+                v-if="selectedRun"
+                :key="selectedRun.id"
+                :project="projectId"
+                :run="selectedRun.id"
+            />
             <p v-if="historyError" class="error" role="status">
                 {{ historyError }}
             </p>
-            <p v-else-if="!history.length">暂无运行记录。</p>
-            <WorkflowRunTable
-                v-else
-                :runs="history"
+            <WorkflowRunHistory
+                :key="projectId"
+                :project-id="projectId"
                 :labels="labels"
-                :failure-summary="failureSummary"
                 :busy="busy"
+                :changed="historyChanged"
                 deletable
-                @track="showRun"
+                @track="openRelatedRun($event.id)"
                 @remove="deleteFinishedRun"
             />
         </section>

@@ -178,10 +178,12 @@ public class BuildWorkerController {
     public Result<Void> heartbeat(@PathVariable String id,
         @RequestParam String leaseId,
         @RequestParam(required = false) String phase,
+        @RequestParam(required = false) String logTail,
         Principal principal) {
         buildTaskService.heartbeat(id,
             WorkerLease.scope(principal.getName(), leaseId),
-            phase);
+            phase,
+            logTail);
         return ResultUtils.success();
     }
 

@@ -1,6 +1,7 @@
 package com.morningtider.spk.upstream.scheduling;
 
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
+import com.morningtider.spk.upstream.service.WorkflowNotificationService;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Resource;
@@ -23,8 +24,11 @@ public class UpstreamWorkflowRunner {
     @Resource
     private UpstreamWorkflowService workflows;
 
+    @Resource
+    private WorkflowNotificationService notifications;
+
     private final ScheduledExecutorService executor =
-        Executors.newScheduledThreadPool(3,
+        Executors.newScheduledThreadPool(4,
             Thread.ofPlatform()
                 .name("spk-upstream-workflow-", 0)
                 .daemon()
@@ -34,6 +38,7 @@ public class UpstreamWorkflowRunner {
     @PostConstruct
     public void start() {
         executor.scheduleWithFixedDelay(this::execute, 5, 3, TimeUnit.SECONDS);
+        executor.scheduleWithFixedDelay(this::deliver, 5, 3, TimeUnit.SECONDS);
         executor.scheduleWithFixedDelay(this::dispatch, 5, 5, TimeUnit.SECONDS);
         executor.scheduleWithFixedDelay(this::dispatchCalendar,
             5,
@@ -61,6 +66,15 @@ public class UpstreamWorkflowRunner {
             workflows.dispatchCalendarSchedules(System.currentTimeMillis());
         } catch (RuntimeException failure) {
             log.warn("无法触发日历调度（{}）",
+                failure.getClass().getSimpleName());
+        }
+    }
+
+    private void deliver() {
+        try {
+            notifications.deliverNext();
+        } catch (RuntimeException failure) {
+            log.warn("无法处理流水线通知队列（{}）",
                 failure.getClass().getSimpleName());
         }
     }

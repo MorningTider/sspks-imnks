@@ -7,6 +7,40 @@
             AND json_extract(candidate_json, '$.parentRunId') IS NULL
         ORDER BY created_at DESC, id LIMIT 20
     </select>
+    <sql id="historyFilter">
+        WHERE project_id = #{projectId} AND json_extract(candidate_json, '$.parentRunId') IS NULL
+        <if test="keyword != null and keyword != ''">
+            AND instr(lower(id || ' ' || coalesce(message, '') || ' ' ||
+                coalesce(json_extract(candidate_json, '$.entry.name'), '') || ' ' ||
+                coalesce(json_extract(candidate_json, '$.candidate.ref'),
+                    json_extract(candidate_json, '$.ref'), '')), lower(#{keyword})) > 0
+        </if>
+        <if test="state != null and state != ''">AND state = #{state}</if>
+        <if test="trigger != null and trigger != ''">
+            AND (coalesce(json_extract(candidate_json, '$.entry.trigger'), 'LEGACY') = #{trigger}
+                <if test="trigger == 'CRON' and entry != null and entry != '' and entry != '~default'">
+                    OR json_extract(candidate_json, '$.entry.trigger') IS NULL
+                </if>)
+        </if>
+        <if test="entry == '~default'">
+            AND json_extract(candidate_json, '$.entry.id') IS NULL
+        </if>
+        <if test="entry != null and entry != '' and entry != '~default'">
+            AND (json_extract(candidate_json, '$.entry.id') = #{entry}
+              OR (json_extract(candidate_json, '$.entry.id') IS NULL AND
+                  json_extract(candidate_json, '$.entry.name') =
+                      (SELECT json_extract(rule_json, '$.name') FROM upstream_workflow_entries WHERE project_id = #{projectId} AND id = #{entry})))
+        </if>
+    </sql>
+    <select id="countHistory" resultType="long">
+        SELECT count(*) FROM upstream_workflow_runs <include refid="historyFilter"/>
+    </select>
+    <select id="history" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo">
+        SELECT id, project_id, revision, candidate_json, state, next_step, artifact_id,
+            build_id, message, created_at, available_at
+        FROM upstream_workflow_runs <include refid="historyFilter"/>
+        ORDER BY created_at DESC, id LIMIT #{limit} OFFSET #{offset}
+    </select>
     <sql id="family">
         WITH RECURSIVE family(id, state) AS (
             SELECT id, state FROM upstream_workflow_runs

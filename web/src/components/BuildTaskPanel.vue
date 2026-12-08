@@ -4,7 +4,6 @@ import { confirmAdmin } from "../utils/adminConfirmation";
 import { formatDateTime } from "../utils/dateTime";
 import { defineAsyncComponent } from "vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
-import BuildEnvironmentStatus from "./BuildEnvironmentStatus.vue";
 import BuildPackageMetadataFields from "./BuildPackageMetadataFields.vue";
 import WorkflowGraph from "./WorkflowGraph.vue";
 import type {
@@ -2299,7 +2298,6 @@ watch(
                 刷新
             </button>
         </div>
-        <BuildEnvironmentStatus />
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="notice" role="status">{{ notice }}</p>
         <p v-if="!buildHistory && busy" role="status">正在读取构建历史…</p>

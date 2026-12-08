@@ -203,7 +203,8 @@ public class SecurityConfiguration {
                         "/assets/**",
                         "/favicon.ico")
                     .permitAll()
-                    .requestMatchers("/api/account/me")
+                    .requestMatchers("/api/account/me",
+                        "/api/account/workflow-approvals/**")
                     .authenticated()
                     .anyRequest()
                     .hasRole("ADMIN"))

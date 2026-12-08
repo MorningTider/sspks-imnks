@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.upstream.mapper.WorkflowNotificationDeliveryMapper">
+    <select id="configuration" resultType="string">
+        SELECT configuration FROM upstream_workflow_notification_preferences WHERE project_id = #{project}
+    </select>
+    <insert id="saveConfiguration">
+        INSERT INTO upstream_workflow_notification_preferences (project_id, configuration)
+        VALUES (#{project}, #{json})
+        ON CONFLICT(project_id) DO UPDATE SET configuration = excluded.configuration
+    </insert>
+    <insert id="enqueue">
+        INSERT INTO upstream_workflow_notification_deliveries
+            (id, run_id, event_type, connection, payload, state, attempts, available_at, updated_at)
+        VALUES (#{id}, #{runId}, #{eventType}, #{connection}, #{payload}, 'QUEUED', 0, #{availableAt}, #{availableAt})
+        ON CONFLICT(id) DO NOTHING
+    </insert>
+    <select id="history" resultType="com.morningtider.spk.upstream.entity.WorkflowNotificationDeliveryDo">
+        SELECT id, event_type, connection, state, attempts, updated_at
+        FROM upstream_workflow_notification_deliveries WHERE run_id = #{run}
+        ORDER BY updated_at DESC, id
+    </select>
+    <sql id="ready">state IN ('QUEUED', 'SENDING') AND available_at &lt;= #{now} AND attempts &lt; 3</sql>
+    <select id="next" resultType="com.morningtider.spk.upstream.entity.WorkflowNotificationDeliveryDo">
+        SELECT * FROM upstream_workflow_notification_deliveries WHERE <include refid="ready"/>
+        ORDER BY available_at, id LIMIT 1
+    </select>
+    <update id="claim">
+        UPDATE upstream_workflow_notification_deliveries SET state = 'SENDING', attempts = attempts + 1,
+            available_at = #{until}, updated_at = #{now} WHERE id = #{id} AND <include refid="ready"/>
+    </update>
+    <update id="finish">
+        UPDATE upstream_workflow_notification_deliveries SET state = #{state},
+            available_at = #{available}, updated_at = #{now}
+        WHERE id = #{id} AND available_at = #{until} AND state = 'SENDING'
+    </update>
+    <update id="expire">
+        UPDATE upstream_workflow_notification_deliveries SET state = 'FAILED', updated_at = #{now}
+        WHERE state = 'SENDING' AND attempts >= 3 AND available_at &lt;= #{now}
+    </update>
+</mapper>

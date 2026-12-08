@@ -1,13 +1,18 @@
 package com.morningtider.spk.upstream.controller;
 
 import com.morningtider.spk.common.util.ResultUtils;
+import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ResourcePreview;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunSummary;
+import com.morningtider.spk.upstream.dto.WorkflowNotificationDeliveryDto;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
+import com.morningtider.spk.upstream.service.WorkflowNotificationService;
 import com.morningtider.spk.upstream.vo.UpstreamWorkflowVo;
 import com.morningtider.spk.upstream.vo.UpstreamWorkflowVo.Run;
 import jakarta.annotation.Resource;
@@ -34,6 +39,9 @@ public class UpstreamWorkflowController {
     @Resource
     private UpstreamWorkflowService workflow;
 
+    @Resource
+    private WorkflowNotificationService notifications;
+
     /** 读取流程节点和调度配置。 */
     @GetMapping
     public Result<UpstreamWorkflowVo> configuration(@PathVariable String projectId) {
@@ -45,6 +53,29 @@ public class UpstreamWorkflowController {
     public Result<UpstreamWorkflowVo> save(@PathVariable String projectId,
         @RequestBody UpstreamWorkflowVo configuration) {
         return ResultUtils.success(UpstreamWorkflowVo.from(workflow.save(projectId, configuration.toDraft())));
+    }
+
+    /** 读取运行失败时的通知目标。 */
+    @GetMapping("/notifications")
+    public Result<List<Notification>> notifications(@PathVariable String projectId) {
+        return ResultUtils.success(notifications.configuration(projectId));
+    }
+
+    /** 保存运行失败时的通知目标。 */
+    @PutMapping("/notifications")
+    public Result<Void> updateNotifications(@PathVariable String projectId,
+        @RequestBody List<Notification> items) {
+        workflow.configuration(projectId);
+        notifications.configure(projectId, items);
+        return ResultUtils.success();
+    }
+
+    /** 读取某次流水线运行的自动通知投递记录。 */
+    @GetMapping("/runs/{runId}/notifications")
+    public Result<List<WorkflowNotificationDeliveryDto>> deliveries(@PathVariable String projectId,
+        @PathVariable String runId) {
+        workflow.readRun(projectId, runId);
+        return ResultUtils.success(notifications.history(runId));
     }
 
     /** 删除编排和触发配置，保留项目及历史。 */
@@ -88,6 +119,24 @@ public class UpstreamWorkflowController {
     @GetMapping("/runs")
     public Result<List<Run>> recent(@PathVariable String projectId) {
         return ResultUtils.success(workflow.recent(projectId).stream().map(Run::from).toList());
+    }
+
+    /** 分页查询全部顶层运行及调度历史。 */
+    @GetMapping("/runs/page")
+    public Result<ListPage<RunSummary>> history(@PathVariable String projectId,
+        @RequestParam(required = false) String keyword,
+        @RequestParam(required = false) String state,
+        @RequestParam(required = false) String trigger,
+        @RequestParam(required = false) String entry,
+        @RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "20") int pageSize) {
+        return ResultUtils.success(workflow.history(projectId,
+                keyword,
+                state,
+                trigger,
+                entry,
+                page,
+                pageSize));
     }
 
     /** 删除已结束的运行记录。 */

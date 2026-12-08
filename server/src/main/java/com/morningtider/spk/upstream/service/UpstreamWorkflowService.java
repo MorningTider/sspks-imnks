@@ -1,10 +1,13 @@
 package com.morningtider.spk.upstream.service;
 
+import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalTask;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Run;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunSummary;
 import java.util.List;
 
 /**
@@ -82,6 +85,15 @@ public interface UpstreamWorkflowService {
     /** 查询最近运行及其固定的节点和状态。 */
     List<Run> recent(String projectId);
 
+    /** 按数据库条件查询顶层运行。 */
+    ListPage<RunSummary> history(String projectId,
+        String keyword,
+        String state,
+        String trigger,
+        String entry,
+        int page,
+        int pageSize);
+
     /** 从失败节点重新运行。 */
     Run retry(String projectId, String runId, String nodeId);
 
@@ -97,4 +109,17 @@ public interface UpstreamWorkflowService {
 
     /** 尝试领取并执行一个到期的流程节点。 */
     void executeNext();
+
+    /** 读取已分配给当前账号的具体审批。 */
+    ApprovalTask approvalTask(String projectId,
+        String runId,
+        String nodeId,
+        String actor);
+
+    /** 由所指定的平台账号处理审批。 */
+    void decideAssigned(String projectId,
+        String runId,
+        String nodeId,
+        String actor,
+        ApprovalDecision decision);
 }

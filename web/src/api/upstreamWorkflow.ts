@@ -1,3 +1,4 @@
+import { requestPage } from "../utils/adminPage";
 import { request } from "./request";
 import type { BuildProject } from "./buildTasks";
 
@@ -163,6 +164,8 @@ export interface WorkflowApproval {
     provider?: string | null;
     model?: string | null;
     instructions?: string | null;
+    approver?: string | null;
+    notification?: WorkflowNotification | null;
 }
 export interface WorkflowNotification {
     target: string;
@@ -170,7 +173,15 @@ export interface WorkflowNotification {
     text: string;
 }
 export type WorkflowNotificationChannel =
-    "WEBHOOK" | "BOT" | "WECOM_APP" | "WECHAT";
+    | "WEBHOOK"
+    | "BOT"
+    | "WECOM_APP"
+    | "WECHAT"
+    | "EMAIL"
+    | "FEISHU"
+    | "SYNOLOGY_CHAT"
+    | "TELEGRAM"
+    | "IYUU";
 export interface WorkflowNotificationConnection {
     id: string;
     name: string;
@@ -179,6 +190,7 @@ export interface WorkflowNotificationConnection {
     corporation?: string;
     agentId?: number;
     credentialConfigured: boolean;
+    recipient?: string | null;
 }
 const notificationConnections = "/api/admin/workflow-notifications/connections";
 
@@ -190,7 +202,7 @@ export function saveWorkflowNotificationConnection(
     body: Omit<
         WorkflowNotificationConnection,
         "id" | "credentialConfigured"
-    > & { secret?: string },
+    > & { secret?: string; signingSecret?: string },
 ) {
     return request<WorkflowNotificationConnection>(
         notificationConnections + (id ? "/" + encodeURIComponent(id) : ""),
@@ -200,6 +212,84 @@ export function saveWorkflowNotificationConnection(
             body: JSON.stringify(body),
         },
     );
+}
+
+export interface WorkflowNotificationDelivery {
+    id: string;
+    eventType: "FAILED" | "WAITING_APPROVAL";
+    connection: string;
+    state: "QUEUED" | "SENDING" | "SENT" | "FAILED";
+    attempts: number;
+    updatedAt: number;
+}
+
+export function readWorkflowFailureNotifications(project: string) {
+    return request<WorkflowNotification[]>(
+        workflowPath(project) + "/notifications",
+    );
+}
+
+export function saveWorkflowFailureNotifications(
+    project: string,
+    items: WorkflowNotification[],
+) {
+    return request<void>(workflowPath(project) + "/notifications", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(items),
+    });
+}
+
+export function listWorkflowNotificationDeliveries(
+    project: string,
+    run: string,
+) {
+    return request<WorkflowNotificationDelivery[]>(
+        workflowPath(project) +
+            "/runs/" +
+            encodeURIComponent(run) +
+            "/notifications",
+    );
+}
+
+export interface AssignedApproval {
+    project: string;
+    node?: string | null;
+    ref?: string | null;
+    artifactId?: string | null;
+    instructions?: string | null;
+    status: "WAITING" | "APPROVED" | "REJECTED";
+    reviewer?: string | null;
+    reviewedAt?: number | null;
+}
+
+function approvalPath(project: string, run: string, node: string) {
+    return (
+        "/api/account/workflow-approvals/" +
+        [project, run, node].map(encodeURIComponent).join("/")
+    );
+}
+
+export function readAssignedApproval(
+    project: string,
+    run: string,
+    node: string,
+) {
+    return request<AssignedApproval>(approvalPath(project, run, node));
+}
+
+export function submitAssignedApproval(
+    project: string,
+    run: string,
+    node: string,
+    approved: boolean,
+    note: string,
+) {
+    return request<void>(approvalPath(project, run, node), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approved, note }),
+    });
 }
 
 export interface WorkflowStep {
@@ -217,6 +307,7 @@ export interface WorkflowStep {
     routing?: {
         predicates?: Record<string, WorkflowDecision>;
         join?: "ALL" | "ANY" | null;
+        waypoints?: Record<string, WorkflowPosition>;
     } | null;
     files?: WorkflowScriptFiles | null;
     values?: WorkflowScriptValues | null;
@@ -370,8 +461,24 @@ export function saveWorkflow(
     });
 }
 
-export function listWorkflowRuns(projectId: string) {
-    return request<WorkflowRun[]>(workflowPath(projectId) + "/runs");
+export type WorkflowRunSummary = Omit<
+    WorkflowRun,
+    "steps" | "nodes" | "nextStep"
+> & {
+    completedAt?: number | null;
+    trigger?: "CRON" | "MANUAL" | "WEBHOOK" | null;
+};
+
+export function listWorkflowRunPage(
+    projectId: string,
+    page: number,
+    filters: Record<string, string>,
+) {
+    return requestPage<WorkflowRunSummary>(
+        workflowPath(projectId) + "/runs/page",
+        page,
+        filters,
+    );
 }
 
 export function deleteWorkflowConfiguration(projectId: string) {

@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withResourceNotFound;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
@@ -73,6 +74,7 @@ import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationConnectionDto;
+import com.morningtider.spk.upstream.dto.WorkflowNotificationDeliveryDto;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
@@ -102,6 +104,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -401,7 +404,19 @@ class DsmPublishingFlowTest {
         }
         mvc.perform(post(route + "/" + id + "/heartbeat")
                 .param("leaseId", lease)
+                .param("phase", "fetch-source")
+                .param("logTail", "retrieving source")
                 .with(httpBasic("worker-east", east))).andExpect(status().isOk());
+        MockHttpSession admin = login();
+        mvc.perform(get("/api/admin/builds/" + id + "/progress").session(admin))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.phase").value("fetch-source"))
+            .andExpect(jsonPath("$.data.logTail").value("retrieving source"));
+        mvc.perform(post(route + "/" + id + "/heartbeat")
+                .param("leaseId", lease)
+                .param("phase", "fetch-source")
+                .param("logTail", "a".repeat(16385))
+                .with(httpBasic("worker-east", east))).andExpect(status().isBadRequest());
         mvc.perform(post(route + "/" + id + "/git-access")
                 .param("leaseId", lease)
                 .with(httpBasic("worker-east", east)))
@@ -1372,6 +1387,91 @@ class DsmPublishingFlowTest {
                         .resolve(publishedId + ".spk.dsm-v1.json"));
             }
         }
+    }
+
+    @Test
+    @Transactional
+    void assignedWorkflowReviewRestrictsIdentityAndRecordsDecision() throws Exception {
+        MockHttpSession administrator = login();
+        Cookie token = csrfCookie();
+        MvcResult created = mvc
+            .perform(authenticatedPost("/api/admin/upstream/projects",
+                    administrator,
+                    token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"name":"审批权限验证","repository":"https://github.com/example/approval-fixture",
+                        "source":"RELEASE","refName":"","fallbackBranch":""}
+                        """))
+            .andExpect(status().isOk())
+            .andReturn();
+        String project = JsonPath.read(created.getResponse().getContentAsString(),
+            "$.data.id");
+        String run = UUID.randomUUID().toString();
+        jdbcTemplate.update("""
+            INSERT INTO upstream_workflow_notification_connections (id,name,channel,address)
+            VALUES ('approval-fixture','审批测试连接','WEBHOOK','https://example.test/callback')
+            """);
+        jdbcTemplate.update("""
+            INSERT INTO upstream_workflow_runs
+                (id, project_id, revision, steps_json, candidate_json, state, next_step, created_at, available_at)
+            VALUES (?, ?, 'assigned-review', ?, '{"ref":"v1.2"}', 'QUEUED', 0, 1, -100)
+            """,
+            run,
+            project,
+            """
+            [{"id":"check","kind":"APPROVAL","name":"人工确认","value":"WORKFLOW","after":[],
+              "settings":{"approval":{"mode":"MANUAL","approver":"assigned-user","instructions":"核对验证日志",
+              "notification":{"target":"approval-fixture","text":"{{project}} {{url}}"}}}}]
+            """);
+        workflowService.executeNext();
+        assertEquals("WAITING", workflowService.readRun(project, run).state());
+        assertEquals(1,
+            jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM upstream_workflow_notification_deliveries
+                WHERE run_id=? AND event_type='WAITING_APPROVAL' AND state='QUEUED'
+                """,
+                Integer.class,
+                run));
+        jdbcTemplate.update("UPDATE upstream_workflow_runs SET available_at=-100 WHERE id=?",
+            run);
+        workflowService.executeNext();
+        assertEquals(1,
+            jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM upstream_workflow_notification_deliveries WHERE run_id=?
+                """,
+                Integer.class,
+                run));
+        String path =
+            "/api/account/workflow-approvals/" + project + "/" + run + "/check";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).with(user("other-user").roles("USER"))).andExpect(status().isForbidden());
+        mvc.perform(get(path).session(administrator)).andExpect(status().isForbidden());
+        mvc.perform(get(path).with(user("assigned-user").roles("USER")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.status").value("WAITING"))
+            .andExpect(jsonPath("$.data.instructions").value("核对验证日志"))
+            .andExpect(jsonPath("$.data.steps").doesNotExist());
+        mvc.perform(post(path)
+                .with(user("assigned-user").roles("USER"))
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"approved":false,"note":"不通过"}
+                    """)).andExpect(status().isOk());
+        mvc.perform(get(path).with(user("assigned-user").roles("USER")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.status").value("REJECTED"))
+            .andExpect(jsonPath("$.data.reviewer").value("assigned-user"));
+        mvc.perform(post(path)
+                .with(user("assigned-user").roles("USER"))
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"approved":true}
+                    """)).andExpect(status().isConflict());
     }
 
     @Test
@@ -7330,6 +7430,18 @@ class DsmPublishingFlowTest {
                     .filter(node -> node.state().equals("SKIPPED"))
                     .count());
             assertNotNull(cron.entryName());
+            workflowService.dispatchCalendarSchedules(due + Duration.ofDays(1).toMillis());
+            mvc.perform(get(path + "/runs/page")
+                    .session(session)
+                    .param("trigger", "CRON")
+                    .param("entry", "one")
+                    .param("page", "2")
+                    .param("pageSize", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.page").value(2))
+                .andExpect(jsonPath("$.data.items[0].entryName").value("第一条分支"));
+
             UpstreamWorkflowDto.Run run = workflowService.startEntry(id,
                 "one",
                 "manual:test",
@@ -8219,6 +8331,35 @@ class DsmPublishingFlowTest {
                 public void validate(List<Notification> items) {}
 
                 @Override
+                public List<Notification> configuration(String id) {
+                    return List.of();
+                }
+
+                @Override
+                public void configure(String id, List<Notification> items) {
+                    throw new UnsupportedOperationException();
+                }
+
+                @Override
+                public void enqueue(String runId,
+                    String eventType,
+                    String eventKey,
+                    List<Notification> items,
+                    ObjectNode event) {
+                    throw new UnsupportedOperationException();
+                }
+
+                @Override
+                public List<WorkflowNotificationDeliveryDto> history(String runId) {
+                    return List.of();
+                }
+
+                @Override
+                public void deliverNext() {
+                    throw new UnsupportedOperationException();
+                }
+
+                @Override
                 public boolean send(Notification item,
                     ObjectNode event,
                     String idempotencyKey) {
@@ -8297,6 +8438,19 @@ class DsmPublishingFlowTest {
                 .andExpect(jsonPath("$.data.steps[0].position.y").value(245));
             assertTrue(workflowService.enqueueScheduled(projectId, check));
             assertEquals(1, workflowService.recent(projectId).size());
+            mvc.perform(get(route + "/runs/page")
+                    .session(session)
+                    .param("trigger", "CRON")
+                    .param("keyword", "v3.8"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].trigger").value("CRON"))
+                .andExpect(jsonPath("$.data.items[0].nodes").doesNotExist());
+            mvc.perform(get(route + "/runs/page")
+                    .session(session)
+                    .param("trigger", "MANUAL"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(0));
 
             workflowService.executeNext();
             String runId = workflowService.recent(projectId).getFirst().id();
@@ -8347,7 +8501,7 @@ class DsmPublishingFlowTest {
                     projectId +
                     "&run=" +
                     runId +
-                    "#admin",
+                    "&node=review#admin",
                 delivered.getFirst().get("url").asText());
             mvc.perform(delete(route)
                     .session(session)

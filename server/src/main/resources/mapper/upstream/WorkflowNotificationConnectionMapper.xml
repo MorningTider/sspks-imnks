@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.upstream.mapper.WorkflowNotificationConnectionMapper">
+    <select id="recipient" resultType="string">
+        SELECT recipient FROM upstream_workflow_notification_recipients WHERE connection_id = #{id}
+    </select>
+    <insert id="saveRecipient">
+        INSERT INTO upstream_workflow_notification_recipients (connection_id, recipient)
+        VALUES (#{id}, #{recipient}) ON CONFLICT(connection_id) DO UPDATE SET recipient = excluded.recipient
+    </insert>
 </mapper>

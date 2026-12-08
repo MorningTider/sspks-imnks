@@ -80,6 +80,8 @@ GIT_TRANSIENT_ERROR = re.compile(
 )
 BUILD_CANCELLED = ContextVar("build_cancelled", default=None)
 BUILD_TRANSCRIPT = ContextVar("build_transcript", default=None)
+LIVE_PROGRESS = ContextVar("live_progress", default=None)
+LIVE_OUTPUT_LIMIT = 12288
 
 
 @dataclass
@@ -100,6 +102,9 @@ class BuildTranscript:
 
 
 def record_build_output(data):
+    progress = LIVE_PROGRESS.get()
+    if progress is not None:
+        progress[1] = (progress[1] + data)[-LIVE_OUTPUT_LIMIT:]
     transcript = BUILD_TRANSCRIPT.get()
     if transcript is not None:
         transcript.write(data)
@@ -1663,7 +1668,8 @@ def run_task(password, workspace, lock_fd):
     token = BUILD_CANCELLED.set(cancelled)
     shutdown = threading.Event()
     heartbeat = None
-    progress = ["claimed"]
+    progress = ["claimed", b""]
+    live_token = LIVE_PROGRESS.set(progress)
     try:
         if claim.get("heartbeat"):
             request(password, f"/{task['id']}/heartbeat", [f"leaseId={lease}", "phase=claimed"], timeout=8)
@@ -1684,6 +1690,7 @@ def run_task(password, workspace, lock_fd):
         finish_cancelled_attempt(password, workspace, task, lease)
     finally:
         BUILD_CANCELLED.reset(token)
+        LIVE_PROGRESS.reset(live_token)
         if heartbeat is not None:
             shutdown.set()
             heartbeat.join(timeout=9)
@@ -1707,7 +1714,11 @@ def send_heartbeats(password, task_id, lease, shutdown, cancelled, progress):
     """Keep the active attempt alive during subprocess and upload work."""
     while not shutdown.wait(10):
         try:
-            request(password, f"/{task_id}/heartbeat", [f"leaseId={lease}", f"phase={progress[0]}"], timeout=8)
+            with tempfile.NamedTemporaryFile() as tail:
+                tail.write(progress[1].decode("utf-8", errors="replace").replace("\x00", "").encode())
+                tail.flush()
+                request(password, f"/{task_id}/heartbeat",
+                        [f"leaseId={lease}", f"phase={progress[0]}", f"logTail=<{tail.name}"], timeout=8)
         except WorkerApiError as error:
             if (error.status, error.error_code) == (409, "0040003"):
                 cancelled.set()

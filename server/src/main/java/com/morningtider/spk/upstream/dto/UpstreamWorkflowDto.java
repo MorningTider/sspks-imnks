@@ -237,7 +237,10 @@ public record UpstreamWorkflowDto(boolean scheduled,
                 decision,
                 call,
                 action,
-                routing,
+                routing == null ||
+                    (routing.predicates().isEmpty() && routing.join() == null)
+                    ? null
+                    : new Routing(routing.predicates(), routing.join(), null),
                 settings);
         }
 
@@ -313,7 +316,9 @@ public record UpstreamWorkflowDto(boolean scheduled,
         String firmware,
         String provider,
         String model,
-        String instructions) {
+        String instructions,
+        String approver,
+        Notification notification) {
         public enum Mode {
             MANUAL,
             AUTO,
@@ -372,9 +377,12 @@ public record UpstreamWorkflowDto(boolean scheduled,
     /**
      * 入线上的输出判断，以及多条入线共享的汇合策略。
      */
-    public record Routing(Map<String, Decision> predicates, Join join) {
+    public record Routing(Map<String, Decision> predicates,
+        Join join,
+        Map<String, Position> waypoints) {
         public Routing {
             predicates = predicates == null ? Map.of() : Map.copyOf(predicates);
+            waypoints = waypoints == null ? Map.of() : Map.copyOf(waypoints);
         }
     }
 
@@ -446,6 +454,29 @@ public record UpstreamWorkflowDto(boolean scheduled,
         List<NodeRun> nodes,
         String entryName,
         String parentRunId) {}
+
+    /** 执行记录列表摘要，不携带节点日志或流程快照。 */
+    public record RunSummary(String id,
+        String revision,
+        String ref,
+        String state,
+        String artifactId,
+        String buildId,
+        String message,
+        long createdAt,
+        Long completedAt,
+        String entryName,
+        String trigger) {}
+
+    /** 向指定账号展示与当前审批相关的最小必要信息。 */
+    public record ApprovalTask(String project,
+        String node,
+        String ref,
+        String artifactId,
+        String instructions,
+        String status,
+        String reviewer,
+        Long reviewedAt) {}
 
     /** 由当前登录管理员提交的人工决定。 */
     public record ApprovalDecision(Boolean approved, String note) {}

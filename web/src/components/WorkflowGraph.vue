@@ -46,6 +46,8 @@ const emit = defineEmits<{
     move: [id: string, position: WorkflowPosition];
     connect: [from: string, to: string, branch?: WorkflowBranch];
     disconnect: [from: string, to: string];
+    moveLink: [link: Edge, point: WorkflowPosition];
+    reconnect: [from: string, to: string];
     selectLink: [link: Edge | null];
     remove: [id: string];
     duplicate: [id: string];
@@ -63,7 +65,9 @@ type DiagramNode = WorkflowPosition & {
 };
 
 type Gesture = {
-    mode: "move" | "wire";
+    mode: "move" | "wire" | "edge" | "reconnect";
+    endpoint?: "from" | "to";
+    edge?: Edge;
     branch?: WorkflowBranch;
     id: string;
     pointerId: number;
@@ -100,6 +104,7 @@ const surface = ref<HTMLDivElement>();
 const viewportWidth = ref(0);
 const viewportHeight = ref(0);
 const zoom = ref(1);
+const zoomDisplay = computed(() => Math.round(zoom.value * 100));
 let initialSize = true;
 const pan = ref<{
     pointer: number;
@@ -312,9 +317,20 @@ const diagram = computed(() => {
                     : undefined,
             );
             const end = input(node);
-            const route = props.nested
-                ? stageEdge(from, node, start, end)
-                : routeEdge(start, end, nodes);
+            const waypoint =
+                gesture.value?.edge?.from === from.step.id &&
+                gesture.value?.edge?.to === node.step.id &&
+                gesture.value.moved
+                    ? gesture.value.point
+                    : node.step.routing?.waypoints?.[from.step.id];
+            const route = waypoint
+                ? {
+                      path: `M ${start.x} ${start.y} L ${waypoint.x} ${waypoint.y} L ${end.x} ${end.y}`,
+                      midpoint: waypoint,
+                  }
+                : props.nested
+                  ? stageEdge(from, node, start, end)
+                  : routeEdge(start, end, nodes);
             return [
                 {
                     from: id,
@@ -338,6 +354,8 @@ const diagram = computed(() => {
                     loop,
                     condition,
                     midpoint: route.midpoint,
+                    start,
+                    end,
                     d: route.path,
                 },
             ];
@@ -375,6 +393,8 @@ const diagram = computed(() => {
             loop: 1,
             condition: undefined,
             midpoint: { x: (start.x + end.x) / 2, y: level },
+            start,
+            end,
             d: `M ${start.x} ${start.y} h 12 V ${level} H ${Math.max(2, end.x - 12)} V ${end.y} H ${end.x}`,
         });
     }
@@ -389,9 +409,11 @@ const diagram = computed(() => {
             triggers.value.length * 176,
             256,
             ...nodes.map((node) => node.x + node.width + 28),
+            ...paths.map((line) => line.midpoint.x + 28),
         ),
         height: Math.max(
             150,
+            ...paths.map((line) => line.midpoint.y + 32),
             ...nodes.map(
                 (node) => node.y + nodeHeight + (loops.length ? 48 : 32),
             ),
@@ -558,7 +580,18 @@ function pointOnSurface(clientX: number, clientY: number) {
     };
 }
 
-async function changeZoom(factor: number) {
+function changeZoom(factor: number) {
+    return setZoom(zoom.value * factor);
+}
+
+function commitZoom(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const percentage = input.valueAsNumber;
+    if (Number.isFinite(percentage)) void setZoom(percentage / 100);
+    input.value = String(zoomDisplay.value);
+}
+
+async function setZoom(value: number) {
     const scroll = viewport.value;
     if (!scroll) return;
     const centerX =
@@ -567,7 +600,7 @@ async function changeZoom(factor: number) {
             scroll.scrollLeft + scroll.clientWidth / 2 - worldLeft.value,
         ) / zoom.value;
     const centerY = (scroll.scrollTop + scroll.clientHeight / 2) / zoom.value;
-    zoom.value = Math.max(minZoom, Math.min(maxZoom, zoom.value * factor));
+    zoom.value = Math.max(minZoom, Math.min(maxZoom, value));
     await nextTick();
     scroll.scrollTo({
         left: worldLeft.value + centerX * zoom.value - scroll.clientWidth / 2,
@@ -736,6 +769,54 @@ function startGesture(
     chooseNode(id);
 }
 
+function startEdgeGesture(
+    event: PointerEvent,
+    edge: Edge,
+    midpoint: WorkflowPosition,
+) {
+    if (
+        !props.editable ||
+        props.nested ||
+        edge.from === edge.to ||
+        event.button !== 0 ||
+        !event.isPrimary
+    )
+        return;
+    (event.currentTarget as SVGElement).setPointerCapture(event.pointerId);
+    gesture.value = {
+        mode: "edge",
+        edge,
+        id: edge.to,
+        pointerId: event.pointerId,
+        start: { x: event.clientX, y: event.clientY },
+        offset: { x: 0, y: 0 },
+        point: midpoint,
+        moved: false,
+    };
+    selectEdge(edge);
+}
+
+function startReconnect(
+    event: PointerEvent,
+    edge: Edge,
+    endpoint: "from" | "to",
+) {
+    if (!props.editable || event.button !== 0 || !event.isPrimary) return;
+    (event.currentTarget as SVGElement).setPointerCapture(event.pointerId);
+    const start = { x: event.clientX, y: event.clientY };
+    gesture.value = {
+        mode: "reconnect",
+        edge,
+        endpoint,
+        id: edge.to,
+        pointerId: event.pointerId,
+        start,
+        offset: { x: 0, y: 0 },
+        point: pointOnSurface(event.clientX, event.clientY),
+        moved: false,
+    };
+}
+
 function moveGesture(event: PointerEvent) {
     const active = gesture.value;
     if (!active || active.pointerId !== event.pointerId) return;
@@ -767,17 +848,30 @@ function moveGesture(event: PointerEvent) {
                   x: point.x - active.offset.x,
                   y: point.y - active.offset.y,
               })
-            : point;
+            : active.mode === "edge"
+              ? {
+                    x: Math.max(0, Math.min(12000, Math.round(point.x))),
+                    y: Math.max(
+                        0,
+                        Math.min(12000, Math.round(point.y - laneHeight.value)),
+                    ),
+                }
+              : point;
 }
 
 function finishGesture(event: PointerEvent) {
     const active = gesture.value;
     if (!active || active.pointerId !== event.pointerId) return;
     gesture.value = undefined;
+    if (active.mode === "edge" && active.edge) {
+        if (active.moved) emit("moveLink", active.edge, active.point);
+        return;
+    }
     if (active.mode === "move") {
         if (active.moved) emit("move", active.id, active.point);
         return;
     }
+    if (active.mode === "reconnect" && !active.moved) return;
     if (!active.moved) {
         armed.value = { id: active.id, branch: active.branch };
         return;
@@ -790,7 +884,17 @@ function finishGesture(event: PointerEvent) {
         surface.value?.contains(target) &&
         target.dataset.workflowNode
     ) {
-        emit("connect", active.id, target.dataset.workflowNode, active.branch);
+        const id = target.dataset.workflowNode;
+        if (active.mode === "reconnect" && active.edge) {
+            if (id !== active.edge[active.endpoint!])
+                emit(
+                    "reconnect",
+                    active.endpoint === "from" ? id : active.edge.from,
+                    active.endpoint === "to" ? id : active.edge.to,
+                );
+        } else {
+            emit("connect", active.id, id, active.branch);
+        }
     }
 }
 
@@ -1087,12 +1191,85 @@ function canvasKey(event: KeyboardEvent) {
                                 role="button"
                                 tabindex="0"
                                 :aria-label="line.label"
+                                @pointerdown.stop="
+                                    startEdgeGesture(
+                                        $event,
+                                        line,
+                                        line.midpoint,
+                                    )
+                                "
                                 @click.stop="selectEdge(line)"
                                 @keydown.enter.prevent="selectEdge(line)"
                                 @keydown.space.prevent="selectEdge(line)"
                             >
                                 <title>{{ line.label }}</title>
                             </path>
+                            <g
+                                v-if="
+                                    editable &&
+                                    !nested &&
+                                    selectedEdge &&
+                                    selectedEdge.from !== selectedEdge.to
+                                "
+                            >
+                                <path
+                                    v-if="
+                                        gesture?.mode === 'reconnect' &&
+                                        gesture.moved
+                                    "
+                                    :d="
+                                        gesture.endpoint === 'from'
+                                            ? curve(
+                                                  {
+                                                      x: gesture.point.x,
+                                                      y:
+                                                          gesture.point.y -
+                                                          laneHeight,
+                                                  },
+                                                  selectedEdge.end,
+                                              )
+                                            : curve(selectedEdge.start, {
+                                                  x: gesture.point.x,
+                                                  y:
+                                                      gesture.point.y -
+                                                      laneHeight,
+                                              })
+                                    "
+                                    class="edge preview"
+                                />
+                                <circle
+                                    v-for="endpoint in ['from', 'to'] as const"
+                                    :key="endpoint"
+                                    :cx="
+                                        endpoint === 'from'
+                                            ? selectedEdge.start.x + 14
+                                            : selectedEdge.end.x - 14
+                                    "
+                                    :cy="
+                                        endpoint === 'from'
+                                            ? selectedEdge.start.y
+                                            : selectedEdge.end.y
+                                    "
+                                    r="5"
+                                    class="edge-handle"
+                                    :data-edge-from="selectedEdge.from"
+                                    @pointerdown.stop="
+                                        startReconnect(
+                                            $event,
+                                            selectedEdge,
+                                            endpoint,
+                                        )
+                                    "
+                                >
+                                    <title>
+                                        {{
+                                            endpoint === "from"
+                                                ? "拖动改接起点"
+                                                : "拖动改接终点"
+                                        }}
+                                    </title>
+                                </circle>
+                            </g>
                             <path
                                 v-if="diagram.pendingWire"
                                 :d="diagram.pendingWire"
@@ -1300,7 +1477,20 @@ function canvasKey(event: KeyboardEvent) {
             >
                 −
             </button>
-            <span>{{ Math.round(zoom * 100) }}%</span>
+            <label class="zoom-input" title="输入缩放比例">
+                <input
+                    :value="zoomDisplay"
+                    type="number"
+                    min="5"
+                    max="175"
+                    aria-label="画布缩放百分比"
+                    @change="commitZoom"
+                    @keydown.enter.prevent="
+                        ($event.target as HTMLInputElement).blur()
+                    "
+                />
+                <span aria-hidden="true">%</span>
+            </label>
             <button
                 type="button"
                 class="secondary"
@@ -1480,6 +1670,20 @@ function canvasKey(event: KeyboardEvent) {
     pointer-events: stroke;
     cursor: pointer;
 }
+.edge-handle {
+    pointer-events: all;
+    fill: #fff;
+    stroke: #087e77;
+    stroke-width: 2;
+    cursor: grab;
+    touch-action: none;
+}
+.edge-handle:active {
+    cursor: grabbing;
+}
+.edge-hit {
+    touch-action: none;
+}
 .edge-hit:focus-visible {
     outline: none;
     stroke: #087f7038;
@@ -1525,6 +1729,20 @@ function canvasKey(event: KeyboardEvent) {
     padding: 2px 7px;
     font-size: 0.75rem;
     border-color: transparent;
+}
+.zoom-input {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+.zoom-input input {
+    width: 44px;
+    padding: 4px 2px;
+    text-align: right;
+    appearance: textfield;
+}
+.zoom-input input::-webkit-inner-spin-button {
+    appearance: none;
 }
 .view-controls span {
     min-width: 3em;

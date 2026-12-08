@@ -37,6 +37,7 @@ export interface BuildProgress {
     task: BuildTask;
     phase: string | null;
     phaseName: string | null;
+    logTail?: string | null;
 }
 
 export interface BuildProject {
