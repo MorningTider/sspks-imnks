@@ -7,7 +7,7 @@
 1. [需求方案](requirements.md)：目标、范围、使用流程与验收边界。
 2. [功能清单](feature-checklist.md)：按阶段列出实施与验收项目。
 3. [升级设计方案](architecture.md)：技术架构、构建隔离、AI 配置与旧站迁移。
-4. [通用 SPK 流水线方案](spk-workflow/design.md) 包含画布效果图、验收要求、实现步骤、配置样例与使用说明。
+4. 通用 SPK 流水线的[设计方案](spk-workflow/design.md)、[实现计划](spk-workflow/implementation.md)、[配置方案](spk-workflow/configuration.md)和[使用说明](spk-workflow/usage.md)。
 
 ## 本次已对齐的方向
 

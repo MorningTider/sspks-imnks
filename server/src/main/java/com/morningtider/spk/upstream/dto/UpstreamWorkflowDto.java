@@ -38,6 +38,8 @@ public record UpstreamWorkflowDto(boolean scheduled,
     }
 
     public enum Kind {
+        RESOURCE,
+        ENVIRONMENT,
         DETECT,
         DOWNLOAD_SPK,
         DISCOVER_SPK,
@@ -91,6 +93,7 @@ public record UpstreamWorkflowDto(boolean scheduled,
         /** 可以在独立工作区或 Git 项目编排的通用节点。 */
         public boolean generic() {
             return (this == SCRIPT ||
+                this == ENVIRONMENT ||
                 this == RESOLVE_RELEASE ||
                 this == DISCOVER_SPK ||
                 this == RELEASE_ARCHIVE ||
@@ -113,7 +116,7 @@ public record UpstreamWorkflowDto(boolean scheduled,
 
         /** 该节点可以产生条件分支。 */
         public boolean branches() {
-            return this == IF || this == GATE;
+            return this == IF || this == GATE || this == APPROVAL;
         }
 
         /** 该节点创建独立的子流程运行。 */
@@ -129,6 +132,7 @@ public record UpstreamWorkflowDto(boolean scheduled,
         FINISHED,
         TRUE,
         FALSE,
+        WAITING_APPROVAL,
     }
 
     /**
@@ -149,9 +153,47 @@ public record UpstreamWorkflowDto(boolean scheduled,
         ScriptValues values,
         Decision decision,
         FlowCall call,
-        UpstreamWorkflowActionDto action) {
+        UpstreamWorkflowActionDto action,
+        Routing routing,
+        Settings settings) {
         public Step {
             conditions = conditions == null ? Map.of() : conditions;
+        }
+
+        public Step(Kind kind,
+            String value,
+            Boolean versionFromTag,
+            String id,
+            String name,
+            List<String> after,
+            String input,
+            String targetArchitecture,
+            BuildScriptDto script,
+            Position position,
+            Map<String, Outcome> conditions,
+            ScriptFiles files,
+            ScriptValues values,
+            Decision decision,
+            FlowCall call,
+            UpstreamWorkflowActionDto action) {
+            this(kind,
+                value,
+                versionFromTag,
+                id,
+                name,
+                after,
+                input,
+                targetArchitecture,
+                script,
+                position,
+                conditions,
+                files,
+                values,
+                decision,
+                call,
+                action,
+                null,
+                null);
         }
 
         public Step(Kind kind, String value, Boolean versionFromTag) {
@@ -194,8 +236,105 @@ public record UpstreamWorkflowDto(boolean scheduled,
                 values,
                 decision,
                 call,
-                action);
+                action,
+                routing,
+                settings);
         }
+
+        public boolean projectResource() {
+            return (kind == Kind.RESOURCE &&
+                ("GIT".equals(value) || "PROJECT_RELEASE".equals(value)));
+        }
+
+        public boolean detectsSource() {
+            return (kind == Kind.DETECT ||
+                (kind == Kind.RESOURCE && "GIT".equals(value)));
+        }
+
+        public boolean inlineBodySupported() {
+            return ((!kind.invokesWorkflow() && kind.generic()) ||
+                List.of(Kind.BUILD_APPLICATION,
+                    Kind.PACKAGE_SPK,
+                    Kind.VERIFY_SPK).contains(kind));
+        }
+
+        public Step loopVerification() {
+            if (kind != Kind.FOR_EACH ||
+                call == null ||
+                call.projectId() != null ||
+                call.steps() == null) return null;
+            return call
+                .steps()
+                .stream()
+                .filter(child ->
+                        child.kind() == Kind.VERIFY_SPK &&
+                        call
+                            .steps()
+                            .stream()
+                            .noneMatch(next ->
+                                next.after().contains(child.id())))
+                .findFirst()
+                .orElse(null);
+        }
+
+        public boolean workflowApproval() {
+            return (kind == Kind.GATE ||
+                (kind == Kind.APPROVAL && "WORKFLOW".equals(value)));
+        }
+
+        public boolean resourceProvidesDraft() {
+            return (kind == Kind.RESOURCE &&
+                !List.of("GIT", "ARCHIVE", "SOURCE_ARCHIVE").contains(value));
+        }
+    }
+
+    /** 节点表单所声明的附加配置。 */
+    public record Settings(List<Dependency> dependencies,
+        Boolean confirmed,
+        Approval approval,
+        Checks checks,
+        List<Notification> notifications,
+        List<Variant> variants) {
+        public Settings {
+            dependencies =
+                dependencies == null ? List.of() : List.copyOf(dependencies);
+            notifications =
+                notifications == null ? List.of() : List.copyOf(notifications);
+            variants = variants == null ? List.of() : List.copyOf(variants);
+        }
+    }
+
+    /** 循环架构与构建或打包修订的绑定。 */
+    public record Variant(String architecture, String revision) {}
+
+    /** 审批方式及执行时核对的规则。 */
+    public record Approval(Mode mode,
+        String packageId,
+        String firmware,
+        String provider,
+        String model,
+        String instructions) {
+        public enum Mode {
+            MANUAL,
+            AUTO,
+            AI,
+        }
+    }
+
+    /** 通知节点的一项投递连接及消息模板。 */
+    public record Notification(String target, String recipient, String text) {}
+
+    /** 安装包校验节点的可选内容约束。 */
+    public record Checks(String packageId, String sha256) {}
+
+    /** 一个具名环境依赖，输入字段由类型固定。 */
+    public record Dependency(String name, DependencyKind kind) {}
+
+    public enum DependencyKind {
+        NPM,
+        PYTHON,
+        RELEASE,
+        ARCHIVE,
     }
 
     /** 脚本节点声明的输入和输出。 */
@@ -230,6 +369,21 @@ public record UpstreamWorkflowDto(boolean scheduled,
         Comparison comparison,
         JsonNode expected) {}
 
+    /**
+     * 入线上的输出判断，以及多条入线共享的汇合策略。
+     */
+    public record Routing(Map<String, Decision> predicates, Join join) {
+        public Routing {
+            predicates = predicates == null ? Map.of() : Map.copyOf(predicates);
+        }
+    }
+
+    /** 入线何时允许目标节点运行。 */
+    public enum Join {
+        ALL,
+        ANY,
+    }
+
     /** 支持的有类型比较。 */
     public enum Comparison {
         EQ,
@@ -253,6 +407,7 @@ public record UpstreamWorkflowDto(boolean scheduled,
         List<Step> steps) {
         /** 裁掉供运行使用的快照，工作台只编辑调用配置。 */
         public FlowCall withoutSteps() {
+            if (projectId == null) return this;
             return new FlowCall(projectId,
                 revision,
                 input,
@@ -264,6 +419,13 @@ public record UpstreamWorkflowDto(boolean scheduled,
                 null);
         }
     }
+
+    /** 来源节点预览中已经解析的固定版本和文件证据。 */
+    public record ResourcePreview(String version,
+        String commit,
+        String file,
+        String sha256,
+        String address) {}
 
     /** 工作台画布中的像素位置。 */
     public record Position(Integer x, Integer y) {}
@@ -301,5 +463,6 @@ public record UpstreamWorkflowDto(boolean scheduled,
         Long completedAt,
         List<String> log,
         List<String> children,
-        Map<String, JsonNode> outputs) {}
+        Map<String, JsonNode> outputs,
+        List<String> incoming) {}
 }

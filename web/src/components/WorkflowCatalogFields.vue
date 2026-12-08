@@ -118,7 +118,7 @@ watch(
 <template>
     <label
         >第三方套件源
-        <select v-model="sourceId">
+        <select aria-label="第三方套件源" v-model="sourceId">
             <option value="">选择已保存的套件源</option>
             <option v-for="item in sources" :key="item.id" :value="item.id">
                 {{ item.name }}

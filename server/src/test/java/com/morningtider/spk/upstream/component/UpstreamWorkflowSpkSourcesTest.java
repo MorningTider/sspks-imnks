@@ -49,6 +49,28 @@ class UpstreamWorkflowSpkSourcesTest {
     }
 
     @Test
+    void fillsTheVersionPlaceholderInAWebsiteResource() throws Exception {
+        URI page = URI.create("https://vendor.example/synology-server.html");
+        ExternalCatalogClient client = new ExternalCatalogClient() {
+            @Override
+            public byte[] fetchPage(URI address) {
+                return """
+                <a href="./synology72_{version}_x86_64.spk">x86</a>
+                <a href="./synology72_%7Bversion%7D_armv8.spk">arm</a>
+                """.getBytes(StandardCharsets.UTF_8);
+            }
+        };
+        UpstreamWorkflowSpkSources sources = new UpstreamWorkflowSpkSources();
+        ReflectionTestUtils.setField(sources, "client", client);
+        assertEquals("https://vendor.example/synology72_4.9.3.0_x86_64.spk",
+            sources.discover(page.toString(), "_x86_64.spk", "4.9.3.0"));
+        assertEquals("https://vendor.example/synology72_4.9.3.0_armv8.spk",
+            sources.discover(page.toString(), "_armv8.spk", "4.9.3.0"));
+        assertThrows(UpstreamException.class, () ->
+            sources.discover(page.toString(), "_armv8.spk", "4.9.3.0/evil"));
+    }
+
+    @Test
     void reusesSavedCatalogAndConfirmsExactVersionDigestAndTarget() throws Exception {
         String address = "https://catalog.example/";
         String md5 = "b".repeat(32);

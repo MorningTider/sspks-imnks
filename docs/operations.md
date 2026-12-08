@@ -271,6 +271,8 @@ Compose 步骤可直接读取仓库中的清单。也可先用脚本步骤生成
 
 ### 通过工作台从锁文件准备离线依赖
 
+当前节点与端口的操作见[通用 SPK 流水线使用说明](spk-workflow/usage.md#当前如何在画布运行)。改版后的节点、连线属性和循环操作见[目标使用说明](spk-workflow/usage.md#新版画布操作)。
+
 画布的「通用」节点库可添加「准备 npm 依赖」「准备 Python 依赖」和「读取源码字段」。在 Git 项目中，将「检测版本」的 `repository` 和 `commit` 分别绑定到所选节点的仓库及提交输入。锁文件路径相对于该提交，也可绑定其他节点输出。构建修订的相关步骤填写「工作流归档输入」，审批修订后将准备节点的 `archive` 绑定到同名输入。
 
 - npm 使用 `package-lock.json` v2/v3，按锁定 URL 和 SHA-256、SHA-384 或 SHA-512 摘要准备缓存。已有 npm 构建模板会从归档执行 `npm ci --offline`。使用自定义构建步骤时，将缓存复制到阶段可写目录，并将该目录传给 npm 的 `--cache` 参数。仓库内工作区链接继续由 npm 处理，远端 Git 依赖和无完整性摘要的包须用其他准备方式。
@@ -318,6 +320,10 @@ BindReadOnlyPaths=/run/user/1234
 管理员可以向 `POST /api/admin/builds/{id}/retry` 提交重试。接口保留原仓库、提交和镜像，将失败或超时且无关联产物的任务重新排队。旧租约随重试失效。
 
 构建来源详情显示升级后 Worker 回传的 `.spk/build.sh` SHA-256。仓库脚本出包后，Worker 在 `validate-spk` 阶段校验 INFO、应用载荷和 gzip 完整性，再读取配方摘要并上传。部署 Worker 时一起更新 `build-worker.py` 与 `build-spk.sh`。旧 Worker 仍可回传 SPK，历史任务没有配方摘要时只展示已有的来源字段。
+
+### 流水线通知连接
+
+在「流水线编排 → 通知节点 → 新建通知连接」配置 Webhook、企业微信群机器人、企业微信应用或 WxPusher。Webhook 地址使用 `SPK_WEBHOOK_ALLOWED_HOSTS` 允许的 HTTPS 主机。机器人填 Webhook Key，企业微信应用填企业 ID、AgentId 和应用 Secret，WxPusher 填 AppToken。已有连接通过名称选择，可在一个节点配置多个投递渠道。连接凭证使用 `SPK_WEBHOOK_MASTER_KEY` 加密保存，运行日志只记录各项投递是否受理。 [企业微信应用消息](https://developer.work.weixin.qq.com/document/path/90236) · [微信群机器人](https://developer.work.weixin.qq.com/document/path/99110) · [WxPusher API](https://wxpusher.zjiecode.com/docs/api-reference.html)
 
 ### AI 服务部署配置
 

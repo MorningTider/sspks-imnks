@@ -52,7 +52,17 @@ public class UpstreamWorkflowSpkSources {
      * @throws IOException HTML 读取失败
      */
     public String discover(String address, String suffix) throws IOException {
+        return discover(address, suffix, null);
+    }
+
+    /** 解析静态链接或用已固定的发行版本替换网页中的版本占位符。 */
+    public String discover(String address,
+        String suffix,
+        String version) throws IOException {
         URI page = sourceUri(address);
+        if (version != null && !version.matches("[a-zA-Z0-9._+-]{1,64}")) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SPK_SOURCE_INVALID);
+        }
         String expected = suffix.toLowerCase(Locale.ROOT);
         if (!expected.matches("[a-z0-9._+-]{0,176}[.]spk")) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SPK_SOURCE_INVALID);
@@ -71,7 +81,15 @@ public class UpstreamWorkflowSpkSources {
                             String href) {
                         URI link;
                         try {
-                            link = page.resolve(href.strip()).normalize();
+                            String target =
+                                version == null
+                                    ? href.strip()
+                                    : href
+                                          .strip()
+                                          .replace("{version}", version)
+                                          .replace("%7Bversion%7D", version)
+                                          .replace("%7bversion%7d", version);
+                            link = page.resolve(target).normalize();
                         } catch (IllegalArgumentException ignored) {
                             return;
                         }
@@ -140,6 +158,25 @@ public class UpstreamWorkflowSpkSources {
         String address,
         String packageId,
         ExternalCatalogTargetDto target) throws Exception {
+        ExternalPackageDto selected = previewCatalog(id,
+            address,
+            packageId,
+            target);
+        return catalogs.importScheduledDraft(id,
+            address,
+            new ExternalMatrixSelectionDto(target,
+                packageId,
+                selected.version(),
+                selected.md5(),
+                selected.size(),
+                false));
+    }
+
+    /** 查询所选目标最新的可验证来源版本。 */
+    public ExternalPackageDto previewCatalog(String id,
+        String address,
+        String packageId,
+        ExternalCatalogTargetDto target) {
         if (catalogs
                 .list()
                 .stream()
@@ -167,13 +204,6 @@ public class UpstreamWorkflowSpkSources {
                     candidates.get(1).version()) == 0)) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CATALOG_SELECTION);
         }
-        return catalogs.importScheduledDraft(id,
-            address,
-            new ExternalMatrixSelectionDto(target,
-                packageId,
-                selected.version(),
-                selected.md5(),
-                selected.size(),
-                false));
+        return selected;
     }
 }

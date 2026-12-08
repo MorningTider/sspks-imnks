@@ -250,7 +250,8 @@ public class UpstreamWorkflowHttp {
     /** HTTP 结果交给下游节点。 */
     public record Response(int status, Map<String, JsonNode> outputs) {}
 
-    private static final class BoundedBody
+    /** 读取有大小限制的外部响应。 */
+    public static final class BoundedBody
         implements HttpResponse.BodySubscriber<byte[]>
     {
 

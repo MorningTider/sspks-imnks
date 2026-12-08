@@ -4,6 +4,9 @@ import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ResourcePreview;
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import com.morningtider.spk.upstream.vo.UpstreamWorkflowVo;
 import com.morningtider.spk.upstream.vo.UpstreamWorkflowVo.Run;
@@ -42,6 +45,17 @@ public class UpstreamWorkflowController {
     public Result<UpstreamWorkflowVo> save(@PathVariable String projectId,
         @RequestBody UpstreamWorkflowVo configuration) {
         return ResultUtils.success(UpstreamWorkflowVo.from(workflow.save(projectId, configuration.toDraft())));
+    }
+
+    /** 预览从配置中解析的资源，不触发构建或入库。 */
+    @PostMapping("/resource-preview")
+    public Result<ResourcePreview> previewResource(@PathVariable String projectId,
+        @RequestBody UpstreamWorkflowVo source) {
+        if (source.steps() == null || source.steps().size() != 1) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SPK_SOURCE_INVALID);
+        }
+        return ResultUtils.success(workflow.previewResource(projectId,
+                source.toDraft().steps().getFirst()));
     }
 
     /** 检测候选并提交一次流程运行。 */

@@ -5,6 +5,7 @@ import com.morningtider.spk.build.dto.BuildScriptValuesDto.Port;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.ValueType;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Decision;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.FileInput;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Join;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Outcome;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Position;
@@ -63,7 +64,9 @@ public final class UpstreamWorkflowGraph {
                     step.values(),
                     step.decision(),
                     step.call(),
-                    step.action()));
+                    step.action(),
+                    step.routing(),
+                    step.settings()));
         }
         return nodes;
     }
@@ -94,10 +97,7 @@ public final class UpstreamWorkflowGraph {
                 throw invalid();
             }
         }
-        long detections = nodes
-            .stream()
-            .filter(step -> step.kind() == Kind.DETECT)
-            .count();
+        long detections = nodes.stream().filter(Step::detectsSource).count();
         if (detections > 1) {
             throw invalid();
         }
@@ -141,15 +141,23 @@ public final class UpstreamWorkflowGraph {
                 .toList();
             String draft = sameProduct
                 .stream()
-                .filter(node -> node.step().kind().providesDraft())
+                .filter(node ->
+                        node.step().kind().providesDraft() ||
+                        node.step().resourceProvidesDraft() ||
+                        node.step().loopVerification() != null)
                 .map(node -> node.step().id())
                 .findFirst()
                 .orElse(null);
             boolean verified = sameProduct
                 .stream()
-                .anyMatch(node -> node.step().kind() == Kind.VERIFY_SPK);
+                .anyMatch(node ->
+                        node.step().kind() == Kind.VERIFY_SPK ||
+                        node.step().loopVerification() != null);
             boolean valid = switch (step.kind()) {
                 case DETECT -> before.isEmpty() && step.input() == null;
+                case RESOURCE -> step.input() == null &&
+                    (!step.detectsSource() || before.isEmpty());
+                case ENVIRONMENT -> step.input() == null;
                 case
                     SCRIPT,
                     DISCOVER_SPK,
@@ -179,12 +187,15 @@ public final class UpstreamWorkflowGraph {
                     predecessors
                         .stream()
                         .anyMatch(node -> node.step().kind() == Kind.DETECT);
-                case VERIFY_SPK, CHECK_PACKAGE -> source != null;
+                case VERIFY_SPK, CHECK_PACKAGE -> source != null &&
+                    graph.get(source).step().loopVerification() == null;
                 case IMPORT_SPK -> verified &&
                     source != null &&
                     graph.get(source).step().kind() == Kind.DOWNLOAD_SPK &&
                     imported.add(source);
-                case APPROVAL -> draft != null;
+                case APPROVAL -> step.workflowApproval()
+                    ? step.input() == null
+                    : draft != null && verified;
                 case PUBLISH -> draft != null &&
                     verified &&
                     sameProduct
@@ -203,8 +214,12 @@ public final class UpstreamWorkflowGraph {
     }
 
     private static String chooseSource(Step step, List<Binding> predecessors) {
+        if (step.workflowApproval()) return null;
+        if (step.loopVerification() != null) return step.id();
         return switch (step.kind()) {
+            case RESOURCE -> step.resourceProvidesDraft() ? step.id() : null;
             case
+                ENVIRONMENT,
                 DETECT,
                 DISCOVER_SPK,
                 SCRIPT,
@@ -286,7 +301,7 @@ public final class UpstreamWorkflowGraph {
     }
 
     private static void validateValues(Step step, Map<String, Binding> graph) {
-        List<Port> declared = UpstreamWorkflowPorts.contract(step.kind()).inputs();
+        List<Port> declared = UpstreamWorkflowPorts.inputs(step);
         if (step.values() == null) {
             if (!declared.isEmpty()) throw invalidValues();
             return;
@@ -301,7 +316,7 @@ public final class UpstreamWorkflowGraph {
             (!script &&
                 !build &&
                 (declared.isEmpty() || inputs.size() != declared.size())) ||
-            inputs.size() > 16 ||
+            inputs.size() > (step.kind() == Kind.ENVIRONMENT ? 36 : 16) ||
             outputs.size() > 16) {
             throw invalidValues();
         }
@@ -375,10 +390,51 @@ public final class UpstreamWorkflowGraph {
         for (Map.Entry<String, Outcome> condition : step
             .conditions()
             .entrySet()) {
+            if (condition.getValue() == Outcome.WAITING_APPROVAL &&
+                (step.kind() != Kind.NOTIFY ||
+                    !List.of(Kind.APPROVAL, Kind.GATE).contains(graph.get(condition.getKey()).step().kind()))) {
+                throw invalid();
+            }
             if ((condition.getValue() == Outcome.TRUE ||
                     condition.getValue() == Outcome.FALSE) &&
                 !graph.get(condition.getKey()).step().kind().branches()) {
                 throw invalid();
+            }
+        }
+        if (step.routing() != null) {
+            if (!step
+                    .after()
+                    .containsAll(step.routing().predicates().keySet()) ||
+                (step.routing().join() != null && step.after().size() < 2)) {
+                throw invalidDecision();
+            }
+            if (step.routing().join() == Join.ANY &&
+                (!step.kind().generic() ||
+                    step.decision() != null ||
+                    (step.values() != null &&
+                        step
+                            .values()
+                            .inputs()
+                            .stream()
+                            .anyMatch(input -> input.binding() != null)) ||
+                    (step.files() != null &&
+                        !step.files().inputs().isEmpty()) ||
+                    (step.call() != null && step.call().input() != null) ||
+                    (step.action() != null && step.action().input() != null))) {
+                throw invalidDecision();
+            }
+            for (Map.Entry<String, Decision> predicate : step
+                .routing()
+                .predicates()
+                .entrySet()) {
+                Decision decision = predicate.getValue();
+                Step source = graph.get(predicate.getKey()).step();
+                if (decision.source() == null ||
+                    !source.id().equals(decision.source().stepId()) ||
+                    step.conditions().containsKey(source.id())) {
+                    throw invalidDecision();
+                }
+                validateComparison(decision, source);
             }
         }
         Decision decision = step.decision();
@@ -393,7 +449,11 @@ public final class UpstreamWorkflowGraph {
             !readsOutputs(step, graph.get(decision.source().stepId()).step())) {
             throw invalidDecision();
         }
-        Step source = graph.get(decision.source().stepId()).step();
+        validateComparison(decision,
+            graph.get(decision.source().stepId()).step());
+    }
+
+    private static void validateComparison(Decision decision, Step source) {
         ValueType type = outputPorts(source)
             .stream()
             .filter(port -> port.name().equals(decision.source().output()))
@@ -456,6 +516,12 @@ public final class UpstreamWorkflowGraph {
             }
             return;
         }
+        if (step.kind() == Kind.NOTIFY &&
+            step.settings() != null &&
+            !step.settings().notifications().isEmpty()) {
+            if (step.action() != null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_HTTP_INVALID);
+            return;
+        }
         if (step.action() == null) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_HTTP_INVALID);
         }
@@ -476,7 +542,7 @@ public final class UpstreamWorkflowGraph {
             .conditions()
             .getOrDefault(source.id(), Outcome.SUCCEEDED);
         return (condition == Outcome.SUCCEEDED ||
-            (source.kind() == Kind.GATE &&
+            ((source.kind() == Kind.GATE || source.kind() == Kind.APPROVAL) &&
                 (condition == Outcome.TRUE || condition == Outcome.FALSE)) ||
             (source.kind().callsService() && condition == Outcome.FAILED));
     }

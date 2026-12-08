@@ -8,6 +8,7 @@ import {
     useId,
 } from "vue";
 import ContextActionMenu, { type ContextAction } from "./ContextActionMenu.vue";
+import { detectsGit, resourceModes } from "../utils/workflowResources";
 import type {
     WorkflowBranch,
     WorkflowKind,
@@ -19,6 +20,9 @@ const props = defineProps<{
     steps: WorkflowStep[];
     active: string;
     editable: boolean;
+    selectedLink?: Edge | null;
+    traversedLinks?: string[];
+    returnLink?: Edge | null;
     accepting?: boolean;
     nested?: boolean;
     canRemove?: boolean;
@@ -42,6 +46,7 @@ const emit = defineEmits<{
     move: [id: string, position: WorkflowPosition];
     connect: [from: string, to: string, branch?: WorkflowBranch];
     disconnect: [from: string, to: string];
+    selectLink: [link: Edge | null];
     remove: [id: string];
     duplicate: [id: string];
     layout: [];
@@ -115,18 +120,20 @@ const contextActions = computed<ContextAction[]>(() => {
     const target = context.value;
     if (target?.edge)
         return [
-            { id: "edit-edge", title: "配置后续节点" },
+            { id: "edit-edge", title: "查看连线属性" },
             {
                 id: "remove-edge",
                 title: "删除连线",
-                disabled: !props.editable,
+                disabled:
+                    !props.editable || target.edge.from === target.edge.to,
                 danger: true,
             },
         ];
     if (target?.trigger !== undefined)
         return [{ id: "trigger", title: "查看触发设置" }];
     if (target?.id) {
-        const kind = props.steps.find((step) => step.id === target.id)?.kind;
+        const step = props.steps.find((item) => item.id === target.id);
+        const kind = step?.kind;
         return [
             { id: "select", title: props.editable ? "配置节点" : "查看节点" },
             ...(props.editable && !props.nested
@@ -137,6 +144,10 @@ const contextActions = computed<ContextAction[]>(() => {
                           disabled:
                               kind === "DETECT" ||
                               kind === "IMPORT_SPK" ||
+                              Boolean(
+                                  step?.call?.steps?.length &&
+                                  !step.call.projectId,
+                              ) ||
                               props.steps.length >= 24,
                       },
                       { id: "remove", title: "移除节点", danger: true },
@@ -265,16 +276,31 @@ const diagram = computed(() => {
                     .filter((port) => port.binding?.stepId === id)
                     .map((port) => port.name) ?? [];
             const condition = node.step.conditions?.[id];
+            const predicate = node.step.routing?.predicates?.[id];
+            const join = node.step.routing?.join;
+            const loop =
+                !from.step.call?.projectId && from.step.call?.steps?.length;
+            const label = predicate
+                ? "判定"
+                : join === "ANY"
+                  ? "任一汇合"
+                  : join === "ALL"
+                    ? "全部汇合"
+                    : loop
+                      ? "循环退出"
+                      : "";
             const conditionLabel =
                 condition === "FAILED"
                     ? "失败后"
-                    : condition === "FINISHED"
-                      ? "完成后"
-                      : condition === "TRUE"
-                        ? branchLabel(from.step, "TRUE", "成立")
-                        : condition === "FALSE"
-                          ? branchLabel(from.step, "FALSE", "不成立")
-                          : "";
+                    : condition === "WAITING_APPROVAL"
+                      ? "待人工审批"
+                      : condition === "FINISHED"
+                        ? "结束后"
+                        : condition === "TRUE"
+                          ? branchLabel(from.step, "TRUE", "成立")
+                          : condition === "FALSE"
+                            ? branchLabel(from.step, "FALSE", "不成立")
+                            : "";
             const start = output(
                 from,
                 condition === "TRUE" || condition === "FALSE"
@@ -295,11 +321,17 @@ const diagram = computed(() => {
                         " → " +
                         nodeTitle(node.step) +
                         (conditionLabel ? " · " + conditionLabel : "") +
+                        (label ? " · " + label : "") +
                         (inputNames.length
                             ? " · 输入 " + inputNames.join("、")
                             : ""),
                     inputNames,
-                    conditionLabel,
+                    conditionLabel: [conditionLabel, label]
+                        .filter(Boolean)
+                        .join(" · "),
+                    predicate,
+                    join,
+                    loop,
                     condition,
                     midpoint: route.midpoint,
                     d: route.path,
@@ -307,6 +339,41 @@ const diagram = computed(() => {
             ];
         }),
     );
+    const loops = props.nested
+        ? props.returnLink
+            ? [props.returnLink]
+            : []
+        : nodes
+              .filter(
+                  ({ step }) =>
+                      !step.call?.projectId && step.call?.steps?.length,
+              )
+              .map(({ step }) => ({ from: step.id, to: step.id }));
+    for (const loop of loops) {
+        const returnFrom = byId.get(loop.from);
+        const returnTo = byId.get(loop.to);
+        if (!returnFrom || !returnTo) continue;
+        const start = output(returnFrom);
+        const end = input(returnTo);
+        const level = Math.max(returnFrom.y, returnTo.y) + nodeHeight + 22;
+        paths.push({
+            ...loop,
+            key: "loop/" + loop.from + "/" + loop.to,
+            label:
+                nodeTitle(returnFrom.step) +
+                " → " +
+                nodeTitle(returnTo.step) +
+                " · 循环回线",
+            inputNames: [],
+            conditionLabel: "循环回线",
+            predicate: undefined,
+            join: undefined,
+            loop: 1,
+            condition: undefined,
+            midpoint: { x: (start.x + end.x) / 2, y: level },
+            d: `M ${start.x} ${start.y} h 12 V ${level} H ${Math.max(2, end.x - 12)} V ${end.y} H ${end.x}`,
+        });
+    }
     const origin = byId.get(gesture.value?.id ?? armed.value?.id ?? "");
     const pendingWire =
         gesture.value?.mode === "wire" && gesture.value.moved && origin
@@ -319,7 +386,12 @@ const diagram = computed(() => {
             256,
             ...nodes.map((node) => node.x + node.width + 28),
         ),
-        height: Math.max(150, ...nodes.map((node) => node.y + nodeHeight + 32)),
+        height: Math.max(
+            150,
+            ...nodes.map(
+                (node) => node.y + nodeHeight + (loops.length ? 48 : 32),
+            ),
+        ),
         nodes,
         paths,
         pendingWire,
@@ -335,13 +407,12 @@ const worldLeft = computed(() =>
     Math.max(0, (viewportWidth.value - worldWidth.value) / 2),
 );
 
-const selectedEdge = computed(() =>
-    diagram.value.paths.find(
-        (edge) =>
-            edge.from === activeEdge.value?.from &&
-            edge.to === activeEdge.value?.to,
-    ),
-);
+const selectedEdge = computed(() => {
+    const link = props.nested ? activeEdge.value : props.selectedLink;
+    return diagram.value.paths.find(
+        (edge) => edge.from === link?.from && edge.to === link?.to,
+    );
+});
 
 function anchor(
     node: DiagramNode,
@@ -619,7 +690,11 @@ function branchLabel(
     branch: WorkflowBranch,
     label: string,
 ) {
-    return step.kind === "GATE" ? (branch === "TRUE" ? "通过" : "拒绝") : label;
+    return ["GATE", "APPROVAL"].includes(step.kind)
+        ? branch === "TRUE"
+            ? "通过"
+            : "拒绝"
+        : label;
 }
 
 function nodeTitle(step: WorkflowStep) {
@@ -770,7 +845,7 @@ function runContextAction(action: string) {
     if (target.edge) {
         if (action === "remove-edge")
             emit("disconnect", target.edge.from, target.edge.to);
-        else chooseNode(target.edge.to);
+        else selectEdge(target.edge);
     } else if (target.id) {
         if (action === "duplicate") emit("duplicate", target.id);
         else if (action === "remove") emit("remove", target.id);
@@ -788,11 +863,16 @@ function runContextAction(action: string) {
 
 function selectEdge(edge: Edge) {
     activeEdge.value = edge;
+    if (!props.nested) emit("selectLink", edge);
     armed.value = undefined;
 }
 
 function removeEdge() {
-    if (!selectedEdge.value) return;
+    if (
+        !selectedEdge.value ||
+        selectedEdge.value.from === selectedEdge.value.to
+    )
+        return;
     emit("disconnect", selectedEdge.value.from, selectedEdge.value.to);
     activeEdge.value = undefined;
 }
@@ -802,6 +882,7 @@ function canvasKey(event: KeyboardEvent) {
     if (event.key === "Escape") {
         cancelGesture();
         activeEdge.value = undefined;
+        if (!props.nested) emit("selectLink", null);
     }
     if (event.key !== "Delete" && event.key !== "Backspace") return;
     if (selectedEdge.value) {
@@ -823,7 +904,7 @@ function canvasKey(event: KeyboardEvent) {
             @select="runContextAction"
             @dismiss="closeContextMenu"
         />
-        <div v-if="selectedEdge" class="edge-action">
+        <div v-if="nested && selectedEdge && editable" class="edge-action">
             <span role="status">{{ selectedEdge.label }}</span>
             <button
                 v-if="editable"
@@ -938,11 +1019,23 @@ function canvasKey(event: KeyboardEvent) {
                                 class="edge"
                                 :class="{
                                     selected: line.key === selectedEdge?.key,
+                                    traversed: traversedLinks?.includes(
+                                        line.key,
+                                    ),
+                                    bypassed:
+                                        traversedLinks &&
+                                        !traversedLinks.includes(line.key),
                                     failure:
                                         line.condition === 'FAILED' ||
                                         line.condition === 'FALSE',
-                                    success: line.condition === 'TRUE',
                                     'has-data': line.inputNames.length > 0,
+                                    predicate:
+                                        line.predicate ||
+                                        line.condition === 'TRUE' ||
+                                        line.condition === 'FALSE',
+                                    merge: line.join,
+                                    loop: line.loop,
+                                    finished: line.condition === 'FINISHED',
                                 }"
                             >
                                 <title>{{ line.label }}</title>
@@ -954,9 +1047,12 @@ function canvasKey(event: KeyboardEvent) {
                                 :key="'condition-' + line.key"
                             >
                                 <rect
-                                    :x="line.midpoint.x - 22"
+                                    :x="
+                                        line.midpoint.x -
+                                        (line.conditionLabel.length * 7 + 8) / 2
+                                    "
                                     :y="line.midpoint.y - 8"
-                                    width="44"
+                                    :width="line.conditionLabel.length * 7 + 8"
                                     height="16"
                                     rx="4"
                                     class="edge-label-background"
@@ -999,6 +1095,9 @@ function canvasKey(event: KeyboardEvent) {
                                 active: active === node.step.id,
                                 movable: editable,
                                 'stage-node': nested,
+                                'loop-region':
+                                    !node.step.call?.projectId &&
+                                    node.step.call?.steps?.length,
                                 moving:
                                     gesture?.id === node.step.id &&
                                     gesture?.moved,
@@ -1034,7 +1133,18 @@ function canvasKey(event: KeyboardEvent) {
                                 }}</strong>
                                 <small>{{
                                     status(steps.indexOf(node.step)) ||
-                                    labels[node.step.kind]?.output
+                                    (node.step.kind === "RESOURCE"
+                                        ? resourceModes.find(
+                                              (item) =>
+                                                  item.value ===
+                                                  node.step.value,
+                                          )?.label
+                                        : null) ||
+                                    (!node.step.call?.projectId &&
+                                    node.step.call?.steps?.length
+                                        ? node.step.call.steps.length +
+                                          " 个步骤 · 点击配置循环"
+                                        : labels[node.step.kind]?.output)
                                 }}</small>
                             </button>
                             <button
@@ -1068,7 +1178,7 @@ function canvasKey(event: KeyboardEvent) {
                                     ×
                                 </button>
                                 <button
-                                    v-if="node.step.kind !== 'DETECT'"
+                                    v-if="!detectsGit(node.step)"
                                     type="button"
                                     class="port input-port"
                                     :data-side="node.inputSide"
@@ -1083,7 +1193,9 @@ function canvasKey(event: KeyboardEvent) {
                                 <template
                                     v-if="
                                         node.step.kind === 'IF' ||
-                                        node.step.kind === 'GATE'
+                                        ['GATE', 'APPROVAL'].includes(
+                                            node.step.kind,
+                                        )
                                     "
                                 >
                                     <button
@@ -1293,15 +1405,36 @@ function canvasKey(event: KeyboardEvent) {
 .edge.has-data {
     stroke-width: 2.1px;
 }
-.edge.has-data:not(.failure):not(.success) {
+.edge.has-data:not(.failure):not(.predicate):not(.merge):not(.loop):not(
+        .finished
+    ) {
     stroke: #4070a0;
 }
-.edge.success {
-    stroke: #168374;
+.edge.predicate {
+    stroke: #8958ae;
+    stroke-dasharray: 6 4;
 }
 .edge.failure {
-    stroke: #a15e26;
-    stroke-dasharray: 5 3;
+    stroke: #b34440;
+    stroke-dasharray: 6 4;
+}
+.edge.finished {
+    stroke: #677786;
+    stroke-dasharray: 2 4;
+}
+.edge.merge {
+    stroke: #315d9e;
+    stroke-width: 2.7;
+    stroke-dasharray: 8 3 2 3;
+}
+.node-card.loop-region .workflow-node {
+    border: 2px dashed #a36c1a;
+    background-color: #fffaf1;
+}
+.edge.loop {
+    stroke: #a36c1a;
+    stroke-width: 2.5;
+    stroke-dasharray: 9 4;
 }
 .edge-label-background {
     fill: #fff;
@@ -1313,12 +1446,19 @@ function canvasKey(event: KeyboardEvent) {
     text-anchor: middle;
     font-size: 10px;
 }
-.edge.selected,
+.edge.traversed {
+    stroke-width: 3.5px;
+}
+.edge.bypassed:not(.selected) {
+    opacity: 0.38;
+}
+.edge.selected {
+    stroke-width: 3px;
+    filter: drop-shadow(0 0 2px #087f7077);
+}
 .edge.preview {
     stroke: #087f70;
     stroke-width: 3px;
-}
-.edge.preview {
     stroke-dasharray: 5 4;
 }
 .edge-hit {

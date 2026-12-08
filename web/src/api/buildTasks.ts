@@ -44,6 +44,7 @@ export interface BuildProject {
     name: string;
     repository?: string;
     source?: string;
+    releaseAssetSuffix?: string | null;
 }
 
 export interface BuildHistory {

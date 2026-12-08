@@ -2,6 +2,8 @@ import { request } from "./request";
 import type { BuildProject } from "./buildTasks";
 
 export type WorkflowKind =
+    | "RESOURCE"
+    | "ENVIRONMENT"
     | "DETECT"
     | "DOWNLOAD_SPK"
     | "DISCOVER_SPK"
@@ -62,7 +64,7 @@ export interface WorkflowNodeContract {
 
 export type WorkflowBranch = "TRUE" | "FALSE";
 export type WorkflowOutcome =
-    "SUCCEEDED" | "FAILED" | "FINISHED" | WorkflowBranch;
+    "SUCCEEDED" | "FAILED" | "FINISHED" | "WAITING_APPROVAL" | WorkflowBranch;
 export type WorkflowComparison =
     "EQ" | "NE" | "GT" | "GE" | "LT" | "LE" | "CONTAINS";
 
@@ -127,7 +129,8 @@ export interface WorkflowScriptValues {
 }
 
 export interface WorkflowCall {
-    projectId: string;
+    projectId: string | null;
+    steps?: WorkflowStep[] | null;
     revision?: string | null;
     input?: WorkflowValueBinding | null;
     argument?: WorkflowValue;
@@ -149,6 +152,56 @@ export interface WorkflowConnection {
     id: string;
     allowPath: boolean;
 }
+export interface WorkflowDependency {
+    name: string;
+    kind: "NPM" | "PYTHON" | "RELEASE" | "ARCHIVE";
+}
+export interface WorkflowApproval {
+    mode: "MANUAL" | "AUTO" | "AI";
+    packageId?: string | null;
+    firmware?: string | null;
+    provider?: string | null;
+    model?: string | null;
+    instructions?: string | null;
+}
+export interface WorkflowNotification {
+    target: string;
+    recipient?: string;
+    text: string;
+}
+export type WorkflowNotificationChannel =
+    "WEBHOOK" | "BOT" | "WECOM_APP" | "WECHAT";
+export interface WorkflowNotificationConnection {
+    id: string;
+    name: string;
+    channel: WorkflowNotificationChannel;
+    address?: string;
+    corporation?: string;
+    agentId?: number;
+    credentialConfigured: boolean;
+}
+const notificationConnections = "/api/admin/workflow-notifications/connections";
+
+export function listWorkflowNotificationConnections() {
+    return request<WorkflowNotificationConnection[]>(notificationConnections);
+}
+export function saveWorkflowNotificationConnection(
+    id: string,
+    body: Omit<
+        WorkflowNotificationConnection,
+        "id" | "credentialConfigured"
+    > & { secret?: string },
+) {
+    return request<WorkflowNotificationConnection>(
+        notificationConnections + (id ? "/" + encodeURIComponent(id) : ""),
+        {
+            method: id ? "PUT" : "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+        },
+    );
+}
+
 export interface WorkflowStep {
     id: string;
     name: string | null;
@@ -161,11 +214,23 @@ export interface WorkflowStep {
     script?: WorkflowScript | null;
     position?: WorkflowPosition | null;
     conditions?: Record<string, WorkflowOutcome>;
+    routing?: {
+        predicates?: Record<string, WorkflowDecision>;
+        join?: "ALL" | "ANY" | null;
+    } | null;
     files?: WorkflowScriptFiles | null;
     values?: WorkflowScriptValues | null;
     decision?: WorkflowDecision | null;
     call?: WorkflowCall | null;
     action?: WorkflowAction | null;
+    settings?: {
+        dependencies?: WorkflowDependency[];
+        confirmed?: boolean;
+        approval?: WorkflowApproval;
+        checks?: { packageId?: string | null; sha256?: string | null };
+        notifications?: WorkflowNotification[];
+        variants?: { architecture: string; revision: string }[];
+    } | null;
     outputPorts?: WorkflowValuePort[];
 }
 
@@ -218,6 +283,7 @@ export interface WorkflowNodeRun {
     completedAt: number | null;
     log: string[];
     children?: string[] | null;
+    incoming?: string[] | null;
     outputs?: Record<string, WorkflowValue> | null;
 }
 
@@ -235,6 +301,25 @@ export interface WorkflowRun {
     nodes: WorkflowNodeRun[];
     entryName?: string | null;
     parentRunId?: string | null;
+}
+
+export interface WorkflowResourcePreview {
+    version?: string | null;
+    commit?: string | null;
+    file?: string | null;
+    sha256?: string | null;
+    address?: string | null;
+}
+
+export function previewWorkflowResource(projectId: string, step: WorkflowStep) {
+    return request<WorkflowResourcePreview>(
+        workflowPath(projectId) + "/resource-preview",
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ scheduled: false, steps: [step] }),
+        },
+    );
 }
 
 function workflowPath(projectId: string) {

@@ -17,8 +17,9 @@ description: Generate and validate visual SPK workflows and their node scripts f
 
 ## 来源、组包与发布
 
-- Git 项目以 DETECT 固定版本和提交。DOWNLOAD_SPK 只在 Release 类型项目使用，`value` 可填写精确的附件后缀。连接 VERIFY_SPK、IMPORT_SPK、APPROVAL，再按需要连接 PUBLISH。
-- 成品的其他入口是 USE_SPK（`value` 是管理员选中的已有文件 ID）、FETCH_SPK（HTTPS URL 与预期 SHA-256）及 CATALOG_SPK（已登记的 DSM 套件源与目标）。远程导入必须取得再分发确认后才能使用 `value: "CONFIRMED"`。DISCOVER_SPK 解析静态网页的唯一 SPK 链接，继续绑定到 FETCH_SPK。
+- 新画布统一使用 RESOURCE。将来源模式填入 `value`。GIT 从项目获取固定提交，PROJECT_RELEASE 使用项目正式发行候选和 `suffix`。RELEASE 绑定 `repository`、`tag`、`suffix`。WEBSITE 绑定 `url`、`suffix`、`sha256`；WEBSITE_RELEASE 用 `repository` 和 `tag` 验证网页解析出的文件。DIRECT 绑定 `url` 和 `sha256`。UPLOAD 绑定已有文件的 `artifactId`。CATALOG 使用 `sourceId`、`sourceUrl`、`packageId`、`unique`、`arch` 和 `firmware`。应用归档用 ARCHIVE，固定 GitHub 提交归档用 SOURCE_ARCHIVE。
+- RELEASE、WEBSITE、WEBSITE_RELEASE、DIRECT 和 CATALOG 需要管理员确认 `settings.confirmed`，生成草稿时不得自行代填确认。成品 SPK 进入 VERIFY_SPK → APPROVAL → PUBLISH。
+- ENVIRONMENT 的 `settings.dependencies` 每项声明 `name` 和 `kind`，支持 NPM、PYTHON、RELEASE 和 ARCHIVE。输入端口采用「依赖名-字段」，每项以依赖名输出 ARCHIVE。依赖名以字母开头，由最多 15 个字母、数字和下划线组成。
 - RESOLVE_RELEASE 和 RELEASE_ARCHIVE 选择固定 GitHub 发行归档。FETCH_ARCHIVE 从受信镜像取得固定摘要的依赖归档。PREPARE_SOURCE 固定源码归档。READ_SOURCE_VALUE 从固定提交读取 JSON、TOML 或字面赋值。PREPARE_NPM 和 PREPARE_UV 使用项目锁文件准备依赖归档。
 - BUILD_APPLICATION 使用 `canBuildApplication` 的已审批修订 ID 作为 `value`，绑定构建步骤所需的归档，输出 `archive`。Git 项目中的构建节点依赖 DETECT。独立工作区可从授权的归档或自定义构建步骤产出应用归档。
 - PACKAGE_SPK 的 `value` 是 `canPackageSpk` 的已审批配置 ID。将 `application` 输入绑定到前置应用归档（ARCHIVE），输出 `artifactId`。版本取自标签时在 PACKAGE_SPK 设置 `versionFromTag: true`。已有成品 SPK 直接进入校验。BUILD_SPK 仅用于兼容已保存的旧流程。
@@ -26,8 +27,9 @@ description: Generate and validate visual SPK workflows and their node scripts f
 
 ## 流程控制和脚本
 
-- IF 使用 `decision: {source, comparison, expected}`，`source` 是前置值绑定。下游节点的 `conditions` 用前置 ID 映射 TRUE、FALSE、SUCCEEDED、FAILED 或 FINISHED。使用失败分支时保留校验和发布门槛。
-- MERGE 通过 `value: "ALL"` 或 `"ANY"` 汇合直接前置分支。GATE 是通用人工审批，APPROVAL 是 SPK 发布审批。
-- CALL、FOR_EACH、REPEAT 调用已保存的独立子流程，配置 `call.projectId`、投递输入和输出映射；遍历输入是 JSON 数组，循环配置次数和退出条件，禁止用回边形成循环。
+- 将前置 ID 放入目标节点的 `after`。默认在成功后继续，`conditions` 可按前置 ID 指定 SUCCEEDED、FAILED 或 FINISHED。来自已存在的 IF 和 GATE 的连线还可以选 TRUE 或 FALSE。
+- 新建按输出判断的路径时，在目标节点填写 `routing.predicates`，键为前置节点 ID，值为 `{source: {stepId, output}, comparison, expected}`。源输出只接受文本、数字和布尔值。同一条线使用一种规则。多条入线可填 `routing.join`，ALL 等待全部参与分支匹配，ANY 在任一入线匹配时继续。使用固定前置产物或业务校验的目标需要等所需输入就绪。
+- 画布内循环以 FOR_EACH 或 REPEAT 和 `call.steps` 表达。循环内部配置一条有明确入口和出口的通用流程，使用 `call.argument` 或 `call.input` 提供列表，使用 `times` 限制重复次数。按条件退出时配置 `untilTrue` 及布尔输出。外部业务流程仍使用无环的 `after` 连线。
+- CALL 可通过 `call.projectId` 调用已保存的独立子流程。APPROVAL 通过 `settings.approval.mode` 选择 MANUAL、AUTO 或 AI，空 `value` 审批套件，`"WORKFLOW"` 审批流程。NOTIFY 可使用 `settings.notifications` 绑定已登记的连接。保留同一份套件的校验、审批和发布门槛。
 - HTTP、NOTIFY 使用已登记的连接 ID，存入 `action.target`，必要时用相对路径和命名输入绑定。只有受信有界的接口用于生成参考资料。
 - SCRIPT 配置 `script: {runtime, image, workDirectory, command}`。运行时为 shell、python 或 npm，镜像固定到已知 SHA-256。独立脚本从根目录 `.` 启动。按平台约定读取 `SPK_INPUTS`，输出声明的结构化值或产物文件，避免假定宿主路径、凭证或网络可用。AI 工具只能提供生成所需的只读资料。

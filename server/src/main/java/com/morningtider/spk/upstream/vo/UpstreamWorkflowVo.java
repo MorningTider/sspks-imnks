@@ -12,8 +12,10 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.FlowCall;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Outcome;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Position;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Routing;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScriptFiles;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScriptValues;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Settings;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowEntryDto;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +48,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
         Decision decision,
         FlowCall call,
         UpstreamWorkflowActionDto action,
+        Routing routing,
+        Settings settings,
         List<Port> outputPorts) {}
 
     /**
@@ -93,7 +97,9 @@ public record UpstreamWorkflowVo(boolean scheduled,
                                     step.values(),
                                     step.decision(),
                                     step.call(),
-                                    step.action()))
+                                    step.action(),
+                                    step.routing(),
+                                    step.settings()))
                       .toList(),
             intervalMinutes,
             calendar,
@@ -120,6 +126,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
                     step.decision(),
                     step.call() == null ? null : step.call().withoutSteps(),
                     step.action(),
+                    step.routing(),
+                    step.settings(),
                     UpstreamWorkflowPorts.outputs(step)))
             .toList();
     }
@@ -134,7 +142,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
         Long completedAt,
         List<String> log,
         List<String> children,
-        Map<String, JsonNode> outputs) {}
+        Map<String, JsonNode> outputs,
+        List<String> incoming) {}
 
     /**
      * 运行快照以及当次执行的节点和状态。
@@ -182,7 +191,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
                             node.completedAt(),
                             node.log(),
                             node.children(),
-                            node.outputs()))
+                            node.outputs(),
+                            node.incoming()))
                     .toList(),
                 run.entryName(),
                 run.parentRunId());

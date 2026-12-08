@@ -2,6 +2,8 @@ package com.morningtider.spk.upstream.component;
 
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.Port;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.ValueType;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Dependency;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.DependencyKind;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
 import java.util.ArrayList;
@@ -94,6 +96,11 @@ public final class UpstreamWorkflowPorts {
                 List.of(),
                 List.of(new Port("approved", ValueType.BOOLEAN),
                     new Port("note", ValueType.STRING)));
+            case APPROVAL -> new Contract(kind,
+                List.of(),
+                List.of(new Port("artifactId", ValueType.STRING),
+                    new Port("approved", ValueType.BOOLEAN),
+                    new Port("note", ValueType.STRING)));
             case CALL -> new Contract(kind,
                 List.of(),
                 List.of(new Port("result", ValueType.JSON)));
@@ -109,12 +116,63 @@ public final class UpstreamWorkflowPorts {
                 IMPORT_SPK,
                 VERIFY_SPK,
                 CHECK_PACKAGE,
-                APPROVAL,
                 PUBLISH -> new Contract(kind,
                 List.of(),
                 List.of(new Port("artifactId", ValueType.STRING)));
             default -> new Contract(kind, List.of(), List.of());
         };
+    }
+
+    /** 读取节点所选来源或依赖类型对应的输入。 */
+    public static List<Port> inputs(Step step) {
+        if (step.kind() == Kind.RESOURCE) {
+            return switch (step.value()) {
+                case "GIT" -> List.of();
+                case "PROJECT_RELEASE" -> strings("suffix");
+                case "RELEASE" -> strings("repository", "tag", "suffix");
+                case "WEBSITE" -> strings("url", "suffix", "sha256");
+                case "WEBSITE_RELEASE" -> strings("url",
+                    "suffix",
+                    "repository",
+                    "tag");
+                case "CATALOG" -> contract(Kind.CATALOG_SPK).inputs();
+                case "DIRECT", "ARCHIVE" -> contract(Kind.FETCH_SPK).inputs();
+                case "SOURCE_ARCHIVE" -> contract(Kind.PREPARE_SOURCE).inputs();
+                case "UPLOAD" -> strings("artifactId");
+                default -> List.of();
+            };
+        }
+        if (step.kind() == Kind.ENVIRONMENT && step.settings() != null) {
+            return step
+                .settings()
+                .dependencies()
+                .stream()
+                .flatMap(dependency ->
+                    contract(dependencyExecutor(dependency.kind()))
+                        .inputs()
+                        .stream()
+                        .map(port ->
+                            new Port(dependency.name() + "-" + port.name(),
+                                port.type())))
+                .toList();
+        }
+        return contract(step.kind()).inputs();
+    }
+
+    /** 将具名依赖交给同一类型的归档执行器。 */
+    public static Kind dependencyExecutor(DependencyKind kind) {
+        return switch (kind) {
+            case NPM -> Kind.PREPARE_NPM;
+            case PYTHON -> Kind.PREPARE_UV;
+            case RELEASE -> Kind.RELEASE_ARCHIVE;
+            case ARCHIVE -> Kind.FETCH_ARCHIVE;
+        };
+    }
+
+    private static List<Port> strings(String... names) {
+        return Arrays.stream(names)
+            .map(name -> new Port(name, ValueType.STRING))
+            .toList();
     }
 
     /**
@@ -124,9 +182,32 @@ public final class UpstreamWorkflowPorts {
      * @return 节点能提供的输出
      */
     public static List<Port> outputs(Step step) {
-        return step.kind() == Kind.SCRIPT && step.values() != null
-            ? step.values().outputs()
-            : contract(step.kind()).outputs();
+        if (step.kind() == Kind.SCRIPT && step.values() != null) return step
+            .values()
+            .outputs();
+        if (step.kind() == Kind.APPROVAL && step.workflowApproval()) return contract(Kind.GATE).outputs();
+        if (step.loopVerification() != null) {
+            return List.of(new Port("results", ValueType.JSON),
+                new Port("artifactIds", ValueType.JSON));
+        }
+        if (step.kind() == Kind.RESOURCE) {
+            return switch (step.value()) {
+                case "GIT" -> contract(Kind.DETECT).outputs();
+                case "ARCHIVE" -> contract(Kind.FETCH_ARCHIVE).outputs();
+                case "SOURCE_ARCHIVE" -> contract(Kind.PREPARE_SOURCE).outputs();
+                default -> contract(Kind.USE_SPK).outputs();
+            };
+        }
+        if (step.kind() == Kind.ENVIRONMENT && step.settings() != null) {
+            return step
+                .settings()
+                .dependencies()
+                .stream()
+                .map(Dependency::name)
+                .map(name -> new Port(name, ValueType.ARCHIVE))
+                .toList();
+        }
+        return contract(step.kind()).outputs();
     }
 
     private static List<Port> sourceInputs(Port... fields) {

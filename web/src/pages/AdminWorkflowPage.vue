@@ -11,6 +11,18 @@ import WorkflowCalendarPicker from "../components/WorkflowCalendarPicker.vue";
 import { calendarLabel, defaultCalendar } from "../utils/workflowCalendar";
 import WorkflowDecisionFields from "../components/WorkflowDecisionFields.vue";
 import WorkflowGraph from "../components/WorkflowGraph.vue";
+import WorkflowLinkFields from "../components/WorkflowLinkFields.vue";
+import WorkflowLoopFields, {
+    type LoopMode,
+} from "../components/WorkflowLoopFields.vue";
+import {
+    groupLoop,
+    inlineLoop,
+    loopBounds,
+    makeLoopDraft,
+    ungroupLoop,
+    workflowDependsOn as dependsOn,
+} from "../utils/workflowLoop";
 import WorkflowNodeLibrary from "../components/WorkflowNodeLibrary.vue";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import AiDraftDialog from "../components/AiDraftDialog.vue";
@@ -23,6 +35,11 @@ import WorkflowPortBindings from "../components/WorkflowPortBindings.vue";
 import WorkflowWebhookDialog from "../components/WorkflowWebhookDialog.vue";
 import WorkflowCatalogFields from "../components/WorkflowCatalogFields.vue";
 import WorkflowSpkInput from "../components/WorkflowSpkInput.vue";
+import WorkflowResourceFields from "../components/WorkflowResourceFields.vue";
+import WorkflowEnvironmentFields from "../components/WorkflowEnvironmentFields.vue";
+import WorkflowApprovalFields from "../components/WorkflowApprovalFields.vue";
+import WorkflowNotificationFields from "../components/WorkflowNotificationFields.vue";
+import { configurableOutputs, detectsGit } from "../utils/workflowResources";
 import {
     deleteBuildProject,
     getBuildProgress,
@@ -52,6 +69,8 @@ import {
     startWorkflow,
     type WorkflowBranch,
     type WorkflowConfiguration,
+    type WorkflowCall,
+    type WorkflowDecision,
     type WorkflowEntry,
     type WorkflowKind,
     type WorkflowOutcome,
@@ -79,6 +98,18 @@ const nodeTypes: Record<
     WorkflowKind,
     { name: string; input: string; output: string; color: string }
 > = {
+    RESOURCE: {
+        name: "资源来源",
+        input: "来源类型及版本条件",
+        output: "源码、归档或成品 SPK",
+        color: "purple",
+    },
+    ENVIRONMENT: {
+        name: "环境依赖",
+        input: "一个或多个具名依赖",
+        output: "按名称绑定的依赖归档",
+        color: "teal",
+    },
     DETECT: {
         name: "检测版本",
         input: "项目版本规则",
@@ -188,7 +219,7 @@ const nodeTypes: Record<
         color: "teal",
     },
     APPROVAL: {
-        name: "等待审批",
+        name: "审批",
         input: "待审草稿",
         output: "已通过审批的安装包",
         color: "amber",
@@ -212,7 +243,7 @@ const nodeTypes: Record<
         color: "blue",
     },
     NOTIFY: {
-        name: "Webhook 通知",
+        name: "通知",
         input: "消息正文与连接",
         output: "投递状态与响应",
         color: "teal",
@@ -285,6 +316,15 @@ function applyCanvas(configurationDraft: WorkflowConfiguration) {
 }
 const stored = ref("");
 const selectedId = ref("");
+type Link = { from: string; to: string };
+const selectedLink = ref<Link | null>(null);
+const loopDraft = ref<{
+    entry: WorkflowStep;
+    exit: WorkflowStep;
+    body: WorkflowStep[];
+    ids: Set<string>;
+}>();
+const loopPreviewOpen = ref(false);
 const triggerSelected = ref(false);
 const entryId = ref("");
 const selectedEntry = computed(() =>
@@ -300,6 +340,7 @@ const entryRoots = computed(() =>
 );
 const childRun = ref<WorkflowRun>();
 const genericKinds = new Set<WorkflowKind>([
+    "ENVIRONMENT",
     "DISCOVER_SPK",
     "SCRIPT",
     "RESOLVE_RELEASE",
@@ -318,8 +359,9 @@ const genericKinds = new Set<WorkflowKind>([
     "HTTP",
     "NOTIFY",
 ]);
-const repositoryKinds = new Set<WorkflowKind>(["DETECT", "DOWNLOAD_SPK"]);
 const nodeGroups: Record<WorkflowKind, string> = {
+    RESOURCE: "source",
+    ENVIRONMENT: "dependencies",
     DETECT: "source",
     RESOLVE_RELEASE: "source",
     READ_SOURCE_VALUE: "source",
@@ -413,13 +455,13 @@ const templateDraft = ref<
 >();
 const templatePortsDialog = ref(false);
 const artifactTemplates = {
-    uploaded: "USE_SPK",
-    direct: "FETCH_SPK",
-    catalog: "CATALOG_SPK",
+    uploaded: "UPLOAD",
+    direct: "DIRECT",
+    catalog: "CATALOG",
+    website: "WEBSITE",
 } as const;
 const templateKind = ref<
     | keyof typeof artifactTemplates
-    | "website"
     | "release"
     | "build"
     | "matrix"
@@ -491,13 +533,106 @@ const selectedRunIndex = computed(() =>
     visibleSteps.value.findIndex((step) => step.id === selectedId.value),
 );
 const selectedStep = computed(() => visibleSteps.value[selectedRunIndex.value]);
+const activeLink = computed(() => {
+    const link = selectedLink.value;
+    const from = visibleSteps.value.find((step) => step.id === link?.from);
+    const to = visibleSteps.value.find((step) => step.id === link?.to);
+    return from && to?.after.includes(from.id) ? { from, to } : null;
+});
+const selectedLoop = computed(() => {
+    const link = selectedLink.value;
+    const step = visibleSteps.value.find(
+        (item) =>
+            item.id === selectedId.value ||
+            (link?.from === link?.to && item.id === link?.from),
+    );
+    return inlineLoop(step) && (!selectedRun.value || link?.from === step?.id)
+        ? step
+        : undefined;
+});
+const loopCall = computed<WorkflowCall | undefined>(() =>
+    loopDraft.value
+        ? {
+              projectId: null,
+              argument: loopDraft.value.body.some(
+                  (step) => step.kind === "PACKAGE_SPK",
+              )
+                  ? ["geminilake", "armv8"]
+                  : [],
+              steps: loopDraft.value.body,
+          }
+        : (selectedLoop.value?.call ?? undefined),
+);
+const loopMode = computed<LoopMode>(() =>
+    selectedLoop.value?.kind === "FOR_EACH"
+        ? "LIST"
+        : selectedLoop.value?.call?.untilTrue
+          ? "UNTIL"
+          : "COUNT",
+);
+const loopPath = computed(() => {
+    const scope = loopDraft.value;
+    const bounds = loopBounds(loopCall.value?.steps ?? []);
+    const entry = scope?.entry ?? bounds.entry;
+    const exit = scope?.exit ?? bounds.exit;
+    return entry && exit ? [nodeTitle(exit), nodeTitle(entry)] : [];
+});
+const loopPorts = computed(() => workflowPorts(loopCall.value?.steps ?? []));
+const loopInputs = computed(() => {
+    const entry = loopDraft.value?.entry ?? selectedLoop.value;
+    return workflowPorts(
+        visibleSteps.value.filter(
+            (step) =>
+                entry?.after.includes(step.id) && readsOutputs(entry, step),
+        ),
+    );
+});
+const loopReturnLink = computed(() => {
+    const { entry, exit } = loopBounds(loopCall.value?.steps ?? []);
+    return entry && exit ? { from: exit.id, to: entry.id } : null;
+});
+const traversedLinks = computed(() =>
+    selectedRun.value?.nodes.flatMap((node) =>
+        (node.incoming ?? []).map((id) => id + "/" + node.id),
+    ),
+);
+const linkRunStatus = computed(() => {
+    const link = activeLink.value;
+    if (!link || !selectedRun.value) return "";
+    const target = selectedRun.value.nodes.find(
+        (node) => node.id === link.to.id,
+    );
+    if (target?.incoming?.includes(link.from.id)) return "本次运行已经过";
+    if (target?.incoming != null || target?.state === "SKIPPED")
+        return "本次运行未经过";
+    return "尚未流转";
+});
+
 const selectedNodeRun = computed(() =>
     selectedRun.value?.nodes.find((node) => node.id === selectedId.value),
 );
 function outputsFor(step: WorkflowStep) {
-    return workflowOutputs(
-        step,
-        nodePorts.value.find((entry) => entry.kind === step.kind),
+    if (
+        inlineLoop(step) &&
+        step.call?.steps?.some((item) => item.kind === "VERIFY_SPK")
+    ) {
+        return [
+            { name: "results", type: "JSON" },
+            { name: "artifactIds", type: "JSON" },
+        ] satisfies WorkflowValuePort[];
+    }
+    if (step.kind === "APPROVAL" && step.value === "WORKFLOW") {
+        return [
+            { name: "approved", type: "BOOLEAN" },
+            { name: "note", type: "STRING" },
+        ] satisfies WorkflowValuePort[];
+    }
+    return (
+        configurableOutputs(step) ??
+        workflowOutputs(
+            step,
+            nodePorts.value.find((entry) => entry.kind === step.kind),
+        )
     );
 }
 
@@ -534,15 +669,30 @@ function inputsFor(step: WorkflowStep): WorkflowValuePort[] {
 const fixedInputs = computed(() =>
     selectedStep.value ? inputsFor(selectedStep.value) : [],
 );
+const replacedKinds = new Set<WorkflowKind>([
+    "BUILD_SPK",
+    "IF",
+    "MERGE",
+    "FOR_EACH",
+    "REPEAT",
+    "DETECT",
+    "DOWNLOAD_SPK",
+    "DISCOVER_SPK",
+    "USE_SPK",
+    "FETCH_SPK",
+    "CATALOG_SPK",
+    "PREPARE_SOURCE",
+    "PREPARE_NPM",
+    "PREPARE_UV",
+    "RELEASE_ARCHIVE",
+    "FETCH_ARCHIVE",
+    "IMPORT_SPK",
+    "GATE",
+    "CHECK_PACKAGE",
+]);
 const addable = computed(() =>
     (Object.keys(nodeTypes) as WorkflowKind[]).filter(
-        (kind) =>
-            kind !== "BUILD_SPK" &&
-            (!independent.value || !repositoryKinds.has(kind)) &&
-            (kind !== "DETECT" ||
-                !visibleSteps.value.some((step) => step.kind === "DETECT")) &&
-            (kind !== "DOWNLOAD_SPK" ||
-                selectedProject.value?.source === "RELEASE"),
+        (kind) => !replacedKinds.has(kind),
     ),
 );
 const libraryItems = computed(() => [
@@ -625,10 +775,7 @@ const portSources = computed(() => {
     if (!step) return [];
     return steps
         .filter(
-            (item) =>
-                item.id !== step.id &&
-                !dependsOn(item, step.id, steps) &&
-                readsOutputs(step, item),
+            (item) => step.after.includes(item.id) && readsOutputs(step, item),
         )
         .flatMap((item) =>
             outputsFor(item).map((port) => ({
@@ -641,11 +788,6 @@ const portSources = computed(() => {
             })),
         );
 });
-
-function connectPort(from: string) {
-    const step = selectedStep.value;
-    if (step) connectNodes(from, step.id);
-}
 
 function changeBuildRecipe() {
     const step = selectedStep.value;
@@ -660,7 +802,7 @@ function readsOutputs(target: WorkflowStep, source: WorkflowStep) {
     const outcome = target.conditions?.[source.id] ?? "SUCCEEDED";
     return (
         outcome === "SUCCEEDED" ||
-        (source.kind === "GATE" &&
+        (["GATE", "APPROVAL"].includes(source.kind) &&
             (outcome === "TRUE" || outcome === "FALSE")) ||
         (serviceKinds.has(source.kind) && outcome === "FAILED")
     );
@@ -689,17 +831,6 @@ const triggerDetails = computed(() => {
         configuration.value.intervalMinutes,
     );
 });
-const dependencyChoices = computed(() => {
-    const selected = selectedStep.value;
-    const steps = configuration.value?.steps ?? [];
-    return steps.filter(
-        (step) =>
-            selected &&
-            step.id !== selected.id &&
-            !dependsOn(step, selected.id, steps),
-    );
-});
-
 function revisionArchitecture(revision: PipelineRevision) {
     return (
         /^arch=(?:"([^"]+)"|'([^']+)'|([^\s]+))/m
@@ -711,6 +842,10 @@ function revisionArchitecture(revision: PipelineRevision) {
 
 function defaultValue(kind: WorkflowKind) {
     switch (kind) {
+        case "RESOURCE":
+            return independent.value || visibleSteps.value.some(detectsGit)
+                ? "UPLOAD"
+                : "GIT";
         case "VERIFY_SPK":
             return "7.4-90080";
         case "BUILD_APPLICATION":
@@ -749,6 +884,7 @@ function useConfiguration(value: WorkflowConfiguration) {
 }
 
 function selectTrigger(id = "") {
+    selectLink(null);
     entryId.value = id;
     triggerSelected.value = true;
     selectedId.value = "";
@@ -809,6 +945,7 @@ watch(selectedId, (id) => {
 });
 
 function selectNode(id: string) {
+    selectLink(null);
     if (selectedId.value !== id) propertyTab.value = "details";
     selectedId.value = id;
 }
@@ -844,21 +981,6 @@ function failureSummary(run: WorkflowRun) {
         run.message ||
         ""
     );
-}
-
-function dependsOn(step: WorkflowStep, id: string, steps: WorkflowStep[]) {
-    const pending = [...step.after];
-    const seen = new Set<string>();
-    while (pending.length) {
-        const dependency = pending.pop()!;
-        if (dependency === id) return true;
-        if (seen.has(dependency)) continue;
-        seen.add(dependency);
-        pending.push(
-            ...(steps.find((item) => item.id === dependency)?.after ?? []),
-        );
-    }
-    return false;
 }
 
 function newNode(kind: WorkflowKind, after: WorkflowStep[]): WorkflowStep {
@@ -958,21 +1080,25 @@ function clearInvalidInputs(steps: WorkflowStep[]) {
     }
 }
 
-function connectNodes(from: string, to: string, branch?: WorkflowBranch) {
+function connectNodes(
+    from: string,
+    to: string,
+    branch?: WorkflowBranch,
+    inspect = false,
+) {
     const steps = configuration.value?.steps ?? [];
     const source = steps.find((step) => step.id === from);
     const target = steps.find((step) => step.id === to);
-    if (!source || !target || target.after.includes(from)) return;
+    if (!source || !target) return;
+    if (target.after.includes(from)) {
+        if (inspect) selectLink({ from, to });
+        return;
+    }
     notice.value = "";
-    if (
-        target.kind === "DETECT" ||
-        from === to ||
-        dependsOn(source, to, steps)
-    ) {
-        error.value =
-            target.kind === "DETECT"
-                ? "检测版本节点没有前置节点。"
-                : "这条连线会形成循环依赖。";
+    if (detectsGit(target) || from === to || dependsOn(source, to, steps)) {
+        error.value = detectsGit(target)
+            ? "项目 Git 来源是起点，请从它的输出端连接后续节点。"
+            : "这条连线会形成循环依赖。";
         return;
     }
     error.value = "";
@@ -984,11 +1110,189 @@ function connectNodes(from: string, to: string, branch?: WorkflowBranch) {
     for (const entry of configuration.value?.entries ?? []) {
         entry.roots = entry.roots.filter((id) => id !== to);
     }
-    if (source.kind === "IF" || source.kind === "GATE") {
+    if (
+        source.kind === "IF" ||
+        source.kind === "GATE" ||
+        source.kind === "APPROVAL"
+    ) {
         target.conditions ??= {};
         target.conditions[from] = branch ?? "TRUE";
     }
-    selectedId.value = to;
+    if (inspect) selectLink({ from, to });
+}
+
+function connectFromCanvas(from: string, to: string, branch?: WorkflowBranch) {
+    const steps = configuration.value?.steps ?? [];
+    const exit = steps.find((item) => item.id === from);
+    const entry = steps.find((item) => item.id === to);
+    if (entry && exit && (from === to || dependsOn(exit, to, steps))) {
+        if (inlineLoop(entry) && from === to) {
+            selectLink({ from, to });
+            return;
+        }
+        try {
+            const scope = makeLoopDraft(
+                steps,
+                entry,
+                exit,
+                (kind) =>
+                    (genericKinds.has(kind) && !callKinds.has(kind)) ||
+                    ["BUILD_APPLICATION", "PACKAGE_SPK", "VERIFY_SPK"].includes(
+                        kind,
+                    ),
+                hasInputBinding,
+            );
+            selectNode("");
+            triggerSelected.value = false;
+            loopDraft.value = { entry, exit, body: scope.body, ids: scope.ids };
+            error.value = "";
+        } catch (failure) {
+            error.value =
+                failure instanceof Error
+                    ? failure.message
+                    : "无法设置循环范围。";
+        }
+        return;
+    }
+    connectNodes(from, to, branch, true);
+}
+
+function selectLink(link: Link | null) {
+    loopDraft.value = undefined;
+    loopPreviewOpen.value = false;
+    selectedLink.value = link;
+    if (link) {
+        selectedId.value = "";
+        triggerSelected.value = false;
+    }
+}
+
+function nodeTitle(step: WorkflowStep) {
+    return step.name || nodeTypes[step.kind].name;
+}
+
+function editVerification(key: "packageId" | "sha256", event: Event) {
+    if (!selectedStep.value) return;
+    const value = (event.target as HTMLInputElement).value.trim();
+    selectedStep.value.settings = {
+        ...selectedStep.value.settings,
+        checks: {
+            ...selectedStep.value.settings?.checks,
+            [key]: value || null,
+        },
+    };
+}
+
+function changeResourceMode(mode: string) {
+    const current = selectedStep.value;
+    if (!current || current.kind !== "RESOURCE" || current.value === mode)
+        return;
+    const previous = outputsFor(current);
+    current.value = mode;
+    current.values = null;
+    current.settings = null;
+    const next = outputsFor(current);
+    for (const port of previous) {
+        if (
+            !next.some(
+                (item) => item.name === port.name && item.type === port.type,
+            )
+        ) {
+            changeNamedOutput(port.name);
+        }
+    }
+}
+
+function changeNamedOutput(from: string, to?: string) {
+    const source = selectedStep.value;
+    if (!source || !configuration.value) return;
+    for (const downstream of configuration.value.steps) {
+        const uses = (binding?: { stepId: string; output: string } | null) =>
+            binding?.stepId === source.id && binding.output === from;
+        if (downstream.values) {
+            downstream.values.inputs = downstream.values.inputs.filter(
+                (input) => {
+                    if (!uses(input.binding)) return true;
+                    if (!to) return false;
+                    input.binding!.output = to;
+                    return true;
+                },
+            );
+        }
+        const predicate = downstream.routing?.predicates?.[source.id];
+        if (predicate && uses(predicate.source)) {
+            if (to) predicate.source.output = to;
+            else delete downstream.routing?.predicates?.[source.id];
+        }
+        if (downstream.decision && uses(downstream.decision.source)) {
+            if (to) downstream.decision.source.output = to;
+            else downstream.decision = null;
+        }
+        if (downstream.call && uses(downstream.call.input)) {
+            if (to) downstream.call.input!.output = to;
+            else downstream.call.input = null;
+        }
+        if (downstream.action && uses(downstream.action.input)) {
+            if (to) downstream.action.input!.output = to;
+            else downstream.action.input = null;
+        }
+    }
+}
+
+function workflowPorts(steps: WorkflowStep[]) {
+    return steps.flatMap((step) =>
+        outputsFor(step).map((port) => ({
+            ...port,
+            stepId: step.id,
+            label: nodeTitle(step) + " · " + port.name,
+        })),
+    );
+}
+
+function applyLoop(mode: LoopMode, call: WorkflowCall) {
+    const current = configuration.value;
+    if (!current || selectedRun.value) return;
+    const scope = loopDraft.value;
+    if (scope) {
+        preservePositions();
+        current.steps = groupLoop(
+            current.steps,
+            scope.entry,
+            scope.exit,
+            mode,
+            call,
+            scope.ids,
+        );
+        selectLink({ from: scope.entry.id, to: scope.entry.id });
+        notice.value = "已创建循环，请保存流水线。";
+    } else if (selectedLoop.value) {
+        selectedLoop.value.kind = mode === "LIST" ? "FOR_EACH" : "REPEAT";
+        selectedLoop.value.call = call;
+        notice.value = "已更新循环，请保存流水线。";
+    }
+}
+
+function cancelLoop() {
+    if (loopDraft.value) {
+        selectNode(loopDraft.value.exit.id);
+        return;
+    }
+    const current = configuration.value;
+    const loop = selectedLoop.value;
+    if (!current || !loop || selectedRun.value) return;
+    if (
+        current.steps.some(
+            (step) =>
+                step.id !== loop.id &&
+                (hasInputBinding(step, loop.id) ||
+                    step.routing?.predicates?.[loop.id]),
+        )
+    ) {
+        error.value = "请先解除下游对循环输出的绑定和判定，再取消循环。";
+        return;
+    }
+    current.steps = ungroupLoop(current.steps, loop);
+    selectNode(loop.id);
 }
 
 function bindApplicationArchive(source: WorkflowStep, target: WorkflowStep) {
@@ -1066,30 +1370,65 @@ function disconnectNodes(from: string, to: string) {
     if (!target) return;
     preservePositions();
     target.after = target.after.filter((id) => id !== from);
-    delete target.conditions?.[from];
+    removeLinkRules(target, from);
     removeInputBindings(target, from);
+    if (selectedLink.value?.from === from && selectedLink.value.to === to)
+        selectNode(to);
     clearInvalidInputs(steps);
 }
 
-function changeDependency(from: string, event: Event) {
-    if (!selectedStep.value) return;
-    if ((event.target as HTMLInputElement).checked) {
-        connectNodes(from, selectedStep.value.id);
-    } else {
-        disconnectNodes(from, selectedStep.value.id);
+function applyLinkRule(
+    outcome: WorkflowOutcome | "PREDICATE",
+    predicate: WorkflowDecision | null,
+    join: "ALL" | "ANY" | null,
+) {
+    const link = activeLink.value;
+    if (!link) return;
+    const { from, to } = link;
+    to.conditions ??= {};
+    if (outcome === "SUCCEEDED" || outcome === "PREDICATE")
+        delete to.conditions[from.id];
+    else to.conditions[from.id] = outcome;
+    const predicates = { ...to.routing?.predicates };
+    if (predicate) predicates[from.id] = predicate;
+    else delete predicates[from.id];
+    to.routing =
+        Object.keys(predicates).length || join ? { predicates, join } : null;
+}
+
+function removeLinkRules(step: WorkflowStep, from: string) {
+    delete step.conditions?.[from];
+    if (!step.routing) return;
+    delete step.routing.predicates?.[from];
+    if (step.after.length < 2) step.routing.join = null;
+    if (
+        !step.routing.join &&
+        !Object.keys(step.routing.predicates ?? {}).length
+    ) {
+        step.routing = null;
     }
 }
 
-function configureCondition(predecessor: string, event: Event) {
-    const step = selectedStep.value;
-    if (!step) return;
-    const outcome = (event.target as HTMLSelectElement)
-        .value as WorkflowOutcome;
-    if (outcome === "SUCCEEDED") delete step.conditions?.[predecessor];
-    else {
-        step.conditions ??= {};
-        step.conditions[predecessor] = outcome;
-    }
+function linkData(source: WorkflowStep, target: WorkflowStep) {
+    return [
+        ...(target.values?.inputs ?? [])
+            .filter(({ binding }) => binding?.stepId === source.id)
+            .map(({ name }) => name),
+        ...(target.files?.inputs ?? [])
+            .filter(({ stepId }) => stepId === source.id)
+            .map(({ name }) => name),
+        ...[target.decision?.source, target.call?.input, target.action?.input]
+            .filter((binding) => binding?.stepId === source.id)
+            .map((binding) => binding!.output),
+        ...(target.input === source.id ? ["套件产物"] : []),
+    ];
+}
+
+function supportsAnyJoin(target: WorkflowStep) {
+    return (
+        genericKinds.has(target.kind) &&
+        !target.after.some((id) => hasInputBinding(target, id))
+    );
 }
 
 function removeInputBindings(step: WorkflowStep, predecessor: string) {
@@ -1135,7 +1474,7 @@ function removeNode(id: string) {
     const steps = configuration.value.steps.filter((step) => step.id !== id);
     for (const step of steps) {
         step.after = step.after.filter((item) => item !== id);
-        delete step.conditions?.[id];
+        removeLinkRules(step, id);
         removeInputBindings(step, id);
     }
     clearInvalidInputs(steps);
@@ -1149,7 +1488,7 @@ function removeNode(id: string) {
 function duplicateNode(id: string) {
     const steps = configuration.value?.steps;
     const source = steps?.find((step) => step.id === id);
-    if (!source || !steps || steps.length >= 24) return;
+    if (!source || inlineLoop(source) || !steps || steps.length >= 24) return;
     const copy: WorkflowStep = JSON.parse(JSON.stringify(source));
     copy.id = crypto.randomUUID();
     copy.name =
@@ -1157,7 +1496,7 @@ function duplicateNode(id: string) {
     preservePositions();
     copy.position = graph.value?.suggestedPosition();
     steps.push(copy);
-    selectedId.value = copy.id;
+    selectNode(copy.id);
     void nextTick(() => graph.value?.reveal(copy.id));
 }
 
@@ -1288,28 +1627,31 @@ function applyTemplate() {
         selectedId.value = "";
         return;
     }
+    const key = templateKind.value;
     if (
-        templateKind.value === "uploaded" ||
-        templateKind.value === "direct" ||
-        templateKind.value === "catalog" ||
-        templateKind.value === "website"
+        key === "uploaded" ||
+        key === "direct" ||
+        key === "catalog" ||
+        key === "website" ||
+        key === "release"
     ) {
-        const website =
-            templateKind.value === "website"
-                ? newNode("DISCOVER_SPK", [])
-                : null;
-        const sourceType =
-            templateKind.value === "website"
-                ? "FETCH_SPK"
-                : artifactTemplates[templateKind.value];
-        const source = newNode(sourceType, website ? [website] : []);
-        if (website) {
+        const source = newNode("RESOURCE", []);
+        source.value =
+            key === "release"
+                ? selectedProject.value?.source === "RELEASE"
+                    ? "PROJECT_RELEASE"
+                    : "RELEASE"
+                : artifactTemplates[key];
+        if (
+            source.value === "PROJECT_RELEASE" &&
+            selectedProject.value?.releaseAssetSuffix
+        ) {
             source.values = {
                 inputs: [
                     {
-                        name: "url",
+                        name: "suffix",
                         type: "STRING",
-                        binding: { stepId: website.id, output: "url" },
+                        literal: selectedProject.value.releaseAssetSuffix,
                     },
                 ],
                 outputs: [],
@@ -1318,50 +1660,44 @@ function applyTemplate() {
         const verify = newNode("VERIFY_SPK", [source]);
         const approval = newNode("APPROVAL", [verify]);
         configuration.value.steps = [
-            ...(website ? [website] : []),
             source,
             verify,
             approval,
             newNode("PUBLISH", [approval]),
         ];
-        selectNode(website?.id ?? source.id);
+        selectNode(source.id);
         return;
     }
-    const detect = independent.value ? null : newNode("DETECT", []);
-    const release = templateKind.value === "release";
-    const targets =
-        templateKind.value === "matrix" ? ["x86_64", "armv8"] : [null];
-    const steps = targets.flatMap((target) => {
-        const produce = newNode(
-            release ? "DOWNLOAD_SPK" : "BUILD_APPLICATION",
-            [...(detect ? [detect] : [])],
-        );
-        const pack = release ? null : newNode("PACKAGE_SPK", [produce]);
-        if (pack) bindApplicationArchive(produce, pack);
-        const verify = newNode("VERIFY_SPK", [pack ?? produce]);
-        if (target) {
-            produce.name = target + " 构建";
-            produce.value = "";
-            if (pack) {
-                pack.name = target + " 打包";
-                pack.value = "";
-            }
-            verify.name = target + " 校验";
-            verify.targetArchitecture = target;
-        }
-        const draft = release ? newNode("IMPORT_SPK", [verify]) : null;
-        const approval = newNode("APPROVAL", [draft ?? verify]);
-        const publish = newNode("PUBLISH", [approval]);
-        if (target) {
-            approval.name = target + " 审批";
-            publish.name = target + " 发布";
-        }
-        return draft
-            ? [produce, verify, draft, approval, publish]
-            : [produce, ...(pack ? [pack] : []), verify, approval, publish];
-    });
-    configuration.value.steps = detect ? [detect, ...steps] : steps;
-    selectNode(configuration.value.steps[0].id);
+    const detect = independent.value
+        ? null
+        : { ...newNode("RESOURCE", []), value: "GIT" };
+    const build = newNode("BUILD_APPLICATION", []);
+    const pack = newNode("PACKAGE_SPK", [build]);
+    bindApplicationArchive(build, pack);
+    const verify = newNode("VERIFY_SPK", [pack]);
+    const steps =
+        templateKind.value === "matrix"
+            ? (() => {
+                  const loop = newNode("FOR_EACH", detect ? [detect] : []);
+                  loop.name = "按架构构建与校验";
+                  loop.call = {
+                      projectId: null,
+                      argument: ["geminilake", "armv8"],
+                      concurrency: 2,
+                      steps: [build, pack, verify],
+                  };
+                  return [loop];
+              })()
+            : [build, pack, verify];
+    if (detect && templateKind.value !== "matrix") build.after.push(detect.id);
+    const approval = newNode("APPROVAL", [steps[steps.length - 1]]);
+    configuration.value.steps = [
+        ...(detect ? [detect] : []),
+        ...steps,
+        approval,
+        newNode("PUBLISH", [approval]),
+    ];
+    selectNode(steps[0].id);
 }
 
 function stepStatus(index: number) {
@@ -1373,7 +1709,7 @@ function stepStatus(index: number) {
     if (node.state === "STALE") return "待重新下载";
     if (node.state === "SKIPPED") return "已跳过";
     if (
-        visibleSteps.value[index]?.kind === "GATE" &&
+        ["GATE", "APPROVAL"].includes(visibleSteps.value[index]?.kind) &&
         node.state === "SUCCEEDED"
     ) {
         return node.outputs?.approved ? "审批通过" : "审批拒绝";
@@ -1440,6 +1776,7 @@ async function createWorkspace() {
 
 function openProject(id: string) {
     return operation(async () => {
+        selectLink(null);
         recipeOpen.value = false;
         packageInspector.value = false;
         recipeNodeId.value = "";
@@ -1486,6 +1823,7 @@ async function removeWorkspace(project: BuildProject) {
 }
 
 function backToProjects() {
+    selectLink(null);
     recipeOpen.value = false;
     packageInspector.value = false;
     recipeNodeId.value = "";
@@ -1621,11 +1959,13 @@ function openRelatedRun(id: string) {
 }
 
 function backToEditor() {
+    selectLink(null);
     runId.value = "";
     selectedId.value = configuration.value?.steps[0]?.id ?? "";
 }
 
 function showRun(run: WorkflowRun) {
+    selectLink(null);
     runId.value = run.id;
     selectedId.value =
         run.steps[Math.min(run.nextStep, run.steps.length - 1)].id;
@@ -2054,6 +2394,8 @@ watch(projectId, (id, _, onCleanup) => {
                     :accepting="acceptingNode"
                     :steps="visibleSteps"
                     :active="selectedId"
+                    :selected-link="selectedLink"
+                    :traversed-links="traversedLinks"
                     :trigger="{
                         selected: triggerSelected && !entryId,
                         detail: triggerDetails,
@@ -2077,7 +2419,8 @@ watch(projectId, (id, _, onCleanup) => {
                     @select="selectNode"
                     @select-trigger="selectTrigger"
                     @move="moveNode"
-                    @connect="connectNodes"
+                    @connect="connectFromCanvas"
+                    @select-link="selectLink"
                     @disconnect="disconnectNodes"
                     @remove="removeNode"
                     @duplicate="duplicateNode"
@@ -2087,7 +2430,46 @@ watch(projectId, (id, _, onCleanup) => {
                 />
             </div>
             <div class="workflow-properties">
-                <template v-if="activePackageInspector">
+                <WorkflowLoopFields
+                    v-if="loopCall"
+                    :key="
+                        selectedLoop?.id ??
+                        loopDraft?.entry.id + '/' + loopDraft?.exit.id
+                    "
+                    :call="loopCall"
+                    :mode="loopMode"
+                    :path="loopPath"
+                    :revisions="approvedRevisions"
+                    :outputs="loopPorts"
+                    :inputs="loopInputs"
+                    :closed="Boolean(selectedLoop)"
+                    :readonly="Boolean(selectedRun) || busy"
+                    @apply="applyLoop"
+                    @expand="loopPreviewOpen = true"
+                    @cancel="cancelLoop"
+                />
+                <WorkflowLinkFields
+                    v-else-if="activeLink"
+                    :key="activeLink.from.id + '/' + activeLink.to.id"
+                    :source="activeLink.from"
+                    :target="activeLink.to"
+                    :source-title="nodeTitle(activeLink.from)"
+                    :target-title="nodeTitle(activeLink.to)"
+                    :run-status="linkRunStatus"
+                    :ports="outputsFor(activeLink.from)"
+                    :carried="linkData(activeLink.from, activeLink.to)"
+                    :consumes-source="
+                        hasInputBinding(activeLink.to, activeLink.from.id)
+                    "
+                    :allows-recovery="genericKinds.has(activeLink.to.kind)"
+                    :allows-any="supportsAnyJoin(activeLink.to)"
+                    :readonly="Boolean(selectedRun) || busy"
+                    @apply="applyLinkRule"
+                    @remove="
+                        disconnectNodes(activeLink.from.id, activeLink.to.id)
+                    "
+                />
+                <template v-else-if="activePackageInspector">
                     <h3>生成 SPK</h3>
                     <div class="inspector-tabs" aria-label="节点面板">
                         <button
@@ -2139,7 +2521,6 @@ watch(projectId, (id, _, onCleanup) => {
                             :inputs="fixedInputs"
                             :sources="portSources"
                             :hints="sourcePortLabels"
-                            @connect="connectPort"
                         />
                     </div>
                     <button
@@ -2213,14 +2594,23 @@ watch(projectId, (id, _, onCleanup) => {
                     />
                     <fieldset
                         v-if="
-                            selectedStep.kind === 'GATE' &&
+                            ['GATE', 'APPROVAL'].includes(selectedStep.kind) &&
                             selectedNodeRun?.state === 'WAITING'
                         "
                         class="node-dependencies"
                     >
                         <legend>待审批</legend>
-                        <p v-if="selectedStep.value">
-                            {{ selectedStep.value }}
+                        <p
+                            v-if="
+                                selectedStep.settings?.approval?.instructions ||
+                                (selectedStep.kind === 'GATE' &&
+                                    selectedStep.value)
+                            "
+                        >
+                            {{
+                                selectedStep.settings?.approval?.instructions ||
+                                selectedStep.value
+                            }}
                         </p>
                         <label>
                             审批说明
@@ -2378,115 +2768,6 @@ watch(projectId, (id, _, onCleanup) => {
                         v-show="propertyTab === 'ports'"
                         class="inspector-fields"
                     >
-                        <fieldset
-                            v-if="selectedStep.kind !== 'DETECT'"
-                            class="node-dependencies"
-                        >
-                            <legend>前置节点</legend>
-                            <div
-                                v-for="step in dependencyChoices"
-                                :key="step.id"
-                                class="dependency-row"
-                            >
-                                <label class="schedule-switch">
-                                    <input
-                                        :checked="
-                                            selectedStep.after.includes(step.id)
-                                        "
-                                        type="checkbox"
-                                        @change="
-                                            changeDependency(step.id, $event)
-                                        "
-                                    />
-                                    {{ step.name || nodeTypes[step.kind].name }}
-                                </label>
-                                <select
-                                    v-if="
-                                        selectedStep.after.includes(step.id) &&
-                                        (selectedStep.kind === 'SCRIPT' ||
-                                            genericKinds.has(
-                                                selectedStep.kind,
-                                            ) ||
-                                            step.kind === 'IF' ||
-                                            step.kind === 'GATE')
-                                    "
-                                    :value="
-                                        selectedStep.conditions?.[step.id] ??
-                                        'SUCCEEDED'
-                                    "
-                                    :aria-label="
-                                        (step.name ||
-                                            nodeTypes[step.kind].name) +
-                                        '完成条件'
-                                    "
-                                    @change="
-                                        configureCondition(step.id, $event)
-                                    "
-                                >
-                                    <option value="SUCCEEDED">
-                                        {{
-                                            step.kind === "IF"
-                                                ? "判断完成后"
-                                                : "成功后"
-                                        }}
-                                    </option>
-                                    <option
-                                        v-if="
-                                            step.kind === 'IF' ||
-                                            step.kind === 'GATE'
-                                        "
-                                        value="TRUE"
-                                    >
-                                        {{
-                                            step.kind === "GATE"
-                                                ? "审批通过时"
-                                                : "条件成立时"
-                                        }}
-                                    </option>
-                                    <option
-                                        v-if="
-                                            step.kind === 'IF' ||
-                                            step.kind === 'GATE'
-                                        "
-                                        value="FALSE"
-                                    >
-                                        {{
-                                            step.kind === "GATE"
-                                                ? "审批拒绝时"
-                                                : "条件不成立时"
-                                        }}
-                                    </option>
-                                    <option
-                                        v-if="
-                                            genericKinds.has(selectedStep.kind)
-                                        "
-                                        value="FAILED"
-                                        :disabled="
-                                            hasInputBinding(
-                                                selectedStep,
-                                                step.id,
-                                            ) && !serviceKinds.has(step.kind)
-                                        "
-                                    >
-                                        失败后
-                                    </option>
-                                    <option
-                                        v-if="
-                                            genericKinds.has(selectedStep.kind)
-                                        "
-                                        value="FINISHED"
-                                        :disabled="
-                                            hasInputBinding(
-                                                selectedStep,
-                                                step.id,
-                                            )
-                                        "
-                                    >
-                                        成功或失败后
-                                    </option>
-                                </select>
-                            </div>
-                        </fieldset>
                         <label
                             v-if="
                                 inputChoices.length &&
@@ -2559,7 +2840,6 @@ watch(projectId, (id, _, onCleanup) => {
                                       ? sourceFormatChoices
                                       : undefined
                             "
-                            @connect="connectPort"
                         />
                         <dl
                             v-if="outputsFor(selectedStep).length"
@@ -2720,6 +3000,31 @@ watch(projectId, (id, _, onCleanup) => {
                                 @approved="applyPackageProfile"
                             />
                         </template>
+                        <WorkflowResourceFields
+                            v-else-if="selectedStep.kind === 'RESOURCE'"
+                            :key="selectedStep.id"
+                            v-model="configuration.steps[selectedRunIndex]"
+                            :sources="portSources"
+                            :project-id="projectId"
+                            :repository="selectedProject?.repository"
+                            :project-mode="selectedProject?.source"
+                            :has-git-source="
+                                visibleSteps.some(
+                                    (item) =>
+                                        item.id !== selectedStep?.id &&
+                                        detectsGit(item),
+                                )
+                            "
+                            @mode="changeResourceMode"
+                        />
+                        <WorkflowEnvironmentFields
+                            v-else-if="selectedStep.kind === 'ENVIRONMENT'"
+                            :key="selectedStep.id"
+                            v-model="configuration.steps[selectedRunIndex]"
+                            :sources="portSources"
+                            @remove-port="changeNamedOutput"
+                            @rename-port="changeNamedOutput"
+                        />
                         <WorkflowSpkInput
                             v-else-if="selectedStep.kind === 'USE_SPK'"
                             :key="selectedStep.id"
@@ -2797,11 +3102,25 @@ watch(projectId, (id, _, onCleanup) => {
                             />
                         </template>
                         <WorkflowHttpFields
-                            v-else-if="serviceKinds.has(selectedStep.kind)"
+                            v-else-if="
+                                selectedStep.kind === 'HTTP' ||
+                                (selectedStep.kind === 'NOTIFY' &&
+                                    selectedStep.action)
+                            "
                             :key="selectedStep.id"
                             v-model="selectedStep.action"
                             :notification="selectedStep.kind === 'NOTIFY'"
                             :sources="valueSources"
+                        />
+                        <WorkflowNotificationFields
+                            v-else-if="selectedStep.kind === 'NOTIFY'"
+                            :key="selectedStep.id"
+                            v-model="configuration.steps[selectedRunIndex]"
+                        />
+                        <WorkflowApprovalFields
+                            v-else-if="selectedStep.kind === 'APPROVAL'"
+                            :key="selectedStep.id"
+                            v-model="configuration.steps[selectedRunIndex]"
                         />
                         <label v-else-if="selectedStep.kind === 'GATE'">
                             审批说明
@@ -2862,6 +3181,30 @@ watch(projectId, (id, _, onCleanup) => {
                                     placeholder="例如 7.4-90080"
                                 />
                             </label>
+                            <label
+                                >预期套件 ID（可选）
+                                <input
+                                    :value="
+                                        selectedStep.settings?.checks
+                                            ?.packageId ?? ''
+                                    "
+                                    maxlength="128"
+                                    @input="
+                                        editVerification('packageId', $event)
+                                    "
+                                />
+                            </label>
+                            <label
+                                >预期 SHA-256（可选）
+                                <input
+                                    :value="
+                                        selectedStep.settings?.checks?.sha256 ??
+                                        ''
+                                    "
+                                    maxlength="64"
+                                    @input="editVerification('sha256', $event)"
+                                />
+                            </label>
                         </template>
                         <label
                             v-else-if="selectedStep.kind === 'CHECK_PACKAGE'"
@@ -2873,9 +3216,6 @@ watch(projectId, (id, _, onCleanup) => {
                                 placeholder="例如 MoviePilot"
                             />
                         </label>
-                        <p v-else-if="selectedStep.kind === 'APPROVAL'">
-                            在「发布审批」审核该草稿后，流程继续执行。
-                        </p>
                         <p v-else-if="selectedStep.kind === 'IMPORT_SPK'">
                             入库时关联发行版、Git 提交和附件 SHA-256。
                         </p>
@@ -2897,6 +3237,24 @@ watch(projectId, (id, _, onCleanup) => {
                 <p v-else>选择画布上的节点以编辑参数。</p>
             </div>
         </div>
+        <AdminFormDialog
+            v-if="loopCall && loopPreviewOpen"
+            v-model="loopPreviewOpen"
+            title="循环执行路径"
+            wide
+        >
+            <div class="loop-preview">
+                <WorkflowGraph
+                    nested
+                    :editable="false"
+                    :steps="loopCall.steps ?? []"
+                    active=""
+                    :return-link="loopReturnLink"
+                    :labels="nodeTypes"
+                    :status="() => ''"
+                />
+            </div>
+        </AdminFormDialog>
         <section
             v-if="recipeNode"
             v-show="recipeOpen"
@@ -3165,6 +3523,10 @@ watch(projectId, (id, _, onCleanup) => {
 <style scoped>
 .workflow {
     container-type: inline-size;
+}
+.loop-preview {
+    height: min(62vh, 540px);
+    min-height: 260px;
 }
 .inspector-tabs {
     display: flex;

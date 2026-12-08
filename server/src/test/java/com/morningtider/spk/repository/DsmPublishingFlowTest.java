@@ -6510,7 +6510,8 @@ class DsmPublishingFlowTest {
         String path = projects + "/" + project + "/workflow";
         String graph = """
         {"scheduled":false,"steps":[
-          {"id":"upload","kind":"USE_SPK","value":"%s","after":[]},
+          {"id":"upload","kind":"RESOURCE","value":"UPLOAD","after":[],
+            "values":{"inputs":[{"name":"artifactId","type":"STRING","literal":"%s"}],"outputs":[]}},
           {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["upload"]},
           {"id":"approval","kind":"APPROVAL","after":["verify"]},
           {"id":"publish","kind":"PUBLISH","after":["approval"]}]}
@@ -6651,6 +6652,164 @@ class DsmPublishingFlowTest {
         assertEquals("WORKSPACE", supported.task().source());
         assertEquals("", supported.task().repository());
         assertEquals(revision, supported.pipeline().id());
+    }
+
+    @Test
+    @Transactional
+    void buildMatrixLoopsThroughTwoWorkerRecipesAndPublishesTheVerifiedSet() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String root = "/api/admin/upstream/projects";
+        String project = JsonPath.read(mvc
+                .perform(authenticatedPost(root, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"Fresh matrix workflow","source":"WORKSPACE","repository":""}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        String recipes = "/api/admin/builds/projects/" + project + "/pipelines";
+        List<String> builds = new ArrayList<>();
+        List<String> packs = new ArrayList<>();
+        List<String> architectures = List.of("geminilake", "armv8");
+        for (String architecture : architectures) {
+            builds.add(approveSplitRecipe(recipes,
+                    """
+                    {"template":"application","packageStep":"app","stages":[
+                      {"stepKey":"app","name":"Assemble %s","executor":"shell","image":"sha256:%s",
+                       "workDirectory":".","artifactPath":"dist","command":"mkdir -p dist","inputSteps":[]}
+                    ]}
+                    """.formatted(architecture, "a".repeat(64)),
+                    session,
+                    token));
+            String info = """
+            package="canvas-matrix-spk"
+            version="1.0-1"
+            arch="%s"
+            os_min_ver="7.0-40000"
+            description="Matrix fixture"
+            """.formatted(architecture);
+            packs.add(approveSplitRecipe(recipes,
+                    objectMapper
+                        .createObjectNode()
+                        .put("template", "package")
+                        .put("packageInfo", info)
+                        .put("serviceScript", "#!/bin/sh\nexit 0")
+                        .toString(),
+                    session,
+                    token));
+        }
+        String graph = """
+        {"scheduled":false,"steps":[
+          {"id":"matrix","kind":"FOR_EACH","after":[],"call":{
+            "argument":["geminilake","armv8"],"concurrency":1,"steps":[
+              {"id":"build","kind":"BUILD_APPLICATION","after":[],"settings":{"variants":[
+                {"architecture":"geminilake","revision":"%s"},{"architecture":"armv8","revision":"%s"}]}},
+              {"id":"pack","kind":"PACKAGE_SPK","after":["build"],"settings":{"variants":[
+                {"architecture":"geminilake","revision":"%s"},{"architecture":"armv8","revision":"%s"}]},
+                "values":{"inputs":[{"name":"application","type":"ARCHIVE",
+                  "binding":{"stepId":"build","output":"archive"}}],"outputs":[]}},
+              {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["pack"],
+                "settings":{"checks":{"packageId":"canvas-matrix-spk"}}}
+            ]}},
+          {"id":"approve","kind":"APPROVAL","after":["matrix"],"settings":{
+            "approval":{"mode":"AUTO","packageId":"canvas-matrix-spk"}}},
+          {"id":"publish","kind":"PUBLISH","after":["approve"],"conditions":{"approve":"TRUE"}}]}
+        """.formatted(builds.get(0), builds.get(1), packs.get(0), packs.get(1));
+        mvc.perform(put(root + "/" + project + "/workflow")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(graph)).andExpect(status().isOk());
+        String parent = workflowService.start(project).id();
+        workflowService.executeNext();
+        Path archiveDirectory = Files.createDirectory(directory.resolve("dependency-archives"));
+        byte[] payload = packagePayload(false);
+        String name =
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload)) + ".tar.gz";
+        List<String> ids = new ArrayList<>();
+        try {
+            for (int index = 0; index < architectures.size(); index++) {
+                String child = workflowService
+                    .children(project, parent, "matrix")
+                    .get(index)
+                    .id();
+                workflowService.executeNext();
+                prioritizeMatrixJobs(project);
+                BuildClaimDto application = buildTaskService.claim(true,
+                    true,
+                    13,
+                    true,
+                    true,
+                    true,
+                    true,
+                    "spk-worker");
+                assertNotNull(application);
+                assertEquals(builds.get(index), application.pipeline().id());
+                finishSplitTask(application, payload, "upload-archive");
+                wakeWorkflow(child, "build");
+                workflowService.executeNext();
+                workflowService.executeNext();
+                prioritizeMatrixJobs(project);
+                BuildClaimDto spk = buildTaskService.claim(true,
+                    true,
+                    13,
+                    true,
+                    true,
+                    true,
+                    true,
+                    "spk-worker");
+                assertNotNull(spk);
+                assertEquals(packs.get(index), spk.pipeline().id());
+                finishSplitTask(spk,
+                    spkWithPayload(spk.pipeline().packageInfo(), null, payload),
+                    "upload-spk");
+                wakeWorkflow(child, "pack");
+                workflowService.executeNext();
+                workflowService.executeNext();
+                UpstreamWorkflowDto.Run checked = workflowService.readRun(project,
+                    child);
+                assertEquals("SUCCEEDED", checked.state());
+                ids.add(checked.nodes().getLast().artifactId());
+                assertEquals(architectures.get(index),
+                    packageStore.find(ids.getLast(), false).getArch());
+                assertEquals("DRAFT",
+                    packageStore.find(ids.getLast(), false).getState());
+                wakeWorkflow(parent, "matrix");
+                workflowService.executeNext();
+            }
+            workflowService.executeNext();
+            workflowService.executeNext();
+            UpstreamWorkflowDto.Run completed = workflowService.readRun(project,
+                parent);
+            assertEquals("SUCCEEDED", completed.state());
+            assertEquals(ids.get(0),
+                completed
+                    .nodes()
+                    .getLast()
+                    .outputs()
+                    .get("artifactIds")
+                    .get(0)
+                    .asText());
+            assertEquals(ids.get(1),
+                completed
+                    .nodes()
+                    .getLast()
+                    .outputs()
+                    .get("artifactIds")
+                    .get(1)
+                    .asText());
+            for (String id : ids)
+                assertEquals("PUBLISHED",
+                    packageStore.find(id, false).getState());
+        } finally {
+            Files.deleteIfExists(archiveDirectory.resolve(name));
+            Files.delete(archiveDirectory);
+        }
     }
 
     @Test
@@ -6952,6 +7111,98 @@ class DsmPublishingFlowTest {
         } finally {
             jdbcTemplate.update("DELETE FROM upstream_projects WHERE id = ?",
                 id);
+        }
+    }
+
+    @Test
+    void configuredEdgesJoinTheSelectedBranchAndRepeatAnInlineRangeUntilItsOutputIsTrue() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        String project = JsonPath.read(mvc
+                .perform(authenticatedPost(projects, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"Edge and loop fixture","source":"WORKSPACE","repository":""}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        String path = projects + "/" + project + "/workflow";
+        String graph = """
+        {"scheduled":false,"steps":[
+          {"id":"source","kind":"GATE","after":[]},
+          {"id":"accepted","kind":"GATE","after":["source"],"routing":{"predicates":{
+            "source":{"source":{"stepId":"source","output":"approved"},"comparison":"EQ","expected":true}}}},
+          {"id":"rejected","kind":"GATE","after":["source"],"routing":{"predicates":{
+            "source":{"source":{"stepId":"source","output":"approved"},"comparison":"EQ","expected":false}}}},
+          {"id":"loop","kind":"REPEAT","after":["accepted","rejected"],"routing":{"join":"ALL"},
+            "call":{"times":3,"untilTrue":true,"output":{"stepId":"review","output":"approved"},
+              "steps":[{"id":"review","kind":"GATE","after":[]}]}}]}
+        """;
+        try {
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph.replace("\"expected\":true", "\"expected\":42"))).andExpect(status().isBadRequest());
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.steps[1].routing.predicates.source.expected").value(true))
+                .andExpect(jsonPath("$.data.steps[3].call.steps[0].id").value("review"));
+            String run = workflowService.start(project).id();
+            workflowService.executeNext();
+            workflowService.decide(project,
+                run,
+                "source",
+                "admin",
+                new UpstreamWorkflowDto.ApprovalDecision(true, null));
+            workflowService.executeNext();
+            assertEquals("SKIPPED",
+                workflowService.readRun(project, run).nodes().get(2).state());
+            workflowService.decide(project,
+                run,
+                "accepted",
+                "admin",
+                new UpstreamWorkflowDto.ApprovalDecision(true, null));
+            workflowService.executeNext();
+            for (int index = 0; index < 2; index++) {
+                String child = workflowService
+                    .children(project, run, "loop")
+                    .get(index)
+                    .id();
+                workflowService.executeNext();
+                workflowService.decide(project,
+                    child,
+                    "review",
+                    "admin",
+                    new UpstreamWorkflowDto.ApprovalDecision(index == 1, null));
+                wakeWorkflow(run, "loop");
+                workflowService.executeNext();
+            }
+            UpstreamWorkflowDto.Run completed = workflowService.readRun(project,
+                run);
+            assertEquals("SUCCEEDED", completed.state());
+            assertEquals(2,
+                workflowService.children(project, run, "loop").size());
+            JsonNode results = completed
+                .nodes()
+                .get(3)
+                .outputs()
+                .get("results");
+            assertFalse(results.get(0).asBoolean());
+            assertTrue(results.get(1).asBoolean());
+        } finally {
+            jdbcTemplate.update("DELETE FROM upstream_projects WHERE id = ?",
+                project);
         }
     }
 

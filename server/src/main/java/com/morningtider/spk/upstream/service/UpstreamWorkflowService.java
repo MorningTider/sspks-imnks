@@ -51,6 +51,10 @@ public interface UpstreamWorkflowService {
      */
     public void dispatchCalendarSchedules(long now);
 
+    /** 解析资源候选，保留下载安装包为运行时动作。 */
+    UpstreamWorkflowDto.ResourcePreview previewResource(String projectId,
+        UpstreamWorkflowDto.Step source);
+
     /** 立即检测，并运行已保存的流程。 */
     Run start(String projectId);
 

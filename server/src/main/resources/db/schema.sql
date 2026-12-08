@@ -1169,3 +1169,23 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
 ON CONFLICT (table_name, column_name) DO UPDATE
 SET description = excluded.description
 WHERE spk_schema_comments.description <> excluded.description;
+
+CREATE TABLE IF NOT EXISTS upstream_workflow_notification_connections (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    address TEXT,
+    corporation TEXT,
+    agent_id INTEGER,
+    encrypted_secret TEXT
+);
+
+INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('upstream_workflow_notification_connections', '', '流水线可选的通知连接及加密凭证。'),
+    ('upstream_workflow_notification_connections', 'id', '通知连接标识'),
+    ('upstream_workflow_notification_connections', 'name', '工作台展示的连接名称'),
+    ('upstream_workflow_notification_connections', 'channel', '通知连接的协议类型'),
+    ('upstream_workflow_notification_connections', 'address', '通用 Webhook 的受信 HTTPS 地址'),
+    ('upstream_workflow_notification_connections', 'corporation', '企业微信应用所属的企业标识'),
+    ('upstream_workflow_notification_connections', 'agent_id', '企业微信应用标识'),
+    ('upstream_workflow_notification_connections', 'encrypted_secret', '服务端加密保存的投递凭证');
