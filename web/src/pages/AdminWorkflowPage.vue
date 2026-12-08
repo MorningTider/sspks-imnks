@@ -2796,6 +2796,9 @@ watch(projectId, (id, _, onCleanup) => {
 </template>
 
 <style scoped>
+.workflow {
+    container-type: inline-size;
+}
 .inspector-tabs,
 .recipe-path-tabs {
     display: flex;
@@ -2985,7 +2988,7 @@ watch(projectId, (id, _, onCleanup) => {
     overflow-wrap: anywhere;
     margin-top: 4px;
 }
-@media (max-width: 930px) {
+@container (max-width: 930px) {
     .workflow-layout.editing {
         grid-template-columns: minmax(8rem, 10rem) minmax(0, 1fr);
     }
@@ -2996,7 +2999,7 @@ watch(projectId, (id, _, onCleanup) => {
         border-top: 1px solid #d4e0e1;
     }
 }
-@media (max-width: 680px) {
+@container (max-width: 680px) {
     .workflow-layout,
     .workflow-layout.editing {
         grid-template-columns: 1fr;

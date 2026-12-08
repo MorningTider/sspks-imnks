@@ -33,7 +33,6 @@ const loginNotice = ref("");
 const registrationAvailable = ref(false);
 const showRegistration = ref(false);
 const section = ref("packages");
-const workflowMenu = ref(false);
 const workflowWorkspace = computed(() => section.value === "workflow");
 const menuGroups = [
     {
@@ -85,7 +84,6 @@ const activeTitle = computed(
 );
 
 function showSection(id) {
-    workflowMenu.value = false;
     initialBuildTrace.value = null;
     initialArtifactId.value = "";
     initialProjectId.value = "";
@@ -198,22 +196,9 @@ onMounted(() =>
         <aside class="admin-sidebar">
             <div class="admin-brand">
                 <span class="brand-mark">SPK</span><strong>套件工作台</strong>
-                <span v-if="workflowWorkspace" class="workspace-current"
-                    >流水线编排</span
-                >
             </div>
-            <button
-                v-if="workflowWorkspace"
-                type="button"
-                class="secondary workspace-nav-toggle"
-                :aria-expanded="workflowMenu"
-                @click="workflowMenu = !workflowMenu"
-            >
-                工作台菜单
-            </button>
             <nav
                 v-if="user?.administrator"
-                v-show="!workflowWorkspace || workflowMenu"
                 class="admin-nav"
                 aria-label="管理功能"
             >
@@ -253,7 +238,7 @@ onMounted(() =>
             </div>
         </aside>
         <main>
-            <header v-if="!workflowWorkspace" class="admin-header">
+            <header class="admin-header">
                 <div>
                     <p
                         v-if="user?.administrator && activeGroup"
