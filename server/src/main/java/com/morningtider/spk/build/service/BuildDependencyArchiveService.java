@@ -39,6 +39,24 @@ public interface BuildDependencyArchiveService {
     public BuildDependencyArchiveDto upload(InputStream content,
         long size,
         String expectedSha256);
+
+    /**
+     * 保存供独立打包节点使用的应用归档。
+     *
+     * @param content 已完成构建的 gzip tar 流
+     * @param size 压缩文件字节数
+     * @return 已保存的归档
+     */
+    public BuildDependencyArchiveDto uploadApplication(InputStream content,
+        long size);
+    /**
+     * 读取已保存归档的摘要和大小。
+     *
+     * @param sha256 已确认的归档摘要
+     * @return 归档信息
+     */
+    BuildDependencyArchiveDto describe(String sha256);
+
     /**
      * 读取镜像归档，并通过预期摘要校验后保存。
      *

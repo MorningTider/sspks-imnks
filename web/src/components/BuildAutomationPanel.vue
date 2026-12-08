@@ -33,7 +33,12 @@ onMounted(async () => {
             readBuildAutomation(props.projectId),
             listPipelines(props.projectId),
         ]);
-        revisions.value = (options ?? []).filter((item) => item.approvedBy);
+        revisions.value = (options ?? []).filter(
+            (item) =>
+                item.approvedBy &&
+                item.template !== "package" &&
+                item.packageInfo,
+        );
         if (settings) {
             mode.value = settings.enabled
                 ? settings.publishFirmware

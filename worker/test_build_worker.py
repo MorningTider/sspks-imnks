@@ -552,7 +552,7 @@ class BuildTranscriptTest(unittest.TestCase):
 
     def test_archive_contains_early_output_omitted_from_preview(self):
         def build(task, workspace, log_stage, lock_fd, *inputs, native_package_required=False, script=None,
-                  source_archive=None):
+                  source_archive=None, application_only=False, application_archive=None):
             log_stage("build-spk")
             worker.run_build_command(
                 [sys.executable, "-c", "print('early'); print('x' * 280000); print('last')"],
@@ -623,6 +623,55 @@ class ManagedSpkValidationTest(unittest.TestCase):
                 inner = spk.extractfile("package.tgz").read()
             with tarfile.open(fileobj=io.BytesIO(inner), mode="r:gz") as data:
                 self.assertEqual(data.extractfile("status").read(), b"ready")
+
+    def test_split_application_archive_round_trips_through_the_real_packager(self):
+        image = "sha256:" + "a" * 64
+        task = {"commitSha": "0" * 40, "repository": "", "source": "WORKSPACE",
+                "image": image, "pipelineRevisionId": "build"}
+        stage = {"stepKey": "app", "executor": "shell", "image": image}
+        pipeline = {"id": "build", "schemaVersion": 4, "packageStep": "app", "image": image,
+                    "template": "shell", "stages": [stage]}
+        info = ('package="split-fixture"\nversion="1.0-1"\narch="geminilake"\n'
+                'install_dep_packages="ffmpeg8>=8.1.2-3:Node.js_v22:python314"\n')
+        profile = {"id": "pack", "template": "package", "packageInfo": info,
+                   "serviceScript": "#!/bin/sh\nexit 0\n"}
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as lock:
+            root = Path(directory)
+            build_workspace = root / "build"
+            build_workspace.mkdir()
+            payload = root / "payload"
+            payload.mkdir()
+            start = payload / "start"
+            start.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            start.chmod(0o755)
+            (payload / "launch").symlink_to("start")
+            evidence = root / "image-evidence"
+            evidence.write_text(image, encoding="utf-8")
+            with patch.object(worker, "check_pipeline_images"), patch.object(
+                worker, "run_pipeline_steps", return_value=(payload, evidence),
+            ), patch.object(worker, "assemble_spk") as assemble:
+                archive, _ = worker.build(task, build_workspace, lambda _: None,
+                                          lock.fileno(), pipeline, application_only=True)
+            assemble.assert_not_called()
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            archive.rename(root / f"{digest}.tar.gz")
+            package_workspace = root / "pack"
+            package_workspace.mkdir()
+            pack_task = {**task, "pipelineRevisionId": "pack"}
+            with patch.dict(os.environ, {"SPK_BUILD_DEPENDENCY_ARCHIVES": str(root)}), patch.object(
+                worker, "fetch_pinned_source",
+            ) as checkout, patch.object(worker, "run_pipeline_steps") as rebuild:
+                spk_path, _ = worker.build(pack_task, package_workspace, lambda _: None,
+                                           lock.fileno(), profile, application_archive=digest)
+            checkout.assert_not_called()
+            rebuild.assert_not_called()
+            with tarfile.open(spk_path, "r:") as spk:
+                self.assertEqual(spk.extractfile("INFO").read(), info.encode())
+                payload_bytes = spk.extractfile("package.tgz").read()
+            with tarfile.open(fileobj=io.BytesIO(payload_bytes), mode="r:gz") as data:
+                self.assertEqual(data.extractfile("start").read(), start.read_bytes())
+                self.assertTrue(data.getmember("start").mode & 0o100)
+                self.assertEqual(data.getmember("launch").linkname, "start")
 
     def test_payload_icon_cannot_escape_the_packaging_directory(self):
         with tempfile.TemporaryDirectory() as directory:

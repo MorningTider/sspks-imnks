@@ -172,7 +172,9 @@ public final class UpstreamWorkflowGraph {
                     USE_SPK,
                     FETCH_SPK,
                     CATALOG_SPK,
-                    BUILD_SPK -> step.input() == null;
+                    BUILD_SPK,
+                    BUILD_APPLICATION,
+                    PACKAGE_SPK -> step.input() == null;
                 case DOWNLOAD_SPK -> step.input() == null &&
                     predecessors
                         .stream()
@@ -213,6 +215,7 @@ public final class UpstreamWorkflowGraph {
                 PREPARE_NPM,
                 PREPARE_UV,
                 PREPARE_SOURCE,
+                BUILD_APPLICATION,
                 IF,
                 MERGE,
                 FOR_EACH,
@@ -226,7 +229,8 @@ public final class UpstreamWorkflowGraph {
                 USE_SPK,
                 FETCH_SPK,
                 CATALOG_SPK,
-                BUILD_SPK -> step.id();
+                BUILD_SPK,
+                PACKAGE_SPK -> step.id();
             default -> {
                 List<String> candidates = predecessors
                     .stream()
@@ -290,7 +294,9 @@ public final class UpstreamWorkflowGraph {
         List<ValueInput> inputs = step.values().inputs();
         List<Port> outputs = step.values().outputs();
         boolean script = step.kind() == Kind.SCRIPT;
-        boolean build = step.kind() == Kind.BUILD_SPK;
+        boolean build =
+            step.kind() == Kind.BUILD_SPK ||
+            step.kind() == Kind.BUILD_APPLICATION;
         if ((!script && !outputs.isEmpty()) ||
             (!script &&
                 !build &&

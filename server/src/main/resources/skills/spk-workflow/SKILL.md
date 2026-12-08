@@ -20,7 +20,8 @@ description: Generate and validate visual SPK workflows and their node scripts f
 - Git 项目以 DETECT 固定版本和提交。DOWNLOAD_SPK 只在 Release 类型项目使用，`value` 可填写精确的附件后缀。连接 VERIFY_SPK、IMPORT_SPK、APPROVAL，再按需要连接 PUBLISH。
 - 成品的其他入口是 USE_SPK（`value` 是管理员选中的已有文件 ID）、FETCH_SPK（HTTPS URL 与预期 SHA-256）及 CATALOG_SPK（已登记的 DSM 套件源与目标）。远程导入必须取得再分发确认后才能使用 `value: "CONFIRMED"`。DISCOVER_SPK 解析静态网页的唯一 SPK 链接，继续绑定到 FETCH_SPK。
 - RESOLVE_RELEASE 和 RELEASE_ARCHIVE 选择固定 GitHub 发行归档。FETCH_ARCHIVE 从受信镜像取得固定摘要的依赖归档。PREPARE_SOURCE 固定源码归档。READ_SOURCE_VALUE 从固定提交读取 JSON、TOML 或字面赋值。PREPARE_NPM 和 PREPARE_UV 使用项目锁文件准备依赖归档。
-- BUILD_SPK 的 `value` 是已批准的项目配方修订 ID。绑定配方声明的归档名。Git 项目中的构建节点依赖 DETECT，独立工作区可从允许的归档或自定义步骤构建。版本取自标签时才设置 `versionFromTag: true`。
+- BUILD_APPLICATION 使用 `canBuildApplication` 的已审批修订 ID 作为 `value`，绑定构建步骤所需的归档，输出 `archive`。Git 项目中的构建节点依赖 DETECT。独立工作区可从授权的归档或自定义构建步骤产出应用归档。
+- PACKAGE_SPK 的 `value` 是 `canPackageSpk` 的已审批配置 ID。将 `application` 输入绑定到前置应用归档（ARCHIVE），输出 `artifactId`。版本取自标签时在 PACKAGE_SPK 设置 `versionFromTag: true`。已有成品 SPK 直接进入校验。BUILD_SPK 仅用于兼容已保存的旧流程。
 - VERIFY_SPK 的 `value` 是目标 DSM，如 `7.4-90080`，可设 `targetArchitecture`。立刻接 CHECK_PACKAGE 可复核预期套件 ID。需要区分多个文件来源时，使用 `input` 指向该产物链上的前置节点。PUBLISH 必须有同一份文件的校验和审批。生成草稿不触发构建或发布。
 
 ## 流程控制和脚本

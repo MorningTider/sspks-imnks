@@ -257,7 +257,9 @@ public class AiDraftServiceImpl implements AiDraftService {
                 ObjectNode recipe = recipes
                     .addObject()
                     .put("id", item.id())
-                    .put("template", item.template());
+                    .put("template", item.template())
+                    .put("canBuildApplication", item.packageStep() != null)
+                    .put("canPackageSpk", !item.packageInfo().isBlank());
                 recipe.set("archiveInputs",
                     mapper.valueToTree(item
                             .stages()

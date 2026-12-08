@@ -100,6 +100,10 @@ public final class UpstreamWorkflowPorts {
             case FOR_EACH, REPEAT -> new Contract(kind,
                 List.of(),
                 List.of(new Port("results", ValueType.JSON)));
+            case BUILD_APPLICATION -> archive(kind, List.of());
+            case PACKAGE_SPK -> new Contract(kind,
+                List.of(new Port("application", ValueType.ARCHIVE)),
+                List.of(new Port("artifactId", ValueType.STRING)));
             case
                 BUILD_SPK,
                 IMPORT_SPK,

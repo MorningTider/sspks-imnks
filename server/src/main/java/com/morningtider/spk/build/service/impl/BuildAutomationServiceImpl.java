@@ -104,6 +104,10 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         if (pipeline == null || pipeline.approvedBy() == null) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
         }
+        if ("package".equals(pipeline.template()) ||
+            pipeline.packageInfo().isBlank()) {
+            throw new BuildException(BuildErrorCode.BUILD_AUTOMATION_INVALID);
+        }
         Map<String, String> info = BuildPackageInfo.inspect(pipeline.packageInfo());
         BuildPackageInfo.requireAcceptanceTarget(info);
         if ("compose".equals(pipeline.template()) &&

@@ -62,6 +62,7 @@ const props = defineProps<{
     initialRevisionId?: string;
     embedded?: boolean;
     compact?: boolean;
+    applicationOnly?: boolean;
     embeddedView?: "steps" | "package";
     manual?: boolean;
 }>();
@@ -85,6 +86,9 @@ const failureStages: Record<string, string> = {
     "assemble-spk": "组装 SPK",
     "validate-spk": "静态校验 SPK",
     "read-recipe-digest": "读取配方摘要",
+    "prepare-archive": "读取应用归档",
+    "archive-application": "归档应用产物",
+    "upload-archive": "保存应用归档",
     "upload-spk": "上传套件",
     "report-script": "回传脚本结果",
 };
@@ -110,7 +114,10 @@ const executorLabels: Record<StepExecutor, string> = {
 };
 
 type StepDraft = PipelineStage & { stepKey: string; inputSteps: string[] };
-type PipelineEditor = Omit<PipelineDraft, "stages"> & { stages: StepDraft[] };
+type PipelineEditor = Omit<PipelineDraft, "stages" | "packageStep"> & {
+    stages: StepDraft[];
+    packageStep: string;
+};
 
 function runsScript(executor: StepExecutor) {
     return (
@@ -326,7 +333,10 @@ const submitOpen = ref(false);
 const pipelineOpen = ref(false);
 const submittedTask = ref<BuildTask>();
 const approvedRevisions = computed(() =>
-    revisions.value.filter((item) => item.approvedBy),
+    revisions.value.filter(
+        (item) =>
+            item.approvedBy && item.template !== "package" && item.packageInfo,
+    ),
 );
 function requiresWorkflowInputs(item: PipelineRevision) {
     return item.stages.some((stage) => !!stage.dependencyInput);
@@ -474,7 +484,7 @@ function selectDraftStep(key: string) {
 function selectPackaging() {
     choosingPackageOutput.value = false;
     packagingSelected.value = true;
-    emit("editorView", "package");
+    if (!props.applicationOnly) emit("editorView", "package");
 }
 
 function usePackageOutput(step: StepDraft) {
@@ -626,7 +636,11 @@ function loadCandidate() {
                 ? Promise.resolve(null)
                 : latestBuildCandidate(id),
         ]);
-        revisions.value = options ?? [];
+        revisions.value = (options ?? []).filter(
+            (item) =>
+                item.template !== "package" &&
+                (props.applicationOnly || item.packageInfo),
+        );
         revisionId.value = pipelineOpen.value
             ? (revisions.value.find(
                   (item) => item.id === props.initialRevisionId,
@@ -828,7 +842,7 @@ function editableSteps(item: RecipeConfiguration): StepDraft[] {
     steps.push({
         ...newStep(`step-${steps.length + 1}`),
         name: "构建部署物",
-        executor: item.template,
+        executor: item.template === "package" ? "shell" : item.template,
         image: item.image,
         workDirectory: item.workDirectory,
         artifactPath: item.artifactPath,
@@ -862,7 +876,9 @@ function loadSourceRevisions() {
     if (!sourceProjectId.value) return;
     return run(async () => {
         const items = (await listPipelines(sourceProjectId.value)) ?? [];
-        sourceRevisions.value = items.filter((item) => item.approvedBy);
+        sourceRevisions.value = items.filter(
+            (item) => item.approvedBy && item.template !== "package",
+        );
         sourceRevisionId.value = sourceRevisions.value[0]?.id ?? "";
     });
 }
@@ -973,6 +989,14 @@ function saveRevision() {
     return run(async () => {
         const created = await createPipeline(selected.value, {
             ...draft.value,
+            ...(props.applicationOnly
+                ? {
+                      template: "application",
+                      packageInfo: "",
+                      serviceScript: "",
+                      payloadIconPath: null,
+                  }
+                : {}),
             stages: draft.value.stages.map((step) => ({
                 ...step,
                 command:
@@ -980,8 +1004,12 @@ function saveRevision() {
                         ? step.command
                         : "",
             })),
-            preUpgrade: draft.value.preUpgrade || null,
-            postUpgrade: draft.value.postUpgrade || null,
+            preUpgrade: props.applicationOnly
+                ? null
+                : draft.value.preUpgrade || null,
+            postUpgrade: props.applicationOnly
+                ? null
+                : draft.value.postUpgrade || null,
         });
         revisions.value = (await listPipelines(selected.value)) ?? [];
         revisionId.value = created?.id ?? "";
@@ -1795,7 +1823,11 @@ watch(
                         :aria-pressed="packagingSelected"
                         @click="selectPackaging"
                     >
-                        <strong>交给「生成 SPK」</strong>
+                        <strong>{{
+                            applicationOnly
+                                ? "应用归档输出"
+                                : "交给「生成 SPK」"
+                        }}</strong>
                         <span v-if="packageSource"
                             >{{ stepName(packageSource.stepKey) }} →
                             {{ packageSource.artifactPath }}</span
@@ -2050,7 +2082,7 @@ watch(
                     class="build-fields pipeline-step"
                 >
                     <h3 v-if="!compact" class="recipe-inspector-heading">
-                        生成 SPK
+                        {{ applicationOnly ? "应用归档输出" : "生成 SPK" }}
                     </h3>
                     <div class="recipe-inspector-fields">
                         <div class="package-output">
@@ -2108,120 +2140,122 @@ watch(
                             >
                         </div>
                     </div>
-                    <p v-if="packageSource?.executor === 'compose'">
-                        项目需允许容器运行。产物路径填写 Compose 文件，INFO 声明
-                        ContainerManager&gt;=1432。DSM
-                        管理容器启停，套件脚本负责应用准备和状态检查。
-                    </p>
-                    <BuildPackageMetadataFields
-                        v-model="draft.packageInfo"
-                        compact
-                    />
-                    <details
-                        class="recipe-info-preview"
-                        :open="!draft.packageInfo"
-                    >
-                        <summary>预览 INFO</summary>
-                        <label
-                            >套件 INFO
-                            <textarea
-                                v-model="draft.packageInfo"
-                                placeholder="填写 package、version、arch 和 os_min_ver。署名读取上游项目配置。"
-                                required
-                                maxlength="16384"
-                                rows="5"
-                            ></textarea>
-                            <small
-                                >架构由 INFO
-                                声明。可在流水线的校验节点选择目标。</small
-                            >
-                        </label>
-                    </details>
-                    <details class="package-runtime">
-                        <summary>运行配置</summary>
-                        <label>
-                            打包产物中的图标（可选）
-                            <input
-                                v-model.trim="draft.payloadIconPath"
-                                maxlength="512"
-                                placeholder="相对归档根目录，例如 public/logo.png"
-                            />
-                        </label>
+                    <template v-if="!applicationOnly">
+                        <p v-if="packageSource?.executor === 'compose'">
+                            项目需允许容器运行。产物路径填写 Compose 文件，INFO
+                            声明 ContainerManager&gt;=1432。DSM
+                            管理容器启停，套件脚本负责应用准备和状态检查。
+                        </p>
+                        <BuildPackageMetadataFields
+                            v-model="draft.packageInfo"
+                            compact
+                        />
                         <details
-                            v-if="
-                                packageSource &&
-                                packageSource.executor !== 'compose'
-                            "
+                            class="recipe-info-preview"
+                            :open="!draft.packageInfo"
                         >
-                            <summary>按启动命令生成 DSM 启停脚本</summary>
-                            <label>
-                                前台启动命令
-                                <input
-                                    v-model="nativeStartCommand"
-                                    placeholder='例如 ./bin/start --data "$SPK_DATA_DIR"'
-                                    maxlength="2048"
-                                />
+                            <summary>预览 INFO</summary>
+                            <label
+                                >套件 INFO
+                                <textarea
+                                    v-model="draft.packageInfo"
+                                    placeholder="填写 package、version、arch 和 os_min_ver。署名读取上游项目配置。"
+                                    required
+                                    maxlength="16384"
+                                    rows="5"
+                                ></textarea>
+                                <small
+                                    >架构由 INFO
+                                    声明。可在流水线的校验节点选择目标。</small
+                                >
                             </label>
-                            <label>
-                                持久化子目录（可选）
-                                <input
-                                    v-model.trim="nativeDataDirectory"
-                                    placeholder="默认 data"
-                                    maxlength="256"
-                                />
-                            </label>
-                            <label>
-                                就绪检查命令（可选）
-                                <input
-                                    v-model="nativeReadinessCommand"
-                                    placeholder="例如 ./bin/check-ready"
-                                    maxlength="2048"
-                                />
-                            </label>
-                            <label v-if="nativeReadinessCommand.trim()">
-                                就绪超时（秒）
-                                <input
-                                    v-model.number="nativeReadinessTimeout"
-                                    type="number"
-                                    min="1"
-                                    max="600"
-                                    step="1"
-                                />
-                            </label>
-                            <button
-                                type="button"
-                                class="secondary"
-                                @click="generateNativeServiceScript"
-                            >
-                                生成启停脚本
-                            </button>
                         </details>
-                        <label
-                            >DSM 启停脚本
-                            <textarea
-                                v-model="draft.serviceScript"
-                                required
-                                maxlength="16384"
-                                rows="5"
-                            ></textarea>
-                        </label>
-                        <label
-                            >升级前脚本（可选）
-                            <textarea
-                                v-model="draft.preUpgrade"
-                                maxlength="16384"
-                                rows="4"
-                            ></textarea>
-                        </label>
-                        <label
-                            >升级后脚本（可选）
-                            <textarea
-                                v-model="draft.postUpgrade"
-                                maxlength="16384"
-                                rows="4"
-                            ></textarea>
-                        </label>
-                    </details>
+                        <details class="package-runtime">
+                            <summary>运行配置</summary>
+                            <label>
+                                打包产物中的图标（可选）
+                                <input
+                                    v-model.trim="draft.payloadIconPath"
+                                    maxlength="512"
+                                    placeholder="相对归档根目录，例如 public/logo.png"
+                                />
+                            </label>
+                            <details
+                                v-if="
+                                    packageSource &&
+                                    packageSource.executor !== 'compose'
+                                "
+                            >
+                                <summary>按启动命令生成 DSM 启停脚本</summary>
+                                <label>
+                                    前台启动命令
+                                    <input
+                                        v-model="nativeStartCommand"
+                                        placeholder='例如 ./bin/start --data "$SPK_DATA_DIR"'
+                                        maxlength="2048"
+                                    />
+                                </label>
+                                <label>
+                                    持久化子目录（可选）
+                                    <input
+                                        v-model.trim="nativeDataDirectory"
+                                        placeholder="默认 data"
+                                        maxlength="256"
+                                    />
+                                </label>
+                                <label>
+                                    就绪检查命令（可选）
+                                    <input
+                                        v-model="nativeReadinessCommand"
+                                        placeholder="例如 ./bin/check-ready"
+                                        maxlength="2048"
+                                    />
+                                </label>
+                                <label v-if="nativeReadinessCommand.trim()">
+                                    就绪超时（秒）
+                                    <input
+                                        v-model.number="nativeReadinessTimeout"
+                                        type="number"
+                                        min="1"
+                                        max="600"
+                                        step="1"
+                                    />
+                                </label>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    @click="generateNativeServiceScript"
+                                >
+                                    生成启停脚本
+                                </button>
+                            </details>
+                            <label
+                                >DSM 启停脚本
+                                <textarea
+                                    v-model="draft.serviceScript"
+                                    required
+                                    maxlength="16384"
+                                    rows="5"
+                                ></textarea>
+                            </label>
+                            <label
+                                >升级前脚本（可选）
+                                <textarea
+                                    v-model="draft.preUpgrade"
+                                    maxlength="16384"
+                                    rows="4"
+                                ></textarea>
+                            </label>
+                            <label
+                                >升级后脚本（可选）
+                                <textarea
+                                    v-model="draft.postUpgrade"
+                                    maxlength="16384"
+                                    rows="4"
+                                ></textarea>
+                            </label>
+                        </details>
+                    </template>
                 </fieldset>
                 <div class="recipe-save">
                     <button type="submit">保存新草稿</button>

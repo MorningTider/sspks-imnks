@@ -221,7 +221,9 @@ public class PythonBuildExecutor implements BuildExecutor {
                             claim.script(),
                             claim.scriptFiles(),
                             claim.scriptValues(),
-                            claim.sourceArchive()));
+                            claim.sourceArchive(),
+                            claim.applicationOnly(),
+                            claim.applicationArchive()));
                 }
                 if (!helper.waitFor(19, TimeUnit.MINUTES)) {
                     terminate(helper);
@@ -244,7 +246,9 @@ public class PythonBuildExecutor implements BuildExecutor {
                 MultipartFile artifact =
                     result.failureStage() == null
                         ? file(exchange.resolve(claim.script() == null
-                                      ? "package.spk"
+                                      ? claim.applicationOnly()
+                                          ? "application.tar.gz"
+                                          : "package.spk"
                                       : "script-output.bin"))
                         : null;
                 MultipartFile archive = file(exchange.resolve("build-output.log.gz"));
@@ -386,7 +390,9 @@ public class PythonBuildExecutor implements BuildExecutor {
         BuildScriptDto script,
         BuildScriptFilesDto scriptFiles,
         BuildScriptValuesDto scriptValues,
-        String sourceArchive) {}
+        String sourceArchive,
+        boolean applicationOnly,
+        String applicationArchive) {}
 
     private record ToolReport(String recipeSha256,
         String failureStage,

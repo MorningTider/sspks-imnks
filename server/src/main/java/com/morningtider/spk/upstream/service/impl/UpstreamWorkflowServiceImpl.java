@@ -15,6 +15,7 @@ import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
+import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto;
@@ -204,31 +205,54 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         if (UpstreamCandidateDto.WORKSPACE.equals(project.source())) {
             return new UpstreamWorkflowDto(false, null, List.of(), interval);
         }
-        Kind input =
+        boolean releaseAsset =
             "RELEASE".equals(project.source()) &&
             project.releaseAssetSuffix() != null &&
             project
                 .releaseAssetSuffix()
                 .toLowerCase(Locale.ROOT)
-                .endsWith(".spk")
-                ? Kind.DOWNLOAD_SPK
-                : Kind.BUILD_SPK;
-        List<Step> steps = new ArrayList<>(List.of(new Step(Kind.DETECT, ""),
-                new Step(input,
-                    "",
-                    input == Kind.BUILD_SPK
-                        ? taggedSource(project.source())
-                        : null),
-                new Step(Kind.VERIFY_SPK,
-                    Ds920Compatibility.ACCEPTANCE_FIRMWARE)));
-        if (input == Kind.DOWNLOAD_SPK) {
-            steps.add(new Step(Kind.IMPORT_SPK, ""));
+                .endsWith(".spk");
+        List<Step> steps;
+        if (releaseAsset) {
+            steps = UpstreamWorkflowGraph.withDependencies(List.of(new Step(Kind.DETECT, ""),
+                    new Step(Kind.DOWNLOAD_SPK, ""),
+                    new Step(Kind.VERIFY_SPK,
+                        Ds920Compatibility.ACCEPTANCE_FIRMWARE),
+                    new Step(Kind.IMPORT_SPK, ""),
+                    new Step(Kind.APPROVAL, "")));
+        } else {
+            steps = new ArrayList<>(UpstreamWorkflowGraph.withDependencies(List.of(new Step(Kind.DETECT, ""),
+                        new Step(Kind.BUILD_APPLICATION, ""),
+                        new Step(Kind.PACKAGE_SPK,
+                            "",
+                            taggedSource(project.source())),
+                        new Step(Kind.VERIFY_SPK,
+                            Ds920Compatibility.ACCEPTANCE_FIRMWARE),
+                        new Step(Kind.APPROVAL, ""))));
+            Step pack = steps.get(2);
+            steps.set(2,
+                new Step(pack.kind(),
+                    pack.value(),
+                    pack.versionFromTag(),
+                    pack.id(),
+                    pack.name(),
+                    pack.after(),
+                    null,
+                    null,
+                    null,
+                    null,
+                    Map.of(),
+                    null,
+                    new UpstreamWorkflowDto.ScriptValues(List.of(new ValueInput("application",
+                                ValueType.ARCHIVE,
+                                null,
+                                new ValueBinding(steps.get(1).id(), "archive"))),
+                        List.of()),
+                    null,
+                    null,
+                    null));
         }
-        steps.add(new Step(Kind.APPROVAL, ""));
-        return new UpstreamWorkflowDto(false,
-            null,
-            UpstreamWorkflowGraph.withDependencies(steps),
-            interval);
+        return new UpstreamWorkflowDto(false, null, steps, interval);
     }
 
     @Override
@@ -575,7 +599,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                         value.matches("[A-Za-z0-9._+-]{1,180}"));
                 case USE_SPK -> value.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}");
                 case FETCH_SPK, CATALOG_SPK -> "CONFIRMED".equals(value);
-                case BUILD_SPK -> (!Boolean.TRUE.equals(step.versionFromTag()) ||
+                case BUILD_SPK, BUILD_APPLICATION -> (!Boolean.TRUE.equals(step.versionFromTag()) ||
                     taggedSource(project.source())) &&
                     pipelines
                         .list(project.id())
@@ -583,7 +607,13 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                         .anyMatch(revision ->
                                 revision.id().equals(value) &&
                                 revision.approvedBy() != null &&
-                                (!workspace || revision.schemaVersion() >= 4) &&
+                                !"package".equals(revision.template()) &&
+                                (step.kind() == Kind.BUILD_APPLICATION
+                                    ? revision.schemaVersion() >=
+                                      BuildPipelineDto.STEP_SCHEMA_VERSION
+                                    : !revision.packageInfo().isBlank() &&
+                                      (!workspace ||
+                                          revision.schemaVersion() >= 4)) &&
                                 archiveInputsMatch(step, revision.stages())) &&
                     (workspace
                         ? step.values() == null ||
@@ -595,6 +625,15 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                                   BuildClaimDto.SOURCE_ARCHIVE_INPUT.equals(input.name()))
                         : detectionId != null &&
                           node.ancestors().contains(detectionId));
+                case PACKAGE_SPK -> (!Boolean.TRUE.equals(step.versionFromTag()) ||
+                    taggedSource(project.source())) &&
+                    pipelines
+                        .list(project.id())
+                        .stream()
+                        .anyMatch(revision ->
+                                revision.id().equals(value) &&
+                                revision.approvedBy() != null &&
+                                !revision.packageInfo().isBlank());
                 case VERIFY_SPK -> (value.isEmpty() ||
                     value.matches("7[.][0-9]{1,3}-[0-9]{1,10}")) &&
                     (step.targetArchitecture() == null ||
@@ -656,7 +695,8 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             .map(step ->
                 new Step(step.kind(),
                     step.value() == null ? "" : step.value().trim(),
-                    step.kind() == Kind.BUILD_SPK
+                    step.kind() == Kind.BUILD_SPK ||
+                        step.kind() == Kind.PACKAGE_SPK
                         ? Boolean.TRUE.equals(step.versionFromTag())
                         : null,
                     step.id(),
@@ -927,12 +967,15 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RETRY_STATE);
         }
         if ((failed.step().kind() == Kind.BUILD_SPK ||
+                failed.step().kind() == Kind.BUILD_APPLICATION ||
+                failed.step().kind() == Kind.PACKAGE_SPK ||
                 failed.step().kind() == Kind.SCRIPT) &&
             previous.buildId() != null) {
             builds.retry(previous.buildId());
         }
         if (failed.source() != null &&
             failed.draft() == null &&
+            !failed.source().equals(failed.step().id()) &&
             failed.step().kind() != Kind.DOWNLOAD_SPK &&
             List.of("SUCCEEDED", "STALE").contains(nodes.get(failed.source()).state()) &&
             !Files.exists(stagedFile(run, failed.source()))) {
@@ -1622,7 +1665,10 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                     .getId();
                 yield slot.result("SUCCEEDED", id, null, "已保存安装包草稿。");
             }
-            case BUILD_SPK, SCRIPT -> build(run, step, nodes, slot);
+            case BUILD_SPK, BUILD_APPLICATION, PACKAGE_SPK, SCRIPT -> build(run,
+                step,
+                nodes,
+                slot);
             case VERIFY_SPK -> {
                 Path file = packageFile(run, input, artifactId);
                 SpkInspector.PackageInfo info = SpkInspector.inspectForStorage(file);
@@ -2141,13 +2187,33 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                       script
                           ? resolveValues(step, nodes, source.parameters())
                           : null,
-                      script ? Map.of() : archiveDigests(step, nodes))
+                      buildArchives(step, nodes))
                 : builds.progress(slot.buildId()).task();
         return switch (task.state()) {
-            case "SUCCEEDED" -> slot.result("SUCCEEDED",
-                task.artifactId(),
-                task.id(),
-                script ? "脚本执行成功。" : "构建已生成安装包。");
+            case "SUCCEEDED" -> {
+                if (step.kind() == Kind.BUILD_APPLICATION) {
+                    Slot success = slot.result("SUCCEEDED",
+                        null,
+                        task.id(),
+                        "已生成应用归档。");
+                    yield new Slot(success.state(),
+                        null,
+                        success.buildId(),
+                        success.message(),
+                        success.attempts(),
+                        success.readyAt(),
+                        success.completedAt(),
+                        success.log(),
+                        null,
+                        Map.of("archive",
+                            mapper.valueToTree(builds.applicationOutput(task.id()))),
+                        null);
+                }
+                yield slot.result("SUCCEEDED",
+                    task.artifactId(),
+                    task.id(),
+                    script ? "脚本执行成功。" : "已生成 SPK 草稿。");
+            }
             case "FAILED", "CANCELLED", "TIMED_OUT" -> slot.result("FAILED",
                 null,
                 task.id(),
@@ -2160,6 +2226,25 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 null,
                 task.id(),
                 "等待构建任务完成。");
+        };
+    }
+
+    private Map<String, String> buildArchives(Step step,
+        Map<String, Slot> nodes) {
+        return switch (step.kind()) {
+            case SCRIPT -> Map.of();
+            case PACKAGE_SPK -> Map.of(BuildClaimDto.APPLICATION_INPUT,
+                resolveValues(step, nodes, null)
+                    .inputs()
+                    .get("application")
+                    .get("sha256")
+                    .asText());
+            case BUILD_APPLICATION -> {
+                Map<String, String> archives = new LinkedHashMap<>(archiveDigests(step, nodes));
+                archives.put(BuildClaimDto.APPLICATION_BUILD, "0".repeat(64));
+                yield archives;
+            }
+            default -> archiveDigests(step, nodes);
         };
     }
 

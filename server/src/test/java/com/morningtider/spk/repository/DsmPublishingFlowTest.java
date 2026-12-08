@@ -6555,6 +6555,175 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    @Transactional
+    void splitBuildProducesAnArchiveAndSeparatePackagingTask() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        String project = JsonPath.read(mvc
+                .perform(authenticatedPost(projects, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"Split workflow fixture","source":"WORKSPACE","repository":""}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        String pipelines =
+            "/api/admin/builds/projects/" + project + "/pipelines";
+        String buildRevision = approveSplitRecipe(pipelines,
+            """
+            {"template":"application","packageStep":"app","stages":[
+              {"stepKey":"app","name":"Assemble","executor":"shell","image":"sha256:%s",
+               "workDirectory":".","artifactPath":"dist","command":"mkdir -p dist","inputSteps":[]}
+            ]}
+            """.formatted("a".repeat(64)),
+            session,
+            token);
+        String info = """
+        package="split-workflow-fixture"
+        version="1.0-1"
+        arch="geminilake"
+        os_min_ver="7.0-40000"
+        description="Split workflow"
+        install_dep_packages="ffmpeg8>=8.1.2-3:Node.js_v22:python314"
+        """;
+        String packageRevision = approveSplitRecipe(pipelines,
+            objectMapper
+                .createObjectNode()
+                .put("template", "package")
+                .put("packageInfo", info)
+                .put("serviceScript", "#!/bin/sh\nexit 0")
+                .toString(),
+            session,
+            token);
+        String workflow = """
+        {"scheduled":false,"steps":[
+          {"id":"build","kind":"BUILD_APPLICATION","value":"%s","after":[]},
+          {"id":"pack","kind":"PACKAGE_SPK","value":"%s","after":["build"],"values":{
+            "inputs":[{"name":"application","type":"ARCHIVE","binding":{"stepId":"build","output":"archive"}}],
+            "outputs":[]}},
+          {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["pack"]}
+        ]}
+        """.formatted(buildRevision, packageRevision);
+        mvc.perform(put(projects + "/" + project + "/workflow")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(workflow)).andExpect(status().isOk());
+        UpstreamWorkflowDto.Run run = workflowService.start(project);
+        workflowService.executeNext();
+        String buildId = matrixNode(project, "build").buildId();
+        assertNotNull(buildId);
+        BuildClaimDto old = buildTaskService.claim(true,
+            true,
+            12,
+            true,
+            true,
+            true,
+            true,
+            true,
+            "spk-worker");
+        assertTrue(old == null || !buildId.equals(old.task().id()));
+        prioritizeMatrixJobs(project);
+        BuildClaimDto build = buildTaskService.claim(true,
+            true,
+            13,
+            true,
+            true,
+            true,
+            true,
+            true,
+            "spk-worker");
+        assertEquals(buildId, build.task().id());
+        assertTrue(build.applicationOnly());
+        Path archiveDirectory = Files.createDirectory(directory.resolve("dependency-archives"));
+        byte[] payload = packagePayload(false);
+        String archiveName =
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload)) + ".tar.gz";
+        try {
+            finishSplitTask(build, payload, "upload-archive");
+            wakeWorkflow(run.id(), "build");
+            workflowService.executeNext();
+            UpstreamWorkflowDto.NodeRun completed = matrixNode(project,
+                "build");
+            assertEquals("SUCCEEDED", completed.state());
+            assertNull(completed.artifactId());
+            String sha = completed
+                .outputs()
+                .get("archive")
+                .get("sha256")
+                .asText();
+            workflowService.executeNext();
+            prioritizeMatrixJobs(project);
+            BuildClaimDto pack = buildTaskService.claim(true,
+                true,
+                13,
+                true,
+                true,
+                true,
+                true,
+                true,
+                "spk-worker");
+            assertEquals(matrixNode(project, "pack").buildId(),
+                pack.task().id());
+            assertNotEquals(buildId, pack.task().id());
+            assertFalse(pack.applicationOnly());
+            assertEquals(sha, pack.applicationArchive());
+            assertTrue(pack
+                    .pipeline()
+                    .packageInfo()
+                    .contains("ffmpeg8>=8.1.2-3:Node.js_v22:python314"));
+            finishSplitTask(pack,
+                spkWithPayload(pack.pipeline().packageInfo(), null, payload),
+                "upload-spk");
+            wakeWorkflow(run.id(), "pack");
+            workflowService.executeNext();
+            workflowService.executeNext();
+            assertEquals("SUCCEEDED", matrixNode(project, "verify").state());
+            assertNotNull(matrixNode(project, "pack").artifactId());
+        } finally {
+            Files.deleteIfExists(archiveDirectory.resolve(archiveName));
+            Files.delete(archiveDirectory);
+        }
+    }
+
+    private String approveSplitRecipe(String path,
+        String json,
+        MockHttpSession session,
+        Cookie token) throws Exception {
+        String id = JsonPath.read(mvc
+                .perform(authenticatedPost(path, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(path + "/" + id + "/approve", session, token)).andExpect(status().isOk());
+        return id;
+    }
+
+    private void finishSplitTask(BuildClaimDto claim,
+        byte[] bytes,
+        String phase) throws Exception {
+        mvc.perform(multipart("/api/worker/builds/" + claim.task().id() + "/finish")
+                .file(new MockMultipartFile("file",
+                        "fixture",
+                        "application/octet-stream",
+                        bytes))
+                .param("leaseId", claim.leaseId())
+                .param("phaseTrace", "claimed:0", phase + ":1")
+                .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(jsonPath("$.code").value("0"))
+            .andExpect(jsonPath("$.data.state").value("SUCCEEDED"));
+    }
+
+    @Test
     void scopedCronEntryRunsOnlyItsConnectedRootsAndKeepsOtherEntriesIndependent() throws Exception {
         MockHttpSession session = login();
         Cookie token = csrfCookie();

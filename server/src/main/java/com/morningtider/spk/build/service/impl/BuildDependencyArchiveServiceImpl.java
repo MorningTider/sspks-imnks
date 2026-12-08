@@ -158,9 +158,22 @@ public class BuildDependencyArchiveServiceImpl
     }
 
     @Override
-    public synchronized BuildDependencyArchiveDto upload(InputStream content,
+    public BuildDependencyArchiveDto upload(InputStream content,
         long size,
         String expectedSha256) {
+        return store(content, size, expectedSha256, false);
+    }
+
+    @Override
+    public BuildDependencyArchiveDto uploadApplication(InputStream content,
+        long size) {
+        return store(content, size, null, true);
+    }
+
+    private synchronized BuildDependencyArchiveDto store(InputStream content,
+        long size,
+        String expectedSha256,
+        boolean application) {
         if (directory.isBlank()) {
             throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_STORAGE);
         }
@@ -183,7 +196,7 @@ public class BuildDependencyArchiveServiceImpl
                 if (expectedSha256 != null && !sha256.equals(expectedSha256)) {
                     throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_DIGEST_MISMATCH);
                 }
-                validateArchive(staged);
+                validateArchive(staged, application);
                 Path target = root.resolve(sha256 + SUFFIX);
                 Files.setPosixFilePermissions(staged,
                     PosixFilePermissions.fromString("rw-r-----"));
@@ -206,6 +219,18 @@ public class BuildDependencyArchiveServiceImpl
             throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_STORAGE,
                 error);
         }
+    }
+
+    @Override
+    public BuildDependencyArchiveDto describe(String sha256) {
+        if (!SHA256.matcher(sha256).matches()) {
+            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_INVALID);
+        }
+        Path path = storage().resolve(sha256 + SUFFIX);
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_INPUT_REQUIRED);
+        }
+        return metadata(path);
     }
 
     private Path storage() {
@@ -272,7 +297,7 @@ public class BuildDependencyArchiveServiceImpl
         }
     }
 
-    private void validateArchive(Path file) {
+    private void validateArchive(Path file, boolean application) {
         try (InputStream compressed = Files.newInputStream(file);
             ArchiveInput expanded = new ArchiveInput(new GZIPInputStream(compressed));
             TarArchiveInputStream tar = new TarArchiveInputStream(expanded)) {
@@ -291,7 +316,8 @@ public class BuildDependencyArchiveServiceImpl
                     name.normalize().startsWith("..") ||
                     (!entry.isDirectory() &&
                         ((entry.getLinkFlag() != 0 &&
-                            entry.getLinkFlag() != '0') ||
+                            entry.getLinkFlag() != '0' &&
+                            !(application && safeApplicationLink(entry, name))) ||
                             entry.isSparse()))) {
                     throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_INVALID);
                 }
@@ -307,6 +333,16 @@ public class BuildDependencyArchiveServiceImpl
             throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_INVALID,
                 error);
         }
+    }
+
+    private boolean safeApplicationLink(TarArchiveEntry entry, Path name) {
+        if (!entry.isSymbolicLink() && !entry.isLink()) return false;
+        Path target = Path.of(entry.getLinkName());
+        Path parent = entry.isSymbolicLink() ? name.getParent() : null;
+        return (!target.isAbsolute() &&
+            !(parent == null ? target : parent.resolve(target))
+                .normalize()
+                .startsWith(".."));
     }
 
     private static final class ArchiveInput extends InputStream {

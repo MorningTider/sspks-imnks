@@ -14,6 +14,7 @@ import WorkflowNodeLibrary from "../components/WorkflowNodeLibrary.vue";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import AiDraftDialog from "../components/AiDraftDialog.vue";
 import BuildTaskPanel from "../components/BuildTaskPanel.vue";
+import WorkflowPackageFields from "../components/WorkflowPackageFields.vue";
 import WorkflowScriptFields from "../components/WorkflowScriptFields.vue";
 import WorkflowScriptFiles from "../components/WorkflowScriptFiles.vue";
 import WorkflowScriptValues from "../components/WorkflowScriptValues.vue";
@@ -156,9 +157,21 @@ const nodeTypes: Record<
         color: "purple",
     },
     BUILD_SPK: {
-        name: "构建与打包",
+        name: "构建与打包（兼容）",
         input: "固定提交与已审批构建配方",
         output: "构建与测试 → SPK 草稿",
+        color: "teal",
+    },
+    BUILD_APPLICATION: {
+        name: "构建与测试",
+        input: "源码与已审批构建步骤",
+        output: "应用归档",
+        color: "teal",
+    },
+    PACKAGE_SPK: {
+        name: "生成 SPK",
+        input: "应用归档与套件配置",
+        output: "SPK 草稿",
         color: "teal",
     },
     VERIFY_SPK: {
@@ -329,6 +342,8 @@ const nodeGroups: Record<WorkflowKind, string> = {
     FETCH_SPK: "source",
     CATALOG_SPK: "source",
     BUILD_SPK: "build",
+    BUILD_APPLICATION: "build",
+    PACKAGE_SPK: "build",
     VERIFY_SPK: "spk",
     IMPORT_SPK: "spk",
     APPROVAL: "spk",
@@ -351,6 +366,7 @@ const sourcePortLabels = {
     python: "CPython ABI",
     sourceMode: "无匹配 wheel 时",
     sourceArchive: "已准备源码（可选）",
+    application: "应用归档",
     url: "SPK 下载地址",
     sha256: "预期 SHA-256",
 };
@@ -485,7 +501,7 @@ function outputsFor(step: WorkflowStep) {
 }
 
 function inputsFor(step: WorkflowStep): WorkflowValuePort[] {
-    if (step.kind === "BUILD_SPK") {
+    if (step.kind === "BUILD_SPK" || step.kind === "BUILD_APPLICATION") {
         const revision = approvedRevisions.value.find(
             (item) => item.id === step.value,
         );
@@ -520,6 +536,7 @@ const fixedInputs = computed(() =>
 const addable = computed(() =>
     (Object.keys(nodeTypes) as WorkflowKind[]).filter(
         (kind) =>
+            kind !== "BUILD_SPK" &&
             (!independent.value || !repositoryKinds.has(kind)) &&
             (kind !== "DETECT" ||
                 !visibleSteps.value.some((step) => step.kind === "DETECT")) &&
@@ -557,7 +574,7 @@ const inputChoices = computed(() => {
     return steps.filter(
         (step) =>
             selected &&
-            !["DETECT", "SCRIPT"].includes(step.kind) &&
+            !["DETECT", "SCRIPT", "BUILD_APPLICATION"].includes(step.kind) &&
             dependsOn(selected, step.id, steps),
     );
 });
@@ -695,8 +712,25 @@ function defaultValue(kind: WorkflowKind) {
     switch (kind) {
         case "VERIFY_SPK":
             return "7.4-90080";
+        case "BUILD_APPLICATION":
+            return (
+                approvedRevisions.value.find(
+                    (item) =>
+                        item.schemaVersion >= 4 && item.template !== "package",
+                )?.id ?? ""
+            );
+        case "PACKAGE_SPK":
+            return (
+                approvedRevisions.value.find(
+                    (item) => item.template === "package",
+                )?.id ?? ""
+            );
         case "BUILD_SPK":
-            return approvedRevisions.value[0]?.id ?? "";
+            return (
+                approvedRevisions.value.find(
+                    (item) => item.template !== "package" && item.packageInfo,
+                )?.id ?? ""
+            );
         default:
             return "";
     }
@@ -852,7 +886,9 @@ function newNode(kind: WorkflowKind, after: WorkflowStep[]): WorkflowStep {
                   outputs: [],
               }
             : undefined,
-        versionFromTag: kind === "BUILD_SPK" ? taggedSource.value : null,
+        versionFromTag: ["BUILD_SPK", "PACKAGE_SPK"].includes(kind)
+            ? taggedSource.value
+            : null,
         script:
             kind === "SCRIPT"
                 ? { image: "", workDirectory: ".", command: "" }
@@ -939,6 +975,9 @@ function connectNodes(from: string, to: string, branch?: WorkflowBranch) {
     error.value = "";
     preservePositions();
     target.after.push(from);
+    if (target.kind === "PACKAGE_SPK" && !target.values?.inputs.length) {
+        bindApplicationArchive(source, target);
+    }
     for (const entry of configuration.value?.entries ?? []) {
         entry.roots = entry.roots.filter((id) => id !== to);
     }
@@ -947,6 +986,75 @@ function connectNodes(from: string, to: string, branch?: WorkflowBranch) {
         target.conditions[from] = branch ?? "TRUE";
     }
     selectedId.value = to;
+}
+
+function bindApplicationArchive(source: WorkflowStep, target: WorkflowStep) {
+    const archive = outputsFor(source).find((port) => port.type === "ARCHIVE");
+    if (!archive) return;
+    target.values = {
+        inputs: [
+            {
+                name: "application",
+                type: "ARCHIVE",
+                binding: {
+                    stepId: source.id,
+                    output: archive.name,
+                },
+            },
+        ],
+        outputs: [],
+    };
+}
+
+function splitBuildNode() {
+    const steps = configuration.value?.steps;
+    const build = selectedStep.value;
+    const revision = approvedRevisions.value.find(
+        (item) => item.id === build?.value,
+    );
+    if (
+        !steps ||
+        !build ||
+        build.kind !== "BUILD_SPK" ||
+        !revision ||
+        revision.schemaVersion < 4
+    )
+        return;
+    if (
+        steps.length >= 24 ||
+        steps.some(
+            (step) =>
+                step.after.includes(build.id) &&
+                (step.conditions?.[build.id] ?? "SUCCEEDED") !== "SUCCEEDED",
+        )
+    ) {
+        error.value = "请先为新节点腾出位置并检查依赖旧节点失败结果的分支。";
+        return;
+    }
+    const pack = newNode("PACKAGE_SPK", [build]);
+    pack.value = build.value;
+    pack.versionFromTag = build.versionFromTag;
+    build.kind = "BUILD_APPLICATION";
+    build.versionFromTag = null;
+    bindApplicationArchive(build, pack);
+    const downstream = steps.filter((step) => dependsOn(step, build.id, steps));
+    for (const step of downstream) {
+        step.after = step.after.map((id) => (id === build.id ? pack.id : id));
+        if (step.input === build.id) step.input = pack.id;
+        const bindings = [
+            ...(step.values?.inputs.map((input) => input.binding) ?? []),
+            step.decision?.source,
+            step.call?.input,
+            step.action?.input,
+        ];
+        for (const binding of bindings) {
+            if (binding?.stepId === build.id) binding.stepId = pack.id;
+        }
+    }
+    steps.splice(steps.indexOf(build) + 1, 0, pack);
+    selectNode(pack.id);
+    notice.value =
+        "已拆分为「构建与测试」和「生成 SPK」。请核对连线后保存流水线。";
 }
 
 function disconnectNodes(from: string, to: string) {
@@ -1221,13 +1329,20 @@ function applyTemplate() {
     const targets =
         templateKind.value === "matrix" ? ["x86_64", "armv8"] : [null];
     const steps = targets.flatMap((target) => {
-        const produce = newNode(release ? "DOWNLOAD_SPK" : "BUILD_SPK", [
-            ...(detect ? [detect] : []),
-        ]);
-        const verify = newNode("VERIFY_SPK", [produce]);
+        const produce = newNode(
+            release ? "DOWNLOAD_SPK" : "BUILD_APPLICATION",
+            [...(detect ? [detect] : [])],
+        );
+        const pack = release ? null : newNode("PACKAGE_SPK", [produce]);
+        if (pack) bindApplicationArchive(produce, pack);
+        const verify = newNode("VERIFY_SPK", [pack ?? produce]);
         if (target) {
             produce.name = target + " 构建";
             produce.value = "";
+            if (pack) {
+                pack.name = target + " 打包";
+                pack.value = "";
+            }
             verify.name = target + " 校验";
             verify.targetArchitecture = target;
         }
@@ -1240,7 +1355,7 @@ function applyTemplate() {
         }
         return draft
             ? [produce, verify, draft, approval, publish]
-            : [produce, verify, approval, publish];
+            : [produce, ...(pack ? [pack] : []), verify, approval, publish];
     });
     configuration.value.steps = detect ? [detect, ...steps] : steps;
     selectNode(configuration.value.steps[0].id);
@@ -1571,7 +1686,8 @@ function useApprovedRecipe(revision: PipelineRevision) {
     const node = recipeNode.value;
     const steps = configuration.value?.steps ?? [];
     const target = steps.find((step) => step.id === node?.id);
-    if (target?.kind !== "BUILD_SPK") return;
+    if (!target || !["BUILD_SPK", "BUILD_APPLICATION"].includes(target.kind))
+        return;
     approvedRevisions.value = [
         revision,
         ...approvedRevisions.value.filter((item) => item.id !== revision.id),
@@ -1581,6 +1697,16 @@ function useApprovedRecipe(revision: PipelineRevision) {
     changeBuildRecipe();
     recipeOpen.value = false;
     notice.value = "构建修订已应用到节点，请保存流水线。";
+}
+
+function applyPackageProfile(revision: PipelineRevision) {
+    if (selectedStep.value?.kind !== "PACKAGE_SPK") return;
+    approvedRevisions.value = [
+        revision,
+        ...approvedRevisions.value.filter((item) => item.id !== revision.id),
+    ];
+    selectedStep.value.value = revision.id;
+    notice.value = "打包配置已应用，请保存流水线。";
 }
 
 function openProjectSettings() {
@@ -1919,7 +2045,6 @@ watch(projectId, (id, _, onCleanup) => {
                     :accepting="acceptingNode"
                     :steps="visibleSteps"
                     :active="selectedId"
-                    :package-active="activePackageInspector"
                     :trigger="{
                         selected: triggerSelected && !entryId,
                         detail: triggerDetails,
@@ -1950,7 +2075,6 @@ watch(projectId, (id, _, onCleanup) => {
                     @layout="resetLayout"
                     @add-at="dropNode"
                     @expand-build="openBuildSteps"
-                    @configure-package="openBuildPackage"
                 />
             </div>
             <div class="workflow-properties">
@@ -2365,6 +2489,8 @@ watch(projectId, (id, _, onCleanup) => {
                                     'FETCH_SPK',
                                     'CATALOG_SPK',
                                     'BUILD_SPK',
+                                    'BUILD_APPLICATION',
+                                    'PACKAGE_SPK',
                                     'SCRIPT',
                                     'IF',
                                     'MERGE',
@@ -2408,7 +2534,11 @@ watch(projectId, (id, _, onCleanup) => {
                                 selectedStep.kind === 'DISCOVER_SPK'
                                     ? websitePortLabels
                                     : sourceFileKinds.has(selectedStep.kind) ||
-                                        selectedStep.kind === 'BUILD_SPK' ||
+                                        [
+                                            'BUILD_SPK',
+                                            'BUILD_APPLICATION',
+                                            'PACKAGE_SPK',
+                                        ].includes(selectedStep.kind) ||
                                         selectedStep.kind === 'FETCH_SPK'
                                       ? sourcePortLabels
                                       : undefined
@@ -2455,7 +2585,9 @@ watch(projectId, (id, _, onCleanup) => {
                         <template
                             v-else-if="
                                 selectedStep.kind === 'DOWNLOAD_SPK' ||
-                                selectedStep.kind === 'BUILD_SPK'
+                                ['BUILD_SPK', 'BUILD_APPLICATION'].includes(
+                                    selectedStep.kind,
+                                )
                             "
                         >
                             <label v-if="selectedStep.kind === 'DOWNLOAD_SPK'"
@@ -2468,7 +2600,10 @@ watch(projectId, (id, _, onCleanup) => {
                             </label>
                             <template v-else>
                                 <label
-                                    v-if="taggedSource"
+                                    v-if="
+                                        taggedSource &&
+                                        selectedStep.kind === 'BUILD_SPK'
+                                    "
                                     class="schedule-switch"
                                 >
                                     <input
@@ -2485,7 +2620,16 @@ watch(projectId, (id, _, onCleanup) => {
                                     >
                                         <option value="">选择修订</option>
                                         <option
-                                            v-for="revision in approvedRevisions"
+                                            v-for="revision in approvedRevisions.filter(
+                                                (item) =>
+                                                    item.template !==
+                                                        'package' &&
+                                                    (selectedStep?.kind ===
+                                                    'BUILD_APPLICATION'
+                                                        ? item.schemaVersion >=
+                                                          4
+                                                        : item.packageInfo),
+                                            )"
                                             :key="revision.id"
                                             :value="revision.id"
                                         >
@@ -2504,13 +2648,68 @@ watch(projectId, (id, _, onCleanup) => {
                                     展开构建与测试
                                 </button>
                                 <button
+                                    v-if="selectedStep.kind === 'BUILD_SPK'"
                                     type="button"
                                     class="secondary"
                                     @click="openBuildPackage()"
                                 >
                                     配置生成 SPK
                                 </button>
+                                <button
+                                    v-if="
+                                        selectedStep.kind === 'BUILD_SPK' &&
+                                        approvedRevisions.some(
+                                            (item) =>
+                                                item.id ===
+                                                    selectedStep?.value &&
+                                                item.schemaVersion >= 4,
+                                        )
+                                    "
+                                    type="button"
+                                    class="secondary"
+                                    @click="splitBuildNode"
+                                >
+                                    拆分为两个节点
+                                </button>
                             </template>
+                        </template>
+                        <template
+                            v-else-if="selectedStep.kind === 'PACKAGE_SPK'"
+                        >
+                            <label
+                                >已审批打包配置
+                                <select v-model="selectedStep.value">
+                                    <option value="">新建打包配置</option>
+                                    <option
+                                        v-for="revision in approvedRevisions.filter(
+                                            (item) => item.packageInfo,
+                                        )"
+                                        :key="revision.id"
+                                        :value="revision.id"
+                                    >
+                                        {{ revisionArchitecture(revision) }} ·
+                                        {{ revision.id.slice(0, 8) }}
+                                    </option>
+                                </select>
+                            </label>
+                            <label v-if="taggedSource" class="schedule-switch">
+                                <input
+                                    type="checkbox"
+                                    v-model="selectedStep.versionFromTag"
+                                />
+                                使用上游标签作为 SPK 版本
+                            </label>
+                            <WorkflowPackageFields
+                                :key="selectedStep.id"
+                                :project-id="projectId"
+                                :revision="
+                                    approvedRevisions.find(
+                                        (item) =>
+                                            item.id === selectedStep?.value,
+                                    )
+                                "
+                                @approved="applyPackageProfile"
+                            />
                         </template>
                         <WorkflowSpkInput
                             v-else-if="selectedStep.kind === 'USE_SPK'"
@@ -2722,8 +2921,14 @@ watch(projectId, (id, _, onCleanup) => {
                     >
                         构建与测试
                     </button>
-                    <span aria-hidden="true" class="recipe-path-arrow">⟶</span>
+                    <span
+                        v-if="recipeNode.kind === 'BUILD_SPK'"
+                        aria-hidden="true"
+                        class="recipe-path-arrow"
+                        >⟶</span
+                    >
                     <button
+                        v-if="recipeNode.kind === 'BUILD_SPK'"
                         type="button"
                         class="secondary recipe-path-step"
                         :aria-pressed="recipeView === 'package'"
@@ -2764,6 +2969,7 @@ watch(projectId, (id, _, onCleanup) => {
                     mode="submit"
                     embedded
                     :compact="activePackageInspector"
+                    :application-only="recipeNode.kind === 'BUILD_APPLICATION'"
                     :embedded-view="recipeView"
                     :initial-project-id="projectId"
                     :initial-revision-id="recipeNode.value"

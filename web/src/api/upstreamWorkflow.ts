@@ -16,6 +16,8 @@ export type WorkflowKind =
     | "PREPARE_UV"
     | "PREPARE_SOURCE"
     | "BUILD_SPK"
+    | "BUILD_APPLICATION"
+    | "PACKAGE_SPK"
     | "VERIFY_SPK"
     | "IMPORT_SPK"
     | "APPROVAL"
@@ -90,7 +92,7 @@ export const workflowValueTypeLabels: Record<WorkflowValueType, string> = {
     BOOLEAN: "布尔值",
     JSON: "JSON",
     RELEASE: "发行版",
-    ARCHIVE: "依赖归档",
+    ARCHIVE: "归档",
     SOURCE_ARCHIVE: "源码归档",
 };
 

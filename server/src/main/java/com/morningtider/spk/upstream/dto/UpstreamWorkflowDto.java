@@ -52,6 +52,8 @@ public record UpstreamWorkflowDto(boolean scheduled,
         PREPARE_UV,
         PREPARE_SOURCE,
         BUILD_SPK,
+        BUILD_APPLICATION,
+        PACKAGE_SPK,
         VERIFY_SPK,
         IMPORT_SPK,
         APPROVAL,
@@ -80,6 +82,7 @@ public record UpstreamWorkflowDto(boolean scheduled,
                     FETCH_SPK,
                     CATALOG_SPK,
                     BUILD_SPK,
+                    PACKAGE_SPK,
                     IMPORT_SPK -> true;
                 default -> false;
             };

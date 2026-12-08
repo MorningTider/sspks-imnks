@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 
 const info = defineModel<string>({ required: true });
 const props = defineProps<{ compact?: boolean }>();
@@ -43,6 +43,59 @@ const dependencies = field("install_dep_packages");
 const port = field("adminport");
 const protocol = field("adminprotocol");
 const path = field("adminurl");
+
+const operators = [">=", ">", "=", "<=", "<"];
+let nextDependencyId = 0;
+
+function dependencyRow(expression = "") {
+    const [, id = "", operator = "", version = ""] =
+        /^([^<>=]*)(>=|<=|=|>|<)?(.*)$/.exec(expression) ?? [];
+    return {
+        key: nextDependencyId++,
+        id: id.trim(),
+        operator,
+        version: version.trim(),
+    };
+}
+
+const dependencyRows = ref<ReturnType<typeof dependencyRow>[]>([]);
+let lastWritten: string | undefined;
+watch(
+    dependencies,
+    (value) => {
+        if (value === lastWritten) return;
+        lastWritten = undefined;
+        dependencyRows.value = value
+            .split(":")
+            .map((part) => part.trim())
+            .filter(Boolean)
+            .map(dependencyRow);
+    },
+    { immediate: true, flush: "sync" },
+);
+
+function writeDependencies() {
+    lastWritten = dependencyRows.value
+        .filter(({ id }) => id.trim())
+        .map(
+            ({ id, operator, version }) =>
+                id.trim() +
+                (operator && version.trim() ? operator + version.trim() : ""),
+        )
+        .join(":");
+    dependencies.value = lastWritten;
+}
+
+function addDependency() {
+    dependencyRows.value.push(dependencyRow());
+}
+
+function removeDependency(key: number) {
+    dependencyRows.value = dependencyRows.value.filter(
+        (row) => row.key !== key,
+    );
+    writeDependencies();
+}
 </script>
 
 <template>
@@ -74,15 +127,71 @@ const path = field("adminurl");
                 <input v-model.trim="minimumDsm" placeholder="例如 7.4-90080" />
             </label>
         </div>
-        <label>
-            从属套件
-            <input
-                v-model="dependencies"
-                maxlength="1024"
-                placeholder="例如 Python3.14:ffmpeg8"
-            />
-            <small v-if="!props.compact">用英文冒号分隔 DSM 套件 ID。</small>
-        </label>
+        <section class="package-dependencies" aria-label="从属套件">
+            <div class="dependency-heading">
+                <span>从属套件</span>
+                <button type="button" class="secondary" @click="addDependency">
+                    添加从属套件
+                </button>
+            </div>
+            <small v-if="!dependencyRows.length">未配置从属套件</small>
+            <div
+                v-for="row in dependencyRows"
+                :key="row.key"
+                class="dependency"
+            >
+                <div class="dependency-heading">
+                    <label>
+                        从属套件 ID
+                        <input
+                            v-model="row.id"
+                            maxlength="128"
+                            pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*"
+                            placeholder="例如 ffmpeg8"
+                            :required="Boolean(row.operator)"
+                            @input="writeDependencies"
+                        />
+                    </label>
+                    <button
+                        type="button"
+                        class="secondary"
+                        :aria-label="'删除从属套件 ' + row.id"
+                        @click="removeDependency(row.key)"
+                    >
+                        删除
+                    </button>
+                </div>
+                <div class="dependency-version">
+                    <label>
+                        版本要求
+                        <select
+                            aria-label="版本要求"
+                            v-model="row.operator"
+                            @change="writeDependencies"
+                        >
+                            <option value="">不限版本</option>
+                            <option
+                                v-for="operator in operators"
+                                :key="operator"
+                            >
+                                {{ operator }}
+                            </option>
+                        </select>
+                    </label>
+                    <label v-if="row.operator">
+                        版本号
+                        <input
+                            v-model="row.version"
+                            maxlength="64"
+                            pattern="[0-9][0-9._\-]*"
+                            placeholder="例如 8.1.2-3"
+                            required
+                            @input="writeDependencies"
+                        />
+                    </label>
+                </div>
+            </div>
+        </section>
         <details :open="!props.compact">
             <summary>显示信息与打开入口</summary>
             <div class="package-fields-details">
@@ -150,6 +259,31 @@ const path = field("adminurl");
     display: grid;
     gap: 6px;
     align-content: start;
+}
+.package-dependencies,
+.dependency {
+    display: grid;
+    gap: 8px;
+}
+.dependency {
+    padding: 10px;
+    border: 1px solid #c5d7d8;
+    border-radius: 8px;
+}
+.dependency-heading {
+    display: flex;
+    align-items: end;
+    justify-content: space-between;
+    gap: 8px;
+}
+.dependency-heading label {
+    flex: 1;
+    min-width: 0;
+}
+.dependency-version {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+    gap: 8px;
 }
 .launch-fields {
     display: grid;

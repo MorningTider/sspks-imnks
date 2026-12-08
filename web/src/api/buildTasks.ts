@@ -111,7 +111,8 @@ export interface RecipePolicy {
 }
 
 export interface PipelineDraft {
-    packageStep: string;
+    packageStep?: string | null;
+    template?: "package" | "application";
     payloadIconPath?: string | null;
     packageInfo: string;
     serviceScript: string;
@@ -120,9 +121,12 @@ export interface PipelineDraft {
     stages: PipelineStage[];
 }
 
-export interface PipelineRevision extends Omit<PipelineDraft, "packageStep"> {
+export interface PipelineRevision extends Omit<
+    PipelineDraft,
+    "packageStep" | "template"
+> {
     packageStep?: string | null;
-    template: StepExecutor;
+    template: StepExecutor | "package";
     image: string;
     workDirectory: string;
     artifactPath: string;

@@ -57,7 +57,7 @@ TEST_PIPELINE_SCHEMA_VERSION = 7
 DEPENDENCY_ARCHIVE_SCHEMA_VERSION = 8
 NODE_SCRIPT_SCHEMA_VERSION = 9
 PAYLOAD_ICON_SCHEMA_VERSION = 10
-WORKSPACE_PIPELINE_CAPABILITY = 12
+APPLICATION_PIPELINE_CAPABILITY = 13
 NODE_TEMPLATES = {"npm", "pnpm"}
 NODE_SCRIPT = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,63}")
 TEST_STEP_EXECUTOR = "test-shell"
@@ -646,6 +646,7 @@ class WorkerApiError(RuntimeError):
         return self.status == 413 or (self.status, self.error_code) in {
             (400, "0010001"),
             (400, "0040020"),
+            (400, "0040027"),
             (400, "0040050"),
             (400, "0040051"),
             (409, "0010002"),
@@ -1003,7 +1004,8 @@ def fetch_pinned_source(task, workspace, environment, lock_fd, access):
 
 
 def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=None, access=None,
-          package_icon=None, *, native_package_required=False, script=None, source_archive=None):
+          package_icon=None, *, native_package_required=False, script=None, source_archive=None,
+          application_only=False, application_archive=None):
     """Run the fixed build recipe or script within the Worker container."""
     environment = {
         "PATH": os.environ["PATH"],
@@ -1020,6 +1022,26 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
                      "SPK_BUILD_DEPENDENCY_ARCHIVES")
         if name in os.environ
     )
+    if application_archive is not None:
+        if pipeline is None or pipeline["id"] != task["pipelineRevisionId"]:
+            raise ValueError("Packaging revision does not match the claimed task")
+        deadline = time.monotonic() + 900
+        log_stage("prepare-archive")
+        payload = stage_dependency_directory(workspace, "application", application_archive, environment, deadline)
+        metadata = prepare_package_metadata(workspace, pipeline, package_version)
+        if package_icon:
+            if package_icon.startswith("payload:"):
+                log_stage("render-icon")
+                write_payload_icons(payload, package_icon.removeprefix("payload:"), metadata)
+            else:
+                log_stage("prepare-icon")
+                if not package_icon.startswith("base64:"):
+                    fetch_pinned_source(task, workspace, environment, lock_fd, access)
+                write_package_icons(package_icon, workspace, commit, environment, metadata)
+        log_stage("assemble-spk")
+        artifact = workspace / "package.spk"
+        assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd)
+        return artifact, None
     if task.get("source") == "WORKSPACE":
         if (task["repository"] or commit != "0" * 40 or source_archive is not None
                 or (script is None and (pipeline is None or pipeline.get("schemaVersion", 1) < STEP_PIPELINE_SCHEMA_VERSION))
@@ -1099,30 +1121,16 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             raise ValueError("Unsupported pipeline schema version")
         if pipeline["id"] != task["pipelineRevisionId"] or pipeline["image"] != task["image"]:
             raise ValueError("Pipeline revision does not match the claimed task")
-        metadata = workspace / "dsm-metadata"
-        scripts = metadata / "scripts"
-        scripts.mkdir(parents=True)
-        info = pipeline["packageInfo"]
-        if pipeline["template"] != "compose":
-            require_native_dependencies(info)
-        if package_version is not None:
-            if not re.fullmatch(r"[0-9]+(?:[._-][0-9]+)+", package_version):
-                raise ValueError("Invalid SPK version in build task")
-            info, count = re.subn(r"(?m)^[ \t]*version[ \t]*=.*$", f'version="{package_version}"', info)
-            if count != 1:
-                raise ValueError("The approved INFO must define exactly one version")
-        (metadata / "INFO").write_text(info, encoding="utf-8")
-        if package_icon and not payload_icon:
-            log_stage("prepare-icon")
-            write_package_icons(package_icon, workspace, commit, environment, metadata)
-        service = scripts / "start-stop-status"
-        service.write_text(pipeline["serviceScript"], encoding="utf-8")
-        service.chmod(0o755)
-        for field, filename in (("preUpgrade", "preupgrade"), ("postUpgrade", "postupgrade")):
-            if pipeline.get(field):
-                hook = scripts / filename
-                hook.write_text(pipeline[field], encoding="utf-8")
-                hook.chmod(0o755)
+        if application_only:
+            if not step_pipeline:
+                raise ValueError("Application builds require pipeline steps")
+            metadata = workspace / "dsm-metadata"
+            metadata.mkdir()
+        else:
+            metadata = prepare_package_metadata(workspace, pipeline, package_version)
+            if package_icon and not payload_icon:
+                log_stage("prepare-icon")
+                write_package_icons(package_icon, workspace, commit, environment, metadata)
         if stages:
             check_pipeline_images([stage["image"] for stage in stages] + [task["image"]],
                                   environment, workspace, log_stage)
@@ -1136,6 +1144,14 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
                 lock_fd, log_stage, deadline,
             )
             shutil.copyfile(evidence, workspace / "image-evidence")
+            if application_only:
+                log_stage("archive-application")
+                archive_path = workspace / "application.tar.gz"
+                with tarfile.open(archive_path, "w:gz", compresslevel=3) as archive:
+                    for entry in sorted(payload.iterdir()):
+                        require_active_attempt()
+                        archive.add(entry, arcname=entry.name)
+                return archive_path, None
             if payload_icon:
                 log_stage("render-icon")
                 write_payload_icons(payload, package_icon.removeprefix("payload:"), metadata)
@@ -1172,6 +1188,29 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     validate_spk(artifact, native=native_package_required)
     log_stage("read-recipe-digest")
     return artifact, recipe_digest.read_text().strip()
+
+
+def prepare_package_metadata(workspace, pipeline, package_version):
+    metadata = workspace / "dsm-metadata"
+    scripts = metadata / "scripts"
+    scripts.mkdir(parents=True)
+    info = pipeline["packageInfo"]
+    if pipeline["template"] != "compose":
+        require_native_dependencies(info)
+    if package_version is not None:
+        if not re.fullmatch(r"[0-9]+(?:[._-][0-9]+)+", package_version):
+            raise ValueError("Invalid SPK version in build task")
+        info, count = re.subn(r"(?m)^[ \t]*version[ \t]*=.*$", f'version="{package_version}"', info)
+        if count != 1:
+            raise ValueError("The approved INFO must define exactly one version")
+    (metadata / "INFO").write_text(info, encoding="utf-8")
+    for field, filename in (("serviceScript", "start-stop-status"), ("preUpgrade", "preupgrade"),
+                            ("postUpgrade", "postupgrade")):
+        if pipeline.get(field):
+            hook = scripts / filename
+            hook.write_text(pipeline[field], encoding="utf-8")
+            hook.chmod(0o755)
+    return metadata
 
 
 def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd):
@@ -1361,7 +1400,7 @@ def worker_schema_version():
         return 0
     if importlib.util.find_spec("PIL") is None:
         return PIPELINE_SCHEMA_VERSION
-    return WORKSPACE_PIPELINE_CAPABILITY
+    return APPLICATION_PIPELINE_CAPABILITY
 
 
 def main():
@@ -1696,14 +1735,15 @@ def read_image_evidence(evidence):
 
 def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon=None,
                     report_phase=None, *, native_package_required=False, script=None,
-                    script_files=None, read_script_input=None, script_values=None, source_archive=None):
+                    script_files=None, read_script_input=None, script_values=None, source_archive=None,
+                    application_only=False, application_archive=None):
     """Archive this execution for either the local executor or HTTP worker."""
     with gzip.open(workspace / ARCHIVE_LOG_NAME, "wb", compresslevel=3) as stream:
         token = BUILD_TRANSCRIPT.set(BuildTranscript(stream))
         try:
             return build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
                                  report_phase, native_package_required, script, script_files, read_script_input,
-                                 script_values, source_archive)
+                                 script_values, source_archive, application_only, application_archive)
         except BuildLeaseRevoked:
             record_build_output(b"\n[Build execution stopped after its lease was revoked.]\n")
             raise
@@ -1713,7 +1753,7 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
 
 def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
                   report_phase, native_package_required, script=None, script_files=None, read_script_input=None,
-                  script_values=None, source_archive=None):
+                  script_values=None, source_archive=None, application_only=False, application_archive=None):
     started = time.monotonic_ns()
     phases = []
 
@@ -1732,8 +1772,9 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
     log_stage("claimed")
     try:
         independent = task.get("source") == "WORKSPACE"
-        log_stage("prepare-workspace" if independent else "fetch-source")
-        access = None if independent else fetch_access()
+        log_stage("prepare-workspace" if independent or application_archive else "fetch-source")
+        source_icon = package_icon and not package_icon.startswith(("base64:", "payload:"))
+        access = None if independent or (application_archive and not source_icon) else fetch_access()
         if script is not None and script_files is not None:
             script = {
                 **script,
@@ -1744,7 +1785,8 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
             script = {**script, "structuredValues": script_values}
         artifact, digest = build(task, workspace, log_stage, lock_fd, pipeline, package_version, access,
                                  package_icon, native_package_required=native_package_required, script=script,
-                                 source_archive=source_archive)
+                                 source_archive=source_archive, application_only=application_only,
+                                 application_archive=application_archive)
     except (OSError, EOFError, ValueError, tarfile.TarError, lzma.LZMAError, zlib.error, subprocess.SubprocessError,
             WorkerApiError) as error:
         stage = phases[-1].split(":")[0]
@@ -1760,7 +1802,7 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
     if script is not None:
         log_stage("report-script")
         return artifact, {"phaseTrace": phases, "scriptSucceeded": True}
-    log_stage("upload-spk")
+    log_stage("upload-archive" if application_only else "upload-spk")
     return artifact, {"phaseTrace": phases, "recipeSha256": digest,
                       **read_image_evidence(workspace / "image-evidence")}
 
@@ -1799,6 +1841,8 @@ def run_local(exchange, workspace, lock_fd):
             read_script_input=lambda name: (exchange / "script-inputs" / name).read_bytes(),
             script_values=spec.get("scriptValues"),
             source_archive=spec.get("sourceArchive"),
+            application_only=spec.get("applicationOnly", False),
+            application_archive=spec.get("applicationArchive"),
         )
     except BuildLeaseRevoked:
         remove_scoped_containers(workspace.parent.name.removeprefix("sspks-worker-"))
@@ -1812,7 +1856,8 @@ def run_local(exchange, workspace, lock_fd):
     if log_path is not None:
         log_path.replace(exchange / log_path.name)
     if artifact is not None:
-        artifact.replace(exchange / ("script-output.bin" if spec.get("script") else "package.spk"))
+        filename = "script-output.bin" if spec.get("script") else "application.tar.gz" if spec.get("applicationOnly") else "package.spk"
+        artifact.replace(exchange / filename)
     values = workspace / "script-values-output.json"
     if result.get("scriptSucceeded") and values.is_file():
         values.replace(exchange / values.name)
@@ -1831,6 +1876,8 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
         read_script_input=lambda name: fetch_script_input(password, task["id"], lease, name),
         script_values=claim.get("scriptValues"),
         source_archive=claim.get("sourceArchive"),
+        application_only=claim.get("applicationOnly", False),
+        application_archive=claim.get("applicationArchive"),
     )
     phase_trace = result.pop("phaseTrace")
     for phase in phase_trace:
@@ -1863,7 +1910,7 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
         if not error.rejects_artifact():
             raise
         print(f"Build {task['id']} artifact rejected: {error}", flush=True)
-        stage = "report-script" if claim.get("script") else "upload-spk"
+        stage = "report-script" if claim.get("script") else "upload-archive" if claim.get("applicationOnly") else "upload-spk"
         failure = [field for field in fields if not field.startswith(("recipeSha256=", "scriptSucceeded="))]
         request(password, route, [*failure, f"failureStage={stage}"])
         return

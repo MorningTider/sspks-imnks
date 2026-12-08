@@ -76,6 +76,8 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     @Override
     public BuildPipelineDto create(String projectId, BuildPipelineDto request) {
         List<BuildPipelineStageDto> stages = request.stages();
+        boolean packageOnly = "package".equals(request.template());
+        boolean applicationOnly = "application".equals(request.template());
         BuildPipelineStageDto packageStep =
             request.packageStep() == null
                 ? null
@@ -88,7 +90,8 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             payloadIcon = null;
         }
         if (payloadIcon != null &&
-            (packageStep == null ||
+            ((!packageOnly && packageStep == null) ||
+                applicationOnly ||
                 !validPath(payloadIcon) ||
                 !payloadIcon.matches("(?i).+[.](png|jpe?g)"))) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
@@ -101,43 +104,58 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                   : stepSchemaVersion(stages);
         String template =
             packageStep == null ? request.template() : packageStep.executor();
-        String image =
-            packageStep == null ? request.image() : packageStep.image();
+        String image = packageOnly
+            ? "sha256:" + "0".repeat(64)
+            : packageStep == null
+              ? request.image()
+              : packageStep.image();
         String workDirectory =
             packageStep == null
-                ? request.workDirectory()
+                ? packageOnly
+                    ? "."
+                    : request.workDirectory()
                 : packageStep.workDirectory();
         String artifactPath =
             packageStep == null
-                ? request.artifactPath()
+                ? packageOnly
+                    ? "."
+                    : request.artifactPath()
                 : packageStep.artifactPath();
 
         if ((request.schemaVersion() != null &&
                 request.schemaVersion() != schemaVersion) ||
+            (packageOnly && (packageStep != null || !stages.isEmpty())) ||
+            (applicationOnly && packageStep == null) ||
             (packageStep == null &&
+                !packageOnly &&
                 (template == null ||
                     !TEMPLATES.contains(template) ||
                     !validPath(artifactPath))) ||
             !validImage(image) ||
             !validPath(workDirectory) ||
-            !validText(request.packageInfo()) ||
-            !validText(request.serviceScript())) {
+            (!applicationOnly &&
+                (!validText(request.packageInfo()) ||
+                    !validText(request.serviceScript())))) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
         UpstreamProjectDo project = projects.selectById(projectId);
         if (project == null) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
         }
-        String packageInfo = BuildPackageInfo.withAttribution(request.packageInfo(),
-            project,
-            projectCredentials.selectById(projectId) != null,
-            publisherName,
-            publicBaseUrl);
-        validateDeployment(projectId,
-            template,
-            artifactPath,
-            packageInfo,
-            request.serviceScript());
+        String packageInfo = applicationOnly
+            ? ""
+            : BuildPackageInfo.withAttribution(request.packageInfo(),
+                  project,
+                  projectCredentials.selectById(projectId) != null,
+                  publisherName,
+                  publicBaseUrl);
+        if (!applicationOnly) {
+            validateDeployment(projectId,
+                template,
+                artifactPath,
+                packageInfo,
+                request.serviceScript());
+        }
         validateUpgradeScript(request.preUpgrade());
         validateUpgradeScript(request.postUpgrade());
         BuildPipelineDo revision = new BuildPipelineDo(UUID.randomUUID().toString(),
@@ -147,16 +165,18 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             workDirectory,
             artifactPath,
             packageInfo,
-            request.serviceScript(),
+            applicationOnly ? "" : request.serviceScript(),
             null,
             request.preUpgrade(),
             request.postUpgrade(),
             request.packageStep(),
             schemaVersion,
             payloadIcon == null
-                ? packageIcon(project)
+                ? applicationOnly
+                    ? null
+                    : packageIcon(project)
                 : BuildPipelineDo.PAYLOAD_ICON_PREFIX + payloadIcon,
-            request.packageInfo());
+            applicationOnly ? "" : request.packageInfo());
         if (mapper.insertRevision(revision) != 1) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
         }
@@ -193,11 +213,13 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         if (revision == null) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
         }
-        validateDeployment(projectId,
-            revision.template(),
-            revision.artifactPath(),
-            revision.packageInfo(),
-            revision.serviceScript());
+        if (!revision.packageInfo().isBlank()) {
+            validateDeployment(projectId,
+                revision.template(),
+                revision.artifactPath(),
+                revision.packageInfo(),
+                revision.serviceScript());
+        }
         validateUpgradeScript(revision.preUpgrade());
         validateUpgradeScript(revision.postUpgrade());
         List<BuildPipelineStageDto> steps = mapper.findStages(id);

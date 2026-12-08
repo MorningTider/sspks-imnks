@@ -13,6 +13,11 @@ public record BuildClaimDto(BuildTaskDto task,
     BuildScriptDto script,
     BuildScriptFilesDto scriptFiles,
     BuildScriptValuesDto scriptValues,
-    String sourceArchive) {
+    String sourceArchive,
+    boolean applicationOnly,
+    String applicationArchive) {
     public static final String SOURCE_ARCHIVE_INPUT = "sourceArchive";
+    public static final String APPLICATION_BUILD = "@application-build";
+    public static final String APPLICATION_INPUT = "@application-input";
+    public static final String APPLICATION_OUTPUT = "@application-output";
 }

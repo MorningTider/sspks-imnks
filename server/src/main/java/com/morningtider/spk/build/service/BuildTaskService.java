@@ -3,6 +3,7 @@ package com.morningtider.spk.build.service;
 import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.dto.BuildProgressDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
@@ -73,6 +74,14 @@ public interface BuildTaskService {
         List<Source> inputs,
         BuildScriptValuesDto values,
         Map<String, String> archives);
+
+    /**
+     * 读取构建节点已完成的应用归档。
+     *
+     * @param id 构建任务标识
+     * @return 归档信息
+     */
+    BuildDependencyArchiveDto applicationOutput(String id);
 
     /**
      * 查询最近的构建任务。

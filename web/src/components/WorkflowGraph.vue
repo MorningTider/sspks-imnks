@@ -20,7 +20,6 @@ const props = defineProps<{
     active: string;
     editable: boolean;
     accepting?: boolean;
-    packageActive?: boolean;
     nested?: boolean;
     canRemove?: boolean;
     trigger?: { detail: string; selected: boolean; title?: string };
@@ -48,7 +47,6 @@ const emit = defineEmits<{
     layout: [];
     addAt: [key: string, clientX: number, clientY: number];
     expandBuild: [id: string];
-    configurePackage: [id: string];
 }>();
 
 type Edge = { from: string; to: string };
@@ -72,8 +70,6 @@ type Gesture = {
 
 const arrowId = useId();
 const nodeWidth = 182;
-const packageGap = 42;
-const combinedWidth = nodeWidth * 2 + packageGap;
 const nodeHeight = 86;
 const rowHeight = 120;
 const columnWidth = 236;
@@ -223,13 +219,9 @@ const diagram = computed(() => {
     }
     const offsets: number[] = [];
     let currentX = 26;
-    for (const level of levels) {
+    for (let index = 0; index < levels.length; index++) {
         offsets.push(currentX);
-        currentX += level.some(
-            (step) => step.kind === "BUILD_SPK" && !step.position,
-        )
-            ? columnWidth + nodeWidth + packageGap
-            : columnWidth;
+        currentX += columnWidth;
     }
     const laneCount = Math.max(1, ...levels.map((level) => level.length));
     const nodes = levels.flatMap((level, column) =>
@@ -255,10 +247,7 @@ const diagram = computed(() => {
                     : reverse
                       ? "left"
                       : "right") as Side,
-                width:
-                    step.kind === "BUILD_SPK" && !step.position
-                        ? combinedWidth
-                        : nodeWidth,
+                width: nodeWidth,
                 x: position?.x ?? offsets[column],
                 y:
                     position?.y ??
@@ -637,10 +626,6 @@ function nodeTitle(step: WorkflowStep) {
     return step.name || props.labels[step.kind]?.name || step.kind;
 }
 
-function activateCard(id: string, expandedBuild: boolean) {
-    if (expandedBuild && props.editable) emit("expandBuild", id);
-    else chooseNode(id);
-}
 function chooseNode(id: string) {
     activeEdge.value = undefined;
     emit("select", id);
@@ -1013,7 +998,6 @@ function canvasKey(event: KeyboardEvent) {
                             :class="{
                                 active: active === node.step.id,
                                 movable: editable,
-                                'combined-build': node.width === combinedWidth,
                                 'stage-node': nested,
                                 moving:
                                     gesture?.id === node.step.id &&
@@ -1031,15 +1015,8 @@ function canvasKey(event: KeyboardEvent) {
                                 type="button"
                                 class="secondary workflow-node"
                                 :data-color="labels[node.step.kind]?.color"
-                                :aria-pressed="
-                                    active === node.step.id && !packageActive
-                                "
-                                @click="
-                                    activateCard(
-                                        node.step.id,
-                                        node.width === combinedWidth,
-                                    )
-                                "
+                                :aria-pressed="active === node.step.id"
+                                @click="chooseNode(node.step.id)"
                                 @pointerdown="
                                     startGesture(
                                         $event,
@@ -1052,49 +1029,20 @@ function canvasKey(event: KeyboardEvent) {
                                 <span v-if="nested" class="stage-order">{{
                                     steps.indexOf(node.step) + 1
                                 }}</span>
-                                <strong
-                                    :title="
-                                        node.step.name ||
-                                        labels[node.step.kind]?.name
-                                    "
-                                    >{{
-                                        node.width === combinedWidth
-                                            ? "构建与测试"
-                                            : node.step.name ||
-                                              labels[node.step.kind]?.name
-                                    }}</strong
-                                >
+                                <strong :title="nodeTitle(node.step)">{{
+                                    nodeTitle(node.step)
+                                }}</strong>
                                 <small>{{
                                     status(steps.indexOf(node.step)) ||
-                                    (node.width === combinedWidth
-                                        ? "输出应用归档"
-                                        : labels[node.step.kind]?.output)
+                                    labels[node.step.kind]?.output
                                 }}</small>
                             </button>
-                            <template v-if="node.width === combinedWidth">
-                                <span
-                                    class="package-connector"
-                                    aria-hidden="true"
-                                    >⟶</span
-                                >
-                                <button
-                                    type="button"
-                                    class="secondary package-node"
-                                    :aria-pressed="
-                                        active === node.step.id && packageActive
-                                    "
-                                    :disabled="!editable"
-                                    @click="
-                                        emit('configurePackage', node.step.id)
-                                    "
-                                >
-                                    <strong>生成 SPK</strong>
-                                    <small>INFO / 依赖 / 启停</small>
-                                </button>
-                            </template>
                             <button
                                 v-if="
-                                    editable && node.step.kind === 'BUILD_SPK'
+                                    editable &&
+                                    ['BUILD_SPK', 'BUILD_APPLICATION'].includes(
+                                        node.step.kind,
+                                    )
                                 "
                                 type="button"
                                 class="node-expand"
@@ -1459,48 +1407,6 @@ function canvasKey(event: KeyboardEvent) {
     background: #fff;
     box-shadow: 0 3px 0 #e7edf3;
 }
-.node-card.combined-build .workflow-node,
-.node-card.combined-build .package-node {
-    position: absolute;
-    width: calc((100% - 42px) / 2);
-    height: 100%;
-}
-.combined-build .package-node {
-    right: 0;
-    display: grid;
-    align-content: center;
-    justify-items: start;
-    gap: 4px;
-    padding: 8px 15px;
-    border: 1px solid #bdd6d4;
-    border-radius: 11px;
-    background: #fff;
-    color: #1d3044;
-    text-align: left;
-    box-shadow: 0 3px 0 #e7edf3;
-}
-.combined-build .package-node[aria-pressed="true"] {
-    outline: 2px solid #087e73;
-}
-.combined-build .package-node:disabled {
-    opacity: 1;
-}
-.package-node small {
-    color: #4b657e;
-    font-size: 0.73rem;
-}
-.package-connector {
-    position: absolute;
-    left: calc(50% - 21px);
-    top: 0;
-    display: grid;
-    place-items: center;
-    width: 42px;
-    height: 100%;
-    font-size: 24px;
-    color: #6d9e99;
-    pointer-events: none;
-}
 .movable .workflow-node {
     cursor: grab;
     touch-action: none;
@@ -1600,9 +1506,6 @@ function canvasKey(event: KeyboardEvent) {
     height: 23px;
     border-radius: 6px;
     color: #087e73;
-}
-.node-card.combined-build .node-expand {
-    right: calc(50% + 26px);
 }
 .node-card .node-remove {
     top: 5px;

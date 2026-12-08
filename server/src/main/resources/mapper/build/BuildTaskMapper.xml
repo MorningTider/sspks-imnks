@@ -65,6 +65,13 @@
           <if test="pipelineSchemaVersion &lt; 12">
               AND (t.source != 'WORKSPACE' OR t.pipeline_revision_id IS NULL)
           </if>
+          <if test="pipelineSchemaVersion &lt; 13">
+              AND NOT EXISTS (
+                  SELECT 1 FROM spk_build_task_archives a
+                  WHERE a.task_id = t.id
+                    AND a.input_name IN ('@application-build', '@application-input')
+              )
+          </if>
           <if test="pipelineSchemaVersion &lt; 6">AND r.package_icon IS NULL</if>
           <if test="!composePipeline">AND COALESCE(r.template, '') != 'compose'</if>
           AND (COALESCE(r.template, '') != 'compose' OR EXISTS (
