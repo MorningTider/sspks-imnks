@@ -64,6 +64,10 @@ class UpstreamWorkflowSpkSourcesTest {
         ReflectionTestUtils.setField(sources, "client", client);
         assertEquals("https://vendor.example/synology72_4.9.3.0_x86_64.spk",
             sources.discover(page.toString(), "_x86_64.spk", "4.9.3.0"));
+        assertEquals("https://vendor.example/synology72_4.9.3.0_x86_64.spk",
+            sources.discover(page.toString(),
+                "synology72_{version}_x86_64.spk",
+                "4.9.3.0"));
         assertEquals("https://vendor.example/synology72_4.9.3.0_armv8.spk",
             sources.discover(page.toString(), "_armv8.spk", "4.9.3.0"));
         assertThrows(UpstreamException.class, () ->

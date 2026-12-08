@@ -63,7 +63,7 @@ public class UpstreamWorkflowSpkSources {
         if (version != null && !version.matches("[a-zA-Z0-9._+-]{1,64}")) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SPK_SOURCE_INVALID);
         }
-        String expected = suffix.toLowerCase(Locale.ROOT);
+        String expected = fillVersion(suffix, version).toLowerCase(Locale.ROOT);
         if (!expected.matches("[a-z0-9._+-]{0,176}[.]spk")) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SPK_SOURCE_INVALID);
         }
@@ -81,14 +81,7 @@ public class UpstreamWorkflowSpkSources {
                             String href) {
                         URI link;
                         try {
-                            String target =
-                                version == null
-                                    ? href.strip()
-                                    : href
-                                          .strip()
-                                          .replace("{version}", version)
-                                          .replace("%7Bversion%7D", version)
-                                          .replace("%7bversion%7d", version);
+                            String target = fillVersion(href.strip(), version);
                             link = page.resolve(target).normalize();
                         } catch (IllegalArgumentException ignored) {
                             return;
@@ -111,6 +104,15 @@ public class UpstreamWorkflowSpkSources {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SPK_LINK_SELECTION);
         }
         return matches.iterator().next();
+    }
+
+    private String fillVersion(String value, String version) {
+        return version == null
+            ? value
+            : value
+                  .replace("{version}", version)
+                  .replace("%7Bversion%7D", version)
+                  .replace("%7bversion%7d", version);
     }
 
     /**
