@@ -88,6 +88,7 @@ import jakarta.servlet.http.Cookie;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -6486,6 +6487,76 @@ class DsmPublishingFlowTest {
                 for (Path file : files.toList()) Files.delete(file);
             }
             Files.delete(archives);
+        }
+    }
+
+    @Test
+    @Transactional
+    void resourceRetriesInterruptedReleaseTransferBeforeFailing() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        String project = JsonPath.read(mvc
+                .perform(authenticatedPost(projects, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"Interrupted release resource","source":"RELEASE",
+                             "repository":"https://github.com/example/retry"}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        mvc.perform(put(projects + "/" + project + "/workflow")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"scheduled":true,"steps":[
+                      {"id":"source","kind":"RESOURCE","value":"PROJECT_RELEASE","after":[],
+                        "values":{"inputs":[{"name":"suffix","type":"STRING","literal":".spk"}],"outputs":[]}},
+                      {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["source"]}]}
+                    """)).andExpect(status().isOk());
+        UpstreamCheckDto check = new UpstreamCheckDto(new UpstreamCandidateDto("RELEASE",
+                "v1.0",
+                "a".repeat(40),
+                List.of(new UpstreamAssetDto("fixture.spk",
+                        1,
+                        "sha256:" + "b".repeat(64),
+                        "https://github.com/example/retry/releases/download/v1.0/fixture.spk"))),
+            "FIRST",
+            Instant.now().toString());
+        Object original = ReflectionTestUtils.getField(assetImports,
+            "downloader");
+        ReflectionTestUtils.setField(assetImports,
+            "downloader",
+            new GithubAssetDownloader() {
+                @Override
+                public void download(UpstreamAssetDto asset,
+                    Path target) throws IOException {
+                    throw new EOFException("Interrupted release transfer");
+                }
+            });
+        try {
+            assertTrue(workflowService.enqueueScheduled(project, check));
+            String run = workflowService.recent(project).getFirst().id();
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                workflowService.executeNext();
+                UpstreamWorkflowDto.NodeRun source = matrixNode(project,
+                    "source");
+                assertEquals(attempt, source.attempts());
+                assertEquals(attempt < 3 ? "PENDING" : "FAILED",
+                    source.state());
+                if (attempt < 3) {
+                    assertTrue(source.message().contains("30 秒后自动重试"));
+                    wakeWorkflow(run, "source");
+                }
+            }
+            assertNull(workflowService.recent(project).getFirst().artifactId());
+        } finally {
+            ReflectionTestUtils.setField(assetImports, "downloader", original);
         }
     }
 

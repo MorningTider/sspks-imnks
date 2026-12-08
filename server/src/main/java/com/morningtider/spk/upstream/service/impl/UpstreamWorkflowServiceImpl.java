@@ -1387,7 +1387,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                         ? serviceError.getMessage()
                         : "节点执行失败，请检查服务日志。";
                 boolean resume =
-                    ready.step().kind() == Kind.RELEASE_ARCHIVE &&
+                    Set.of(Kind.RELEASE_ARCHIVE,
+                        Kind.RESOURCE,
+                        Kind.ENVIRONMENT).contains(ready.step().kind()) &&
                     slot.attempts() < 3 &&
                     failure instanceof UpstreamException upstreamFailure &&
                     UpstreamErrorCode.UPSTREAM_ASSET_TRANSFER_INTERRUPTED.getCode().equals(upstreamFailure.getErrorCode());
