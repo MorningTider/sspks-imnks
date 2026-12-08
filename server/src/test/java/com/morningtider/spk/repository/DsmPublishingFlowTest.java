@@ -5023,8 +5023,15 @@ class DsmPublishingFlowTest {
             "providers");
         String valid = """
         {"steps":[{"id":"compile","kind":"SCRIPT","after":[],"script":{
-            "image":"sha256:%s","workDirectory":".","command":"echo ok"}}],"missing":[]}
-        """.formatted("a".repeat(64));
+            "image":"sha256:%s","workDirectory":".","command":"echo ok"}},
+            {"id":"source","kind":"RESOURCE","value":"DIRECT","after":["compile"],
+             "values":{"inputs":[{"name":"url","type":"STRING","literal":"https://example.com/fixture.spk"},
+               {"name":"sha256","type":"STRING","literal":"%s"}],"outputs":[]},
+             "settings":{"confirmed":true}},
+            {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["source"]},
+            {"id":"review","kind":"APPROVAL","after":["verify"]},
+            {"id":"publish","kind":"PUBLISH","after":["review"],"conditions":{"review":"TRUE"}}],"missing":[]}
+        """.formatted("a".repeat(64), "b".repeat(64));
         try {
             ReflectionTestUtils.setField(aiDraftService,
                 "providers",
@@ -5041,6 +5048,13 @@ class DsmPublishingFlowTest {
                                 .path("content")
                                 .asText()
                                 .contains("SSPKS 流水线配置"));
+                        String catalog = payload
+                            .path("messages")
+                            .path(1)
+                            .path("content")
+                            .asText();
+                        assertTrue(catalog.contains("\"RESOURCE\""));
+                        assertFalse(catalog.contains("\"FETCH_SPK\""));
                         ObjectNode choice = objectMapper
                             .createObjectNode()
                             .put("finish_reason", "stop");
@@ -5054,14 +5068,28 @@ class DsmPublishingFlowTest {
                 .put("provider", "fixture")
                 .put("prompt", "生成编译节点")
                 .toString();
-            mvc.perform(authenticatedPost("/api/admin/ai/drafts/workflow",
-                    session,
-                    token)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content(request))
+            MvcResult generated = mvc
+                .perform(authenticatedPost("/api/admin/ai/drafts/workflow",
+                        session,
+                        token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(request))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.configuration.scheduled").value(false))
-                .andExpect(jsonPath("$.data.configuration.steps[0].id").value("compile"));
+                .andExpect(jsonPath("$.data.configuration.steps[0].id").value("compile"))
+                .andExpect(jsonPath("$.data.configuration.steps[1].kind").value("RESOURCE"))
+                .andExpect(jsonPath("$.data.configuration.steps[1].settings.confirmed").isEmpty())
+                .andReturn();
+            JsonNode configuration = objectMapper
+                .readTree(generated.getResponse().getContentAsString())
+                .path("data")
+                .path("configuration");
+            mvc.perform(put(path + "/" + id + "/workflow")
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(configuration.toString())).andExpect(status().isBadRequest());
             assertTrue(workflowService.configuration(id).steps().isEmpty());
             assertTrue(workflowService.recent(id).isEmpty());
         } finally {

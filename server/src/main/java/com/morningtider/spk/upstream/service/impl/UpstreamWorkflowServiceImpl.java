@@ -684,7 +684,8 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
 
     private void validate(UpstreamProjectDto project,
         List<Step> steps,
-        boolean inline) {
+        boolean inline,
+        boolean preview) {
         boolean workspace = UpstreamCandidateDto.WORKSPACE.equals(project.source());
         if (workspace &&
             steps
@@ -721,7 +722,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                     step.script().command());
             }
             boolean valid = switch (step.kind()) {
-                case RESOURCE -> validResource(project, step);
+                case RESOURCE -> validResource(project, step, preview);
                 case ENVIRONMENT -> value.isEmpty();
                 case DOWNLOAD_SPK -> "RELEASE".equals(project.source()) &&
                     (value.isEmpty() ||
@@ -825,7 +826,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         UpstreamWorkflowDto draft) {
         List<Step> steps = prepareDraft(project(projectId),
             draft,
-            workflows.selectById(projectId));
+            null,
+            false,
+            true);
         return new UpstreamWorkflowDto(false,
             null,
             steps,
@@ -844,6 +847,14 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         UpstreamWorkflowDto draft,
         UpstreamWorkflowDo existing,
         boolean inline) {
+        return prepareDraft(project, draft, existing, inline, false);
+    }
+
+    private List<Step> prepareDraft(UpstreamProjectDto project,
+        UpstreamWorkflowDto draft,
+        UpstreamWorkflowDo existing,
+        boolean inline,
+        boolean preview) {
         String projectId = project.id();
         if (draft == null ||
             draft.steps() == null ||
@@ -896,7 +907,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
         }
         steps = UpstreamWorkflowGraph.compile(steps);
-        validate(project, steps, inline);
+        validate(project, steps, inline, preview);
         if (nestedInvocationCount(steps, projectId, 0) > MAX_CHILD_RUNS) throw invalidCall();
         return steps;
     }
@@ -946,7 +957,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                     expected.sha256().matches("[A-Fa-f0-9]{64}"))));
     }
 
-    private boolean validResource(UpstreamProjectDto project, Step step) {
+    private boolean validResource(UpstreamProjectDto project,
+        Step step,
+        boolean preview) {
         return switch (step.value()) {
             case "GIT" -> !UpstreamCandidateDto.WORKSPACE.equals(project.source());
             case "PROJECT_RELEASE" -> "RELEASE".equals(project.source());
@@ -956,8 +969,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 "WEBSITE",
                 "WEBSITE_RELEASE",
                 "DIRECT",
-                "CATALOG" -> step.settings() != null &&
-                Boolean.TRUE.equals(step.settings().confirmed());
+                "CATALOG" -> preview ||
+                (step.settings() != null &&
+                    Boolean.TRUE.equals(step.settings().confirmed()));
             default -> false;
         };
     }

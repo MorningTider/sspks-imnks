@@ -36,6 +36,28 @@ public final class UpstreamWorkflowPorts {
             .toList();
     }
 
+    /** 返回新画布可用的节点及其固定端口，包括连线循环的运行表示。 */
+    public static List<Contract> authoringCatalog() {
+        return List.of(Kind.RESOURCE,
+            Kind.ENVIRONMENT,
+            Kind.RESOLVE_RELEASE,
+            Kind.READ_SOURCE_VALUE,
+            Kind.BUILD_APPLICATION,
+            Kind.PACKAGE_SPK,
+            Kind.VERIFY_SPK,
+            Kind.APPROVAL,
+            Kind.PUBLISH,
+            Kind.CALL,
+            Kind.FOR_EACH,
+            Kind.REPEAT,
+            Kind.HTTP,
+            Kind.NOTIFY,
+            Kind.SCRIPT)
+            .stream()
+            .map(UpstreamWorkflowPorts::contract)
+            .toList();
+    }
+
     /**
      * 读取节点类型的内置端口。
      *

@@ -21,6 +21,7 @@ import com.morningtider.spk.upstream.component.UpstreamWorkflowHttp;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowPorts;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import jakarta.annotation.Resource;
@@ -30,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 
 /** 将平台真实端口、配置和受信工具提供给生成模型。 */
@@ -99,6 +101,11 @@ public class AiDraftServiceImpl implements AiDraftService {
             return new Workflow(null, missing, null, generated.tools());
         }
         try {
+            prepareAuthoredSteps(steps,
+                UpstreamWorkflowPorts.authoringCatalog()
+                    .stream()
+                    .map(contract -> contract.kind().name())
+                    .collect(Collectors.toSet()));
             UpstreamWorkflowDto draft = mapper.treeToValue(mapper
                     .createObjectNode()
                     .put("scheduled", false)
@@ -117,6 +124,26 @@ public class AiDraftServiceImpl implements AiDraftService {
                 missing,
                 "节点字段不符合平台契约。",
                 generated.tools());
+        }
+    }
+
+    private void prepareAuthoredSteps(JsonNode steps,
+        Set<String> allowedKinds) {
+        if (!steps.isArray()) throw new IllegalArgumentException("Expected workflow steps");
+        for (JsonNode value : steps) {
+            String kind = value.path("kind").asText();
+            if (!(value instanceof ObjectNode step) ||
+                !allowedKinds.contains(kind)) {
+                throw new IllegalArgumentException("Unsupported workflow node");
+            }
+            if (Kind.RESOURCE.name().equals(kind) &&
+                step.get("settings") instanceof ObjectNode settings) {
+                settings.remove("confirmed");
+            }
+            JsonNode children = step.path("call").get("steps");
+            if (children != null && !children.isNull()) {
+                prepareAuthoredSteps(children, allowedKinds);
+            }
         }
     }
 
@@ -244,7 +271,7 @@ public class AiDraftServiceImpl implements AiDraftService {
             .put("repository", project.repository())
             .put("deploymentPolicy", project.deploymentPolicy());
         profile.set("nodePorts",
-            mapper.valueToTree(UpstreamWorkflowPorts.catalog()));
+            mapper.valueToTree(UpstreamWorkflowPorts.authoringCatalog()));
         profile.set("thirdPartySources", mapper.valueToTree(sources.list()));
         profile.set("httpConnections", mapper.valueToTree(http.connections()));
         ArrayNode recipes = profile.putArray("approvedRecipes");
