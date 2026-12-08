@@ -39,7 +39,8 @@
 
 - **现有菜单**为「构建与上游 → 上游项目」，保存或编辑 `MoviePilot（官方源码构建）`。使用官方仓库、正式 Release，验收可锁定 `v3.3.1`。在「流水线编排」选择「从源码构建」模板，构建节点引用已审批配方。 [MoviePilot 官方仓库](https://github.com/jxxghp/MoviePilot)
 - **构建配置**从空白流程配置固定源码、Python 锁定依赖和官方前端。展开「构建与测试」编辑步骤，检查服务启动及 `/login`。在独立的「生成 SPK」节点设置套件字段。保存并审批配方后，保存主画布。
-- **验收参数**采用目标 `geminilake`、DSM `7.4-90080` 和独立的套件 ID `SpkMoviePilotNativeAcceptance`。将 Python 3.14 和 FFmpeg 8 填为两条从属套件。使用官方前端的 Node.js 服务时，再添加 `Node.js_v22`。启停脚本按 DSM 上从属套件的实际路径调用这些程序，包内交付 MoviePilot 应用及其锁定依赖。保存前从 INFO 预览核对每一条依赖，打包后另做登录页和运行时验证。生产同 ID 升级需单独验证 `MoviePilot` 的旧包数据和恢复方案。
+- **验收参数**采用目标 `geminilake`、DSM `7.4-90080` 和独立套件 ID `SpkMoviePilotExternalRuntime`。在「生成 SPK」分别添加 `python314>=3.14.5-4`、`ffmpeg8>=8.1.2-3` 和 `Node.js_v22`。包内交付 MoviePilot 应用及其锁定依赖，启停脚本调用 DSM 上的 Python、FFmpeg 和 Node.js。保存前从 INFO 预览核对三条依赖，打包后验证后端 `/health/ready` 和官方前端 `/login`。 [SynoCommunity Python 套件文档](https://docs.synocommunity.com/developer-guide/package-types/python/) · [Synology Node.js v22 的 DSM 路径](https://github.com/homebridge/homebridge/wiki/Install-Homebridge-on-Synology-DSM#configuration-reference)
+- **依赖和构建分开配置**。在「环境依赖」节点登记三份输入，分别是从当前提交的 `uv.lock` 准备的 CPython 3.14 依赖、源码声明版本对应的官方前端 `dist.zip`、固定版本的官方 uv。构建步骤读取各自的归档，组装应用后把 `release` 目录作为应用归档交给「生成 SPK」。隔离容器用 `tar --no-same-owner` 解包 uv，由 uv 导出 `runtime-standard` 的完整锁定清单。随后用 pip 从依赖归档顺序安装，设置 `--no-index --no-deps` 以保留锁文件指定的依赖和替代包，例如 `crcmod-plus`。
 
 ### 2. 矿神 GitHub Release 成品
 
@@ -66,9 +67,9 @@
 
 | 入口 | 目标配置样例 |
 | --- | --- |
-| HTTPS 直链 | 填写 `https://downloads.example.com/app/app-geminilake.spk`，绑定预期包 ID、架构及摘要清单；或用版本字段替换 URL 中的版本占位符。 |
-| GitLab／Gitea／JSON API | 在连接中选择平台凭证，配置版本字段和 `assets` 项中的名称、下载地址及摘要字段，限定正式版和架构，先预览一条唯一命中的记录。 |
-| 对象存储／外部 CI | 填写文件清单或版本化对象地址，由手动、定时或 Webhook 触发。Webhook 事件携带版本和制品引用；下载仍使用项目已配置的连接，并验证文件摘要。 |
+| HTTPS 直链 | 在「资源来源」填写 `https://downloads.example.com/app/app-geminilake.spk` 和可选的预期 SHA-256。在「校验套件」检查包标识和适用 DSM。 |
+| GitLab／Gitea／JSON API | 使用已知的 HTTPS 附件地址，或用「HTTP 请求」调用部署时登记的连接，通过脚本或子流水线提取唯一附件。将地址和摘要绑定到「资源来源」的 HTTPS 输入。 |
+| 对象存储／外部 CI | 将版本化 HTTPS 对象地址填入「资源来源」，由手动、定时或 Webhook 触发。对于需要签名的链接，由上游生成可下载地址，并在流水线校验摘要。 |
 | 源码归档／预编译产物 | 配置归档地址和摘要。源码归档绑定构建节点的源码输入；预编译目录绑定生成 SPK 的应用产物输入，并核验架构及运行依赖。 |
 
 对于没有 Git 仓库的源码归档或预编译包，使用独立流水线的构建模板。构建步骤选择固定的依赖归档或把远程归档节点输出绑定到步骤输入。脚本从 `/dependency-cache` 读取归档中的内容，输出应用产物目录。平台 Worker 从空白工作区开始，因此构建步骤无需引用占位 Git 仓库。对于需转换服务入口、运行库或配置目录的产物，把这些适配作为配方步骤显式保存。
