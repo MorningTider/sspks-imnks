@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatDateTime } from "../utils/dateTime";
+import PlatformDateTime from "./PlatformDateTime.vue";
 import { onMounted, ref, useTemplateRef } from "vue";
 import {
     fetchBuildDependencyArchive,
@@ -196,7 +196,9 @@ onMounted(refresh);
                             <code>{{ archive.sha256 }}</code>
                         </td>
                         <td>{{ size.format(archive.size / 1024) }} KiB</td>
-                        <td>{{ formatDateTime(archive.importedAt) }}</td>
+                        <td>
+                            <PlatformDateTime :value="archive.importedAt" />
+                        </td>
                         <td>
                             <button
                                 type="button"

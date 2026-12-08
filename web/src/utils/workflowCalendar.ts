@@ -1,5 +1,5 @@
 import type { WorkflowCalendar } from "../api/upstreamWorkflow";
-import { formatScheduleTime, platformTimeZone } from "./dateTime";
+import { platformTimeZone } from "./dateTime";
 
 export const calendarWeekdays = ["一", "二", "三", "四", "五", "六", "日"];
 
@@ -46,8 +46,4 @@ export function calendarLabel(
                 ? `每月最后一天 ${time}`
                 : `每月 ${rule.monthDay ?? 1} 日 ${time}`;
     }
-}
-
-export function calendarDate(value: number, zone?: string | null) {
-    return formatScheduleTime(value, zone ?? platformTimeZone);
 }

@@ -364,6 +364,12 @@ td small {
     box-shadow: 0 4px 18px #163e4110;
 }
 
+.admin-shell time {
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
 .admin-shell button,
 .admin-shell .button-link {
     display: inline-flex;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatDateTime } from "../utils/dateTime";
+import PlatformDateTime from "./PlatformDateTime.vue";
 import { onMounted, ref } from "vue";
 import { getAccountAudit, type AccountAuditEvent } from "../api/adminAccount";
 
@@ -55,7 +55,7 @@ onMounted(loadAudit);
             </thead>
             <tbody>
                 <tr v-for="event in events" :key="event.id">
-                    <td>{{ formatDateTime(event.occurredAt) }}</td>
+                    <td><PlatformDateTime :value="event.occurredAt" /></td>
                     <td>{{ event.username ?? "未知账号" }}</td>
                     <td>{{ actionLabels[event.action] ?? event.action }}</td>
                 </tr>

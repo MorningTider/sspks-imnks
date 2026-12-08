@@ -1,24 +1,59 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from "vue";
 import { listAdminPackageIds } from "../api/adminPackages";
+import {
+    fetchSavedExternalCatalog,
+    listExternalSourceConfigurations,
+    readExternalCatalogSnapshot,
+} from "../api/externalSources";
 
 const info = defineModel<string>({ required: true });
 const props = defineProps<{ compact?: boolean; versionFromTag?: boolean }>();
 const dependencyListId = useId();
-const packageIds = ref<string[]>([]);
-let loadingPackageIds = false;
+const localPackageIds = ref<string[]>([]);
+const externalPackageIds = ref(new Map<string, string[]>());
+const loadingPackageIds = ref(false);
+const suggestionsPartial = ref(false);
 let packageIdsLoaded = false;
 
 async function loadDependencySuggestions() {
-    if (loadingPackageIds || packageIdsLoaded) return;
-    loadingPackageIds = true;
+    if (loadingPackageIds.value || packageIdsLoaded) return;
+    loadingPackageIds.value = true;
+    suggestionsPartial.value = false;
     try {
-        packageIds.value = (await listAdminPackageIds()) ?? [];
-        packageIdsLoaded = true;
-    } catch {
-        // 联想不可用时，继续接受手动输入。
+        const [local, configurations] = await Promise.allSettled([
+            listAdminPackageIds().then((ids) => {
+                localPackageIds.value = ids ?? [];
+            }),
+            listExternalSourceConfigurations(),
+        ]);
+        if (configurations.status === "fulfilled") {
+            const results = await Promise.allSettled(
+                (configurations.value ?? []).map(async (source) => {
+                    const snapshot = await fetchSavedExternalCatalog(source.id);
+                    const { items } =
+                        await readExternalCatalogSnapshot(snapshot);
+                    for (const { packageId } of items) {
+                        const names =
+                            externalPackageIds.value.get(packageId) ?? [];
+                        if (!names.includes(source.name)) {
+                            externalPackageIds.value.set(packageId, [
+                                ...names,
+                                source.name,
+                            ]);
+                        }
+                    }
+                }),
+            );
+            suggestionsPartial.value = results.some(
+                (result) => result.status === "rejected",
+            );
+        }
+        suggestionsPartial.value ||=
+            local.status === "rejected" || configurations.status === "rejected";
+        packageIdsLoaded = !suggestionsPartial.value;
     } finally {
-        loadingPackageIds = false;
+        loadingPackageIds.value = false;
     }
 }
 
@@ -52,6 +87,15 @@ function field(key: string) {
 
 const description = field("description");
 const packageId = field("package");
+const packageSuggestions = computed(() => {
+    const labels = new Map(localPackageIds.value.map((id) => [id, "已入库"]));
+    for (const [id, sources] of externalPackageIds.value) {
+        const locations = [...(labels.has(id) ? ["已入库"] : []), ...sources];
+        labels.set(id, locations.join(" · "));
+    }
+    labels.delete(packageId.value);
+    return [...labels].sort(([left], [right]) => left.localeCompare(right));
+});
 const displayName = field("displayname");
 const version = field("version");
 const arch = field("arch");
@@ -153,13 +197,18 @@ function removeDependency(key: number) {
                 </button>
             </div>
             <small v-if="!dependencyRows.length">未配置从属套件</small>
+            <small v-if="loadingPackageIds" role="status"
+                >正在读取套件联想…</small
+            >
+            <small v-else-if="suggestionsPartial" role="status"
+                >部分套件来源暂不可用，可直接输入 ID。</small
+            >
             <datalist :id="dependencyListId">
                 <option
-                    v-for="id in packageIds.filter(
-                        (item) => item !== packageId,
-                    )"
+                    v-for="[id, label] in packageSuggestions"
                     :key="id"
                     :value="id"
+                    :label="label"
                 />
             </datalist>
             <div

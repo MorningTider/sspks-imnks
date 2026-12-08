@@ -1,8 +1,8 @@
 <script setup lang="ts">
+import PlatformDateTime from "./PlatformDateTime.vue";
 import { computed, ref } from "vue";
 import type { WorkflowCalendar } from "../api/upstreamWorkflow";
 import {
-    calendarDate,
     calendarLabel,
     calendarWeekdays,
     defaultCalendar,
@@ -289,7 +289,7 @@ function usePlatform() {
         <div class="calendar-preview" aria-live="polite">
             <strong>{{ calendarLabel(rule) }}</strong>
             <small v-if="rule.nextCheckAt">
-                下次 · {{ calendarDate(rule.nextCheckAt, rule.zone) }}
+                下次 · <PlatformDateTime :value="rule.nextCheckAt" />
             </small>
         </div>
         <button

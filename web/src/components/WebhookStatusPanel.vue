@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatDateTime } from "../utils/dateTime";
+import PlatformDateTime from "./PlatformDateTime.vue";
 import { ref } from "vue";
 import {
     getWebhookStatus,
@@ -209,9 +209,10 @@ async function refresh(loadChannels = false) {
                             >
                                 <td>
                                     {{ categories[delivery.category] }}
-                                    <small>{{
-                                        formatDateTime(delivery.occurredAt)
-                                    }}</small>
+                                    <small
+                                        ><PlatformDateTime
+                                            :value="delivery.occurredAt"
+                                    /></small>
                                 </td>
                                 <td>{{ states[delivery.state] }}</td>
                                 <td>{{ delivery.attempts }}</td>
@@ -223,13 +224,9 @@ async function refresh(loadChannels = false) {
                                     }}
                                 </td>
                                 <td>
-                                    {{
-                                        delivery.nextAttempt
-                                            ? formatDateTime(
-                                                  delivery.nextAttempt,
-                                              )
-                                            : "—"
-                                    }}
+                                    <PlatformDateTime
+                                        :value="delivery.nextAttempt"
+                                    />
                                 </td>
                             </tr>
                         </tbody>

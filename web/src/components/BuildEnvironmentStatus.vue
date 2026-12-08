@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatDateTime } from "../utils/dateTime";
+import PlatformDateTime from "./PlatformDateTime.vue";
 import { onMounted, onUnmounted, ref } from "vue";
 import {
     getBuildEnvironment,
@@ -86,7 +86,7 @@ onUnmounted(() => window.clearInterval(timer));
             </span>
             <span v-if="environment.checkedAt" class="muted">
                 {{ environment.stale ? "上次预检" : "最近预检" }}
-                {{ formatDateTime(environment.checkedAt) }}
+                <PlatformDateTime :value="environment.checkedAt" />
             </span>
         </template>
         <span v-else class="muted">平台启动后尚未收到预检报告</span>

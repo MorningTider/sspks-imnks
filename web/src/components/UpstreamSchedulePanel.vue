@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import PlatformDateTime from "./PlatformDateTime.vue";
 import { onMounted, ref } from "vue";
 import { request } from "../api/request";
 import { readWorkflow } from "../api/upstreamWorkflow";
 import { listBuildProjects } from "../api/buildTasks";
-import { calendarDate, calendarLabel } from "../utils/workflowCalendar";
+import { calendarLabel } from "../utils/workflowCalendar";
 
 defineProps<{ initialProjectId?: string }>();
 const emit = defineEmits<{
@@ -176,18 +177,10 @@ onMounted(refresh);
                         </td>
                         <td>{{ row.status }}</td>
                         <td>
-                            {{
-                                row.last
-                                    ? calendarDate(row.last, row.zone)
-                                    : "—"
-                            }}
+                            <PlatformDateTime :value="row.last" />
                         </td>
                         <td>
-                            {{
-                                row.next
-                                    ? calendarDate(row.next, row.zone)
-                                    : "—"
-                            }}
+                            <PlatformDateTime :value="row.next" />
                         </td>
                         <td>
                             <button

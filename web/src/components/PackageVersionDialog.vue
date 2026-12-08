@@ -1,4 +1,5 @@
 <script setup>
+import PlatformDateTime from "./PlatformDateTime.vue";
 import { computed, onMounted, ref } from "vue";
 import { formatDateTime } from "../utils/dateTime";
 import {
@@ -458,7 +459,7 @@ function approveHistory() {
                 </p>
                 <p v-if="acceptance" role="status">
                     当前供源 {{ acceptance.version }} ·
-                    {{ formatDateTime(acceptance.expiresAt) }} 到期
+                    <PlatformDateTime :value="acceptance.expiresAt" /> 到期
                 </p>
                 <label v-if="acceptanceAddress">
                     验收地址仅在生成时显示，请复制到套件中心。
@@ -721,7 +722,7 @@ function approveHistory() {
                         </p>
                         <p>
                             首次导入
-                            {{ formatDateTime(source.importedAt) }}
+                            <PlatformDateTime :value="source.importedAt" />
                         </p>
                         <p class="source-value">
                             MD5 <code>{{ source.md5 }}</code>

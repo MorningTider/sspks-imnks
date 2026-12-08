@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import {
     fetchExternalCatalog,
     importExternalPackage,
@@ -15,6 +15,7 @@ import {
     type CatalogTarget,
     type CatalogMatch,
     previewExternalCatalog,
+    readExternalCatalogSnapshot,
     type ExternalPackage,
     type ExternalSourceConfiguration,
 } from "../api/externalSources";
@@ -68,36 +69,84 @@ const busy = ref(false);
 const error = ref("");
 const loadingMatrix = ref(false);
 const filter = ref("");
-const visiblePackages = computed(() => {
-    const query = filter.value.trim().toLowerCase();
-    return (items.value ?? [])
-        .map((item, index) => ({ item, index }))
-        .filter(
-            ({ item }) =>
-                !query ||
-                [item.packageId, item.displayName, item.version].some((value) =>
-                    value.toLowerCase().includes(query),
-                ),
-        );
-});
+const page = ref(1);
+const pageSize = 20;
+const catalogHeading = ref<HTMLElement>();
+const packageDetail = ref<ExternalPackage>();
+const detailOpen = ref(false);
 const matrixTargets = ref<CatalogTarget[]>([]);
 const matrixMatches = ref<CatalogMatch[]>();
 const matrixError = ref("");
 const matrixNotice = ref("");
-
-const matrixSelection = ref<number>();
 const matrixTargetIndex = ref(0);
 const matrixRedistribution = ref(false);
 const matrixDownloadToken = ref(false);
 const selectedMatch = computed(() =>
-    matrixSelection.value === undefined
+    selectedIndex.value === undefined
         ? undefined
-        : matrixMatches.value?.[matrixSelection.value],
+        : matrixMatches.value?.[selectedIndex.value],
 );
-
-watch(matrixMatches, () => {
-    matrixSelection.value = undefined;
+const visiblePackages = computed(() => {
+    const rows: {
+        item: ExternalPackage;
+        index: number;
+        match?: CatalogMatch;
+    }[] = matrixMatches.value
+        ? matrixMatches.value.map((match, index) => ({
+              item: match.entry,
+              index,
+              match,
+          }))
+        : (items.value ?? []).map((item, index) => ({ item, index }));
+    const query = filter.value.trim().toLowerCase();
+    return rows.filter(({ item, match }) =>
+        [
+            item.packageId,
+            item.displayName,
+            item.version,
+            match?.arch ?? "",
+        ].some((value) => value.toLowerCase().includes(query)),
+    );
 });
+const pageCount = computed(() =>
+    Math.max(1, Math.ceil(visiblePackages.value.length / pageSize)),
+);
+const pageRows = computed(() =>
+    visiblePackages.value.slice(
+        (page.value - 1) * pageSize,
+        page.value * pageSize,
+    ),
+);
+watch([items, matrixMatches, filter], () => {
+    page.value = 1;
+    selectedIndex.value = undefined;
+});
+watch(page, () => {
+    selectedIndex.value = undefined;
+});
+
+function showPackageDetail(item: ExternalPackage) {
+    packageDetail.value = item;
+    detailOpen.value = true;
+}
+
+function moveCatalogPage(amount: number) {
+    page.value = Math.min(pageCount.value, Math.max(1, page.value + amount));
+    catalogHeading.value?.scrollIntoView({ block: "nearest" });
+}
+
+function showDefaultCatalog() {
+    matrixMatches.value = undefined;
+    filter.value = "";
+}
+
+function displaySize(bytes: number | null) {
+    if (bytes === null) return "未声明";
+    return bytes < 1024 * 1024
+        ? (bytes / 1024).toFixed(1) + " KiB"
+        : (bytes / (1024 * 1024)).toFixed(1) + " MiB";
+}
+
 watch(selectedMatch, () => {
     matrixTargetIndex.value = 0;
     matrixRedistribution.value = false;
@@ -222,6 +271,10 @@ async function submitMatrix(save: boolean) {
             matrixMatches.value =
                 (await queryExternalCatalogMatrix(id, matrixTargets.value)) ??
                 [];
+            filter.value = "";
+            void nextTick(() =>
+                catalogHeading.value?.scrollIntoView({ block: "nearest" }),
+            );
         }
     } catch (failure) {
         matrixError.value =
@@ -342,6 +395,7 @@ function selectFile(event: Event) {
 
 function resetPreview() {
     previewConfiguration.value = "";
+    showDefaultCatalog();
     useDownloadToken.value = false;
     items.value = null;
     filter.value = "";
@@ -361,15 +415,9 @@ async function fetchCatalog() {
         const snapshot = saved
             ? await fetchSavedExternalCatalog(saved.id)
             : await fetchExternalCatalog(sourceUrl.value, firmware.value);
-        if (!snapshot) throw new Error("远程套件目录为空。");
-        const bytes = Uint8Array.from(atob(snapshot), (character) =>
-            character.charCodeAt(0),
-        );
-        const catalog = new File([bytes], "remote-catalog.json", {
-            type: "application/json",
-        });
-        items.value = (await previewExternalCatalog(catalog)) ?? [];
-        file.value = catalog;
+        const catalog = await readExternalCatalogSnapshot(snapshot);
+        items.value = catalog.items;
+        file.value = catalog.file;
         previewConfiguration.value = saved?.id ?? "";
     } catch (failure) {
         error.value =
@@ -488,7 +536,7 @@ async function importPackage(remote: boolean) {
                         <th scope="row">
                             <button
                                 type="button"
-                                class="source-name"
+                                class="secondary source-name"
                                 :disabled="busy || loadingMatrix || importing"
                                 @click="openSourceCatalog(source)"
                             >
@@ -660,109 +708,6 @@ async function importPackage(remote: boolean) {
     <p v-if="error" class="error" role="alert">
         {{ error }}
     </p>
-    <section v-if="items" class="card">
-        <div class="section-head">
-            <h2>{{ view === "upload" ? "预览结果" : "SPK 套件" }}</h2>
-            <span>{{ items.length }} 个条目</span>
-        </div>
-        <label v-if="items.length" class="catalog-picker source-search">
-            搜索套件
-            <input
-                type="search"
-                v-model="filter"
-                placeholder="名称、套件 ID 或版本"
-                @input="selectedIndex = undefined"
-            />
-        </label>
-        <p v-if="!items.length">目录没有套件。</p>
-        <p v-else-if="!visiblePackages.length">没有匹配的套件。</p>
-        <div v-else class="catalog-table">
-            <table>
-                <thead>
-                    <tr>
-                        <th>选择</th>
-                        <th>套件</th>
-                        <th>版本</th>
-                        <th>大小（字节）</th>
-                        <th>MD5</th>
-                        <th>下载地址</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr v-for="{ item, index } in visiblePackages" :key="index">
-                        <td>
-                            <input
-                                v-model="selectedIndex"
-                                type="radio"
-                                name="external-package"
-                                :value="index"
-                                :aria-label="`选择 ${item.displayName} ${item.version}`"
-                                :disabled="!item.md5 || importing"
-                            />
-                        </td>
-                        <td>
-                            <strong>{{ item.displayName }}</strong><small>{{
-                                item.packageId
-                            }}</small>
-                        </td>
-                        <td>{{ item.version }}</td>
-                        <td>{{ item.size?.toLocaleString() ?? "未声明" }}</td>
-                        <td>
-                            <code>{{ item.md5 ?? "未声明" }}</code>
-                        </td>
-                        <td class="catalog-url">{{ item.downloadUrl }}</td>
-                    </tr>
-                </tbody>
-            </table>
-        </div>
-        <form
-            v-if="selectedIndex !== undefined"
-            @submit.prevent="importPackage(false)"
-        >
-            <label class="catalog-picker">
-                本地 SPK 文件
-                <input
-                    type="file"
-                    accept=".spk"
-                    required
-                    :disabled="importing"
-                    @change="selectPackageFile"
-                />
-            </label>
-            <button type="submit" :disabled="!packageFile || importing">
-                {{ importing ? "正在核对并导入…" : "导入安装包" }}
-            </button>
-        </form>
-        <form
-            v-if="selectedIndex !== undefined"
-            @submit.prevent="importPackage(true)"
-        >
-            <label>
-                <input
-                    v-model="redistributionConfirmed"
-                    type="checkbox"
-                    required
-                    :disabled="importing"
-                />
-                我确认拥有此套件的再分发权限
-            </label>
-            <label v-if="previewConfiguration" class="download-credential">
-                <input
-                    v-model="useDownloadToken"
-                    type="checkbox"
-                    :disabled="importing"
-                />
-                为同源文件下载使用套件源令牌
-            </label>
-            <button
-                type="submit"
-                :disabled="importing || !redistributionConfirmed"
-            >
-                下载并导入草稿
-            </button>
-        </form>
-        <p v-if="notice" role="status">{{ notice }}</p>
-    </section>
     <details v-if="activeSource" class="card">
         <summary>DSM 目标矩阵</summary>
         <p v-if="loadingMatrix" role="status">正在读取目标矩阵…</p>
@@ -841,48 +786,88 @@ async function importPackage(remote: boolean) {
                 </button>
             </div>
         </form>
-        <p v-if="matrixNotice" role="status">{{ matrixNotice }}</p>
-        <p v-if="matrixError" class="error" role="alert">{{ matrixError }}</p>
-        <p v-if="matrixMatches" role="status">
-            {{ matrixMatches.length }} 个套件变体
+        <p v-if="matrixNotice && !matrixMatches" role="status">
+            {{ matrixNotice }}
         </p>
-        <div v-if="matrixMatches?.length" class="catalog-table">
+        <p v-if="matrixError && !matrixMatches" class="error" role="alert">
+            {{ matrixError }}
+        </p>
+    </details>
+    <section v-if="items || matrixMatches" class="card" :aria-busy="busy">
+        <div ref="catalogHeading" class="section-head">
+            <div>
+                <h2>
+                    {{
+                        matrixMatches
+                            ? "合并目录"
+                            : view === "upload"
+                              ? "预览结果"
+                              : "SPK 套件"
+                    }}
+                </h2>
+                <small
+                    >{{ visiblePackages.length }}
+                    {{ matrixMatches ? "个套件变体" : "个套件" }}</small
+                >
+            </div>
+            <button
+                v-if="matrixMatches"
+                type="button"
+                class="secondary"
+                :disabled="busy || importing"
+                @click="showDefaultCatalog"
+            >
+                返回默认目录
+            </button>
+        </div>
+        <label
+            v-if="items?.length || matrixMatches?.length"
+            class="catalog-picker source-search"
+        >
+            搜索套件
+            <input
+                type="search"
+                v-model="filter"
+                :disabled="busy || importing"
+                placeholder="名称、套件 ID 或版本"
+            />
+        </label>
+        <p v-if="!visiblePackages.length">
+            {{ filter.trim() ? "没有匹配的套件。" : "目录没有套件。" }}
+        </p>
+        <div v-else class="catalog-table">
             <table>
                 <thead>
                     <tr>
-                        <th>选择</th>
-                        <th>套件</th>
-                        <th>版本</th>
-                        <th>架构</th>
-                        <th>MD5</th>
-                        <th>匹配目标</th>
+                        <th scope="col">选择</th>
+                        <th scope="col">套件</th>
+                        <th scope="col">版本</th>
+                        <th scope="col">大小</th>
+                        <th v-if="matrixMatches" scope="col">架构 / 目标</th>
+                        <th scope="col">操作</th>
                     </tr>
                 </thead>
                 <tbody>
-                    <tr v-for="(match, index) in matrixMatches" :key="index">
+                    <tr v-for="{ item, index, match } in pageRows" :key="index">
                         <td>
                             <input
+                                v-model="selectedIndex"
                                 type="radio"
-                                name="matrix-package"
-                                v-model="matrixSelection"
+                                name="external-package"
                                 :value="index"
-                                :aria-label="`选择 ${match.entry.displayName} ${match.entry.version} ${match.arch}`"
-                                :disabled="
-                                    !match.entry.md5 ||
-                                    busy ||
-                                    loadingMatrix ||
-                                    importing
-                                "
+                                :aria-label="`选择 ${item.displayName} ${item.version}${match ? ' ' + match.arch : ''}`"
+                                :disabled="!item.md5 || busy || importing"
                             />
                         </td>
-                        <td>{{ match.entry.displayName }}</td>
-                        <td>{{ match.entry.version }}</td>
-                        <td>{{ match.arch }}</td>
                         <td>
-                            <code>{{ match.entry.md5 ?? "未声明" }}</code>
+                            <strong>{{ item.displayName }}</strong>
+                            <small>{{ item.packageId }}</small>
                         </td>
-                        <td>
-                            {{
+                        <td>{{ item.version }}</td>
+                        <td>{{ displaySize(item.size) }}</td>
+                        <td v-if="match">
+                            {{ match.arch }}
+                            <small>{{
                                 match.targets
                                     .map(
                                         (target) =>
@@ -891,12 +876,95 @@ async function importPackage(remote: boolean) {
                                             target.firmware,
                                     )
                                     .join("、")
-                            }}
+                            }}</small>
+                        </td>
+                        <td>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :aria-label="`查看 ${item.displayName} 的详情`"
+                                @click="showPackageDetail(item)"
+                            >
+                                详情
+                            </button>
                         </td>
                     </tr>
                 </tbody>
             </table>
         </div>
+        <nav
+            v-if="pageCount > 1"
+            class="catalog-pagination row-actions"
+            aria-label="套件分页"
+        >
+            <button
+                type="button"
+                class="secondary"
+                :disabled="page <= 1 || importing || busy"
+                @click="moveCatalogPage(-1)"
+            >
+                上一页
+            </button>
+            <span role="status"
+                >第 {{ page }} / {{ pageCount }} 页 · 每页
+                {{ pageSize }} 条</span
+            >
+            <button
+                type="button"
+                class="secondary"
+                :disabled="page >= pageCount || importing || busy"
+                @click="moveCatalogPage(1)"
+            >
+                下一页
+            </button>
+        </nav>
+        <form
+            v-if="selectedIndex !== undefined && !matrixMatches"
+            @submit.prevent="importPackage(false)"
+        >
+            <label class="catalog-picker">
+                本地 SPK 文件
+                <input
+                    type="file"
+                    accept=".spk"
+                    required
+                    :disabled="importing"
+                    @change="selectPackageFile"
+                />
+            </label>
+            <button type="submit" :disabled="!packageFile || importing">
+                {{ importing ? "正在核对并导入…" : "导入安装包" }}
+            </button>
+        </form>
+        <form
+            v-if="selectedIndex !== undefined && !matrixMatches"
+            @submit.prevent="importPackage(true)"
+        >
+            <label>
+                <input
+                    v-model="redistributionConfirmed"
+                    type="checkbox"
+                    required
+                    :disabled="importing"
+                />
+                我确认拥有此套件的再分发权限
+            </label>
+            <label v-if="previewConfiguration" class="download-credential">
+                <input
+                    v-model="useDownloadToken"
+                    type="checkbox"
+                    :disabled="importing"
+                />
+                为同源文件下载使用套件源令牌
+            </label>
+            <button
+                type="submit"
+                :disabled="importing || !redistributionConfirmed"
+            >
+                下载并导入草稿
+            </button>
+        </form>
+        <p v-if="notice" role="status">{{ notice }}</p>
         <form
             v-if="selectedMatch"
             class="matrix-import"
@@ -941,18 +1009,46 @@ async function importPackage(remote: boolean) {
                 {{ importing ? "正在下载并校验…" : "下载并导入草稿" }}
             </button>
         </form>
-    </details>
+        <p v-if="matrixMatches && matrixError" class="error" role="alert">
+            {{ matrixError }}
+        </p>
+        <p v-if="matrixMatches && matrixNotice" role="status">
+            {{ matrixNotice }}
+        </p>
+    </section>
+    <AdminFormDialog
+        v-model="detailOpen"
+        :title="(packageDetail?.displayName ?? '') + ' · 套件详情'"
+    >
+        <dl v-if="packageDetail" class="package-details">
+            <dt>套件 ID</dt>
+            <dd>{{ packageDetail.packageId }}</dd>
+            <dt>版本</dt>
+            <dd>{{ packageDetail.version }}</dd>
+            <dt>大小</dt>
+            <dd>
+                {{ packageDetail.size?.toLocaleString() ?? "未声明"
+                }}{{ packageDetail.size === null ? "" : " 字节" }}
+            </dd>
+            <dt>MD5</dt>
+            <dd>
+                <code>{{ packageDetail.md5 ?? "未声明" }}</code>
+            </dd>
+            <dt>下载地址</dt>
+            <dd>{{ packageDetail.downloadUrl }}</dd>
+        </dl>
+    </AdminFormDialog>
 </template>
 
 <style scoped>
-.source-name {
+.source-name.secondary {
     padding: 0;
     border: 0;
     background: transparent;
     color: var(--admin-accent);
     text-align: left;
 }
-.source-name:hover {
+.source-name.secondary:hover {
     background: transparent;
     text-decoration: underline;
 }
@@ -1007,8 +1103,23 @@ async function importPackage(remote: boolean) {
 .catalog-table {
     overflow-x: auto;
 }
-.catalog-url {
-    min-width: 14rem;
+.catalog-table th {
+    white-space: nowrap;
+}
+.catalog-table td small {
+    display: block;
+}
+.catalog-pagination {
+    margin-top: 12px;
+    align-items: center;
+}
+.package-details {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 8px 16px;
+}
+.package-details dd {
+    margin: 0;
     overflow-wrap: anywhere;
 }
 </style>

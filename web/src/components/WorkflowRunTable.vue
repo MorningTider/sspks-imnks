@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatDateTime } from "../utils/dateTime";
+import PlatformDateTime from "./PlatformDateTime.vue";
 import type { WorkflowRun } from "../api/upstreamWorkflow";
 
 defineProps<{
@@ -29,7 +29,7 @@ const emit = defineEmits<{
             <tbody>
                 <tr v-for="run in runs" :key="run.id">
                     <th scope="row">{{ run.entryName || run.ref }}</th>
-                    <td>{{ formatDateTime(run.createdAt) }}</td>
+                    <td><PlatformDateTime :value="run.createdAt" /></td>
                     <td>
                         {{ labels[run.state] }}
                         <small v-if="run.state === 'FAILED'">

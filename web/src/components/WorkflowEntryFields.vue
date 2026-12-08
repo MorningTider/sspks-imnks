@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import PlatformDateTime from "./PlatformDateTime.vue";
 import { computed } from "vue";
 import WorkflowCalendarPicker from "./WorkflowCalendarPicker.vue";
-import { calendarDate, defaultCalendar } from "../utils/workflowCalendar";
+import { defaultCalendar } from "../utils/workflowCalendar";
 import type { WorkflowEntry } from "../api/upstreamWorkflow";
 
 const entry = defineModel<WorkflowEntry>({ required: true });
@@ -96,18 +97,13 @@ function changeCalendar(calendar?: WorkflowEntry["calendar"]) {
                 <template v-if="entry.lastCheckedAt">
                     <dt>上次检查</dt>
                     <dd>
-                        {{
-                            calendarDate(
-                                entry.lastCheckedAt,
-                                entry.calendar?.zone,
-                            )
-                        }}
+                        <PlatformDateTime :value="entry.lastCheckedAt" />
                     </dd>
                 </template>
                 <template v-if="entry.enabled && entry.nextAt">
                     <dt>下次检查</dt>
                     <dd>
-                        {{ calendarDate(entry.nextAt, entry.calendar?.zone) }}
+                        <PlatformDateTime :value="entry.nextAt" />
                     </dd>
                 </template>
             </dl>

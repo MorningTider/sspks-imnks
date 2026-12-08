@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import PlatformDateTime from "./PlatformDateTime.vue";
 import { confirmAdmin } from "../utils/adminConfirmation";
-import { formatDateTime, formatTime } from "../utils/dateTime";
+import { formatDateTime } from "../utils/dateTime";
 import { defineAsyncComponent } from "vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import BuildEnvironmentStatus from "./BuildEnvironmentStatus.vue";
@@ -1538,7 +1539,7 @@ watch(
                     </p>
                     <ul v-else-if="recipeCalls">
                         <li v-for="call in recipeCalls" :key="call.id">
-                            {{ formatDateTime(call.startedAt) }} ·
+                            <PlatformDateTime :value="call.startedAt" /> ·
                             {{ call.provider }}／{{ call.model }} ·
                             {{ call.commitSha.slice(0, 8) }} ·
                             {{
@@ -2423,7 +2424,7 @@ watch(
                                 "
                             >
                                 最近心跳
-                                {{ formatTime(task.heartbeatAt) }}
+                                <PlatformDateTime :value="task.heartbeatAt" />
                             </small>
                             <small
                                 v-if="
@@ -2608,7 +2609,7 @@ watch(
                 :open="index === 0"
             >
                 <summary>
-                    {{ formatDateTime(attempt[0].finishedAt) }}
+                    <PlatformDateTime :value="attempt[0].finishedAt" />
                 </summary>
                 <p>
                     项目测试 · {{ projectTestResult(attempt) }} ／ SPK 静态校验
@@ -2763,7 +2764,7 @@ watch(
                 <h4>AI 修复历史</h4>
                 <details v-for="record in repairHistory" :key="record.id">
                     <summary>
-                        {{ formatDateTime(record.startedAt) }} ·
+                        <PlatformDateTime :value="record.startedAt" /> ·
                         {{ repairStatuses[record.status] }}
                     </summary>
                     <p>

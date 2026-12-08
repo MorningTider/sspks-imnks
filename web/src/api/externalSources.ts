@@ -80,6 +80,20 @@ export function fetchSavedExternalCatalog(id: string) {
     );
 }
 
+export async function readExternalCatalogSnapshot(
+    snapshot: string | null | undefined,
+) {
+    if (!snapshot) throw new Error("远程套件目录为空。");
+    const bytes = Uint8Array.from(atob(snapshot), (character) =>
+        character.charCodeAt(0),
+    );
+    const file = new File([bytes], "remote-catalog.json", {
+        type: "application/json",
+    });
+    const items = (await previewExternalCatalog(file)) ?? [];
+    return { file, items };
+}
+
 export function listExternalSourceConfigurations() {
     return request<ExternalSourceConfiguration[]>(configurationsPath);
 }

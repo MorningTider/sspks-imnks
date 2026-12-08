@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatDateTime } from "../utils/dateTime";
+import PlatformDateTime from "./PlatformDateTime.vue";
 import { onMounted, ref } from "vue";
 import {
     listExternalSourceConfigurations,
@@ -31,8 +31,8 @@ function sourceStatus(id: string) {
 function nextSync(id: string) {
     const schedule = sourceSchedules.value[id];
     return schedule?.nextCheck && schedule.intervalMinutes
-        ? formatDateTime(schedule.nextCheck)
-        : "—";
+        ? schedule.nextCheck
+        : null;
 }
 const configurations = ref<ExternalSourceConfiguration[]>([]);
 const configurationError = ref("");
@@ -249,7 +249,9 @@ onMounted(async () => {
                                     : "—"
                             }}
                         </td>
-                        <td>{{ nextSync(source.id) }}</td>
+                        <td>
+                            <PlatformDateTime :value="nextSync(source.id)" />
+                        </td>
                         <td>
                             <button
                                 type="button"
@@ -319,7 +321,7 @@ onMounted(async () => {
                 >
             </p>
             <p v-if="syncState?.checkedAt">
-                上次检查 {{ formatDateTime(syncState.checkedAt) }}
+                上次检查 <PlatformDateTime :value="syncState.checkedAt" />
             </p>
         </details>
         <details class="card">

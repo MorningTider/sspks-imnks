@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { confirmAdmin } from "../utils/adminConfirmation";
-import { formatDateTime } from "../utils/dateTime";
+import { formatDateTime, splitTimedLog } from "../utils/dateTime";
+import PlatformDateTime from "../components/PlatformDateTime.vue";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import WorkflowChildRuns from "../components/WorkflowChildRuns.vue";
 import WorkflowHttpFields from "../components/WorkflowHttpFields.vue";
@@ -627,6 +628,9 @@ const linkRunStatus = computed(() => {
 
 const selectedNodeRun = computed(() =>
     selectedRun.value?.nodes.find((node) => node.id === selectedId.value),
+);
+const nodeLogs = computed(() =>
+    (selectedNodeRun.value?.log ?? []).map(splitTimedLog),
 );
 function outputsFor(step: WorkflowStep) {
     if (
@@ -2860,13 +2864,17 @@ watch(projectId, (id, _, onCleanup) => {
                     >
                         {{ selectedNodeRun.message }}
                     </p>
-                    <details v-if="selectedNodeRun?.log?.length">
+                    <details v-if="nodeLogs.length">
                         <summary>
                             节点日志 · {{ selectedNodeRun.attempts }} 次执行
                         </summary>
-                        <ul>
-                            <li v-for="line in selectedNodeRun.log" :key="line">
-                                {{ line }}
+                        <ul class="node-log">
+                            <li v-for="(line, index) in nodeLogs" :key="index">
+                                <PlatformDateTime
+                                    v-if="line.at"
+                                    :value="line.at"
+                                />
+                                <span>{{ line.message }}</span>
                             </li>
                         </ul>
                     </details>
@@ -3952,6 +3960,18 @@ watch(projectId, (id, _, onCleanup) => {
     margin: 0;
 }
 .source-line {
+    overflow-wrap: anywhere;
+}
+.node-log {
+    list-style: none;
+    padding: 0;
+    margin: 8px 0;
+}
+.node-log li {
+    display: grid;
+    gap: 3px;
+    padding: 8px 0;
+    border-bottom: 1px solid #dbe7e8;
     overflow-wrap: anywhere;
 }
 .workflow-output {

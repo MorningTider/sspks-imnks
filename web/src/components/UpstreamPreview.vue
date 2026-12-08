@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PlatformDateTime from "./PlatformDateTime.vue";
 import { confirmAdmin } from "../utils/adminConfirmation";
 import { formatDateTime } from "../utils/dateTime";
 import { computed, onMounted, ref, watch } from "vue";
@@ -990,7 +991,7 @@ onMounted(loadCredentials);
                         : "上次检测"
                 }}
                 ·
-                {{ formatDateTime(candidate.checkedAt) }}
+                <PlatformDateTime :value="candidate.checkedAt" />
             </span>
         </p>
         <p v-if="releaseWithoutSpk">
@@ -1009,7 +1010,7 @@ onMounted(loadCredentials);
             {{ analysisError }}
             <template v-if="savedAnalysis?.errorCode">
                 · {{ savedAnalysis.errorCode }} ·
-                {{ formatDateTime(savedAnalysis.attemptedAt) }}
+                <PlatformDateTime :value="savedAnalysis.attemptedAt" />
             </template>
         </p>
         <section v-if="analysis">
@@ -1019,7 +1020,7 @@ onMounted(loadCredentials);
             </p>
             <p v-if="savedAnalysis?.analyzedAt">
                 成功分析于
-                {{ formatDateTime(savedAnalysis.analyzedAt) }}
+                <PlatformDateTime :value="savedAnalysis.analyzedAt" />
             </p>
             <p>构建文件：{{ analysis.evidence.join("、") || "未识别" }}</p>
             <ul
