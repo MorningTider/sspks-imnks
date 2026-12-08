@@ -79,7 +79,7 @@ const emit = defineEmits<{
 const failureStages: Record<string, string> = {
     claimed: "领取任务",
     "fetch-source": "拉取源码",
-    "prepare-workspace": "准备空白工作区",
+    "prepare-workspace": "准备独立工作区",
     "check-image": "检查构建镜像",
     "prepare-icon": "准备 SPK 图标",
     "render-icon": "从构建产物生成 SPK 图标",
@@ -302,6 +302,15 @@ const projects = ref<BuildProject[]>([]);
 const historyProject = ref("");
 const historyState = ref<BuildState | "">("");
 const buildHistory = ref<BuildHistory>();
+const historyProjectNames = computed(
+    () =>
+        new Map(
+            buildHistory.value?.projects.map((project) => [
+                project.id,
+                project.name,
+            ]),
+        ),
+);
 const historyStateCounts = computed(
     () =>
         new Map(
@@ -2362,7 +2371,7 @@ watch(
             <table>
                 <thead>
                     <tr>
-                        <th>仓库 / 引用</th>
+                        <th>项目 / 来源</th>
                         <th>提交</th>
                         <th>状态</th>
                         <th>入队时间</th>
@@ -2372,13 +2381,23 @@ watch(
                 <tbody>
                     <tr v-for="task in buildHistory.items" :key="task.id">
                         <td>
-                            {{ task.repository
-                            }}<small>{{ task.refName }}</small>
+                            {{
+                                historyProjectNames.get(task.projectId) ??
+                                (task.repository || "独立流水线")
+                            }}
+                            <small v-if="task.repository"
+                                >{{ task.repository }} ·
+                                {{ task.refName }}</small
+                            >
+                            <small v-else>独立工作区 · 无 Git 绑定</small>
                         </td>
                         <td>
-                            <code :title="task.commitSha">{{
-                                task.commitSha.slice(0, 12)
-                            }}</code>
+                            <code
+                                v-if="task.repository"
+                                :title="task.commitSha"
+                                >{{ task.commitSha.slice(0, 12) }}</code
+                            >
+                            <span v-else>—</span>
                             <small
                                 v-if="
                                     task.artifactVersion ?? task.packageVersion
@@ -2421,56 +2440,60 @@ watch(
                             }}</time>
                         </td>
                         <td>
-                            <button
-                                type="button"
-                                class="secondary"
-                                :disabled="traceLoading"
-                                @click="showPhases(task)"
-                            >
-                                阶段时间线
-                            </button>
-                            <button
-                                v-if="task.artifactId"
-                                class="secondary"
-                                type="button"
-                                @click="emit('openArtifact', task.artifactId)"
-                            >
-                                查看入库套件
-                            </button>
-                            <button
-                                v-if="
-                                    task.state === 'QUEUED' ||
-                                    task.state === 'RUNNING'
-                                "
-                                class="secondary"
-                                type="button"
-                                :disabled="busy"
-                                @click="cancel(task)"
-                            >
-                                取消
-                            </button>
-                            <button
-                                v-if="retryable.has(task.state)"
-                                class="secondary"
-                                type="button"
-                                :disabled="busy"
-                                @click="retry(task)"
-                            >
-                                重试
-                            </button>
-                            <button
-                                v-if="
-                                    !task.artifactId &&
-                                    (retryable.has(task.state) ||
-                                        task.state === 'SUCCEEDED')
-                                "
-                                type="button"
-                                class="secondary danger-action"
-                                :disabled="busy"
-                                @click="removeBuildTask(task)"
-                            >
-                                删除记录
-                            </button>
+                            <div class="table-actions">
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="traceLoading"
+                                    @click="showPhases(task)"
+                                >
+                                    阶段时间线
+                                </button>
+                                <button
+                                    v-if="task.artifactId"
+                                    class="secondary"
+                                    type="button"
+                                    @click="
+                                        emit('openArtifact', task.artifactId)
+                                    "
+                                >
+                                    查看入库套件
+                                </button>
+                                <button
+                                    v-if="
+                                        task.state === 'QUEUED' ||
+                                        task.state === 'RUNNING'
+                                    "
+                                    class="secondary"
+                                    type="button"
+                                    :disabled="busy"
+                                    @click="cancel(task)"
+                                >
+                                    取消
+                                </button>
+                                <button
+                                    v-if="retryable.has(task.state)"
+                                    class="secondary"
+                                    type="button"
+                                    :disabled="busy"
+                                    @click="retry(task)"
+                                >
+                                    重试
+                                </button>
+                                <button
+                                    v-if="
+                                        !task.artifactId &&
+                                        (retryable.has(task.state) ||
+                                            task.state === 'SUCCEEDED')
+                                    "
+                                    type="button"
+                                    class="secondary danger-action"
+                                    :disabled="busy"
+                                    @click="removeBuildTask(task)"
+                                >
+                                    删除记录
+                                </button>
+                            </div>
                         </td>
                     </tr>
                 </tbody>

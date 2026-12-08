@@ -27,13 +27,19 @@ const error = ref("");
 const busy = ref(false);
 const initialBuildTrace = ref(null);
 const initialArtifactId = ref("");
-const initialProjectId = ref("");
+const entryQuery = new URLSearchParams(window.location.search);
+const workflowLink = entryQuery.get("project") && entryQuery.get("run");
+const initialProjectId = ref(workflowLink ? entryQuery.get("project") : "");
+const initialRunId = ref(workflowLink ? entryQuery.get("run") : "");
 const initialEntryId = ref("");
 const loginNotice = ref("");
 const registrationAvailable = ref(false);
 const showRegistration = ref(false);
-const section = ref("packages");
-const workflowWorkspace = computed(() => section.value === "workflow");
+const section = ref(workflowLink ? "workflow" : "packages");
+const workflowEditor = ref(false);
+const workflowWorkspace = computed(
+    () => section.value === "workflow" && workflowEditor.value,
+);
 const menuGroups = [
     {
         title: "套件发布",
@@ -87,7 +93,9 @@ function showSection(id) {
     initialBuildTrace.value = null;
     initialArtifactId.value = "";
     initialProjectId.value = "";
+    initialRunId.value = "";
     initialEntryId.value = "";
+    workflowEditor.value = false;
     section.value = id;
     error.value = "";
 }
@@ -114,6 +122,8 @@ function resetSessionView(notice) {
     initialArtifactId.value = "";
     initialBuildTrace.value = null;
     initialProjectId.value = "";
+    initialRunId.value = "";
+    workflowEditor.value = false;
     initialEntryId.value = "";
     error.value = "";
     loginNotice.value = notice;
@@ -314,6 +324,8 @@ onMounted(() =>
                 v-else-if="section === 'workflow'"
                 :initial-project-id="initialProjectId"
                 :initial-entry-id="initialEntryId"
+                :initial-run-id="initialRunId"
+                @editor-state="workflowEditor = $event"
                 @open-project="openProjectSection('upstream', $event)"
                 @open-build="openBuildTrace"
                 @open-artifact="openBuildArtifact"

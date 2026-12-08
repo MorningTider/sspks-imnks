@@ -11,6 +11,9 @@ import java.util.List;
  * 保存项目编排，固定版本输入，并驱动每个更新节点。
  */
 public interface UpstreamWorkflowService {
+    /** 删除已保存的编排配置与触发入口。 */
+    public void deleteConfiguration(String projectId);
+
     /**
      * 删除已结束的顶层运行及其子流水线记录。
      *

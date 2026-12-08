@@ -120,7 +120,10 @@ const contextActions = computed<ContextAction[]>(() => {
     const target = context.value;
     if (target?.edge)
         return [
-            { id: "edit-edge", title: "查看连线属性" },
+            {
+                id: "edit-edge",
+                title: props.editable ? "编辑连线属性" : "查看连线属性",
+            },
             {
                 id: "remove-edge",
                 title: "删除连线",
@@ -136,6 +139,7 @@ const contextActions = computed<ContextAction[]>(() => {
         const kind = step?.kind;
         return [
             { id: "select", title: props.editable ? "配置节点" : "查看节点" },
+            ...(props.editable ? [{ id: "connect", title: "添加连接线" }] : []),
             ...(props.editable && !props.nested
                 ? [
                       {
@@ -714,6 +718,7 @@ function startGesture(
     branch?: WorkflowBranch,
 ) {
     if (!props.editable || event.button !== 0 || !event.isPrimary) return;
+    if (mode === "move" && armed.value) return;
     const target = event.currentTarget as HTMLButtonElement;
     target.setPointerCapture(event.pointerId);
     const point = pointOnSurface(event.clientX, event.clientY);
@@ -849,6 +854,7 @@ function runContextAction(action: string) {
     } else if (target.id) {
         if (action === "duplicate") emit("duplicate", target.id);
         else if (action === "remove") emit("remove", target.id);
+        else if (action === "connect") armConnection(target.id);
         else chooseNode(target.id);
     } else if (action === "trigger") {
         emit("selectTrigger", target.trigger);
@@ -904,7 +910,13 @@ function canvasKey(event: KeyboardEvent) {
             @select="runContextAction"
             @dismiss="closeContextMenu"
         />
-        <div v-if="nested && selectedEdge && editable" class="edge-action">
+        <div v-if="armed && editable" class="edge-action">
+            <span role="status">请选择目标节点，按 Esc 取消</span>
+            <button type="button" class="secondary" @click="cancelGesture">
+                取消连线
+            </button>
+        </div>
+        <div v-else-if="nested && selectedEdge && editable" class="edge-action">
             <span role="status">{{ selectedEdge.label }}</span>
             <button
                 v-if="editable"
@@ -1115,7 +1127,7 @@ function canvasKey(event: KeyboardEvent) {
                                 class="secondary workflow-node"
                                 :data-color="labels[node.step.kind]?.color"
                                 :aria-pressed="active === node.step.id"
-                                @click="chooseNode(node.step.id)"
+                                @click="closeConnection(node.step.id)"
                                 @pointerdown="
                                     startGesture(
                                         $event,

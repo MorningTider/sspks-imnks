@@ -24,6 +24,7 @@ const props = defineProps<{
     allowsAny: boolean;
     readonly?: boolean;
     runStatus?: string;
+    endpoints: { id: string; label: string; acceptsInput: boolean }[];
 }>();
 
 const emit = defineEmits<{
@@ -33,8 +34,11 @@ const emit = defineEmits<{
         join: "ALL" | "ANY" | null,
     ];
     remove: [];
+    reconnect: [from: string, to: string];
 }>();
 
+const from = ref(props.source.id);
+const to = ref(props.target.id);
 const rule = ref<Rule>("SUCCEEDED");
 const predicate = ref<WorkflowDecision | null>(null);
 const join = ref<"ALL" | "ANY" | null>(null);
@@ -174,7 +178,49 @@ function apply() {
                 删除连线
             </button>
         </div>
+        <small v-if="!readonly">应用后，再点击「保存流水线」。</small>
     </form>
+    <details v-if="!readonly" class="link-endpoints">
+        <summary>更换起点或终点</summary>
+        <form class="link-fields" @submit.prevent="emit('reconnect', from, to)">
+            <label>
+                新起点
+                <select v-model="from">
+                    <option
+                        v-for="node in endpoints"
+                        :key="node.id"
+                        :value="node.id"
+                    >
+                        {{ node.label }}
+                    </option>
+                </select>
+            </label>
+            <label>
+                新终点
+                <select v-model="to">
+                    <option
+                        v-for="node in endpoints.filter(
+                            (node) => node.acceptsInput,
+                        )"
+                        :key="node.id"
+                        :value="node.id"
+                    >
+                        {{ node.label }}
+                    </option>
+                </select>
+            </label>
+            <small>改接后请检查流转规则和输入绑定。</small>
+            <button
+                type="submit"
+                class="secondary"
+                :disabled="
+                    from === to || (from === source.id && to === target.id)
+                "
+            >
+                应用端点
+            </button>
+        </form>
+    </details>
 </template>
 
 <style scoped>
@@ -213,6 +259,12 @@ function apply() {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+}
+.link-endpoints summary {
+    margin: 8px 0;
+    cursor: pointer;
+    color: #215957;
+    font-weight: 600;
 }
 .link-fields small {
     color: #49607a;

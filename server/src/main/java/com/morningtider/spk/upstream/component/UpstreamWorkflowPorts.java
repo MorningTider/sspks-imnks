@@ -159,6 +159,7 @@ public final class UpstreamWorkflowPorts {
                     "tag");
                 case "CATALOG" -> contract(Kind.CATALOG_SPK).inputs();
                 case "DIRECT", "ARCHIVE" -> contract(Kind.FETCH_SPK).inputs();
+                case "BINARY" -> strings("url", "sha256", "name");
                 case "SOURCE_ARCHIVE" -> contract(Kind.PREPARE_SOURCE).inputs();
                 case "UPLOAD" -> strings("artifactId");
                 default -> List.of();
@@ -215,7 +216,7 @@ public final class UpstreamWorkflowPorts {
         if (step.kind() == Kind.RESOURCE) {
             return switch (step.value()) {
                 case "GIT" -> contract(Kind.DETECT).outputs();
-                case "ARCHIVE" -> contract(Kind.FETCH_ARCHIVE).outputs();
+                case "ARCHIVE", "BINARY" -> contract(Kind.FETCH_ARCHIVE).outputs();
                 case "SOURCE_ARCHIVE" -> contract(Kind.PREPARE_SOURCE).outputs();
                 default -> contract(Kind.USE_SPK).outputs();
             };

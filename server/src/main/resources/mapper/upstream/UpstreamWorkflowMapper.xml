@@ -2,6 +2,15 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper">
+    <delete id="deleteIdleConfiguration">
+        DELETE FROM upstream_workflows
+        WHERE project_id = #{id}
+          AND NOT EXISTS (SELECT 1 FROM upstream_workflow_runs
+              WHERE project_id = #{id} AND state IN ('QUEUED', 'RUNNING', 'WAITING'))
+          AND NOT EXISTS (SELECT 1 FROM upstream_workflows w, json_tree(w.steps_json) entry
+              WHERE w.project_id != #{id} AND entry.key = 'projectId'
+                AND entry.value = #{id})
+    </delete>
     <select id="dueWorkspaceSchedules" resultType="string">
         SELECT s.project_id
         FROM upstream_schedules s

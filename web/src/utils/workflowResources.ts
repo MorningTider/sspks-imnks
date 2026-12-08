@@ -61,6 +61,11 @@ export const resourceModes = [
         inputs: strings("url", "sha256"),
     },
     {
+        value: "BINARY",
+        label: "HTTPS 二进制文件",
+        inputs: strings("url", "sha256", "name"),
+    },
+    {
         value: "SOURCE_ARCHIVE",
         label: "固定 Git 提交的源码归档",
         inputs: strings("repository", "commit"),
@@ -157,6 +162,7 @@ export function configurableOutputs(
                 record("release", "RELEASE"),
             ];
         case "ARCHIVE":
+        case "BINARY":
             return [record("archive", "ARCHIVE")];
         case "SOURCE_ARCHIVE":
             return [record("archive", "SOURCE_ARCHIVE")];

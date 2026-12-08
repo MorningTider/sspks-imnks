@@ -11,6 +11,7 @@ import WorkflowCalendarPicker from "../components/WorkflowCalendarPicker.vue";
 import { calendarLabel, defaultCalendar } from "../utils/workflowCalendar";
 import WorkflowDecisionFields from "../components/WorkflowDecisionFields.vue";
 import WorkflowGraph from "../components/WorkflowGraph.vue";
+import WorkflowRunTable from "../components/WorkflowRunTable.vue";
 import WorkflowLinkFields from "../components/WorkflowLinkFields.vue";
 import WorkflowLoopFields, {
     type LoopMode,
@@ -51,6 +52,7 @@ import {
 } from "../api/buildTasks";
 import {
     createIndependentWorkflow,
+    deleteWorkflowConfiguration,
     deleteWorkflowRun,
     deleteWorkflowNodeTemplate,
     listWorkflowNodeTemplates,
@@ -87,11 +89,13 @@ import {
 const props = defineProps<{
     initialProjectId?: string;
     initialEntryId?: string;
+    initialRunId?: string;
 }>();
 const emit = defineEmits<{
     openProject: [projectId: string];
     openArtifact: [artifactId: string];
     openBuild: [task: BuildTask];
+    editorState: [active: boolean];
 }>();
 
 const nodeTypes: Record<
@@ -506,6 +510,11 @@ const error = ref("");
 const historyError = ref("");
 const notice = ref("");
 const history = ref<WorkflowRun[]>([]);
+const listHistoryOpen = ref(false);
+const historyProject = ref<BuildProject>();
+const listHistory = ref<WorkflowRun[]>([]);
+const listHistoryLoading = ref(false);
+const listHistoryError = ref("");
 const runId = ref("");
 const selectedRun = computed(() =>
     childRun.value?.id === runId.value
@@ -1056,6 +1065,33 @@ function addNode(key: string, position?: WorkflowPosition) {
     if (!position) void nextTick(() => graph.value?.reveal(step.id));
 }
 
+function addApprovalNotification(approval: WorkflowStep) {
+    const steps = configuration.value?.steps ?? [];
+    const existing = steps.find(
+        (step) =>
+            step.kind === "NOTIFY" &&
+            step.conditions?.[approval.id] === "WAITING_APPROVAL",
+    );
+    if (existing) {
+        selectNode(existing.id);
+        void nextTick(() => graph.value?.reveal(existing.id));
+        return;
+    }
+    if (steps.length >= 24) {
+        error.value = "流水线最多包含 24 个节点。";
+        return;
+    }
+    preservePositions();
+    const notification = newNode("NOTIFY", [approval]);
+    notification.name = "待审批通知";
+    notification.conditions = { [approval.id]: "WAITING_APPROVAL" };
+    notification.position = graph.value?.suggestedPosition();
+    steps.push(notification);
+    selectNode(notification.id);
+    void nextTick(() => graph.value?.reveal(notification.id));
+    notice.value = "请选择通知渠道和接收人，再保存流水线。";
+}
+
 function dropNode(key: string, clientX: number, clientY: number) {
     const position = graph.value?.dropPosition(clientX, clientY);
     if (position) addNode(key, position);
@@ -1377,6 +1413,57 @@ function disconnectNodes(from: string, to: string) {
     clearInvalidInputs(steps);
 }
 
+function reconnectLink(from: string, to: string) {
+    const previous = activeLink.value;
+    const steps = configuration.value?.steps ?? [];
+    const source = steps.find((step) => step.id === from);
+    const target = steps.find((step) => step.id === to);
+    if (!previous || !source || !target || selectedRun.value || busy.value)
+        return;
+    if (target.after.includes(from)) {
+        error.value = "这两个节点之间已有连线。";
+        return;
+    }
+    const withoutPrevious = steps.map((step) =>
+        step.id === previous.to.id
+            ? {
+                  ...step,
+                  after: step.after.filter((id) => id !== previous.from.id),
+              }
+            : step,
+    );
+    const nextSource = withoutPrevious[steps.indexOf(source)];
+    if (
+        detectsGit(target) ||
+        from === to ||
+        dependsOn(nextSource, to, withoutPrevious)
+    ) {
+        error.value = detectsGit(target)
+            ? "Git 来源节点只能作为起点。"
+            : "改接后会形成循环。请在画布上连接回线来配置循环。";
+        return;
+    }
+    const previousRule = previous.to.conditions?.[previous.from.id];
+    disconnectNodes(previous.from.id, previous.to.id);
+    connectNodes(
+        from,
+        to,
+        previous.from.id === from && previousRule === "FALSE"
+            ? "FALSE"
+            : undefined,
+        true,
+    );
+    if (
+        previous.from.id === from &&
+        previousRule === "WAITING_APPROVAL" &&
+        target.kind === "NOTIFY"
+    ) {
+        target.conditions ??= {};
+        target.conditions[from] = previousRule;
+    }
+    notice.value = "已改接连线。请核对流转规则和输入绑定，再保存流水线。";
+}
+
 function applyLinkRule(
     outcome: WorkflowOutcome | "PREDICATE",
     predicate: WorkflowDecision | null,
@@ -1394,6 +1481,7 @@ function applyLinkRule(
     else delete predicates[from.id];
     to.routing =
         Object.keys(predicates).length || join ? { predicates, join } : null;
+    notice.value = "连线属性已应用到画布，请保存流水线。";
 }
 
 function removeLinkRules(step: WorkflowStep, from: string) {
@@ -1805,6 +1893,45 @@ function openProject(id: string) {
     });
 }
 
+async function openListHistory(project: BuildProject) {
+    historyProject.value = project;
+    listHistory.value = [];
+    listHistoryError.value = "";
+    listHistoryLoading.value = true;
+    listHistoryOpen.value = true;
+    try {
+        listHistory.value = (await listWorkflowRuns(project.id)) ?? [];
+    } catch (failure) {
+        listHistoryError.value =
+            failure instanceof Error ? failure.message : "无法读取执行记录。";
+    } finally {
+        listHistoryLoading.value = false;
+    }
+}
+
+async function trackListRun(run: WorkflowRun) {
+    const project = historyProject.value;
+    if (!project) return;
+    listHistoryOpen.value = false;
+    await openProject(project.id);
+    if (configuration.value) await openRelatedRun(run.id);
+}
+
+async function removeConfiguration(project: BuildProject) {
+    if (
+        !(await confirmAdmin({
+            title: "删除流水线",
+            message: `删除「${project.name}」的当前编排并关闭调度和 Webhook？项目、执行记录和安装包将保留。`,
+            confirmLabel: "删除流水线",
+        }))
+    )
+        return;
+    return operation(async () => {
+        await deleteWorkflowConfiguration(project.id);
+        notice.value = "流水线编排已清除。";
+    });
+}
+
 async function removeWorkspace(project: BuildProject) {
     if (
         !(await confirmAdmin({
@@ -2102,7 +2229,21 @@ onMounted(async () => {
         const initial = projects.value.find(
             ({ id }) => id === props.initialProjectId,
         );
-        if (initial) await openProject(initial.id);
+        if (initial) {
+            await openProject(initial.id);
+            if (props.initialRunId && configuration.value) {
+                await openRelatedRun(props.initialRunId);
+                const approval = selectedRun.value?.steps.find(
+                    (step) =>
+                        step.kind === "APPROVAL" &&
+                        selectedRun.value?.nodes.some(
+                            (node) =>
+                                node.id === step.id && node.state === "WAITING",
+                        ),
+                );
+                if (approval) selectNode(approval.id);
+            }
+        }
     } catch (failure) {
         error.value =
             failure instanceof Error ? failure.message : "无法读取项目。";
@@ -2112,6 +2253,7 @@ onMounted(async () => {
 });
 
 watch(projectId, (id, _, onCleanup) => {
+    emit("editorState", Boolean(id));
     if (!id) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -2151,6 +2293,7 @@ watch(projectId, (id, _, onCleanup) => {
     />
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <section v-if="!projectId" class="card">
+        <p v-if="notice" role="status" class="success">{{ notice }}</p>
         <div class="section-head">
             <h2>项目流水线</h2>
             <button type="button" :disabled="busy" @click="openWorkspaceDialog">
@@ -2174,7 +2317,7 @@ watch(projectId, (id, _, onCleanup) => {
                         maxlength="120"
                 /></label>
                 <p class="node-template-note">
-                    脚本从空白工作区启动，在节点之间通过文件传递结果。
+                    可独立配置资源来源和构建步骤，无需绑定 Git 项目。
                 </p>
                 <div class="workflow-actions">
                     <button type="submit" :disabled="busy || !workspaceName">
@@ -2182,6 +2325,24 @@ watch(projectId, (id, _, onCleanup) => {
                     </button>
                 </div>
             </form>
+        </AdminFormDialog>
+        <AdminFormDialog
+            v-model="listHistoryOpen"
+            :title="(historyProject?.name ?? '') + ' · 执行记录'"
+            wide
+        >
+            <p v-if="listHistoryLoading" role="status">正在读取执行记录…</p>
+            <p v-else-if="listHistoryError" class="error" role="alert">
+                {{ listHistoryError }}
+            </p>
+            <p v-else-if="!listHistory.length" class="empty">暂无执行记录。</p>
+            <WorkflowRunTable
+                v-else
+                :runs="listHistory"
+                :labels="labels"
+                :failure-summary="failureSummary"
+                @track="trackListRun"
+            />
         </AdminFormDialog>
         <p v-if="loadingProjects" role="status">正在读取项目…</p>
         <p v-else-if="!projects.length && !error" class="empty">
@@ -2192,7 +2353,7 @@ watch(projectId, (id, _, onCleanup) => {
                 <thead>
                     <tr>
                         <th scope="col">项目</th>
-                        <th scope="col">工作区来源</th>
+                        <th scope="col">项目来源</th>
                         <th scope="col">操作</th>
                     </tr>
                 </thead>
@@ -2202,26 +2363,45 @@ watch(projectId, (id, _, onCleanup) => {
                         <td>
                             {{
                                 project.source === "WORKSPACE"
-                                    ? "空白工作区"
+                                    ? "独立流水线"
                                     : project.repository
                             }}
                         </td>
                         <td>
-                            <button
-                                type="button"
-                                @click="openProject(project.id)"
-                            >
-                                编排流水线
-                            </button>
-                            <button
-                                v-if="project.source === 'WORKSPACE'"
-                                type="button"
-                                class="secondary danger-action"
-                                :disabled="busy"
-                                @click="removeWorkspace(project)"
-                            >
-                                删除流水线
-                            </button>
+                            <div class="table-actions">
+                                <button
+                                    type="button"
+                                    @click="openProject(project.id)"
+                                >
+                                    编排流水线
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="busy"
+                                    @click="openListHistory(project)"
+                                >
+                                    执行记录
+                                </button>
+                                <button
+                                    v-if="project.source === 'WORKSPACE'"
+                                    type="button"
+                                    class="secondary danger-action"
+                                    :disabled="busy"
+                                    @click="removeWorkspace(project)"
+                                >
+                                    删除流水线
+                                </button>
+                                <button
+                                    v-else
+                                    type="button"
+                                    class="secondary danger-action"
+                                    :disabled="busy"
+                                    @click="removeConfiguration(project)"
+                                >
+                                    删除流水线
+                                </button>
+                            </div>
                         </td>
                     </tr>
                 </tbody>
@@ -2464,7 +2644,15 @@ watch(projectId, (id, _, onCleanup) => {
                     :allows-recovery="genericKinds.has(activeLink.to.kind)"
                     :allows-any="supportsAnyJoin(activeLink.to)"
                     :readonly="Boolean(selectedRun) || busy"
+                    :endpoints="
+                        visibleSteps.map((step) => ({
+                            id: step.id,
+                            label: nodeTitle(step),
+                            acceptsInput: !detectsGit(step),
+                        }))
+                    "
                     @apply="applyLinkRule"
+                    @reconnect="reconnectLink"
                     @remove="
                         disconnectNodes(activeLink.from.id, activeLink.to.id)
                     "
@@ -3117,11 +3305,24 @@ watch(projectId, (id, _, onCleanup) => {
                             :key="selectedStep.id"
                             v-model="configuration.steps[selectedRunIndex]"
                         />
-                        <WorkflowApprovalFields
-                            v-else-if="selectedStep.kind === 'APPROVAL'"
-                            :key="selectedStep.id"
-                            v-model="configuration.steps[selectedRunIndex]"
-                        />
+                        <template v-else-if="selectedStep.kind === 'APPROVAL'">
+                            <WorkflowApprovalFields
+                                :key="selectedStep.id"
+                                v-model="configuration.steps[selectedRunIndex]"
+                            />
+                            <button
+                                v-if="
+                                    !selectedStep.settings?.approval ||
+                                    selectedStep.settings.approval.mode ===
+                                        'MANUAL'
+                                "
+                                type="button"
+                                class="secondary"
+                                @click="addApprovalNotification(selectedStep)"
+                            >
+                                添加待审批通知
+                            </button>
+                        </template>
                         <label v-else-if="selectedStep.kind === 'GATE'">
                             审批说明
                             <textarea
@@ -3455,67 +3656,16 @@ watch(projectId, (id, _, onCleanup) => {
                 {{ historyError }}
             </p>
             <p v-else-if="!history.length">暂无运行记录。</p>
-            <div v-else class="config-table">
-                <table>
-                    <thead>
-                        <tr>
-                            <th scope="col">上游版本</th>
-                            <th scope="col">时间</th>
-                            <th scope="col">状态</th>
-                            <th scope="col">操作</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="run in history" :key="run.id">
-                            <th scope="row">{{ run.entryName || run.ref }}</th>
-                            <td>
-                                {{ formatDateTime(run.createdAt) }}
-                            </td>
-                            <td>
-                                {{ labels[run.state] }}
-                                <small
-                                    v-if="run.state === 'FAILED'"
-                                    class="workflow-failure"
-                                >
-                                    {{ failureSummary(run) }}
-                                </small>
-                                <small
-                                    v-else-if="
-                                        run.state === 'SUCCEEDED' &&
-                                        run.artifactId
-                                    "
-                                    class="workflow-failure"
-                                >
-                                    已关联 SPK
-                                </small>
-                            </td>
-                            <td>
-                                <div class="workflow-actions">
-                                    <button
-                                        type="button"
-                                        class="secondary"
-                                        @click="showRun(run)"
-                                    >
-                                        查看流程
-                                    </button>
-                                    <button
-                                        v-if="
-                                            run.state === 'SUCCEEDED' ||
-                                            run.state === 'FAILED'
-                                        "
-                                        type="button"
-                                        class="secondary danger-action"
-                                        :disabled="busy"
-                                        @click="deleteFinishedRun(run)"
-                                    >
-                                        删除记录
-                                    </button>
-                                </div>
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
+            <WorkflowRunTable
+                v-else
+                :runs="history"
+                :labels="labels"
+                :failure-summary="failureSummary"
+                :busy="busy"
+                deletable
+                @track="showRun"
+                @remove="deleteFinishedRun"
+            />
         </section>
     </section>
 </template>
@@ -3772,12 +3922,6 @@ watch(projectId, (id, _, onCleanup) => {
 .workflow-history > h3 {
     margin: 0 0 10px;
     font-weight: 540;
-}
-.workflow-failure {
-    display: block;
-    max-width: 44ch;
-    overflow-wrap: anywhere;
-    margin-top: 4px;
 }
 @container (max-width: 930px) {
     .workflow-layout.editing {

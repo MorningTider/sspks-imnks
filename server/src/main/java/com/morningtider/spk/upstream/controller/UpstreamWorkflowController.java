@@ -47,6 +47,13 @@ public class UpstreamWorkflowController {
         return ResultUtils.success(UpstreamWorkflowVo.from(workflow.save(projectId, configuration.toDraft())));
     }
 
+    /** 删除编排和触发配置，保留项目及历史。 */
+    @DeleteMapping
+    public Result<Void> deleteConfiguration(@PathVariable String projectId) {
+        workflow.deleteConfiguration(projectId);
+        return ResultUtils.success();
+    }
+
     /** 预览从配置中解析的资源，不触发构建或入库。 */
     @PostMapping("/resource-preview")
     public Result<ResourcePreview> previewResource(@PathVariable String projectId,

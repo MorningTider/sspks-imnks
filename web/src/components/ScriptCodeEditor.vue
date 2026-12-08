@@ -13,7 +13,6 @@ import { python } from "@codemirror/lang-python";
 import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { lintGutter, setDiagnostics } from "@codemirror/lint";
 import { gotoLine, openSearchPanel, search } from "@codemirror/search";
-import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import ContextActionMenu, { type ContextAction } from "./ContextActionMenu.vue";
@@ -129,8 +128,8 @@ const theme = EditorView.theme({
     "&": {
         minWidth: "0",
         fontSize: "14px",
-        backgroundColor: "#18232e",
-        color: "#e6edf4",
+        backgroundColor: "#ffffff",
+        color: "#17313d",
     },
     "&.cm-focused": { outline: "none" },
     ".cm-scroller": {
@@ -140,14 +139,18 @@ const theme = EditorView.theme({
     ".cm-content": { padding: "12px 0" },
     ".cm-line": { padding: "0 14px" },
     ".cm-gutters": {
-        backgroundColor: "#17212b",
-        color: "#91a1b3",
-        borderRight: "1px solid #31404e",
+        backgroundColor: "#f4f8f9",
+        color: "#5a707e",
+        borderRight: "1px solid #d9e6e9",
         paddingRight: "5px",
     },
-    ".cm-activeLine": { backgroundColor: "#2a3848" },
-    ".cm-activeLineGutter": { backgroundColor: "#283747", color: "#e4edf5" },
-    ".cm-placeholder": { color: "#a5b5c6" },
+    ".cm-activeLine": { backgroundColor: "#eff7f7" },
+    ".cm-activeLineGutter": { backgroundColor: "#e3f1f1", color: "#1f5b58" },
+    ".cm-cursor": { borderLeftColor: "#08776d" },
+    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground": {
+        backgroundColor: "#bce7e0",
+    },
+    ".cm-placeholder": { color: "#627685" },
 });
 
 const phrases = EditorState.phrases.of({
@@ -213,7 +216,6 @@ function mountEditor() {
             doc: code.value,
             extensions: [
                 basicSetup,
-                oneDark,
                 theme,
                 phrases,
                 search({ top: true }),
@@ -726,14 +728,15 @@ onBeforeUnmount(() => {
     grid-template-rows: auto minmax(0, 1fr) auto auto;
     min-width: 0;
     overflow: hidden;
-    border: 1px solid #3c5060;
+    border: 1px solid #c9dcdf;
     border-radius: 10px;
-    background: #18232e;
-    color: #dce7f2;
-    color-scheme: dark;
+    background: #ffffff;
+    color: #17313d;
+    color-scheme: light;
+    box-shadow: 0 3px 12px #174f5810;
 }
 .script-editor:focus-within {
-    border-color: #69afae;
+    border-color: #429b92;
 }
 .editor-toolbar,
 .editor-status,
@@ -746,8 +749,8 @@ onBeforeUnmount(() => {
 .editor-toolbar {
     justify-content: space-between;
     padding: 9px 12px;
-    border-bottom: 1px solid #3b4b59;
-    background: #243340;
+    border-bottom: 1px solid #d7e6e8;
+    background: #f2f8f9;
 }
 .editor-heading {
     display: flex;
@@ -760,7 +763,7 @@ onBeforeUnmount(() => {
     font-size: 0.91rem;
 }
 .editor-heading span {
-    color: #b5c6d6;
+    color: #546e79;
     font-size: 0.75rem;
 }
 .script-editor .editor-button {
@@ -770,34 +773,34 @@ onBeforeUnmount(() => {
     gap: 3px;
     min-height: 29px;
     padding: 3px 8px;
-    border: 1px solid #536678;
+    border: 1px solid #c7dadd;
     border-radius: 5px;
-    background: #2b3e4e;
-    color: #e1edf5;
+    background: #ffffff;
+    color: #215557;
     font-size: 0.78rem;
     font-weight: 600;
     white-space: nowrap;
 }
 .script-editor .editor-button:hover {
-    background: #395469;
+    background: #e7f2f3;
 }
 .script-editor .editor-button[aria-pressed="true"] {
-    border-color: #70a4af;
-    background: #345364;
-    color: #e3f7f9;
+    border-color: #8abeb8;
+    background: #e2f3ef;
+    color: #075f55;
 }
 .script-editor .editor-button:disabled {
-    border-color: #405160;
-    background: #263745 !important;
-    color: #a5b6c5;
+    border-color: #dbe7e9;
+    background: #f3f7f8 !important;
+    color: #697d87;
 }
 .script-editor .check-button {
-    border-color: #76c4b7;
-    background: #236e67;
-    color: #f0fffb;
+    border-color: #0c776e;
+    background: #0c776e;
+    color: #ffffff;
 }
 .script-editor .check-button:hover {
-    background: #2c8279;
+    background: #09655d;
 }
 .editor-host {
     min-width: 0;
@@ -826,17 +829,17 @@ onBeforeUnmount(() => {
     width: min(12rem, 100%);
     min-height: 28px;
     padding: 3px 7px;
-    border: 1px solid #65758a;
+    border: 1px solid #c0d6da;
     border-radius: 4px;
-    background: #24394b;
-    color: #f1f6fa;
+    background: #ffffff;
+    color: #193844;
 }
 .editor-host :deep(.cm-search button) {
     min-height: 26px;
     padding: 3px 7px;
     border-radius: 4px;
-    background: #34495b;
-    color: #e9f0f8;
+    background: #e6f2f2;
+    color: #205453;
 }
 .editor-host :deep(.cm-search button[name="close"]) {
     padding: 0 5px;
@@ -844,23 +847,23 @@ onBeforeUnmount(() => {
 .editor-diagnostic {
     grid-row: 3;
     padding: 8px 12px;
-    border-top: 1px solid #354958;
-    background: #243743;
-    color: #c5e5d7;
+    border-top: 1px solid #d7e6e8;
+    background: #eff8f3;
+    color: #235741;
     font-size: 0.82rem;
 }
 .editor-diagnostic.invalid {
-    background: #3e2b31;
-    color: #ffd3cc;
+    background: #fff0ed;
+    color: #922b22;
 }
 .editor-status {
     grid-row: 4;
     gap: 4px 14px;
     min-height: 28px;
     padding: 3px 12px;
-    border-top: 1px solid #3b4b59;
-    background: #233140;
-    color: #bccfdf;
+    border-top: 1px solid #d7e6e8;
+    background: #f4f8f9;
+    color: #516c77;
     font-size: 0.75rem;
     font-variant-numeric: tabular-nums;
 }
@@ -868,10 +871,10 @@ onBeforeUnmount(() => {
     margin-inline-end: auto;
 }
 .status-check.invalid {
-    color: #ffbcb5;
+    color: #a22d23;
 }
 .status-check.passed {
-    color: #a2e7cb;
+    color: #176549;
 }
 .script-fullscreen {
     box-sizing: border-box;
@@ -883,10 +886,10 @@ onBeforeUnmount(() => {
     overflow: hidden;
     border: 0;
     border-radius: 12px;
-    background: #18232e;
+    background: #ffffff;
 }
 .script-fullscreen::backdrop {
-    background: #0f1924b3;
+    background: #17313d70;
 }
 .script-editor.expanded {
     height: 100%;

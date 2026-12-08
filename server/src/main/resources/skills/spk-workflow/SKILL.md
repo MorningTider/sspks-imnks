@@ -17,7 +17,7 @@ description: Generate and validate visual SPK workflows and their node scripts f
 
 ## 来源、组包与发布
 
-- 新画布统一使用 RESOURCE。将来源模式填入 `value`。GIT 从项目获取固定提交，PROJECT_RELEASE 使用项目正式发行候选和 `suffix`。RELEASE 绑定 `repository`、`tag`、`suffix`。WEBSITE 绑定 `url`、`suffix`、`sha256`；WEBSITE_RELEASE 用 `repository` 和 `tag` 验证网页解析出的文件。DIRECT 绑定 `url` 和 `sha256`。UPLOAD 绑定已有文件的 `artifactId`。CATALOG 使用 `sourceId`、`sourceUrl`、`packageId`、`unique`、`arch` 和 `firmware`。应用归档用 ARCHIVE，固定 GitHub 提交归档用 SOURCE_ARCHIVE。
+- 新画布统一使用 RESOURCE。将来源模式填入 `value`。GIT 从项目获取固定提交，PROJECT_RELEASE 使用项目正式发行候选和 `suffix`。RELEASE 绑定 `repository`、`tag`、`suffix`。WEBSITE 绑定 `url`、`suffix`、`sha256`；WEBSITE_RELEASE 用 `repository` 和 `tag` 验证网页解析出的文件。DIRECT 绑定 `url` 和 `sha256`。UPLOAD 绑定已有文件的 `artifactId`。CATALOG 使用 `sourceId`、`sourceUrl`、`packageId`、`unique`、`arch` 和 `firmware`。应用归档用 ARCHIVE。HTTPS 单个二进制用 BINARY，绑定 `url`、`sha256` 和 `name`，输出 `archive` 交给构建节点。固定 GitHub 提交归档用 SOURCE_ARCHIVE。
 - RELEASE、WEBSITE、WEBSITE_RELEASE、DIRECT 和 CATALOG 的来源由管理员在画布确认。生成草稿时省略 `settings.confirmed`。成品 SPK 进入 VERIFY_SPK → APPROVAL → PUBLISH。
 - ENVIRONMENT 的 `settings.dependencies` 每项声明 `name` 和 `kind`，支持 NPM、PYTHON、RELEASE 和 ARCHIVE。输入端口采用「依赖名-字段」，每项以依赖名输出 ARCHIVE。依赖名以字母开头，由最多 15 个字母、数字和下划线组成。
 - RESOLVE_RELEASE 解析指定 GitHub 发行版，可把 `release` 输出绑定给 ENVIRONMENT 中的发行附件。READ_SOURCE_VALUE 从固定提交读取 JSON、TOML 或字面赋值。离线 npm、uv 和归档依赖都由 ENVIRONMENT 准备。

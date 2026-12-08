@@ -189,7 +189,10 @@ public enum UpstreamErrorCode implements ServiceCode {
         "第三方源没有唯一匹配的最新可校验套件，请检查目标与来源目录"),
     WORKFLOW_SPK_LINK_SELECTION("0030061",
         HttpStatus.CONFLICT,
-        "网页中没有唯一匹配的 SPK 下载链接，请检查附件后缀或使用结构化版本清单");
+        "网页中没有唯一匹配的 SPK 下载链接，请检查附件后缀或使用结构化版本清单"),
+    WORKFLOW_CONFIGURATION_IN_USE("0030062",
+        HttpStatus.CONFLICT,
+        "流水线仍有活动运行或被其他流程引用，请先处理对应运行或引用");
 
     private final String code;
     private final HttpStatus status;

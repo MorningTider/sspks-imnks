@@ -306,6 +306,19 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
 
     @Override
     @Transactional
+    public void deleteConfiguration(String projectId) {
+        project(projectId);
+        if (workflows.deleteIdleConfiguration(projectId) == 0) {
+            if (workflows.selectById(projectId) != null) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CONFIGURATION_IN_USE);
+            }
+            return;
+        }
+        schedules.setInterval(projectId, 0);
+    }
+
+    @Override
+    @Transactional
     public UpstreamWorkflowDto save(String projectId,
         UpstreamWorkflowDto draft) {
         UpstreamWorkflowDo existing = workflows.selectById(projectId);
@@ -963,7 +976,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         return switch (step.value()) {
             case "GIT" -> !UpstreamCandidateDto.WORKSPACE.equals(project.source());
             case "PROJECT_RELEASE" -> "RELEASE".equals(project.source());
-            case "UPLOAD", "ARCHIVE", "SOURCE_ARCHIVE" -> true;
+            case "UPLOAD", "ARCHIVE", "BINARY", "SOURCE_ARCHIVE" -> true;
             case
                 "RELEASE",
                 "WEBSITE",
@@ -2215,14 +2228,16 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                         asset.digest().substring(7),
                         asset.downloadUrl());
                 }
-                case "WEBSITE", "DIRECT", "ARCHIVE" -> {
+                case "WEBSITE", "DIRECT", "ARCHIVE", "BINARY" -> {
                     String address = previewInput(inputs, "url");
                     if ("WEBSITE".equals(step.value())) address =
                         spkSources.discover(address,
                             previewInput(inputs, "suffix"));
                     yield new ResourcePreview(null,
                         null,
-                        fileName(address),
+                        "BINARY".equals(step.value())
+                            ? previewInput(inputs, "name")
+                            : fileName(address),
                         previewInput(inputs, "sha256"),
                         address);
                 }
@@ -2279,6 +2294,15 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             nodes,
             null).inputs();
         String mode = step.value();
+        if ("BINARY".equals(mode)) {
+            BuildDependencyArchiveDto result = dependencyArchives.fetchBinary(inputs.get("url").asText(),
+                inputs.get("sha256").asText(),
+                inputs.get("name").asText());
+            return slot.invocation("SUCCEEDED",
+                "已核对原文件摘要并生成构建归档。",
+                List.of(),
+                Map.of("archive", mapper.valueToTree(result)));
+        }
         if ("ARCHIVE".equals(mode) || "SOURCE_ARCHIVE".equals(mode)) {
             Kind type = "ARCHIVE".equals(mode)
                 ? Kind.FETCH_ARCHIVE
@@ -2634,7 +2658,12 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             .put("url",
                 publicBase == null || publicBase.isBlank()
                     ? ""
-                    : publicBase.replaceFirst("/$", "") + "/#admin");
+                    : publicBase.replaceFirst("/$", "") +
+                          "/?project=" +
+                          run.getProjectId() +
+                          "&run=" +
+                          run.getId() +
+                          "#admin");
         boolean accepted = true;
         List<Notification> items = step.settings().notifications();
         for (int index = 0; index < items.size(); index++) {

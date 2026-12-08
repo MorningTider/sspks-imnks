@@ -28,8 +28,10 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -155,6 +157,60 @@ public class BuildDependencyArchiveServiceImpl
         storage();
         return mirrors.read(url, (input, size) ->
             upload(input, size, expectedSha256));
+    }
+
+    @Override
+    public BuildDependencyArchiveDto fetchBinary(String url,
+        String expectedSha256,
+        String name) {
+        if (expectedSha256 == null ||
+            !SHA256.matcher(expectedSha256).matches() ||
+            name == null ||
+            !name.matches("[A-Za-z0-9][A-Za-z0-9._+-]{0,179}")) {
+            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_INVALID);
+        }
+        Path root = storage();
+        return mirrors.read(url, (content, size) ->
+            wrapBinary(root, content, size, name, expectedSha256));
+    }
+
+    private BuildDependencyArchiveDto wrapBinary(Path root,
+        InputStream content,
+        long size,
+        String name,
+        String expectedSha256) {
+        if (size <= 0) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_INVALID);
+        if (size > maxUploadBytes) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_TOO_LARGE);
+        try {
+            if (Files.getFileStore(root).getUsableSpace() - DISK_RESERVE < size) {
+                throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_SPACE);
+            }
+            Path staged = Files.createTempFile(root, ".binary-", ".tmp");
+            try {
+                MessageDigest sha256 = digest("SHA-256");
+                try (TarArchiveOutputStream tar = new TarArchiveOutputStream(new GZIPOutputStream(Files.newOutputStream(staged)))) {
+                    tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX);
+                    TarArchiveEntry entry = new TarArchiveEntry(name);
+                    entry.setSize(size);
+                    entry.setMode(0644);
+                    entry.setModTime(0);
+                    tar.putArchiveEntry(entry);
+                    new DigestInputStream(content, sha256).transferTo(tar);
+                    tar.closeArchiveEntry();
+                }
+                if (!expectedSha256.equals(HexFormat.of().formatHex(sha256.digest()))) {
+                    throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_DIGEST_MISMATCH);
+                }
+                try (InputStream wrapped = Files.newInputStream(staged)) {
+                    return upload(wrapped, Files.size(staged), null);
+                }
+            } finally {
+                Files.deleteIfExists(staged);
+            }
+        } catch (IOException error) {
+            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_STORAGE,
+                error);
+        }
     }
 
     @Override

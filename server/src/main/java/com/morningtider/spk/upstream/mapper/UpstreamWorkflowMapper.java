@@ -11,6 +11,9 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface UpstreamWorkflowMapper extends BaseMapper<UpstreamWorkflowDo> {
+    /** 删除没有活动运行或其他流程引用的编排配置。 */
+    public int deleteIdleConfiguration(@Param("id") String id);
+
     /** 查询已启用且仍需领取的独立流水线调度。 */
     public List<String> dueWorkspaceSchedules(@Param("now") long now);
 

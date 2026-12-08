@@ -71,6 +71,8 @@ import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
+import com.morningtider.spk.upstream.dto.WorkflowNotificationConnectionDto;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
@@ -79,6 +81,7 @@ import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
+import com.morningtider.spk.upstream.service.WorkflowNotificationService;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
 import com.morningtider.spk.upstream.service.impl.HttpsGitVersionLookup;
 import com.morningtider.spk.upstream.service.impl.UpstreamAnalysisServiceImpl;
@@ -8033,6 +8036,42 @@ class DsmPublishingFlowTest {
             Instant.now().toString());
         Object original = ReflectionTestUtils.getField(assetImports,
             "downloader");
+        Object normalNotifications = ReflectionTestUtils.getField(workflowService,
+            "notifications");
+        Object normalPublicBase = ReflectionTestUtils.getField(workflowService,
+            "publicBase");
+        List<ObjectNode> delivered = new ArrayList<>();
+        WorkflowNotificationService delivery =
+            new WorkflowNotificationService() {
+                @Override
+                public List<WorkflowNotificationConnectionDto> list() {
+                    return List.of();
+                }
+
+                @Override
+                public WorkflowNotificationConnectionDto save(String id,
+                    WorkflowNotificationConnectionDto request) {
+                    throw new UnsupportedOperationException();
+                }
+
+                @Override
+                public void validate(List<Notification> items) {}
+
+                @Override
+                public boolean send(Notification item,
+                    ObjectNode event,
+                    String idempotencyKey) {
+                    assertEquals("test-connection", item.target());
+                    delivered.add(event);
+                    return true;
+                }
+            };
+        ReflectionTestUtils.setField(workflowService,
+            "notifications",
+            delivery);
+        ReflectionTestUtils.setField(workflowService,
+            "publicBase",
+            "https://packages.example");
         int[] downloads = { 0 };
         ReflectionTestUtils.setField(assetImports,
             "downloader",
@@ -8055,7 +8094,9 @@ class DsmPublishingFlowTest {
               {"id":"compat","kind":"VERIFY_SPK","value":"7.4-90080","after":["download"]},
               {"id":"identity","name":"确认包标识","kind":"CHECK_PACKAGE","value":"workflow-fixture","after":["download"]},
               {"id":"review","kind":"APPROVAL","after":["store"]},
-              {"id":"publish","kind":"PUBLISH","after":["review"]}]}
+              {"id":"publish","kind":"PUBLISH","after":["review"],"conditions":{"review":"TRUE"}},
+              {"id":"reminder","kind":"NOTIFY","after":["review"],"conditions":{"review":"WAITING_APPROVAL"},
+               "settings":{"notifications":[{"target":"test-connection","text":"{{url}}"}]}}]}
             """;
             mvc.perform(put(route)
                     .session(session)
@@ -8071,7 +8112,7 @@ class DsmPublishingFlowTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(draft))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.steps.length()").value(7))
+                .andExpect(jsonPath("$.data.steps.length()").value(8))
                 .andExpect(jsonPath("$.data.steps[3].name").value("确认包标识"))
                 .andExpect(jsonPath("$.data.steps[4].id").value("store"))
                 .andExpect(jsonPath("$.data.steps[4].after[1]").value("identity"))
@@ -8130,27 +8171,62 @@ class DsmPublishingFlowTest {
             assertEquals("DRAFT",
                 packageStore.find(artifactId, false).getState());
             workflowService.executeNext();
-            mvc.perform(get(route + "/runs").session(session))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[0].nextStep").value(5))
-                .andExpect(jsonPath("$.data[0].state").value("WAITING"));
             assertEquals("DRAFT",
                 packageStore.find(artifactId, false).getState());
 
-            packageStore.state(artifactId, "APPROVED", "admin");
-            wakeWorkflow(runId, "review");
             workflowService.executeNext();
+            mvc.perform(get(route + "/runs").session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].state").value("WAITING"));
+            assertEquals(1, delivered.size());
+            assertEquals("WAITING", delivered.getFirst().get("state").asText());
+            assertEquals(artifactId,
+                delivered.getFirst().get("artifact").asText());
+            assertEquals("https://packages.example/?project=" +
+                    projectId +
+                    "&run=" +
+                    runId +
+                    "#admin",
+                delivered.getFirst().get("url").asText());
+            mvc.perform(delete(route)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())).andExpect(status().isConflict());
+            mvc.perform(authenticatedPost(route + "/runs/" + runId + "/nodes/review/decision",
+                    session,
+                    token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"approved\":true,\"note\":\"经测试确认\"}")).andExpect(status().isOk());
             workflowService.executeNext();
             assertEquals("PUBLISHED",
                 packageStore.find(artifactId, false).getState());
             assertEquals("SUCCEEDED",
                 workflowService.recent(projectId).getFirst().state());
             assertEquals(3, downloads[0]);
+            assertEquals(1, delivered.size());
+            mvc.perform(delete(route)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())).andExpect(status().isOk());
+            mvc.perform(get(route).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.revision").isEmpty())
+                .andExpect(jsonPath("$.data.scheduled").value(false));
+            mvc.perform(get(route + "/runs/" + runId).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.state").value("SUCCEEDED"))
+                .andExpect(jsonPath("$.data.artifactId").value(artifactId));
             assertFalse(Files.exists(directory
                         .resolve("artifacts")
                         .resolve("workflow-staging")
                         .resolve(runId + ".spk")));
         } finally {
+            ReflectionTestUtils.setField(workflowService,
+                "notifications",
+                normalNotifications);
+            ReflectionTestUtils.setField(workflowService,
+                "publicBase",
+                normalPublicBase);
             ReflectionTestUtils.setField(assetImports, "downloader", original);
             if (artifactId != null) {
                 jdbcTemplate.update("DELETE FROM spk_publication_events WHERE artifact_id=?",

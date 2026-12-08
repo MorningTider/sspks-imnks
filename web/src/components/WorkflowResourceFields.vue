@@ -122,9 +122,18 @@ function changeMode(event: Event) {
         v-else-if="mode?.inputs.length"
         v-model="step.values"
         :inputs="mode.inputs"
-        :hints="resourceLabels"
+        :hints="
+            step.value === 'BINARY'
+                ? { ...resourceLabels, name: '归档内文件名' }
+                : resourceLabels
+        "
         :sources="sources"
     />
+    <small v-if="step.value === 'BINARY'">
+        按 SHA-256
+        核验原始文件并生成构建归档，后续可绑定到构建步骤。文件应与目标架构及 DSM
+        运行库兼容。
+    </small>
     <small v-if="step.value === 'WEBSITE_RELEASE'"
         >按发行标签解析网页中的版本占位符，再核对仓库中同名附件的
         SHA-256。</small

@@ -153,7 +153,8 @@ a {
 .config-table td {
     overflow-wrap: anywhere;
 }
-.config-row-actions {
+.config-row-actions,
+.table-actions {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;

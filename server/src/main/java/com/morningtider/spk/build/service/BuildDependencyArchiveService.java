@@ -65,4 +65,9 @@ public interface BuildDependencyArchiveService {
      * @return 已保存的归档
      */
     public BuildDependencyArchiveDto fetch(String url, String expectedSha256);
+
+    /** 固定镜像中的原文件，并保存为包含单个文件的构建归档。 */
+    public BuildDependencyArchiveDto fetchBinary(String url,
+        String expectedSha256,
+        String name);
 }
