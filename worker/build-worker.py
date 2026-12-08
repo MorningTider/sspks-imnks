@@ -1010,6 +1010,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     environment = {
         "PATH": os.environ["PATH"],
         "HOME": os.environ["HOME"],
+        "TMPDIR": str(workspace),
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_TERMINAL_PROMPT": "0",
@@ -1056,7 +1057,6 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         restore_source_archive(task, source_archive, workspace, environment, lock_fd)
     else:
         fetch_pinned_source(task, workspace, environment, lock_fd, access)
-    environment["TMPDIR"] = str(workspace)
     environment["SPK_WORKER_CONTAINER_SCOPE"] = workspace.parent.name.removeprefix("sspks-worker-")
     environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / "image-evidence")
     deadline = min(time.monotonic() + 900, attempt_deadline)

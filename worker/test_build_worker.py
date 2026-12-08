@@ -660,11 +660,14 @@ class ManagedSpkValidationTest(unittest.TestCase):
             pack_task = {**task, "pipelineRevisionId": "pack"}
             with patch.dict(os.environ, {"SPK_BUILD_DEPENDENCY_ARCHIVES": str(root)}), patch.object(
                 worker, "fetch_pinned_source",
-            ) as checkout, patch.object(worker, "run_pipeline_steps") as rebuild:
+            ) as checkout, patch.object(worker, "run_pipeline_steps") as rebuild, patch.object(
+                worker, "run_build_command", wraps=worker.run_build_command,
+            ) as execute_packager:
                 spk_path, _ = worker.build(pack_task, package_workspace, lambda _: None,
                                            lock.fileno(), profile, application_archive=digest)
             checkout.assert_not_called()
             rebuild.assert_not_called()
+            self.assertEqual(execute_packager.call_args.args[1]["TMPDIR"], str(package_workspace))
             with tarfile.open(spk_path, "r:") as spk:
                 self.assertEqual(spk.extractfile("INFO").read(), info.encode())
                 payload_bytes = spk.extractfile("package.tgz").read()
