@@ -11,6 +11,7 @@ import BuildPackageMetadataFields from "./BuildPackageMetadataFields.vue";
 const props = defineProps<{
     projectId: string;
     revision?: PipelineRevision;
+    versionFromTag?: boolean;
 }>();
 const emit = defineEmits<{ approved: [revision: PipelineRevision] }>();
 const info = ref("");
@@ -91,7 +92,11 @@ async function approveDraft() {
     <form class="package-profile" @submit.prevent="saveDraft">
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <fieldset :disabled="busy">
-            <BuildPackageMetadataFields v-model="info" compact />
+            <BuildPackageMetadataFields
+                v-model="info"
+                compact
+                :version-from-tag="versionFromTag"
+            />
             <label
                 >应用归档中的图标（可选）
                 <input

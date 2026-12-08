@@ -1,8 +1,26 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, ref, useId, watch } from "vue";
+import { listAdminPackageIds } from "../api/adminPackages";
 
 const info = defineModel<string>({ required: true });
-const props = defineProps<{ compact?: boolean }>();
+const props = defineProps<{ compact?: boolean; versionFromTag?: boolean }>();
+const dependencyListId = useId();
+const packageIds = ref<string[]>([]);
+let loadingPackageIds = false;
+let packageIdsLoaded = false;
+
+async function loadDependencySuggestions() {
+    if (loadingPackageIds || packageIdsLoaded) return;
+    loadingPackageIds = true;
+    try {
+        packageIds.value = (await listAdminPackageIds()) ?? [];
+        packageIdsLoaded = true;
+    } catch {
+        // 联想不可用时，继续接受手动输入。
+    } finally {
+        loadingPackageIds = false;
+    }
+}
 
 function field(key: string) {
     const row = new RegExp(
@@ -110,7 +128,7 @@ function removeDependency(key: number) {
             <input v-model.trim="packageId" required maxlength="128" />
         </label>
         <label>
-            SPK 版本
+            {{ versionFromTag ? "配置中的 SPK 版本" : "SPK 版本" }}
             <input v-model.trim="version" required placeholder="例如 3.3.1" />
         </label>
         <div class="launch-fields">
@@ -135,6 +153,15 @@ function removeDependency(key: number) {
                 </button>
             </div>
             <small v-if="!dependencyRows.length">未配置从属套件</small>
+            <datalist :id="dependencyListId">
+                <option
+                    v-for="id in packageIds.filter(
+                        (item) => item !== packageId,
+                    )"
+                    :key="id"
+                    :value="id"
+                />
+            </datalist>
             <div
                 v-for="row in dependencyRows"
                 :key="row.key"
@@ -147,7 +174,9 @@ function removeDependency(key: number) {
                             v-model="row.id"
                             maxlength="128"
                             pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*"
-                            placeholder="例如 ffmpeg8"
+                            placeholder="输入套件 ID 或选择已有套件"
+                            :list="dependencyListId"
+                            @focus="loadDependencySuggestions"
                             :required="Boolean(row.operator)"
                             @input="writeDependencies"
                         />

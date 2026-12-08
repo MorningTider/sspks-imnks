@@ -35,6 +35,13 @@ public interface PackageStore {
      */
     List<SpkArtifactDto> listForAdmin();
 
+    /**
+     * 提供套件 ID 输入框的联想候选。
+     *
+     * @return 已入库且有可用版本的套件标识
+     */
+    List<String> packageIds();
+
     /** 分页查询后台列表或审批队列。 */
     SpkArtifactPageDto pageForAdmin(int page,
         int pageSize,

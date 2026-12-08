@@ -47,6 +47,13 @@ public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
      */
     List<Source> sources(@Param("ids") List<String> ids);
 
+    /**
+     * 查询当前有可用记录的套件标识。
+     *
+     * @return 去重并按名称排列的标识
+     */
+    List<String> packageIds();
+
     /** 查询审批队列或全部安装包的记录数。 */
     long countAdmin(@Param("queue") String queue,
         @Param("privateIds") List<String> privateIds,

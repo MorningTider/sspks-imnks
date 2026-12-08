@@ -871,7 +871,27 @@ class DsmPublishingFlowTest {
                 "4".repeat(64),
                 "DRAFT",
                 "2090-01-01T00:00:00Z");
+            jdbcTemplate.update(insert,
+                "grouped-archived",
+                "archived-only-fixture",
+                "1.0-1",
+                "geminilake",
+                "Archived",
+                "5".repeat(64),
+                "ARCHIVED",
+                "2089-01-01T00:00:00Z");
             MockHttpSession session = login();
+            mvc.perform(get("/api/admin/packages/package-ids")).andExpect(status().isUnauthorized());
+            List<String> suggestions = JsonPath.read(mvc
+                    .perform(get("/api/admin/packages/package-ids").session(session))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString(),
+                "$.data");
+            assertEquals(1, suggestions.stream().filter(suite::equals).count());
+            assertTrue(suggestions.contains(otherSuite));
+            assertFalse(suggestions.contains("archived-only-fixture"));
             String page = "/api/admin/packages/page";
             mvc.perform(get(page)
                     .session(session)
@@ -902,9 +922,10 @@ class DsmPublishingFlowTest {
                 .andExpect(jsonPath("$.data.total").value(1))
                 .andExpect(jsonPath("$.data.items[0].id").value("grouped-newest"));
         } finally {
-            jdbcTemplate.update("DELETE FROM spk_artifacts WHERE package_id IN (?, ?)",
+            jdbcTemplate.update("DELETE FROM spk_artifacts WHERE package_id IN (?, ?, ?)",
                 suite,
-                otherSuite);
+                otherSuite,
+                "archived-only-fixture");
         }
     }
 

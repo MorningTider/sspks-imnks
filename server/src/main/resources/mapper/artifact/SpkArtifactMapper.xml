@@ -45,6 +45,11 @@
             <if test="packageId != null">AND package_id = #{packageId}</if>
         </where>
     </sql>
+    <select id="packageIds" resultType="string">
+        SELECT DISTINCT package_id FROM spk_artifacts
+        WHERE state IN ('DRAFT', 'APPROVED', 'PUBLISHED', 'WITHDRAWN')
+        ORDER BY package_id COLLATE NOCASE, package_id
+    </select>
     <select id="countAdmin" resultType="long">
         SELECT COUNT(*) FROM spk_artifacts <include refid="adminFilter"/>
     </select>

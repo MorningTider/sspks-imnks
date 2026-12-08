@@ -542,6 +542,14 @@ const selectedRunIndex = computed(() =>
     visibleSteps.value.findIndex((step) => step.id === selectedId.value),
 );
 const selectedStep = computed(() => visibleSteps.value[selectedRunIndex.value]);
+const approvedPackageProfiles = computed(() =>
+    approvedRevisions.value.filter((revision) => revision.packageInfo),
+);
+const activePackageProfile = computed(() =>
+    approvedPackageProfiles.value.find(
+        (revision) => revision.id === selectedStep.value?.value,
+    ),
+);
 const activeLink = computed(() => {
     const link = selectedLink.value;
     const from = visibleSteps.value.find((step) => step.id === link?.from);
@@ -3153,22 +3161,56 @@ watch(projectId, (id, _, onCleanup) => {
                         <template
                             v-else-if="selectedStep.kind === 'PACKAGE_SPK'"
                         >
-                            <label
-                                >已审批打包配置
-                                <select v-model="selectedStep.value">
-                                    <option value="">新建打包配置</option>
-                                    <option
-                                        v-for="revision in approvedRevisions.filter(
-                                            (item) => item.packageInfo,
-                                        )"
-                                        :key="revision.id"
-                                        :value="revision.id"
-                                    >
-                                        {{ revisionArchitecture(revision) }} ·
-                                        {{ revision.id.slice(0, 8) }}
-                                    </option>
-                                </select>
-                            </label>
+                            <div class="package-profile-status">
+                                <strong>{{
+                                    activePackageProfile
+                                        ? "已绑定打包配置"
+                                        : "待配置打包规则"
+                                }}</strong>
+                                <span v-if="activePackageProfile"
+                                    >{{
+                                        revisionArchitecture(
+                                            activePackageProfile,
+                                        )
+                                    }}
+                                    · 修订
+                                    {{
+                                        activePackageProfile.id.slice(0, 8)
+                                    }}</span
+                                >
+                                <small
+                                    >手动和定时运行都会复用保存的配置。修改打包规则时才需要审批新修订并保存流水线。</small
+                                >
+                            </div>
+                            <details
+                                v-if="
+                                    approvedPackageProfiles.some(
+                                        (item) =>
+                                            item.id !== selectedStep?.value,
+                                    )
+                                "
+                            >
+                                <summary>从已审批修订中更换配置</summary>
+                                <label>
+                                    打包配置修订
+                                    <select v-model="selectedStep.value">
+                                        <option
+                                            v-if="!activePackageProfile"
+                                            value=""
+                                        >
+                                            选择修订
+                                        </option>
+                                        <option
+                                            v-for="revision in approvedPackageProfiles"
+                                            :key="revision.id"
+                                            :value="revision.id"
+                                        >
+                                            {{ revisionArchitecture(revision) }}
+                                            · 修订 {{ revision.id.slice(0, 8) }}
+                                        </option>
+                                    </select>
+                                </label>
+                            </details>
                             <label v-if="taggedSource" class="schedule-switch">
                                 <input
                                     type="checkbox"
@@ -3176,13 +3218,22 @@ watch(projectId, (id, _, onCleanup) => {
                                 />
                                 使用上游标签作为 SPK 版本
                             </label>
+                            <small
+                                v-if="
+                                    taggedSource && selectedStep.versionFromTag
+                                "
+                            >
+                                每次打包从本次 Git
+                                标签取版本号。项目使用固定标签时，调度也会沿用该标签。
+                            </small>
                             <WorkflowPackageFields
                                 :key="selectedStep.id"
                                 :project-id="projectId"
-                                :revision="
-                                    approvedRevisions.find(
-                                        (item) =>
-                                            item.id === selectedStep?.value,
+                                :revision="activePackageProfile"
+                                :version-from-tag="
+                                    Boolean(
+                                        taggedSource &&
+                                        selectedStep.versionFromTag,
                                     )
                                 "
                                 @approved="applyPackageProfile"
@@ -3911,6 +3962,18 @@ watch(projectId, (id, _, onCleanup) => {
 }
 .remove-node {
     color: #8d3636;
+}
+.package-profile-status {
+    display: grid;
+    gap: 4px;
+    padding: 10px 12px;
+    border: 1px solid #d4e5e5;
+    border-radius: 8px;
+    background: #f5faf9;
+}
+.package-profile-status span,
+.package-profile-status small {
+    color: #526675;
 }
 .workflow-history {
     margin: 18px 0 0;

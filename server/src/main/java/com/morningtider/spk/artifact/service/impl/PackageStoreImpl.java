@@ -199,6 +199,11 @@ public class PackageStoreImpl implements PackageStore {
     }
 
     @Override
+    public List<String> packageIds() {
+        return artifactMapper.packageIds();
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public SpkArtifactPageDto pageForAdmin(int page,
         int pageSize,

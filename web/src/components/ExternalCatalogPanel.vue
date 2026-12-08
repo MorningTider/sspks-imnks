@@ -39,8 +39,14 @@ const editingFirmware = ref("");
 const saving = ref(false);
 const loadingSources = ref(true);
 const editorError = ref("");
+const view = ref<"sources" | "saved" | "temporary" | "upload">("sources");
 const selectedConfiguration = ref("");
 const configurations = ref<ExternalSourceConfiguration[]>([]);
+const activeSource = computed(() =>
+    configurations.value.find(
+        (item) => item.id === selectedConfiguration.value,
+    ),
+);
 const configurationError = ref("");
 const configurationNotice = ref("");
 const firmware = ref("");
@@ -60,6 +66,20 @@ const notice = ref("");
 const importing = ref(false);
 const busy = ref(false);
 const error = ref("");
+const loadingMatrix = ref(false);
+const filter = ref("");
+const visiblePackages = computed(() => {
+    const query = filter.value.trim().toLowerCase();
+    return (items.value ?? [])
+        .map((item, index) => ({ item, index }))
+        .filter(
+            ({ item }) =>
+                !query ||
+                [item.packageId, item.displayName, item.version].some((value) =>
+                    value.toLowerCase().includes(query),
+                ),
+        );
+});
 const matrixTargets = ref<CatalogTarget[]>([]);
 const matrixMatches = ref<CatalogMatch[]>();
 const matrixError = ref("");
@@ -122,15 +142,17 @@ async function restoreMatrix() {
     resetMatrix();
     const id = selectedConfiguration.value;
     if (!id) return;
-    busy.value = true;
+    loadingMatrix.value = true;
     try {
         const saved = await loadExternalCatalogMatrix(id);
-        if (saved) matrixTargets.value = saved;
+        if (saved && selectedConfiguration.value === id)
+            matrixTargets.value = saved;
     } catch (failure) {
+        if (selectedConfiguration.value !== id) return;
         matrixError.value =
             failure instanceof Error ? failure.message : "无法读取目标矩阵。";
     } finally {
-        busy.value = false;
+        loadingMatrix.value = false;
     }
 }
 
@@ -238,22 +260,30 @@ function editSource(source: ExternalSourceConfiguration) {
     fillEditor("edit", source);
 }
 
-async function selectSource(source: ExternalSourceConfiguration) {
-    selectedConfiguration.value = source.id;
-    sourceUrl.value = source.url;
-    firmware.value = source.firmware;
+function returnToSources() {
+    view.value = "sources";
+    selectedConfiguration.value = "";
     resetPreview();
-    await restoreMatrix();
+    resetMatrix();
+    file.value = undefined;
+}
+
+function openUpload() {
+    view.value = "upload";
 }
 
 async function openSourceCatalog(source: ExternalSourceConfiguration) {
-    await selectSource(source);
-    await fetchCatalog();
+    view.value = "saved";
+    selectedConfiguration.value = source.id;
+    sourceUrl.value = source.url;
+    firmware.value = source.firmware;
+    await Promise.all([fetchCatalog(), restoreMatrix()]);
 }
 
 async function saveConfiguration() {
     if (saving.value) return;
     if (editorMode.value === "temporary") {
+        view.value = "temporary";
         selectedConfiguration.value = "";
         sourceUrl.value = editingUrl.value;
         firmware.value = editingFirmware.value;
@@ -276,12 +306,12 @@ async function saveConfiguration() {
                 ...configurations.value.filter((item) => item.id !== saved.id),
                 saved,
             ].sort((left, right) => left.name.localeCompare(right.name));
-            if (selectedConfiguration.value === saved.id)
-                await selectSource(saved);
+            const wasOpen = selectedConfiguration.value === saved.id;
             configurationNotice.value = "套件源已保存。";
             sourceToken.value = "";
             clearToken.value = false;
             editorOpen.value = false;
+            if (wasOpen) await openSourceCatalog(saved);
         }
     } catch (failure) {
         editorError.value =
@@ -314,6 +344,7 @@ function resetPreview() {
     previewConfiguration.value = "";
     useDownloadToken.value = false;
     items.value = null;
+    filter.value = "";
     selectedIndex.value = undefined;
     packageFile.value = undefined;
     notice.value = "";
@@ -323,11 +354,10 @@ function resetPreview() {
 async function fetchCatalog() {
     if (busy.value || importing.value) return;
     resetPreview();
+    file.value = undefined;
     busy.value = true;
     try {
-        const saved = configurations.value.find(
-            (item) => item.id === selectedConfiguration.value,
-        );
+        const saved = activeSource.value;
         const snapshot = saved
             ? await fetchSavedExternalCatalog(saved.id)
             : await fetchExternalCatalog(sourceUrl.value, firmware.value);
@@ -409,10 +439,13 @@ async function importPackage(remote: boolean) {
 </script>
 
 <template>
-    <section class="card" :aria-busy="loadingSources || busy">
+    <section v-if="view === 'sources'" class="card" :aria-busy="loadingSources">
         <div class="section-head config-list-header">
-            <h2>已保存的套件源</h2>
+            <h2>已配置的套件源</h2>
             <div class="row-actions">
+                <button type="button" class="secondary" @click="openUpload">
+                    上传目录 JSON
+                </button>
                 <button
                     type="button"
                     class="secondary"
@@ -452,7 +485,16 @@ async function importPackage(remote: boolean) {
                 </thead>
                 <tbody>
                     <tr v-for="source in configurations" :key="source.id">
-                        <th scope="row">{{ source.name }}</th>
+                        <th scope="row">
+                            <button
+                                type="button"
+                                class="source-name"
+                                :disabled="busy || loadingMatrix || importing"
+                                @click="openSourceCatalog(source)"
+                            >
+                                {{ source.name }}
+                            </button>
+                        </th>
                         <td>{{ source.url }}</td>
                         <td>{{ source.firmware }}</td>
                         <td>
@@ -462,7 +504,7 @@ async function importPackage(remote: boolean) {
                                     :disabled="busy || importing"
                                     @click="openSourceCatalog(source)"
                                 >
-                                    读取目录
+                                    查看套件
                                 </button>
                                 <button
                                     type="button"
@@ -478,7 +520,52 @@ async function importPackage(remote: boolean) {
                 </tbody>
             </table>
         </div>
-        <p v-if="busy" role="status">正在读取套件源…</p>
+    </section>
+    <section v-else class="card source-heading">
+        <div class="section-head">
+            <div>
+                <h2>
+                    {{
+                        activeSource?.name ??
+                        (view === "upload" ? "上传目录 JSON" : "临时套件源")
+                    }}
+                </h2>
+                <p v-if="view !== 'upload'">
+                    {{ sourceUrl }} · DS920+ · DSM {{ firmware }}
+                </p>
+            </div>
+            <div class="row-actions">
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="busy || loadingMatrix || importing"
+                    @click="returnToSources"
+                >
+                    返回套件源列表
+                </button>
+                <button
+                    v-if="activeSource"
+                    type="button"
+                    class="secondary"
+                    :disabled="busy || loadingMatrix || importing"
+                    @click="editSource(activeSource)"
+                >
+                    编辑套件源
+                </button>
+                <button
+                    v-if="view !== 'upload'"
+                    type="button"
+                    :disabled="busy || importing"
+                    @click="fetchCatalog"
+                >
+                    刷新套件
+                </button>
+            </div>
+        </div>
+        <p v-if="configurationNotice && activeSource" role="status">
+            {{ configurationNotice }}
+        </p>
+        <p v-if="busy && view !== 'upload'" role="status">正在读取源内套件…</p>
     </section>
     <AdminFormDialog v-model="editorOpen" :title="editorTitle" :busy="saving">
         <form class="source-editor" @submit.prevent="saveConfiguration">
@@ -553,173 +640,7 @@ async function importPackage(remote: boolean) {
             </div>
         </form>
     </AdminFormDialog>
-    <details v-if="selectedConfiguration" class="card">
-        <summary>
-            {{
-                configurations.find((item) => item.id === selectedConfiguration)
-                    ?.name
-            }}
-            · DSM 目标矩阵
-        </summary>
-        <form @submit.prevent="queryMatrix">
-            <fieldset
-                v-for="(target, index) in matrixTargets"
-                :key="index"
-                class="matrix-target"
-                :disabled="busy || importing"
-                @input="matrixMatches = undefined"
-            >
-                <legend>目标 {{ index + 1 }}</legend>
-                <label
-                    >机型标识<input
-                        v-model.trim="target.unique"
-                        required
-                        maxlength="82"
-                /></label>
-                <label
-                    >架构<input
-                        v-model.trim="target.arch"
-                        required
-                        maxlength="32"
-                /></label>
-                <label
-                    >DSM 版本<input
-                        v-model.trim="target.firmware"
-                        required
-                        pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
-                /></label>
-                <button
-                    type="button"
-                    class="secondary"
-                    @click="removeMatrixTarget(index)"
-                >
-                    移除
-                </button>
-            </fieldset>
-            <div class="row-actions">
-                <button
-                    type="button"
-                    class="secondary"
-                    :disabled="matrixTargets.length >= 4 || busy || importing"
-                    @click="addMatrixTarget"
-                >
-                    添加目标
-                </button>
-                <button
-                    type="submit"
-                    :disabled="!matrixTargets.length || busy || importing"
-                >
-                    查询并合并目录
-                </button>
-                <button
-                    type="button"
-                    class="secondary"
-                    :disabled="!matrixTargets.length || busy || importing"
-                    @click="saveMatrix"
-                >
-                    保存目标矩阵
-                </button>
-            </div>
-        </form>
-        <p v-if="matrixNotice" role="status">{{ matrixNotice }}</p>
-        <p v-if="matrixError" class="error" role="alert">{{ matrixError }}</p>
-        <p v-if="matrixMatches" role="status">
-            {{ matrixMatches.length }} 个套件变体
-        </p>
-        <div v-if="matrixMatches?.length" class="catalog-table">
-            <table>
-                <thead>
-                    <tr>
-                        <th>选择</th>
-                        <th>套件</th>
-                        <th>版本</th>
-                        <th>架构</th>
-                        <th>MD5</th>
-                        <th>匹配目标</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr v-for="(match, index) in matrixMatches" :key="index">
-                        <td>
-                            <input
-                                type="radio"
-                                name="matrix-package"
-                                v-model="matrixSelection"
-                                :value="index"
-                                :aria-label="`选择 ${match.entry.displayName} ${match.entry.version} ${match.arch}`"
-                                :disabled="
-                                    !match.entry.md5 || busy || importing
-                                "
-                            />
-                        </td>
-                        <td>{{ match.entry.displayName }}</td>
-                        <td>{{ match.entry.version }}</td>
-                        <td>{{ match.arch }}</td>
-                        <td>
-                            <code>{{ match.entry.md5 ?? "未声明" }}</code>
-                        </td>
-                        <td>
-                            {{
-                                match.targets
-                                    .map(
-                                        (target) =>
-                                            target.unique +
-                                            " · " +
-                                            target.firmware,
-                                    )
-                                    .join("、")
-                            }}
-                        </td>
-                    </tr>
-                </tbody>
-            </table>
-        </div>
-        <form
-            v-if="selectedMatch"
-            class="matrix-import"
-            @submit.prevent="importMatrixSelection"
-        >
-            <label class="catalog-picker">
-                重新查询的 DSM 目标
-                <select
-                    v-model="matrixTargetIndex"
-                    :disabled="busy || importing"
-                >
-                    <option
-                        v-for="(target, index) in selectedMatch.targets"
-                        :key="index"
-                        :value="index"
-                    >
-                        {{ target.unique }} · {{ target.firmware }}
-                    </option>
-                </select>
-            </label>
-            <label class="download-credential">
-                <input
-                    v-model="matrixRedistribution"
-                    type="checkbox"
-                    required
-                    :disabled="busy || importing"
-                />
-                我确认拥有此套件的再分发权限
-            </label>
-            <label class="download-credential">
-                <input
-                    v-model="matrixDownloadToken"
-                    type="checkbox"
-                    :disabled="busy || importing"
-                />
-                为同源文件下载使用套件源令牌
-            </label>
-            <button
-                type="submit"
-                :disabled="busy || importing || !matrixRedistribution"
-            >
-                {{ importing ? "正在下载并校验…" : "下载并导入草稿" }}
-            </button>
-        </form>
-    </details>
-    <form class="card" @submit.prevent="preview">
+    <form v-if="view === 'upload'" class="card" @submit.prevent="preview">
         <h2>预览第三方套件目录</h2>
         <p>上传套件源返回的 DSM 目录 JSON，核对包名、版本和校验值。</p>
         <label class="catalog-picker"
@@ -741,10 +662,20 @@ async function importPackage(remote: boolean) {
     </p>
     <section v-if="items" class="card">
         <div class="section-head">
-            <h2>预览结果</h2>
+            <h2>{{ view === "upload" ? "预览结果" : "SPK 套件" }}</h2>
             <span>{{ items.length }} 个条目</span>
         </div>
+        <label v-if="items.length" class="catalog-picker source-search">
+            搜索套件
+            <input
+                type="search"
+                v-model="filter"
+                placeholder="名称、套件 ID 或版本"
+                @input="selectedIndex = undefined"
+            />
+        </label>
         <p v-if="!items.length">目录没有套件。</p>
+        <p v-else-if="!visiblePackages.length">没有匹配的套件。</p>
         <div v-else class="catalog-table">
             <table>
                 <thead>
@@ -758,7 +689,7 @@ async function importPackage(remote: boolean) {
                     </tr>
                 </thead>
                 <tbody>
-                    <tr v-for="(item, index) in items" :key="index">
+                    <tr v-for="{ item, index } in visiblePackages" :key="index">
                         <td>
                             <input
                                 v-model="selectedIndex"
@@ -832,9 +763,206 @@ async function importPackage(remote: boolean) {
         </form>
         <p v-if="notice" role="status">{{ notice }}</p>
     </section>
+    <details v-if="activeSource" class="card">
+        <summary>DSM 目标矩阵</summary>
+        <p v-if="loadingMatrix" role="status">正在读取目标矩阵…</p>
+        <form @submit.prevent="queryMatrix">
+            <fieldset
+                v-for="(target, index) in matrixTargets"
+                :key="index"
+                class="matrix-target"
+                :disabled="busy || loadingMatrix || importing"
+                @input="matrixMatches = undefined"
+            >
+                <legend>目标 {{ index + 1 }}</legend>
+                <label
+                    >机型标识<input
+                        v-model.trim="target.unique"
+                        required
+                        maxlength="82"
+                /></label>
+                <label
+                    >架构<input
+                        v-model.trim="target.arch"
+                        required
+                        maxlength="32"
+                /></label>
+                <label
+                    >DSM 版本<input
+                        v-model.trim="target.firmware"
+                        required
+                        pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
+                /></label>
+                <button
+                    type="button"
+                    class="secondary"
+                    @click="removeMatrixTarget(index)"
+                >
+                    移除
+                </button>
+            </fieldset>
+            <div class="row-actions">
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="
+                        matrixTargets.length >= 4 ||
+                        busy ||
+                        loadingMatrix ||
+                        importing
+                    "
+                    @click="addMatrixTarget"
+                >
+                    添加目标
+                </button>
+                <button
+                    type="submit"
+                    :disabled="
+                        !matrixTargets.length ||
+                        busy ||
+                        loadingMatrix ||
+                        importing
+                    "
+                >
+                    查询并合并目录
+                </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="
+                        !matrixTargets.length ||
+                        busy ||
+                        loadingMatrix ||
+                        importing
+                    "
+                    @click="saveMatrix"
+                >
+                    保存目标矩阵
+                </button>
+            </div>
+        </form>
+        <p v-if="matrixNotice" role="status">{{ matrixNotice }}</p>
+        <p v-if="matrixError" class="error" role="alert">{{ matrixError }}</p>
+        <p v-if="matrixMatches" role="status">
+            {{ matrixMatches.length }} 个套件变体
+        </p>
+        <div v-if="matrixMatches?.length" class="catalog-table">
+            <table>
+                <thead>
+                    <tr>
+                        <th>选择</th>
+                        <th>套件</th>
+                        <th>版本</th>
+                        <th>架构</th>
+                        <th>MD5</th>
+                        <th>匹配目标</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="(match, index) in matrixMatches" :key="index">
+                        <td>
+                            <input
+                                type="radio"
+                                name="matrix-package"
+                                v-model="matrixSelection"
+                                :value="index"
+                                :aria-label="`选择 ${match.entry.displayName} ${match.entry.version} ${match.arch}`"
+                                :disabled="
+                                    !match.entry.md5 ||
+                                    busy ||
+                                    loadingMatrix ||
+                                    importing
+                                "
+                            />
+                        </td>
+                        <td>{{ match.entry.displayName }}</td>
+                        <td>{{ match.entry.version }}</td>
+                        <td>{{ match.arch }}</td>
+                        <td>
+                            <code>{{ match.entry.md5 ?? "未声明" }}</code>
+                        </td>
+                        <td>
+                            {{
+                                match.targets
+                                    .map(
+                                        (target) =>
+                                            target.unique +
+                                            " · " +
+                                            target.firmware,
+                                    )
+                                    .join("、")
+                            }}
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        <form
+            v-if="selectedMatch"
+            class="matrix-import"
+            @submit.prevent="importMatrixSelection"
+        >
+            <label class="catalog-picker">
+                重新查询的 DSM 目标
+                <select
+                    v-model="matrixTargetIndex"
+                    :disabled="busy || loadingMatrix || importing"
+                >
+                    <option
+                        v-for="(target, index) in selectedMatch.targets"
+                        :key="index"
+                        :value="index"
+                    >
+                        {{ target.unique }} · {{ target.firmware }}
+                    </option>
+                </select>
+            </label>
+            <label class="download-credential">
+                <input
+                    v-model="matrixRedistribution"
+                    type="checkbox"
+                    required
+                    :disabled="busy || loadingMatrix || importing"
+                />
+                我确认拥有此套件的再分发权限
+            </label>
+            <label class="download-credential">
+                <input
+                    v-model="matrixDownloadToken"
+                    type="checkbox"
+                    :disabled="busy || loadingMatrix || importing"
+                />
+                为同源文件下载使用套件源令牌
+            </label>
+            <button
+                type="submit"
+                :disabled="busy || importing || !matrixRedistribution"
+            >
+                {{ importing ? "正在下载并校验…" : "下载并导入草稿" }}
+            </button>
+        </form>
+    </details>
 </template>
 
 <style scoped>
+.source-name {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--admin-accent);
+    text-align: left;
+}
+.source-name:hover {
+    background: transparent;
+    text-decoration: underline;
+}
+.source-heading p {
+    margin: 4px 0 0;
+    overflow-wrap: anywhere;
+}
+.source-search {
+    max-width: 24rem;
+}
 .source-editor {
     display: grid;
     gap: 14px;

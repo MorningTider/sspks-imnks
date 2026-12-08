@@ -179,6 +179,16 @@ public class SpkArtifactAdminController {
         return ResultUtils.success(SpkArtifactPageVo.from(packages.pageForAdmin(page, pageSize, queue, grouped, packageId)));
     }
 
+    /**
+     * 获取可用于从属套件输入的目录标识。
+     *
+     * @return 已入库的去重套件标识
+     */
+    @GetMapping("/package-ids")
+    public Result<List<String>> packageIds() {
+        return ResultUtils.success(packages.packageIds());
+    }
+
     /** 读取指定套件的版本历史。 */
     @GetMapping("/versions")
     public Result<List<SpkArtifactVo>> versions(@RequestParam String packageId) {

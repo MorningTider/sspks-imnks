@@ -42,6 +42,10 @@ export function getAdminPackagePage(
     return request<AdminPackagePage>(path + "/page?" + query);
 }
 
+export function listAdminPackageIds() {
+    return request<string[]>(path + "/package-ids");
+}
+
 export function getAdminArtifact(id: string) {
     return request<AdminArtifact>(path + "/" + encodeURIComponent(id));
 }
