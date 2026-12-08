@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmAdmin } from "../utils/adminConfirmation";
 import { onMounted, ref, watch } from "vue";
 import {
     checkAiProvider,
@@ -226,11 +227,13 @@ function save() {
     });
 }
 
-function remove(provider: AiProvider) {
+async function remove(provider: AiProvider) {
     if (
-        !window.confirm(
-            `删除 AI 服务「${provider.name}」？使用此服务的项目将移除这条配置。`,
-        )
+        !(await confirmAdmin({
+            title: "删除 AI 服务",
+            message: `删除 AI 服务「${provider.name}」？使用此服务的项目将移除这条配置。`,
+            confirmLabel: "删除服务",
+        }))
     )
         return;
     return run(async () => {

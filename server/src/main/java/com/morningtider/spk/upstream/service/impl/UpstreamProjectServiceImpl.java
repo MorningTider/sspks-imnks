@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.component.BuildTaskDeletion;
 import com.morningtider.spk.build.service.impl.BuildAutomationRevocation;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
@@ -90,9 +91,12 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     @Resource
     private WorkflowStagedFiles stagedFiles;
 
+    @Resource
+    private BuildTaskDeletion buildTasks;
+
     @Override
     @Transactional
-    public void delete(String id) {
+    public void delete(String id, boolean purgeHistory) {
         List<String> runIds = runs.projectRunIds(id);
         if (projects.deleteIdle(id) == 0) {
             if (projects.selectById(id) == null) {
@@ -108,6 +112,13 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         projects.deleteAutomation(id);
         projects.deleteAutomationBaseline(id);
         projects.deleteRecipePolicy(id);
+        if (purgeHistory) {
+            buildTasks.deleteProjectHistory(id);
+            projects.deleteRecipeCalls(id);
+            projects.deleteRecipeVersions(id);
+            projects.deletePipelineStages(id);
+            projects.deletePipelineRevisions(id);
+        }
         stagedFiles.delete(runIds);
         platformEvents.record("UPSTREAM", id, "DELETED", null);
     }

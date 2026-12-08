@@ -17,6 +17,20 @@
     <delete id="deleteAutomation">DELETE FROM spk_build_automation WHERE project_id = #{id}</delete>
     <delete id="deleteAutomationBaseline">DELETE FROM spk_build_automation_baseline WHERE project_id = #{id}</delete>
     <delete id="deleteRecipePolicy">DELETE FROM spk_ai_recipe_policies WHERE project_id = #{id}</delete>
+    <delete id="deleteRecipeCalls">
+        DELETE FROM spk_ai_recipe_calls WHERE project_id = #{id}
+    </delete>
+    <delete id="deleteRecipeVersions">
+        DELETE FROM spk_build_recipe_versions
+        WHERE revision_id IN (SELECT id FROM spk_build_pipeline_revisions WHERE project_id = #{id})
+    </delete>
+    <delete id="deletePipelineStages">
+        DELETE FROM spk_build_pipeline_stages
+        WHERE revision_id IN (SELECT id FROM spk_build_pipeline_revisions WHERE project_id = #{id})
+    </delete>
+    <delete id="deletePipelineRevisions">
+        DELETE FROM spk_build_pipeline_revisions WHERE project_id = #{id}
+    </delete>
     <select id="includePrereleases" resultType="boolean">
         SELECT include_prereleases FROM upstream_projects WHERE id = #{project}
     </select>

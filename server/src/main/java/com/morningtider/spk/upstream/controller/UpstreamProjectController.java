@@ -104,10 +104,11 @@ public class UpstreamProjectController {
         return ResultUtils.success(projects.list().stream().map(UpstreamProjectVo::from).toList());
     }
 
-    /** 删除对应的项目配置和调度。 */
+    /** 删除项目配置、调度及选定的构建历史。 */
     @DeleteMapping("/{id}")
-    public Result<Void> delete(@PathVariable String id) {
-        projects.delete(id);
+    public Result<Void> delete(@PathVariable String id,
+        @RequestParam(defaultValue = "false") boolean purgeHistory) {
+        projects.delete(id, purgeHistory);
         return ResultUtils.success();
     }
 

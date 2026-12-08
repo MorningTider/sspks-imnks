@@ -23,7 +23,7 @@ class UpstreamCheckSchedulerTest {
         List<String> checked = new ArrayList<>();
         UpstreamProjectService projects = new UpstreamProjectService() {
             @Override
-            public void delete(String id) {
+            public void delete(String id, boolean purgeHistory) {
                 throw new UnsupportedOperationException();
             }
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmAdmin } from "../utils/adminConfirmation";
 import { formatDateTime } from "../utils/dateTime";
 import { computed, onMounted, ref, watch } from "vue";
 import { request } from "../api/request";
@@ -511,18 +512,22 @@ async function openProject(project?: Project) {
     await selectProject();
 }
 
-async function removeProject(project: Project) {
+async function removeProject(project: Project, purgeHistory = false) {
     if (
         deletingProject.value ||
-        !window.confirm(
-            `删除「${project.name}」及其调度、流水线和运行记录？已生成的安装包可以在安装包列表单独删除。`,
-        )
+        !(await confirmAdmin({
+            title: purgeHistory ? "删除项目及历史" : "删除上游项目",
+            message: purgeHistory
+                ? `删除「${project.name}」的配置、运行记录、构建记录、配方和脚本？已生成的安装包可在安装包列表单独删除。`
+                : `删除「${project.name}」及其调度、流水线和运行记录？`,
+            confirmLabel: purgeHistory ? "删除项目及历史" : "删除项目",
+        }))
     )
         return;
     deletingProject.value = true;
     projectsError.value = "";
     try {
-        await deleteBuildProject(project.id);
+        await deleteBuildProject(project.id, purgeHistory);
         projects.value = projects.value.filter(
             (item) => item.id !== project.id,
         );
@@ -729,6 +734,14 @@ onMounted(loadCredentials);
                                     @click="removeProject(project)"
                                 >
                                     删除项目
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary danger-action"
+                                    :disabled="deletingProject"
+                                    @click="removeProject(project, true)"
+                                >
+                                    删除项目及历史
                                 </button>
                             </div>
                         </td>

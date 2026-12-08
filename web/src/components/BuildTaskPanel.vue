@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmAdmin } from "../utils/adminConfirmation";
 import { formatDateTime, formatTime } from "../utils/dateTime";
 import { defineAsyncComponent } from "vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
@@ -1075,8 +1076,14 @@ function retry(task: BuildTask) {
     });
 }
 
-function removeBuildTask(task: BuildTask) {
-    if (!window.confirm("永久删除这条构建记录、构建日志和该任务的脚本输出？"))
+async function removeBuildTask(task: BuildTask) {
+    if (
+        !(await confirmAdmin({
+            title: "删除构建记录",
+            message: "永久删除这条构建记录、构建日志和该任务的脚本输出？",
+            confirmLabel: "删除记录",
+        }))
+    )
         return;
     return run(async () => {
         await deleteBuildTask(task.id);

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmAdmin } from "../utils/adminConfirmation";
 import { formatDateTime } from "../utils/dateTime";
 import { computed, nextTick, onMounted, ref } from "vue";
 import { request } from "../api/request";
@@ -169,11 +170,13 @@ function restoreDraft(item: AdminArtifact) {
     });
 }
 
-function purgeArchived(item: AdminArtifact) {
+async function purgeArchived(item: AdminArtifact) {
     if (
-        !window.confirm(
-            `永久清理 ${item.display_name} ${item.version} 的安装包文件？仅超过恢复期的归档可以清理。`,
-        )
+        !(await confirmAdmin({
+            title: "永久清理安装包",
+            message: `永久清理 ${item.display_name} ${item.version} 的安装包文件？仅超过恢复期的归档可以清理。`,
+            confirmLabel: "永久清理",
+        }))
     )
         return;
     return run(async () => {
@@ -185,11 +188,13 @@ function purgeArchived(item: AdminArtifact) {
     });
 }
 
-function deleteVersion(item: AdminArtifact) {
+async function deleteVersion(item: AdminArtifact) {
     if (
-        !window.confirm(
-            `永久删除 ${item.display_name} ${item.version}（${item.arch}）及对应的 SPK 文件？指向该版本的验收源也会失效。`,
-        )
+        !(await confirmAdmin({
+            title: "删除安装包版本",
+            message: `永久删除 ${item.display_name} ${item.version}（${item.arch}）及对应的 SPK 文件？指向该版本的验收源也会失效。`,
+            confirmLabel: "删除版本",
+        }))
     )
         return;
     return run(async () => {

@@ -9,6 +9,7 @@ import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
+import com.morningtider.spk.build.component.BuildTaskDeletion;
 import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
@@ -90,6 +91,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private BuildTaskMapper buildTaskMapper;
+
+    @Resource
+    private BuildTaskDeletion taskDeletion;
 
     @Resource
     private BuildDependencyArchiveService dependencyArchives;
@@ -435,19 +439,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     @Override
     @Transactional
     public void delete(String id) {
-        if (buildTaskMapper.deleteFinished(id) != 1) {
-            if (buildTaskMapper.selectById(id) == null) {
-                throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
-            }
-            throw new BuildException(BuildErrorCode.BUILD_DELETE_INELIGIBLE);
-        }
-        buildTaskMapper.deleteFailure(id);
-        buildTaskMapper.deleteLogs(id);
-        buildTaskMapper.deletePhases(id);
-        buildTaskMapper.deleteHeartbeat(id);
-        buildTaskMapper.deleteImageEvidence(id);
-        buildTaskMapper.deleteAutomationRun(id);
-        buildTaskMapper.deleteRepairs(id);
+        taskDeletion.deleteFinished(id, false);
     }
 
     @Override

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmAdmin } from "../utils/adminConfirmation";
 import { formatDateTime } from "../utils/dateTime";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import WorkflowChildRuns from "../components/WorkflowChildRuns.vue";
@@ -812,11 +813,13 @@ function selectNode(id: string) {
     selectedId.value = id;
 }
 
-function deleteFinishedRun(run: WorkflowRun) {
+async function deleteFinishedRun(run: WorkflowRun) {
     if (
-        !window.confirm(
-            `永久删除 ${formatDateTime(run.createdAt)} 这次运行及其子流程记录？生成的安装包可在安装包列表单独删除。`,
-        )
+        !(await confirmAdmin({
+            title: "删除运行记录",
+            message: `永久删除 ${formatDateTime(run.createdAt)} 这次运行及其子流程记录？生成的安装包可在安装包列表单独删除。`,
+            confirmLabel: "删除记录",
+        }))
     )
         return;
     return operation(async () => {
@@ -1465,11 +1468,17 @@ function openProject(id: string) {
     });
 }
 
-function removeWorkspace(project: BuildProject) {
-    if (!window.confirm(`永久删除「${project.name}」及其调度和运行记录？`))
+async function removeWorkspace(project: BuildProject) {
+    if (
+        !(await confirmAdmin({
+            title: "删除独立流水线",
+            message: `删除「${project.name}」的流程、调度、运行记录、构建记录、配方和脚本？已生成的安装包可在安装包列表单独删除。`,
+            confirmLabel: "删除流水线及历史",
+        }))
+    )
         return;
     return operation(async () => {
-        await deleteBuildProject(project.id);
+        await deleteBuildProject(project.id, true);
         projects.value = projects.value.filter(
             (item) => item.id !== project.id,
         );

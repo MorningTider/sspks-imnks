@@ -28,6 +28,18 @@ public interface UpstreamProjectMapper extends BaseMapper<UpstreamProjectDo> {
     /** 移除项目的配方生成策略。 */
     void deleteRecipePolicy(@Param("id") String id);
 
+    /** 移除项目的配方生成记录。 */
+    void deleteRecipeCalls(@Param("id") String id);
+
+    /** 移除由该项目发布的配方目录修订。 */
+    void deleteRecipeVersions(@Param("id") String id);
+
+    /** 移除项目配方的步骤和脚本。 */
+    void deletePipelineStages(@Param("id") String id);
+
+    /** 移除项目配方和打包配置。 */
+    void deletePipelineRevisions(@Param("id") String id);
+
     String releaseAssetSuffix(@Param("project") String project);
 
     void saveReleaseAssetSuffix(@Param("project") String project,

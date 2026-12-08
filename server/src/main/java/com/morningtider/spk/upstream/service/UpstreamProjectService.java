@@ -11,11 +11,12 @@ import java.util.List;
  */
 public interface UpstreamProjectService {
     /**
-     * 删除项目配置、调度和工作流，保留已生成的构建与套件。
+     * 删除项目配置、调度和工作流，可同时清除项目构建历史。
      *
      * @param id 项目标识
+     * @param purgeHistory 是否删除构建任务和配方修订
      */
-    void delete(String id);
+    void delete(String id, boolean purgeHistory);
     /**
      * 查询已保存的项目配置。
      *

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmAdmin } from "../utils/adminConfirmation";
 import { onMounted, ref, watch } from "vue";
 import {
     listMcpServers,
@@ -86,8 +87,15 @@ function save() {
         editor.value = false;
     });
 }
-function remove(server: McpServer) {
-    if (!window.confirm(`删除 MCP 服务「${server.name}」？`)) return;
+async function remove(server: McpServer) {
+    if (
+        !(await confirmAdmin({
+            title: "删除 MCP 服务",
+            message: `删除 MCP 服务「${server.name}」？`,
+            confirmLabel: "删除服务",
+        }))
+    )
+        return;
     return run(async () => {
         await deleteMcpServer(server.name);
         await reload();

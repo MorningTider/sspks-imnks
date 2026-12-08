@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { ref, useId, watch } from "vue";
 
-defineProps<{ title: string; wide?: boolean; busy?: boolean }>();
+defineProps<{
+    title: string;
+    wide?: boolean;
+    compact?: boolean;
+    busy?: boolean;
+}>();
 const open = defineModel<boolean>({ required: true });
 const dialog = ref<HTMLDialogElement>();
 const titleId = useId();
@@ -21,7 +26,7 @@ watch(
     <dialog
         ref="dialog"
         class="admin-form-dialog"
-        :class="{ wide }"
+        :class="{ wide, compact }"
         :aria-labelledby="titleId"
         @cancel.prevent="!busy && (open = false)"
     >
@@ -51,6 +56,9 @@ watch(
     color: var(--admin-ink, #173642);
     background: white;
     overflow: auto;
+}
+.admin-form-dialog.compact {
+    width: min(32rem, calc(100% - 1.5rem));
 }
 .admin-form-dialog.wide {
     width: min(72rem, calc(100% - 1.5rem));

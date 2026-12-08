@@ -219,14 +219,16 @@ function checkOfferedVersion() {
     });
 }
 
-function rollbackHistory() {
+async function rollbackHistory() {
     const record = history.value;
     const expectedVersion = offeredVersion.value?.version;
     if (
         !expectedVersion ||
-        !window.confirm(
-            `将 DS920+ 套件源从 ${expectedVersion} 回退到 ${record.version}？系统会下架更高的兼容版本，并暂停本套件的自动发布。`,
-        )
+        !(await confirmAdmin({
+            title: "回退供源版本",
+            message: `将 DS920+ 套件源从 ${expectedVersion} 回退到 ${record.version}？系统会下架更高的兼容版本，并暂停本套件的自动发布。`,
+            confirmLabel: "回退版本",
+        }))
     )
         return;
     return run(async () => {
@@ -259,12 +261,15 @@ function rollbackHistory() {
     });
 }
 
-function resumeAutomaticPublication() {
+async function resumeAutomaticPublication() {
     const record = history.value;
     if (
-        !window.confirm(
-            "恢复已配置的自动发布规则？后续通过验证的新版可能替换当前供源版本。",
-        )
+        !(await confirmAdmin({
+            title: "恢复自动发布",
+            message:
+                "恢复已配置的自动发布规则？后续通过验证的新版可能替换当前供源版本。",
+            confirmLabel: "恢复自动发布",
+        }))
     )
         return;
     return run(async () => {
@@ -282,8 +287,14 @@ function publishHistory() {
     return changePublication("publish");
 }
 
-function unlistHistory() {
-    if (!window.confirm("下架此版本？套件源将改为提供仍在发布的最高兼容版本。"))
+async function unlistHistory() {
+    if (
+        !(await confirmAdmin({
+            title: "下架安装包版本",
+            message: "下架此版本？套件源将改为提供仍在发布的最高兼容版本。",
+            confirmLabel: "下架版本",
+        }))
+    )
         return;
     return changePublication("unlist");
 }

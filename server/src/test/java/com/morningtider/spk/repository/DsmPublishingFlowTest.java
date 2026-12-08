@@ -1434,6 +1434,105 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    @Transactional
+    void purgesProjectHistoryAndRecipeScriptsWhileKeepingPublishedPackages() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        String project = JsonPath.read(mvc
+                .perform(authenticatedPost(projects, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"清理项目验收","source":"WORKSPACE","repository":""}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        String pipelines =
+            "/api/admin/builds/projects/" + project + "/pipelines";
+        String revision = approveSplitRecipe(pipelines,
+            """
+            {"template":"application","packageStep":"app","stages":[
+             {"stepKey":"app","name":"清理脚本","executor":"shell","image":"sha256:%s",
+              "workDirectory":".","artifactPath":"dist","command":"mkdir -p dist","inputSteps":[]}
+            ]}
+            """.formatted("a".repeat(64)),
+            session,
+            token);
+        String task = UUID.randomUUID().toString();
+        String artifact = UUID.randomUUID().toString();
+        insertLeasedTask(task);
+        jdbcTemplate.update("""
+            INSERT INTO spk_artifacts
+                (id, package_id, version, arch, display_name, sha256, size_bytes, state, created_at)
+            VALUES (?, 'retained-fixture', '1.0-1', 'noarch', 'Retained', ?, 1, 'PUBLISHED', ?)
+            """,
+            artifact,
+            "a".repeat(64),
+            Instant.now().toString());
+        jdbcTemplate.update("UPDATE spk_build_tasks SET state='SUCCEEDED', project_id=?, pipeline_revision_id=?, artifact_id=? WHERE id=?",
+            project,
+            revision,
+            artifact,
+            task);
+        jdbcTemplate.update("INSERT INTO spk_build_attempt_logs VALUES (?, 'attempt', 'output')",
+            task);
+        jdbcTemplate.update("INSERT INTO spk_build_scripts VALUES (?, ?, '.', 'printf old-script')",
+            task,
+            "sha256:" + "a".repeat(64));
+        jdbcTemplate.update("INSERT INTO spk_build_recipe_versions VALUES ('purge-fixture', 1, ?, 'admin', 1)",
+            revision);
+        Path file = Files.writeString(directory.resolve("artifacts").resolve(artifact + ".spk"),
+            "retained");
+        try {
+            mvc.perform(delete(projects + "/" + project)
+                    .param("purgeHistory", "true")
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())).andExpect(status().isOk());
+            for (String table : List.of("upstream_projects",
+                "spk_build_tasks",
+                "spk_build_pipeline_revisions")) {
+                String id = switch (table) {
+                    case "upstream_projects" -> project;
+                    case "spk_build_tasks" -> task;
+                    default -> revision;
+                };
+                assertEquals(0,
+                    jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + table + " WHERE id=?",
+                        Integer.class,
+                        id),
+                    table);
+            }
+            for (String table : List.of("spk_build_pipeline_stages",
+                "spk_build_recipe_versions")) {
+                assertEquals(0,
+                    jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " +
+                            table +
+                            " WHERE revision_id=?",
+                        Integer.class,
+                        revision),
+                    table);
+            }
+            for (String table : List.of("spk_build_scripts",
+                "spk_build_attempt_logs")) {
+                assertEquals(0,
+                    jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + table + " WHERE task_id=?",
+                        Integer.class,
+                        task),
+                    table);
+            }
+            assertEquals("PUBLISHED",
+                packageStore.find(artifact, true).getState());
+            assertTrue(Files.exists(file));
+        } finally {
+            Files.deleteIfExists(file);
+        }
+    }
+
+    @Test
     void previewsOnlyExpiredDraftsWithoutPublicationOrOtherReferences() throws Exception {
         String path = "/api/admin/packages/retention-candidates";
         MockHttpSession session = login();

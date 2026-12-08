@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { confirmAdmin } from "../utils/adminConfirmation";
 import { onMounted, ref } from "vue";
 import {
     listAiSkills,
@@ -53,8 +54,15 @@ function save() {
         dialog.value = false;
     });
 }
-function remove(skill: AiSkill) {
-    if (!window.confirm(`删除 Skill「${skill.name}」？`)) return;
+async function remove(skill: AiSkill) {
+    if (
+        !(await confirmAdmin({
+            title: "删除 Skill",
+            message: `删除 Skill「${skill.name}」？`,
+            confirmLabel: "删除 Skill",
+        }))
+    )
+        return;
     return run(async () => {
         await deleteAiSkill(skill.name);
         await reload();

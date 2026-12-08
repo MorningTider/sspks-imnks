@@ -258,8 +258,9 @@ export function listBuildProjects() {
     return request<BuildProject[]>(projectsPath);
 }
 
-export function deleteBuildProject(id: string) {
-    return request<void>(projectsPath + "/" + encodeURIComponent(id), {
+export function deleteBuildProject(id: string, purgeHistory = false) {
+    const url = projectsPath + "/" + encodeURIComponent(id);
+    return request<void>(url + (purgeHistory ? "?purgeHistory=true" : ""), {
         method: "DELETE",
     });
 }
