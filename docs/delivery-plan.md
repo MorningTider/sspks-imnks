@@ -859,3 +859,14 @@
 - 同一私有验收源经浏览器完整下载，实际文件 SHA-256 与供源摘要一致。在 DS920+ 的「手动安装」入口上传该 SPK，已进入 DSM 的第三方套件责任确认。核对了矿神 `3.1.5` 适配 x86_64 和 DSM 7.2 的回退附件，官方公布的 SHA-256 为 `ff18755e3f513849201b6db259aabe4cb37cdc0bc39374dbe725f3d98adcd6f2`。回退附件尚未完整下载，现用套件的数据备份与恢复演练尚未完成。
 - 2026-12-08 在 DS920+ 确认独立验收套件 `3.3.1` 已安装并启动。局域网 30057 的 `/health/ready` 返回 HTTP 200 和 `ready`，`/login` 返回 HTTP 200 并显示首次设置。现用矿神 `3.1.5` 的 13000 登录页仍可访问。工作台按本次新 SPK 的 SHA-256 记录「部分完成」。
 - 实物复核显示验收包内置 Python 3.14 与已构建前端，由包内 Python 启动，只在 `INFO` 中声明 FFmpeg 8。矿神 SPK 声明 Node.js v22、Python 3.14 和 FFmpeg 8。验收包的升级钩子检查 `$SYNOPKG_PKGVAR/moviepilot/config/user.db`，矿神打包脚本采用 `$SYNOPKG_PKGVAR/config`。复用矿神的 `MoviePilot` 套件标识前，需适配原配置路径及服务入口，并用现用版本的数据副本演练升级与恢复。
+
+### 统一节点、连线控制和审批
+
+- 从空白工作区验收新版节点和连线。141 项后端回归与前端生产构建通过。测试覆盖本地上传、校验、审批和发布同一文件，以及双架构逐轮构建、组包、校验和批量审批。独立测试 Chrome 覆盖资源类型切换、同节点配置 npm 与 Python、AI 审批表单、通知渠道配置和连线操作。
+- 2026-12-08 腾讯云部署新版画布和修复版本 `474fce0d9def`。升级前校验 SQLite 与 SPK 备份。升级后应用、Nginx 和 Worker 定时器正常，公网前端与发布包摘要一致，DS920+ 的 GET 和 POST 正式套件目录一致。
+- 线上资源预览锁定了 MoviePilot 官方 `v3.3.1` 提交 `2990dc7b3c22512590b5ad6e6b766a4f3a00c1a1`、矿神 `moviepilot-v3.3.2` 的 DSM 7.2 x86_64 SPK、Emby 官网 `4.10.3.0` 的 DSM 7.2 x86_64 SPK，以及 SynoCommunity 目标 DSM `7.4-90080` 上的 `ffmpeg8 8.1.3-8` 和 `chromaprint 1.6.2-27`。Emby 和矿神候选显示 GitHub 的 SHA-256。
+- 线上新建了独立的上传验收流程。`SpkWorkflowVerification 1.0.0-1` 从文件上传，经校验进入人工审批，拒绝后未进入发布。文件 SHA-256 为 `3f4f60c16597ba91d5a44faa56e8d58622ede6352cbe9a3d382852bf38d6b611`。
+- SynoCommunity 运行 `ab22fcbb-9967-3214-b2b8-3daa3f43cafa` 完成 `chromaprint 1.6.2-27` 下载和静态校验。产物 SHA-256 为 `4784fae0a801c4fe41f69999525865bbc6d6d1617ec61f0600cf2bf1061f441d`。人工拒绝后，发布节点显示「已跳过」，产物保留为草稿。
+- 独立工作区运行 `50102716-f833-3c4c-a59c-6d30ea56c4df` 从空白画布配置构建与打包。真实 HTTP Worker 返回应用归档，再按同一归档的 SHA-256 组装并校验 `SpkWorkflowBuildVerification 1.0.0-1`。SPK 的 SHA-256 为 `1200c6fc32884262b15a2a1d62eee3600b0e97720fac2d4fa34d865a7ccc8c47`。人工拒绝后跳过发布。HTTP 领取接口的归档交接与独立打包的临时目录均纳入回归。33 项 Worker 测试使用部署环境的 Python 3.13 通过。
+- MoviePilot 官方源码归档运行 `a780660f-4c1d-31cd-88d6-65ecd44913bb` 已完成。新归档 SHA-256 为 `7b91ba0ee4795798d0d92e73f0a5342808d14f2f2433f2c9578c255bcc7bfec7`。同一个「环境依赖」节点配置了 CPython 3.14 的 `uv.lock`、官方前端 `dist.zip` 和 uv 工具三路输入。该配置的运行 `8874f994-7cad-36ff-9ff4-c8882e35052d` 和外置 DSM Python 的原生包验收需分别核对。
+- 矿神运行 `c3fb24c4-c403-32c1-a61d-f5c2c01495d3` 匹配了 `moviepilot-v3.3.2` 的 `216217600` 字节安装包。首次下载及一次续传均超时，分段按附件摘要保存。该运行仍未生成可审批的 SPK。

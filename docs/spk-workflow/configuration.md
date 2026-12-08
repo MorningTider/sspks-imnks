@@ -39,7 +39,7 @@
 
 - **现有菜单**为「构建与上游 → 上游项目」，保存或编辑 `MoviePilot（官方源码构建）`。使用官方仓库、正式 Release，验收可锁定 `v3.3.1`。在「流水线编排」选择「从源码构建」模板，构建节点引用已审批配方。 [MoviePilot 官方仓库](https://github.com/jxxghp/MoviePilot)
 - **构建配置**从空白流程配置固定源码、Python 锁定依赖和官方前端。展开「构建与测试」编辑步骤，检查服务启动及 `/login`。在独立的「生成 SPK」节点设置套件字段。保存并审批配方后，保存主画布。
-- **验收参数**采用目标 `geminilake`、DSM `7.4-90080` 和独立的套件 ID `SpkMoviePilotNativeAcceptance`。将 DSM 的 Python 运行时与 FFmpeg 作为两条从属套件配置。构建和启停脚本按实际安装路径使用 Python、加载应用依赖，并在打包前验证。生产同 ID 升级需单独验证 `MoviePilot` 的旧包数据和恢复方案。
+- **验收参数**采用目标 `geminilake`、DSM `7.4-90080` 和独立的套件 ID `SpkMoviePilotNativeAcceptance`。将 Python 3.14 和 FFmpeg 8 填为两条从属套件。使用官方前端的 Node.js 服务时，再添加 `Node.js_v22`。启停脚本按 DSM 上从属套件的实际路径调用这些程序，包内交付 MoviePilot 应用及其锁定依赖。保存前从 INFO 预览核对每一条依赖，打包后另做登录页和运行时验证。生产同 ID 升级需单独验证 `MoviePilot` 的旧包数据和恢复方案。
 
 ### 2. 矿神 GitHub Release 成品
 
