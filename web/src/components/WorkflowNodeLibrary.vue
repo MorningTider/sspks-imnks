@@ -21,15 +21,16 @@ const emit = defineEmits<{
 }>();
 
 const query = ref("");
-const openGroups = ref(new Set(["source", "execution", "custom"]));
+const openGroups = ref(new Set(["source", "build", "spk"]));
 const search = computed(() => query.value.trim().toLocaleLowerCase());
 const groups = computed(() =>
     [
-        { key: "source", title: "源码与版本" },
+        { key: "source", title: "来源" },
+        { key: "build", title: "构建与打包" },
+        { key: "spk", title: "校验与发布" },
         { key: "dependencies", title: "依赖与归档" },
         { key: "control", title: "流程控制" },
         { key: "execution", title: "脚本与集成" },
-        { key: "spk", title: "SPK 构建与发布" },
         { key: "custom", title: "自定义节点" },
     ]
         .map((group) => ({
@@ -222,7 +223,7 @@ function cancel() {
 .node-library {
     min-width: 0;
     overflow: auto;
-    padding: 12px 10px;
+    padding: 17px 13px;
     background: #fff;
     border-inline-end: 1px solid #d4deea;
     overscroll-behavior: contain;
@@ -232,11 +233,13 @@ function cancel() {
     align-items: center;
     justify-content: space-between;
     gap: 5px;
-    margin: 0 0 8px;
+    margin: 0 0 12px;
 }
 .node-library h3 {
     margin: 0;
-    font-size: 0.95rem;
+    font-size: 1.14rem;
+    font-weight: 520;
+    color: #1d3044;
 }
 .node-library p {
     margin: 5px 0 12px;
@@ -263,7 +266,8 @@ function cancel() {
 .node-library .library-row button {
     border: 0;
     background: transparent;
-    color: #214951;
+    color: #253b50;
+    font-weight: 500;
     padding: 7px 8px;
 }
 .library-item {
@@ -276,7 +280,7 @@ function cancel() {
     cursor: grab;
     touch-action: none;
     user-select: none;
-    font-size: 0.77rem;
+    font-size: 0.84rem;
     text-align: left;
     white-space: normal;
 }
@@ -329,8 +333,11 @@ function cancel() {
     gap: 5px;
     text-align: left;
     min-height: 34px;
+    margin-block-start: 8px;
     padding: 5px 4px;
-    font-size: 0.78rem;
+    font-size: 0.85rem;
+    color: #536980;
+    font-weight: 510;
     border: 0;
     background: transparent;
 }

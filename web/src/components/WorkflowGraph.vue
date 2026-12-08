@@ -20,6 +20,7 @@ const props = defineProps<{
     active: string;
     editable: boolean;
     accepting?: boolean;
+    packageActive?: boolean;
     nested?: boolean;
     canRemove?: boolean;
     trigger?: { detail: string; selected: boolean; title?: string };
@@ -51,6 +52,13 @@ const emit = defineEmits<{
 }>();
 
 type Edge = { from: string; to: string };
+type Side = "left" | "right" | "top" | "bottom";
+type DiagramNode = WorkflowPosition & {
+    width: number;
+    inputSide: Side;
+    outputSide: Side;
+};
+
 type Gesture = {
     mode: "move" | "wire";
     branch?: WorkflowBranch;
@@ -66,10 +74,10 @@ const arrowId = useId();
 const nodeWidth = 182;
 const packageGap = 42;
 const combinedWidth = nodeWidth * 2 + packageGap;
-const nodeHeight = 78;
+const nodeHeight = 86;
 const rowHeight = 120;
 const columnWidth = 236;
-const triggerHeight = 78;
+const triggerHeight = 72;
 const minZoom = 0.05;
 const maxZoom = 1.75;
 const triggers = computed(() => [
@@ -91,6 +99,7 @@ const surface = ref<HTMLDivElement>();
 const viewportWidth = ref(0);
 const viewportHeight = ref(0);
 const zoom = ref(1);
+let initialSize = true;
 const pan = ref<{
     pointer: number;
     start: WorkflowPosition;
@@ -174,6 +183,11 @@ onMounted(() => {
     observer = new ResizeObserver(([entry]) => {
         viewportWidth.value = entry.contentRect.width;
         viewportHeight.value = entry.contentRect.height;
+        if (initialSize && viewportWidth.value > 0) {
+            initialSize = false;
+            const ratio = viewportWidth.value / diagram.value.width;
+            zoom.value = Math.min(1, Math.max(0.78, ratio));
+        }
     });
     observer.observe(viewport.value);
     window.addEventListener("pointermove", moveGesture);
@@ -225,8 +239,22 @@ const diagram = computed(() => {
                 moving?.mode === "move" && moving.id === step.id && moving.moved
                     ? moving.point
                     : step.position;
+            const index = props.steps.indexOf(step);
+            const reverse = props.nested && Math.floor(index / 3) % 2 === 1;
             return {
                 step,
+                inputSide: (props.nested && index > 0 && index % 3 === 0
+                    ? "top"
+                    : reverse
+                      ? "right"
+                      : "left") as Side,
+                outputSide: (props.nested &&
+                index % 3 === 2 &&
+                index + 1 < props.steps.length
+                    ? "bottom"
+                    : reverse
+                      ? "left"
+                      : "right") as Side,
                 width:
                     step.kind === "BUILD_SPK" && !step.position
                         ? combinedWidth
@@ -265,7 +293,9 @@ const diagram = computed(() => {
                     : undefined,
             );
             const end = input(node);
-            const route = routeEdge(start, end, nodes);
+            const route = props.nested
+                ? stageEdge(from, node, start, end)
+                : routeEdge(start, end, nodes);
             return [
                 {
                     from: id,
@@ -324,16 +354,79 @@ const selectedEdge = computed(() =>
     ),
 );
 
-function output(
-    node: WorkflowPosition & { width: number },
-    branch?: WorkflowBranch,
-) {
-    const fraction = branch === "TRUE" ? 0.25 : branch === "FALSE" ? 0.75 : 0.5;
-    return { x: node.x + node.width, y: node.y + nodeHeight * fraction };
+function anchor(
+    node: DiagramNode,
+    side: Side,
+    fraction = 0.5,
+): WorkflowPosition {
+    switch (side) {
+        case "top":
+            return { x: node.x + node.width * fraction, y: node.y };
+        case "bottom":
+            return {
+                x: node.x + node.width * fraction,
+                y: node.y + nodeHeight,
+            };
+        case "left":
+            return { x: node.x, y: node.y + nodeHeight * fraction };
+        case "right":
+            return {
+                x: node.x + node.width,
+                y: node.y + nodeHeight * fraction,
+            };
+    }
 }
 
-function input(node: WorkflowPosition) {
-    return { x: node.x, y: node.y + nodeHeight / 2 };
+function output(node: DiagramNode, branch?: WorkflowBranch) {
+    return anchor(
+        node,
+        node.outputSide,
+        branch === "TRUE" ? 0.25 : branch === "FALSE" ? 0.75 : 0.5,
+    );
+}
+
+function input(node: DiagramNode) {
+    return anchor(node, node.inputSide);
+}
+
+function stageEdge(
+    from: DiagramNode,
+    to: DiagramNode,
+    start: WorkflowPosition,
+    end: WorkflowPosition,
+) {
+    const midpoint = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+    if (start.x === end.x || start.y === end.y)
+        return {
+            path: `M ${start.x} ${start.y} L ${end.x} ${end.y}`,
+            midpoint,
+        };
+    const projected = (
+        point: WorkflowPosition,
+        side: Side,
+        spacing: number,
+    ) => {
+        switch (side) {
+            case "top":
+                return { x: point.x, y: point.y - spacing };
+            case "bottom":
+                return { x: point.x, y: point.y + spacing };
+            case "left":
+                return { x: point.x - spacing, y: point.y };
+            case "right":
+                return { x: point.x + spacing, y: point.y };
+        }
+    };
+    const out = projected(start, from.outputSide, 16);
+    const entry = projected(end, to.inputSide, 16);
+    const lane =
+        from.y === to.y
+            ? Math.max(6, from.y - 15)
+            : (from.y + to.y + nodeHeight) / 2;
+    return {
+        path: `M ${start.x} ${start.y} L ${out.x} ${out.y} V ${lane} H ${entry.x} V ${entry.y} L ${end.x} ${end.y}`,
+        midpoint: { x: midpoint.x, y: lane },
+    };
 }
 
 function curve(from: WorkflowPosition, to: WorkflowPosition) {
@@ -376,6 +469,7 @@ function routeEdge(
 
 const triggerPaths = computed(() => {
     const layout = diagram.value;
+    if (triggers.value.length < 2) return [];
     return triggers.value.flatMap((trigger, index) =>
         layout.nodes
             .filter(
@@ -387,7 +481,7 @@ const triggerPaths = computed(() => {
                 id: trigger.id + "/" + node.step.id,
                 enabled: trigger.enabled,
                 selected: trigger.selected,
-                path: `M ${(layout.width * (index + 0.5)) / triggers.value.length} 0 V 14 H ${node.x - 13} V ${input(node).y} H ${node.x}`,
+                path: `M ${index * 176 + 96} 0 V 14 H ${node.x - 13} V ${input(node).y} H ${node.x}`,
             })),
     );
 });
@@ -543,6 +637,10 @@ function nodeTitle(step: WorkflowStep) {
     return step.name || props.labels[step.kind]?.name || step.kind;
 }
 
+function activateCard(id: string, expandedBuild: boolean) {
+    if (expandedBuild && props.editable) emit("expandBuild", id);
+    else chooseNode(id);
+}
 function chooseNode(id: string) {
     activeEdge.value = undefined;
     emit("select", id);
@@ -787,9 +885,7 @@ function canvasKey(event: KeyboardEvent) {
                             width: diagram.width + 'px',
                             height: laneHeight + 'px',
                             gridTemplateColumns:
-                                'repeat(' +
-                                triggers.length +
-                                ', minmax(0, 1fr))',
+                                'repeat(' + triggers.length + ', 176px)',
                         }"
                     >
                         <button
@@ -805,7 +901,7 @@ function canvasKey(event: KeyboardEvent) {
                             :aria-pressed="item.selected"
                             @click="emit('selectTrigger', item.id)"
                         >
-                            <strong>{{ item.title }}</strong>
+                            <span>{{ item.title }}</span>
                             <small>{{ item.detail }}</small>
                         </button>
                     </div>
@@ -918,6 +1014,7 @@ function canvasKey(event: KeyboardEvent) {
                                 active: active === node.step.id,
                                 movable: editable,
                                 'combined-build': node.width === combinedWidth,
+                                'stage-node': nested,
                                 moving:
                                     gesture?.id === node.step.id &&
                                     gesture?.moved,
@@ -934,8 +1031,15 @@ function canvasKey(event: KeyboardEvent) {
                                 type="button"
                                 class="secondary workflow-node"
                                 :data-color="labels[node.step.kind]?.color"
-                                :aria-pressed="active === node.step.id"
-                                @click="chooseNode(node.step.id)"
+                                :aria-pressed="
+                                    active === node.step.id && !packageActive
+                                "
+                                @click="
+                                    activateCard(
+                                        node.step.id,
+                                        node.width === combinedWidth,
+                                    )
+                                "
                                 @pointerdown="
                                     startGesture(
                                         $event,
@@ -945,6 +1049,9 @@ function canvasKey(event: KeyboardEvent) {
                                     )
                                 "
                             >
+                                <span v-if="nested" class="stage-order">{{
+                                    steps.indexOf(node.step) + 1
+                                }}</span>
                                 <strong
                                     :title="
                                         node.step.name ||
@@ -973,6 +1080,9 @@ function canvasKey(event: KeyboardEvent) {
                                 <button
                                     type="button"
                                     class="secondary package-node"
+                                    :aria-pressed="
+                                        active === node.step.id && packageActive
+                                    "
                                     :disabled="!editable"
                                     @click="
                                         emit('configurePackage', node.step.id)
@@ -1013,6 +1123,7 @@ function canvasKey(event: KeyboardEvent) {
                                     v-if="node.step.kind !== 'DETECT'"
                                     type="button"
                                     class="port input-port"
+                                    :data-side="node.inputSide"
                                     :aria-label="
                                         '连接到 ' +
                                         (node.step.name ||
@@ -1079,6 +1190,7 @@ function canvasKey(event: KeyboardEvent) {
                                     v-else
                                     type="button"
                                     class="port output-port"
+                                    :data-side="node.outputSide"
                                     :aria-label="
                                         '从 ' +
                                         (node.step.name ||
@@ -1156,12 +1268,14 @@ function canvasKey(event: KeyboardEvent) {
     min-width: 0;
     overflow-wrap: anywhere;
     text-align: center;
-    border-style: dashed;
-    border-color: #73a39a;
-    border-radius: 8px;
-    background: #f6fbf9;
+    border-style: solid;
+    border-color: transparent;
+    border-radius: 6px;
+    background: #e8eef5;
+    color: #354f68;
+    font-weight: 500;
 }
-.trigger-node :is(strong, small) {
+.trigger-node :is(span, small) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1193,7 +1307,7 @@ function canvasKey(event: KeyboardEvent) {
     max-width: 100%;
     overflow: auto;
     background-color: #f5f7fa;
-    background-image: radial-gradient(#bfcede 0.7px, transparent 0.8px);
+    background-image: radial-gradient(#bfcde0 0.75px, transparent 0.86px);
     background-size: 20px 20px;
     overscroll-behavior: contain;
     cursor: grab;
@@ -1337,8 +1451,8 @@ function canvasKey(event: KeyboardEvent) {
     display: grid;
     align-content: center;
     justify-items: start;
-    gap: 4px;
-    padding: 8px 28px 8px 12px;
+    gap: 8px;
+    padding: 11px 23px 10px 13px;
     text-align: left;
     border: 1px solid #cbd8e7;
     border-radius: 11px;
@@ -1364,6 +1478,9 @@ function canvasKey(event: KeyboardEvent) {
     color: #1d3044;
     text-align: left;
     box-shadow: 0 3px 0 #e7edf3;
+}
+.combined-build .package-node[aria-pressed="true"] {
+    outline: 2px solid #087e73;
 }
 .combined-build .package-node:disabled {
     opacity: 1;
@@ -1402,23 +1519,23 @@ function canvasKey(event: KeyboardEvent) {
     --node-dot: #775caf;
 }
 .workflow-node strong {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-weight: 630;
+    display: block;
+    font-weight: 530;
+    font-size: 0.93rem;
     color: #1d3044;
 }
 .workflow-node strong::before {
     content: "";
-    display: block;
-    flex: 0 0 8px;
+    display: inline-block;
+    width: 8px;
+    margin-inline-end: 8px;
     height: 8px;
     border-radius: 50%;
     background: var(--node-dot, #356bb6);
 }
 .workflow-node[aria-pressed="true"] {
-    outline: 2px solid #198577;
-    background: #e8f6f2;
+    outline: 2px solid #087e73;
+    background: #fff;
 }
 .workflow-node strong,
 .workflow-node small {
@@ -1428,8 +1545,40 @@ function canvasKey(event: KeyboardEvent) {
     white-space: nowrap;
 }
 .workflow-node small {
-    font-size: 0.73rem;
-    color: #466369;
+    font-size: 0.77rem;
+    font-weight: 450;
+    color: #50677e;
+}
+.stage-node .workflow-node {
+    grid-template-columns: 25px minmax(0, 1fr);
+    align-items: center;
+    column-gap: 7px;
+    row-gap: 8px;
+}
+.stage-node .workflow-node strong::before {
+    display: none;
+}
+.stage-node .workflow-node small {
+    grid-column: 1 / -1;
+}
+.stage-order {
+    display: grid;
+    place-items: center;
+    width: 25px;
+    height: 25px;
+    border-radius: 6px;
+    background: #e6f3f0;
+    color: #087e73;
+    font-variant-numeric: tabular-nums;
+    font-weight: 550;
+}
+.stage-node .workflow-node[aria-pressed="true"] {
+    outline-color: #3469a6;
+    background: #fff;
+}
+.stage-node .workflow-node[aria-pressed="true"] .stage-order {
+    background: #e9f0fb;
+    color: #3469a6;
 }
 .node-card .node-expand,
 .node-card .node-remove,
@@ -1479,11 +1628,11 @@ function canvasKey(event: KeyboardEvent) {
     color: #8a3930;
 }
 .node-card .port {
-    top: calc(50% - 7px);
+    top: calc(50% - 5px);
     z-index: 1;
-    width: 14px;
-    height: 14px;
-    border: 2px solid #5e9190;
+    width: 10px;
+    height: 10px;
+    border: 1.5px solid #659392;
     border-radius: 50%;
     cursor: crosshair;
     touch-action: none;
@@ -1494,10 +1643,29 @@ function canvasKey(event: KeyboardEvent) {
     border-color: #087f70;
 }
 .input-port {
-    left: -7px;
+    left: -5px;
 }
 .output-port {
-    right: -7px;
+    right: -5px;
+}
+.node-card .port[data-side="right"] {
+    right: -5px;
+    left: auto;
+}
+.node-card .port[data-side="left"] {
+    left: -5px;
+    right: auto;
+}
+.node-card .port[data-side="top"] {
+    left: calc(50% - 5px);
+    top: -5px;
+    right: auto;
+}
+.node-card .port[data-side="bottom"] {
+    left: calc(50% - 5px);
+    top: auto;
+    bottom: -5px;
+    right: auto;
 }
 .node-card .branch-port {
     top: 25%;

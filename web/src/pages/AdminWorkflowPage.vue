@@ -323,12 +323,12 @@ const nodeGroups: Record<WorkflowKind, string> = {
     REPEAT: "control",
     CALL: "control",
     GATE: "control",
-    DOWNLOAD_SPK: "spk",
+    DOWNLOAD_SPK: "source",
     DISCOVER_SPK: "source",
     USE_SPK: "source",
     FETCH_SPK: "source",
     CATALOG_SPK: "source",
-    BUILD_SPK: "spk",
+    BUILD_SPK: "build",
     VERIFY_SPK: "spk",
     IMPORT_SPK: "spk",
     APPROVAL: "spk",
@@ -410,6 +410,18 @@ const templateKind = ref<
     | ""
 >("");
 const recipeOpen = ref(false);
+const packageInspector = ref(false);
+const recipeInspectorTarget = ref<HTMLElement>();
+const controlsMenu = ref<HTMLDetailsElement>();
+const templatesMenu = ref<HTMLDetailsElement>();
+const activePackageInspector = computed(
+    () =>
+        packageInspector.value &&
+        !recipeOpen.value &&
+        !selectedRun.value &&
+        selectedStep.value?.id === recipeNodeId.value,
+);
+
 const recipeView = ref<"steps" | "package">("steps");
 const recipeNodeId = ref("");
 const recipeNode = computed(() =>
@@ -1311,6 +1323,7 @@ async function createWorkspace() {
 function openProject(id: string) {
     return operation(async () => {
         recipeOpen.value = false;
+        packageInspector.value = false;
         recipeNodeId.value = "";
         manualOpen.value = false;
         projectId.value = id;
@@ -1350,6 +1363,7 @@ function removeWorkspace(project: BuildProject) {
 
 function backToProjects() {
     recipeOpen.value = false;
+    packageInspector.value = false;
     recipeNodeId.value = "";
     manualOpen.value = false;
     projectId.value = "";
@@ -1495,6 +1509,7 @@ function showRun(run: WorkflowRun) {
 
 function openRecipe(view: "steps" | "package", id = selectedStep.value?.id) {
     if (!id) return;
+    packageInspector.value = false;
     selectNode(id);
     recipeNodeId.value = id;
     recipeView.value = view;
@@ -1505,8 +1520,34 @@ function openBuildSteps(id: string) {
     openRecipe("steps", id);
 }
 
-function openBuildPackage(id: string) {
-    openRecipe("package", id);
+function openBuildPackage(id = selectedStep.value?.id) {
+    if (!id) return;
+    selectNode(id);
+    recipeNodeId.value = id;
+    recipeView.value = "package";
+    recipeOpen.value = false;
+    packageInspector.value = true;
+    propertyTab.value = "details";
+}
+
+function updateRecipeView(view: "steps" | "package") {
+    if (view === "package") openBuildPackage(recipeNodeId.value);
+    else recipeView.value = view;
+}
+
+function closePackageInspector() {
+    packageInspector.value = false;
+}
+
+function applySelectedTemplate() {
+    applyTemplate();
+    if (templatesMenu.value) templatesMenu.value.open = false;
+}
+
+function closeControls(event: MouseEvent) {
+    if (event.target instanceof HTMLButtonElement && controlsMenu.value) {
+        controlsMenu.value.open = false;
+    }
 }
 
 function closeRecipe() {
@@ -1714,7 +1755,7 @@ watch(projectId, (id, _, onCleanup) => {
     </section>
     <section v-else class="workflow" :aria-busy="busy">
         <header class="workflow-header">
-            <div>
+            <div class="workflow-title">
                 <button
                     type="button"
                     class="secondary back"
@@ -1735,21 +1776,101 @@ watch(projectId, (id, _, onCleanup) => {
                     返回编辑
                 </button>
                 <template v-else>
-                    <button
-                        type="button"
-                        class="secondary"
-                        :disabled="busy || !configuration.revision"
-                        @click="webhookDialog = true"
+                    <details
+                        v-if="!recipeOpen"
+                        ref="controlsMenu"
+                        class="toolbar-menu"
                     >
-                        Webhook
-                    </button>
-                    <button
-                        type="button"
-                        :disabled="busy || !configuration.revision || dirty"
-                        @click="runNow"
+                        <summary>更多操作</summary>
+                        <div class="toolbar-options" @click="closeControls">
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="busy"
+                                @click="aiCanvasOpen = true"
+                            >
+                                AI 生成流水线
+                            </button>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="
+                                    busy ||
+                                    (configuration.entries?.length ?? 0) >= 24
+                                "
+                                @click="addEntry"
+                            >
+                                添加触发节点
+                            </button>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="busy || !configuration.revision"
+                                @click="webhookDialog = true"
+                            >
+                                Webhook
+                            </button>
+                            <button
+                                v-if="!independent"
+                                type="button"
+                                class="secondary"
+                                :disabled="busy"
+                                @click="openManualBuild"
+                            >
+                                单次构建
+                            </button>
+                        </div>
+                    </details>
+                    <details
+                        v-if="!recipeOpen"
+                        ref="templatesMenu"
+                        class="toolbar-menu"
                     >
-                        运行流水线
-                    </button>
+                        <summary>使用模板</summary>
+                        <div class="toolbar-options template-control">
+                            <select
+                                v-model="templateKind"
+                                aria-label="选择流水线模板"
+                                :disabled="busy"
+                            >
+                                <option value="" disabled>
+                                    选择流水线模板
+                                </option>
+                                <option value="empty">空白画布</option>
+                                <option value="uploaded">上传或选择 SPK</option>
+                                <option value="direct">HTTPS 直链 SPK</option>
+                                <option value="website">官网下载页 SPK</option>
+                                <option value="catalog">第三方套件源</option>
+                                <option
+                                    v-if="!independent"
+                                    value="release"
+                                    :disabled="
+                                        selectedProject?.source !== 'RELEASE'
+                                    "
+                                >
+                                    下载现成 SPK
+                                </option>
+                                <option value="build">
+                                    {{
+                                        independent
+                                            ? "从归档或脚本构建"
+                                            : "从源码构建"
+                                    }}
+                                </option>
+                                <option v-if="!independent" value="matrix">
+                                    双架构构建
+                                </option>
+                            </select>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="busy || !templateKind"
+                                @click="applySelectedTemplate"
+                            >
+                                套用模板
+                            </button>
+                        </div>
+                    </details>
                     <button
                         type="button"
                         class="secondary"
@@ -1758,84 +1879,18 @@ watch(projectId, (id, _, onCleanup) => {
                     >
                         保存流水线
                     </button>
+                    <button
+                        type="button"
+                        :disabled="busy || !configuration.revision || dirty"
+                        @click="runNow"
+                    >
+                        运行流水线
+                    </button>
                 </template>
             </div>
         </header>
         <p v-if="notice" role="status">{{ notice }}</p>
         <p v-if="busy && !configuration" role="status">正在读取流程…</p>
-        <div
-            v-if="configuration && !selectedRun && !recipeOpen"
-            class="canvas-toolbar"
-        >
-            <button
-                type="button"
-                class="secondary"
-                :disabled="busy"
-                @click="aiCanvasOpen = true"
-            >
-                AI 生成流水线
-            </button>
-            <button
-                type="button"
-                class="secondary"
-                @click="addEntry"
-                :disabled="busy || (configuration.entries?.length ?? 0) >= 24"
-            >
-                添加触发节点
-            </button>
-            <div class="template-control">
-                <select
-                    v-model="templateKind"
-                    aria-label="选择流水线模板"
-                    :disabled="busy"
-                >
-                    <option value="" disabled>选择流水线模板</option>
-                    <option value="empty">空白画布</option>
-                    <option value="uploaded">上传或选择 SPK</option>
-                    <option value="direct">HTTPS 直链 SPK</option>
-                    <option value="website">官网下载页 SPK</option>
-                    <option value="catalog">第三方套件源</option>
-                    <option
-                        v-if="!independent"
-                        value="release"
-                        :disabled="selectedProject?.source !== 'RELEASE'"
-                    >
-                        下载现成 SPK
-                    </option>
-                    <option value="build">
-                        {{ independent ? "从归档或脚本构建" : "从源码构建" }}
-                    </option>
-                    <option v-if="!independent" value="matrix">
-                        双架构构建
-                    </option>
-                </select>
-                <button
-                    type="button"
-                    class="secondary"
-                    :disabled="busy || !templateKind"
-                    @click="applyTemplate"
-                >
-                    套用模板
-                </button>
-            </div>
-            <button
-                v-if="!independent"
-                type="button"
-                class="secondary"
-                :disabled="busy"
-                @click="openManualBuild"
-            >
-                单次构建
-            </button>
-            <button
-                type="button"
-                class="secondary auto-layout"
-                :disabled="busy || !visibleSteps.length"
-                @click="resetLayout"
-            >
-                自动排列
-            </button>
-        </div>
         <div
             v-if="configuration"
             v-show="!recipeOpen"
@@ -1864,6 +1919,7 @@ watch(projectId, (id, _, onCleanup) => {
                     :accepting="acceptingNode"
                     :steps="visibleSteps"
                     :active="selectedId"
+                    :package-active="activePackageInspector"
                     :trigger="{
                         selected: triggerSelected && !entryId,
                         detail: triggerDetails,
@@ -1898,7 +1954,70 @@ watch(projectId, (id, _, onCleanup) => {
                 />
             </div>
             <div class="workflow-properties">
-                <template v-if="triggerSelected">
+                <template v-if="activePackageInspector">
+                    <h3>生成 SPK</h3>
+                    <div class="inspector-tabs" aria-label="节点面板">
+                        <button
+                            type="button"
+                            class="secondary"
+                            :aria-pressed="propertyTab === 'details'"
+                            @click="propertyTab = 'details'"
+                        >
+                            配置
+                        </button>
+                        <button
+                            type="button"
+                            class="secondary"
+                            :aria-pressed="propertyTab === 'ports'"
+                            @click="propertyTab = 'ports'"
+                        >
+                            输入 / 输出
+                        </button>
+                    </div>
+                    <div
+                        v-show="propertyTab === 'details'"
+                        class="inspector-fields"
+                    >
+                        <div ref="recipeInspectorTarget"></div>
+                        <label
+                            v-if="selectedStep && taggedSource"
+                            class="schedule-switch"
+                        >
+                            <input
+                                type="checkbox"
+                                v-model="selectedStep.versionFromTag"
+                            />
+                            使用上游标签作为 SPK 版本
+                        </label>
+                    </div>
+                    <div
+                        v-if="propertyTab === 'ports'"
+                        class="inspector-fields"
+                    >
+                        <dl class="node-fields">
+                            <dt>输入</dt>
+                            <dd>构建与测试的应用产物</dd>
+                            <dt>输出</dt>
+                            <dd>SPK 草稿</dd>
+                        </dl>
+                        <WorkflowPortBindings
+                            v-if="fixedInputs.length && selectedStep"
+                            v-model="selectedStep.values"
+                            :inputs="fixedInputs"
+                            :sources="portSources"
+                            :hints="sourcePortLabels"
+                            @connect="connectPort"
+                        />
+                    </div>
+                    <button
+                        type="button"
+                        class="secondary"
+                        @click="closePackageInspector"
+                    >
+                        返回节点配置
+                    </button>
+                </template>
+                <template v-else-if="triggerSelected">
                     <h3>{{ selectedEntry?.name || "触发节点" }}</h3>
                     <p v-if="selectedRun">{{ selectedRun.ref }}</p>
                     <WorkflowEntryFields
@@ -2387,7 +2506,7 @@ watch(projectId, (id, _, onCleanup) => {
                                 <button
                                     type="button"
                                     class="secondary"
-                                    @click="openRecipe('package')"
+                                    @click="openBuildPackage()"
                                 >
                                     配置生成 SPK
                                 </button>
@@ -2577,52 +2696,81 @@ watch(projectId, (id, _, onCleanup) => {
             aria-label="构建子画布"
         >
             <header class="recipe-path">
-                <button type="button" class="secondary" @click="closeRecipe">
-                    返回主画布
-                </button>
-                <span
-                    v-for="step in recipeParents"
-                    :key="step.id"
-                    class="recipe-path-step"
-                >
-                    {{ step.name || nodeTypes[step.kind].name }}
-                </span>
-                <div class="recipe-path-tabs" aria-label="构建节点配置">
+                <span class="recipe-path-label">主画布</span>
+                <div class="recipe-path-flow">
+                    <span v-if="recipeParents.length" class="recipe-path-step">
+                        {{
+                            recipeParents
+                                .map(
+                                    (step) =>
+                                        step.name || nodeTypes[step.kind].name,
+                                )
+                                .join("、")
+                        }}
+                    </span>
+                    <span
+                        v-if="recipeParents.length"
+                        aria-hidden="true"
+                        class="recipe-path-arrow"
+                        >⟶</span
+                    >
                     <button
                         type="button"
-                        class="secondary"
+                        class="secondary recipe-path-step"
                         :aria-pressed="recipeView === 'steps'"
                         @click="recipeView = 'steps'"
                     >
                         构建与测试
                     </button>
+                    <span aria-hidden="true" class="recipe-path-arrow">⟶</span>
                     <button
                         type="button"
-                        class="secondary"
+                        class="secondary recipe-path-step"
                         :aria-pressed="recipeView === 'package'"
-                        @click="recipeView = 'package'"
+                        @click="openBuildPackage(recipeNode.id)"
                     >
                         生成 SPK
                     </button>
+                    <span
+                        v-if="recipeSuccessors.length"
+                        aria-hidden="true"
+                        class="recipe-path-arrow"
+                        >⟶</span
+                    >
+                    <span
+                        v-if="recipeSuccessors.length"
+                        class="recipe-path-step"
+                    >
+                        {{
+                            recipeSuccessors
+                                .map(
+                                    (step) =>
+                                        step.name || nodeTypes[step.kind].name,
+                                )
+                                .join("、")
+                        }}
+                    </span>
                 </div>
-                <span
-                    v-for="step in recipeSuccessors"
-                    :key="step.id"
-                    class="recipe-path-step"
-                >
-                    {{ step.name || nodeTypes[step.kind].name }}
-                </span>
+                <button type="button" class="secondary" @click="closeRecipe">
+                    收起子流程
+                </button>
             </header>
-            <BuildTaskPanel
-                :key="recipeNode.id"
-                mode="submit"
-                embedded
-                :embedded-view="recipeView"
-                :initial-project-id="projectId"
-                :initial-revision-id="recipeNode.value"
-                @revision-approved="useApprovedRecipe"
-                @editor-view="recipeView = $event"
-            />
+            <Teleport
+                :to="recipeInspectorTarget || 'body'"
+                :disabled="!activePackageInspector || !recipeInspectorTarget"
+            >
+                <BuildTaskPanel
+                    :key="recipeNode.id"
+                    mode="submit"
+                    embedded
+                    :compact="activePackageInspector"
+                    :embedded-view="recipeView"
+                    :initial-project-id="projectId"
+                    :initial-revision-id="recipeNode.value"
+                    @revision-approved="useApprovedRecipe"
+                    @editor-view="updateRecipeView"
+                />
+            </Teleport>
         </section>
         <AdminFormDialog
             v-model="nodeDialog"
@@ -2724,7 +2872,11 @@ watch(projectId, (id, _, onCleanup) => {
             v-model="webhookDialog"
             :project-id="projectId"
         />
-        <section v-if="configuration" class="workflow-history">
+        <section
+            v-if="configuration"
+            v-show="!recipeOpen"
+            class="workflow-history"
+        >
             <h3>运行记录</h3>
             <p v-if="historyError" class="error" role="status">
                 {{ historyError }}
@@ -2799,21 +2951,21 @@ watch(projectId, (id, _, onCleanup) => {
 .workflow {
     container-type: inline-size;
 }
-.inspector-tabs,
-.recipe-path-tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-}
 .inspector-tabs {
+    display: flex;
+    gap: 16px;
     border-bottom: 1px solid #d4deea;
+    margin-bottom: 8px;
 }
 .inspector-tabs .secondary {
     min-height: 36px;
+    padding: 6px 8px 9px 0;
     border: 0;
     border-bottom: 2px solid transparent;
     border-radius: 0;
     background: transparent;
+    color: #536980;
+    font-weight: 500;
 }
 .inspector-tabs button[aria-pressed="true"] {
     border-bottom-color: #087e73;
@@ -2825,31 +2977,49 @@ watch(projectId, (id, _, onCleanup) => {
 }
 .recipe-workspace {
     display: grid;
-    gap: 16px;
+    gap: 18px;
 }
 .recipe-path {
-    display: flex;
-    justify-content: flex-start;
+    justify-content: space-between;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px 16px;
-    padding: 14px;
+    gap: 12px 18px;
+    padding: 16px 18px;
     border: 1px solid #d4deea;
-    border-radius: 12px;
+    border-radius: 10px;
     background: #fff;
 }
-.recipe-path-step {
-    color: #49617b;
-    font-size: 0.86rem;
+.recipe-path-label,
+.recipe-path-arrow {
+    color: #658493;
 }
-.recipe-path-tabs button[aria-pressed="true"] {
+.recipe-path-flow {
+    flex: 1 1 auto;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+}
+.recipe-path-step {
+    max-width: 32ch;
+    padding: 12px 14px;
+    border: 1px solid #d4deea;
+    border-radius: 8px;
+    background: #f5f7fa;
+    color: #182b3d;
+    font-size: 0.91rem;
+    overflow-wrap: anywhere;
+}
+.recipe-path-step[aria-pressed="true"] {
     background: #e7f4f2;
     border-color: #087e73;
     color: #096d65;
 }
 .workflow-header h2 {
     color: #182b3d;
-    font-size: clamp(1.35rem, 2.4vw, 2rem);
+    font-size: clamp(1.4rem, 2.55vw, 2rem);
+    font-weight: 520;
+    line-height: 1.2;
 }
 .workflow-header,
 .workflow-actions {
@@ -2860,16 +3030,69 @@ watch(projectId, (id, _, onCleanup) => {
 }
 .workflow-header {
     justify-content: space-between;
-    margin: 0 0 18px;
+    margin: 0 0 20px;
+}
+.workflow-title {
+    display: grid;
+    gap: 6px;
 }
 .workflow-header h2 {
-    margin: 8px 0 0;
+    margin: 0;
 }
-.back {
-    padding: 6px 10px;
+.workflow-title .back {
+    justify-self: start;
+    min-height: 26px;
+    padding: 2px 0;
+    background: transparent;
+    border: 0;
+    color: #536980;
+    font-size: 0.79rem;
 }
+.toolbar-menu {
+    position: relative;
+}
+.toolbar-menu summary {
+    display: flex;
+    align-items: center;
+    min-height: 38px;
+    padding: 8px 12px;
+    border: 1px solid #d4deea;
+    border-radius: 8px;
+    background: #fff;
+    color: #203449;
+    cursor: pointer;
+    list-style: none;
+}
+.toolbar-menu summary::after {
+    content: "▾";
+    margin-inline-start: 8px;
+    color: #678298;
+}
+.toolbar-options {
+    position: absolute;
+    z-index: 7;
+    inset-inline-end: 0;
+    top: calc(100% + 6px);
+    display: grid;
+    gap: 6px;
+    min-width: 9.5rem;
+    max-width: min(18rem, 78vw);
+    padding: 8px;
+    border: 1px solid #d4deea;
+    border-radius: 8px;
+    background: #fff;
+    box-shadow: 0 8px 20px #182b3d24;
+}
+.toolbar-options button {
+    justify-content: start;
+    white-space: nowrap;
+}
+.template-control {
+    width: 14rem;
+}
+
 .workflow-layout {
-    --workflow-panel-height: clamp(420px, 66vh, 820px);
+    --workflow-panel-height: clamp(438px, 76vh, 860px);
     background: #fff;
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(14rem, 19rem);
@@ -2878,10 +3101,7 @@ watch(projectId, (id, _, onCleanup) => {
     overflow: hidden;
 }
 .workflow-layout.editing {
-    grid-template-columns: minmax(10rem, 13rem) minmax(0, 1fr) minmax(
-            15rem,
-            21rem
-        );
+    grid-template-columns: minmax(10rem, 16%) minmax(0, 1fr) minmax(16rem, 24%);
 }
 .workflow-layout > :is(.node-library, .workflow-canvas, .workflow-properties) {
     box-sizing: border-box;
@@ -2904,26 +3124,6 @@ watch(projectId, (id, _, onCleanup) => {
     margin-top: 5px;
     font-size: 0.85rem;
 }
-.canvas-toolbar,
-.template-control {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
-}
-.canvas-toolbar {
-    margin-bottom: 10px;
-}
-.canvas-toolbar .auto-layout {
-    margin-inline-start: auto;
-}
-.canvas-toolbar .template-control select {
-    width: auto;
-    max-width: 100%;
-}
-.canvas-toolbar button {
-    white-space: nowrap;
-}
 .node-template-form,
 .node-template-form label {
     display: grid;
@@ -2942,11 +3142,17 @@ watch(projectId, (id, _, onCleanup) => {
     gap: 12px;
     min-width: 0;
     overflow: auto;
-    padding: 18px;
+    padding: 20px;
     border-left: 1px solid #d4deea;
 }
 .workflow-properties :is(h3, p) {
     margin: 0;
+}
+.workflow-properties > h3 {
+    font-size: 1.24rem;
+    line-height: 1.25;
+    font-weight: 520;
+    color: #1d3044;
 }
 .workflow-properties label {
     display: grid;
@@ -2980,7 +3186,15 @@ watch(projectId, (id, _, onCleanup) => {
     color: #8d3636;
 }
 .workflow-history {
-    margin-top: 18px;
+    margin: 18px 0 0;
+    padding: 14px 16px;
+    background: #fff;
+    border: 1px solid #d4deea;
+    border-radius: 10px;
+}
+.workflow-history > h3 {
+    margin: 0 0 10px;
+    font-weight: 540;
 }
 .workflow-failure {
     display: block;

@@ -238,7 +238,7 @@ onMounted(() =>
             </div>
         </aside>
         <main>
-            <header class="admin-header">
+            <header v-if="!workflowWorkspace" class="admin-header">
                 <div>
                     <p
                         v-if="user?.administrator && activeGroup"

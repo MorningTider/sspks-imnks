@@ -2,6 +2,7 @@
 import { computed } from "vue";
 
 const info = defineModel<string>({ required: true });
+const props = defineProps<{ compact?: boolean }>();
 
 function field(key: string) {
     const row = new RegExp(
@@ -45,84 +46,87 @@ const path = field("adminurl");
 </script>
 
 <template>
-    <fieldset class="package-fields">
-        <legend>DSM 套件中心信息</legend>
+    <fieldset
+        class="package-fields"
+        :class="{ compact: props.compact }"
+        aria-label="DSM 套件中心信息"
+    >
+        <legend v-if="!props.compact">DSM 套件中心信息</legend>
+        <label>
+            套件 ID
+            <input v-model.trim="packageId" required maxlength="128" />
+        </label>
+        <label>
+            SPK 版本
+            <input v-model.trim="version" required placeholder="例如 3.3.1" />
+        </label>
         <div class="launch-fields">
-            <label
-                >套件标识
-                <input v-model.trim="packageId" required maxlength="128"
-            /></label>
-            <label
-                >显示名称 <input v-model.trim="displayName" maxlength="128"
-            /></label>
-            <label
-                >SPK 版本
-                <input v-model.trim="version" required placeholder="例如 3.3.1"
-            /></label>
-            <label
-                >架构
+            <label>
+                目标架构
                 <input
                     v-model.trim="arch"
                     required
                     placeholder="例如 geminilake"
-            /></label>
-            <label
-                >最低 DSM 版本
-                <input v-model.trim="minimumDsm" placeholder="例如 7.4-90080"
-            /></label>
+                />
+            </label>
+            <label>
+                最低 DSM 版本
+                <input v-model.trim="minimumDsm" placeholder="例如 7.4-90080" />
+            </label>
         </div>
         <label>
-            简体中文简介
-            <input v-model="chineseDescription" maxlength="2048" />
-        </label>
-        <label>
-            默认简介
-            <input v-model="description" maxlength="2048" />
-            <small>留空时使用简体中文简介。</small>
-        </label>
-        <label>
-            DSM 从属套件
+            从属套件
             <input
                 v-model="dependencies"
                 maxlength="1024"
                 placeholder="例如 Python3.14:ffmpeg8"
             />
-            <small
-                >填写实际依赖的 DSM 套件
-                ID，用英文冒号分隔。随包提供的运行库可留空。</small
-            >
+            <small v-if="!props.compact">用英文冒号分隔 DSM 套件 ID。</small>
         </label>
-        <div class="launch-fields">
-            <label>
-                打开入口端口
-                <input
-                    v-model="port"
-                    inputmode="numeric"
-                    pattern="[0-9]{1,5}"
-                    placeholder="例如 8080"
-                />
-            </label>
-            <label>
-                协议
-                <select v-model="protocol">
-                    <option value="">默认 HTTP</option>
-                    <option value="http">HTTP</option>
-                    <option value="https">HTTPS</option>
-                </select>
-            </label>
-            <label>
-                页面路径
-                <input
-                    v-model="path"
-                    maxlength="512"
-                    placeholder="例如 /login"
-                />
-            </label>
-        </div>
-        <small
-            >端口填写应用在 NAS
-            上实际对浏览器提供服务的端口。无需打开入口时可留空。</small
-        >
+        <details :open="!props.compact">
+            <summary>显示信息与打开入口</summary>
+            <div class="package-fields-details">
+                <label>
+                    显示名称
+                    <input v-model.trim="displayName" maxlength="128" />
+                </label>
+                <label>
+                    简体中文简介
+                    <input v-model="chineseDescription" maxlength="2048" />
+                </label>
+                <label>
+                    默认简介
+                    <input v-model="description" maxlength="2048" />
+                </label>
+                <div class="launch-fields">
+                    <label>
+                        打开入口端口
+                        <input
+                            v-model="port"
+                            inputmode="numeric"
+                            pattern="[0-9]{1,5}"
+                            placeholder="例如 8080"
+                        />
+                    </label>
+                    <label>
+                        协议
+                        <select v-model="protocol">
+                            <option value="">默认 HTTP</option>
+                            <option value="http">HTTP</option>
+                            <option value="https">HTTPS</option>
+                        </select>
+                    </label>
+                    <label>
+                        页面路径
+                        <input
+                            v-model="path"
+                            maxlength="512"
+                            placeholder="例如 /login"
+                        />
+                    </label>
+                </div>
+            </div>
+        </details>
     </fieldset>
 </template>
 
@@ -131,6 +135,16 @@ const path = field("adminurl");
     display: grid;
     gap: 12px;
     min-width: 0;
+}
+.package-fields.compact {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+.package-fields-details {
+    display: grid;
+    gap: 12px;
+    margin-block-start: 12px;
 }
 .package-fields label {
     display: grid;
