@@ -3486,7 +3486,7 @@ watch(projectId, (id, _, onCleanup) => {
                                     "
                                     class="workflow-failure"
                                 >
-                                    已生成 SPK
+                                    已关联 SPK
                                 </small>
                             </td>
                             <td>

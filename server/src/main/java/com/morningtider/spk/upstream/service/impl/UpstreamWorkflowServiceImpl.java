@@ -1442,6 +1442,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 Slot slot = nodes.get(node.step().id());
                 return (List.of("PENDING", "WAITING").contains(slot.state()) &&
                     dependenciesReady(node.step(), nodes) &&
+                    !publicationBlocked(graph, node, nodes) &&
                     (node.step().kind().generic() ||
                         graph
                             .stream()
@@ -1599,6 +1600,15 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             Step step = node.step();
             Slot slot = nodes.get(step.id());
             if (!"PENDING".equals(slot.state())) continue;
+            if (publicationBlocked(graph, node, nodes) &&
+                inputsFinished(step, nodes)) {
+                nodes.put(step.id(),
+                    slot.result("SKIPPED",
+                        null,
+                        null,
+                        "本次运行未通过安装包审批。"));
+                continue;
+            }
             boolean skipped =
                 configuredJoin(step) != null || legacyMergeAny(step)
                     ? inputsFinished(step, nodes) &&
@@ -1627,6 +1637,19 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                         "入线结果未满足运行条件。"));
             }
         }
+    }
+
+    private boolean publicationBlocked(List<Binding> graph,
+        Binding node,
+        Map<String, Slot> nodes) {
+        return (node.step().kind() == Kind.PUBLISH &&
+            graph
+                .stream()
+                .noneMatch(before ->
+                        before.step().kind() == Kind.APPROVAL &&
+                        node.ancestors().contains(before.step().id()) &&
+                        Objects.equals(node.draft(), before.draft()) &&
+                        Boolean.TRUE.equals(nodes.get(before.step().id()).decision())));
     }
 
     private void persist(UpstreamWorkflowRunDo run,

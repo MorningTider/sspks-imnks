@@ -6529,6 +6529,24 @@ class DsmPublishingFlowTest {
                 .header("X-XSRF-TOKEN", token.getValue())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(graph)).andExpect(status().isOk());
+        UpstreamWorkflowDto.Run rejected = workflowService.startForEvent(project,
+            "upload-rejected");
+        for (int index = 0; index < 3; index++) workflowService.executeNext();
+        UpstreamWorkflowDto.Run decided = workflowService.decide(project,
+            rejected.id(),
+            "approval",
+            "admin",
+            new UpstreamWorkflowDto.ApprovalDecision(false, "Release rejected"));
+        assertEquals("SKIPPED",
+            decided
+                .nodes()
+                .stream()
+                .filter(node -> node.id().equals("publish"))
+                .findFirst()
+                .orElseThrow()
+                .state());
+        assertEquals("DRAFT",
+            packageStore.find(artifact.getId(), false).getState());
         UpstreamWorkflowDto.Run run = workflowService.startForEvent(project,
             "upload-once");
         assertEquals(run.id(),
