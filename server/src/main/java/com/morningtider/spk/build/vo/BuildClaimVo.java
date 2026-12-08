@@ -18,4 +18,6 @@ public record BuildClaimVo(BuildTaskVo task,
     BuildScriptDto script,
     BuildScriptFilesDto scriptFiles,
     BuildScriptValuesDto scriptValues,
-    String sourceArchive) {}
+    String sourceArchive,
+    boolean applicationOnly,
+    String applicationArchive) {}

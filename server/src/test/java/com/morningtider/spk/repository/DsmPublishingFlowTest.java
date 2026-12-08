@@ -57,6 +57,7 @@ import com.morningtider.spk.build.service.BuildAutomationService;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.WorkerLease;
+import com.morningtider.spk.build.vo.BuildClaimVo;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
@@ -6905,23 +6906,19 @@ class DsmPublishingFlowTest {
             "spk-worker");
         assertTrue(old == null || !buildId.equals(old.task().id()));
         prioritizeMatrixJobs(project);
-        BuildClaimDto build = buildTaskService.claim(true,
-            true,
-            13,
-            true,
-            true,
-            true,
-            true,
-            true,
-            "spk-worker");
+        BuildClaimVo build = claimSplitTask();
         assertEquals(buildId, build.task().id());
         assertTrue(build.applicationOnly());
+        assertNull(build.applicationArchive());
         Path archiveDirectory = Files.createDirectory(directory.resolve("dependency-archives"));
         byte[] payload = packagePayload(false);
         String archiveName =
             HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload)) + ".tar.gz";
         try {
-            finishSplitTask(build, payload, "upload-archive");
+            finishSplitTask(build.task().id(),
+                build.leaseId(),
+                payload,
+                "upload-archive");
             wakeWorkflow(run.id(), "build");
             workflowService.executeNext();
             UpstreamWorkflowDto.NodeRun completed = matrixNode(project,
@@ -6935,15 +6932,7 @@ class DsmPublishingFlowTest {
                 .asText();
             workflowService.executeNext();
             prioritizeMatrixJobs(project);
-            BuildClaimDto pack = buildTaskService.claim(true,
-                true,
-                13,
-                true,
-                true,
-                true,
-                true,
-                true,
-                "spk-worker");
+            BuildClaimVo pack = claimSplitTask();
             assertEquals(matrixNode(project, "pack").buildId(),
                 pack.task().id());
             assertNotEquals(buildId, pack.task().id());
@@ -6953,7 +6942,8 @@ class DsmPublishingFlowTest {
                     .pipeline()
                     .packageInfo()
                     .contains("ffmpeg8>=8.1.2-3:Node.js_v22:python314"));
-            finishSplitTask(pack,
+            finishSplitTask(pack.task().id(),
+                pack.leaseId(),
                 spkWithPayload(pack.pipeline().packageInfo(), null, payload),
                 "upload-spk");
             wakeWorkflow(run.id(), "pack");
@@ -6965,6 +6955,22 @@ class DsmPublishingFlowTest {
             Files.deleteIfExists(archiveDirectory.resolve(archiveName));
             Files.delete(archiveDirectory);
         }
+    }
+
+    private BuildClaimVo claimSplitTask() throws Exception {
+        MvcResult response = mvc
+            .perform(post("/api/worker/builds/claim")
+                    .param("platformPipeline", "true")
+                    .param("pipelineSchemaVersion", "13")
+                    .param("upgradeHooks", "true")
+                    .param("heartbeat", "true")
+                    .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(status().isOk())
+            .andReturn();
+        return objectMapper.treeToValue(objectMapper
+                .readTree(response.getResponse().getContentAsString())
+                .path("data"),
+            BuildClaimVo.class);
     }
 
     private String approveSplitRecipe(String path,
@@ -6987,12 +6993,19 @@ class DsmPublishingFlowTest {
     private void finishSplitTask(BuildClaimDto claim,
         byte[] bytes,
         String phase) throws Exception {
-        mvc.perform(multipart("/api/worker/builds/" + claim.task().id() + "/finish")
+        finishSplitTask(claim.task().id(), claim.leaseId(), bytes, phase);
+    }
+
+    private void finishSplitTask(String taskId,
+        String leaseId,
+        byte[] bytes,
+        String phase) throws Exception {
+        mvc.perform(multipart("/api/worker/builds/" + taskId + "/finish")
                 .file(new MockMultipartFile("file",
                         "fixture",
                         "application/octet-stream",
                         bytes))
-                .param("leaseId", claim.leaseId())
+                .param("leaseId", leaseId)
                 .param("phaseTrace", "claimed:0", phase + ":1")
                 .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
             .andExpect(jsonPath("$.code").value("0"))
