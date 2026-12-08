@@ -2,6 +2,10 @@
 import { ref } from "vue";
 import { uploadSpk } from "../api/adminPackages";
 import { stateLabel } from "../api/artifactState";
+import AdminPackagesPage from "./AdminPackagesPage.vue";
+
+const emit = defineEmits(["open-build"]);
+const refreshKey = ref(0);
 
 const selected = ref([]);
 const uploadResults = ref([]);
@@ -49,6 +53,8 @@ function upload() {
                 });
             }
         }
+        if (uploadResults.value.some((result) => result.success))
+            refreshKey.value++;
         selected.value = retry;
         if (fileInput.value) fileInput.value.value = "";
     });
@@ -94,4 +100,9 @@ function upload() {
             可重新提交失败的文件，或选择其他 SPK。
         </p>
     </section>
+    <AdminPackagesPage
+        section="upload"
+        :refresh-key="refreshKey"
+        @open-build="emit('open-build', $event)"
+    />
 </template>

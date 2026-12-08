@@ -54,17 +54,36 @@ public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
      */
     List<String> packageIds();
 
-    /** 查询审批队列或全部安装包的记录数。 */
+    /** 查询符合审批、关键词、版本状态和上传条件的记录数。 */
     long countAdmin(@Param("queue") String queue,
         @Param("privateIds") List<String> privateIds,
-        @Param("packageId") String packageId);
+        @Param("packageId") String packageId,
+        @Param("keyword") String keyword,
+        @Param("state") String state,
+        @Param("manual") boolean manual,
+        @Param("grouped") boolean grouped);
 
-    /** 查询后台当前页。 */
+    /** 查询过滤后的安装包、版本或分组列表的一页。 */
     List<SpkArtifactDo> pageAdmin(@Param("queue") String queue,
         @Param("privateIds") List<String> privateIds,
         @Param("packageId") String packageId,
+        @Param("keyword") String keyword,
+        @Param("state") String state,
+        @Param("manual") boolean manual,
+        @Param("grouped") boolean grouped,
         @Param("offset") long offset,
         @Param("limit") int limit);
+
+    /** 读取当前页套件的匹配版本数。 */
+    List<VersionCount> versionCounts(@Param("queue") String queue,
+        @Param("privateIds") List<String> privateIds,
+        @Param("packageId") String packageId,
+        @Param("keyword") String keyword,
+        @Param("state") String state,
+        @Param("manual") boolean manual,
+        @Param("ids") List<String> ids);
+
+    record VersionCount(String packageId, long versionCount) {}
 
     record Source(String artifactId, String kind) {}
 

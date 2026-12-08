@@ -2,7 +2,6 @@
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { onMounted, ref } from "vue";
 import {
-    listExternalSourceConfigurations,
     type ExternalSourceConfiguration,
     externalSourceSync,
     listExternalDraftRules,
@@ -12,6 +11,8 @@ import {
     type ExternalSourceSync,
 } from "../api/externalSources";
 import AdminFormDialog from "./AdminFormDialog.vue";
+import AdminPagination from "./AdminPagination.vue";
+import { requestPage, useAdminPage } from "../utils/adminPage";
 
 const emit = defineEmits<{ openSources: [] }>();
 
@@ -20,24 +21,33 @@ function openSources() {
 }
 
 const selectedConfiguration = ref("");
-const sourceSchedules = ref<Record<string, ExternalSourceSync | null>>({});
-
-function sourceStatus(id: string) {
-    const schedule = sourceSchedules.value[id];
-    if (!schedule) return "读取失败";
-    return schedule.intervalMinutes ? "已启用" : "已停用";
-}
-
-function nextSync(id: string) {
-    const schedule = sourceSchedules.value[id];
-    return schedule?.nextCheck && schedule.intervalMinutes
-        ? schedule.nextCheck
-        : null;
-}
-const configurations = ref<ExternalSourceConfiguration[]>([]);
-const configurationError = ref("");
+type SourceSchedule = ExternalSourceConfiguration & {
+    status: string;
+    intervalMinutes: number;
+    nextAt?: number | null;
+};
+const keyword = ref("");
+const status = ref("");
+const {
+    data: sourcePage,
+    page,
+    pageCount,
+    pageSize,
+    total,
+    busy: loading,
+    error: configurationError,
+    load,
+    search: searchSources,
+} = useAdminPage(
+    (page, filters) =>
+        requestPage<SourceSchedule>(
+            "/api/admin/sources/configurations/page",
+            page,
+            filters,
+        ),
+    () => ({ keyword: keyword.value, status: status.value }),
+);
 const busy = ref(false);
-const loading = ref(true);
 const editorOpen = ref(false);
 const editorTitle = ref("");
 
@@ -66,8 +76,10 @@ async function loadSync(interval?: number) {
     try {
         syncState.value = (await externalSourceSync(id, interval)) ?? undefined;
         syncInterval.value = syncState.value?.intervalMinutes ?? 0;
-        sourceSchedules.value[id] = syncState.value ?? null;
-        if (interval !== undefined) syncNotice.value = "发现计划已保存。";
+        if (interval !== undefined) {
+            syncNotice.value = "发现计划已保存。";
+            await load();
+        }
     } catch (failure) {
         syncError.value =
             failure instanceof Error
@@ -183,28 +195,7 @@ async function selectSource(source: ExternalSourceConfiguration) {
     if (selectedConfiguration.value) await refreshSync();
 }
 
-onMounted(async () => {
-    try {
-        configurations.value = (await listExternalSourceConfigurations()) ?? [];
-        await Promise.all(
-            configurations.value.map(async (source) => {
-                try {
-                    sourceSchedules.value[source.id] =
-                        (await externalSourceSync(source.id)) ?? null;
-                } catch {
-                    sourceSchedules.value[source.id] = null;
-                }
-            }),
-        );
-    } catch (failure) {
-        configurationError.value =
-            failure instanceof Error
-                ? failure.message
-                : "无法读取已保存的套件源";
-    } finally {
-        loading.value = false;
-    }
-});
+onMounted(() => load(1));
 </script>
 
 <template>
@@ -215,14 +206,31 @@ onMounted(async () => {
                 管理套件源
             </button>
         </div>
+        <form class="admin-list-filters" @submit.prevent="searchSources">
+            <label class="list-keyword">
+                搜索套件源
+                <input
+                    v-model="keyword"
+                    type="search"
+                    placeholder="套件源名称、地址或 DSM 版本"
+                />
+            </label>
+            <label>
+                调度状态
+                <select v-model="status">
+                    <option value="">全部状态</option>
+                    <option>已启用</option>
+                    <option>已停用</option>
+                </select>
+            </label>
+            <button type="submit" :disabled="loading">查询</button>
+        </form>
         <p v-if="loading" role="status">正在读取套件源…</p>
         <p v-else-if="configurationError" class="error" role="alert">
             {{ configurationError }}
         </p>
-        <p v-else-if="!configurations.length" class="empty">
-            暂无可配置调度的第三方套件源。
-        </p>
-        <div v-if="configurations.length" class="config-table">
+        <p v-else-if="!total" class="empty">没有符合条件的套件源调度。</p>
+        <div v-if="total" class="config-table">
             <table>
                 <thead>
                     <tr>
@@ -235,22 +243,19 @@ onMounted(async () => {
                     </tr>
                 </thead>
                 <tbody>
-                    <tr v-for="source in configurations" :key="source.id">
+                    <tr v-for="source in sourcePage?.items" :key="source.id">
                         <th scope="row">{{ source.name }}</th>
                         <td>{{ source.firmware }}</td>
-                        <td>{{ sourceStatus(source.id) }}</td>
+                        <td>{{ source.status }}</td>
                         <td>
                             {{
-                                sourceSchedules[source.id]?.intervalMinutes
-                                    ? "每 " +
-                                      sourceSchedules[source.id]
-                                          ?.intervalMinutes +
-                                      " 分钟"
+                                source.intervalMinutes
+                                    ? "每 " + source.intervalMinutes + " 分钟"
                                     : "—"
                             }}
                         </td>
                         <td>
-                            <PlatformDateTime :value="nextSync(source.id)" />
+                            <PlatformDateTime :value="source.nextAt" />
                         </td>
                         <td>
                             <button
@@ -266,6 +271,15 @@ onMounted(async () => {
                 </tbody>
             </table>
         </div>
+        <AdminPagination
+            label="套件源调度分页"
+            :page="page"
+            :page-count="pageCount"
+            :page-size="pageSize"
+            :total="total"
+            :busy="loading || busy"
+            @update:page="load"
+        />
     </section>
     <AdminFormDialog
         v-model="editorOpen"

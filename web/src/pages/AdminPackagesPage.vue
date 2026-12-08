@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { confirmAdmin } from "../utils/adminConfirmation";
 import { formatDateTime } from "../utils/dateTime";
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { request } from "../api/request";
 import {
     getAdminArtifact,
@@ -16,10 +16,12 @@ import {
     packageArchitectures,
 } from "../utils/packageArchitecture";
 import PackageVersionDialog from "../components/PackageVersionDialog.vue";
+import AdminPagination from "../components/AdminPagination.vue";
 
 const props = defineProps({
     section: { type: String, required: true },
     initialArtifactId: { type: String, default: "" },
+    refreshKey: { type: Number, default: 0 },
 });
 const emit = defineEmits(["open-build"]);
 const data = ref<AdminPackagePage | null>();
@@ -30,6 +32,26 @@ const error = ref("");
 const busy = ref(false);
 const activeArtifact = ref<AdminArtifact>();
 const reviewFilter = ref("");
+const keyword = ref("");
+const packageState = ref("");
+const manual = computed(() => props.section === "upload");
+const versionRows = computed(
+    () => manual.value || Boolean(selectedPackage.value),
+);
+const states = [
+    "DRAFT",
+    "APPROVED",
+    "PUBLISHED",
+    "UNLISTED",
+    "WITHDRAWN",
+    "ARCHIVED",
+    "DELETING",
+    "PURGING",
+    "PURGED",
+];
+let appliedKeyword = "";
+let appliedState = "";
+let appliedQueue = "";
 const review = computed(() => props.section === "reviews");
 const page = computed(() => data.value?.page ?? 1);
 const total = computed(() => data.value?.total ?? 0);
@@ -47,11 +69,12 @@ const sourceLabels: Record<string, string> = {
 };
 
 async function refresh(requestedPage = page.value) {
-    const queue = review.value ? reviewFilter.value || "pending" : "";
+    const queue = review.value ? appliedQueue || "pending" : "";
     data.value = await getAdminPackagePage(
         requestedPage,
         queue,
         selectedPackage.value?.package_id,
+        { keyword: appliedKeyword, state: appliedState, manual: manual.value },
     );
 }
 
@@ -114,16 +137,22 @@ async function run(work: () => Promise<void>) {
 }
 
 function filterChanged() {
-    run(() => refresh(1));
+    return run(async () => {
+        appliedKeyword = keyword.value.trim();
+        appliedState = packageState.value;
+        appliedQueue = reviewFilter.value;
+        await refresh(1);
+    });
 }
 
-function previousPage() {
-    run(() => refresh(page.value - 1));
+function movePage(nextPage: number) {
+    return run(() => refresh(nextPage));
 }
 
-function nextPage() {
-    run(() => refresh(page.value + 1));
-}
+watch(
+    () => props.refreshKey,
+    () => run(() => refresh(1)),
+);
 
 onMounted(() =>
     run(async () => {
@@ -251,35 +280,61 @@ function unlist(item: AdminArtifact) {
                 <h2 ref="summaryHeading" tabindex="-1">
                     {{
                         selectedPackage?.display_name ??
-                        (review ? "待处理套件" : "安装包")
+                        (manual ? "上传记录" : review ? "待处理套件" : "安装包")
                     }}
                 </h2>
             </div>
             <span v-if="data"
-                >{{ total }} {{ selectedPackage ? "个安装包" : "个套件" }}</span
+                >{{ total }} {{ versionRows ? "个安装包" : "个套件" }}</span
             >
         </div>
 
-        <label v-if="review" class="package-review-filter">
-            审批状态
-            <select
-                v-model="reviewFilter"
-                :disabled="busy"
-                @change="filterChanged"
-            >
-                <option value="">全部待处理</option>
-                <option value="review">
-                    待审核（{{ data?.awaitingReview ?? 0 }}）
-                </option>
-                <option value="publish">
-                    待发布（{{ data?.awaitingPublication ?? 0 }}）
-                </option>
-            </select>
-        </label>
+        <form class="admin-list-filters" @submit.prevent="filterChanged">
+            <label class="list-keyword">
+                搜索安装包
+                <input
+                    v-model="keyword"
+                    type="search"
+                    placeholder="套件名称、套件 ID 或版本"
+                />
+            </label>
+            <label v-if="review">
+                审批状态
+                <select
+                    v-model="reviewFilter"
+                    :disabled="busy"
+                    @change="filterChanged"
+                >
+                    <option value="">全部待处理</option>
+                    <option value="review">
+                        待审核（{{ data?.awaitingReview ?? 0 }}）
+                    </option>
+                    <option value="publish">
+                        待发布（{{ data?.awaitingPublication ?? 0 }}）
+                    </option>
+                </select>
+            </label>
+            <label v-else>
+                安装包状态
+                <select
+                    v-model="packageState"
+                    :disabled="busy"
+                    @change="filterChanged"
+                >
+                    <option value="">全部状态</option>
+                    <option v-for="item in states" :key="item" :value="item">
+                        {{ stateLabel(item) }}
+                    </option>
+                </select>
+            </label>
+            <button type="submit" :disabled="busy">查询</button>
+        </form>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="busy && !packageRows.length" role="status">正在读取安装包…</p>
         <p v-else-if="!packageRows.length && !error" class="empty">
-            {{ review ? "没有符合条件的待处理版本。" : "还没有安装包。" }}
+            {{
+                review ? "没有符合条件的待处理版本。" : "没有符合条件的安装包。"
+            }}
         </p>
 
         <div v-if="packageRows.length" class="package-table-container">
@@ -291,19 +346,19 @@ function unlist(item: AdminArtifact) {
                         </th>
                         <th scope="col">
                             {{
-                                selectedPackage
+                                versionRows
                                     ? "架构"
                                     : review
                                       ? "最新待处理版本"
                                       : "最新版本"
                             }}
                         </th>
-                        <th v-if="selectedPackage" scope="col">来源</th>
-                        <th v-else scope="col">
+                        <th v-if="versionRows && !manual" scope="col">来源</th>
+                        <th v-else-if="!manual" scope="col">
                             {{ review ? "待处理版本数" : "版本数" }}
                         </th>
                         <th scope="col">
-                            {{ selectedPackage ? "状态" : "该版本状态" }}
+                            {{ versionRows ? "状态" : "该版本状态" }}
                         </th>
                         <th v-if="review && selectedPackage" scope="col">
                             DS920+ 实机
@@ -321,6 +376,10 @@ function unlist(item: AdminArtifact) {
                             <strong v-if="selectedPackage">{{
                                 item.version
                             }}</strong>
+                            <template v-else-if="manual">
+                                <strong>{{ item.display_name }}</strong>
+                                <small>{{ item.version }}</small>
+                            </template>
                             <template v-else>
                                 <button
                                     :id="'package-' + item.package_id"
@@ -337,7 +396,7 @@ function unlist(item: AdminArtifact) {
                             </template>
                         </td>
                         <td
-                            v-if="selectedPackage"
+                            v-if="versionRows"
                             data-label="架构"
                             :title="item.arch"
                         >
@@ -365,7 +424,7 @@ function unlist(item: AdminArtifact) {
                         >
                             {{ artifactSource(item) }}
                         </td>
-                        <td v-else data-label="版本数">
+                        <td v-else-if="!manual" data-label="版本数">
                             {{ data?.versionCounts[item.package_id] }}
                         </td>
                         <td data-label="状态">
@@ -395,7 +454,7 @@ function unlist(item: AdminArtifact) {
                         </td>
                         <td data-label="操作">
                             <button
-                                v-if="!selectedPackage"
+                                v-if="!versionRows"
                                 type="button"
                                 class="secondary"
                                 :disabled="busy"
@@ -412,119 +471,109 @@ function unlist(item: AdminArtifact) {
                                 >
                                     版本详情
                                 </button>
-                                <button
-                                    v-if="item.state === 'ARCHIVED'"
-                                    type="button"
-                                    class="secondary"
-                                    :disabled="busy"
-                                    @click="restoreDraft(item)"
-                                >
-                                    恢复草稿
-                                </button>
-                                <button
-                                    v-if="
-                                        item.state === 'APPROVED' ||
-                                        item.state === 'UNLISTED'
-                                    "
-                                    type="button"
-                                    :disabled="
-                                        busy || item.public_release_blocked
-                                    "
-                                    @click="publish(item)"
-                                >
-                                    发布
-                                </button>
-                                <template v-if="item.state === 'PUBLISHED'">
-                                    <a
-                                        class="button-link secondary"
-                                        :href="
-                                            item.public_release_blocked
-                                                ? '/api/admin/packages/' +
-                                                  item.id +
-                                                  '/runtime-checks/file'
-                                                : '/downloads/' +
-                                                  item.id +
-                                                  '.spk'
-                                        "
-                                        >下载</a
-                                    >
+                                <template v-if="!manual">
                                     <button
+                                        v-if="item.state === 'ARCHIVED'"
                                         type="button"
                                         class="secondary"
                                         :disabled="busy"
-                                        @click="unlist(item)"
+                                        @click="restoreDraft(item)"
                                     >
-                                        下架
+                                        恢复草稿
                                     </button>
                                     <button
+                                        v-if="
+                                            item.state === 'APPROVED' ||
+                                            item.state === 'UNLISTED'
+                                        "
+                                        type="button"
+                                        :disabled="
+                                            busy || item.public_release_blocked
+                                        "
+                                        @click="publish(item)"
+                                    >
+                                        发布
+                                    </button>
+                                    <template v-if="item.state === 'PUBLISHED'">
+                                        <a
+                                            class="button-link secondary"
+                                            :href="
+                                                item.public_release_blocked
+                                                    ? '/api/admin/packages/' +
+                                                      item.id +
+                                                      '/runtime-checks/file'
+                                                    : '/downloads/' +
+                                                      item.id +
+                                                      '.spk'
+                                            "
+                                            >下载</a
+                                        >
+                                        <button
+                                            type="button"
+                                            class="secondary"
+                                            :disabled="busy"
+                                            @click="unlist(item)"
+                                        >
+                                            下架
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="secondary"
+                                            :disabled="busy"
+                                            @click="withdraw(item)"
+                                        >
+                                            撤回
+                                        </button>
+                                    </template>
+                                    <button
+                                        v-if="
+                                            [
+                                                'DRAFT',
+                                                'APPROVED',
+                                                'DELETING',
+                                            ].includes(item.state)
+                                        "
+                                        type="button"
+                                        class="secondary danger-action"
+                                        :disabled="busy"
+                                        @click="deleteVersion(item)"
+                                    >
+                                        {{
+                                            item.state === "DELETING"
+                                                ? "重试删除"
+                                                : "删除版本"
+                                        }}
+                                    </button>
+                                    <button
+                                        v-if="
+                                            item.state === 'ARCHIVED' ||
+                                            item.state === 'PURGING'
+                                        "
                                         type="button"
                                         class="secondary"
                                         :disabled="busy"
-                                        @click="withdraw(item)"
+                                        @click="purgeArchived(item)"
                                     >
-                                        撤回
+                                        清理文件
                                     </button>
                                 </template>
-                                <button
-                                    v-if="
-                                        [
-                                            'DRAFT',
-                                            'APPROVED',
-                                            'DELETING',
-                                        ].includes(item.state)
-                                    "
-                                    type="button"
-                                    class="secondary danger-action"
-                                    :disabled="busy"
-                                    @click="deleteVersion(item)"
-                                >
-                                    {{
-                                        item.state === "DELETING"
-                                            ? "重试删除"
-                                            : "删除版本"
-                                    }}
-                                </button>
-                                <button
-                                    v-if="
-                                        item.state === 'ARCHIVED' ||
-                                        item.state === 'PURGING'
-                                    "
-                                    type="button"
-                                    class="secondary"
-                                    :disabled="busy"
-                                    @click="purgeArchived(item)"
-                                >
-                                    清理文件
-                                </button>
                             </div>
                         </td>
                     </tr>
                 </tbody>
             </table>
         </div>
-        <nav
-            v-if="lastPage > 1"
-            class="row-actions package-pagination"
-            aria-label="安装包分页"
-        >
-            <button
-                type="button"
-                class="secondary"
-                :disabled="busy || page <= 1"
-                @click="previousPage"
-            >
-                上一页
-            </button>
-            <span role="status">第 {{ page }} / {{ lastPage }} 页</span>
-            <button
-                type="button"
-                class="secondary"
-                :disabled="busy || page >= lastPage"
-                @click="nextPage"
-            >
-                下一页
-            </button>
-        </nav>
+        <AdminPagination
+            :label="
+                manual ? '上传记录分页' : review ? '发布审批分页' : '安装包分页'
+            "
+            :page="page"
+            :page-count="lastPage"
+            :page-size="data?.pageSize ?? 25"
+            :total="total"
+            :busy="busy"
+            @update:page="movePage"
+        />
     </section>
     <PackageVersionDialog
         v-if="activeArtifact"
@@ -586,9 +635,5 @@ function unlist(item: AdminArtifact) {
 }
 .package-name:hover {
     text-decoration: underline;
-}
-.package-pagination {
-    justify-content: flex-end;
-    margin-top: 12px;
 }
 </style>

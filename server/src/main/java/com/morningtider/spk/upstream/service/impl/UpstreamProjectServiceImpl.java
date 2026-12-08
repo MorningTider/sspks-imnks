@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.component.BuildTaskDeletion;
 import com.morningtider.spk.build.service.impl.BuildAutomationRevocation;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
@@ -27,6 +28,7 @@ import com.morningtider.spk.upstream.mapper.UpstreamFailureMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamObservationMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectCredentialMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper.ScheduleRow;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
@@ -131,6 +133,48 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             .stream()
             .map(this::toDto)
             .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ListPage<ScheduleRow> schedules(int page,
+        int size,
+        String keyword,
+        String status,
+        String projectId,
+        boolean platformEnabled,
+        String platformZone,
+        Long platformNext) {
+        String query = keyword.strip();
+        long total = projects.countSchedules(query,
+            status,
+            projectId,
+            platformEnabled,
+            platformZone,
+            platformNext);
+        return ListPage.read(page, size, total, (offset, limit) ->
+            projects.pageSchedules(query,
+                status,
+                projectId,
+                platformEnabled,
+                platformZone,
+                platformNext,
+                offset,
+                limit));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ListPage<UpstreamProjectDto> page(int page,
+        int size,
+        String keyword,
+        String source,
+        String policy,
+        String kind) {
+        String query = keyword.strip();
+        long total = projects.countPage(query, source, policy, kind);
+        return ListPage.read(page, size, total, (offset, limit) ->
+            projects.page(query, source, policy, kind, offset, limit)).map(this::toDto);
     }
 
     @Override

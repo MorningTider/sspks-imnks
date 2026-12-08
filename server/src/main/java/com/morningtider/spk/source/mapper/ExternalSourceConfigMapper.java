@@ -2,7 +2,9 @@ package com.morningtider.spk.source.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.morningtider.spk.source.entity.ExternalSourceConfigDo;
+import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Param;
 
 /**
@@ -12,6 +14,22 @@ import org.apache.ibatis.annotations.Param;
 public interface ExternalSourceConfigMapper
     extends BaseMapper<ExternalSourceConfigDo>
 {
+    record SourceRow(String id,
+        String name,
+        String url,
+        String firmware,
+        String status,
+        int intervalMinutes,
+        Long nextAt) {}
+
+    long countPage(@Param("keyword") String keyword,
+        @Param("status") String status);
+
+    List<SourceRow> page(@Param("keyword") String keyword,
+        @Param("status") String status,
+        @Param("offset") long offset,
+        @Param("limit") int limit);
+
     /**
      * 查询与指定套件源地址绑定的令牌密文。
      *

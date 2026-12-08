@@ -6,6 +6,8 @@ import { computed, onMounted, ref, watch } from "vue";
 import { request } from "../api/request";
 import { deleteBuildProject } from "../api/buildTasks";
 import AdminFormDialog from "./AdminFormDialog.vue";
+import AdminPagination from "./AdminPagination.vue";
+import { requestPage, useAdminPage } from "../utils/adminPage";
 
 const props = defineProps<{ initialProjectId?: string }>();
 const emit = defineEmits<{
@@ -102,9 +104,33 @@ const changeLabels: Record<string, string> = {
     NO_CANDIDATE: "未发现候选",
 };
 
-const projects = ref<Project[]>([]);
-const projectsLoading = ref(true);
-const projectsError = ref("");
+const projectKeyword = ref("");
+const projectSource = ref("");
+const projectPolicy = ref("");
+const {
+    data: projectPage,
+    busy: projectsLoading,
+    error: projectsError,
+    page: projectPageNumber,
+    pageSize: projectPageSize,
+    pageCount: projectPageCount,
+    total: projectTotal,
+    load: loadProjectPage,
+    search: searchProjects,
+} = useAdminPage(
+    (page, filters) =>
+        requestPage<Project>(
+            "/api/admin/upstream/projects/page",
+            page,
+            filters,
+        ),
+    () => ({
+        keyword: projectKeyword.value,
+        source: projectSource.value,
+        policy: projectPolicy.value,
+        kind: "git",
+    }),
+);
 const deletingProject = ref(false);
 const projectNotice = ref("");
 const editorOpen = ref(false);
@@ -490,19 +516,18 @@ async function loadFailures(id: string) {
 }
 
 async function loadProjects() {
-    try {
-        projects.value = (
-            (await request<Project[]>("/api/admin/upstream/projects")) ?? []
-        ).filter((project) => project.source !== "WORKSPACE");
-    } catch (failure) {
-        projectsError.value =
-            failure instanceof Error ? failure.message : "无法读取保存的项目";
-    } finally {
-        projectsLoading.value = false;
-    }
-    const initial = projects.value.find(
-        (project) => project.id === props.initialProjectId,
-    );
+    await loadProjectPage(1);
+    if (!props.initialProjectId) return;
+    const initial =
+        projectPage.value?.items.find(
+            (project) => project.id === props.initialProjectId,
+        ) ??
+        (
+            await requestPage<Project>("/api/admin/upstream/projects/page", 1, {
+                keyword: props.initialProjectId,
+                kind: "git",
+            }).catch(() => null)
+        )?.items.find((project) => project.id === props.initialProjectId);
     if (initial) await openProject(initial);
 }
 
@@ -510,7 +535,7 @@ async function openProject(project?: Project) {
     selectedId.value = project?.id ?? "";
     projectNotice.value = "";
     editorOpen.value = true;
-    await selectProject();
+    await selectProject(project);
 }
 
 async function removeProject(project: Project, purgeHistory = false) {
@@ -529,9 +554,7 @@ async function removeProject(project: Project, purgeHistory = false) {
     projectsError.value = "";
     try {
         await deleteBuildProject(project.id, purgeHistory);
-        projects.value = projects.value.filter(
-            (item) => item.id !== project.id,
-        );
+        await loadProjectPage();
     } catch (failure) {
         projectsError.value =
             failure instanceof Error ? failure.message : "删除项目失败。";
@@ -544,10 +567,7 @@ function startProject() {
     return openProject();
 }
 
-async function selectProject() {
-    const selected = projects.value.find(
-        (project) => project.id === selectedId.value,
-    );
+async function selectProject(selected?: Project) {
     name.value = selected?.name ?? "";
     repository.value = selected?.repository ?? "";
     source.value = selected?.source ?? "RELEASE";
@@ -612,10 +632,7 @@ async function saveProject() {
             },
         );
         if (project) {
-            projects.value = [
-                ...projects.value.filter((item) => item.id !== project.id),
-                project,
-            ].sort((left, right) => left.name.localeCompare(right.name));
+            await loadProjectPage();
             projectNotice.value = `${project.name} 已保存。`;
             editorOpen.value = false;
         }
@@ -661,13 +678,50 @@ onMounted(loadCredentials);
                 新建项目
             </button>
         </div>
+        <form class="admin-list-filters" @submit.prevent="searchProjects">
+            <label class="list-keyword">
+                搜索项目
+                <input
+                    v-model="projectKeyword"
+                    type="search"
+                    placeholder="项目名称、Git 仓库或引用"
+                />
+            </label>
+            <label>
+                版本来源
+                <select v-model="projectSource">
+                    <option value="">全部来源</option>
+                    <option
+                        v-for="(label, value) in versionLabels"
+                        :key="value"
+                        :value="value"
+                    >
+                        {{ label }}
+                    </option>
+                </select>
+            </label>
+            <label>
+                部署策略
+                <select v-model="projectPolicy">
+                    <option value="">全部策略</option>
+                    <option
+                        v-for="(label, value) in policyLabels"
+                        :key="value"
+                        :value="value"
+                    >
+                        {{ label }}
+                    </option>
+                </select>
+            </label>
+            <button type="submit" :disabled="projectsLoading">查询</button>
+        </form>
         <p v-if="projectsLoading" role="status">正在读取项目…</p>
         <p v-else-if="projectsError" class="error" role="alert">
             {{ projectsError }}
         </p>
-        <p v-else-if="!projects.length" class="empty">暂无上游项目。</p>
+        <p v-else-if="!projectTotal" class="empty">没有符合条件的上游项目。</p>
         <p v-if="projectNotice" role="status">{{ projectNotice }}</p>
-        <div v-if="projects.length" class="config-table">
+        <div v-if="projectTotal" class="config-table">
             <table>
                 <thead>
                     <tr>
@@ -679,7 +733,7 @@ onMounted(loadCredentials);
                     </tr>
                 </thead>
                 <tbody>
-                    <tr v-for="project in projects" :key="project.id">
+                    <tr v-for="project in projectPage?.items" :key="project.id">
                         <th scope="row">{{ project.name }}</th>
                         <td>{{ project.repository }}</td>
                         <td>
@@ -750,6 +804,15 @@ onMounted(loadCredentials);
                 </tbody>
             </table>
         </div>
+        <AdminPagination
+            label="上游项目分页"
+            :page="projectPageNumber"
+            :page-count="projectPageCount"
+            :page-size="projectPageSize"
+            :total="projectTotal"
+            :busy="projectsLoading"
+            @update:page="loadProjectPage"
+        />
     </section>
     <AdminFormDialog
         v-model="editorOpen"

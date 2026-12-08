@@ -1189,3 +1189,46 @@ INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description
     ('upstream_workflow_notification_connections', 'corporation', '企业微信应用所属的企业标识'),
     ('upstream_workflow_notification_connections', 'agent_id', '企业微信应用标识'),
     ('upstream_workflow_notification_connections', 'encrypted_secret', '服务端加密保存的投递凭证');
+
+-- 管理端目录快照保留原始条目顺序，用于分页浏览和导入核对。
+CREATE TABLE IF NOT EXISTS spk_external_catalog_snapshots (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    raw_catalog BLOB
+);
+CREATE INDEX IF NOT EXISTS idx_spk_external_catalog_snapshot_expiry
+    ON spk_external_catalog_snapshots(expires_at);
+CREATE INDEX IF NOT EXISTS idx_spk_external_catalog_snapshot_owner
+    ON spk_external_catalog_snapshots(owner, expires_at DESC);
+CREATE TABLE IF NOT EXISTS spk_external_catalog_snapshot_rows (
+    snapshot_id TEXT NOT NULL REFERENCES spk_external_catalog_snapshots(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    package_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    download_url TEXT NOT NULL,
+    size_bytes INTEGER,
+    md5 TEXT,
+    arch TEXT,
+    targets_json TEXT,
+    PRIMARY KEY (snapshot_id, ordinal)
+);
+
+INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_external_catalog_snapshots', '', '管理端第三方套件目录的短期快照。'),
+    ('spk_external_catalog_snapshots', 'id', '目录快照标识'),
+    ('spk_external_catalog_snapshots', 'owner', '创建快照的管理员帐号'),
+    ('spk_external_catalog_snapshots', 'expires_at', '快照过期时间（Unix 毫秒）'),
+    ('spk_external_catalog_snapshots', 'raw_catalog', '用于核对导入条目的原始目录文件'),
+    ('spk_external_catalog_snapshot_rows', '', '用于分页查找的第三方目录条目。'),
+    ('spk_external_catalog_snapshot_rows', 'snapshot_id', '条目所属目录快照'),
+    ('spk_external_catalog_snapshot_rows', 'ordinal', '条目在目录内的原始序号'),
+    ('spk_external_catalog_snapshot_rows', 'package_id', '目录声明的套件标识'),
+    ('spk_external_catalog_snapshot_rows', 'version', '目录声明的套件版本'),
+    ('spk_external_catalog_snapshot_rows', 'display_name', '目录展示名称'),
+    ('spk_external_catalog_snapshot_rows', 'download_url', '目录声明的安装包下载地址'),
+    ('spk_external_catalog_snapshot_rows', 'size_bytes', '目录声明的文件大小（字节）'),
+    ('spk_external_catalog_snapshot_rows', 'md5', '目录声明的安装包校验值'),
+    ('spk_external_catalog_snapshot_rows', 'arch', '合并目录中的变体目标架构'),
+    ('spk_external_catalog_snapshot_rows', 'targets_json', '合并目录中匹配该变体的目标列表');

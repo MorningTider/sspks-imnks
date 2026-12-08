@@ -73,7 +73,10 @@ public enum ExternalSourceErrorCode implements ServiceCode {
         "源中有相同版本但校验信息不同的安装包，请人工处理"),
     EXTERNAL_DRAFT_FAILED("0060021",
         HttpStatus.BAD_GATEWAY,
-        "自动下载草稿失败");
+        "自动下载草稿失败"),
+    EXTERNAL_CATALOG_SNAPSHOT_EXPIRED("0060022",
+        HttpStatus.NOT_FOUND,
+        "目录快照已过期，请刷新套件");
 
     private final String code;
     private final HttpStatus status;

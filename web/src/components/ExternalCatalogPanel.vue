@@ -1,25 +1,25 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import {
-    fetchExternalCatalog,
+    createSavedCatalogPage,
+    createTemporaryCatalogPage,
+    createUploadedCatalogPage,
+    readCatalogPageFile,
+    type ExternalCatalogPageEntry,
     importExternalPackage,
     importRemoteExternalPackage,
-    listExternalSourceConfigurations,
     saveExternalSourceConfiguration,
-    fetchSavedExternalCatalog,
     importSavedExternalPackage,
     importExternalMatrixPackage,
-    queryExternalCatalogMatrix,
     loadExternalCatalogMatrix,
     saveExternalCatalogMatrix,
     type CatalogTarget,
-    type CatalogMatch,
-    previewExternalCatalog,
-    readExternalCatalogSnapshot,
     type ExternalPackage,
     type ExternalSourceConfiguration,
 } from "../api/externalSources";
 import AdminFormDialog from "./AdminFormDialog.vue";
+import AdminPagination from "./AdminPagination.vue";
+import { requestPage, useAdminPage } from "../utils/adminPage";
 
 const file = ref<File>();
 const sourceUrl = ref("");
@@ -38,28 +38,45 @@ const editingId = ref("");
 const editingUrl = ref("");
 const editingFirmware = ref("");
 const saving = ref(false);
-const loadingSources = ref(true);
 const editorError = ref("");
 const view = ref<"sources" | "saved" | "temporary" | "upload">("sources");
-const selectedConfiguration = ref("");
-const configurations = ref<ExternalSourceConfiguration[]>([]);
-const activeSource = computed(() =>
-    configurations.value.find(
-        (item) => item.id === selectedConfiguration.value,
+const activeSource = ref<ExternalSourceConfiguration>();
+const selectedConfiguration = computed(() => activeSource.value?.id ?? "");
+const sourceKeyword = ref("");
+let appliedSourceKeyword = "";
+const {
+    data: sourcePage,
+    busy: loadingSources,
+    error: configurationError,
+    total: sourceTotal,
+    page: sourcePageNumber,
+    pageCount: sourcePageCount,
+    pageSize: sourcePageSize,
+    load: loadSourcePage,
+} = useAdminPage((page) =>
+    requestPage<ExternalSourceConfiguration>(
+        "/api/admin/sources/configurations/page",
+        page,
+        { keyword: appliedSourceKeyword },
     ),
 );
-const configurationError = ref("");
+function searchSources() {
+    appliedSourceKeyword = sourceKeyword.value;
+    return loadSourcePage(1);
+}
 const configurationNotice = ref("");
 const firmware = ref("");
 const sourceToken = ref("");
 const clearToken = ref(false);
 const previewConfiguration = ref("");
 const useDownloadToken = ref(false);
-const items = ref<ExternalPackage[] | null>(null);
-const selectedIndex = ref<number>();
+const currentCatalog = ref("");
+const defaultCatalog = ref("");
+const matrixActive = ref(false);
+const selectedRow = ref<ExternalCatalogPageEntry>();
 const packageFile = ref<File>();
 const redistributionConfirmed = ref(false);
-watch(selectedIndex, () => {
+watch(selectedRow, () => {
     redistributionConfirmed.value = false;
     useDownloadToken.value = false;
 });
@@ -69,75 +86,62 @@ const busy = ref(false);
 const error = ref("");
 const loadingMatrix = ref(false);
 const filter = ref("");
-const page = ref(1);
-const pageSize = 20;
 const catalogHeading = ref<HTMLElement>();
 const packageDetail = ref<ExternalPackage>();
 const detailOpen = ref(false);
 const matrixTargets = ref<CatalogTarget[]>([]);
-const matrixMatches = ref<CatalogMatch[]>();
 const matrixError = ref("");
 const matrixNotice = ref("");
 const matrixTargetIndex = ref(0);
 const matrixRedistribution = ref(false);
 const matrixDownloadToken = ref(false);
 const selectedMatch = computed(() =>
-    selectedIndex.value === undefined
-        ? undefined
-        : matrixMatches.value?.[selectedIndex.value],
+    matrixActive.value ? selectedRow.value : undefined,
 );
-const visiblePackages = computed(() => {
-    const rows: {
-        item: ExternalPackage;
-        index: number;
-        match?: CatalogMatch;
-    }[] = matrixMatches.value
-        ? matrixMatches.value.map((match, index) => ({
-              item: match.entry,
-              index,
-              match,
-          }))
-        : (items.value ?? []).map((item, index) => ({ item, index }));
-    const query = filter.value.trim().toLowerCase();
-    return rows.filter(({ item, match }) =>
-        [
-            item.packageId,
-            item.displayName,
-            item.version,
-            match?.arch ?? "",
-        ].some((value) => value.toLowerCase().includes(query)),
-    );
-});
-const pageCount = computed(() =>
-    Math.max(1, Math.ceil(visiblePackages.value.length / pageSize)),
-);
-const pageRows = computed(() =>
-    visiblePackages.value.slice(
-        (page.value - 1) * pageSize,
-        page.value * pageSize,
+let appliedKeyword = "";
+const {
+    data: catalogPage,
+    busy: catalogLoading,
+    error: catalogError,
+    total: catalogTotal,
+    page,
+    pageCount,
+    pageSize,
+    load: queryCatalogPage,
+} = useAdminPage((page) =>
+    requestPage<ExternalCatalogPageEntry>(
+        "/api/admin/sources/catalog-pages/" +
+            encodeURIComponent(currentCatalog.value),
+        page,
+        { keyword: appliedKeyword },
     ),
 );
-watch([items, matrixMatches, filter], () => {
-    page.value = 1;
-    selectedIndex.value = undefined;
-});
-watch(page, () => {
-    selectedIndex.value = undefined;
-});
 
 function showPackageDetail(item: ExternalPackage) {
     packageDetail.value = item;
     detailOpen.value = true;
 }
 
-function moveCatalogPage(amount: number) {
-    page.value = Math.min(pageCount.value, Math.max(1, page.value + amount));
+function loadCatalogPage(page: number) {
+    selectedRow.value = undefined;
+    return queryCatalogPage(page);
+}
+
+function searchCatalog() {
+    appliedKeyword = filter.value.trim();
+    return loadCatalogPage(1);
+}
+
+async function moveCatalogPage(page: number) {
+    await loadCatalogPage(page);
     catalogHeading.value?.scrollIntoView({ block: "nearest" });
 }
 
-function showDefaultCatalog() {
-    matrixMatches.value = undefined;
+async function showDefaultCatalog() {
+    matrixActive.value = false;
+    currentCatalog.value = defaultCatalog.value;
     filter.value = "";
+    if (currentCatalog.value) await searchCatalog();
 }
 
 function displaySize(bytes: number | null) {
@@ -174,7 +178,7 @@ async function importMatrixSelection() {
         await importExternalMatrixPackage(
             id,
             target,
-            match.entry,
+            match.item,
             matrixDownloadToken.value,
         );
         matrixNotice.value = "套件已校验并导入草稿。";
@@ -215,7 +219,6 @@ function resetMatrix() {
               },
           ]
         : [];
-    matrixMatches.value = undefined;
     matrixError.value = "";
     matrixNotice.value = "";
 }
@@ -226,12 +229,10 @@ function addMatrixTarget() {
         arch: "",
         firmware: firmware.value,
     });
-    matrixMatches.value = undefined;
 }
 
 function removeMatrixTarget(index: number) {
     matrixTargets.value.splice(index, 1);
-    matrixMatches.value = undefined;
 }
 
 async function queryMatrix() {
@@ -244,9 +245,8 @@ async function saveMatrix() {
 
 async function submitMatrix(save: boolean) {
     const id = selectedConfiguration.value;
-    const saved = configurations.value.find((item) => item.id === id);
+    const saved = activeSource.value;
     if (busy.value || importing.value || !saved) return;
-    matrixMatches.value = undefined;
     matrixError.value = "";
     matrixNotice.value = "";
     if (
@@ -268,10 +268,15 @@ async function submitMatrix(save: boolean) {
             if (targets) matrixTargets.value = targets;
             matrixNotice.value = "目标矩阵已保存。";
         } else {
-            matrixMatches.value =
-                (await queryExternalCatalogMatrix(id, matrixTargets.value)) ??
-                [];
+            const id = await createSavedCatalogPage(
+                saved.id,
+                matrixTargets.value,
+            );
+            if (!id) throw new Error("无法创建合并目录。");
+            currentCatalog.value = id;
+            matrixActive.value = true;
             filter.value = "";
+            await searchCatalog();
             void nextTick(() =>
                 catalogHeading.value?.scrollIntoView({ block: "nearest" }),
             );
@@ -315,7 +320,7 @@ function editSource(source: ExternalSourceConfiguration) {
 
 function returnToSources() {
     view.value = "sources";
-    selectedConfiguration.value = "";
+    activeSource.value = undefined;
     resetPreview();
     resetMatrix();
     file.value = undefined;
@@ -327,7 +332,7 @@ function openUpload() {
 
 async function openSourceCatalog(source: ExternalSourceConfiguration) {
     view.value = "saved";
-    selectedConfiguration.value = source.id;
+    activeSource.value = source;
     sourceUrl.value = source.url;
     firmware.value = source.firmware;
     await Promise.all([fetchCatalog(), restoreMatrix()]);
@@ -337,7 +342,7 @@ async function saveConfiguration() {
     if (saving.value) return;
     if (editorMode.value === "temporary") {
         view.value = "temporary";
-        selectedConfiguration.value = "";
+        activeSource.value = undefined;
         sourceUrl.value = editingUrl.value;
         firmware.value = editingFirmware.value;
         resetMatrix();
@@ -355,11 +360,8 @@ async function saveConfiguration() {
             token: clearToken.value ? "" : sourceToken.value || undefined,
         });
         if (saved) {
-            configurations.value = [
-                ...configurations.value.filter((item) => item.id !== saved.id),
-                saved,
-            ].sort((left, right) => left.name.localeCompare(right.name));
-            const wasOpen = selectedConfiguration.value === saved.id;
+            const wasOpen = activeSource.value?.id === saved.id;
+            await loadSourcePage();
             configurationNotice.value = "套件源已保存。";
             sourceToken.value = "";
             clearToken.value = false;
@@ -374,18 +376,7 @@ async function saveConfiguration() {
     }
 }
 
-onMounted(async () => {
-    try {
-        configurations.value = (await listExternalSourceConfigurations()) ?? [];
-    } catch (failure) {
-        configurationError.value =
-            failure instanceof Error
-                ? failure.message
-                : "无法读取已保存的套件源。";
-    } finally {
-        loadingSources.value = false;
-    }
-});
+onMounted(() => loadSourcePage(1));
 
 function selectFile(event: Event) {
     const input = event.target as HTMLInputElement;
@@ -395,30 +386,31 @@ function selectFile(event: Event) {
 
 function resetPreview() {
     previewConfiguration.value = "";
-    showDefaultCatalog();
-    useDownloadToken.value = false;
-    items.value = null;
+    currentCatalog.value = "";
+    defaultCatalog.value = "";
+    matrixActive.value = false;
     filter.value = "";
-    selectedIndex.value = undefined;
+    selectedRow.value = undefined;
     packageFile.value = undefined;
     notice.value = "";
     error.value = "";
 }
 
 async function fetchCatalog() {
-    if (busy.value || importing.value) return;
+    if (busy.value || importing.value || catalogLoading.value) return;
     resetPreview();
     file.value = undefined;
     busy.value = true;
     try {
         const saved = activeSource.value;
-        const snapshot = saved
-            ? await fetchSavedExternalCatalog(saved.id)
-            : await fetchExternalCatalog(sourceUrl.value, firmware.value);
-        const catalog = await readExternalCatalogSnapshot(snapshot);
-        items.value = catalog.items;
-        file.value = catalog.file;
+        const id = saved
+            ? await createSavedCatalogPage(saved.id)
+            : await createTemporaryCatalogPage(sourceUrl.value, firmware.value);
+        if (!id) throw new Error("远程套件目录为空。");
         previewConfiguration.value = saved?.id ?? "";
+        defaultCatalog.value = id;
+        currentCatalog.value = id;
+        await searchCatalog();
     } catch (failure) {
         error.value =
             failure instanceof Error
@@ -439,7 +431,11 @@ async function preview() {
     }
     busy.value = true;
     try {
-        items.value = (await previewExternalCatalog(catalog)) ?? [];
+        const id = await createUploadedCatalogPage(catalog);
+        if (!id) throw new Error("无法读取套件目录。");
+        defaultCatalog.value = id;
+        currentCatalog.value = id;
+        await searchCatalog();
     } catch (failure) {
         error.value =
             failure instanceof Error ? failure.message : "无法读取套件目录。";
@@ -453,28 +449,31 @@ function selectPackageFile(event: Event) {
 }
 
 async function importPackage(remote: boolean) {
-    const catalog = file.value;
-    const index = selectedIndex.value;
+    const row = selectedRow.value;
     const spk = packageFile.value;
-    if (!catalog || index === undefined || importing.value) return;
+    if (
+        !row ||
+        !currentCatalog.value ||
+        importing.value ||
+        catalogLoading.value
+    )
+        return;
     if (remote ? !redistributionConfirmed.value : !spk) return;
     importing.value = true;
     error.value = "";
     notice.value = "";
     try {
-        if (remote) {
-            const item = items.value?.[index];
-            if (previewConfiguration.value && useDownloadToken.value && item) {
-                await importSavedExternalPackage(
-                    previewConfiguration.value,
-                    index,
-                    item,
-                );
-            } else {
-                await importRemoteExternalPackage(catalog, index);
-            }
-        } else if (spk) {
-            await importExternalPackage(catalog, index, spk);
+        if (remote && previewConfiguration.value && useDownloadToken.value) {
+            await importSavedExternalPackage(
+                previewConfiguration.value,
+                row.index,
+                row.item,
+            );
+        } else {
+            const catalog =
+                file.value ?? (await readCatalogPageFile(currentCatalog.value));
+            if (remote) await importRemoteExternalPackage(catalog, row.index);
+            else if (spk) await importExternalPackage(catalog, row.index, spk);
         }
         notice.value = "套件已通过校验并导入，可在安装包管理中查看。";
     } catch (failure) {
@@ -511,6 +510,17 @@ async function importPackage(remote: boolean) {
                 </button>
             </div>
         </div>
+        <form class="admin-list-filters" @submit.prevent="searchSources">
+            <label class="list-keyword">
+                搜索套件源
+                <input
+                    v-model="sourceKeyword"
+                    type="search"
+                    placeholder="源名称、地址或 DSM 版本"
+                />
+            </label>
+            <button type="submit" :disabled="loadingSources">查询</button>
+        </form>
         <p v-if="configurationNotice" role="status">
             {{ configurationNotice }}
         </p>
@@ -518,10 +528,8 @@ async function importPackage(remote: boolean) {
         <p v-else-if="configurationError" class="error" role="alert">
             {{ configurationError }}
         </p>
-        <p v-else-if="!configurations.length" class="empty">
-            暂无已保存的套件源。
-        </p>
-        <div v-if="configurations.length" class="config-table">
+        <p v-else-if="!sourceTotal" class="empty">没有符合条件的套件源。</p>
+        <div v-if="sourceTotal" class="config-table">
             <table>
                 <thead>
                     <tr>
@@ -532,7 +540,7 @@ async function importPackage(remote: boolean) {
                     </tr>
                 </thead>
                 <tbody>
-                    <tr v-for="source in configurations" :key="source.id">
+                    <tr v-for="source in sourcePage?.items" :key="source.id">
                         <th scope="row">
                             <button
                                 type="button"
@@ -568,6 +576,15 @@ async function importPackage(remote: boolean) {
                 </tbody>
             </table>
         </div>
+        <AdminPagination
+            label="第三方套件源分页"
+            :page="sourcePageNumber"
+            :page-count="sourcePageCount"
+            :page-size="sourcePageSize"
+            :total="sourceTotal"
+            :busy="loadingSources"
+            @update:page="loadSourcePage"
+        />
     </section>
     <section v-else class="card source-heading">
         <div class="section-head">
@@ -717,7 +734,6 @@ async function importPackage(remote: boolean) {
                 :key="index"
                 class="matrix-target"
                 :disabled="busy || loadingMatrix || importing"
-                @input="matrixMatches = undefined"
             >
                 <legend>目标 {{ index + 1 }}</legend>
                 <label
@@ -786,19 +802,19 @@ async function importPackage(remote: boolean) {
                 </button>
             </div>
         </form>
-        <p v-if="matrixNotice && !matrixMatches" role="status">
+        <p v-if="matrixNotice && !matrixActive" role="status">
             {{ matrixNotice }}
         </p>
-        <p v-if="matrixError && !matrixMatches" class="error" role="alert">
+        <p v-if="matrixError && !matrixActive" class="error" role="alert">
             {{ matrixError }}
         </p>
     </details>
-    <section v-if="items || matrixMatches" class="card" :aria-busy="busy">
+    <section v-if="currentCatalog" class="card" :aria-busy="busy">
         <div ref="catalogHeading" class="section-head">
             <div>
                 <h2>
                     {{
-                        matrixMatches
+                        matrixActive
                             ? "合并目录"
                             : view === "upload"
                               ? "预览结果"
@@ -806,12 +822,12 @@ async function importPackage(remote: boolean) {
                     }}
                 </h2>
                 <small
-                    >{{ visiblePackages.length }}
-                    {{ matrixMatches ? "个套件变体" : "个套件" }}</small
+                    >{{ catalogTotal }}
+                    {{ matrixActive ? "个套件变体" : "个套件" }}</small
                 >
             </div>
             <button
-                v-if="matrixMatches"
+                v-if="matrixActive"
                 type="button"
                 class="secondary"
                 :disabled="busy || importing"
@@ -820,20 +836,27 @@ async function importPackage(remote: boolean) {
                 返回默认目录
             </button>
         </div>
-        <label
-            v-if="items?.length || matrixMatches?.length"
-            class="catalog-picker source-search"
-        >
-            搜索套件
-            <input
-                type="search"
-                v-model="filter"
-                :disabled="busy || importing"
-                placeholder="名称、套件 ID 或版本"
-            />
-        </label>
-        <p v-if="!visiblePackages.length">
-            {{ filter.trim() ? "没有匹配的套件。" : "目录没有套件。" }}
+        <form class="admin-list-filters" @submit.prevent="searchCatalog">
+            <label class="list-keyword">
+                搜索套件
+                <input
+                    type="search"
+                    v-model="filter"
+                    :disabled="importing"
+                    placeholder="名称、套件 ID、版本或架构"
+                />
+            </label>
+            <button
+                type="submit"
+                :disabled="busy || catalogLoading || importing"
+            >
+                查询
+            </button>
+        </form>
+        <p v-if="catalogError" class="error" role="alert">{{ catalogError }}</p>
+        <p v-else-if="catalogLoading" role="status">正在读取目录…</p>
+        <p v-else-if="!catalogTotal">
+            {{ appliedKeyword ? "没有匹配的套件。" : "目录没有套件。" }}
         </p>
         <div v-else class="catalog-table">
             <table>
@@ -843,32 +866,32 @@ async function importPackage(remote: boolean) {
                         <th scope="col">套件</th>
                         <th scope="col">版本</th>
                         <th scope="col">大小</th>
-                        <th v-if="matrixMatches" scope="col">架构 / 目标</th>
+                        <th v-if="matrixActive" scope="col">架构 / 目标</th>
                         <th scope="col">操作</th>
                     </tr>
                 </thead>
                 <tbody>
-                    <tr v-for="{ item, index, match } in pageRows" :key="index">
+                    <tr v-for="row in catalogPage?.items" :key="row.index">
                         <td>
                             <input
-                                v-model="selectedIndex"
+                                v-model="selectedRow"
                                 type="radio"
                                 name="external-package"
-                                :value="index"
-                                :aria-label="`选择 ${item.displayName} ${item.version}${match ? ' ' + match.arch : ''}`"
-                                :disabled="!item.md5 || busy || importing"
+                                :value="row"
+                                :aria-label="`选择 ${row.item.displayName} ${row.item.version}${row.arch ? ' ' + row.arch : ''}`"
+                                :disabled="!row.item.md5 || busy || importing"
                             />
                         </td>
                         <td>
-                            <strong>{{ item.displayName }}</strong>
-                            <small>{{ item.packageId }}</small>
+                            <strong>{{ row.item.displayName }}</strong>
+                            <small>{{ row.item.packageId }}</small>
                         </td>
-                        <td>{{ item.version }}</td>
-                        <td>{{ displaySize(item.size) }}</td>
-                        <td v-if="match">
-                            {{ match.arch }}
+                        <td>{{ row.item.version }}</td>
+                        <td>{{ displaySize(row.item.size) }}</td>
+                        <td v-if="matrixActive">
+                            {{ row.arch }}
                             <small>{{
-                                match.targets
+                                row.targets
                                     .map(
                                         (target) =>
                                             target.unique +
@@ -882,8 +905,8 @@ async function importPackage(remote: boolean) {
                             <button
                                 type="button"
                                 class="secondary"
-                                :aria-label="`查看 ${item.displayName} 的详情`"
-                                @click="showPackageDetail(item)"
+                                :aria-label="`查看 ${row.item.displayName} 的详情`"
+                                @click="showPackageDetail(row.item)"
                             >
                                 详情
                             </button>
@@ -892,34 +915,17 @@ async function importPackage(remote: boolean) {
                 </tbody>
             </table>
         </div>
-        <nav
-            v-if="pageCount > 1"
-            class="catalog-pagination row-actions"
-            aria-label="套件分页"
-        >
-            <button
-                type="button"
-                class="secondary"
-                :disabled="page <= 1 || importing || busy"
-                @click="moveCatalogPage(-1)"
-            >
-                上一页
-            </button>
-            <span role="status"
-                >第 {{ page }} / {{ pageCount }} 页 · 每页
-                {{ pageSize }} 条</span
-            >
-            <button
-                type="button"
-                class="secondary"
-                :disabled="page >= pageCount || importing || busy"
-                @click="moveCatalogPage(1)"
-            >
-                下一页
-            </button>
-        </nav>
+        <AdminPagination
+            label="套件分页"
+            :page="page"
+            :page-count="pageCount"
+            :page-size="pageSize"
+            :total="catalogTotal"
+            :busy="importing || busy || catalogLoading"
+            @update:page="moveCatalogPage"
+        />
         <form
-            v-if="selectedIndex !== undefined && !matrixMatches"
+            v-if="selectedRow && !matrixActive"
             @submit.prevent="importPackage(false)"
         >
             <label class="catalog-picker">
@@ -937,7 +943,7 @@ async function importPackage(remote: boolean) {
             </button>
         </form>
         <form
-            v-if="selectedIndex !== undefined && !matrixMatches"
+            v-if="selectedRow && !matrixActive"
             @submit.prevent="importPackage(true)"
         >
             <label>
@@ -1009,10 +1015,10 @@ async function importPackage(remote: boolean) {
                 {{ importing ? "正在下载并校验…" : "下载并导入草稿" }}
             </button>
         </form>
-        <p v-if="matrixMatches && matrixError" class="error" role="alert">
+        <p v-if="matrixActive && matrixError" class="error" role="alert">
             {{ matrixError }}
         </p>
-        <p v-if="matrixMatches && matrixNotice" role="status">
+        <p v-if="matrixActive && matrixNotice" role="status">
             {{ matrixNotice }}
         </p>
     </section>
@@ -1055,9 +1061,6 @@ async function importPackage(remote: boolean) {
 .source-heading p {
     margin: 4px 0 0;
     overflow-wrap: anywhere;
-}
-.source-search {
-    max-width: 24rem;
 }
 .source-editor {
     display: grid;
@@ -1108,10 +1111,6 @@ async function importPackage(remote: boolean) {
 }
 .catalog-table td small {
     display: block;
-}
-.catalog-pagination {
-    margin-top: 12px;
-    align-items: center;
 }
 .package-details {
     display: grid;

@@ -2,6 +2,7 @@ package com.morningtider.spk.upstream.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
+import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
@@ -10,6 +11,47 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface UpstreamProjectMapper extends BaseMapper<UpstreamProjectDo> {
+    record ScheduleRow(String projectId,
+        String projectName,
+        String entryId,
+        String name,
+        String status,
+        String calendarJson,
+        int intervalMinutes,
+        String defaultZone,
+        Long nextAt,
+        Long lastAt) {}
+
+    long countSchedules(@Param("keyword") String keyword,
+        @Param("status") String status,
+        @Param("projectId") String projectId,
+        @Param("platformEnabled") boolean platformEnabled,
+        @Param("platformZone") String platformZone,
+        @Param("platformNext") Long platformNext);
+
+    List<ScheduleRow> pageSchedules(@Param("keyword") String keyword,
+        @Param("status") String status,
+        @Param("projectId") String projectId,
+        @Param("platformEnabled") boolean platformEnabled,
+        @Param("platformZone") String platformZone,
+        @Param("platformNext") Long platformNext,
+        @Param("offset") long offset,
+        @Param("limit") int limit);
+
+    /** 统计符合条件的项目。 */
+    long countPage(@Param("keyword") String keyword,
+        @Param("source") String source,
+        @Param("policy") String policy,
+        @Param("kind") String kind);
+
+    /** 按关键字、版本来源和项目类型分页读取。 */
+    List<UpstreamProjectDo> page(@Param("keyword") String keyword,
+        @Param("source") String source,
+        @Param("policy") String policy,
+        @Param("kind") String kind,
+        @Param("offset") long offset,
+        @Param("limit") int limit);
+
     /** 删除无活动任务及调用者的项目。 */
     int deleteIdle(@Param("id") String id);
 

@@ -83,15 +83,19 @@ export function fetchSavedExternalCatalog(id: string) {
 export async function readExternalCatalogSnapshot(
     snapshot: string | null | undefined,
 ) {
+    const file = catalogSnapshotFile(snapshot);
+    const items = (await previewExternalCatalog(file)) ?? [];
+    return { file, items };
+}
+
+function catalogSnapshotFile(snapshot: string | null | undefined) {
     if (!snapshot) throw new Error("远程套件目录为空。");
     const bytes = Uint8Array.from(atob(snapshot), (character) =>
         character.charCodeAt(0),
     );
-    const file = new File([bytes], "remote-catalog.json", {
+    return new File([bytes], "remote-catalog.json", {
         type: "application/json",
     });
-    const items = (await previewExternalCatalog(file)) ?? [];
-    return { file, items };
 }
 
 export function listExternalSourceConfigurations() {
@@ -260,4 +264,50 @@ export function deleteExternalDraftRule(id: string, ruleId: string) {
     return request(draftRulesPath(id) + "/" + encodeURIComponent(ruleId), {
         method: "DELETE",
     });
+}
+
+export interface ExternalCatalogPageEntry {
+    index: number;
+    item: ExternalPackage;
+    arch: string | null;
+    targets: CatalogTarget[];
+}
+
+const catalogPagesPath = "/api/admin/sources/catalog-pages";
+
+export function createSavedCatalogPage(
+    sourceId: string,
+    targets?: CatalogTarget[],
+) {
+    return request<string>(
+        catalogPagesPath + "/saved/" + encodeURIComponent(sourceId),
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(targets ?? []),
+        },
+    );
+}
+
+export function createTemporaryCatalogPage(url: string, firmware: string) {
+    return request<string>(catalogPagesPath + "/temporary", {
+        method: "POST",
+        body: new URLSearchParams({ url, firmware }),
+    });
+}
+
+export function createUploadedCatalogPage(catalog: File) {
+    const form = new FormData();
+    form.append("catalog", catalog);
+    return request<string>(catalogPagesPath + "/upload", {
+        method: "POST",
+        body: form,
+    });
+}
+
+export async function readCatalogPageFile(id: string) {
+    const snapshot = await request<string>(
+        catalogPagesPath + "/" + encodeURIComponent(id) + "/file",
+    );
+    return catalogSnapshotFile(snapshot);
 }

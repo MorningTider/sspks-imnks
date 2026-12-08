@@ -2502,7 +2502,7 @@ watch(
         </div>
         <nav
             v-if="buildHistory && historyPageCount > 1"
-            class="action-row"
+            class="admin-pagination"
             aria-label="构建历史分页"
         >
             <button
@@ -2513,10 +2513,13 @@ watch(
             >
                 上一页
             </button>
-            <span
-                >第 {{ buildHistory.page }} / {{ historyPageCount }} 页 ·
-                {{ buildHistory.total }} 条</span
-            >
+            <span class="admin-page-status" role="status">
+                <strong
+                    >第 {{ buildHistory.page }} /
+                    {{ historyPageCount }} 页</strong
+                >
+                <span>共 {{ buildHistory.total }} 条</span>
+            </span>
             <button
                 type="button"
                 class="secondary"

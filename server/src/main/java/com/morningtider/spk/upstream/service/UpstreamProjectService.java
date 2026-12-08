@@ -1,9 +1,11 @@
 package com.morningtider.spk.upstream.service;
 
+import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamFailureDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
+import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper.ScheduleRow;
 import java.util.List;
 
 /**
@@ -23,6 +25,24 @@ public interface UpstreamProjectService {
      * @return 按名称排列的项目
      */
     List<UpstreamProjectDto> list();
+
+    /** 分页读取项目的定时入口。 */
+    ListPage<ScheduleRow> schedules(int page,
+        int size,
+        String keyword,
+        String status,
+        String projectId,
+        boolean platformEnabled,
+        String platformZone,
+        Long platformNext);
+
+    /** 分页查询上游或独立项目。 */
+    ListPage<UpstreamProjectDto> page(int page,
+        int size,
+        String keyword,
+        String source,
+        String policy,
+        String kind);
 
     /**
      * 保存上游项目配置。

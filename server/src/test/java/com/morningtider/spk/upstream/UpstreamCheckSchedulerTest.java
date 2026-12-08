@@ -2,12 +2,14 @@ package com.morningtider.spk.upstream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamFailureDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
+import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper.ScheduleRow;
 import com.morningtider.spk.upstream.scheduling.UpstreamCheckScheduler;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
@@ -54,6 +56,28 @@ class UpstreamCheckSchedulerTest {
                             "",
                             null))
                     .toList();
+            }
+
+            @Override
+            public ListPage<UpstreamProjectDto> page(int page,
+                int size,
+                String keyword,
+                String source,
+                String policy,
+                String kind) {
+                throw new AssertionError("调度不需要读取工作台列表");
+            }
+
+            @Override
+            public ListPage<ScheduleRow> schedules(int page,
+                int size,
+                String keyword,
+                String status,
+                String projectId,
+                boolean platformEnabled,
+                String platformZone,
+                Long platformNext) {
+                throw new AssertionError("调度不需要读取工作台列表");
             }
 
             @Override

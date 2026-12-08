@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
 import com.morningtider.spk.source.dto.ExternalMatrixSelectionDto;
@@ -17,6 +18,7 @@ import com.morningtider.spk.source.exception.ExternalSourceErrorCode;
 import com.morningtider.spk.source.exception.ExternalSourceException;
 import com.morningtider.spk.source.mapper.ExternalDraftRuleMapper;
 import com.morningtider.spk.source.mapper.ExternalSourceConfigMapper;
+import com.morningtider.spk.source.mapper.ExternalSourceConfigMapper.SourceRow;
 import com.morningtider.spk.source.service.ExternalCatalogService;
 import com.morningtider.spk.source.service.ExternalImportService;
 import com.morningtider.spk.source.service.ExternalSourceConfigService;
@@ -65,6 +67,19 @@ public class ExternalSourceConfigServiceImpl
             .stream()
             .map(this::toDto)
             .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ListPage<SourceRow> page(int page,
+        int pageSize,
+        String keyword,
+        String status) {
+        String query = keyword.strip();
+        return ListPage.read(page,
+            pageSize,
+            mapper.countPage(query, status),
+            (offset, limit) -> mapper.page(query, status, offset, limit));
     }
 
     @Override

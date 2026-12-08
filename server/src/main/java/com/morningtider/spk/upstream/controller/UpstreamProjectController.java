@@ -13,9 +13,11 @@ import com.morningtider.spk.ai.vo.AiRecipeSuggestionVo;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.build.vo.BuildDependencyArchiveVo;
 import com.morningtider.spk.common.util.ResultUtils;
+import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisReportDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper.ScheduleRow;
 import com.morningtider.spk.upstream.service.UpstreamAnalysisService;
 import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
@@ -61,14 +63,18 @@ public class UpstreamProjectController {
     /** 返回后台实际使用的上游检测周期和时区。 */
     @GetMapping("/schedule-status")
     public Result<ScheduleStatus> scheduleStatus() {
+        return ResultUtils.success(platformSchedule());
+    }
+
+    private ScheduleStatus platformSchedule() {
         boolean enabled = !"-".equals(checkCron);
         ZonedDateTime next = enabled
             ? CronExpression.parse(checkCron).next(ZonedDateTime.now(ZoneId.of(checkZone)))
             : null;
-        return ResultUtils.success(new ScheduleStatus(enabled,
-                enabled ? checkCron : null,
-                checkZone,
-                next == null ? null : next.toInstant().toEpochMilli()));
+        return new ScheduleStatus(enabled,
+            enabled ? checkCron : null,
+            checkZone,
+            next == null ? null : next.toInstant().toEpochMilli());
     }
 
     public record ScheduleStatus(boolean enabled,
@@ -102,6 +108,37 @@ public class UpstreamProjectController {
     @GetMapping
     public Result<List<UpstreamProjectVo>> list() {
         return ResultUtils.success(projects.list().stream().map(UpstreamProjectVo::from).toList());
+    }
+
+    /** 按项目、触发器名称和启用状态分页读取调度。 */
+    @GetMapping("/schedules/page")
+    public Result<ListPage<ScheduleRow>> schedules(@RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "20") int pageSize,
+        @RequestParam(defaultValue = "") String keyword,
+        @RequestParam(defaultValue = "") String status,
+        @RequestParam(defaultValue = "") String projectId) {
+        ScheduleStatus platform = platformSchedule();
+        return ResultUtils.success(projects.schedules(page,
+                pageSize,
+                keyword,
+                status,
+                projectId,
+                platform.enabled(),
+                platform.zone(),
+                platform.nextCheckAt()));
+    }
+
+    /** 根据筛选条件分页读取项目和流水线列表。 */
+    @GetMapping("/page")
+    public Result<ListPage<UpstreamProjectVo>> page(@RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "20") int pageSize,
+        @RequestParam(defaultValue = "") String keyword,
+        @RequestParam(defaultValue = "") String source,
+        @RequestParam(defaultValue = "") String policy,
+        @RequestParam(defaultValue = "") String kind) {
+        return ResultUtils.success(projects
+                .page(page, pageSize, keyword, source, policy, kind)
+                .map(UpstreamProjectVo::from));
     }
 
     /** 删除项目配置、调度及选定的构建历史。 */

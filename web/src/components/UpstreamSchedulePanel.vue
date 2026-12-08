@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import PlatformDateTime from "./PlatformDateTime.vue";
 import { onMounted, ref } from "vue";
-import { request } from "../api/request";
-import { readWorkflow } from "../api/upstreamWorkflow";
-import { listBuildProjects } from "../api/buildTasks";
+import PlatformDateTime from "./PlatformDateTime.vue";
+import AdminPagination from "./AdminPagination.vue";
+import { requestPage, useAdminPage } from "../utils/adminPage";
 import { calendarLabel } from "../utils/workflowCalendar";
+import type { WorkflowCalendar } from "../api/upstreamWorkflow";
 
-defineProps<{ initialProjectId?: string }>();
+const props = defineProps<{ initialProjectId?: string }>();
 const emit = defineEmits<{
     openWorkflow: [projectId: string, entryId: string];
 }>();
@@ -17,111 +17,66 @@ type Row = {
     entryId: string;
     name: string;
     status: string;
-    rule: string;
-    zone?: string | null;
-    next?: number | null;
-    last?: number | null;
+    calendarJson?: string | null;
+    intervalMinutes: number;
+    defaultZone?: string | null;
+    nextAt?: number | null;
+    lastAt?: number | null;
 };
-type PlatformSchedule = {
-    enabled: boolean;
-    cron: string | null;
-    zone: string;
-    nextCheckAt: number | null;
-};
-
-const rows = ref<Row[]>([]);
-const loading = ref(true);
-const error = ref("");
-const platform = ref<PlatformSchedule>();
-
-async function refresh() {
-    loading.value = true;
-    error.value = "";
-    try {
-        const [projects, status] = await Promise.all([
-            listBuildProjects(),
-            request<PlatformSchedule>(
-                "/api/admin/upstream/projects/schedule-status",
-            ).catch(() => null),
-        ]);
-        platform.value = status ?? undefined;
-        const data = await Promise.all(
-            (projects ?? []).map(async (project): Promise<Row[]> => {
-                const base = {
-                    projectId: project.id,
-                    projectName: project.name,
-                };
-                try {
-                    const settings = await readWorkflow(project.id);
-                    const triggers = (settings?.entries ?? [])
-                        .filter((entry) => entry.mode === "CRON")
-                        .map((entry): Row => ({
-                            ...base,
-                            entryId: entry.id,
-                            name: entry.name,
-                            status: entry.enabled ? "已启用" : "已停用",
-                            rule: calendarLabel(entry.calendar),
-                            zone: entry.calendar?.zone,
-                            next: entry.enabled ? entry.nextAt : null,
-                            last: entry.lastCheckedAt,
-                        }));
-                    if (settings?.scheduled || !triggers.length) {
-                        const calendar = settings?.calendar;
-                        const active = Boolean(settings?.scheduled);
-                        const legacy =
-                            !settings?.revision &&
-                            project.source !== "WORKSPACE" &&
-                            platform.value?.enabled;
-                        triggers.unshift({
-                            ...base,
-                            entryId: "",
-                            name: "默认触发",
-                            status: active
-                                ? "已启用"
-                                : legacy
-                                  ? "平台检测"
-                                  : "未配置",
-                            rule: active
-                                ? calendarLabel(
-                                      calendar,
-                                      settings?.intervalMinutes,
-                                  )
-                                : legacy
-                                  ? "跟随平台调度"
-                                  : "—",
-                            next:
-                                active && calendar
-                                    ? calendar.nextCheckAt
-                                    : legacy ||
-                                        (active && !settings?.intervalMinutes)
-                                      ? platform.value?.nextCheckAt
-                                      : null,
-                            zone: calendar?.zone ?? platform.value?.zone,
-                        });
-                    }
-                    return triggers;
-                } catch {
-                    return [
-                        {
-                            ...base,
-                            entryId: "",
-                            name: "默认触发",
-                            status: "读取失败",
-                            rule: "—",
-                        },
-                    ];
-                }
-            }),
+const keyword = ref("");
+const status = ref("");
+const projectScope = ref(props.initialProjectId ?? "");
+const {
+    data,
+    busy: loading,
+    error,
+    total,
+    page,
+    pageSize,
+    pageCount,
+    load,
+    search,
+} = useAdminPage(
+    async (page, filters) => {
+        const result = await requestPage<Row>(
+            "/api/admin/upstream/projects/schedules/page",
+            page,
+            filters,
         );
-        rows.value = data.flat();
-    } catch (failure) {
-        error.value =
-            failure instanceof Error ? failure.message : "无法读取调度任务。";
-    } finally {
-        loading.value = false;
-    }
+        return (
+            result && {
+                ...result,
+                items: result.items.map((row) => {
+                    const calendar: WorkflowCalendar | null = row.calendarJson
+                        ? JSON.parse(row.calendarJson)
+                        : null;
+                    return {
+                        ...row,
+                        zone: calendar?.zone ?? row.defaultZone,
+                        rule:
+                            row.status === "平台检测"
+                                ? "跟随平台调度"
+                                : row.status === "已启用" || row.entryId
+                                  ? calendarLabel(calendar, row.intervalMinutes)
+                                  : "—",
+                    };
+                }),
+            }
+        );
+    },
+    () => ({
+        keyword: keyword.value,
+        status: status.value,
+        projectId: projectScope.value,
+    }),
+);
+
+function clearProjectScope() {
+    projectScope.value = "";
+    void search();
 }
-onMounted(refresh);
+
+onMounted(() => load(1));
 </script>
 
 <template>
@@ -132,14 +87,51 @@ onMounted(refresh);
                 type="button"
                 class="secondary"
                 :disabled="loading"
-                @click="refresh"
+                @click="load()"
             >
                 刷新
             </button>
         </div>
+        <form class="admin-list-filters" @submit.prevent="search">
+            <label class="list-keyword">
+                搜索调度
+                <input
+                    v-model="keyword"
+                    type="search"
+                    placeholder="项目或触发节点名称"
+                />
+            </label>
+            <label>
+                调度状态
+                <select v-model="status">
+                    <option value="">全部状态</option>
+                    <option
+                        v-for="item in [
+                            '已启用',
+                            '已停用',
+                            '平台检测',
+                            '未配置',
+                        ]"
+                        :key="item"
+                    >
+                        {{ item }}
+                    </option>
+                </select>
+            </label>
+            <button type="submit" :disabled="loading">查询</button>
+            <button
+                v-if="projectScope"
+                type="button"
+                class="secondary"
+                :disabled="loading"
+                @click="clearProjectScope"
+            >
+                查看全部项目
+            </button>
+        </form>
         <p v-if="loading" role="status">正在读取调度任务…</p>
         <p v-else-if="error" role="alert">{{ error }}</p>
-        <p v-else-if="!rows.length" class="empty">添加流水线后即可配置调度。</p>
+        <p v-else-if="!total" class="empty">没有符合条件的流水线调度。</p>
         <div v-else class="config-table">
             <table>
                 <thead>
@@ -154,7 +146,7 @@ onMounted(refresh);
                 </thead>
                 <tbody>
                     <tr
-                        v-for="row in rows"
+                        v-for="row in data?.items"
                         :key="row.projectId + '/' + row.entryId"
                         :class="{
                             'selected-schedule':
@@ -177,10 +169,10 @@ onMounted(refresh);
                         </td>
                         <td>{{ row.status }}</td>
                         <td>
-                            <PlatformDateTime :value="row.last" />
+                            <PlatformDateTime :value="row.lastAt" />
                         </td>
                         <td>
-                            <PlatformDateTime :value="row.next" />
+                            <PlatformDateTime :value="row.nextAt" />
                         </td>
                         <td>
                             <button
@@ -201,6 +193,15 @@ onMounted(refresh);
                 </tbody>
             </table>
         </div>
+        <AdminPagination
+            label="流水线调度分页"
+            :page="page"
+            :page-count="pageCount"
+            :page-size="pageSize"
+            :total="total"
+            :busy="loading"
+            @update:page="load"
+        />
     </section>
 </template>
 

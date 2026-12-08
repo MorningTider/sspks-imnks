@@ -1,11 +1,13 @@
 package com.morningtider.spk.source.service;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
 import com.morningtider.spk.source.dto.ExternalMatrixSelectionDto;
 import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import com.morningtider.spk.source.dto.ExternalSourceConfigDto;
+import com.morningtider.spk.source.mapper.ExternalSourceConfigMapper.SourceRow;
 import java.util.List;
 
 /**
@@ -18,6 +20,12 @@ public interface ExternalSourceConfigService {
      * @return 套件源配置
      */
     List<ExternalSourceConfigDto> list();
+
+    /** 按名称、地址、DSM 或启用状态分页查询套件源。 */
+    ListPage<SourceRow> page(int page,
+        int pageSize,
+        String keyword,
+        String status);
 
     /**
      * 校验并保存套件源配置。

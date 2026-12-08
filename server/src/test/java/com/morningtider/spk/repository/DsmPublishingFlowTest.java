@@ -893,6 +893,24 @@ class DsmPublishingFlowTest {
             assertTrue(suggestions.contains(otherSuite));
             assertFalse(suggestions.contains("archived-only-fixture"));
             String page = "/api/admin/packages/page";
+            jdbcTemplate.update("UPDATE spk_artifacts SET manual_upload = 1 WHERE id = ?",
+                "grouped-old");
+            mvc.perform(get(page)
+                    .session(session)
+                    .param("keyword", suite)
+                    .param("manual", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].id").value("grouped-old"));
+            mvc.perform(get(page)
+                    .session(session)
+                    .param("keyword", suite)
+                    .param("grouped", "true")
+                    .param("queue", "review")
+                    .param("state", "DRAFT"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].version").value("1.0-10"));
             mvc.perform(get(page)
                     .session(session)
                     .param("grouped", "true")
@@ -5397,6 +5415,128 @@ class DsmPublishingFlowTest {
                 .header("X-XSRF-TOKEN", token.getValue()))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.errorCode").value("0060001"));
+    }
+
+    @Test
+    void pagesCatalogSnapshotsInDatabaseAndKeepsImportOrdinals() throws Exception {
+        String catalog = """
+        {"packages":[
+          {"package":"alpha","version":"1.0-1","dname":"Alpha","link":"https://packages.example/alpha.spk"},
+          {"package":"beta","version":"2.0-1","dname":"Beta","link":"https://packages.example/beta.spk"}
+        ]}
+        """;
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String path = "/api/admin/sources/catalog-pages";
+        String id = JsonPath.read(mvc
+                .perform(multipart(path + "/upload")
+                        .file(new MockMultipartFile("catalog",
+                                "index.json",
+                                "application/json",
+                                catalog.getBytes(StandardCharsets.UTF_8)))
+                        .session(session)
+                        .cookie(token)
+                        .header("X-XSRF-TOKEN", token.getValue()))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data");
+        try {
+            mvc.perform(get(path + "/" + id)
+                    .session(session)
+                    .param("page", "2")
+                    .param("pageSize", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.items[0].index").value(1));
+            mvc.perform(get(path + "/" + id)
+                    .session(session)
+                    .param("keyword", "BETA")
+                    .param("page", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.page").value(1))
+                .andExpect(jsonPath("$.data.items[0].item.packageId").value("beta"))
+                .andExpect(jsonPath("$.data.items[0].index").value(1));
+            String raw = JsonPath.read(mvc
+                    .perform(get(path + "/" + id + "/file").session(session))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString(),
+                "$.data");
+            assertEquals(catalog,
+                new String(Base64.getDecoder().decode(raw),
+                    StandardCharsets.UTF_8));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_external_catalog_snapshots WHERE id=?",
+                id);
+        }
+    }
+
+    @Test
+    @Transactional
+    void pagesProjectSourceAndScheduleRowsWithSqlFilters() throws Exception {
+        jdbcTemplate.update("INSERT INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch) VALUES (?,?,?,?,?,?)",
+            "pager-git",
+            "Pagination Git",
+            "https://github.com/example/page-fixture",
+            "TAG",
+            "v1.0",
+            "");
+        jdbcTemplate.update("INSERT INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch) VALUES (?,?,?,?,?,?)",
+            "pager-independent",
+            "Pagination Independent",
+            "",
+            "WORKSPACE",
+            "",
+            "");
+        jdbcTemplate.update("INSERT INTO upstream_workflows(project_id,scheduled,revision,steps_json) VALUES (?,1,?,?)",
+            "pager-git",
+            "pager-revision",
+            "[]");
+        jdbcTemplate.update("INSERT INTO upstream_workflow_entries(project_id,id,rule_json,next_at) VALUES (?,?,?,?)",
+            "pager-git",
+            "pager-cron",
+            "{\"mode\":\"CRON\",\"enabled\":true,\"name\":\"nightly fixture\"}",
+            100000L);
+        jdbcTemplate.update("INSERT INTO spk_external_sources(id,name,url,firmware) VALUES (?,?,?,?)",
+            "pager-source",
+            "Pagination Source",
+            "https://packages.example",
+            "7.4-90080");
+        jdbcTemplate.update("INSERT INTO spk_external_source_sync(source_id,interval_minutes,next_check) VALUES (?,?,?)",
+            "pager-source",
+            10,
+            100001L);
+        MockHttpSession session = login();
+        String projects = "/api/admin/upstream/projects";
+        mvc.perform(get(projects + "/page")
+                .session(session)
+                .param("keyword", "Pagination")
+                .param("kind", "independent")
+                .param("page", "2")
+                .param("pageSize", "1"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(1))
+            .andExpect(jsonPath("$.data.page").value(1))
+            .andExpect(jsonPath("$.data.items[0].id").value("pager-independent"));
+        mvc.perform(get(projects + "/schedules/page")
+                .session(session)
+                .param("keyword", "nightly fixture")
+                .param("projectId", "pager-git")
+                .param("status", "已启用"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(1))
+            .andExpect(jsonPath("$.data.items[0].entryId").value("pager-cron"));
+        mvc.perform(get("/api/admin/sources/configurations/page")
+                .session(session)
+                .param("keyword", "pagination source")
+                .param("status", "已启用"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(1))
+            .andExpect(jsonPath("$.data.items[0].intervalMinutes").value(10));
     }
 
     @Test

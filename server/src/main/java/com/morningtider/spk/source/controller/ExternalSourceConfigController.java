@@ -2,6 +2,7 @@ package com.morningtider.spk.source.controller;
 
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.common.util.ResultUtils;
+import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
@@ -10,6 +11,7 @@ import com.morningtider.spk.source.dto.ExternalMatrixSelectionDto;
 import com.morningtider.spk.source.dto.ExternalPackageSelectionDto;
 import com.morningtider.spk.source.dto.ExternalSourceConfigDto;
 import com.morningtider.spk.source.dto.ExternalSourceSyncDto;
+import com.morningtider.spk.source.mapper.ExternalSourceConfigMapper.SourceRow;
 import com.morningtider.spk.source.service.ExternalDraftRuleService;
 import com.morningtider.spk.source.service.ExternalSourceConfigService;
 import com.morningtider.spk.source.service.ExternalSourceSyncService;
@@ -58,6 +60,15 @@ public class ExternalSourceConfigController {
     @GetMapping
     public Result<List<ExternalSourceConfigVo>> list() {
         return ResultUtils.success(configs.list().stream().map(this::toVo).toList());
+    }
+
+    /** 读取套件源及其调度状态的分页列表。 */
+    @GetMapping("/page")
+    public Result<ListPage<SourceRow>> page(@RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "20") int pageSize,
+        @RequestParam(defaultValue = "") String keyword,
+        @RequestParam(defaultValue = "") String status) {
+        return ResultUtils.success(configs.page(page, pageSize, keyword, status));
     }
 
     /**

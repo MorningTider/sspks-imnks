@@ -2,6 +2,75 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamProjectMapper">
+    <sql id="projectPageFilter">
+        <where>
+            <if test="keyword != ''">
+                (instr(lower(name), lower(#{keyword})) &gt; 0
+                 OR instr(lower(repository), lower(#{keyword})) &gt; 0
+                 OR instr(lower(ref_name), lower(#{keyword})) &gt; 0 OR id = #{keyword})
+            </if>
+            <if test="source != ''">AND source = #{source}</if>
+            <if test="policy != ''">AND deployment_policy = #{policy}</if>
+            <if test="kind == 'git'">AND source != 'WORKSPACE'</if>
+            <if test="kind == 'independent'">AND source = 'WORKSPACE'</if>
+        </where>
+    </sql>
+    <select id="countPage" resultType="long">
+        SELECT COUNT(*) FROM upstream_projects <include refid="projectPageFilter"/>
+    </select>
+    <select id="page" resultType="com.morningtider.spk.upstream.entity.UpstreamProjectDo">
+        SELECT * FROM upstream_projects <include refid="projectPageFilter"/>
+        ORDER BY name, id LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <sql id="scheduleRows">
+        WITH schedules AS (
+            SELECT p.id AS projectId, p.name AS projectName, e.id AS entryId,
+                json_extract(e.rule_json, '$.name') AS name,
+                CASE WHEN json_extract(e.rule_json, '$.enabled') THEN '已启用' ELSE '已停用' END AS status,
+                json_extract(e.rule_json, '$.calendar') AS calendarJson, 0 AS intervalMinutes,
+                NULL AS defaultZone,
+                CASE WHEN json_extract(e.rule_json, '$.enabled') THEN e.next_at END AS nextAt,
+                e.last_checked_at AS lastAt
+            FROM upstream_workflow_entries e JOIN upstream_projects p ON p.id = e.project_id
+            WHERE json_extract(e.rule_json, '$.mode') = 'CRON'
+            UNION ALL
+            SELECT p.id, p.name, '', '默认触发',
+                CASE WHEN w.scheduled = 1 THEN '已启用'
+                     WHEN w.project_id IS NULL AND p.source != 'WORKSPACE' AND #{platformEnabled} THEN '平台检测'
+                     ELSE '未配置' END,
+                calendar.rule_json, coalesce(i.interval_minutes, 0), #{platformZone},
+                CASE WHEN w.scheduled = 1 THEN
+                         CASE WHEN calendar.project_id IS NOT NULL THEN calendar.next_check_at
+                              WHEN i.interval_minutes &gt; 0 THEN i.next_check_at ELSE #{platformNext} END
+                     WHEN w.project_id IS NULL AND p.source != 'WORKSPACE' THEN #{platformNext} END,
+                NULL
+            FROM upstream_projects p
+            LEFT JOIN upstream_workflows w ON w.project_id = p.id
+            LEFT JOIN upstream_workflow_schedules calendar ON calendar.project_id = p.id
+            LEFT JOIN upstream_schedules i ON i.project_id = p.id
+            WHERE w.scheduled = 1 OR NOT EXISTS (SELECT 1 FROM upstream_workflow_entries e
+                WHERE e.project_id = p.id AND json_extract(e.rule_json, '$.mode') = 'CRON')
+        )
+    </sql>
+    <sql id="scheduleFilter">
+        <where>
+            <if test="keyword != ''">
+                (instr(lower(projectName), lower(#{keyword})) &gt; 0
+                 OR instr(lower(name), lower(#{keyword})) &gt; 0)
+            </if>
+            <if test="status != ''">AND status = #{status}</if>
+            <if test="projectId != ''">AND projectId = #{projectId}</if>
+        </where>
+    </sql>
+    <select id="countSchedules" resultType="long">
+        <include refid="scheduleRows"/>
+        SELECT COUNT(*) FROM schedules <include refid="scheduleFilter"/>
+    </select>
+    <select id="pageSchedules" resultType="com.morningtider.spk.upstream.mapper.UpstreamProjectMapper$ScheduleRow">
+        <include refid="scheduleRows"/>
+        SELECT * FROM schedules <include refid="scheduleFilter"/>
+        ORDER BY projectName, projectId, entryId LIMIT #{limit} OFFSET #{offset}
+    </select>
     <delete id="deleteIdle">
         DELETE FROM upstream_projects
         WHERE id = #{id}

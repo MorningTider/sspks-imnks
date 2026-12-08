@@ -23,4 +23,31 @@
         VALUES (#{id}, #{targetsJson})
         ON CONFLICT (source_id) DO UPDATE SET targets_json = excluded.targets_json
     </insert>
+    <sql id="sourceRows">
+        WITH source_rows AS (
+            SELECT s.id, s.name, s.url, s.firmware,
+                CASE WHEN coalesce(sync.interval_minutes, 0) &gt; 0 THEN '已启用' ELSE '已停用' END AS status,
+                coalesce(sync.interval_minutes, 0) AS intervalMinutes,
+                CASE WHEN sync.interval_minutes &gt; 0 THEN sync.next_check END AS nextAt
+            FROM spk_external_sources s LEFT JOIN spk_external_source_sync sync ON sync.source_id = s.id
+        )
+    </sql>
+    <sql id="sourceFilter">
+        <where>
+            <if test="keyword != ''">
+                (instr(lower(name), lower(#{keyword})) &gt; 0 OR instr(lower(url), lower(#{keyword})) &gt; 0
+                    OR instr(lower(firmware), lower(#{keyword})) &gt; 0)
+            </if>
+            <if test="status != ''">AND status = #{status}</if>
+        </where>
+    </sql>
+    <select id="countPage" resultType="long">
+        <include refid="sourceRows"/>
+        SELECT COUNT(*) FROM source_rows <include refid="sourceFilter"/>
+    </select>
+    <select id="page" resultType="com.morningtider.spk.source.mapper.ExternalSourceConfigMapper$SourceRow">
+        <include refid="sourceRows"/>
+        SELECT * FROM source_rows <include refid="sourceFilter"/>
+        ORDER BY name, id LIMIT #{limit} OFFSET #{offset}
+    </select>
 </mapper>

@@ -25,6 +25,7 @@ import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.artifact.support.SpkVersion;
+import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
@@ -58,12 +59,16 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.ConnectionCallback;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
+import org.sqlite.Collation;
+import org.sqlite.SQLiteConnection;
 
 /**
  * 安装包文件与发布状态的业务服务。
@@ -73,6 +78,9 @@ import org.springframework.web.multipart.MultipartFile;
 public class PackageStoreImpl implements PackageStore {
 
     private static final Logger LOG = LoggerFactory.getLogger(PackageStoreImpl.class);
+
+    @Resource
+    private JdbcTemplate jdbc;
 
     @Resource
     private PlatformWebhookService webhook;
@@ -209,76 +217,82 @@ public class PackageStoreImpl implements PackageStore {
         int pageSize,
         String queue,
         boolean grouped,
-        String packageId) {
+        String packageId,
+        String keyword,
+        String state,
+        boolean manual) {
         if (page < 1 ||
             pageSize < 1 ||
             pageSize > 100 ||
             !List.of("", "pending", "review", "publish").contains(queue)) {
             throw new ArtifactException(ArtifactErrorCode.SPK_PAGE_INVALID);
         }
+        String query = keyword.strip();
         List<String> privateIds = List.copyOf(privatePackages);
-        long reviewing = artifactMapper.countAdmin("review", privateIds, null);
+        long reviewing = artifactMapper.countAdmin("review",
+            privateIds,
+            null,
+            "",
+            "",
+            false,
+            false);
         long publishing = artifactMapper.countAdmin("publish",
             privateIds,
-            null);
-        Map<String, Long> versionCounts = new LinkedHashMap<>();
-        List<SpkArtifactDo> sorted = null;
+            null,
+            "",
+            "",
+            false,
+            false);
+        long total = artifactMapper.countAdmin(queue,
+            privateIds,
+            packageId,
+            query,
+            state,
+            manual,
+            grouped);
         if (grouped || packageId != null) {
-            List<SpkArtifactDo> records = artifactMapper.pageAdmin(queue,
+            jdbc.execute((ConnectionCallback<Void>) connection -> {
+                    Collation.create(connection.unwrap(SQLiteConnection.class),
+                        "SPK_VERSION",
+                        new Collation() {
+                            @Override
+                            protected int xCompare(String left, String right) {
+                                return SpkVersion.newestFirst(left, right);
+                            }
+                        });
+                    return null;
+                });
+        }
+        ListPage<SpkArtifactDo> result = ListPage.read(page,
+            pageSize,
+            total,
+            (offset, limit) ->
+                artifactMapper.pageAdmin(queue,
+                    privateIds,
+                    packageId,
+                    query,
+                    state,
+                    manual,
+                    grouped,
+                    offset,
+                    limit));
+        List<SpkArtifactDo> records = result.items();
+        Map<String, Long> versionCounts = new LinkedHashMap<>();
+        if (grouped && !records.isEmpty()) {
+            List<String> groupIds = records
+                .stream()
+                .map(SpkArtifactDo::getPackageId)
+                .toList();
+            for (SpkArtifactMapper.VersionCount item : artifactMapper.versionCounts(queue,
                 privateIds,
                 packageId,
-                0,
-                Integer.MAX_VALUE);
-            if (grouped) {
-                Map<String, List<SpkArtifactDo>> packages = records
-                    .stream()
-                    .collect(Collectors.groupingBy(SpkArtifactDo::getPackageId,
-                            LinkedHashMap::new,
-                            Collectors.toList()));
-                sorted = packages
-                    .values()
-                    .stream()
-                    .map(versions -> {
-                        SpkArtifactDo latest = versions
-                            .stream()
-                            .min((left, right) ->
-                                SpkVersion.newestFirst(left.getVersion(),
-                                    right.getVersion()))
-                            .orElseThrow();
-                        versionCounts.put(latest.getPackageId(),
-                            versions
-                                .stream()
-                                .map(SpkArtifactDo::getVersion)
-                                .distinct()
-                                .count());
-                        return latest;
-                    })
-                    .toList();
-            } else {
-                sorted = records
-                    .stream()
-                    .sorted((left, right) ->
-                        SpkVersion.newestFirst(left.getVersion(),
-                            right.getVersion()))
-                    .toList();
+                query,
+                state,
+                manual,
+                groupIds)) {
+                versionCounts.put(item.packageId(), item.versionCount());
             }
         }
-        long total =
-            sorted == null
-                ? artifactMapper.countAdmin(queue, privateIds, null)
-                : sorted.size();
-        int currentPage = (int) Math.min(page,
-            Math.max(1, (total + pageSize - 1) / pageSize));
-        int offset = (currentPage - 1) * pageSize;
-        List<SpkArtifactDo> records =
-            sorted == null
-                ? artifactMapper.pageAdmin(queue,
-                      privateIds,
-                      null,
-                      offset,
-                      pageSize)
-                : sorted.subList(offset,
-                      Math.min(offset + pageSize, sorted.size()));
         List<SpkArtifactDto> items = toArtifacts(records);
         List<String> ids = items.stream().map(SpkArtifactDto::getId).toList();
         Map<String, String> latestResults =
@@ -291,8 +305,8 @@ public class PackageStoreImpl implements PackageStore {
                               LatestResult::result));
         return new SpkArtifactPageDto(withSources(items, ids),
             total,
-            currentPage,
-            pageSize,
+            result.page(),
+            result.pageSize(),
             reviewing,
             publishing,
             queue.isEmpty() ? null : targetFirmware,

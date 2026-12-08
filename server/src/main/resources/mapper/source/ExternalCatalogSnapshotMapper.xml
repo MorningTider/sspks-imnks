@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.source.mapper.ExternalCatalogSnapshotMapper">
+    <delete id="prune">
+        DELETE FROM spk_external_catalog_snapshots WHERE expires_at &lt;= #{now}
+        OR id IN (SELECT id FROM spk_external_catalog_snapshots WHERE owner = #{owner}
+                  ORDER BY expires_at DESC, id DESC LIMIT -1 OFFSET 7)
+    </delete>
+    <insert id="create">
+        INSERT INTO spk_external_catalog_snapshots (id, owner, expires_at, raw_catalog)
+        VALUES (#{id}, #{owner}, #{expires}, #{raw,jdbcType=BLOB})
+    </insert>
+    <insert id="insertRows">
+        INSERT INTO spk_external_catalog_snapshot_rows
+            (snapshot_id, ordinal, package_id, version, display_name, download_url, size_bytes, md5, arch, targets_json)
+        VALUES <foreach collection="rows" item="row" separator=",">
+            (#{row.snapshotId}, #{row.ordinal}, #{row.packageId}, #{row.version}, #{row.displayName},
+             #{row.downloadUrl}, #{row.size}, #{row.md5}, #{row.arch}, #{row.targetsJson})
+        </foreach>
+    </insert>
+    <select id="available" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM spk_external_catalog_snapshots WHERE id = #{id}
+                     AND owner = #{owner} AND expires_at &gt; #{now})
+    </select>
+    <resultMap id="rawCatalog" type="com.morningtider.spk.source.mapper.ExternalCatalogSnapshotMapper$RawCatalog">
+        <constructor>
+            <arg column="bytes" javaType="_byte[]" typeHandler="org.apache.ibatis.type.ByteArrayTypeHandler"/>
+        </constructor>
+    </resultMap>
+    <select id="raw" resultMap="rawCatalog">
+        SELECT raw_catalog AS bytes FROM spk_external_catalog_snapshots WHERE id = #{id}
+    </select>
+    <sql id="filter">
+        WHERE snapshot_id = #{id}
+        <if test="keyword != ''">
+            AND (instr(lower(package_id), lower(#{keyword})) &gt; 0
+              OR instr(lower(display_name), lower(#{keyword})) &gt; 0
+              OR instr(lower(version), lower(#{keyword})) &gt; 0
+              OR instr(lower(arch), lower(#{keyword})) &gt; 0)
+        </if>
+    </sql>
+    <select id="count" resultType="long">
+        SELECT COUNT(*) FROM spk_external_catalog_snapshot_rows <include refid="filter"/>
+    </select>
+    <select id="page" resultType="com.morningtider.spk.source.mapper.ExternalCatalogSnapshotMapper$Row">
+        SELECT snapshot_id AS snapshotId, ordinal, package_id AS packageId, version, display_name AS displayName,
+            download_url AS downloadUrl, size_bytes AS size, md5, arch, targets_json AS targetsJson
+        FROM spk_external_catalog_snapshot_rows <include refid="filter"/>
+        ORDER BY ordinal LIMIT #{limit} OFFSET #{offset}
+    </select>
+</mapper>

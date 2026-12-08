@@ -175,8 +175,18 @@ public class SpkArtifactAdminController {
         @RequestParam(defaultValue = "25") int pageSize,
         @RequestParam(defaultValue = "") String queue,
         @RequestParam(defaultValue = "false") boolean grouped,
-        @RequestParam(required = false) String packageId) {
-        return ResultUtils.success(SpkArtifactPageVo.from(packages.pageForAdmin(page, pageSize, queue, grouped, packageId)));
+        @RequestParam(required = false) String packageId,
+        @RequestParam(defaultValue = "") String keyword,
+        @RequestParam(defaultValue = "") String state,
+        @RequestParam(defaultValue = "false") boolean manual) {
+        return ResultUtils.success(SpkArtifactPageVo.from(packages.pageForAdmin(page,
+                    pageSize,
+                    queue,
+                    grouped,
+                    packageId,
+                    keyword,
+                    state,
+                    manual)));
     }
 
     /**

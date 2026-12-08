@@ -60,5 +60,7 @@ function openSources() {
 <style scoped>
 .schedule-navigation {
     margin-bottom: 16px;
+    background: #eef5f5;
+    border: 1px solid #d6e6e6;
 }
 </style>

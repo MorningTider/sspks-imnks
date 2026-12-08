@@ -345,7 +345,10 @@ onMounted(() =>
                 @open-history="openBuildTrace"
                 @open-upstream="showSection('upstream')"
             />
-            <AdminUploadPage v-else-if="section === 'upload'" />
+            <AdminUploadPage
+                v-else-if="section === 'upload'"
+                @open-build="openBuildTrace"
+            />
             <AdminPackagesPage
                 v-else-if="section === 'packages' || section === 'reviews'"
                 :key="section"

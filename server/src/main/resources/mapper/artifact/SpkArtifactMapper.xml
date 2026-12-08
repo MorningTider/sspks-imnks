@@ -43,6 +43,13 @@
                 </when>
             </choose>
             <if test="packageId != null">AND package_id = #{packageId}</if>
+            <if test="keyword != ''">
+                AND (instr(lower(package_id), lower(#{keyword})) &gt; 0
+                    OR instr(lower(display_name), lower(#{keyword})) &gt; 0
+                    OR instr(lower(version), lower(#{keyword})) &gt; 0)
+            </if>
+            <if test="state != ''">AND state = #{state}</if>
+            <if test="manual">AND manual_upload = 1</if>
         </where>
     </sql>
     <select id="packageIds" resultType="string">
@@ -51,11 +58,36 @@
         ORDER BY package_id COLLATE NOCASE, package_id
     </select>
     <select id="countAdmin" resultType="long">
-        SELECT COUNT(*) FROM spk_artifacts <include refid="adminFilter"/>
+        SELECT <choose><when test="grouped">COUNT(DISTINCT package_id)</when><otherwise>COUNT(*)</otherwise></choose>
+        FROM spk_artifacts <include refid="adminFilter"/>
     </select>
     <select id="pageAdmin" resultType="com.morningtider.spk.artifact.entity.SpkArtifactDo">
-        SELECT * FROM spk_artifacts <include refid="adminFilter"/>
-        ORDER BY created_at DESC, id DESC LIMIT #{limit} OFFSET #{offset}
+        <choose>
+            <when test="grouped">
+                WITH matching AS (
+                    SELECT * FROM spk_artifacts <include refid="adminFilter"/>
+                ), ranked AS (
+                    SELECT matching.*,
+                      ROW_NUMBER() OVER (PARTITION BY package_id ORDER BY version COLLATE SPK_VERSION, created_at DESC, id DESC) AS rank,
+                      FIRST_VALUE(created_at) OVER (PARTITION BY package_id ORDER BY created_at DESC, id DESC) AS latest_time,
+                      FIRST_VALUE(id) OVER (PARTITION BY package_id ORDER BY created_at DESC, id DESC) AS latest_id
+                    FROM matching
+                )
+                SELECT * FROM ranked WHERE rank = 1
+                ORDER BY latest_time DESC, latest_id DESC
+            </when>
+            <otherwise>
+                SELECT * FROM spk_artifacts <include refid="adminFilter"/>
+                ORDER BY <if test="packageId != null">version COLLATE SPK_VERSION,</if> created_at DESC, id DESC
+            </otherwise>
+        </choose>
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="versionCounts" resultType="com.morningtider.spk.artifact.mapper.SpkArtifactMapper$VersionCount">
+        SELECT package_id AS packageId, COUNT(DISTINCT version) AS versionCount
+        FROM (SELECT * FROM spk_artifacts <include refid="adminFilter"/>) AS matching
+        WHERE package_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        GROUP BY package_id
     </select>
     <update id="recordManualUpload">
         UPDATE spk_artifacts SET manual_upload = 1 WHERE id = #{id}

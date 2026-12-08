@@ -47,7 +47,10 @@ public interface PackageStore {
         int pageSize,
         String queue,
         boolean grouped,
-        String packageId);
+        String packageId,
+        String keyword,
+        String state,
+        boolean manual);
 
     /** 查询安装包详情，供后台直接打开构建产物。 */
     SpkArtifactDto adminArtifact(String id);

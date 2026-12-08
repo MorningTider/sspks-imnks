@@ -27,6 +27,8 @@ import {
 } from "../utils/workflowLoop";
 import WorkflowNodeLibrary from "../components/WorkflowNodeLibrary.vue";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
+import AdminPagination from "../components/AdminPagination.vue";
+import { requestPage, useAdminPage } from "../utils/adminPage";
 import AiDraftDialog from "../components/AiDraftDialog.vue";
 import BuildTaskPanel from "../components/BuildTaskPanel.vue";
 import WorkflowPackageFields from "../components/WorkflowPackageFields.vue";
@@ -506,7 +508,27 @@ const recipeSuccessors = computed(
 const propertyTab = ref<"details" | "ports">("details");
 const manualOpen = ref(false);
 const busy = ref(false);
-const loadingProjects = ref(true);
+const projectKeyword = ref("");
+const projectKind = ref("");
+const {
+    data: projectPage,
+    busy: loadingProjects,
+    error: projectsError,
+    page: projectPageNumber,
+    pageSize: projectPageSize,
+    pageCount: projectPageCount,
+    total: projectTotal,
+    load: loadProjectPage,
+    search: searchProjects,
+} = useAdminPage(
+    (page, filters) =>
+        requestPage<BuildProject>(
+            "/api/admin/upstream/projects/page",
+            page,
+            filters,
+        ),
+    () => ({ keyword: projectKeyword.value, kind: projectKind.value }),
+);
 const error = ref("");
 const historyError = ref("");
 const notice = ref("");
@@ -1860,7 +1882,6 @@ async function createWorkspace() {
         try {
             const saved = await createIndependentWorkflow(workspaceName.value);
             if (saved) {
-                projects.value.push(saved);
                 workspaceDialog.value = false;
                 id = saved.id;
             }
@@ -1893,11 +1914,13 @@ function openProject(id: string) {
         entryId.value =
             props.initialProjectId === id ? (props.initialEntryId ?? "") : "";
         templateKind.value = "";
-        const [value, revisions] = await Promise.all([
+        const [value, revisions, editorProjects] = await Promise.all([
             readWorkflow(id),
             listPipelines(id),
+            listBuildProjects(),
             loadHistory(id),
         ]);
+        projects.value = editorProjects ?? [];
         approvedRevisions.value = (revisions ?? []).filter(
             (item) => item.approvedBy,
         );
@@ -1955,9 +1978,7 @@ async function removeWorkspace(project: BuildProject) {
         return;
     return operation(async () => {
         await deleteBuildProject(project.id, true);
-        projects.value = projects.value.filter(
-            (item) => item.id !== project.id,
-        );
+        await loadProjectPage();
     });
 }
 
@@ -1972,6 +1993,7 @@ function backToProjects() {
     runId.value = "";
     error.value = "";
     notice.value = "";
+    void loadProjectPage();
 }
 
 function saveConfiguration() {
@@ -2236,31 +2258,21 @@ onMounted(() => {
 });
 
 onMounted(async () => {
-    try {
-        projects.value = (await listBuildProjects()) ?? [];
-        const initial = projects.value.find(
-            ({ id }) => id === props.initialProjectId,
+    if (!props.initialProjectId) {
+        await loadProjectPage(1);
+        return;
+    }
+    await openProject(props.initialProjectId);
+    if (props.initialRunId && configuration.value) {
+        await openRelatedRun(props.initialRunId);
+        const approval = selectedRun.value?.steps.find(
+            (step) =>
+                step.kind === "APPROVAL" &&
+                selectedRun.value?.nodes.some(
+                    (node) => node.id === step.id && node.state === "WAITING",
+                ),
         );
-        if (initial) {
-            await openProject(initial.id);
-            if (props.initialRunId && configuration.value) {
-                await openRelatedRun(props.initialRunId);
-                const approval = selectedRun.value?.steps.find(
-                    (step) =>
-                        step.kind === "APPROVAL" &&
-                        selectedRun.value?.nodes.some(
-                            (node) =>
-                                node.id === step.id && node.state === "WAITING",
-                        ),
-                );
-                if (approval) selectNode(approval.id);
-            }
-        }
-    } catch (failure) {
-        error.value =
-            failure instanceof Error ? failure.message : "无法读取项目。";
-    } finally {
-        loadingProjects.value = false;
+        if (approval) selectNode(approval.id);
     }
 });
 
@@ -2356,11 +2368,33 @@ watch(projectId, (id, _, onCleanup) => {
                 @track="trackListRun"
             />
         </AdminFormDialog>
+        <form class="admin-list-filters" @submit.prevent="searchProjects">
+            <label class="list-keyword">
+                搜索流水线
+                <input
+                    v-model="projectKeyword"
+                    type="search"
+                    placeholder="流水线名称、仓库或引用"
+                />
+            </label>
+            <label>
+                项目来源
+                <select v-model="projectKind">
+                    <option value="">全部来源</option>
+                    <option value="git">上游项目</option>
+                    <option value="independent">独立流水线</option>
+                </select>
+            </label>
+            <button type="submit" :disabled="loadingProjects">查询</button>
+        </form>
         <p v-if="loadingProjects" role="status">正在读取项目…</p>
-        <p v-else-if="!projects.length && !error" class="empty">
-            添加上游项目后即可配置流水线。
+        <p v-else-if="projectsError" class="error" role="alert">
+            {{ projectsError }}
         </p>
-        <div v-if="projects.length" class="config-table">
+        <p v-else-if="!projectTotal && !error" class="empty">
+            没有符合条件的流水线。
+        </p>
+        <div v-if="projectTotal" class="config-table">
             <table>
                 <thead>
                     <tr>
@@ -2370,7 +2404,7 @@ watch(projectId, (id, _, onCleanup) => {
                     </tr>
                 </thead>
                 <tbody>
-                    <tr v-for="project in projects" :key="project.id">
+                    <tr v-for="project in projectPage?.items" :key="project.id">
                         <th scope="row">{{ project.name }}</th>
                         <td>
                             {{
@@ -2419,6 +2453,15 @@ watch(projectId, (id, _, onCleanup) => {
                 </tbody>
             </table>
         </div>
+        <AdminPagination
+            label="流水线分页"
+            :page="projectPageNumber"
+            :page-count="projectPageCount"
+            :page-size="projectPageSize"
+            :total="projectTotal"
+            :busy="loadingProjects || busy"
+            @update:page="loadProjectPage"
+        />
     </section>
     <section v-else class="workflow" :aria-busy="busy">
         <header class="workflow-header">

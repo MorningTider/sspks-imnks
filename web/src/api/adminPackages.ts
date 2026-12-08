@@ -35,10 +35,14 @@ export function getAdminPackagePage(
     page: number,
     queue: string,
     packageId?: string,
+    filters: { keyword?: string; state?: string; manual?: boolean } = {},
 ) {
     const query = new URLSearchParams({ page: String(page), queue });
     if (packageId) query.set("packageId", packageId);
-    else query.set("grouped", "true");
+    else if (!filters.manual) query.set("grouped", "true");
+    if (filters.keyword) query.set("keyword", filters.keyword);
+    if (filters.state) query.set("state", filters.state);
+    if (filters.manual) query.set("manual", "true");
     return request<AdminPackagePage>(path + "/page?" + query);
 }
 
