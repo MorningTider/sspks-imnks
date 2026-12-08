@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import {
+    computed,
+    nextTick,
+    onBeforeUnmount,
+    onMounted,
+    ref,
+    useId,
+} from "vue";
 import ContextActionMenu, { type ContextAction } from "./ContextActionMenu.vue";
 import type {
     WorkflowBranch,
@@ -13,6 +20,8 @@ const props = defineProps<{
     active: string;
     editable: boolean;
     accepting?: boolean;
+    nested?: boolean;
+    canRemove?: boolean;
     trigger?: { detail: string; selected: boolean; title?: string };
     entries?: {
         id: string;
@@ -22,9 +31,8 @@ const props = defineProps<{
         enabled: boolean;
         roots: string[];
     }[];
-    labels: Record<
-        WorkflowKind,
-        { name: string; output: string; color: string }
+    labels: Partial<
+        Record<WorkflowKind, { name: string; output: string; color: string }>
     >;
     status: (index: number) => string;
 }>();
@@ -38,6 +46,8 @@ const emit = defineEmits<{
     duplicate: [id: string];
     layout: [];
     addAt: [key: string, clientX: number, clientY: number];
+    expandBuild: [id: string];
+    configurePackage: [id: string];
 }>();
 
 type Edge = { from: string; to: string };
@@ -52,10 +62,13 @@ type Gesture = {
     moved: boolean;
 };
 
-const nodeWidth = 212;
-const nodeHeight = 70;
-const rowHeight = 116;
-const columnWidth = 244;
+const arrowId = useId();
+const nodeWidth = 182;
+const packageGap = 42;
+const combinedWidth = nodeWidth * 2 + packageGap;
+const nodeHeight = 78;
+const rowHeight = 120;
+const columnWidth = 236;
 const triggerHeight = 78;
 const minZoom = 0.05;
 const maxZoom = 1.75;
@@ -111,7 +124,7 @@ const contextActions = computed<ContextAction[]>(() => {
         const kind = props.steps.find((step) => step.id === target.id)?.kind;
         return [
             { id: "select", title: props.editable ? "配置节点" : "查看节点" },
-            ...(props.editable
+            ...(props.editable && !props.nested
                 ? [
                       {
                           id: "duplicate",
@@ -126,6 +139,10 @@ const contextActions = computed<ContextAction[]>(() => {
                 : []),
         ];
     }
+    if (props.nested)
+        return [
+            { id: "layout", title: "自动排列", disabled: !props.steps.length },
+        ];
     return props.editable
         ? [
               {
@@ -190,12 +207,19 @@ const diagram = computed(() => {
         depth.set(step.id, level);
         (levels[level] ??= []).push(step);
     }
-    const automaticWidth = Math.max(
-        Math.max(viewportWidth.value, triggers.value.length * 176),
-        Math.max(1, ...levels.map((level) => level.length)) * columnWidth,
-    );
-    const nodes = levels.flatMap((level, row) =>
-        level.map((step, column) => {
+    const offsets: number[] = [];
+    let currentX = 26;
+    for (const level of levels) {
+        offsets.push(currentX);
+        currentX += level.some(
+            (step) => step.kind === "BUILD_SPK" && !step.position,
+        )
+            ? columnWidth + nodeWidth + packageGap
+            : columnWidth;
+    }
+    const laneCount = Math.max(1, ...levels.map((level) => level.length));
+    const nodes = levels.flatMap((level, column) =>
+        level.map((step, row) => {
             const moving = gesture.value;
             const position =
                 moving?.mode === "move" && moving.id === step.id && moving.moved
@@ -203,12 +227,14 @@ const diagram = computed(() => {
                     : step.position;
             return {
                 step,
-                x:
-                    position?.x ??
-                    (automaticWidth - level.length * columnWidth) / 2 +
-                        column * columnWidth +
-                        16,
-                y: position?.y ?? row * rowHeight + 24,
+                width:
+                    step.kind === "BUILD_SPK" && !step.position
+                        ? combinedWidth
+                        : nodeWidth,
+                x: position?.x ?? offsets[column],
+                y:
+                    position?.y ??
+                    ((laneCount - level.length) / 2 + row) * rowHeight + 30,
             };
         }),
     );
@@ -269,8 +295,10 @@ const diagram = computed(() => {
             : "";
     return {
         width: Math.max(
-            automaticWidth,
-            ...nodes.map((node) => node.x + nodeWidth + 28),
+            viewportWidth.value,
+            triggers.value.length * 176,
+            256,
+            ...nodes.map((node) => node.x + node.width + 28),
         ),
         height: Math.max(150, ...nodes.map((node) => node.y + nodeHeight + 32)),
         nodes,
@@ -296,73 +324,53 @@ const selectedEdge = computed(() =>
     ),
 );
 
-function output(node: WorkflowPosition, branch?: WorkflowBranch) {
+function output(
+    node: WorkflowPosition & { width: number },
+    branch?: WorkflowBranch,
+) {
     const fraction = branch === "TRUE" ? 0.25 : branch === "FALSE" ? 0.75 : 0.5;
-    return { x: node.x + nodeWidth * fraction, y: node.y + nodeHeight };
+    return { x: node.x + node.width, y: node.y + nodeHeight * fraction };
 }
 
 function input(node: WorkflowPosition) {
-    return { x: node.x + nodeWidth / 2, y: node.y };
+    return { x: node.x, y: node.y + nodeHeight / 2 };
 }
 
 function curve(from: WorkflowPosition, to: WorkflowPosition) {
-    const bend = Math.min(112, Math.max(28, Math.abs(to.y - from.y) / 2));
-    if (to.y <= from.y && Math.abs(to.x - from.x) < nodeWidth) {
-        const side = Math.max(from.x, to.x) + nodeWidth / 2 + 14;
-        return `M ${from.x} ${from.y} C ${from.x} ${from.y + 28} ${side} ${from.y + 28} ${side} ${from.y} L ${side} ${to.y} C ${side} ${to.y - 28} ${to.x} ${to.y - 28} ${to.x} ${to.y}`;
-    }
-    return `M ${from.x} ${from.y} C ${from.x} ${from.y + bend} ${to.x} ${to.y - bend} ${to.x} ${to.y}`;
+    const bend = Math.min(100, Math.max(24, Math.abs(to.x - from.x) / 2));
+    return `M ${from.x} ${from.y} C ${from.x + bend} ${from.y} ${to.x - bend} ${to.y} ${to.x} ${to.y}`;
 }
 
 function routeEdge(
     from: WorkflowPosition,
     to: WorkflowPosition,
-    nodes: WorkflowPosition[],
+    nodes: (WorkflowPosition & { width: number })[],
 ) {
-    const direct = {
-        path: curve(from, to),
-        midpoint: { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 },
-    };
+    const side = 20;
     const blockers = nodes.filter(
-        (node) => node.y > from.y && node.y + nodeHeight < to.y,
-    );
-    const blocked = blockers.some(
         (node) =>
-            node.x < Math.max(from.x, to.x) + 8 &&
-            node.x + nodeWidth > Math.min(from.x, to.x) - 8,
+            node.x > from.x &&
+            node.x + node.width < to.x &&
+            node.y < Math.max(from.y, to.y) + 8 &&
+            node.y + nodeHeight > Math.min(from.y, to.y) - 8,
     );
-    if (!blocked) return direct;
-
-    const lanes = blockers.flatMap((node) => [
-        node.x - 16,
-        node.x + nodeWidth + 16,
-    ]);
-    const lane = lanes
-        .filter(
-            (x) =>
-                x >= 8 &&
-                blockers.every(
-                    (node) => x < node.x - 7 || x > node.x + nodeWidth + 7,
-                ),
-        )
-        .sort(
-            (a, b) =>
-                Math.abs(a - from.x) +
-                Math.abs(a - to.x) -
-                Math.abs(b - from.x) -
-                Math.abs(b - to.x),
-        )[0];
-    if (lane === undefined) return direct;
-
-    const startBend =
-        (from.y + Math.min(...blockers.map((node) => node.y))) / 2;
-    const endBend =
-        (to.y + Math.max(...blockers.map((node) => node.y + nodeHeight))) / 2;
-    const bend = Math.min(8, (endBend - startBend) / 2);
+    if (!blockers.length && to.x >= from.x) {
+        return {
+            path: curve(from, to),
+            midpoint: { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 },
+        };
+    }
+    const lane = Math.max(
+        6,
+        Math.min(from.y, to.y, ...blockers.map((node) => node.y)) -
+            nodeHeight / 2 -
+            side,
+    );
+    const turnOut = from.x + side;
+    const turnIn = to.x - side;
     return {
-        path: `M ${from.x} ${from.y} C ${from.x} ${startBend} ${lane} ${startBend} ${lane} ${startBend + bend}
-            L ${lane} ${endBend - bend} C ${lane} ${endBend} ${to.x} ${endBend} ${to.x} ${to.y}`,
-        midpoint: { x: lane, y: (startBend + endBend) / 2 },
+        path: `M ${from.x} ${from.y} H ${turnOut} V ${lane} H ${turnIn} V ${to.y} H ${to.x}`,
+        midpoint: { x: (turnOut + turnIn) / 2, y: lane },
     };
 }
 
@@ -379,15 +387,7 @@ const triggerPaths = computed(() => {
                 id: trigger.id + "/" + node.step.id,
                 enabled: trigger.enabled,
                 selected: trigger.selected,
-                path: curve(
-                    {
-                        x:
-                            (layout.width * (index + 0.5)) /
-                            triggers.value.length,
-                        y: 0,
-                    },
-                    input(node),
-                ),
+                path: `M ${(layout.width * (index + 0.5)) / triggers.value.length} 0 V 14 H ${node.x - 13} V ${input(node).y} H ${node.x}`,
             })),
     );
 });
@@ -496,7 +496,7 @@ function suggestedPosition(): WorkflowPosition {
     const nodes = diagram.value.nodes;
     const current = nodes.find((node) => node.step.id === props.active);
     const beside = current && {
-        x: current.x + columnWidth,
+        x: current.x + current.width + columnWidth - nodeWidth,
         y: current.y,
     };
     if (
@@ -529,7 +529,7 @@ function reveal(id: string) {
     card?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
-defineExpose({ dropPosition, suggestedPosition, snapshot, reveal });
+defineExpose({ dropPosition, suggestedPosition, snapshot, reveal, fitView });
 
 function branchLabel(
     step: WorkflowStep,
@@ -540,7 +540,7 @@ function branchLabel(
 }
 
 function nodeTitle(step: WorkflowStep) {
-    return step.name || props.labels[step.kind].name;
+    return step.name || props.labels[step.kind]?.name || step.kind;
 }
 
 function chooseNode(id: string) {
@@ -821,6 +821,24 @@ function canvasKey(event: KeyboardEvent) {
                             从节点库拖入第一个节点
                         </p>
                         <svg :width="diagram.width" :height="diagram.height">
+                            <defs>
+                                <marker
+                                    :id="arrowId"
+                                    viewBox="0 0 10 10"
+                                    refX="8"
+                                    refY="5"
+                                    markerWidth="6"
+                                    markerHeight="6"
+                                    orient="auto"
+                                >
+                                    <path
+                                        d="M 1 1 L 8 5 L 1 9"
+                                        fill="none"
+                                        stroke="context-stroke"
+                                        stroke-width="1.5"
+                                    />
+                                </marker>
+                            </defs>
                             <path
                                 v-for="line in triggerPaths"
                                 :key="'trigger-' + line.id"
@@ -835,6 +853,7 @@ function canvasKey(event: KeyboardEvent) {
                                 v-for="line in diagram.paths"
                                 :key="line.key"
                                 :d="line.d"
+                                :marker-end="`url(#${arrowId})`"
                                 class="edge"
                                 :class="{
                                     selected: line.key === selectedEdge?.key,
@@ -898,6 +917,7 @@ function canvasKey(event: KeyboardEvent) {
                             :class="{
                                 active: active === node.step.id,
                                 movable: editable,
+                                'combined-build': node.width === combinedWidth,
                                 moving:
                                     gesture?.id === node.step.id &&
                                     gesture?.moved,
@@ -906,14 +926,14 @@ function canvasKey(event: KeyboardEvent) {
                             :style="{
                                 left: node.x + 'px',
                                 top: node.y + 'px',
-                                width: nodeWidth + 'px',
+                                width: node.width + 'px',
                                 height: nodeHeight + 'px',
                             }"
                         >
                             <button
                                 type="button"
                                 class="secondary workflow-node"
-                                :data-color="labels[node.step.kind].color"
+                                :data-color="labels[node.step.kind]?.color"
                                 :aria-pressed="active === node.step.id"
                                 @click="chooseNode(node.step.id)"
                                 @pointerdown="
@@ -928,28 +948,61 @@ function canvasKey(event: KeyboardEvent) {
                                 <strong
                                     :title="
                                         node.step.name ||
-                                        labels[node.step.kind].name
+                                        labels[node.step.kind]?.name
                                     "
                                     >{{
-                                        node.step.name ||
-                                        labels[node.step.kind].name
+                                        node.width === combinedWidth
+                                            ? "构建与测试"
+                                            : node.step.name ||
+                                              labels[node.step.kind]?.name
                                     }}</strong
                                 >
                                 <small>{{
                                     status(steps.indexOf(node.step)) ||
-                                    (node.step.name
-                                        ? labels[node.step.kind].name
-                                        : labels[node.step.kind].output)
+                                    (node.width === combinedWidth
+                                        ? "输出应用归档"
+                                        : labels[node.step.kind]?.output)
                                 }}</small>
+                            </button>
+                            <template v-if="node.width === combinedWidth">
+                                <span
+                                    class="package-connector"
+                                    aria-hidden="true"
+                                    >⟶</span
+                                >
+                                <button
+                                    type="button"
+                                    class="secondary package-node"
+                                    :disabled="!editable"
+                                    @click="
+                                        emit('configurePackage', node.step.id)
+                                    "
+                                >
+                                    <strong>生成 SPK</strong>
+                                    <small>INFO / 依赖 / 启停</small>
+                                </button>
+                            </template>
+                            <button
+                                v-if="
+                                    editable && node.step.kind === 'BUILD_SPK'
+                                "
+                                type="button"
+                                class="node-expand"
+                                aria-label="展开构建与测试"
+                                title="展开构建与测试"
+                                @click.stop="emit('expandBuild', node.step.id)"
+                            >
+                                ↗
                             </button>
                             <template v-if="editable">
                                 <button
+                                    v-if="canRemove !== false"
                                     type="button"
                                     class="node-remove"
                                     :aria-label="
                                         '删除节点 ' +
                                         (node.step.name ||
-                                            labels[node.step.kind].name)
+                                            labels[node.step.kind]?.name)
                                     "
                                     title="删除节点"
                                     @click.stop="emit('remove', node.step.id)"
@@ -963,7 +1016,7 @@ function canvasKey(event: KeyboardEvent) {
                                     :aria-label="
                                         '连接到 ' +
                                         (node.step.name ||
-                                            labels[node.step.kind].name)
+                                            labels[node.step.kind]?.name)
                                     "
                                     title="输入连接点"
                                     @click.stop="closeConnection(node.step.id)"
@@ -1029,7 +1082,7 @@ function canvasKey(event: KeyboardEvent) {
                                     :aria-label="
                                         '从 ' +
                                         (node.step.name ||
-                                            labels[node.step.kind].name) +
+                                            labels[node.step.kind]?.name) +
                                         ' 拉线'
                                     "
                                     title="拖动到后续节点"
@@ -1139,8 +1192,8 @@ function canvasKey(event: KeyboardEvent) {
     height: 100%;
     max-width: 100%;
     overflow: auto;
-    background-color: #f3f7f7;
-    background-image: radial-gradient(#b7ccce 0.7px, transparent 0.8px);
+    background-color: #f5f7fa;
+    background-image: radial-gradient(#bfcede 0.7px, transparent 0.8px);
     background-size: 20px 20px;
     overscroll-behavior: contain;
     cursor: grab;
@@ -1275,7 +1328,7 @@ function canvasKey(event: KeyboardEvent) {
 .node-card.moving {
     z-index: 4;
 }
-.workflow-node {
+.node-card .workflow-node {
     position: absolute;
     inset: 0;
     box-sizing: border-box;
@@ -1287,11 +1340,49 @@ function canvasKey(event: KeyboardEvent) {
     gap: 4px;
     padding: 8px 28px 8px 12px;
     text-align: left;
-    border: 1px solid #c4d9d9;
-    border-inline-start: 3px solid #36788d;
-    border-radius: 9px;
+    border: 1px solid #cbd8e7;
+    border-radius: 11px;
     background: #fff;
-    box-shadow: 0 2px 5px #28515612;
+    box-shadow: 0 3px 0 #e7edf3;
+}
+.node-card.combined-build .workflow-node,
+.node-card.combined-build .package-node {
+    position: absolute;
+    width: calc((100% - 42px) / 2);
+    height: 100%;
+}
+.combined-build .package-node {
+    right: 0;
+    display: grid;
+    align-content: center;
+    justify-items: start;
+    gap: 4px;
+    padding: 8px 15px;
+    border: 1px solid #bdd6d4;
+    border-radius: 11px;
+    background: #fff;
+    color: #1d3044;
+    text-align: left;
+    box-shadow: 0 3px 0 #e7edf3;
+}
+.combined-build .package-node:disabled {
+    opacity: 1;
+}
+.package-node small {
+    color: #4b657e;
+    font-size: 0.73rem;
+}
+.package-connector {
+    position: absolute;
+    left: calc(50% - 21px);
+    top: 0;
+    display: grid;
+    place-items: center;
+    width: 42px;
+    height: 100%;
+    font-size: 24px;
+    color: #6d9e99;
+    pointer-events: none;
 }
 .movable .workflow-node {
     cursor: grab;
@@ -1302,10 +1393,28 @@ function canvasKey(event: KeyboardEvent) {
     cursor: grabbing;
 }
 .workflow-node[data-color="teal"] {
-    border-inline-start-color: #168374;
+    --node-dot: #087e73;
 }
 .workflow-node[data-color="amber"] {
-    border-inline-start-color: #b77b23;
+    --node-dot: #a5681c;
+}
+.workflow-node[data-color="purple"] {
+    --node-dot: #775caf;
+}
+.workflow-node strong {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 630;
+    color: #1d3044;
+}
+.workflow-node strong::before {
+    content: "";
+    display: block;
+    flex: 0 0 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--node-dot, #356bb6);
 }
 .workflow-node[aria-pressed="true"] {
     outline: 2px solid #198577;
@@ -1322,6 +1431,7 @@ function canvasKey(event: KeyboardEvent) {
     font-size: 0.73rem;
     color: #466369;
 }
+.node-card .node-expand,
 .node-card .node-remove,
 .node-card .port {
     position: absolute;
@@ -1333,6 +1443,17 @@ function canvasKey(event: KeyboardEvent) {
     background: #fff;
     border: 1px solid #b8cecd;
     color: #49676c;
+}
+.node-card .node-expand {
+    right: 5px;
+    bottom: 5px;
+    width: 23px;
+    height: 23px;
+    border-radius: 6px;
+    color: #087e73;
+}
+.node-card.combined-build .node-expand {
+    right: calc(50% + 26px);
 }
 .node-card .node-remove {
     top: 5px;
@@ -1358,7 +1479,7 @@ function canvasKey(event: KeyboardEvent) {
     color: #8a3930;
 }
 .node-card .port {
-    left: calc(50% - 7px);
+    top: calc(50% - 7px);
     z-index: 1;
     width: 14px;
     height: 14px;
@@ -1373,18 +1494,18 @@ function canvasKey(event: KeyboardEvent) {
     border-color: #087f70;
 }
 .input-port {
-    top: -7px;
+    left: -7px;
 }
 .output-port {
-    bottom: -7px;
+    right: -7px;
 }
 .node-card .branch-port {
-    left: 25%;
-    bottom: -10px;
+    top: 25%;
+    right: -8px;
     width: auto;
     height: 20px;
     padding-inline: 5px;
-    transform: translateX(-50%);
+    transform: translateY(-50%);
     border-width: 1px;
     border-radius: 5px;
     font-size: 0.7rem;
@@ -1392,7 +1513,7 @@ function canvasKey(event: KeyboardEvent) {
     color: #16655a;
 }
 .node-card .branch-port[data-branch="FALSE"] {
-    left: 75%;
+    top: 75%;
     border-color: #c79b79;
     color: #85513b;
 }

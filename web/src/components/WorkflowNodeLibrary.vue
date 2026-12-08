@@ -223,8 +223,8 @@ function cancel() {
     min-width: 0;
     overflow: auto;
     padding: 12px 10px;
-    background: #f8fbfa;
-    border-inline-end: 1px solid #dbe5e5;
+    background: #fff;
+    border-inline-end: 1px solid #d4deea;
     overscroll-behavior: contain;
 }
 .node-library header {
@@ -299,6 +299,9 @@ function cancel() {
     flex: 0 0 7px;
     border-radius: 50%;
     background: #36788d;
+}
+.marker[data-color="purple"] {
+    background: #775caf;
 }
 .marker[data-color="teal"] {
     background: #168374;

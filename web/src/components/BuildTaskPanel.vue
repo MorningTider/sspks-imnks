@@ -4,6 +4,12 @@ import { defineAsyncComponent } from "vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import BuildEnvironmentStatus from "./BuildEnvironmentStatus.vue";
 import BuildPackageMetadataFields from "./BuildPackageMetadataFields.vue";
+import WorkflowGraph from "./WorkflowGraph.vue";
+import type {
+    WorkflowKind,
+    WorkflowPosition,
+    WorkflowStep,
+} from "../api/upstreamWorkflow";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { listAiProviders, type AiProvider } from "../api/aiProviders";
 import {
@@ -55,12 +61,16 @@ const props = defineProps<{
     initialProjectId?: string;
     initialRevisionId?: string;
     embedded?: boolean;
+    embeddedView?: "steps" | "package";
+    manual?: boolean;
 }>();
 const emit = defineEmits<{
     openArtifact: [id: string];
     openHistory: [task: BuildTask];
     openUpstream: [];
     revisionApproved: [revision: PipelineRevision];
+    editorView: [view: "steps" | "package"];
+    manualClosed: [];
 }>();
 
 const failureStages: Record<string, string> = {
@@ -373,33 +383,93 @@ function emptyDraft(): PipelineEditor {
 const draft = ref<PipelineEditor>(emptyDraft());
 const draftSelection = ref("");
 const packagingSelected = ref(false);
-const draggedStep = ref("");
 const selectedDraftKey = computed(
     () =>
         draft.value.stages.find((step) => step.stepKey === draftSelection.value)
             ?.stepKey ?? draft.value.stages[0]?.stepKey,
 );
-const draftGraph = computed(() => {
-    const depths = new Map<string, number>();
-    const levels: StepDraft[][] = [];
-    for (const step of draft.value.stages) {
-        const depth = step.inputSteps.reduce(
-            (next, key) => Math.max(next, (depths.get(key) ?? -1) + 1),
-            0,
-        );
-        depths.set(step.stepKey, depth);
-        (levels[depth] ??= []).push(step);
+const stagePositions = ref<Record<string, WorkflowPosition>>({});
+const draftGraph = computed<WorkflowStep[]>(() =>
+    draft.value.stages.map((step, index) => {
+        const row = Math.floor(index / 3);
+        const column = row % 2 ? 2 - (index % 3) : index % 3;
+        return {
+            id: step.stepKey,
+            kind: "SCRIPT",
+            name: step.name || executorLabels[step.executor],
+            value: "",
+            after: step.inputSteps,
+            position: stagePositions.value[step.stepKey] ?? {
+                x: 32 + column * 228,
+                y: 26 + row * 128,
+            },
+        };
+    }),
+);
+const stageLabels = {
+    SCRIPT: { name: "构建步骤", output: "步骤产物", color: "teal" },
+} satisfies Partial<
+    Record<WorkflowKind, { name: string; output: string; color: string }>
+>;
+
+function stageStatus(index: number) {
+    const step = draft.value.stages[index];
+    if (draft.value.packageStep === step?.stepKey)
+        return "应用产物 · 交给生成 SPK";
+    return step ? executorLabels[step.executor] : "";
+}
+
+function moveStageOnCanvas(key: string, position: WorkflowPosition) {
+    stagePositions.value[key] = position;
+}
+
+function resetStageCanvas() {
+    stagePositions.value = {};
+}
+
+function connectStage(from: string, to: string) {
+    const index = draft.value.stages.findIndex((step) => step.stepKey === to);
+    const target = draft.value.stages[index];
+    if (
+        !target ||
+        !earlierArtifactSteps(index).some((step) => step.stepKey === from)
+    ) {
+        error.value = "路径需要连接到后续步骤，源步骤必须产出归档。";
+        return;
     }
-    return levels;
-});
+    if (!target.inputSteps.includes(from)) target.inputSteps.push(from);
+    error.value = "";
+}
+
+function disconnectStage(from: string, to: string) {
+    const target = draft.value.stages.find((step) => step.stepKey === to);
+    if (target)
+        target.inputSteps = target.inputSteps.filter((key) => key !== from);
+}
+
+function removeStageFromCanvas(key: string) {
+    if (draft.value.stages.length < 2) return;
+    const index = draft.value.stages.findIndex((step) => step.stepKey === key);
+    if (index >= 0) removeStage(index);
+}
+
+watch(
+    () => props.embeddedView,
+    (view) => {
+        if (view) packagingSelected.value = view === "package";
+    },
+    { immediate: true },
+);
 
 function selectDraftStep(key: string) {
     draftSelection.value = key;
     packagingSelected.value = false;
+    emit("editorView", "steps");
 }
 
 function selectPackaging() {
     packagingSelected.value = true;
+    emit("editorView", "package");
 }
 
 function stepName(key: string) {
@@ -522,6 +592,7 @@ function loadCandidate() {
     recipeChoice.value = "";
     recipeKey.value = "";
     draft.value = emptyDraft();
+    resetStageCanvas();
     nativeStartCommand.value = "";
     nativeDataDirectory.value = "";
     nativeReadinessCommand.value = "";
@@ -537,7 +608,9 @@ function loadCandidate() {
     return run(async () => {
         const [options, candidate] = await Promise.all([
             listPipelines(id),
-            props.embedded ? Promise.resolve(null) : latestBuildCandidate(id),
+            props.embedded && !props.manual
+                ? Promise.resolve(null)
+                : latestBuildCandidate(id),
         ]);
         revisions.value = options ?? [];
         revisionId.value = pipelineOpen.value
@@ -597,6 +670,10 @@ function openPipeline(project: BuildProject) {
 }
 
 function editSelectedPipeline() {
+    if (props.manual) {
+        submitOpen.value = false;
+        return;
+    }
     if (selectedProject.value) return openPipeline(selectedProject.value);
 }
 
@@ -878,41 +955,6 @@ function moveStage(index: number, offset: -1 | 1) {
     [steps[index], steps[next]] = [steps[next], steps[index]];
 }
 
-function startStageDrag(event: DragEvent, key: string) {
-    if (!event.dataTransfer) return;
-    draggedStep.value = key;
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", key);
-}
-
-function endStageDrag() {
-    draggedStep.value = "";
-}
-
-function dropStage(targetKey: string) {
-    const stages = [...draft.value.stages];
-    const index = stages.findIndex(
-        (stage) => stage.stepKey === draggedStep.value,
-    );
-    const target = stages.findIndex((stage) => stage.stepKey === targetKey);
-    endStageDrag();
-    if (index < 0 || target < 0 || index === target) return;
-    const [step] = stages.splice(index, 1);
-    stages.splice(target, 0, step);
-    const ordered = new Set<string>();
-    for (const stage of stages) {
-        if (stage.inputSteps.some((input) => !ordered.has(input))) {
-            error.value =
-                "此顺序会把产物放在使用它的步骤之后。请先调整输入绑定。";
-            return;
-        }
-        ordered.add(stage.stepKey);
-    }
-    error.value = "";
-    draft.value.stages = stages;
-    selectDraftStep(step.stepKey);
-}
-
 function saveRevision() {
     return run(async () => {
         const created = await createPipeline(selected.value, {
@@ -1010,8 +1052,17 @@ async function initializeProjects() {
     await run(refresh);
     const id = props.initialProjectId;
     const project = projects.value.find((item) => item.id === id);
-    if (props.mode === "submit" && project) await openPipeline(project);
+    if (props.mode === "submit" && project) {
+        if (props.manual) await openBuildForm(project);
+        else await openPipeline(project);
+    } else if (props.manual) {
+        emit("manualClosed");
+    }
 }
+
+watch(submitOpen, (open) => {
+    if (!open && props.manual && !submittedTask.value) emit("manualClosed");
+});
 
 watch(
     () =>
@@ -1032,10 +1083,14 @@ watch(
         {{ error || "正在读取构建配置…" }}
     </p>
     <section
-        v-if="mode === 'submit' && !pipelineOpen && !embedded"
+        v-if="
+            mode === 'submit' &&
+            !pipelineOpen &&
+            (!embedded || (manual && submittedTask))
+        "
         class="card"
     >
-        <div class="section-head">
+        <div v-if="!manual" class="section-head">
             <h2>可构建项目</h2>
             <button
                 type="button"
@@ -1062,7 +1117,7 @@ watch(
         <p v-else-if="!projects.length && !error" class="empty">
             添加上游项目后即可提交构建。
         </p>
-        <div v-if="projects.length" class="config-table">
+        <div v-if="projects.length && !manual" class="config-table">
             <table>
                 <thead>
                     <tr>
@@ -1104,7 +1159,7 @@ watch(
         v-if="mode === 'submit'"
         v-model="submitOpen"
         :busy="busy"
-        :title="(selectedProject?.name ?? '') + ' · 提交构建'"
+        :title="(selectedProject?.name ?? '') + ' · 单次构建'"
     >
         <form class="build-submit" @submit.prevent="enqueue">
             <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -1229,7 +1284,7 @@ watch(
 
     <section
         v-if="mode === 'submit' && pipelineOpen && selected"
-        :class="{ card: !embedded }"
+        :class="{ card: !embedded, 'inline-recipe': embedded }"
     >
         <div v-if="!embedded" class="section-head">
             <h2>{{ selectedProject?.name }} · 项目流水线</h2>
@@ -1443,10 +1498,12 @@ watch(
                 </ul>
             </fieldset>
         </details>
-        <div v-if="revision">
-            <h3>所选修订</h3>
+        <div v-if="revision" class="recipe-revision">
+            <h3>构建修订</h3>
             <p>
-                <code>{{ revision.id }}</code>
+                <code :title="revision.id">{{
+                    embedded ? revision.id.slice(0, 8) : revision.id
+                }}</code>
                 <span> · 配置格式 v{{ revision.schemaVersion ?? 1 }}</span>
                 <span v-if="revision.approvedBy">
                     · 审批人 {{ revision.approvedBy }}
@@ -1641,59 +1698,59 @@ watch(
                     </button>
                 </fieldset>
             </details>
-            <fieldset class="build-fields build-recipe-editor" :disabled="busy">
-                <div class="recipe-graph" aria-label="构建步骤流程图">
-                    <div
-                        v-for="(level, depth) in draftGraph"
-                        :key="depth"
-                        class="recipe-graph-level"
-                    >
+            <fieldset
+                class="build-fields build-recipe-editor"
+                :class="{ 'show-package': packagingSelected }"
+                :disabled="busy"
+            >
+                <section class="recipe-graph-panel" aria-label="构建与测试">
+                    <header class="recipe-graph-header">
+                        <div>
+                            <h3>构建与测试</h3>
+                            <span>{{ draft.stages.length }} 个步骤</span>
+                        </div>
                         <button
-                            v-for="step in level"
-                            :key="step.stepKey"
+                            v-if="draft.stages.length < 12"
                             type="button"
-                            class="secondary recipe-node"
-                            :draggable="!busy"
-                            :aria-pressed="
-                                !packagingSelected &&
-                                selectedDraftKey === step.stepKey
+                            class="secondary"
+                            @click="addStage"
+                        >
+                            添加步骤
+                        </button>
+                    </header>
+                    <div class="recipe-graph">
+                        <WorkflowGraph
+                            :steps="draftGraph"
+                            :labels="stageLabels"
+                            :active="
+                                packagingSelected
+                                    ? ''
+                                    : (selectedDraftKey ?? '')
                             "
-                            @click="selectDraftStep(step.stepKey)"
-                            @dragstart="startStageDrag($event, step.stepKey)"
-                            @dragend="endStageDrag"
-                            @dragover.prevent
-                            @drop.prevent="dropStage(step.stepKey)"
-                        >
-                            <strong>{{
-                                step.name || executorLabels[step.executor]
-                            }}</strong>
-                            <small>{{ executorLabels[step.executor] }}</small>
-                            <small v-if="step.inputSteps.length"
-                                >读取
-                                {{
-                                    step.inputSteps.map(stepName).join("、")
-                                }}</small
-                            >
-                            <small v-if="draft.packageStep === step.stepKey"
-                                >SPK 打包来源</small
-                            >
-                        </button>
+                            :editable="!busy"
+                            :can-remove="draft.stages.length > 1"
+                            nested
+                            :status="stageStatus"
+                            @select="selectDraftStep"
+                            @move="moveStageOnCanvas"
+                            @connect="connectStage"
+                            @disconnect="disconnectStage"
+                            @remove="removeStageFromCanvas"
+                            @layout="resetStageCanvas"
+                        />
                     </div>
-                    <div class="recipe-graph-level">
-                        <button
-                            type="button"
-                            class="secondary recipe-node"
-                            :aria-pressed="packagingSelected"
-                            @click="selectPackaging"
+                    <button
+                        type="button"
+                        class="secondary recipe-package-action"
+                        :aria-pressed="packagingSelected"
+                        @click="selectPackaging"
+                    >
+                        生成 SPK
+                        <span v-if="draft.packageStep"
+                            >读取 {{ stepName(draft.packageStep) }}</span
                         >
-                            <strong>生成 SPK</strong>
-                            <small v-if="draft.packageStep"
-                                >读取 {{ stepName(draft.packageStep) }}</small
-                            >
-                            <small v-else>选择打包来源</small>
-                        </button>
-                    </div>
-                </div>
+                    </button>
+                </section>
                 <template
                     v-for="(step, index) in draft.stages"
                     :key="step.stepKey"
@@ -1737,38 +1794,6 @@ watch(
                                 required
                             />
                         </label>
-                        <label
-                            >工作目录
-                            <input
-                                v-model.trim="step.workDirectory"
-                                maxlength="512"
-                                required
-                            />
-                        </label>
-                        <label>
-                            依赖归档 SHA-256（可选）
-                            <input
-                                v-model.trim="step.dependencyArchiveSha256"
-                                :disabled="!!step.dependencyInput"
-                                maxlength="64"
-                                pattern="[0-9a-f]{64}"
-                            />
-                        </label>
-                        <label>
-                            工作流归档输入名（可选）
-                            <input
-                                v-model.trim="step.dependencyInput"
-                                :disabled="!!step.dependencyArchiveSha256"
-                                maxlength="32"
-                                pattern="[a-zA-Z][a-zA-Z0-9_-]{0,31}"
-                            />
-                        </label>
-                        <p
-                            v-if="step.executor === 'python-script'"
-                            class="muted"
-                        >
-                            固定镜像须包含 Bash 和 Python 3。
-                        </p>
                         <ScriptCodeEditor
                             v-if="runsScript(step.executor)"
                             v-model="step.command"
@@ -1805,6 +1830,38 @@ watch(
                             label="package.json 构建脚本（留空使用 build）"
                             optional
                         />
+                        <label
+                            >工作目录
+                            <input
+                                v-model.trim="step.workDirectory"
+                                maxlength="512"
+                                required
+                            />
+                        </label>
+                        <label>
+                            依赖归档 SHA-256（可选）
+                            <input
+                                v-model.trim="step.dependencyArchiveSha256"
+                                :disabled="!!step.dependencyInput"
+                                maxlength="64"
+                                pattern="[0-9a-f]{64}"
+                            />
+                        </label>
+                        <label>
+                            工作流归档输入名（可选）
+                            <input
+                                v-model.trim="step.dependencyInput"
+                                :disabled="!!step.dependencyArchiveSha256"
+                                maxlength="32"
+                                pattern="[a-zA-Z][a-zA-Z0-9_-]{0,31}"
+                            />
+                        </label>
+                        <p
+                            v-if="step.executor === 'python-script'"
+                            class="muted"
+                        >
+                            固定镜像须包含 Bash 和 Python 3。
+                        </p>
                         <label v-if="producesArtifact(step)"
                             >归档产物路径
                             <input
@@ -1874,19 +1931,11 @@ watch(
                         </div>
                     </fieldset>
                 </template>
-                <button
-                    v-if="draft.stages.length < 12"
-                    type="button"
-                    class="secondary"
-                    @click="addStage"
-                >
-                    添加构建步骤
-                </button>
                 <fieldset
                     v-if="packagingSelected"
                     class="build-fields pipeline-step"
                 >
-                    <legend>SPK 配置</legend>
+                    <legend>生成 SPK</legend>
                     <label
                         >SPK 打包来源
                         <select v-model="draft.packageStep" required>
@@ -1917,20 +1966,26 @@ watch(
                         管理容器启停，套件脚本负责应用准备和状态检查。
                     </p>
                     <BuildPackageMetadataFields v-model="draft.packageInfo" />
-                    <label
-                        >套件 INFO
-                        <textarea
-                            v-model="draft.packageInfo"
-                            placeholder="填写 package、version、arch 和 os_min_ver。署名读取上游项目配置。"
-                            required
-                            maxlength="16384"
-                            rows="5"
-                        ></textarea>
-                        <small
-                            >架构由 INFO
-                            声明。可在流水线的校验节点选择目标。</small
-                        >
-                    </label>
+                    <details
+                        class="recipe-info-preview"
+                        :open="!draft.packageInfo"
+                    >
+                        <summary>预览并编辑 INFO</summary>
+                        <label
+                            >套件 INFO
+                            <textarea
+                                v-model="draft.packageInfo"
+                                placeholder="填写 package、version、arch 和 os_min_ver。署名读取上游项目配置。"
+                                required
+                                maxlength="16384"
+                                rows="5"
+                            ></textarea>
+                            <small
+                                >架构由 INFO
+                                声明。可在流水线的校验节点选择目标。</small
+                            >
+                        </label>
+                    </details>
                     <details
                         v-if="
                             packageSource &&
@@ -2565,42 +2620,96 @@ pre {
 .build-trace::backdrop {
     background: rgb(9 30 37 / 48%);
 }
+.inline-recipe {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+}
+.inline-recipe :is(h3, p) {
+    margin-block: 0;
+}
+.recipe-revision {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+}
+.recipe-revision h3 {
+    font-size: 0.95rem;
+}
 .build-recipe-editor {
     max-width: none;
+    grid-template-columns: minmax(0, 1.85fr) minmax(260px, 1fr);
+    align-items: start;
+    gap: 14px;
+    min-width: 0;
+    border: 0;
+    padding: 0;
+}
+.build-recipe-editor > button[type="submit"] {
+    grid-column: 2;
+    justify-self: start;
+}
+.recipe-graph-panel {
+    border: 1px solid #d1ddea;
+    border-radius: 12px;
+    background: #f5f7fa;
+    min-width: 0;
+    overflow: hidden;
+}
+.recipe-graph-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 14px 18px;
+    border-bottom: 1px solid #d1ddea;
+}
+.recipe-graph-header > div {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+}
+.recipe-graph-header span,
+.recipe-package-action span {
+    color: #4d647d;
+    font-size: 0.84rem;
 }
 .recipe-graph {
-    display: flex;
-    gap: 20px;
-    overflow-x: auto;
-    background: #f1f7f6;
-    border: 1px solid #d4e0e1;
-    border-radius: 9px;
-    padding: 16px;
-}
-.recipe-graph-level {
-    display: grid;
-    flex: 0 0 12rem;
-    align-content: start;
-    gap: 10px;
-    position: relative;
-}
-.recipe-graph-level + .recipe-graph-level::before {
-    position: absolute;
-    left: -17px;
-    top: 22px;
-    content: "→";
-    color: #4c7976;
-}
-.recipe-node {
-    display: grid;
-    gap: 4px;
-    text-align: left;
+    height: clamp(280px, 45vh, 470px);
     min-width: 0;
-    overflow-wrap: anywhere;
 }
-.recipe-node[aria-pressed="true"] {
-    background: #e1f4ed;
-    outline: 2px solid #298879;
+.recipe-package-action {
+    margin: 0 14px 14px;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    max-width: calc(100% - 28px);
+    text-align: left;
+}
+.recipe-package-action[aria-pressed="true"] {
+    outline: 2px solid #087e73;
+    background: #e8f5f3;
+}
+.recipe-info-preview {
+    padding: 10px 0;
+}
+.build-recipe-editor .pipeline-step {
+    max-height: 64vh;
+    overflow: auto;
+    background: #fff;
+}
+@media (max-width: 820px) {
+    .build-recipe-editor {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .build-recipe-editor > button[type="submit"] {
+        grid-column: 1;
+    }
+    .build-recipe-editor .pipeline-step {
+        max-height: none;
+    }
 }
 .pipeline-step {
     min-inline-size: 0;

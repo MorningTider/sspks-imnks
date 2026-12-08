@@ -81,13 +81,13 @@ const nodeTypes: Record<
         name: "检测版本",
         input: "项目版本规则",
         output: "固定的版本与提交",
-        color: "blue",
+        color: "purple",
     },
     RESOLVE_RELEASE: {
         name: "解析指定发行版",
         input: "仓库地址和发行标签",
         output: "固定的发行版和附件清单",
-        color: "blue",
+        color: "purple",
     },
     RELEASE_ARCHIVE: {
         name: "获取发行版依赖",
@@ -123,42 +123,42 @@ const nodeTypes: Record<
         name: "准备固定源码",
         input: "公开 GitHub 仓库与固定提交",
         output: "构建可用的源码归档",
-        color: "teal",
+        color: "purple",
     },
     DOWNLOAD_SPK: {
         name: "下载发行附件",
         input: "固定版本的 SPK 附件",
         output: "暂存的 SPK 文件",
-        color: "teal",
+        color: "purple",
     },
     USE_SPK: {
         name: "上传或选择 SPK",
         input: "本地上传或已入库的安装包",
         output: "固定的 SPK 版本与摘要",
-        color: "blue",
+        color: "purple",
     },
     DISCOVER_SPK: {
         name: "官网下载页",
         input: "HTML 页面地址与附件文件名后缀",
         output: "页面中唯一匹配的 SPK 下载链接",
-        color: "blue",
+        color: "purple",
     },
     FETCH_SPK: {
         name: "下载直链 SPK",
         input: "允许访问的 HTTPS 地址与预期 SHA-256",
         output: "已检查摘要的 SPK 草稿",
-        color: "teal",
+        color: "purple",
     },
     CATALOG_SPK: {
         name: "第三方套件源",
         input: "已配置套件源、套件标识与 DSM 目标",
         output: "来源目录中最新匹配的 SPK 草稿",
-        color: "teal",
+        color: "purple",
     },
     BUILD_SPK: {
-        name: "构建并生成 SPK",
+        name: "构建与打包",
         input: "固定提交与已审批构建配方",
-        output: "构建产出的草稿",
+        output: "构建与测试 → SPK 草稿",
         color: "teal",
     },
     VERIFY_SPK: {
@@ -410,7 +410,25 @@ const templateKind = ref<
     | ""
 >("");
 const recipeOpen = ref(false);
-const recipeNode = ref<WorkflowStep>();
+const recipeView = ref<"steps" | "package">("steps");
+const recipeNodeId = ref("");
+const recipeNode = computed(() =>
+    configuration.value?.steps.find((step) => step.id === recipeNodeId.value),
+);
+const recipeParents = computed(
+    () =>
+        configuration.value?.steps.filter((step) =>
+            recipeNode.value?.after.includes(step.id),
+        ) ?? [],
+);
+const recipeSuccessors = computed(
+    () =>
+        configuration.value?.steps.filter((step) =>
+            step.after.includes(recipeNodeId.value),
+        ) ?? [],
+);
+const propertyTab = ref<"details" | "ports">("details");
+const manualOpen = ref(false);
 const busy = ref(false);
 const loadingProjects = ref(true);
 const error = ref("");
@@ -744,6 +762,7 @@ watch(selectedId, (id) => {
 });
 
 function selectNode(id: string) {
+    if (selectedId.value !== id) propertyTab.value = "details";
     selectedId.value = id;
 }
 
@@ -878,6 +897,7 @@ function resetLayout() {
     for (const step of configuration.value?.steps ?? []) {
         step.position = null;
     }
+    void nextTick(() => graph.value?.fitView());
 }
 
 function clearInvalidInputs(steps: WorkflowStep[]) {
@@ -1290,6 +1310,9 @@ async function createWorkspace() {
 
 function openProject(id: string) {
     return operation(async () => {
+        recipeOpen.value = false;
+        recipeNodeId.value = "";
+        manualOpen.value = false;
         projectId.value = id;
         runId.value = "";
         history.value = [];
@@ -1326,6 +1349,9 @@ function removeWorkspace(project: BuildProject) {
 }
 
 function backToProjects() {
+    recipeOpen.value = false;
+    recipeNodeId.value = "";
+    manualOpen.value = false;
     projectId.value = "";
     configuration.value = undefined;
     runId.value = "";
@@ -1467,9 +1493,37 @@ function showRun(run: WorkflowRun) {
         run.steps[Math.min(run.nextStep, run.steps.length - 1)].id;
 }
 
-function openRecipe() {
-    recipeNode.value = selectedStep.value;
+function openRecipe(view: "steps" | "package", id = selectedStep.value?.id) {
+    if (!id) return;
+    selectNode(id);
+    recipeNodeId.value = id;
+    recipeView.value = view;
     recipeOpen.value = true;
+}
+
+function openBuildSteps(id: string) {
+    openRecipe("steps", id);
+}
+
+function openBuildPackage(id: string) {
+    openRecipe("package", id);
+}
+
+function closeRecipe() {
+    recipeOpen.value = false;
+}
+
+function openManualBuild() {
+    manualOpen.value = true;
+}
+
+function closeManualBuild() {
+    manualOpen.value = false;
+}
+
+function openManualBuildHistory(task: BuildTask) {
+    closeManualBuild();
+    emit("openBuild", task);
 }
 
 function useApprovedRecipe(revision: PipelineRevision) {
@@ -1570,16 +1624,15 @@ watch(projectId, (id, _, onCleanup) => {
         :project-id="projectId"
         @workflow="applyCanvas"
     />
-    <AdminFormDialog v-model="recipeOpen" title="构建与 SPK 配置" wide>
-        <BuildTaskPanel
-            v-if="recipeNode"
-            mode="submit"
-            embedded
-            :initial-project-id="projectId"
-            :initial-revision-id="recipeNode.value"
-            @revision-approved="useApprovedRecipe"
-        />
-    </AdminFormDialog>
+    <BuildTaskPanel
+        v-if="manualOpen"
+        mode="submit"
+        embedded
+        manual
+        :initial-project-id="projectId"
+        @manual-closed="closeManualBuild"
+        @open-history="openManualBuildHistory"
+    />
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <section v-if="!projectId" class="card">
         <div class="section-head">
@@ -1659,7 +1712,7 @@ watch(projectId, (id, _, onCleanup) => {
             </table>
         </div>
     </section>
-    <section v-else class="card workflow" :aria-busy="busy">
+    <section v-else class="workflow" :aria-busy="busy">
         <header class="workflow-header">
             <div>
                 <button
@@ -1692,14 +1745,14 @@ watch(projectId, (id, _, onCleanup) => {
                     </button>
                     <button
                         type="button"
-                        class="secondary"
                         :disabled="busy || !configuration.revision || dirty"
                         @click="runNow"
                     >
-                        立即运行
+                        运行流水线
                     </button>
                     <button
                         type="button"
+                        class="secondary"
                         :disabled="busy"
                         @click="saveConfiguration"
                     >
@@ -1710,7 +1763,10 @@ watch(projectId, (id, _, onCleanup) => {
         </header>
         <p v-if="notice" role="status">{{ notice }}</p>
         <p v-if="busy && !configuration" role="status">正在读取流程…</p>
-        <div v-if="configuration && !selectedRun" class="canvas-toolbar">
+        <div
+            v-if="configuration && !selectedRun && !recipeOpen"
+            class="canvas-toolbar"
+        >
             <button
                 type="button"
                 class="secondary"
@@ -1763,6 +1819,15 @@ watch(projectId, (id, _, onCleanup) => {
                 </button>
             </div>
             <button
+                v-if="!independent"
+                type="button"
+                class="secondary"
+                :disabled="busy"
+                @click="openManualBuild"
+            >
+                单次构建
+            </button>
+            <button
                 type="button"
                 class="secondary auto-layout"
                 :disabled="busy || !visibleSteps.length"
@@ -1773,6 +1838,7 @@ watch(projectId, (id, _, onCleanup) => {
         </div>
         <div
             v-if="configuration"
+            v-show="!recipeOpen"
             class="workflow-layout"
             :class="{ editing: !selectedRun }"
         >
@@ -1827,6 +1893,8 @@ watch(projectId, (id, _, onCleanup) => {
                     @duplicate="duplicateNode"
                     @layout="resetLayout"
                     @add-at="dropNode"
+                    @expand-build="openBuildSteps"
+                    @configure-package="openBuildPackage"
                 />
             </div>
             <div class="workflow-properties">
@@ -2036,401 +2104,461 @@ watch(projectId, (id, _, onCleanup) => {
                             :placeholder="nodeTypes[selectedStep.kind].name"
                         />
                     </label>
-                    <fieldset
-                        v-if="selectedStep.kind !== 'DETECT'"
-                        class="node-dependencies"
-                    >
-                        <legend>前置节点</legend>
-                        <div
-                            v-for="step in dependencyChoices"
-                            :key="step.id"
-                            class="dependency-row"
-                        >
-                            <label class="schedule-switch">
-                                <input
-                                    :checked="
-                                        selectedStep.after.includes(step.id)
-                                    "
-                                    type="checkbox"
-                                    @change="changeDependency(step.id, $event)"
-                                />
-                                {{ step.name || nodeTypes[step.kind].name }}
-                            </label>
-                            <select
-                                v-if="
-                                    selectedStep.after.includes(step.id) &&
-                                    (selectedStep.kind === 'SCRIPT' ||
-                                        genericKinds.has(selectedStep.kind) ||
-                                        step.kind === 'IF' ||
-                                        step.kind === 'GATE')
-                                "
-                                :value="
-                                    selectedStep.conditions?.[step.id] ??
-                                    'SUCCEEDED'
-                                "
-                                :aria-label="
-                                    (step.name || nodeTypes[step.kind].name) +
-                                    '完成条件'
-                                "
-                                @change="configureCondition(step.id, $event)"
-                            >
-                                <option value="SUCCEEDED">
-                                    {{
-                                        step.kind === "IF"
-                                            ? "判断完成后"
-                                            : "成功后"
-                                    }}
-                                </option>
-                                <option
-                                    v-if="
-                                        step.kind === 'IF' ||
-                                        step.kind === 'GATE'
-                                    "
-                                    value="TRUE"
-                                >
-                                    {{
-                                        step.kind === "GATE"
-                                            ? "审批通过时"
-                                            : "条件成立时"
-                                    }}
-                                </option>
-                                <option
-                                    v-if="
-                                        step.kind === 'IF' ||
-                                        step.kind === 'GATE'
-                                    "
-                                    value="FALSE"
-                                >
-                                    {{
-                                        step.kind === "GATE"
-                                            ? "审批拒绝时"
-                                            : "条件不成立时"
-                                    }}
-                                </option>
-                                <option
-                                    v-if="genericKinds.has(selectedStep.kind)"
-                                    value="FAILED"
-                                    :disabled="
-                                        hasInputBinding(
-                                            selectedStep,
-                                            step.id,
-                                        ) && !serviceKinds.has(step.kind)
-                                    "
-                                >
-                                    失败后
-                                </option>
-                                <option
-                                    v-if="genericKinds.has(selectedStep.kind)"
-                                    value="FINISHED"
-                                    :disabled="
-                                        hasInputBinding(selectedStep, step.id)
-                                    "
-                                >
-                                    成功或失败后
-                                </option>
-                            </select>
-                        </div>
-                    </fieldset>
-                    <label
-                        v-if="
-                            inputChoices.length &&
-                            ![
-                                'DETECT',
-                                'DOWNLOAD_SPK',
-                                'DISCOVER_SPK',
-                                'USE_SPK',
-                                'FETCH_SPK',
-                                'CATALOG_SPK',
-                                'BUILD_SPK',
-                                'SCRIPT',
-                                'IF',
-                                'MERGE',
-                                'CALL',
-                                'FOR_EACH',
-                                'REPEAT',
-                                'GATE',
-                                'HTTP',
-                                'NOTIFY',
-                            ].includes(selectedStep.kind)
-                        "
-                    >
-                        产物来源节点
-                        <select v-model="selectedStep.input">
-                            <option :value="null">根据依赖推断</option>
-                            <option
-                                v-for="step in inputChoices"
-                                :key="step.id"
-                                :value="step.id"
-                            >
-                                {{ step.name || nodeTypes[step.kind].name }}
-                            </option>
-                        </select>
-                    </label>
-                    <dl class="node-fields">
-                        <dt>输入</dt>
-                        <dd>{{ nodeTypes[selectedStep.kind].input }}</dd>
-                        <dt>输出</dt>
-                        <dd>{{ nodeTypes[selectedStep.kind].output }}</dd>
-                    </dl>
-                    <WorkflowPortBindings
-                        v-if="
-                            fixedInputs.length &&
-                            selectedStep.kind !== 'CATALOG_SPK'
-                        "
-                        :key="selectedStep.id"
-                        v-model="selectedStep.values"
-                        :inputs="fixedInputs"
-                        :sources="portSources"
-                        :hints="
-                            selectedStep.kind === 'DISCOVER_SPK'
-                                ? websitePortLabels
-                                : sourceFileKinds.has(selectedStep.kind) ||
-                                    selectedStep.kind === 'BUILD_SPK' ||
-                                    selectedStep.kind === 'FETCH_SPK'
-                                  ? sourcePortLabels
-                                  : undefined
-                        "
-                        :choices="
-                            selectedStep.kind === 'PREPARE_UV'
-                                ? pythonPortChoices
-                                : selectedStep.kind === 'READ_SOURCE_VALUE'
-                                  ? sourceFormatChoices
-                                  : undefined
-                        "
-                        @connect="connectPort"
-                    />
-                    <dl
-                        v-if="outputsFor(selectedStep).length"
-                        class="workflow-io"
-                    >
-                        <dt>输出端口</dt>
-                        <dd
-                            v-for="port in outputsFor(selectedStep)"
-                            :key="port.name"
-                        >
-                            {{ port.name }} ·
-                            {{ workflowValueTypeLabels[port.type] }}
-                        </dd>
-                    </dl>
-                    <template v-if="selectedStep.kind === 'DETECT'">
-                        <p class="source-line">
-                            {{ selectedProject?.repository }}
-                        </p>
+                    <div class="inspector-tabs" aria-label="节点面板">
                         <button
                             type="button"
                             class="secondary"
-                            @click="openProjectSettings"
+                            :aria-pressed="propertyTab === 'details'"
+                            @click="propertyTab = 'details'"
                         >
-                            编辑仓库与版本规则
+                            配置
                         </button>
-                    </template>
-                    <template
-                        v-else-if="
-                            selectedStep.kind === 'DOWNLOAD_SPK' ||
-                            selectedStep.kind === 'BUILD_SPK'
-                        "
+                        <button
+                            type="button"
+                            class="secondary"
+                            :aria-pressed="propertyTab === 'ports'"
+                            @click="propertyTab = 'ports'"
+                        >
+                            输入 / 输出
+                        </button>
+                    </div>
+                    <div
+                        v-show="propertyTab === 'ports'"
+                        class="inspector-fields"
                     >
-                        <label v-if="selectedStep.kind === 'DOWNLOAD_SPK'"
-                            >附件文件名后缀（可选）
-                            <input
-                                v-model.trim="selectedStep.value"
-                                maxlength="180"
-                                placeholder="沿用项目的附件筛选"
-                            />
-                        </label>
-                        <template v-else>
-                            <label v-if="taggedSource" class="schedule-switch">
-                                <input
-                                    type="checkbox"
-                                    v-model="selectedStep.versionFromTag"
-                                />
-                                使用上游标签中的 SPK 版本
-                            </label>
-                            <label
-                                >已审批构建配方
+                        <fieldset
+                            v-if="selectedStep.kind !== 'DETECT'"
+                            class="node-dependencies"
+                        >
+                            <legend>前置节点</legend>
+                            <div
+                                v-for="step in dependencyChoices"
+                                :key="step.id"
+                                class="dependency-row"
+                            >
+                                <label class="schedule-switch">
+                                    <input
+                                        :checked="
+                                            selectedStep.after.includes(step.id)
+                                        "
+                                        type="checkbox"
+                                        @change="
+                                            changeDependency(step.id, $event)
+                                        "
+                                    />
+                                    {{ step.name || nodeTypes[step.kind].name }}
+                                </label>
                                 <select
-                                    v-model="selectedStep.value"
-                                    @change="changeBuildRecipe"
+                                    v-if="
+                                        selectedStep.after.includes(step.id) &&
+                                        (selectedStep.kind === 'SCRIPT' ||
+                                            genericKinds.has(
+                                                selectedStep.kind,
+                                            ) ||
+                                            step.kind === 'IF' ||
+                                            step.kind === 'GATE')
+                                    "
+                                    :value="
+                                        selectedStep.conditions?.[step.id] ??
+                                        'SUCCEEDED'
+                                    "
+                                    :aria-label="
+                                        (step.name ||
+                                            nodeTypes[step.kind].name) +
+                                        '完成条件'
+                                    "
+                                    @change="
+                                        configureCondition(step.id, $event)
+                                    "
                                 >
-                                    <option value="">选择修订</option>
+                                    <option value="SUCCEEDED">
+                                        {{
+                                            step.kind === "IF"
+                                                ? "判断完成后"
+                                                : "成功后"
+                                        }}
+                                    </option>
                                     <option
-                                        v-for="revision in approvedRevisions"
-                                        :key="revision.id"
-                                        :value="revision.id"
+                                        v-if="
+                                            step.kind === 'IF' ||
+                                            step.kind === 'GATE'
+                                        "
+                                        value="TRUE"
                                     >
-                                        {{ revision.template }} ·
-                                        {{ revisionArchitecture(revision) }} ·
-                                        {{ revision.id.slice(0, 8) }}
+                                        {{
+                                            step.kind === "GATE"
+                                                ? "审批通过时"
+                                                : "条件成立时"
+                                        }}
+                                    </option>
+                                    <option
+                                        v-if="
+                                            step.kind === 'IF' ||
+                                            step.kind === 'GATE'
+                                        "
+                                        value="FALSE"
+                                    >
+                                        {{
+                                            step.kind === "GATE"
+                                                ? "审批拒绝时"
+                                                : "条件不成立时"
+                                        }}
+                                    </option>
+                                    <option
+                                        v-if="
+                                            genericKinds.has(selectedStep.kind)
+                                        "
+                                        value="FAILED"
+                                        :disabled="
+                                            hasInputBinding(
+                                                selectedStep,
+                                                step.id,
+                                            ) && !serviceKinds.has(step.kind)
+                                        "
+                                    >
+                                        失败后
+                                    </option>
+                                    <option
+                                        v-if="
+                                            genericKinds.has(selectedStep.kind)
+                                        "
+                                        value="FINISHED"
+                                        :disabled="
+                                            hasInputBinding(
+                                                selectedStep,
+                                                step.id,
+                                            )
+                                        "
+                                    >
+                                        成功或失败后
                                     </option>
                                 </select>
-                            </label>
+                            </div>
+                        </fieldset>
+                        <label
+                            v-if="
+                                inputChoices.length &&
+                                ![
+                                    'DETECT',
+                                    'DOWNLOAD_SPK',
+                                    'DISCOVER_SPK',
+                                    'USE_SPK',
+                                    'FETCH_SPK',
+                                    'CATALOG_SPK',
+                                    'BUILD_SPK',
+                                    'SCRIPT',
+                                    'IF',
+                                    'MERGE',
+                                    'CALL',
+                                    'FOR_EACH',
+                                    'REPEAT',
+                                    'GATE',
+                                    'HTTP',
+                                    'NOTIFY',
+                                ].includes(selectedStep.kind)
+                            "
+                        >
+                            产物来源节点
+                            <select v-model="selectedStep.input">
+                                <option :value="null">根据依赖推断</option>
+                                <option
+                                    v-for="step in inputChoices"
+                                    :key="step.id"
+                                    :value="step.id"
+                                >
+                                    {{ step.name || nodeTypes[step.kind].name }}
+                                </option>
+                            </select>
+                        </label>
+                        <dl class="node-fields">
+                            <dt>输入</dt>
+                            <dd>{{ nodeTypes[selectedStep.kind].input }}</dd>
+                            <dt>输出</dt>
+                            <dd>{{ nodeTypes[selectedStep.kind].output }}</dd>
+                        </dl>
+                        <WorkflowPortBindings
+                            v-if="
+                                fixedInputs.length &&
+                                selectedStep.kind !== 'CATALOG_SPK'
+                            "
+                            :key="selectedStep.id"
+                            v-model="selectedStep.values"
+                            :inputs="fixedInputs"
+                            :sources="portSources"
+                            :hints="
+                                selectedStep.kind === 'DISCOVER_SPK'
+                                    ? websitePortLabels
+                                    : sourceFileKinds.has(selectedStep.kind) ||
+                                        selectedStep.kind === 'BUILD_SPK' ||
+                                        selectedStep.kind === 'FETCH_SPK'
+                                      ? sourcePortLabels
+                                      : undefined
+                            "
+                            :choices="
+                                selectedStep.kind === 'PREPARE_UV'
+                                    ? pythonPortChoices
+                                    : selectedStep.kind === 'READ_SOURCE_VALUE'
+                                      ? sourceFormatChoices
+                                      : undefined
+                            "
+                            @connect="connectPort"
+                        />
+                        <dl
+                            v-if="outputsFor(selectedStep).length"
+                            class="workflow-io"
+                        >
+                            <dt>输出端口</dt>
+                            <dd
+                                v-for="port in outputsFor(selectedStep)"
+                                :key="port.name"
+                            >
+                                {{ port.name }} ·
+                                {{ workflowValueTypeLabels[port.type] }}
+                            </dd>
+                        </dl>
+                    </div>
+                    <div
+                        v-show="propertyTab === 'details'"
+                        class="inspector-fields"
+                    >
+                        <template v-if="selectedStep.kind === 'DETECT'">
+                            <p class="source-line">
+                                {{ selectedProject?.repository }}
+                            </p>
                             <button
                                 type="button"
                                 class="secondary"
-                                @click="openRecipe"
+                                @click="openProjectSettings"
                             >
-                                编辑构建步骤
+                                编辑仓库与版本规则
                             </button>
                         </template>
-                    </template>
-                    <WorkflowSpkInput
-                        v-else-if="selectedStep.kind === 'USE_SPK'"
-                        :key="selectedStep.id"
-                        v-model="selectedStep.value"
-                    />
-                    <template
-                        v-else-if="
-                            selectedStep.kind === 'FETCH_SPK' ||
-                            selectedStep.kind === 'CATALOG_SPK'
-                        "
-                    >
-                        <WorkflowCatalogFields
-                            v-if="selectedStep.kind === 'CATALOG_SPK'"
+                        <template
+                            v-else-if="
+                                selectedStep.kind === 'DOWNLOAD_SPK' ||
+                                selectedStep.kind === 'BUILD_SPK'
+                            "
+                        >
+                            <label v-if="selectedStep.kind === 'DOWNLOAD_SPK'"
+                                >附件文件名后缀（可选）
+                                <input
+                                    v-model.trim="selectedStep.value"
+                                    maxlength="180"
+                                    placeholder="沿用项目的附件筛选"
+                                />
+                            </label>
+                            <template v-else>
+                                <label
+                                    v-if="taggedSource"
+                                    class="schedule-switch"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        v-model="selectedStep.versionFromTag"
+                                    />
+                                    使用上游标签中的 SPK 版本
+                                </label>
+                                <label
+                                    >已审批构建配方
+                                    <select
+                                        v-model="selectedStep.value"
+                                        @change="changeBuildRecipe"
+                                    >
+                                        <option value="">选择修订</option>
+                                        <option
+                                            v-for="revision in approvedRevisions"
+                                            :key="revision.id"
+                                            :value="revision.id"
+                                        >
+                                            {{ revision.template }} ·
+                                            {{ revisionArchitecture(revision) }}
+                                            ·
+                                            {{ revision.id.slice(0, 8) }}
+                                        </option>
+                                    </select>
+                                </label>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    @click="openRecipe('steps')"
+                                >
+                                    展开构建与测试
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    @click="openRecipe('package')"
+                                >
+                                    配置生成 SPK
+                                </button>
+                            </template>
+                        </template>
+                        <WorkflowSpkInput
+                            v-else-if="selectedStep.kind === 'USE_SPK'"
                             :key="selectedStep.id"
-                            v-model="selectedStep.values"
+                            v-model="selectedStep.value"
                         />
-                        <label class="schedule-switch">
-                            <input
-                                v-model="selectedStep.value"
-                                type="checkbox"
-                                true-value="CONFIRMED"
-                                false-value=""
+                        <template
+                            v-else-if="
+                                selectedStep.kind === 'FETCH_SPK' ||
+                                selectedStep.kind === 'CATALOG_SPK'
+                            "
+                        >
+                            <WorkflowCatalogFields
+                                v-if="selectedStep.kind === 'CATALOG_SPK'"
+                                :key="selectedStep.id"
+                                v-model="selectedStep.values"
                             />
-                            已确认该来源套件可再分发
-                        </label>
-                    </template>
-                    <template
-                        v-else-if="
-                            selectedStep.kind === 'SCRIPT' &&
-                            selectedStep.script
-                        "
-                    >
-                        <p>
-                            执行方式 ·
-                            {{
-                                selectedStep.script.runtime === "python"
-                                    ? "Python 3"
-                                    : selectedStep.script.runtime === "npm"
-                                      ? "npm"
-                                      : "Bash / Shell"
-                            }}
-                        </p>
-                        <button
-                            type="button"
-                            class="secondary"
-                            @click="openScriptEditor"
+                            <label class="schedule-switch">
+                                <input
+                                    v-model="selectedStep.value"
+                                    type="checkbox"
+                                    true-value="CONFIRMED"
+                                    false-value=""
+                                />
+                                已确认该来源套件可再分发
+                            </label>
+                        </template>
+                        <template
+                            v-else-if="
+                                selectedStep.kind === 'SCRIPT' &&
+                                selectedStep.script
+                            "
                         >
-                            编辑脚本
-                        </button>
-                        <button
-                            type="button"
-                            class="secondary"
-                            @click="valuesDialog = true"
-                        >
-                            配置输入与输出值
-                        </button>
-                        <button
-                            type="button"
-                            class="secondary"
-                            @click="saveScriptToLibrary"
-                        >
-                            将节点存到节点库
-                        </button>
-                        <WorkflowScriptValues
-                            v-if="valuesDialog"
-                            v-model:open="valuesDialog"
-                            v-model="selectedStep.values"
+                            <p>
+                                执行方式 ·
+                                {{
+                                    selectedStep.script.runtime === "python"
+                                        ? "Python 3"
+                                        : selectedStep.script.runtime === "npm"
+                                          ? "npm"
+                                          : "Bash / Shell"
+                                }}
+                            </p>
+                            <button
+                                type="button"
+                                class="secondary"
+                                @click="openScriptEditor"
+                            >
+                                编辑脚本
+                            </button>
+                            <button
+                                type="button"
+                                class="secondary"
+                                @click="valuesDialog = true"
+                            >
+                                配置输入与输出值
+                            </button>
+                            <button
+                                type="button"
+                                class="secondary"
+                                @click="saveScriptToLibrary"
+                            >
+                                将节点存到节点库
+                            </button>
+                            <WorkflowScriptValues
+                                v-if="valuesDialog"
+                                v-model:open="valuesDialog"
+                                v-model="selectedStep.values"
+                                :sources="valueSources"
+                                :used-outputs="usedOutputs"
+                            />
+                            <WorkflowScriptFiles
+                                v-model="selectedStep.files"
+                                :sources="fileSources"
+                                :output-locked="fileOutputUsed"
+                            />
+                        </template>
+                        <WorkflowHttpFields
+                            v-else-if="serviceKinds.has(selectedStep.kind)"
+                            :key="selectedStep.id"
+                            v-model="selectedStep.action"
+                            :notification="selectedStep.kind === 'NOTIFY'"
                             :sources="valueSources"
-                            :used-outputs="usedOutputs"
                         />
-                        <WorkflowScriptFiles
-                            v-model="selectedStep.files"
-                            :sources="fileSources"
-                            :output-locked="fileOutputUsed"
+                        <label v-else-if="selectedStep.kind === 'GATE'">
+                            审批说明
+                            <textarea
+                                v-model.trim="selectedStep.value"
+                                rows="3"
+                                maxlength="500"
+                                placeholder="填写审批人需要确认的内容"
+                            />
+                        </label>
+                        <WorkflowCallFields
+                            v-else-if="callKinds.has(selectedStep.kind)"
+                            :key="selectedStep.id"
+                            :kind="selectedStep.kind"
+                            v-model="selectedStep.call"
+                            :projects="
+                                projects.filter(
+                                    (item) =>
+                                        item.source === 'WORKSPACE' &&
+                                        item.id !== projectId,
+                                )
+                            "
+                            :sources="valueSources"
                         />
-                    </template>
-                    <WorkflowHttpFields
-                        v-else-if="serviceKinds.has(selectedStep.kind)"
-                        :key="selectedStep.id"
-                        v-model="selectedStep.action"
-                        :notification="selectedStep.kind === 'NOTIFY'"
-                        :sources="valueSources"
-                    />
-                    <label v-else-if="selectedStep.kind === 'GATE'">
-                        审批说明
-                        <textarea
-                            v-model.trim="selectedStep.value"
-                            rows="3"
-                            maxlength="500"
-                            placeholder="填写审批人需要确认的内容"
-                        />
-                    </label>
-                    <WorkflowCallFields
-                        v-else-if="callKinds.has(selectedStep.kind)"
-                        :key="selectedStep.id"
-                        :kind="selectedStep.kind"
-                        v-model="selectedStep.call"
-                        :projects="
-                            projects.filter(
-                                (item) =>
-                                    item.source === 'WORKSPACE' &&
-                                    item.id !== projectId,
-                            )
-                        "
-                        :sources="valueSources"
-                    />
-                    <label v-else-if="selectedStep.kind === 'MERGE'">
-                        汇合规则
-                        <select v-model="selectedStep.value">
-                            <option value="">
-                                等待各分支结束，至少一条匹配
-                            </option>
-                            <option value="ALL">全部分支匹配后继续</option>
-                        </select>
-                    </label>
-                    <WorkflowDecisionFields
-                        v-else-if="selectedStep.kind === 'IF'"
-                        v-model="selectedStep.decision"
-                        :sources="valueSources"
-                    />
-                    <template v-else-if="selectedStep.kind === 'VERIFY_SPK'">
-                        <label
-                            >目标架构
-                            <select v-model="selectedStep.targetArchitecture">
-                                <option :value="null">
-                                    DS920+（geminilake）
+                        <label v-else-if="selectedStep.kind === 'MERGE'">
+                            汇合规则
+                            <select v-model="selectedStep.value">
+                                <option value="">
+                                    等待各分支结束，至少一条匹配
                                 </option>
-                                <option value="x86_64">x86_64</option>
-                                <option value="armv8">ARMv8</option>
+                                <option value="ALL">全部分支匹配后继续</option>
                             </select>
                         </label>
+                        <WorkflowDecisionFields
+                            v-else-if="selectedStep.kind === 'IF'"
+                            v-model="selectedStep.decision"
+                            :sources="valueSources"
+                        />
+                        <template
+                            v-else-if="selectedStep.kind === 'VERIFY_SPK'"
+                        >
+                            <label
+                                >目标架构
+                                <select
+                                    v-model="selectedStep.targetArchitecture"
+                                >
+                                    <option :value="null">
+                                        DS920+（geminilake）
+                                    </option>
+                                    <option value="x86_64">x86_64</option>
+                                    <option value="armv8">ARMv8</option>
+                                </select>
+                            </label>
+                            <label
+                                >目标 DSM 版本
+                                <input
+                                    v-model.trim="selectedStep.value"
+                                    placeholder="例如 7.4-90080"
+                                />
+                            </label>
+                        </template>
                         <label
-                            >目标 DSM 版本
+                            v-else-if="selectedStep.kind === 'CHECK_PACKAGE'"
+                        >
+                            预期套件标识
                             <input
                                 v-model.trim="selectedStep.value"
-                                placeholder="例如 7.4-90080"
+                                maxlength="128"
+                                placeholder="例如 MoviePilot"
                             />
                         </label>
-                    </template>
-                    <label v-else-if="selectedStep.kind === 'CHECK_PACKAGE'">
-                        预期套件标识
-                        <input
-                            v-model.trim="selectedStep.value"
-                            maxlength="128"
-                            placeholder="例如 MoviePilot"
-                        />
-                    </label>
-                    <p v-else-if="selectedStep.kind === 'APPROVAL'">
-                        在「发布审批」审核该草稿后，流程继续执行。
-                    </p>
-                    <p v-else-if="selectedStep.kind === 'IMPORT_SPK'">
-                        入库时关联发行版、Git 提交和附件 SHA-256。
-                    </p>
-                    <p v-else-if="selectedStep.kind === 'DISCOVER_SPK'">
-                        解析页面里的普通下载链接。把输出 URL 绑定到「下载直链
-                        SPK」节点，摘要由发行方清单或已核准的值提供。
-                    </p>
-                    <p v-else>审批通过后将此安装包发布到套件目录。</p>
+                        <p v-else-if="selectedStep.kind === 'APPROVAL'">
+                            在「发布审批」审核该草稿后，流程继续执行。
+                        </p>
+                        <p v-else-if="selectedStep.kind === 'IMPORT_SPK'">
+                            入库时关联发行版、Git 提交和附件 SHA-256。
+                        </p>
+                        <p v-else-if="selectedStep.kind === 'DISCOVER_SPK'">
+                            解析页面里的普通下载链接。把输出 URL
+                            绑定到「下载直链
+                            SPK」节点，摘要由发行方清单或已核准的值提供。
+                        </p>
+                        <p v-else>审批通过后将此安装包发布到套件目录。</p>
+                    </div>
                     <button
                         type="button"
                         class="secondary remove-node"
@@ -2442,6 +2570,60 @@ watch(projectId, (id, _, onCleanup) => {
                 <p v-else>选择画布上的节点以编辑参数。</p>
             </div>
         </div>
+        <section
+            v-if="recipeNode"
+            v-show="recipeOpen"
+            class="recipe-workspace"
+            aria-label="构建子画布"
+        >
+            <header class="recipe-path">
+                <button type="button" class="secondary" @click="closeRecipe">
+                    返回主画布
+                </button>
+                <span
+                    v-for="step in recipeParents"
+                    :key="step.id"
+                    class="recipe-path-step"
+                >
+                    {{ step.name || nodeTypes[step.kind].name }}
+                </span>
+                <div class="recipe-path-tabs" aria-label="构建节点配置">
+                    <button
+                        type="button"
+                        class="secondary"
+                        :aria-pressed="recipeView === 'steps'"
+                        @click="recipeView = 'steps'"
+                    >
+                        构建与测试
+                    </button>
+                    <button
+                        type="button"
+                        class="secondary"
+                        :aria-pressed="recipeView === 'package'"
+                        @click="recipeView = 'package'"
+                    >
+                        生成 SPK
+                    </button>
+                </div>
+                <span
+                    v-for="step in recipeSuccessors"
+                    :key="step.id"
+                    class="recipe-path-step"
+                >
+                    {{ step.name || nodeTypes[step.kind].name }}
+                </span>
+            </header>
+            <BuildTaskPanel
+                :key="recipeNode.id"
+                mode="submit"
+                embedded
+                :embedded-view="recipeView"
+                :initial-project-id="projectId"
+                :initial-revision-id="recipeNode.value"
+                @revision-approved="useApprovedRecipe"
+                @editor-view="recipeView = $event"
+            />
+        </section>
         <AdminFormDialog
             v-model="nodeDialog"
             wide
@@ -2614,6 +2796,58 @@ watch(projectId, (id, _, onCleanup) => {
 </template>
 
 <style scoped>
+.inspector-tabs,
+.recipe-path-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.inspector-tabs {
+    border-bottom: 1px solid #d4deea;
+}
+.inspector-tabs .secondary {
+    min-height: 36px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    background: transparent;
+}
+.inspector-tabs button[aria-pressed="true"] {
+    border-bottom-color: #087e73;
+    color: #087e73;
+}
+.inspector-fields {
+    display: grid;
+    gap: 12px;
+}
+.recipe-workspace {
+    display: grid;
+    gap: 16px;
+}
+.recipe-path {
+    display: flex;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 16px;
+    padding: 14px;
+    border: 1px solid #d4deea;
+    border-radius: 12px;
+    background: #fff;
+}
+.recipe-path-step {
+    color: #49617b;
+    font-size: 0.86rem;
+}
+.recipe-path-tabs button[aria-pressed="true"] {
+    background: #e7f4f2;
+    border-color: #087e73;
+    color: #096d65;
+}
+.workflow-header h2 {
+    color: #182b3d;
+    font-size: clamp(1.35rem, 2.4vw, 2rem);
+}
 .workflow-header,
 .workflow-actions {
     display: flex;
@@ -2632,17 +2866,18 @@ watch(projectId, (id, _, onCleanup) => {
     padding: 6px 10px;
 }
 .workflow-layout {
-    --workflow-panel-height: clamp(450px, 68vh, 780px);
+    --workflow-panel-height: clamp(420px, 66vh, 820px);
+    background: #fff;
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(14rem, 19rem);
-    border: 1px solid #d4e0e1;
+    border: 1px solid #d4deea;
     border-radius: 12px;
     overflow: hidden;
 }
 .workflow-layout.editing {
-    grid-template-columns: minmax(10rem, 12rem) minmax(0, 1fr) minmax(
-            12rem,
-            16rem
+    grid-template-columns: minmax(10rem, 13rem) minmax(0, 1fr) minmax(
+            15rem,
+            21rem
         );
 }
 .workflow-layout > :is(.node-library, .workflow-canvas, .workflow-properties) {
@@ -2705,7 +2940,7 @@ watch(projectId, (id, _, onCleanup) => {
     min-width: 0;
     overflow: auto;
     padding: 18px;
-    border-left: 1px solid #d4e0e1;
+    border-left: 1px solid #d4deea;
 }
 .workflow-properties :is(h3, p) {
     margin: 0;
@@ -2750,7 +2985,7 @@ watch(projectId, (id, _, onCleanup) => {
     overflow-wrap: anywhere;
     margin-top: 4px;
 }
-@media (max-width: 1100px) {
+@media (max-width: 930px) {
     .workflow-layout.editing {
         grid-template-columns: minmax(8rem, 10rem) minmax(0, 1fr);
     }

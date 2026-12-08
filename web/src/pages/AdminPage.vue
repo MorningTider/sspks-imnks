@@ -33,6 +33,8 @@ const loginNotice = ref("");
 const registrationAvailable = ref(false);
 const showRegistration = ref(false);
 const section = ref("packages");
+const workflowMenu = ref(false);
+const workflowWorkspace = computed(() => section.value === "workflow");
 const menuGroups = [
     {
         title: "套件发布",
@@ -50,7 +52,6 @@ const menuGroups = [
             { id: "workflow", label: "流水线编排" },
             { id: "schedules", label: "调度任务" },
             { id: "git-credentials", label: "Git 凭证" },
-            { id: "builds", label: "提交构建" },
             { id: "build-history", label: "构建任务记录" },
         ],
     },
@@ -84,6 +85,7 @@ const activeTitle = computed(
 );
 
 function showSection(id) {
+    workflowMenu.value = false;
     initialBuildTrace.value = null;
     initialArtifactId.value = "";
     initialProjectId.value = "";
@@ -189,13 +191,29 @@ onMounted(() =>
 </script>
 
 <template>
-    <div class="shell admin-shell">
+    <div
+        class="shell admin-shell"
+        :class="{ 'workflow-workspace': workflowWorkspace }"
+    >
         <aside class="admin-sidebar">
             <div class="admin-brand">
                 <span class="brand-mark">SPK</span><strong>套件工作台</strong>
+                <span v-if="workflowWorkspace" class="workspace-current"
+                    >流水线编排</span
+                >
             </div>
+            <button
+                v-if="workflowWorkspace"
+                type="button"
+                class="secondary workspace-nav-toggle"
+                :aria-expanded="workflowMenu"
+                @click="workflowMenu = !workflowMenu"
+            >
+                工作台菜单
+            </button>
             <nav
                 v-if="user?.administrator"
+                v-show="!workflowWorkspace || workflowMenu"
                 class="admin-nav"
                 aria-label="管理功能"
             >
@@ -235,7 +253,7 @@ onMounted(() =>
             </div>
         </aside>
         <main>
-            <header class="admin-header">
+            <header v-if="!workflowWorkspace" class="admin-header">
                 <div>
                     <p
                         v-if="user?.administrator && activeGroup"
@@ -322,9 +340,8 @@ onMounted(() =>
                 @open-workflow="openScheduleTrigger"
             />
             <BuildTaskPanel
-                v-else-if="section === 'builds' || section === 'build-history'"
-                :key="section"
-                :mode="section === 'builds' ? 'submit' : 'history'"
+                v-else-if="section === 'build-history'"
+                mode="history"
                 :initial-trace="initialBuildTrace"
                 :initial-project-id="initialProjectId"
                 @open-artifact="openBuildArtifact"

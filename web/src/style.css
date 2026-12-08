@@ -882,3 +882,61 @@ td small {
 .secondary.danger-action {
     color: #893b35;
 }
+
+.admin-shell.workflow-workspace {
+    display: block;
+    background: #f2f5f9;
+    color: #182b3d;
+}
+.workflow-workspace .admin-sidebar {
+    z-index: 15;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    height: auto;
+    min-height: 60px;
+    gap: 14px;
+    padding: 10px clamp(16px, 3vw, 28px);
+    background: #102434;
+    overflow: visible;
+}
+.workflow-workspace .admin-brand {
+    margin: 0;
+    color: #edf4fc;
+}
+.workflow-workspace .workspace-current {
+    padding-inline-start: 12px;
+    border-inline-start: 1px solid #456173;
+    color: #bbcbdc;
+}
+.workflow-workspace .workspace-nav-toggle {
+    color: #e8f0f7;
+    background: #20384a;
+    border-color: #3f5969;
+}
+.workflow-workspace .admin-nav {
+    position: absolute;
+    right: clamp(16px, 3vw, 28px);
+    top: calc(100% - 1px);
+    width: min(18rem, calc(100vw - 32px));
+    max-height: 80vh;
+    padding: 16px;
+    overflow: auto;
+    background: #142d40;
+    border: 1px solid #3f5969;
+    border-radius: 10px;
+    box-shadow: 0 8px 20px #101e3050;
+}
+.workflow-workspace .sidebar-footer {
+    display: none;
+}
+.workflow-workspace main {
+    max-width: 1920px;
+    padding: clamp(14px, 2.2vw, 30px);
+}
+@media (max-width: 520px) {
+    .workflow-workspace .workspace-current {
+        display: none;
+    }
+}
