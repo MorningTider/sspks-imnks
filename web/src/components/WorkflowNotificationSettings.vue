@@ -191,9 +191,11 @@ async function save() {
                     >SMTP 主机
                     <input
                         v-model.trim="draft.address"
-                        placeholder="smtp.example.com"
+                        placeholder="例如 smtp.qq.com"
                         required
-                /></label>
+                    />
+                    <small>SMTP 主机需在服务器的出站允许列表中。</small>
+                </label>
                 <label
                     >端口 / 加密
                     <select v-model.number="draft.agentId">

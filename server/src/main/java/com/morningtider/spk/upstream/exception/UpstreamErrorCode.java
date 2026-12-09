@@ -195,7 +195,10 @@ public enum UpstreamErrorCode implements ServiceCode {
         "流水线仍有活动运行或被其他流程引用，请先处理对应运行或引用"),
     WORKFLOW_APPROVAL_FORBIDDEN("0030063",
         HttpStatus.FORBIDDEN,
-        "该审批已指定给其他平台账号");
+        "该审批已指定给其他平台账号"),
+    WORKFLOW_SMTP_HOST_DENIED("0030064",
+        HttpStatus.BAD_REQUEST,
+        "SMTP 主机未列入部署允许列表，请联系管理员在 SPK_WEBHOOK_ALLOWED_HOSTS 中登记");
 
     private final String code;
     private final HttpStatus status;

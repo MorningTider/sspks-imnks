@@ -275,6 +275,8 @@ class DsmPublishingFlowTest {
     @DynamicPropertySource
     static void configureStorage(DynamicPropertyRegistry registry) {
         registry.add("platform.upstream.workflow-runner.enabled", () -> false);
+        registry.add("SPK_WEBHOOK_ALLOWED_HOSTS", () -> "smtp.fixture.example");
+        registry.add("SPK_WEBHOOK_MASTER_KEY", () -> "d".repeat(64));
         registry.add("spring.datasource.url",
             () -> "jdbc:sqlite:" + directory.resolve("test.db"));
         registry.add("platform.storage", () ->
@@ -2040,6 +2042,40 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.deliveries.length()").value(0))
             .andExpect(jsonPath("$.data.destination").doesNotExist())
             .andExpect(jsonPath("$.data.token").doesNotExist());
+    }
+
+    @Test
+    @Transactional
+    void validatesSmtpHostWhenSavingNotificationConnection() throws Exception {
+        String path = "/api/admin/workflow-notifications/connections";
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String draft = """
+        {"name":"邮件配置验收","channel":"EMAIL","address":"%s","agentId":465,
+         "corporation":"sender@example.test","recipient":"recipient@example.test",
+         "secret":"fixture-smtp-authorization-code"}
+        """;
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.formatted("smtp.other.example")))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0030064"))
+            .andExpect(jsonPath("$.msg").value("SMTP 主机未列入部署允许列表，请联系管理员在 SPK_WEBHOOK_ALLOWED_HOSTS 中登记"));
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.formatted("smtp.fixture.example")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.channel").value("EMAIL"))
+            .andExpect(jsonPath("$.data.address").value("smtp.fixture.example"))
+            .andExpect(jsonPath("$.data.credentialConfigured").value(true))
+            .andExpect(jsonPath("$.data.secret").isEmpty());
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"name":"Webhook 配置验收","channel":"WEBHOOK","address":"https://smtp.other.example"}
+                    """))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0090003"));
     }
 
     @Test

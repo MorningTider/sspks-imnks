@@ -6,6 +6,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.platform.exception.PlatformWebhookErrorCode;
+import com.morningtider.spk.platform.exception.PlatformWebhookException;
 import com.morningtider.spk.platform.service.PlatformWebhookChannelService;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowHttp.BoundedBody;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
@@ -145,7 +147,7 @@ public class WorkflowNotificationServiceImpl
                 request.agentId() == null ||
                 !Set.of(465, 587).contains(request.agentId()) ||
                 !email(request.corporation())) throw invalid();
-            webhooks.requireDestination("https://" + request.address());
+            requireSmtpHost(request.address());
             row.setAddress(request.address());
             row.setAgentId(request.agentId());
             row.setCorporation(request.corporation());
@@ -406,12 +408,24 @@ public class WorkflowNotificationServiceImpl
                 .asInt(reply.body().path("StatusCode").asInt(-1)) == 0);
     }
 
+    private void requireSmtpHost(String address) {
+        try {
+            webhooks.requireDestination("https://" + address);
+        } catch (PlatformWebhookException failure) {
+            if (PlatformWebhookErrorCode.CHANNEL_HOST_DENIED.getCode().equals(failure.getErrorCode())) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SMTP_HOST_DENIED,
+                    failure);
+            }
+            throw failure;
+        }
+    }
+
     private boolean email(WorkflowNotificationConnectionDo connection,
         String password,
         String recipient,
         ObjectNode event,
         String text) {
-        webhooks.requireDestination("https://" + connection.getAddress());
+        requireSmtpHost(connection.getAddress());
         JavaMailSenderImpl sender = new JavaMailSenderImpl();
         sender.setHost(connection.getAddress());
         sender.setPort(connection.getAgentId());
