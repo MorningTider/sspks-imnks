@@ -22,14 +22,21 @@
         LEFT JOIN upstream_workflow_notification_diagnostics n ON n.delivery_id = d.id
         WHERE d.run_id = #{run} ORDER BY d.updated_at DESC, d.id
     </select>
+    <sql id="notCancelled">
+        (event_type != 'WAITING_APPROVAL' OR NOT EXISTS (
+            SELECT 1 FROM upstream_workflow_cancellations c
+            WHERE c.run_id = upstream_workflow_notification_deliveries.run_id))
+    </sql>
     <select id="failed" resultType="com.morningtider.spk.upstream.entity.WorkflowNotificationDeliveryDo">
         SELECT * FROM upstream_workflow_notification_deliveries
         WHERE run_id = #{run} AND id = #{id} AND state = 'FAILED'
+          AND <include refid="notCancelled"/>
     </select>
     <update id="requeue">
         UPDATE upstream_workflow_notification_deliveries SET state = 'QUEUED',
             payload = #{payload}, available_at = #{now}, updated_at = #{now}
         WHERE run_id = #{run} AND id = #{id} AND state = 'FAILED' AND attempts = #{attempts}
+          AND <include refid="notCancelled"/>
     </update>
     <insert id="allowRetry">
         INSERT INTO upstream_workflow_notification_retries (delivery_id, attempt_limit)
@@ -42,7 +49,7 @@
     </sql>
     <sql id="ready">
         state IN ('QUEUED', 'SENDING') AND available_at &lt;= #{now}
-        AND attempts &lt; <include refid="attemptLimit"/>
+        AND attempts &lt; <include refid="attemptLimit"/> AND <include refid="notCancelled"/>
     </sql>
     <select id="next" resultType="com.morningtider.spk.upstream.entity.WorkflowNotificationDeliveryDo">
         SELECT *, <include refid="attemptLimit"/> AS attempt_limit
@@ -54,7 +61,9 @@
             available_at = #{until}, updated_at = #{now} WHERE id = #{id} AND <include refid="ready"/>
     </update>
     <update id="finish">
-        UPDATE upstream_workflow_notification_deliveries SET state = #{state},
+        UPDATE upstream_workflow_notification_deliveries SET state = CASE
+            WHEN #{state} = 'SENT' OR <include refid="notCancelled"/> THEN #{state}
+            ELSE 'CANCELLED' END,
             available_at = #{available}, updated_at = #{now}
         WHERE id = #{id} AND available_at = #{until} AND state = 'SENDING'
     </update>
@@ -63,7 +72,9 @@
         VALUES (#{id}, #{code}) ON CONFLICT(delivery_id) DO UPDATE SET result_code = excluded.result_code
     </insert>
     <update id="expire">
-        UPDATE upstream_workflow_notification_deliveries SET state = 'FAILED', updated_at = #{now}
-        WHERE state = 'SENDING' AND attempts &gt;= <include refid="attemptLimit"/> AND available_at &lt;= #{now}
+        UPDATE upstream_workflow_notification_deliveries SET state = CASE WHEN <include refid="notCancelled"/> THEN 'FAILED' ELSE 'CANCELLED' END,
+            updated_at = #{now}
+        WHERE state = 'SENDING' AND available_at &lt;= #{now}
+            AND (attempts &gt;= <include refid="attemptLimit"/> OR NOT <include refid="notCancelled"/>)
     </update>
 </mapper>

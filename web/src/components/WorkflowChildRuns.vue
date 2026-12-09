@@ -19,6 +19,8 @@ const labels = {
     RUNNING: "运行中",
     WAITING: "等待",
     FAILED: "失败",
+    CANCELLING: "取消中",
+    CANCELLED: "已取消",
     SUCCEEDED: "完成",
 };
 

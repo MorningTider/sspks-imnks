@@ -198,7 +198,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (script != null) {
             script.validate();
         }
-        return enqueue(projectId,
+        BuildTaskDto task = enqueue(projectId,
             checked.candidate().commitSha(),
             script == null ? null : script.image(),
             pipelineRevisionId,
@@ -212,6 +212,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             inputs,
             values,
             archives);
+        return "CANCELLED".equals(task.state()) ? retry(task.id()) : task;
     }
 
     private BuildTaskDto enqueue(String projectId,
@@ -1241,6 +1242,22 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     @Override
     @Transactional
     public BuildTaskDto cancel(String id) {
+        BuildTaskDto task = requestCancellation(id);
+        if (task == null) throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
+        if (!List.of("CANCELLING", "CANCELLED").contains(task.state())) {
+            throw new BuildException(BuildErrorCode.BUILD_CANCEL_CONFLICT);
+        }
+        return task;
+    }
+
+    @Override
+    @Transactional
+    public boolean cancelIfActive(String id) {
+        BuildTaskDto task = requestCancellation(id);
+        return task != null && "CANCELLING".equals(task.state());
+    }
+
+    private BuildTaskDto requestCancellation(String id) {
         long now = Instant.now().toEpochMilli();
         int queued = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                 .eq(BuildTaskDo::getId, id)
@@ -1249,23 +1266,21 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (queued == 0) {
             buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                     .eq(BuildTaskDo::getId, id)
+                    .in(BuildTaskDo::getState, "RUNNING", "CANCELLING")
+                    .and(lease ->
+                        lease
+                            .isNull(BuildTaskDo::getLeaseUntil)
+                            .or()
+                            .le(BuildTaskDo::getLeaseUntil, now))
+                    .set(BuildTaskDo::getState, "CANCELLED"));
+            buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
+                    .eq(BuildTaskDo::getId, id)
                     .eq(BuildTaskDo::getState, "RUNNING")
                     .gt(BuildTaskDo::getLeaseUntil, now)
                     .set(BuildTaskDo::getState, "CANCELLING"));
         }
         BuildTaskDo task = buildTaskMapper.findSnapshot(id);
-        if (task == null) {
-            throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
-        }
-        if ("CANCELLING".equals(task.getState()) && task.getLeaseUntil() <= now) {
-            buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
-                    .eq(BuildTaskDo::getId, id)
-                    .set(BuildTaskDo::getState, "CANCELLED"));
-            task.setState("CANCELLED");
-        }
-        if (!List.of("CANCELLING", "CANCELLED").contains(task.getState())) {
-            throw new BuildException(BuildErrorCode.BUILD_CANCEL_CONFLICT);
-        }
+        if (task == null) return null;
         return BuildTaskDto.from(task);
     }
 }

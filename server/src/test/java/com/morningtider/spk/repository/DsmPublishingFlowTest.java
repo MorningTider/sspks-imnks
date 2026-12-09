@@ -1400,6 +1400,285 @@ class DsmPublishingFlowTest {
 
     @Test
     @Transactional
+    void cancelsWorkflowChildrenAndQueuedBuildsWithoutRunningFurtherNodes() throws Exception {
+        MockHttpSession administrator = login();
+        Cookie token = csrfCookie();
+        String project = UUID.randomUUID().toString();
+        String parent = UUID.randomUUID().toString();
+        String child = UUID.randomUUID().toString();
+        String grandchild = UUID.randomUUID().toString();
+        String task = UUID.randomUUID().toString();
+        createOperationsProject(project);
+        seedOperationsBuild(task, project, "QUEUED");
+        String steps = """
+        [{"id":"check","kind":"APPROVAL","name":"人工确认","value":"WORKFLOW","after":[],
+          "settings":{"approval":{"mode":"MANUAL","approver":"assigned-user"}}}]
+        """;
+        seedOperationsRun(parent, project, steps, "{}", "WAITING", null);
+        seedOperationsRun(child,
+            project,
+            steps,
+            "{\"candidate\":{},\"parentRunId\":\"" + parent + "\"}",
+            "WAITING",
+            task);
+        seedOperationsRun(grandchild,
+            project,
+            steps,
+            "{\"candidate\":{},\"parentRunId\":\"" + child + "\"}",
+            "QUEUED",
+            null);
+        jdbcTemplate.update("""
+            INSERT INTO upstream_workflow_runtime (run_id, nodes_json) VALUES (?, ?)
+            """,
+            parent,
+            """
+            {"check":{"state":"WAITING","attempts":1,"log":["2026-12-08T17:00:00Z 等待审批"]}}
+            """);
+        jdbcTemplate.update("""
+            INSERT INTO upstream_workflow_notification_deliveries
+                (id,run_id,event_type,connection,payload,state,attempts,available_at,updated_at)
+            VALUES (?,?,'WAITING_APPROVAL','fixture','{}','QUEUED',0,1,1)
+            """,
+            "cancel-notification",
+            parent);
+        String path =
+            "/api/admin/upstream/projects/" +
+            project +
+            "/workflow/runs/" +
+            parent;
+        mvc.perform(authenticatedPost(path + "/cancel", administrator, token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("CANCELLING"));
+        mvc.perform(get("/api/account/workflow-approvals")
+                .with(user("assigned-user").roles("USER"))
+                .param("keyword", parent))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(0));
+        assertEquals("CANCELLED",
+            jdbcTemplate.queryForObject("SELECT state FROM upstream_workflow_notification_deliveries WHERE run_id=?",
+                String.class,
+                parent));
+        for (int index = 0; index < 3; index++) workflowService.executeNext();
+        assertEquals("CANCELLED",
+            workflowService.readRun(project, child).state());
+        assertEquals("CANCELLED",
+            workflowService.readRun(project, grandchild).state());
+        assertEquals("CANCELLED",
+            jdbcTemplate.queryForObject("SELECT state FROM spk_build_tasks WHERE id=?",
+                String.class,
+                task));
+        mvc.perform(authenticatedPost(path + "/cancel", administrator, token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("CANCELLED"))
+            .andExpect(jsonPath("$.data.nodes[0].state").value("SKIPPED"))
+            .andExpect(jsonPath("$.data.nodes[0].log[0]").value("2026-12-08T17:00:00Z 等待审批"));
+        mvc.perform(get("/api/admin/workflow-runs")
+                .session(administrator)
+                .param("projectId", project)
+                .param("state", "CANCELLED"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(1))
+            .andExpect(jsonPath("$.data.items[0].run.state").value("CANCELLED"));
+    }
+
+    @Test
+    @Transactional
+    void cancellationWaitsForRunningWorkerAndPreservesSharedBuilds() throws Exception {
+        String project = UUID.randomUUID().toString();
+        String running = UUID.randomUUID().toString();
+        String shared = UUID.randomUUID().toString();
+        String survivor = UUID.randomUUID().toString();
+        String runningBuild = UUID.randomUUID().toString();
+        String sharedBuild = UUID.randomUUID().toString();
+        createOperationsProject(project);
+        seedOperationsBuild(runningBuild, project, "RUNNING");
+        seedOperationsBuild(sharedBuild, project, "QUEUED");
+        jdbcTemplate.update("UPDATE spk_build_tasks SET lease_until = ? WHERE id = ?",
+            System.currentTimeMillis() + 120000,
+            runningBuild);
+        seedOperationsRun(running,
+            project,
+            "[]",
+            "{}",
+            "WAITING",
+            runningBuild);
+        seedOperationsRun(shared, project, "[]", "{}", "WAITING", sharedBuild);
+        seedOperationsRun(survivor, project, "[]", "{}", "WAITING", null);
+        jdbcTemplate.update("INSERT INTO upstream_workflow_runtime (run_id,nodes_json) VALUES (?,?)",
+            survivor,
+            "{\"build\":{\"state\":\"WAITING\",\"buildId\":\"" +
+                sharedBuild +
+                "\"}}");
+        workflowService.cancel(project, running, "admin");
+        workflowService.executeNext();
+        assertEquals("CANCELLING",
+            workflowService.readRun(project, running).state());
+        assertEquals("CANCELLING",
+            jdbcTemplate.queryForObject("SELECT state FROM spk_build_tasks WHERE id=?",
+                String.class,
+                runningBuild));
+        workflowService.cancel(project, shared, "admin");
+        workflowService.executeNext();
+        assertEquals("CANCELLED",
+            workflowService.readRun(project, shared).state());
+        assertEquals("QUEUED",
+            jdbcTemplate.queryForObject("SELECT state FROM spk_build_tasks WHERE id=?",
+                String.class,
+                sharedBuild));
+        jdbcTemplate.update("UPDATE spk_build_tasks SET lease_until = 0 WHERE id = ?",
+            runningBuild);
+        jdbcTemplate.update("UPDATE upstream_workflow_cancellations SET retry_at = 0 WHERE run_id = ?",
+            running);
+        workflowService.executeNext();
+        assertEquals("CANCELLED",
+            workflowService.readRun(project, running).state());
+    }
+
+    @Test
+    @Transactional
+    void searchesArchivedBuildOutputAndWorkflowLogsWithDatabasePagination() throws Exception {
+        MockHttpSession administrator = login();
+        String project = UUID.randomUUID().toString();
+        String run = UUID.randomUUID().toString();
+        String task = UUID.randomUUID().toString();
+        String attempt = UUID.randomUUID().toString();
+        createOperationsProject(project);
+        seedOperationsRun(run, project, "[]", "{}", "FAILED", null);
+        seedOperationsBuild(task, project, "FAILED");
+        jdbcTemplate.update("INSERT INTO upstream_workflow_runtime (run_id,nodes_json) VALUES (?,?)",
+            run,
+            """
+            {"node":{"state":"FAILED","log":["2026-12-08T17:00:00Z regressive-marker 节点失败"]}}
+            """);
+        String archive = Base64.getEncoder().encodeToString(gzipLog("first\ncomplete Regressive-Marker output\nlast\n"));
+        String output =
+            "SPK build archive " +
+            attempt +
+            "\n" +
+            objectMapper
+                .createObjectNode()
+                .put("preview", "truncated prior preview")
+                .put("archive", archive);
+        jdbcTemplate.update("INSERT INTO spk_build_attempt_logs (task_id,attempt_id,output) VALUES (?,?,?)",
+            task,
+            attempt,
+            output);
+        assertEquals(1,
+            jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM spk_build_attempt_logs l JOIN spk_build_tasks b ON b.id=l.task_id
+                WHERE b.project_id=? AND l.attempt_id=?
+                """,
+                Integer.class,
+                project,
+                attempt));
+        String path = "/api/admin/workflow-logs";
+        mvc.perform(get(path)
+                .param("keyword", "regressive-marker")
+                .with(user("ordinary").roles("USER"))).andExpect(status().isForbidden());
+        mvc.perform(get(path)
+                .session(administrator)
+                .param("keyword", "regressive-marker")
+                .param("projectId", project)
+                .param("pageSize", "1"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(2))
+            .andExpect(jsonPath("$.data.items[0].runId").value(run));
+        mvc.perform(get(path)
+                .session(administrator)
+                .param("keyword", "regressive-marker")
+                .param("projectId", project)
+                .param("pageSize", "1")
+                .param("page", "2"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.items[0].buildId").value(task))
+            .andExpect(jsonPath("$.data.items[0].archiveAvailable").value(true))
+            .andExpect(jsonPath("$.data.items[0].snippet").value("complete Regressive-Marker output"));
+        mvc.perform(get(path)
+                .session(administrator)
+                .param("keyword", "regressive-marker")
+                .param("source", "BUILD")
+                .param("from", "1796749201000"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(0));
+    }
+
+    @Test
+    @Transactional
+    void retainsUploadFailuresForFilteredHistory() throws Exception {
+        MockHttpSession administrator = login();
+        Cookie token = csrfCookie();
+        for (String name : List.of("history-fixture-one.spk",
+            "history-fixture-two.spk")) {
+            mvc.perform(multipart("/api/admin/packages")
+                    .file(new MockMultipartFile("file",
+                            name,
+                            "application/octet-stream",
+                            new byte[] { 0 }))
+                    .session(administrator)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0010001"));
+        }
+        String path = "/api/admin/packages/upload-failures";
+        mvc.perform(get(path).with(user("ordinary").roles("USER"))).andExpect(status().isForbidden());
+        mvc.perform(get(path)
+                .session(administrator)
+                .param("keyword", "history-fixture")
+                .param("errorCode", "0010001")
+                .param("pageSize", "1")
+                .param("page", "2"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(2))
+            .andExpect(jsonPath("$.data.page").value(2))
+            .andExpect(jsonPath("$.data.items.length()").value(1))
+            .andExpect(jsonPath("$.data.items[0].errorCode").value("0010001"))
+            .andExpect(jsonPath("$.data.items[0].occurredAt").isNumber());
+    }
+
+    private void createOperationsProject(String project) {
+        jdbcTemplate.update("""
+            INSERT INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch)
+            VALUES (?, '运维验收流水线', 'https://github.com/example/operations-fixture', 'RELEASE', '', '')
+            """,
+            project);
+    }
+
+    private void seedOperationsRun(String run,
+        String project,
+        String steps,
+        String candidate,
+        String state,
+        String build) {
+        jdbcTemplate.update("""
+            INSERT INTO upstream_workflow_runs
+                (id, project_id, revision, steps_json, candidate_json, state, next_step, created_at, available_at, build_id)
+            VALUES (?, ?, 'fixture', ?, ?, ?, 0, 1, 1, ?)
+            """,
+            run,
+            project,
+            steps,
+            candidate,
+            state,
+            build);
+    }
+
+    private void seedOperationsBuild(String build,
+        String project,
+        String state) {
+        jdbcTemplate.update("""
+            INSERT INTO spk_build_tasks
+                (id,project_id,repository,source,ref_name,commit_sha,image,state,queued_at)
+            VALUES (?, ?, 'https://github.com/example/operations-fixture', 'RELEASE', 'v1', 'fixture', 'fixture', ?,
+                '2026-12-08T16:00:00Z')
+            """,
+            build,
+            project,
+            state);
+    }
+
+    @Test
+    @Transactional
     void assignedWorkflowReviewRestrictsIdentityAndRecordsDecision() throws Exception {
         MockHttpSession administrator = login();
         Cookie token = csrfCookie();
@@ -1586,7 +1865,7 @@ class DsmPublishingFlowTest {
         jdbcTemplate.update(insert,
             child,
             projectId,
-            "{\"parentRunId\":\"" + parent + "\"}",
+            "{\"candidate\":{},\"parentRunId\":\"" + parent + "\"}",
             "RUNNING",
             null);
         Path staging = Files.createDirectories(directory.resolve("artifacts/workflow-staging"));

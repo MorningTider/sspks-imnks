@@ -1,3 +1,4 @@
+import { requestPage } from "../utils/adminPage";
 import { request } from "./request";
 import type { RuntimeCheck } from "./runtimeChecks";
 
@@ -52,6 +53,27 @@ export function listAdminPackageIds() {
 
 export function getAdminArtifact(id: string) {
     return request<AdminArtifact>(path + "/" + encodeURIComponent(id));
+}
+
+export interface SpkUploadFailure {
+    id: string;
+    fileName: string;
+    sizeBytes: number;
+    errorCode: string;
+    reason: string;
+    actor: string;
+    occurredAt: number;
+}
+
+export function listSpkUploadFailures(
+    page: number,
+    filters: Record<string, string>,
+) {
+    return requestPage<SpkUploadFailure>(
+        path + "/upload-failures",
+        page,
+        filters,
+    );
 }
 
 export function uploadSpk(file: File) {

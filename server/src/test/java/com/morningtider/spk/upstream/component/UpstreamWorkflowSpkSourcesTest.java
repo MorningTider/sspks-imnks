@@ -102,6 +102,7 @@ class UpstreamWorkflowSpkSourcesTest {
                         target.arch(),
                         List.of(target)),
                     selected));
+        AtomicReference<Boolean> useDownloadToken = new AtomicReference<>(false);
         ExternalSourceConfigServiceImpl catalog =
             new ExternalSourceConfigServiceImpl() {
                 @Override
@@ -131,7 +132,7 @@ class UpstreamWorkflowSpkSourcesTest {
                             "1.10-1",
                             md5,
                             100L,
-                            false),
+                            useDownloadToken.get()),
                         selection);
                     return artifact;
                 }
@@ -139,10 +140,13 @@ class UpstreamWorkflowSpkSourcesTest {
         UpstreamWorkflowSpkSources sources = new UpstreamWorkflowSpkSources();
         ReflectionTestUtils.setField(sources, "catalogs", catalog);
         assertSame(artifact,
-            sources.fromCatalog("source", address, "demo", target));
+            sources.fromCatalog("source", address, "demo", target, false));
+        useDownloadToken.set(true);
+        assertSame(artifact,
+            sources.fromCatalog("source", address, "demo", target, true));
         matches.set(List.of(selected, selected));
         assertThrows(UpstreamException.class, () ->
-            sources.fromCatalog("source", address, "demo", target));
+            sources.fromCatalog("source", address, "demo", target, false));
     }
 
     @Test

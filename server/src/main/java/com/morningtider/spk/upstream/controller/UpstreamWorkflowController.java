@@ -208,6 +208,14 @@ public class UpstreamWorkflowController {
                     decision)));
     }
 
+    /** 请求停止整个运行，包括活动子流程及构建任务。 */
+    @PostMapping("/runs/{runId}/cancel")
+    public Result<Run> cancel(@PathVariable String projectId,
+        @PathVariable String runId,
+        Principal principal) {
+        return ResultUtils.success(Run.from(workflow.cancel(projectId, runId, principal.getName())));
+    }
+
     /** 重试指定运行的失败节点。 */
     @PostMapping("/runs/{runId}/retry")
     public Result<Run> retry(@PathVariable String projectId,

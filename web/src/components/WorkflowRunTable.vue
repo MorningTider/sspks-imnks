@@ -81,7 +81,8 @@ const triggers = { CRON: "调度", MANUAL: "手动", WEBHOOK: "Webhook" };
                                 v-if="
                                     deletable &&
                                     (run.state === 'SUCCEEDED' ||
-                                        run.state === 'FAILED')
+                                        run.state === 'FAILED' ||
+                                        run.state === 'CANCELLED')
                                 "
                                 type="button"
                                 class="secondary danger-action"

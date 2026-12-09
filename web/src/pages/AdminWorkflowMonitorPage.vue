@@ -24,6 +24,8 @@ const states = {
     RUNNING: "运行中",
     WAITING: "等待中",
     FAILED: "失败",
+    CANCELLING: "取消中",
+    CANCELLED: "已取消",
     SUCCEEDED: "完成",
 };
 const triggers = { CRON: "调度", MANUAL: "手动", WEBHOOK: "Webhook" };
@@ -56,7 +58,7 @@ function refreshVisible() {
     if (document.visibilityState !== "visible" || busy.value) return;
     if (
         data.value?.items.some(({ run }) =>
-            ["QUEUED", "RUNNING", "WAITING"].includes(run.state),
+            ["QUEUED", "RUNNING", "WAITING", "CANCELLING"].includes(run.state),
         )
     ) {
         void load();

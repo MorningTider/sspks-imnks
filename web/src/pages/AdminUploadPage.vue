@@ -2,10 +2,12 @@
 import { ref } from "vue";
 import { uploadSpk } from "../api/adminPackages";
 import { stateLabel } from "../api/artifactState";
+import SpkUploadFailureHistory from "../components/SpkUploadFailureHistory.vue";
 import AdminPackagesPage from "./AdminPackagesPage.vue";
 
 const emit = defineEmits(["open-build"]);
 const refreshKey = ref(0);
+const failureRefreshKey = ref(0);
 
 const selected = ref([]);
 const uploadResults = ref([]);
@@ -55,6 +57,7 @@ function upload() {
         }
         if (uploadResults.value.some((result) => result.success))
             refreshKey.value++;
+        if (retry.length) failureRefreshKey.value++;
         selected.value = retry;
         if (fileInput.value) fileInput.value.value = "";
     });
@@ -105,4 +108,5 @@ function upload() {
         :refresh-key="refreshKey"
         @open-build="emit('open-build', $event)"
     />
+    <SpkUploadFailureHistory :refresh-key="failureRefreshKey" />
 </template>

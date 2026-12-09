@@ -207,7 +207,13 @@ public enum UpstreamErrorCode implements ServiceCode {
         "只能重发投递失败的通知，请刷新投递记录"),
     WORKFLOW_NOTIFICATION_RECIPIENT_INVALID("0030067",
         HttpStatus.BAD_REQUEST,
-        "请填写与通知渠道匹配的收件信息");
+        "请填写与通知渠道匹配的收件信息"),
+    WORKFLOW_CANCEL_CONFLICT("0030068",
+        HttpStatus.CONFLICT,
+        "只有活动运行可以取消"),
+    WORKFLOW_LOG_SEARCH_INPUT("0030069",
+        HttpStatus.BAD_REQUEST,
+        "请输入至多 240 字符的日志关键词");
 
     private final String code;
     private final HttpStatus status;

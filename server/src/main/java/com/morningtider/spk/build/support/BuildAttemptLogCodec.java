@@ -11,12 +11,16 @@ import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import jakarta.annotation.Resource;
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -214,6 +218,50 @@ public class BuildAttemptLogCodec {
                 invalid);
         }
         return Base64.getEncoder().encodeToString(file.getBytes());
+    }
+
+    /** 从已保存的尝试中取得第一个匹配片段，优先搜索完整归档。 */
+    public String searchSnippet(String attempt, String stored, String keyword) {
+        String lowerKeyword = keyword.toLowerCase(Locale.ROOT);
+        if (attempt == null) return matchText(stored, lowerKeyword);
+        String prefix = "SPK build archive " + attempt + "\n";
+        String preview = stored;
+        if (stored.startsWith(prefix)) {
+            try {
+                JsonNode envelope = mapper.readTree(stored.substring(prefix.length()));
+                preview = envelope.path("preview").asText("");
+                byte[] compressed = Base64.getDecoder().decode(envelope.path("archive").asText());
+                try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(compressed))) {
+                    byte[] bytes = gzip.readNBytes(ARCHIVE_LIMIT);
+                    String match = matchText(new String(bytes, StandardCharsets.UTF_8),
+                        lowerKeyword);
+                    if (match != null) return match;
+                }
+            } catch (IOException | IllegalArgumentException invalidArchive) {
+                // 历史归档损坏时仍保留阶段预览的查询能力。
+            }
+        }
+        return matchText(decode(new BuildAttemptLogDto(attempt, preview, false)).output(),
+            lowerKeyword);
+    }
+
+    private String matchText(String text, String keyword) {
+        try (BufferedReader lines = new BufferedReader(new StringReader(text))) {
+            for (String line = lines.readLine();
+                line != null;
+                line = lines.readLine()) {
+                int index = line.toLowerCase(Locale.ROOT).indexOf(keyword);
+                if (index >= 0) {
+                    int start = Math.min(line.length(),
+                        Math.max(0, index - 120));
+                    return line.substring(start,
+                        Math.min(line.length(), start + 480));
+                }
+            }
+            return null;
+        } catch (IOException impossible) {
+            throw new IllegalStateException(impossible);
+        }
     }
 
     private record StageReport(Map<String, String> phaseOutputs,

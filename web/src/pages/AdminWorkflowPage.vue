@@ -61,6 +61,7 @@ import {
 import {
     createIndependentWorkflow,
     deleteWorkflowConfiguration,
+    cancelWorkflowRun,
     deleteWorkflowRun,
     deleteWorkflowNodeTemplate,
     listWorkflowNodeTemplates,
@@ -311,6 +312,8 @@ const labels: Record<WorkflowRun["state"], string> = {
     RUNNING: "执行中",
     WAITING: "等待中",
     FAILED: "失败",
+    CANCELLING: "取消中",
+    CANCELLED: "已取消",
     SUCCEEDED: "完成",
 };
 const projects = ref<BuildProject[]>([]);
@@ -1004,6 +1007,27 @@ function selectNode(id: string) {
     selectLink(null);
     if (selectedId.value !== id) propertyTab.value = "details";
     selectedId.value = id;
+}
+
+async function cancelSelectedRun() {
+    const run = selectedRun.value;
+    const project = projectId.value;
+    if (!run || !project) return;
+    if (
+        !(await confirmAdmin({
+            title: "取消本次运行",
+            message:
+                "本次运行及其未完成的子流程和构建任务将停止，已经生成的产物和日志会保留。",
+            confirmLabel: "确认取消",
+        }))
+    )
+        return;
+    if (runId.value !== run.id || projectId.value !== project) return;
+    await operation(async () => {
+        await cancelWorkflowRun(project, run.id);
+        historyChanged.value++;
+        await refreshRun(project);
+    });
 }
 
 async function deleteFinishedRun(run: WorkflowRunSummary) {
@@ -2305,7 +2329,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
         }
     }
     function schedule() {
-        const terminal = ["SUCCEEDED", "FAILED"].includes(
+        const terminal = ["SUCCEEDED", "FAILED", "CANCELLED"].includes(
             selectedRun.value?.state ?? "",
         );
         timer = setTimeout(poll, terminal ? 30000 : 3000);
@@ -2503,6 +2527,20 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                 <h2>{{ selectedProject?.name }}</h2>
             </div>
             <div v-if="configuration" class="workflow-actions">
+                <button
+                    v-if="
+                        selectedRun &&
+                        ['QUEUED', 'RUNNING', 'WAITING'].includes(
+                            selectedRun.state,
+                        )
+                    "
+                    type="button"
+                    class="secondary"
+                    :disabled="busy"
+                    @click="cancelSelectedRun"
+                >
+                    取消本次运行
+                </button>
                 <button
                     v-if="selectedRun"
                     type="button"

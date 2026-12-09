@@ -58,9 +58,24 @@ const uploaded = computed({
 const confirmed = computed({
     get: () => step.value.settings?.confirmed === true,
     set: (value: boolean) => {
-        step.value.settings = { confirmed: value };
+        step.value.settings = { ...step.value.settings, confirmed: value };
     },
 });
+
+const useCatalogDownloadToken = computed({
+    get: () => step.value.settings?.useCatalogDownloadToken === true,
+    set: (value: boolean) => {
+        step.value.settings = {
+            ...step.value.settings,
+            useCatalogDownloadToken: value,
+        };
+    },
+});
+
+function resetCatalogAuthorization() {
+    confirmed.value = false;
+    useCatalogDownloadToken.value = false;
+}
 
 const preview = ref<WorkflowResourcePreview>();
 const previewError = ref("");
@@ -117,6 +132,8 @@ function changeMode(event: Event) {
     <WorkflowCatalogFields
         v-else-if="step.value === 'CATALOG'"
         v-model="step.values"
+        v-model:use-download-token="useCatalogDownloadToken"
+        @source-change="resetCatalogAuthorization"
     />
     <WorkflowPortBindings
         v-else-if="mode?.inputs.length"

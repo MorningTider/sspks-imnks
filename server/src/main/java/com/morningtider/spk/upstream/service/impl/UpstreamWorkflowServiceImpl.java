@@ -1478,7 +1478,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         return new RunSummary(run.getId(),
             run.getRevision(),
             snapshot.candidate().ref(),
-            run.getState(),
+            runStatus(run),
             run.getArtifactId(),
             run.getBuildId(),
             run.getMessage(),
@@ -1535,12 +1535,73 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
 
     @Override
     @Transactional
+    public Run cancel(String projectId, String runId, String actor) {
+        UpstreamWorkflowRunDo run = runs.withTiming(runId);
+        if (run == null || !projectId.equals(run.getProjectId())) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RUN_NOT_FOUND);
+        }
+        if (run.getCancelRequestedAt() != null) return toRun(run);
+        if (!List.of("QUEUED", "RUNNING", "WAITING").contains(run.getState())) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
+        }
+        long now = System.currentTimeMillis();
+        runs.requestCancellation(runId, actor, now);
+        runs.dropApprovalNotifications(runId, now);
+        return toRun(run);
+    }
+
+    private String runStatus(UpstreamWorkflowRunDo run) {
+        if (run.getCancelledAt() != null) return "CANCELLED";
+        if (run.getCancelRequestedAt() != null) return "CANCELLING";
+        return run.getState();
+    }
+
+    private void closeCancellation(UpstreamWorkflowRunDo run, long now) {
+        Map<String, Slot> slots = nodes(run,
+            UpstreamWorkflowGraph.resolve(readSteps(run.getStepsJson())));
+        Set<String> buildIds = slots
+            .values()
+            .stream()
+            .map(Slot::buildId)
+            .filter(Objects::nonNull)
+            .collect(Collectors.toSet());
+        if (run.getBuildId() != null) buildIds.add(run.getBuildId());
+        boolean waitingForWorker = false;
+        for (String buildId : buildIds) {
+            if (!runs.activeBuildConsumer(run.getId(),
+                    run.getProjectId(),
+                    buildId)) {
+                waitingForWorker |= builds.cancelIfActive(buildId);
+            }
+        }
+        if (waitingForWorker) {
+            runs.deferCancellation(run.getId(),
+                now + Duration.ofSeconds(5).toMillis());
+            return;
+        }
+        if (runs.closeCancellation(run.getId(), now) != 1) return;
+        slots.replaceAll((id, slot) ->
+            slot.terminal()
+                ? slot
+                : slot
+                      .result("SKIPPED",
+                          slot.artifactId(),
+                          slot.buildId(),
+                          "运行已取消。")
+                      .withIncoming(slot.incoming()));
+        runs.saveRuntime(run.getId(), write(slots));
+        runs.updateTiming(run.getId(), now, false, true);
+        runs.completeCancellation(run.getId(), now);
+    }
+
+    @Override
+    @Transactional
     public Run retry(String projectId, String runId, String nodeId) {
         UpstreamWorkflowRunDo run = runs.selectById(runId);
         if (run == null || !projectId.equals(run.getProjectId())) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RUN_NOT_FOUND);
         }
-        if ("RUNNING".equals(run.getState())) {
+        if ("RUNNING".equals(run.getState()) || runs.cancellation(runId) != null) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RETRY_STATE);
         }
         List<Binding> graph = UpstreamWorkflowGraph.resolve(readSteps(run.getStepsJson()));
@@ -1604,8 +1665,10 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             .orElse(List.of());
         if (ids.isEmpty()) return List.of();
         Map<String, String> states = new LinkedHashMap<>();
-        for (UpstreamWorkflowRunDo child : runs.selectByIds(ids))
-            states.put(child.getId(), child.getState());
+        for (String id : ids) {
+            UpstreamWorkflowRunDo child = runs.withTiming(id);
+            if (child != null) states.put(id, runStatus(child));
+        }
         List<ChildRun> children = new ArrayList<>();
         for (int i = 0; i < ids.size(); i++) {
             String id = ids.get(i);
@@ -1634,6 +1697,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RUN_NOT_FOUND);
         }
         if ("RUNNING".equals(run.getState()) ||
+            runs.cancellation(runId) != null ||
             !List.of("WAITING", "QUEUED").contains(run.getState())) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_STATE);
         }
@@ -1688,6 +1752,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         }
         List<Binding> graph = UpstreamWorkflowGraph.resolve(readSteps(run.getStepsJson()));
         Approval approval = requireAssignedApproval(graph, nodeId, actor);
+        if (runs.cancellation(runId) != null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_STATE);
         Map<String, Slot> results = nodes(run, graph);
         Slot slot = results.get(nodeId);
         if (slot.decision() == null && !"WAITING".equals(slot.state())) {
@@ -1904,6 +1969,12 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
     @Override
     public void executeNext() {
         long now = System.currentTimeMillis();
+        UpstreamWorkflowRunDo cancelled = runs.nextCancellation(now);
+        if (cancelled != null) {
+            transactions.executeWithoutResult(status ->
+                closeCancellation(cancelled, now));
+            return;
+        }
         UpstreamWorkflowRunDo run = runs.next(now);
         long until = now + Duration.ofMinutes(20).toMillis();
         if (run == null ||
@@ -1970,8 +2041,34 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             }
         }
         skipUnmatched(graph, nodes);
-        transactions.executeWithoutResult(status ->
-            persist(run, graph, nodes, "RUNNING", until));
+        if (!Boolean.TRUE.equals(transactions.execute(status -> {
+                    if (runs.cancellation(run.getId()) != null) {
+                        String artifact = nodes
+                            .values()
+                            .stream()
+                            .map(Slot::artifactId)
+                            .filter(Objects::nonNull)
+                            .findFirst()
+                            .orElse(null);
+                        String build = nodes
+                            .values()
+                            .stream()
+                            .map(Slot::buildId)
+                            .filter(Objects::nonNull)
+                            .findFirst()
+                            .orElse(null);
+                        if (runs.yieldCancellation(run.getId(),
+                                until,
+                                System.currentTimeMillis(),
+                                artifact,
+                                build) == 1) {
+                            runs.saveRuntime(run.getId(), write(nodes));
+                        }
+                        return false;
+                    }
+                    persist(run, graph, nodes, "RUNNING", until);
+                    return true;
+                }))) return;
         if (nodes
                 .values()
                 .stream()
@@ -2762,7 +2859,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 step,
                 artifactIds(nodes.get(node.draft())),
                 slot);
-            case PUBLISH -> publish(artifactIds(nodes.get(node.draft())), slot);
+            case PUBLISH -> publish(run,
+                artifactIds(nodes.get(node.draft())),
+                slot);
             case DETECT -> throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
         };
     }
@@ -2905,7 +3004,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             case "WEBSITE" -> spkSources.fetch(spkSources.discover(inputs.get("url").asText(),
                     inputs.get("suffix").asText()),
                 inputs.get("sha256").asText());
-            case "CATALOG" -> catalogArtifact(inputs);
+            case "CATALOG" -> catalogArtifact(step, inputs);
             case
                 "PROJECT_RELEASE",
                 "RELEASE",
@@ -2962,11 +3061,14 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             previewInput(inputs, "firmware"));
     }
 
-    private SpkArtifactDto catalogArtifact(Map<String, JsonNode> inputs) throws Exception {
+    private SpkArtifactDto catalogArtifact(Step step,
+        Map<String, JsonNode> inputs) throws Exception {
         return spkSources.fromCatalog(inputs.get("sourceId").asText(),
             inputs.get("sourceUrl").asText(),
             inputs.get("packageId").asText(),
-            resourceTarget(inputs));
+            resourceTarget(inputs),
+            step.settings() != null &&
+                Boolean.TRUE.equals(step.settings().useCatalogDownloadToken()));
     }
 
     private Slot acquireSpk(Step step,
@@ -2984,7 +3086,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 artifact = spkSources.fetch(inputs.get("url").asText(),
                     inputs.get("sha256").asText());
             } else {
-                artifact = catalogArtifact(inputs);
+                artifact = catalogArtifact(step, inputs);
             }
         }
         return spkOutput(artifact, slot);
@@ -3516,7 +3618,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         child.setState("QUEUED");
         child.setCreatedAt(System.currentTimeMillis());
         child.setAvailableAt(child.getCreatedAt());
-        runs.enqueue(child);
+        if (runs.enqueue(child) == 0 && runs.selectById(id) == null) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
+        }
     }
 
     private JsonNode childOutput(UpstreamWorkflowRunDo child, FlowCall call) {
@@ -3655,30 +3759,52 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         }
         BuildTaskDto task =
             slot.buildId() == null
-                ? builds.enqueueWorkflow(run.getProjectId(),
-                      checked,
-                      script ? null : iterationRecipe(run, step),
-                      Boolean.TRUE.equals(step.versionFromTag())
-                          ? versionFromTag(source.candidate().ref())
-                          : null,
-                      step.script(),
-                      script ? run.getId() + "/" + step.id() : null,
-                      step.files() != null && step.files().output(),
-                      step.files() == null
-                          ? List.of()
-                          : step
-                                .files()
-                                .inputs()
-                                .stream()
-                                .map(input ->
-                                    new Source(input.name(),
-                                        nodes.get(input.stepId()).buildId()))
-                                .toList(),
-                      script
-                          ? resolveValues(step, nodes, source.parameters())
-                          : null,
-                      buildArchives(step, nodes))
+                ? transactions.execute(status -> {
+                      if (runs.cancellation(run.getId()) != null) {
+                          throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
+                      }
+                      BuildTaskDto queued = builds.enqueueWorkflow(run.getProjectId(),
+                          checked,
+                          script ? null : iterationRecipe(run, step),
+                          Boolean.TRUE.equals(step.versionFromTag())
+                              ? versionFromTag(source.candidate().ref())
+                              : null,
+                          step.script(),
+                          script ? run.getId() + "/" + step.id() : null,
+                          step.files() != null && step.files().output(),
+                          step.files() == null
+                              ? List.of()
+                              : step
+                                    .files()
+                                    .inputs()
+                                    .stream()
+                                    .map(input ->
+                                        new Source(input.name(),
+                                            nodes.get(input.stepId()).buildId()))
+                                    .toList(),
+                          script
+                              ? resolveValues(step, nodes, source.parameters())
+                              : null,
+                          buildArchives(step, nodes));
+                      if ("CANCELLING".equals(queued.state())) return queued;
+                      Map<String, Slot> snapshot = new LinkedHashMap<>(nodes);
+                      snapshot.put(step.id(),
+                          slot
+                              .result("WAITING",
+                                  null,
+                                  queued.id(),
+                                  "等待构建任务完成。")
+                              .withIncoming(slot.incoming()));
+                      runs.saveRuntime(run.getId(), write(snapshot));
+                      return queued;
+                  })
                 : builds.progress(slot.buildId()).task();
+        if (slot.buildId() == null && "CANCELLING".equals(task.state())) {
+            return slot.result("WAITING",
+                null,
+                null,
+                "等待上次构建退出后重新入队。");
+        }
         return switch (task.state()) {
             case "SUCCEEDED" -> {
                 if (step.kind() == Kind.BUILD_APPLICATION) {
@@ -3893,7 +4019,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         });
     }
 
-    private Slot publish(List<String> artifacts, Slot slot) {
+    private Slot publish(UpstreamWorkflowRunDo run,
+        List<String> artifacts,
+        Slot slot) {
         if (artifacts.isEmpty()) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_STATE);
         if (artifacts
                 .stream()
@@ -3916,6 +4044,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 artifacts);
         }
         boolean published = Boolean.TRUE.equals(transactions.execute(status -> {
+                if (runs.cancellation(run.getId()) != null) {
+                    throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
+                }
                 for (String id : artifacts) {
                     if (!packages.publishReviewed(packages.verifyFile(id),
                             "upstream-workflow")) {
@@ -3948,11 +4079,13 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         List<Step> steps = readSteps(run.getStepsJson());
         List<Binding> graph = UpstreamWorkflowGraph.resolve(steps);
         Map<String, Slot> nodes = nodes(run, graph);
+        UpstreamWorkflowRunDo detail = Objects.requireNonNullElse(runs.withTiming(run.getId()),
+            run);
         return new Run(run.getId(),
             run.getRevision(),
             steps,
             candidate(run).ref(),
-            run.getState(),
+            runStatus(detail),
             run.getNextStep(),
             run.getArtifactId(),
             run.getBuildId(),
@@ -3985,7 +4118,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 .toList(),
             source(run).entry() == null ? null : source(run).entry().name(),
             source(run).parentRunId(),
-            timing(Objects.requireNonNullElse(runs.withTiming(run.getId()), run)));
+            timing(detail));
     }
 
     private record EntrySnapshot(String name,

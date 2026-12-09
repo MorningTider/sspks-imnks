@@ -297,7 +297,8 @@ public record UpstreamWorkflowDto(boolean scheduled,
         Approval approval,
         Checks checks,
         List<Notification> notifications,
-        List<Variant> variants) {
+        List<Variant> variants,
+        Boolean useCatalogDownloadToken) {
         public Settings {
             dependencies =
                 dependencies == null ? List.of() : List.copyOf(dependencies);

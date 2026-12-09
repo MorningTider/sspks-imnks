@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.artifact.mapper.SpkUploadFailureMapper">
+    <insert id="insert">
+        INSERT INTO spk_upload_failures (id, file_name, size_bytes, error_code, reason, actor, occurred_at)
+        VALUES (#{id}, #{fileName}, #{sizeBytes}, #{errorCode}, #{reason}, #{actor}, #{occurredAt})
+    </insert>
+    <sql id="filters">
+        <where>
+            <if test="keyword != null and keyword != ''">
+                AND instr(lower(file_name || ' ' || reason || ' ' || actor || ' ' || error_code), lower(#{keyword})) &gt; 0
+            </if>
+            <if test="errorCode != null and errorCode != ''">AND error_code = #{errorCode}</if>
+        </where>
+    </sql>
+    <select id="count" resultType="long">SELECT count(*) FROM spk_upload_failures <include refid="filters"/></select>
+    <select id="page" resultType="com.morningtider.spk.artifact.dto.SpkUploadFailure">
+        SELECT id, file_name, size_bytes, error_code, reason, actor, occurred_at
+        FROM spk_upload_failures <include refid="filters"/>
+        ORDER BY occurred_at DESC, id LIMIT #{limit} OFFSET #{offset}
+    </select>
+</mapper>

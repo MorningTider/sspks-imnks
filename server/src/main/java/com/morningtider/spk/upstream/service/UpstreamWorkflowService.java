@@ -121,6 +121,9 @@ public interface UpstreamWorkflowService {
     /** 保留原触发记录并重新执行失败的调度检查。 */
     void retrySchedule(String projectId, String checkId);
 
+    /** 请求取消整次运行及其活动子流程。 */
+    Run cancel(String projectId, String runId, String actor);
+
     /** 从失败节点重新运行。 */
     Run retry(String projectId, String runId, String nodeId);
 

@@ -153,13 +153,15 @@ public class UpstreamWorkflowSpkSources {
      * @param address 流水线修订固定的套件源地址
      * @param packageId DSM 套件标识
      * @param target 查询目标
+     * @param useDownloadToken 是否按已登记的同站下载授权使用目录令牌
      * @return 已校验并入库的套件版本
      * @throws Exception 查询、下载或校验失败
      */
     public SpkArtifactDto fromCatalog(String id,
         String address,
         String packageId,
-        ExternalCatalogTargetDto target) throws Exception {
+        ExternalCatalogTargetDto target,
+        boolean useDownloadToken) throws Exception {
         ExternalPackageDto selected = previewCatalog(id,
             address,
             packageId,
@@ -171,7 +173,7 @@ public class UpstreamWorkflowSpkSources {
                 selected.version(),
                 selected.md5(),
                 selected.size(),
-                false));
+                useDownloadToken));
     }
 
     /** 查询所选目标最新的可验证来源版本。 */

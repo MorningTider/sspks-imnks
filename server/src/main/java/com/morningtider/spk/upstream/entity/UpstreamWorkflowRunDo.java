@@ -31,6 +31,12 @@ public class UpstreamWorkflowRunDo {
     private String projectName;
 
     @TableField(exist = false)
+    private Long cancelRequestedAt;
+
+    @TableField(exist = false)
+    private Long cancelledAt;
+
+    @TableField(exist = false)
     private Long startedAt;
 
     @TableField(exist = false)

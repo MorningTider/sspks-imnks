@@ -9,6 +9,8 @@ import {
 import type { WorkflowScriptValues } from "../api/upstreamWorkflow";
 
 const values = defineModel<WorkflowScriptValues | null>();
+const useDownloadToken = defineModel<boolean>("useDownloadToken");
+const emit = defineEmits<{ sourceChange: [] }>();
 const sources = ref<ExternalSourceConfiguration[]>([]);
 const targets = ref<CatalogTarget[]>([]);
 const sourceError = ref("");
@@ -42,6 +44,7 @@ const sourceId = computed({
             arch: "",
             firmware: "",
         });
+        emit("sourceChange");
     },
 });
 const packageId = computed({
@@ -154,6 +157,14 @@ watch(
                 {{ item.arch }} · {{ item.firmware }} · {{ item.unique }}
             </option>
         </select>
+    </label>
+    <label class="schedule-switch">
+        <input
+            v-model="useDownloadToken"
+            type="checkbox"
+            :disabled="!sourceId || changedSource"
+        />
+        下载时使用该套件源的令牌
     </label>
     <label
         >套件标识

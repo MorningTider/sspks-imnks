@@ -1379,3 +1379,43 @@ INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description)
     ('spk_build_attempt_claims', 'task_id', '所属构建任务'),
     ('spk_build_attempt_claims', 'claimed_at', '本地或 HTTP Worker 领取的毫秒时间戳'),
     ('spk_build_attempt_claims', 'queue_millis', '本次入队到领取的实际毫秒数');
+
+CREATE TABLE IF NOT EXISTS spk_upload_failures (
+    id TEXT PRIMARY KEY,
+    file_name TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    error_code TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    occurred_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_spk_upload_failures_recent ON spk_upload_failures(occurred_at DESC, id);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_upload_failures', '', '后台安装包上传失败的历史，不保存文件正文。'),
+    ('spk_upload_failures', 'id', '单次失败尝试标识'),
+    ('spk_upload_failures', 'file_name', '去除路径和控制字符后的文件名'),
+    ('spk_upload_failures', 'size_bytes', '提交文件的字节数'),
+    ('spk_upload_failures', 'error_code', '平台错误码'),
+    ('spk_upload_failures', 'reason', '可公开给管理员的错误说明'),
+    ('spk_upload_failures', 'actor', '操作账号'),
+    ('spk_upload_failures', 'occurred_at', '失败时间的 Unix 毫秒数');
+
+-- 独立保存撤销请求，兼容既有的运行状态约束。
+CREATE TABLE IF NOT EXISTS upstream_workflow_cancellations (
+    run_id TEXT PRIMARY KEY REFERENCES upstream_workflow_runs(id) ON DELETE CASCADE,
+    root_id TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    requested_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    retry_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_cancellations_due
+    ON upstream_workflow_cancellations(completed_at, retry_at, root_id, requested_at);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('upstream_workflow_cancellations', '', '管理员请求终止当前运行及其活动子流程。'),
+    ('upstream_workflow_cancellations', 'run_id', '被终止的运行'),
+    ('upstream_workflow_cancellations', 'root_id', '发起取消的根运行'),
+    ('upstream_workflow_cancellations', 'actor', '发起请求的账号'),
+    ('upstream_workflow_cancellations', 'requested_at', '受理时间'),
+    ('upstream_workflow_cancellations', 'completed_at', '关闭运行的时间，空值表示仍在处理中'),
+    ('upstream_workflow_cancellations', 'retry_at', '再次检查 Worker 是否已退出的时间');

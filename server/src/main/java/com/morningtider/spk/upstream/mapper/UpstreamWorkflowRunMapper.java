@@ -79,6 +79,43 @@ public interface UpstreamWorkflowRunMapper
     /** 按固定输入去重，已存在时保留其运行结果。 */
     int enqueue(UpstreamWorkflowRunDo run);
 
+    /** 为当前运行及其活动后代登记取消请求。 */
+    int requestCancellation(@Param("id") String id,
+        @Param("actor") String actor,
+        @Param("now") long now);
+
+    /** 查询已经登记的取消请求时间。 */
+    Long cancellation(@Param("id") String id);
+
+    /** 选择租约已经释放且可关闭的运行。 */
+    UpstreamWorkflowRunDo nextCancellation(@Param("now") long now);
+
+    /** 已领取节点在执行边界释放租约并保存产物链接。 */
+    int yieldCancellation(@Param("id") String id,
+        @Param("until") long until,
+        @Param("now") long now,
+        @Param("artifact") String artifact,
+        @Param("build") String build);
+
+    /** 检查同一构建是否还被其他活动运行使用。 */
+    boolean activeBuildConsumer(@Param("id") String id,
+        @Param("projectId") String projectId,
+        @Param("buildId") String buildId);
+
+    /** 等待 Worker 退出后再检查取消状态。 */
+    void deferCancellation(@Param("id") String id,
+        @Param("retryAt") long retryAt);
+
+    /** 关闭仍有效的取消请求，记录数据保留给运行跟踪。 */
+    int closeCancellation(@Param("id") String id, @Param("now") long now);
+
+    /** 保存用户可见的取消完成时间。 */
+    void completeCancellation(@Param("id") String id, @Param("now") long now);
+
+    /** 撤销仍未投递的待审批通知。 */
+    void dropApprovalNotifications(@Param("id") String id,
+        @Param("now") long now);
+
     /** 查询下一条可执行或租约已过期的记录。 */
     UpstreamWorkflowRunDo next(@Param("now") long now);
 

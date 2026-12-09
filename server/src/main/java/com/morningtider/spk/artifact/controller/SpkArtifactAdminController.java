@@ -1,8 +1,10 @@
 package com.morningtider.spk.artifact.controller;
 
 import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
+import com.morningtider.spk.artifact.dto.SpkUploadFailure;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkDownloadService;
+import com.morningtider.spk.artifact.service.SpkUploadHistoryService;
 import com.morningtider.spk.artifact.vo.SpkArtifactPageVo;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.artifact.vo.SpkCompatibilityVo;
@@ -10,6 +12,7 @@ import com.morningtider.spk.artifact.vo.SpkDownloadStatisticsVo;
 import com.morningtider.spk.artifact.vo.SpkDsmPresentationVo;
 import com.morningtider.spk.artifact.vo.SpkPublicationEventVo;
 import com.morningtider.spk.common.util.ResultUtils;
+import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.common.vo.Result;
 import jakarta.annotation.Resource;
 import java.security.Principal;
@@ -36,6 +39,9 @@ public class SpkArtifactAdminController {
 
     @Resource
     private SpkDownloadService spkDownloadService;
+
+    @Resource
+    private SpkUploadHistoryService uploadHistory;
 
     /**
      * 预览超过指定保留期的未引用草稿。
@@ -239,8 +245,17 @@ public class SpkArtifactAdminController {
      */
     // prettier-ignore
     @PostMapping
-    public Result<SpkArtifactVo> upload(@RequestParam MultipartFile file) throws Exception {
-        return ResultUtils.success(SpkArtifactVo.from(packages.upload(file)));
+    public Result<SpkArtifactVo> upload(@RequestParam MultipartFile file, Principal principal) throws Exception {
+        return ResultUtils.success(SpkArtifactVo.from(uploadHistory.upload(file, principal.getName())));
+    }
+
+    /** 按文件名、诊断、账号及错误码查询后台上传失败历史。 */
+    @GetMapping("/upload-failures")
+    public Result<ListPage<SpkUploadFailure>> uploadFailures(@RequestParam(defaultValue = "") String keyword,
+        @RequestParam(defaultValue = "") String errorCode,
+        @RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "20") int pageSize) {
+        return ResultUtils.success(uploadHistory.failures(keyword, errorCode, page, pageSize));
     }
 
     /**

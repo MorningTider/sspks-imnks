@@ -16,6 +16,8 @@ const states = {
     RUNNING: "运行中",
     WAITING: "等待中",
     FAILED: "失败",
+    CANCELLING: "取消中",
+    CANCELLED: "已取消",
     SUCCEEDED: "完成",
 };
 const logs = computed(() =>

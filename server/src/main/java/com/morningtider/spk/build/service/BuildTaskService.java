@@ -269,6 +269,9 @@ public interface BuildTaskService {
      * @return 正在取消或已取消的任务
      */
     BuildTaskDto cancel(String id);
+
+    /** 请求停止构建，返回是否还在等待 Worker 确认退出。 */
+    boolean cancelIfActive(String id);
     /**
      * 查询任务最近尝试的阶段时间线。
      *

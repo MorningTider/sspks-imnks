@@ -21,6 +21,7 @@ const labels = {
     SENDING: "投递中",
     SENT: "渠道已受理",
     FAILED: "投递失败",
+    CANCELLED: "已取消投递",
 };
 const retryOpen = ref(false);
 const target = ref<WorkflowNotificationDelivery>();
@@ -34,7 +35,7 @@ let refreshing = false;
 
 function planRefresh() {
     if (disposed || document.visibilityState !== "visible") return;
-    const terminal = props.state === "FAILED" || props.state === "SUCCEEDED";
+    const terminal = ["FAILED", "SUCCEEDED", "CANCELLED"].includes(props.state);
     const sending = rows.value.some(
         (row) => row.state === "QUEUED" || row.state === "SENDING",
     );
@@ -124,7 +125,13 @@ onUnmounted(() => {
                     · {{ row.diagnostic.message }}</span
                 >
                 <button
-                    v-if="row.state === 'FAILED'"
+                    v-if="
+                        row.state === 'FAILED' &&
+                        !(
+                            row.eventType === 'WAITING_APPROVAL' &&
+                            ['CANCELLING', 'CANCELLED'].includes(state)
+                        )
+                    "
                     type="button"
                     class="secondary"
                     @click="openRetry(row)"

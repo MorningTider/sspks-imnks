@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.upstream.mapper.WorkflowLogSearchMapper">
+    <sql id="matches">
+        WITH candidates AS (
+            SELECT 'workflow/' || r.id || '/' || node.key || '/' || line.key AS id,
+                'WORKFLOW' AS source, r.project_id, p.name AS project_name, r.id AS run_id,
+                node.key AS node_id, NULL AS build_id, NULL AS attempt_id,
+                coalesce(unixepoch(substr(line.value, 1, instr(line.value, ' ') - 1)) * 1000, r.created_at) AS occurred_at,
+                0 AS archive_available, line.value AS content
+            FROM upstream_workflow_runtime rt JOIN upstream_workflow_runs r ON r.id = rt.run_id
+            JOIN upstream_projects p ON p.id = r.project_id
+            CROSS JOIN json_each(rt.nodes_json) node CROSS JOIN json_each(json_extract(node.value,'$.log')) line
+            WHERE 1 = 1
+            <if test="filter.source == 'BUILD'">AND 1 = 0</if>
+            <if test="filter.projectId != null and filter.projectId != ''">AND r.project_id = #{filter.projectId}</if>
+            UNION ALL
+            SELECT 'build/' || b.id || '/' || l.attempt_id,
+                'BUILD', b.project_id, coalesce(p.name, b.project_id), NULL, NULL, b.id, l.attempt_id,
+                coalesce(unixepoch(ending.finished_at) * 1000, unixepoch(b.queued_at) * 1000, 0),
+                substr(l.output,1,length('SPK build archive ' || l.attempt_id || char(10))) =
+                    'SPK build archive ' || l.attempt_id || char(10), l.output
+            FROM spk_build_attempt_logs l JOIN spk_build_tasks b ON b.id = l.task_id
+            LEFT JOIN upstream_projects p ON p.id = b.project_id
+            LEFT JOIN spk_build_attempt_phases ending ON ending.task_id = b.id AND ending.attempt_id = l.attempt_id
+                AND ending.position = -1
+            WHERE 1 = 1
+            <if test="filter.source == 'WORKFLOW'">AND 1 = 0</if>
+            <if test="filter.projectId != null and filter.projectId != ''">AND b.project_id = #{filter.projectId}</if>
+        ),
+        results AS MATERIALIZED (
+            SELECT id, source, project_id, project_name, run_id, node_id, build_id, attempt_id,
+                   occurred_at, archive_available,
+                   spk_build_log_match(id, attempt_id, content, #{filter.keyword}) AS snippet
+            FROM candidates WHERE 1 = 1
+            <if test="filter.from != null">AND occurred_at &gt;= #{filter.from}</if>
+            <if test="filter.to != null">AND occurred_at &lt; #{filter.to}</if>
+        )
+    </sql>
+    <select id="count" resultType="long">
+        <include refid="matches"/>
+        SELECT count(*) FROM results WHERE snippet IS NOT NULL
+    </select>
+    <select id="page" resultType="com.morningtider.spk.upstream.dto.WorkflowLogMatch">
+        <include refid="matches"/>
+        SELECT * FROM results WHERE snippet IS NOT NULL
+        ORDER BY occurred_at DESC, id LIMIT #{limit} OFFSET #{offset}
+    </select>
+</mapper>

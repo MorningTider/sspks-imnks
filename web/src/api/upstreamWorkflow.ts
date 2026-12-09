@@ -218,7 +218,7 @@ export interface WorkflowNotificationDelivery {
     id: string;
     eventType: "FAILED" | "WAITING_APPROVAL";
     connection: string;
-    state: "QUEUED" | "SENDING" | "SENT" | "FAILED";
+    state: "QUEUED" | "SENDING" | "SENT" | "FAILED" | "CANCELLED";
     attempts: number;
     updatedAt: number;
     diagnostic?: WorkflowNotificationResult | null;
@@ -356,6 +356,7 @@ export interface WorkflowStep {
     call?: WorkflowCall | null;
     action?: WorkflowAction | null;
     settings?: {
+        useCatalogDownloadToken?: boolean;
         dependencies?: WorkflowDependency[];
         confirmed?: boolean;
         approval?: WorkflowApproval;
@@ -432,7 +433,14 @@ export interface WorkflowRun {
     revision: string;
     steps: WorkflowStep[];
     ref: string;
-    state: "QUEUED" | "RUNNING" | "WAITING" | "FAILED" | "SUCCEEDED";
+    state:
+        | "QUEUED"
+        | "RUNNING"
+        | "WAITING"
+        | "CANCELLING"
+        | "CANCELLED"
+        | "FAILED"
+        | "SUCCEEDED";
     nextStep: number;
     artifactId: string | null;
     buildId: string | null;
@@ -629,6 +637,41 @@ export function listWorkflowRunPage(
 
 export function deleteWorkflowConfiguration(projectId: string) {
     return request<void>(workflowPath(projectId), { method: "DELETE" });
+}
+
+export interface WorkflowLogMatch {
+    id: string;
+    source: "WORKFLOW" | "BUILD";
+    projectName: string | null;
+    projectId: string | null;
+    runId: string | null;
+    nodeId: string | null;
+    buildId: string | null;
+    attemptId: string | null;
+    occurredAt: number;
+    archiveAvailable: boolean;
+    snippet: string;
+}
+
+export function searchWorkflowLogs(
+    page: number,
+    filters: Record<string, string>,
+) {
+    return requestPage<WorkflowLogMatch>(
+        "/api/admin/workflow-logs",
+        page,
+        filters,
+    );
+}
+
+export function cancelWorkflowRun(projectId: string, runId: string) {
+    return request<WorkflowRun>(
+        workflowPath(projectId) +
+            "/runs/" +
+            encodeURIComponent(runId) +
+            "/cancel",
+        { method: "POST" },
+    );
 }
 
 export function deleteWorkflowRun(projectId: string, runId: string) {

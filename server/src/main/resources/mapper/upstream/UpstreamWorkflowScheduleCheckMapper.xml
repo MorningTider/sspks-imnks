@@ -25,18 +25,23 @@
             SELECT c.id, c.entry_name, c.scheduled_at, c.checked_at,
                    CASE WHEN c.outcome = 'CHECKING' AND c.checked_at &lt; #{cutoff} THEN 'FAILED' ELSE c.outcome END AS outcome,
                    CASE WHEN c.outcome = 'CHECKING' AND c.checked_at &lt; #{cutoff} THEN '检查中断，未记录结果。' ELSE c.detail END AS detail,
-                   c.ref, c.run_id, r.state AS run_state,
+                   c.ref, c.run_id, CASE WHEN cancelled.completed_at IS NOT NULL THEN 'CANCELLED'
+                       WHEN cancelled.run_id IS NOT NULL THEN 'CANCELLING' ELSE r.state END AS run_state,
                    (c.outcome = 'FAILED' OR (c.outcome = 'CHECKING' AND c.checked_at &lt; #{cutoff}))
                    AND NOT EXISTS (SELECT 1 FROM upstream_workflow_schedule_retries retry WHERE retry.retry_of = c.id)
                    AS retryable
             FROM upstream_workflow_schedule_checks c
             LEFT JOIN upstream_workflow_runs r ON r.id = c.run_id
+            LEFT JOIN upstream_workflow_cancellations cancelled ON cancelled.run_id = r.id
             WHERE c.project_id = #{project} AND c.entry_id = #{entry}
             UNION ALL
             SELECT r.id, json_extract(r.candidate_json, '$.entry.name'), NULL, r.created_at,
                    'LEGACY', '历史运行，未记录触发检查。', coalesce(json_extract(r.candidate_json, '$.candidate.ref'),
-                       json_extract(r.candidate_json, '$.ref')), r.id, r.state, 0
+                       json_extract(r.candidate_json, '$.ref')), r.id,
+                   CASE WHEN cancelled.completed_at IS NOT NULL THEN 'CANCELLED'
+                       WHEN cancelled.run_id IS NOT NULL THEN 'CANCELLING' ELSE r.state END, 0
             FROM upstream_workflow_runs r
+            LEFT JOIN upstream_workflow_cancellations cancelled ON cancelled.run_id = r.id
             WHERE r.project_id = #{project} AND json_extract(r.candidate_json, '$.parentRunId') IS NULL
               AND (json_extract(r.candidate_json, '$.entry.trigger') = 'CRON'
                   OR (#{entry} != '' AND json_extract(r.candidate_json, '$.entry.trigger') IS NULL))

@@ -13,6 +13,7 @@ import BuildTaskPanel from "../components/BuildTaskPanel.vue";
 import PlatformEventsPanel from "../components/PlatformEventsPanel.vue";
 import AssignedWorkflowApproval from "../components/AssignedWorkflowApproval.vue";
 import WorkflowApprovalInbox from "../components/WorkflowApprovalInbox.vue";
+import AdminWorkflowLogsPage from "./AdminWorkflowLogsPage.vue";
 import AdminWorkflowMonitorPage from "./AdminWorkflowMonitorPage.vue";
 import WorkflowNotificationSettings from "../components/WorkflowNotificationSettings.vue";
 import PlatformSettingsPanel from "../components/PlatformSettingsPanel.vue";
@@ -75,6 +76,7 @@ const menuGroups = [
             { id: "upstream", label: "上游项目" },
             { id: "workflow", label: "流水线编排" },
             { id: "run-monitor", label: "运行监控" },
+            { id: "workflow-logs", label: "日志检索" },
             { id: "approval-inbox", label: "待我审批" },
             { id: "schedules", label: "调度任务" },
             { id: "git-credentials", label: "Git 凭证" },
@@ -415,6 +417,11 @@ onMounted(() =>
             <AdminWorkflowMonitorPage
                 v-else-if="section === 'run-monitor'"
                 @track="openMonitoredRun"
+            />
+            <AdminWorkflowLogsPage
+                v-else-if="section === 'workflow-logs'"
+                @track="openMonitoredRun"
+                @open-build="openBuildTrace"
             />
             <AdminWorkflowPage
                 v-else-if="section === 'workflow'"
