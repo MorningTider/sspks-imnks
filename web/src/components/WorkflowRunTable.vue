@@ -21,7 +21,8 @@ const triggers = { CRON: "调度", MANUAL: "手动", WEBHOOK: "Webhook" };
             <thead>
                 <tr>
                     <th scope="col">运行入口 / 版本</th>
-                    <th scope="col">开始 / 完成</th>
+                    <th scope="col">开始时间</th>
+                    <th scope="col">完成时间</th>
                     <th scope="col">耗时</th>
                     <th scope="col">状态</th>
                     <th scope="col">操作</th>
@@ -41,12 +42,11 @@ const triggers = { CRON: "调度", MANUAL: "手动", WEBHOOK: "Webhook" };
                             }}</code></small
                         >
                     </th>
-                    <td>
-                        <PlatformDateTime :value="run.createdAt" /><br />
-                        <PlatformDateTime
-                            v-if="run.completedAt"
-                            :value="run.completedAt"
-                        />
+                    <td class="run-time">
+                        <PlatformDateTime :value="run.createdAt" />
+                    </td>
+                    <td class="run-time">
+                        <PlatformDateTime :value="run.completedAt" />
                     </td>
                     <td>
                         {{
@@ -105,6 +105,10 @@ const triggers = { CRON: "调度", MANUAL: "手动", WEBHOOK: "Webhook" };
 </template>
 
 <style scoped>
+.run-time {
+    white-space: nowrap;
+}
+
 small {
     display: block;
     margin-top: 4px;
