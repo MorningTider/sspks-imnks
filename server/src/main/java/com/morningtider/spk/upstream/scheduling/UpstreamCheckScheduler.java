@@ -50,10 +50,9 @@ public class UpstreamCheckScheduler {
                         .intervalMinutes() > 0) {
                     continue;
                 }
-                if (!upstreamScheduleService.claim(project.id(),
-                        Instant.now().toEpochMilli())) {
-                    continue;
-                }
+                long scheduledAt = Instant.now().toEpochMilli();
+                if (!upstreamScheduleService.claim(project.id(), scheduledAt)) continue;
+                if (workflows.checkPlatformSchedule(project.id(), scheduledAt)) continue;
                 UpstreamCheckDto result = projects.check(project.id());
                 if (result.candidate().commitSha() != null &&
                     !workflows.enqueueScheduled(project.id(), result)) {
@@ -72,6 +71,10 @@ public class UpstreamCheckScheduler {
                 if (UpstreamErrorCode.UPSTREAM_RATE_LIMITED.getCode().equals(code)) {
                     break;
                 }
+            } catch (RuntimeException exception) {
+                log.warn("上游项目 {} 定时检测异常，类型 {}",
+                    project.id(),
+                    exception.getClass().getSimpleName());
             }
         }
     }

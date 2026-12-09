@@ -36,9 +36,11 @@
         SELECT count(*) FROM upstream_workflow_runs <include refid="historyFilter"/>
     </select>
     <select id="history" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo">
-        SELECT id, project_id, revision, candidate_json, state, next_step, artifact_id,
-            build_id, message, created_at, available_at
-        FROM upstream_workflow_runs <include refid="historyFilter"/>
+        SELECT r.id, project_id, revision, candidate_json, state, next_step, artifact_id,
+            build_id, message, created_at, available_at, started_at, completed_at, active_since,
+            active_ms, approval_since, approval_ms
+        FROM upstream_workflow_runs r LEFT JOIN upstream_workflow_run_timing t ON t.run_id = r.id
+        <include refid="historyFilter"/>
         ORDER BY created_at DESC, id LIMIT #{limit} OFFSET #{offset}
     </select>
     <sql id="family">
@@ -86,6 +88,29 @@
     <update id="claim">
         UPDATE upstream_workflow_runs SET state='RUNNING', available_at=#{until}
         WHERE id=#{id} AND <include refid="runnable"/>
+    </update>
+    <select id="withTiming" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo">
+        SELECT r.*, started_at, completed_at, active_since, active_ms, approval_since, approval_ms
+        FROM upstream_workflow_runs r LEFT JOIN upstream_workflow_run_timing t ON t.run_id = r.id
+        WHERE r.id = #{id}
+    </select>
+    <insert id="startTiming">
+        INSERT INTO upstream_workflow_run_timing (run_id, started_at, active_since)
+        SELECT #{id}, #{now}, #{now}
+        WHERE #{first} OR EXISTS (SELECT 1 FROM upstream_workflow_run_timing WHERE run_id = #{id})
+        ON CONFLICT(run_id) DO UPDATE SET
+            active_since = coalesce(active_since, excluded.active_since), completed_at = NULL
+    </insert>
+    <update id="updateTiming">
+        UPDATE upstream_workflow_run_timing SET
+            approval_ms = approval_ms + CASE WHEN NOT #{approval} AND approval_since IS NOT NULL
+                                               THEN max(0, #{now} - approval_since) ELSE 0 END,
+            approval_since = CASE WHEN #{approval} THEN coalesce(approval_since, #{now}) END,
+            active_ms = active_ms + CASE WHEN #{finished} AND active_since IS NOT NULL
+                                          THEN max(0, #{now} - active_since) ELSE 0 END,
+            active_since = CASE WHEN NOT #{finished} THEN active_since END,
+            completed_at = CASE WHEN #{finished} THEN #{now} END
+        WHERE run_id = #{id}
     </update>
     <select id="runtime" resultType="string">
         SELECT nodes_json FROM upstream_workflow_runtime WHERE run_id=#{id}

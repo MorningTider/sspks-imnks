@@ -49,6 +49,11 @@ onUnmounted(() => {
                 {{ row.eventType === "FAILED" ? "失败通知" : "待审批通知" }} ·
                 {{ row.connection }} · {{ labels[row.state] }} ·
                 {{ row.attempts }} 次尝试
+                <span
+                    v-if="row.diagnostic && row.diagnostic.code !== 'ACCEPTED'"
+                >
+                    · {{ row.diagnostic.message }}</span
+                >
             </li>
         </ul>
     </details>

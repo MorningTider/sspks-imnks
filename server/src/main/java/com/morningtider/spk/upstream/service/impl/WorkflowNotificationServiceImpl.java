@@ -14,6 +14,8 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationConnectionDto;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationConnectionDto.Channel;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationDeliveryDto;
+import com.morningtider.spk.upstream.dto.WorkflowNotificationResult;
+import com.morningtider.spk.upstream.dto.WorkflowNotificationResult.Code;
 import com.morningtider.spk.upstream.entity.WorkflowNotificationConnectionDo;
 import com.morningtider.spk.upstream.entity.WorkflowNotificationDeliveryDo;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
@@ -22,13 +24,19 @@ import com.morningtider.spk.upstream.mapper.WorkflowNotificationConnectionMapper
 import com.morningtider.spk.upstream.mapper.WorkflowNotificationDeliveryMapper;
 import com.morningtider.spk.upstream.service.WorkflowNotificationService;
 import jakarta.annotation.Resource;
+import jakarta.mail.AuthenticationFailedException;
 import jakarta.mail.MessagingException;
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLEncoder;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.channels.UnresolvedAddressException;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
@@ -49,14 +57,18 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import javax.net.ssl.SSLException;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.mail.MailAuthenticationException;
 import org.springframework.mail.MailException;
+import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.security.crypto.encrypt.Encryptors;
 import org.springframework.security.crypto.encrypt.TextEncryptor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** 通过经过授权的 Webhook、企业微信或微信推送连接发送消息。 */
 @Service
@@ -91,6 +103,9 @@ public class WorkflowNotificationServiceImpl
 
     @Resource
     private WorkflowNotificationDeliveryMapper deliveries;
+
+    @Resource
+    private TransactionTemplate transactions;
 
     @Resource
     private ObjectMapper mapper;
@@ -288,6 +303,42 @@ public class WorkflowNotificationServiceImpl
 
     @Override
     public boolean send(Notification item, ObjectNode event, String key) {
+        return sendWithResult(item, event, key) == Code.ACCEPTED;
+    }
+
+    @Override
+    public WorkflowNotificationResult test(String id, String recipient) {
+        find(id);
+        ObjectNode event = mapper
+            .createObjectNode()
+            .put("project", "通知配置测试")
+            .put("eventType", "TEST")
+            .put("status", "测试通知");
+        return WorkflowNotificationResult.from(sendWithResult(new Notification(id, recipient, "这是一条套件工作台测试通知。"),
+                event,
+                UUID.randomUUID().toString()));
+    }
+
+    @Override
+    public Code sendWithResult(Notification item,
+        ObjectNode event,
+        String key) {
+        try {
+            return deliver(item, event, key);
+        } catch (UpstreamException failure) {
+            return UpstreamErrorCode.WORKFLOW_SMTP_HOST_DENIED.getCode().equals(failure.getErrorCode())
+                ? Code.HOST_NOT_ALLOWED
+                : Code.CONFIGURATION_ERROR;
+        } catch (PlatformWebhookException failure) {
+            return PlatformWebhookErrorCode.CHANNEL_HOST_DENIED.getCode().equals(failure.getErrorCode())
+                ? Code.HOST_NOT_ALLOWED
+                : Code.CONFIGURATION_ERROR;
+        } catch (RuntimeException failure) {
+            return Code.CONFIGURATION_ERROR;
+        }
+    }
+
+    private Code deliver(Notification item, ObjectNode event, String key) {
         WorkflowNotificationConnectionDo connection = find(item.target());
         Channel channel = Channel.valueOf(connection.getChannel());
         String secret =
@@ -302,13 +353,13 @@ public class WorkflowNotificationServiceImpl
             text += "\n" + approvalUrl;
         }
         String recipient = recipient(connection, item);
-        if (!validRecipient(channel, recipient) ||
-            text.getBytes(StandardCharsets.UTF_8).length > 2048) return false;
+        if (!validRecipient(channel, recipient)) return Code.INVALID_RECIPIENT;
+        if (text.getBytes(StandardCharsets.UTF_8).length > 2048) return Code.MESSAGE_TOO_LARGE;
         return switch (channel) {
             case WEBHOOK -> post(webhooks.requireDestination(connection.getAddress()),
                 event.deepCopy().put("text", text),
                 secret,
-                key).accepted();
+                key).result();
             case BOT -> weCom(post(URI.create(WECOM + "webhook/send?key=" + encode(secret)),
                     textBody(text),
                     "",
@@ -322,8 +373,8 @@ public class WorkflowNotificationServiceImpl
                         .timeout(TIMEOUT)
                         .GET()
                         .build());
-                if (!weCom(token) ||
-                    !token.body().path("access_token").isTextual()) yield false;
+                if (token.result() != Code.ACCEPTED) yield token.result();
+                if (!token.body().path("access_token").isTextual()) yield Code.AUTH_FAILED;
                 ObjectNode body = textBody(text)
                     .put("agentid", connection.getAgentId())
                     .put("touser", recipient)
@@ -335,8 +386,8 @@ public class WorkflowNotificationServiceImpl
                     body,
                     "",
                     key);
-                yield weCom(sent) &&
-                    sent.body().path("invaliduser").asText("").isBlank();
+                if (!sent.body().path("invaliduser").asText("").isBlank()) yield Code.INVALID_RECIPIENT;
+                yield weCom(sent);
             }
             case EMAIL -> email(connection, secret, recipient, event, text);
             case FEISHU -> feishu(secret, text, key);
@@ -345,8 +396,8 @@ public class WorkflowNotificationServiceImpl
                     mapper.createObjectNode().put("text", text),
                     "",
                     key);
-                yield reply.accepted() &&
-                    reply.body().path("success").asBoolean(false);
+                yield deliveryResult(reply,
+                    reply.body().path("success").asBoolean(false));
             }
             case TELEGRAM -> {
                 Reply reply = post(URI.create("https://api.telegram.org/bot" + secret + "/sendMessage"),
@@ -356,8 +407,8 @@ public class WorkflowNotificationServiceImpl
                         .put("text", text),
                     "",
                     key);
-                yield reply.accepted() &&
-                    reply.body().path("ok").asBoolean(false);
+                yield deliveryResult(reply,
+                    reply.body().path("ok").asBoolean(false));
             }
             case IYUU -> {
                 Reply reply = post(URI.create("https://iyuu.cn/" + secret + ".send"),
@@ -367,8 +418,8 @@ public class WorkflowNotificationServiceImpl
                         .put("desp", text),
                     "",
                     key);
-                yield reply.accepted() &&
-                    reply.body().path("errcode").asInt(-1) == 0;
+                yield deliveryResult(reply,
+                    reply.body().path("errcode").asInt(-1) == 0);
             }
             case WECHAT -> {
                 ObjectNode body = mapper
@@ -378,13 +429,13 @@ public class WorkflowNotificationServiceImpl
                     .put("contentType", 1);
                 body.putArray("uids").add(recipient);
                 Reply reply = post(URI.create(WXPUSHER), body, "", key);
-                yield reply.accepted() &&
-                    reply.body().path("code").asInt(-1) == 1000;
+                yield deliveryResult(reply,
+                    reply.body().path("code").asInt(-1) == 1000);
             }
         };
     }
 
-    private boolean feishu(String credential, String text, String key) {
+    private Code feishu(String credential, String text, String key) {
         String[] parts = credential.split("\n", 2);
         ObjectNode body = mapper.createObjectNode().put("msg_type", "text");
         body.putObject("content").put("text", text);
@@ -397,11 +448,11 @@ public class WorkflowNotificationServiceImpl
                 body.put("timestamp", timestamp).put("sign",
                     Base64.getEncoder().encodeToString(mac.doFinal()));
             } catch (NoSuchAlgorithmException | InvalidKeyException failure) {
-                return false;
+                return Code.CONFIGURATION_ERROR;
             }
         }
         Reply reply = post(URI.create(parts[0]), body, "", key);
-        return (reply.accepted() &&
+        return deliveryResult(reply,
             reply
                 .body()
                 .path("code")
@@ -420,7 +471,7 @@ public class WorkflowNotificationServiceImpl
         }
     }
 
-    private boolean email(WorkflowNotificationConnectionDo connection,
+    private Code email(WorkflowNotificationConnectionDo connection,
         String password,
         String recipient,
         ObjectNode event,
@@ -452,9 +503,10 @@ public class WorkflowNotificationServiceImpl
                     event.path("project").asText("").replaceAll("[\\r\\n]", " "));
             message.setText(text);
             sender.send(message.getMimeMessage());
-            return true;
+            return Code.ACCEPTED;
         } catch (MailException | MessagingException failure) {
-            return false;
+            Code result = transportFailure(failure);
+            return result == Code.DELIVERY_FAILED ? Code.REJECTED : result;
         }
     }
 
@@ -511,7 +563,10 @@ public class WorkflowNotificationServiceImpl
                     row.getConnection(),
                     row.getState(),
                     row.getAttempts(),
-                    row.getUpdatedAt()))
+                    row.getUpdatedAt(),
+                    row.getResultCode() == null
+                        ? null
+                        : WorkflowNotificationResult.from(Code.valueOf(row.getResultCode()))))
             .toList();
     }
 
@@ -522,27 +577,37 @@ public class WorkflowNotificationServiceImpl
         WorkflowNotificationDeliveryDo next = deliveries.next(now);
         long until = now + Duration.ofMinutes(2).toMillis();
         if (next == null || deliveries.claim(next.getId(), now, until) != 1) return;
-        boolean accepted;
+        Code outcome;
         try {
             QueuedMessage message = decode(next.getPayload(),
                 new TypeReference<QueuedMessage>() {});
-            accepted = send(message.notification(),
+            outcome = sendWithResult(message.notification(),
                 message.event(),
                 next.getId());
         } catch (RuntimeException failure) {
-            accepted = false;
+            outcome = Code.DELIVERY_FAILED;
         }
+        Code diagnostic = outcome;
         long finished = System.currentTimeMillis();
-        String state = accepted
-            ? "SENT"
-            : next.getAttempts() >= 2
-              ? "FAILED"
-              : "QUEUED";
+        String state =
+            outcome == Code.ACCEPTED
+                ? "SENT"
+                : next.getAttempts() >= 2
+                  ? "FAILED"
+                  : "QUEUED";
         long available = "QUEUED".equals(state)
             ? finished +
               Duration.ofSeconds(next.getAttempts() == 0 ? 30 : 120).toMillis()
             : finished;
-        deliveries.finish(next.getId(), until, state, available, finished);
+        transactions.executeWithoutResult(transaction -> {
+            if (deliveries.finish(next.getId(),
+                    until,
+                    state,
+                    available,
+                    finished) == 1) {
+                deliveries.saveDiagnostic(next.getId(), diagnostic.name());
+            }
+        });
     }
 
     private String encodeJson(Object input) {
@@ -595,20 +660,65 @@ public class WorkflowNotificationServiceImpl
             } catch (IOException malformed) {
                 body = mapper.missingNode();
             }
-            return new Reply(response.statusCode() >= 200 && response.statusCode() < 300,
+            return new Reply(httpResult(response.statusCode()),
                 body == null ? mapper.missingNode() : body);
         } catch (InterruptedException interrupted) {
             pending.cancel(true);
             Thread.currentThread().interrupt();
-            return new Reply(false, mapper.missingNode());
+            return new Reply(transportFailure(interrupted),
+                mapper.missingNode());
         } catch (ExecutionException | TimeoutException failed) {
             pending.cancel(true);
-            return new Reply(false, mapper.missingNode());
+            return new Reply(transportFailure(failed), mapper.missingNode());
         }
     }
 
-    private boolean weCom(Reply reply) {
-        return reply.accepted() && reply.body().path("errcode").asInt(-1) == 0;
+    private Code weCom(Reply reply) {
+        return deliveryResult(reply,
+            reply.body().path("errcode").asInt(-1) == 0);
+    }
+
+    private Code deliveryResult(Reply reply, boolean accepted) {
+        return reply.result() == Code.ACCEPTED && !accepted
+            ? Code.REJECTED
+            : reply.result();
+    }
+
+    private Code httpResult(int status) {
+        if (status >= 200 && status < 300) return Code.ACCEPTED;
+        return switch (status) {
+            case 401, 403 -> Code.AUTH_FAILED;
+            case 408, 504 -> Code.TIMEOUT;
+            case 429 -> Code.RATE_LIMITED;
+            default -> Code.REJECTED;
+        };
+    }
+
+    private Code transportFailure(Throwable failure) {
+        for (int depth = 0; failure != null && depth < 12; depth++) {
+            if (failure instanceof MailAuthenticationException ||
+                failure instanceof AuthenticationFailedException) return Code.AUTH_FAILED;
+            if (failure instanceof SocketTimeoutException ||
+                failure instanceof HttpTimeoutException ||
+                failure instanceof TimeoutException) return Code.TIMEOUT;
+            if (failure instanceof SSLException) return Code.TLS_FAILED;
+            if (failure instanceof UnknownHostException ||
+                failure instanceof UnresolvedAddressException) return Code.DNS_FAILED;
+            if (failure instanceof ConnectException) {
+                if (failure.getCause() instanceof UnresolvedAddressException) return Code.DNS_FAILED;
+                return Code.CONNECT_FAILED;
+            }
+            if (failure instanceof MailSendException mail &&
+                mail.getMessageExceptions().length > 0) {
+                failure = mail.getMessageExceptions()[0];
+            } else if (failure instanceof MessagingException mail &&
+                mail.getNextException() != null) {
+                failure = mail.getNextException();
+            } else {
+                failure = failure.getCause();
+            }
+        }
+        return Code.DELIVERY_FAILED;
     }
 
     private static String encode(String value) {
@@ -644,5 +754,5 @@ public class WorkflowNotificationServiceImpl
         return new UpstreamException(UpstreamErrorCode.WORKFLOW_HTTP_INVALID);
     }
 
-    private record Reply(boolean accepted, JsonNode body) {}
+    private record Reply(Code result, JsonNode body) {}
 }

@@ -17,4 +17,5 @@ public class WorkflowNotificationDeliveryDo {
     private int attempts;
     private long availableAt;
     private Long updatedAt;
+    private String resultCode;
 }

@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationConnectionDto;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationDeliveryDto;
+import com.morningtider.spk.upstream.dto.WorkflowNotificationResult;
+import com.morningtider.spk.upstream.dto.WorkflowNotificationResult.Code;
 import java.util.List;
 
 /** 配置通知连接并通过选定渠道投递流水线消息。 */
@@ -20,6 +22,18 @@ public interface WorkflowNotificationService {
 
     /** 投递一项通知，并按供应商响应判定是否成功。 */
     boolean send(Notification item, ObjectNode event, String idempotencyKey);
+
+    /** 投递并返回可展示的诊断。 */
+    default Code sendWithResult(Notification item,
+        ObjectNode event,
+        String idempotencyKey) {
+        return send(item, event, idempotencyKey)
+            ? Code.ACCEPTED
+            : Code.DELIVERY_FAILED;
+    }
+
+    /** 向已有连接发送一条明确标记的测试消息。 */
+    WorkflowNotificationResult test(String id, String recipient);
 
     /** 读取流程失败通知设置。 */
     List<Notification> configuration(String projectId);

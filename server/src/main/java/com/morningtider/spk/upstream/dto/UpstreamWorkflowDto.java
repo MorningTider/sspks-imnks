@@ -453,7 +453,8 @@ public record UpstreamWorkflowDto(boolean scheduled,
         long createdAt,
         List<NodeRun> nodes,
         String entryName,
-        String parentRunId) {}
+        String parentRunId,
+        RunTiming timing) {}
 
     /** 执行记录列表摘要，不携带节点日志或流程快照。 */
     public record RunSummary(String id,
@@ -466,7 +467,26 @@ public record UpstreamWorkflowDto(boolean scheduled,
         long createdAt,
         Long completedAt,
         String entryName,
-        String trigger) {}
+        String trigger,
+        RunTiming timing) {}
+
+    /** 可展示的运行起止、排队与审批等待数据，历史记录可能缺少起点。 */
+    public record RunTiming(Long startedAt,
+        Long completedAt,
+        Long queueMs,
+        Long executionMs,
+        Long approvalMs) {}
+
+    /** 一次调度触发检查和可选的后续运行。 */
+    public record ScheduleCheck(String id,
+        String entryName,
+        Long scheduledAt,
+        long checkedAt,
+        String outcome,
+        String detail,
+        String ref,
+        String runId,
+        String runState) {}
 
     /** 向指定账号展示与当前审批相关的最小必要信息。 */
     public record ApprovalTask(String project,
@@ -476,7 +496,33 @@ public record UpstreamWorkflowDto(boolean scheduled,
         String instructions,
         String status,
         String reviewer,
-        Long reviewedAt) {}
+        Long reviewedAt,
+        String note,
+        List<ApprovalArtifact> artifacts) {}
+
+    /** 审批所涉及的产物信息及与该产物对应的验证结果。 */
+    public record ApprovalArtifact(String id,
+        String packageId,
+        String displayName,
+        String version,
+        String architecture,
+        String minimumDsm,
+        String maximumDsm,
+        String sha256,
+        boolean available,
+        List<ApprovalStaticCheck> staticChecks,
+        List<ApprovalRuntimeCheck> runtimeChecks) {}
+
+    /** 本次流程中的目标兼容性检查。 */
+    public record ApprovalStaticCheck(String node,
+        String targetDsm,
+        String state,
+        Long checkedAt) {}
+
+    /** 与审批包摘要匹配的实机验证记录。 */
+    public record ApprovalRuntimeCheck(String firmware,
+        String result,
+        String checkedAt) {}
 
     /** 由当前登录管理员提交的人工决定。 */
     public record ApprovalDecision(Boolean approved, String note) {}

@@ -221,6 +221,26 @@ export interface WorkflowNotificationDelivery {
     state: "QUEUED" | "SENDING" | "SENT" | "FAILED";
     attempts: number;
     updatedAt: number;
+    diagnostic?: WorkflowNotificationResult | null;
+}
+
+export interface WorkflowNotificationResult {
+    code: string;
+    message: string;
+}
+
+export function testWorkflowNotificationConnection(
+    id: string,
+    recipient: string,
+) {
+    return request<WorkflowNotificationResult>(
+        notificationConnections + "/" + encodeURIComponent(id) + "/test",
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ recipient }),
+        },
+    );
 }
 
 export function readWorkflowFailureNotifications(project: string) {
@@ -261,6 +281,27 @@ export interface AssignedApproval {
     status: "WAITING" | "APPROVED" | "REJECTED";
     reviewer?: string | null;
     reviewedAt?: number | null;
+    note?: string | null;
+    artifacts?: AssignedApprovalArtifact[];
+}
+
+interface AssignedApprovalArtifact {
+    id: string;
+    packageId?: string | null;
+    displayName?: string | null;
+    version?: string | null;
+    architecture?: string | null;
+    minimumDsm?: string | null;
+    maximumDsm?: string | null;
+    sha256?: string | null;
+    available: boolean;
+    staticChecks: {
+        node?: string | null;
+        targetDsm?: string | null;
+        state: string;
+        checkedAt?: number | null;
+    }[];
+    runtimeChecks: { firmware: string; result: string; checkedAt: string }[];
 }
 
 function approvalPath(project: string, run: string, node: string) {
@@ -378,6 +419,14 @@ export interface WorkflowNodeRun {
     outputs?: Record<string, WorkflowValue> | null;
 }
 
+export interface WorkflowRunTiming {
+    startedAt?: number | null;
+    completedAt?: number | null;
+    queueMs?: number | null;
+    executionMs?: number | null;
+    approvalMs?: number | null;
+}
+
 export interface WorkflowRun {
     id: string;
     revision: string;
@@ -389,6 +438,7 @@ export interface WorkflowRun {
     buildId: string | null;
     message: string | null;
     createdAt: number;
+    timing?: WorkflowRunTiming | null;
     nodes: WorkflowNodeRun[];
     entryName?: string | null;
     parentRunId?: string | null;
@@ -459,6 +509,30 @@ export function saveWorkflow(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(workflow),
     });
+}
+
+export interface WorkflowScheduleCheck {
+    id: string;
+    entryName?: string | null;
+    scheduledAt?: number | null;
+    checkedAt: number;
+    outcome: "CHECKING" | "STARTED" | "SKIPPED" | "FAILED" | "LEGACY";
+    detail?: string | null;
+    ref?: string | null;
+    runId?: string | null;
+    runState?: WorkflowRun["state"] | null;
+}
+
+export function listWorkflowScheduleChecks(
+    project: string,
+    page: number,
+    filters: Record<string, string>,
+) {
+    return requestPage<WorkflowScheduleCheck>(
+        workflowPath(project) + "/schedule-history",
+        page,
+        filters,
+    );
 }
 
 export type WorkflowRunSummary = Omit<

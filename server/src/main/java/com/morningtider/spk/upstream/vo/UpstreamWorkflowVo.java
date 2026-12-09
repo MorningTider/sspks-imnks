@@ -160,7 +160,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
         long createdAt,
         List<NodeRun> nodes,
         String entryName,
-        String parentRunId) {
+        String parentRunId,
+        UpstreamWorkflowDto.RunTiming timing) {
         /**
          * 转换业务层运行快照。
          *
@@ -195,7 +196,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
                             node.incoming()))
                     .toList(),
                 run.entryName(),
-                run.parentRunId());
+                run.parentRunId(),
+                run.timing());
         }
     }
 }

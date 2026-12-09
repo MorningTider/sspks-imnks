@@ -24,3 +24,18 @@ export function splitTimedLog(line: string) {
         );
     return match ? { at: match[1], message: match[2] } : { message: line };
 }
+
+export function formatElapsedTime(value?: number | null) {
+    if (value == null) return "—";
+    const total = Math.floor(value / 1000);
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor(total / 60) % 60;
+    const seconds = total % 60;
+    return [
+        hours ? hours + " 小时" : "",
+        minutes ? minutes + " 分" : "",
+        seconds + " 秒",
+    ]
+        .filter(Boolean)
+        .join(" ");
+}

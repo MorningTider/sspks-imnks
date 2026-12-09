@@ -8,6 +8,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ResourcePreview;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunSummary;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScheduleCheck;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationDeliveryDto;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
@@ -135,6 +136,22 @@ public class UpstreamWorkflowController {
                 state,
                 trigger,
                 entry,
+                page,
+                pageSize));
+    }
+
+    /** 查询所选触发入口的调度结果，包括因检查失败而未启动的触发。 */
+    @GetMapping("/schedule-history")
+    public Result<ListPage<ScheduleCheck>> scheduleHistory(@PathVariable String projectId,
+        @RequestParam(defaultValue = "") String entry,
+        @RequestParam(defaultValue = "") String keyword,
+        @RequestParam(defaultValue = "") String outcome,
+        @RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "20") int pageSize) {
+        return ResultUtils.success(workflow.scheduleHistory(projectId,
+                entry,
+                keyword,
+                outcome,
                 page,
                 pageSize));
     }

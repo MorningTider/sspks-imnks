@@ -1290,3 +1290,57 @@ INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description
     ('upstream_workflow_notification_deliveries', 'attempts', '已领取的投递次数'),
     ('upstream_workflow_notification_deliveries', 'available_at', '下次可领取时间或当前租约截止时间'),
     ('upstream_workflow_notification_deliveries', 'updated_at', '投递状态更新时间');
+
+CREATE TABLE IF NOT EXISTS upstream_workflow_run_timing (
+    run_id TEXT PRIMARY KEY REFERENCES upstream_workflow_runs(id) ON DELETE CASCADE,
+    started_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    active_since INTEGER,
+    active_ms INTEGER NOT NULL DEFAULT 0,
+    approval_since INTEGER,
+    approval_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS upstream_workflow_schedule_checks (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    entry_id TEXT NOT NULL,
+    entry_name TEXT,
+    scheduled_at INTEGER NOT NULL,
+    checked_at INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    detail TEXT,
+    ref TEXT,
+    run_id TEXT REFERENCES upstream_workflow_runs(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_schedule_checks_history
+    ON upstream_workflow_schedule_checks(project_id, entry_id, scheduled_at DESC);
+
+INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('upstream_workflow_run_timing', '', '流水线首次开始、执行时长和人工审批等待时间。'),
+    ('upstream_workflow_run_timing', 'run_id', '运行标识'),
+    ('upstream_workflow_run_timing', 'started_at', '首次被执行器领取的时间'),
+    ('upstream_workflow_run_timing', 'completed_at', '本次运行最后进入终态的时间'),
+    ('upstream_workflow_run_timing', 'active_since', '本段执行期间的起点'),
+    ('upstream_workflow_run_timing', 'active_ms', '已结束的各段执行期间总毫秒数'),
+    ('upstream_workflow_run_timing', 'approval_since', '当前人工审批等待区间的起点'),
+    ('upstream_workflow_run_timing', 'approval_ms', '已结束的人工审批等待总毫秒数'),
+    ('upstream_workflow_schedule_checks', '', '定时触发的逐次检测结果及其实际运行关联。'),
+    ('upstream_workflow_schedule_checks', 'id', '触发检查标识'),
+    ('upstream_workflow_schedule_checks', 'project_id', '所属项目标识'),
+    ('upstream_workflow_schedule_checks', 'entry_id', '触发入口标识，空字符串为默认触发'),
+    ('upstream_workflow_schedule_checks', 'entry_name', '触发时的入口名称'),
+    ('upstream_workflow_schedule_checks', 'scheduled_at', '原定触发时间'),
+    ('upstream_workflow_schedule_checks', 'checked_at', '领取本次调度的时间'),
+    ('upstream_workflow_schedule_checks', 'outcome', '检查处理中、已启动、跳过或失败'),
+    ('upstream_workflow_schedule_checks', 'detail', '可向管理员展示的触发结果说明'),
+    ('upstream_workflow_schedule_checks', 'ref', '本次检测到的上游版本'),
+    ('upstream_workflow_schedule_checks', 'run_id', '由本次检查启动或匹配到的运行');
+
+CREATE TABLE IF NOT EXISTS upstream_workflow_notification_diagnostics (
+    delivery_id TEXT PRIMARY KEY REFERENCES upstream_workflow_notification_deliveries(id) ON DELETE CASCADE,
+    result_code TEXT NOT NULL
+);
+INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('upstream_workflow_notification_diagnostics', '', '每条自动通知最近一次尝试的标准化投递原因。'),
+    ('upstream_workflow_notification_diagnostics', 'delivery_id', '自动通知投递标识'),
+    ('upstream_workflow_notification_diagnostics', 'result_code', '平台分类结果，不包含第三方响应或凭证');

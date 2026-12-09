@@ -17,9 +17,10 @@
         ON CONFLICT(id) DO NOTHING
     </insert>
     <select id="history" resultType="com.morningtider.spk.upstream.entity.WorkflowNotificationDeliveryDo">
-        SELECT id, event_type, connection, state, attempts, updated_at
-        FROM upstream_workflow_notification_deliveries WHERE run_id = #{run}
-        ORDER BY updated_at DESC, id
+        SELECT d.id, d.event_type, d.connection, d.state, d.attempts, d.updated_at, n.result_code
+        FROM upstream_workflow_notification_deliveries d
+        LEFT JOIN upstream_workflow_notification_diagnostics n ON n.delivery_id = d.id
+        WHERE d.run_id = #{run} ORDER BY d.updated_at DESC, d.id
     </select>
     <sql id="ready">state IN ('QUEUED', 'SENDING') AND available_at &lt;= #{now} AND attempts &lt; 3</sql>
     <select id="next" resultType="com.morningtider.spk.upstream.entity.WorkflowNotificationDeliveryDo">
@@ -35,6 +36,10 @@
             available_at = #{available}, updated_at = #{now}
         WHERE id = #{id} AND available_at = #{until} AND state = 'SENDING'
     </update>
+    <insert id="saveDiagnostic">
+        INSERT INTO upstream_workflow_notification_diagnostics (delivery_id, result_code)
+        VALUES (#{id}, #{code}) ON CONFLICT(delivery_id) DO UPDATE SET result_code = excluded.result_code
+    </insert>
     <update id="expire">
         UPDATE upstream_workflow_notification_deliveries SET state = 'FAILED', updated_at = #{now}
         WHERE state = 'SENDING' AND attempts >= 3 AND available_at &lt;= #{now}

@@ -14,6 +14,11 @@ const props = defineProps<{
     actor: string;
 }>();
 const task = ref<AssignedApproval>();
+const physicalResults: Record<string, string> = {
+    PASSED: "通过",
+    FAILED: "失败",
+    INCOMPLETE: "未完成",
+};
 const error = ref("");
 const note = ref("");
 const busy = ref(false);
@@ -80,6 +85,82 @@ onMounted(refresh);
                     <dd>{{ task.instructions }}</dd></template
                 >
             </dl>
+            <section
+                v-if="task.artifacts?.length"
+                class="approval-evidence"
+                aria-label="待审安装包和校验证据"
+            >
+                <h3>安装包与校验证据</h3>
+                <article v-for="artifact in task.artifacts" :key="artifact.id">
+                    <h4>
+                        {{
+                            artifact.displayName ||
+                            artifact.packageId ||
+                            artifact.id
+                        }}
+                    </h4>
+                    <p v-if="!artifact.available" class="error">
+                        安装包记录已不可用。
+                    </p>
+                    <template v-else>
+                        <dl>
+                            <dt>套件 ID</dt>
+                            <dd>{{ artifact.packageId }}</dd>
+                            <dt>套件版本</dt>
+                            <dd>{{ artifact.version }}</dd>
+                            <dt>架构</dt>
+                            <dd>{{ artifact.architecture }}</dd>
+                            <dt>最低 DSM 版本</dt>
+                            <dd>{{ artifact.minimumDsm || "未声明" }}</dd>
+                            <template v-if="artifact.maximumDsm"
+                                ><dt>最高 DSM 版本</dt>
+                                <dd>{{ artifact.maximumDsm }}</dd></template
+                            >
+                            <dt>SHA-256</dt>
+                            <dd>
+                                <code>{{ artifact.sha256 }}</code>
+                            </dd>
+                        </dl>
+                        <h5>流水线静态校验</h5>
+                        <ul v-if="artifact.staticChecks.length">
+                            <li
+                                v-for="(check, index) in artifact.staticChecks"
+                                :key="index"
+                            >
+                                {{ check.node || "校验套件" }} ·
+                                {{
+                                    check.targetDsm
+                                        ? "DSM " + check.targetDsm
+                                        : "默认兼容规则"
+                                }}
+                                ·
+                                {{
+                                    check.state === "SUCCEEDED"
+                                        ? "通过"
+                                        : "失败"
+                                }}
+                                · <PlatformDateTime :value="check.checkedAt" />
+                            </li>
+                        </ul>
+                        <p v-else>本次运行没有与此安装包关联的静态校验记录。</p>
+                        <h5>实机验证</h5>
+                        <ul v-if="artifact.runtimeChecks.length">
+                            <li
+                                v-for="(check, index) in artifact.runtimeChecks"
+                                :key="index"
+                            >
+                                DSM {{ check.firmware }} ·
+                                {{
+                                    physicalResults[check.result] ??
+                                    check.result
+                                }}
+                                · <PlatformDateTime :value="check.checkedAt" />
+                            </li>
+                        </ul>
+                        <p v-else>该安装包暂无实机验证记录。</p>
+                    </template>
+                </article>
+            </section>
             <template v-if="task.status === 'WAITING'">
                 <label
                     >审批意见 <input v-model.trim="note" maxlength="500"
@@ -109,6 +190,9 @@ onMounted(refresh);
                 · {{ task.reviewer }} ·
                 <PlatformDateTime :value="task.reviewedAt" />
             </p>
+            <p v-if="task.note" class="approval-note">
+                审批意见 {{ task.note }}
+            </p>
         </template>
     </section>
 </template>
@@ -130,6 +214,24 @@ dl {
 }
 dd {
     margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.approval-evidence,
+.approval-evidence article {
+    display: grid;
+    gap: 8px;
+}
+.approval-evidence article {
+    padding: 12px;
+    border-radius: 8px;
+    border: 1px solid #d4e5e5;
+    background: #f5faf9;
+}
+.approval-evidence :is(h3, h4, h5, ul) {
+    margin: 0;
+}
+.approval-note {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }

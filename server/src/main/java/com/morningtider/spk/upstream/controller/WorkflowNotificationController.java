@@ -3,6 +3,7 @@ package com.morningtider.spk.upstream.controller;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationConnectionDto;
+import com.morningtider.spk.upstream.dto.WorkflowNotificationResult;
 import com.morningtider.spk.upstream.service.WorkflowNotificationService;
 import jakarta.annotation.Resource;
 import java.util.List;
@@ -40,4 +41,14 @@ public class WorkflowNotificationController {
         @RequestBody WorkflowNotificationConnectionDto request) {
         return ResultUtils.success(notifications.save(id, request));
     }
+
+    /** 使用持久化凭证向本次所选的收件人发送测试消息。 */
+    @PostMapping("/{id}/test")
+    public Result<WorkflowNotificationResult> test(@PathVariable String id,
+        @RequestBody TestNotification request) {
+        return ResultUtils.success(notifications.test(id, request.recipient()));
+    }
+
+    /** 本次测试可以覆盖连接的默认收件人。 */
+    public record TestNotification(String recipient) {}
 }

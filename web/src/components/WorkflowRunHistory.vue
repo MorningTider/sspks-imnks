@@ -11,8 +11,6 @@ import { useAdminPage } from "../utils/adminPage";
 
 const props = defineProps<{
     projectId: string;
-    entry?: string;
-    scheduled?: boolean;
     labels: Record<WorkflowRun["state"], string>;
     deletable?: boolean;
     busy?: boolean;
@@ -24,7 +22,7 @@ const emit = defineEmits<{
 }>();
 const keyword = ref("");
 const state = ref("");
-const trigger = ref(props.scheduled ? "CRON" : "");
+const trigger = ref("");
 const {
     data,
     busy: loading,
@@ -41,7 +39,6 @@ const {
         keyword: keyword.value,
         state: state.value,
         trigger: trigger.value,
-        entry: props.entry ?? "",
     }),
 );
 let timer: ReturnType<typeof setInterval>;
@@ -76,7 +73,7 @@ watch(
                 </option>
             </select>
         </label>
-        <label v-if="!scheduled"
+        <label
             >触发方式
             <select v-model="trigger">
                 <option value="">全部方式</option>

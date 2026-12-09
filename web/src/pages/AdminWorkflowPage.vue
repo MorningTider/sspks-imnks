@@ -13,6 +13,7 @@ import { calendarLabel, defaultCalendar } from "../utils/workflowCalendar";
 import WorkflowDecisionFields from "../components/WorkflowDecisionFields.vue";
 import WorkflowGraph from "../components/WorkflowGraph.vue";
 import WorkflowRunHistory from "../components/WorkflowRunHistory.vue";
+import WorkflowScheduleHistory from "../components/WorkflowScheduleHistory.vue";
 import WorkflowRunMonitor from "../components/WorkflowRunMonitor.vue";
 import WorkflowBuildMonitor from "../components/WorkflowBuildMonitor.vue";
 import WorkflowFailureNotifications from "../components/WorkflowFailureNotifications.vue";
@@ -1940,11 +1941,15 @@ function openListHistory(project: BuildProject) {
 }
 
 async function trackListRun(run: WorkflowRunSummary) {
+    await trackHistoryRun(run.id);
+}
+
+async function trackHistoryRun(run: string) {
     const project = historyProject.value;
     if (!project) return;
     listHistoryOpen.value = false;
     if (projectId.value !== project.id) await openProject(project.id);
-    if (configuration.value) await openRelatedRun(run.id);
+    if (configuration.value) await openRelatedRun(run);
 }
 
 async function removeConfiguration(project: BuildProject) {
@@ -2323,11 +2328,16 @@ watch(projectId, (id, _, onCleanup) => {
         :title="(historyProject?.name ?? '') + ' · 执行记录'"
         wide
     >
-        <WorkflowRunHistory
-            v-if="listHistoryOpen && historyProject"
+        <WorkflowScheduleHistory
+            v-if="listHistoryOpen && historyProject && scheduleHistory"
             :project-id="historyProject.id"
-            :entry="scheduleHistory ? initialEntryId || '~default' : undefined"
-            :scheduled="scheduleHistory"
+            :entry="initialEntryId"
+            :labels="labels"
+            @track="trackHistoryRun"
+        />
+        <WorkflowRunHistory
+            v-else-if="listHistoryOpen && historyProject"
+            :project-id="historyProject.id"
             :labels="labels"
             @track="trackListRun"
         />

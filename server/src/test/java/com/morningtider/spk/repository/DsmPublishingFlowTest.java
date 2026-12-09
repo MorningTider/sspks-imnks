@@ -12,6 +12,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withResourceNotFound;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withTooManyRequests;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -75,6 +76,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationConnectionDto;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationDeliveryDto;
+import com.morningtider.spk.upstream.dto.WorkflowNotificationResult;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
@@ -214,6 +216,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private UpstreamWorkflowService workflowService;
+
+    @Resource
+    private WorkflowNotificationService workflowNotifications;
 
     @Resource
     private ExternalImportService externalImportService;
@@ -1444,6 +1449,9 @@ class DsmPublishingFlowTest {
                 """,
                 Integer.class,
                 run));
+        workflowNotifications.deliverNext();
+        assertEquals(WorkflowNotificationResult.Code.HOST_NOT_ALLOWED,
+            workflowNotifications.history(run).getFirst().diagnostic().code());
         String path =
             "/api/account/workflow-approvals/" + project + "/" + run + "/check";
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
@@ -1465,7 +1473,10 @@ class DsmPublishingFlowTest {
         mvc.perform(get(path).with(user("assigned-user").roles("USER")))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.status").value("REJECTED"))
-            .andExpect(jsonPath("$.data.reviewer").value("assigned-user"));
+            .andExpect(jsonPath("$.data.reviewer").value("assigned-user"))
+            .andExpect(jsonPath("$.data.note").value("不通过"));
+        assertNotNull(workflowService.readRun(project, run).timing().startedAt());
+        assertNotNull(workflowService.readRun(project, run).timing().approvalMs());
         mvc.perform(post(path)
                 .with(user("assigned-user").roles("USER"))
                 .cookie(token)
@@ -2061,14 +2072,26 @@ class DsmPublishingFlowTest {
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.errorCode").value("0030064"))
             .andExpect(jsonPath("$.msg").value("SMTP 主机未列入部署允许列表，请联系管理员在 SPK_WEBHOOK_ALLOWED_HOSTS 中登记"));
-        mvc.perform(authenticatedPost(path, session, token)
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(draft.formatted("smtp.fixture.example")))
+        MvcResult saved = mvc
+            .perform(authenticatedPost(path, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft.formatted("smtp.fixture.example")))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.channel").value("EMAIL"))
             .andExpect(jsonPath("$.data.address").value("smtp.fixture.example"))
             .andExpect(jsonPath("$.data.credentialConfigured").value(true))
-            .andExpect(jsonPath("$.data.secret").isEmpty());
+            .andExpect(jsonPath("$.data.secret").isEmpty())
+            .andReturn();
+        String id = JsonPath.read(saved.getResponse().getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(path + "/" + id + "/test", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"recipient":"invalid@@example.test"}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.code").value("INVALID_RECIPIENT"))
+            .andExpect(jsonPath("$.data.secret").doesNotExist());
         mvc.perform(authenticatedPost(path, session, token)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
@@ -7749,6 +7772,9 @@ class DsmPublishingFlowTest {
                     {"object":{"type":"commit","sha":"%s"}}
                     """.formatted("a".repeat(40)),
                     MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo("https://api.github.com/repos/example/calendar/git/ref/heads/main"))
+            .andRespond(withServerError());
         Object original = ReflectionTestUtils.getField(github, "client");
         ReflectionTestUtils.setField(github, "client", builder.build());
         try {
@@ -7773,6 +7799,27 @@ class DsmPublishingFlowTest {
             assertEquals(1, workflowService.recent(id).size());
             workflowService.dispatchCalendarSchedules(workflowService.configuration(id).calendar().nextCheckAt());
             assertEquals(1, workflowService.recent(id).size());
+            workflowService.dispatchCalendarSchedules(workflowService.configuration(id).calendar().nextCheckAt());
+            mvc.perform(get(path + "/schedule-history")
+                    .session(session)
+                    .param("pageSize", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(3))
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andExpect(jsonPath("$.data.items[0].outcome").value("FAILED"))
+                .andExpect(jsonPath("$.data.items[0].runId").isEmpty());
+            mvc.perform(get(path + "/schedule-history")
+                    .session(session)
+                    .param("outcome", "SKIPPED")
+                    .param("keyword", "main"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].outcome").value("SKIPPED"));
+            mvc.perform(get(path + "/schedule-history")
+                    .session(session)
+                    .param("outcome", "STARTED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].runId").value(workflowService.recent(id).getFirst().id()));
             upstream.verify();
         } finally {
             ReflectionTestUtils.setField(github, "client", original);
@@ -8364,6 +8411,12 @@ class DsmPublishingFlowTest {
                 }
 
                 @Override
+                public WorkflowNotificationResult test(String id,
+                    String recipient) {
+                    throw new UnsupportedOperationException();
+                }
+
+                @Override
                 public void validate(List<Notification> items) {}
 
                 @Override
@@ -8431,7 +8484,8 @@ class DsmPublishingFlowTest {
               {"id":"download","kind":"DOWNLOAD_SPK","value":".spk","after":["detect"]},
               {"id":"compat","kind":"VERIFY_SPK","value":"7.4-90080","after":["download"]},
               {"id":"identity","name":"确认包标识","kind":"CHECK_PACKAGE","value":"workflow-fixture","after":["download"]},
-              {"id":"review","kind":"APPROVAL","after":["store"]},
+              {"id":"review","kind":"APPROVAL","after":["store"],
+               "settings":{"approval":{"mode":"MANUAL","approver":"admin"}}},
               {"id":"publish","kind":"PUBLISH","after":["review"],"conditions":{"review":"TRUE"}},
               {"id":"reminder","kind":"NOTIFY","after":["review"],"conditions":{"review":"WAITING_APPROVAL"},
                "settings":{"notifications":[{"target":"test-connection","text":"{{url}}"}]}}]}
@@ -8537,8 +8591,19 @@ class DsmPublishingFlowTest {
                     projectId +
                     "&run=" +
                     runId +
-                    "&node=review#admin",
+                    "&node=review&approval=1#admin",
                 delivered.getFirst().get("url").asText());
+            mvc.perform(get("/api/account/workflow-approvals/" +
+                        projectId +
+                        "/" +
+                        runId +
+                        "/review").session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.artifacts[0].id").value(artifactId))
+                .andExpect(jsonPath("$.data.artifacts[0].packageId").value("workflow-fixture"))
+                .andExpect(jsonPath("$.data.artifacts[0].sha256").value(digest.substring("sha256:".length())))
+                .andExpect(jsonPath("$.data.artifacts[0].staticChecks[0].targetDsm").value("7.4-90080"))
+                .andExpect(jsonPath("$.data.artifacts[0].staticChecks[0].state").value("SUCCEEDED"));
             mvc.perform(delete(route)
                     .session(session)
                     .cookie(token)

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import PlatformDateTime from "./PlatformDateTime.vue";
+import { formatElapsedTime } from "../utils/dateTime";
 import type { WorkflowRun, WorkflowRunSummary } from "../api/upstreamWorkflow";
 
 defineProps<{
@@ -23,7 +24,7 @@ const triggers = { CRON: "调度", MANUAL: "手动", WEBHOOK: "Webhook" };
                     <th scope="col">运行入口 / 版本</th>
                     <th scope="col">开始时间</th>
                     <th scope="col">完成时间</th>
-                    <th scope="col">耗时</th>
+                    <th scope="col">执行耗时</th>
                     <th scope="col">状态</th>
                     <th scope="col">操作</th>
                 </tr>
@@ -43,22 +44,15 @@ const triggers = { CRON: "调度", MANUAL: "手动", WEBHOOK: "Webhook" };
                         >
                     </th>
                     <td class="run-time">
-                        <PlatformDateTime :value="run.createdAt" />
+                        <PlatformDateTime :value="run.timing?.startedAt" />
                     </td>
                     <td class="run-time">
-                        <PlatformDateTime :value="run.completedAt" />
+                        <PlatformDateTime
+                            :value="run.timing?.completedAt ?? run.completedAt"
+                        />
                     </td>
                     <td>
-                        {{
-                            run.completedAt
-                                ? Math.floor(
-                                      Math.max(
-                                          0,
-                                          run.completedAt - run.createdAt,
-                                      ) / 1000,
-                                  ) + " 秒"
-                                : "—"
-                        }}
+                        {{ formatElapsedTime(run.timing?.executionMs) }}
                     </td>
                     <td>
                         {{ labels[run.state] }}

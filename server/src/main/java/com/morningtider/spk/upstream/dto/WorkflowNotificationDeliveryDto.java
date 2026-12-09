@@ -8,4 +8,5 @@ public record WorkflowNotificationDeliveryDto(String id,
     String connection,
     String state,
     int attempts,
-    Long updatedAt) {}
+    Long updatedAt,
+    WorkflowNotificationResult diagnostic) {}

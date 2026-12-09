@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.entity;
 
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -25,4 +26,22 @@ public class UpstreamWorkflowRunDo {
     private String message;
     private long createdAt;
     private long availableAt;
+
+    @TableField(exist = false)
+    private Long startedAt;
+
+    @TableField(exist = false)
+    private Long completedAt;
+
+    @TableField(exist = false)
+    private Long activeSince;
+
+    @TableField(exist = false)
+    private Long activeMs;
+
+    @TableField(exist = false)
+    private Long approvalSince;
+
+    @TableField(exist = false)
+    private Long approvalMs;
 }

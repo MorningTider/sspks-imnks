@@ -13,6 +13,7 @@ import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper.ScheduleRow;
 import com.morningtider.spk.upstream.scheduling.UpstreamCheckScheduler;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
+import com.morningtider.spk.upstream.service.impl.UpstreamWorkflowServiceImpl;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -110,6 +111,14 @@ class UpstreamCheckSchedulerTest {
         };
         UpstreamCheckScheduler scheduler = new UpstreamCheckScheduler();
         ReflectionTestUtils.setField(scheduler, "projects", projects);
+        ReflectionTestUtils.setField(scheduler,
+            "workflows",
+            new UpstreamWorkflowServiceImpl() {
+                @Override
+                public boolean checkPlatformSchedule(String id, long now) {
+                    return false;
+                }
+            });
 
         ReflectionTestUtils.setField(scheduler,
             "upstreamScheduleService",

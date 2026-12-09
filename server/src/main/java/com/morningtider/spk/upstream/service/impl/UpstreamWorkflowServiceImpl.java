@@ -12,7 +12,11 @@ import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
+import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
+import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.service.SpkRuntimeCheckService;
 import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.auth.entity.AdminAccountDo;
@@ -56,7 +60,10 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto.Frequency;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Approval;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalArtifact;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalRuntimeCheck;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalStaticCheck;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalTask;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Checks;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
@@ -71,6 +78,8 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Outcome;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ResourcePreview;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Run;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunSummary;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunTiming;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScheduleCheck;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Settings;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ValueBinding;
@@ -78,6 +87,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ValueInput;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Variant;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowEntryDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowEntryDto.Mode;
+import com.morningtider.spk.upstream.dto.WorkflowNotificationResult.Code;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowDo;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowEntryDo;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo;
@@ -87,6 +97,7 @@ import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowEntryMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleCheckMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleMapper;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
@@ -186,6 +197,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
     private UpstreamWorkflowRunMapper runs;
 
     @Resource
+    private UpstreamWorkflowScheduleCheckMapper scheduleChecks;
+
+    @Resource
     private UpstreamProjectService projects;
 
     @Resource
@@ -211,6 +225,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
 
     @Resource
     private PackageStore packages;
+
+    @Resource
+    private SpkRuntimeCheckService runtimeChecks;
 
     @Resource
     private ObjectMapper mapper;
@@ -1048,11 +1065,29 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
     }
 
     @Override
+    public boolean checkPlatformSchedule(String projectId, long scheduledAt) {
+        UpstreamWorkflowDo workflow = workflows.selectById(projectId);
+        if (workflow == null || !workflow.isScheduled()) return false;
+        String id = scheduleCheckId(projectId, null, scheduledAt);
+        if (beginScheduleCheck(id, projectId, null, scheduledAt)) {
+            checkSchedule(id, projectId, null, scheduledAt, false);
+        }
+        return true;
+    }
+
+    @Override
     @Transactional
     public void dispatchWorkspaceSchedules(long now) {
-        for (String id : workflows.dueWorkspaceSchedules(now)) {
-            if (workflows.claimWorkspaceSchedule(id, now) == 1) {
-                enqueueWorkspaceSchedule(id, now);
+        for (String projectId : workflows.dueWorkspaceSchedules(now)) {
+            if (workflows.claimWorkspaceSchedule(projectId, now) == 1) {
+                String id = scheduleCheckId(projectId, null, now);
+                if (beginScheduleCheck(id, projectId, null, now)) {
+                    finishScheduleCheck(id,
+                        projectId,
+                        null,
+                        now,
+                        workspaceCheck(now));
+                }
             }
         }
     }
@@ -1060,33 +1095,25 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
     @Override
     public void dispatchCalendarSchedules(long now) {
         dispatchEntries(now);
-        List<UpstreamWorkflowScheduleDo> due = calendars.due(now);
-        if (due.isEmpty()) {
-            return;
-        }
-        Map<String, String> sources = new LinkedHashMap<>();
-        for (UpstreamProjectDto project : projects.list()) {
-            sources.put(project.id(), project.source());
-        }
-        for (UpstreamWorkflowScheduleDo schedule : due) {
-            String id = schedule.getProjectId();
+        for (UpstreamWorkflowScheduleDo schedule : calendars.due(now)) {
+            String projectId = schedule.getProjectId();
+            long scheduledAt = schedule.getNextCheckAt();
+            String id = scheduleCheckId(projectId, null, scheduledAt);
             try {
                 long next = UpstreamWorkflowCalendar.next(calendarRule(schedule),
                     now);
-                if (UpstreamCandidateDto.WORKSPACE.equals(sources.get(id))) {
-                    transactions.executeWithoutResult(status -> {
-                        if (calendars.advance(schedule, next) == 1) {
-                            enqueueWorkspaceSchedule(id,
-                                schedule.getNextCheckAt());
-                        }
-                    });
-                } else if (sources.containsKey(id) &&
-                    calendars.advance(schedule, next) == 1) {
-                    enqueueScheduled(id, projects.check(id));
+                boolean workspace = UpstreamCandidateDto.WORKSPACE.equals(project(projectId).source());
+                if (Boolean.TRUE.equals(transactions.execute(status ->
+                                calendars.advance(schedule, next) == 1 &&
+                                beginScheduleCheck(id,
+                                    projectId,
+                                    null,
+                                    scheduledAt)))) {
+                    checkSchedule(id, projectId, null, scheduledAt, workspace);
                 }
             } catch (RuntimeException failure) {
                 log.warn("项目 {} 日历调度失败（{}）",
-                    id,
+                    projectId,
                     failure.getClass().getSimpleName());
             }
         }
@@ -1094,54 +1121,159 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
 
     private void dispatchEntries(long now) {
         for (UpstreamWorkflowEntryDo row : entries.due(now)) {
+            String projectId = row.getProjectId();
             try {
                 UpstreamWorkflowEntryDto entry = entryView(row);
                 long next = UpstreamWorkflowCalendar.next(entry.calendar(),
                     now);
-                String id = row.getProjectId();
-                if (UpstreamCandidateDto.WORKSPACE.equals(project(id).source())) {
-                    transactions.executeWithoutResult(status -> {
-                        if (entries.advance(row, next, now) != 1) return;
-                        UpstreamWorkflowDo workflow = workflows.selectById(id);
-                        UpstreamCheckDto check = new UpstreamCheckDto(UpstreamCandidateDto.workspace(),
-                            "UNCHANGED",
-                            Instant.ofEpochMilli(now).toString(),
-                            "",
-                            null);
-                        enqueue(workflow,
-                            check,
-                            runId(id,
-                                "cron:" + entry.id() + ":" + row.getNextAt()),
-                            entry,
-                            "CRON");
-                    });
-                } else if (entries.advance(row, next, now) == 1) {
-                    UpstreamWorkflowDo workflow = workflows.selectById(id);
-                    UpstreamCheckDto check = projects.check(id);
-                    if (check.candidate().commitSha() == null) continue;
-                    String execution = entry.newVersionOnly()
-                        ? null
-                        : runId(id,
-                              "cron:" + entry.id() + ":" + row.getNextAt());
-                    enqueue(workflow, check, execution, entry, "CRON");
+                long scheduledAt = row.getNextAt();
+                String id = scheduleCheckId(projectId, entry, scheduledAt);
+                boolean workspace = UpstreamCandidateDto.WORKSPACE.equals(project(projectId).source());
+                if (Boolean.TRUE.equals(transactions.execute(status ->
+                                entries.advance(row, next, now) == 1 &&
+                                beginScheduleCheck(id,
+                                    projectId,
+                                    entry,
+                                    scheduledAt)))) {
+                    checkSchedule(id, projectId, entry, scheduledAt, workspace);
                 }
             } catch (RuntimeException failure) {
                 log.warn("项目 {} 触发节点 {} 调度失败（{}）",
-                    row.getProjectId(),
+                    projectId,
                     row.getId(),
                     failure.getClass().getSimpleName());
             }
         }
     }
 
-    private void enqueueWorkspaceSchedule(String id, long time) {
-        UpstreamWorkflowDo workflow = workflows.selectById(id);
-        UpstreamCheckDto check = new UpstreamCheckDto(UpstreamCandidateDto.workspace(),
+    private UpstreamCheckDto workspaceCheck(long time) {
+        return new UpstreamCheckDto(UpstreamCandidateDto.workspace(),
             "UNCHANGED",
             Instant.ofEpochMilli(time).toString(),
             "",
             null);
-        enqueue(workflow, check, runId(id, "schedule:" + time), null, "CRON");
+    }
+
+    private String scheduleCheckId(String projectId,
+        UpstreamWorkflowEntryDto entry,
+        long scheduledAt) {
+        return runId(projectId,
+            "schedule-check:" +
+                (entry == null ? "" : entry.id()) +
+                ":" +
+                scheduledAt);
+    }
+
+    private boolean beginScheduleCheck(String id,
+        String projectId,
+        UpstreamWorkflowEntryDto entry,
+        long scheduledAt) {
+        return (scheduleChecks.begin(id,
+                projectId,
+                entry == null ? "" : entry.id(),
+                entry == null ? null : entry.name(),
+                scheduledAt,
+                System.currentTimeMillis()) == 1);
+    }
+
+    private void checkSchedule(String id,
+        String projectId,
+        UpstreamWorkflowEntryDto entry,
+        long scheduledAt,
+        boolean workspace) {
+        try {
+            UpstreamCheckDto check = workspace
+                ? workspaceCheck(scheduledAt)
+                : projects.check(projectId);
+            transactions.executeWithoutResult(status ->
+                finishScheduleCheck(id, projectId, entry, scheduledAt, check));
+        } catch (RuntimeException failure) {
+            String detail = "上游检查或提交运行失败，请查看平台日志。";
+            if (failure instanceof ServiceException expected) {
+                detail = expected.getMessage();
+            }
+            scheduleChecks.finish(id, "FAILED", detail, null, null);
+            throw failure;
+        }
+    }
+
+    private void finishScheduleCheck(String id,
+        String projectId,
+        UpstreamWorkflowEntryDto entry,
+        long scheduledAt,
+        UpstreamCheckDto check) {
+        UpstreamWorkflowDo workflow = workflows.selectById(projectId);
+        String ref = check.candidate().ref();
+        if (workflow == null || (entry == null && !workflow.isScheduled())) {
+            scheduleChecks.finish(id,
+                "SKIPPED",
+                "触发检查期间流水线已停用。",
+                ref,
+                null);
+            return;
+        }
+        if (entry != null) {
+            UpstreamWorkflowEntryDo current = entries.read(projectId,
+                entry.id());
+            if (current == null || !entryView(current).enabled()) {
+                scheduleChecks.finish(id,
+                    "SKIPPED",
+                    "触发检查期间该入口已停用或移除。",
+                    ref,
+                    null);
+                return;
+            }
+        }
+        if (check.candidate().commitSha() == null) {
+            scheduleChecks.finish(id,
+                "SKIPPED",
+                "没有找到可构建的上游版本。",
+                ref,
+                null);
+            return;
+        }
+        String execution =
+            entry != null
+                ? entry.newVersionOnly() &&
+                  !UpstreamCandidateDto.WORKSPACE.equals(check.candidate().source())
+                    ? null
+                    : runId(projectId, "cron:" + entry.id() + ":" + scheduledAt)
+                : UpstreamCandidateDto.WORKSPACE.equals(check.candidate().source())
+                  ? runId(projectId, "schedule:" + scheduledAt)
+                  : null;
+        EnqueuedRun queued = enqueueRun(workflow,
+            check,
+            execution,
+            entry,
+            "CRON");
+        scheduleChecks.finish(id,
+            queued.created() ? "STARTED" : "SKIPPED",
+            queued.created() ? "已加入运行队列。" : "该版本已存在运行记录。",
+            ref,
+            queued.run().getId());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ListPage<ScheduleCheck> scheduleHistory(String projectId,
+        String entry,
+        String keyword,
+        String outcome,
+        int page,
+        int pageSize) {
+        long cutoff =
+            System.currentTimeMillis() - Duration.ofMinutes(10).toMillis();
+        return ListPage.read(page,
+            pageSize,
+            scheduleChecks.count(projectId, entry, keyword, outcome, cutoff),
+            (offset, limit) ->
+                scheduleChecks.page(projectId,
+                    entry,
+                    keyword,
+                    outcome,
+                    cutoff,
+                    offset,
+                    limit));
     }
 
     @Override
@@ -1250,9 +1382,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
     private RunSummary summary(UpstreamWorkflowRunDo run) {
         SourceSnapshot snapshot = source(run);
         EntrySnapshot entry = snapshot.entry();
-        Long completedAt = List.of("SUCCEEDED", "FAILED").contains(run.getState())
-            ? run.getAvailableAt()
-            : null;
+        RunTiming timing = timing(run);
         return new RunSummary(run.getId(),
             run.getRevision(),
             snapshot.candidate().ref(),
@@ -1261,9 +1391,39 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             run.getBuildId(),
             run.getMessage(),
             run.getCreatedAt(),
-            completedAt,
+            timing.completedAt(),
             entry == null ? null : entry.name(),
-            entry == null ? null : entry.trigger());
+            entry == null ? null : entry.trigger(),
+            timing);
+    }
+
+    private RunTiming timing(UpstreamWorkflowRunDo run) {
+        Long finished = List.of("SUCCEEDED", "FAILED").contains(run.getState())
+            ? Objects.requireNonNullElse(run.getCompletedAt(),
+                  run.getAvailableAt())
+            : null;
+        Long started = run.getStartedAt();
+        if (started == null) return new RunTiming(null,
+            finished,
+            null,
+            null,
+            null);
+        long now = System.currentTimeMillis();
+        long approval =
+            run.getApprovalMs() +
+            (run.getApprovalSince() == null
+                ? 0
+                : Math.max(0, now - run.getApprovalSince()));
+        long active =
+            run.getActiveMs() +
+            (run.getActiveSince() == null
+                ? 0
+                : Math.max(0, now - run.getActiveSince()));
+        return new RunTiming(started,
+            finished,
+            Math.max(0, started - run.getCreatedAt()),
+            Math.max(0, active - approval),
+            approval);
     }
 
     @Override
@@ -1435,20 +1595,24 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RUN_NOT_FOUND);
         }
         List<Binding> graph = UpstreamWorkflowGraph.resolve(readSteps(run.getStepsJson()));
-        Approval approval = approvalConfiguration(graph, nodeId);
-        if (approval == null || !actor.equals(approval.approver())) {
-            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_FORBIDDEN);
-        }
-        Slot slot = nodes(run, graph).get(nodeId);
+        Approval approval = requireAssignedApproval(graph, nodeId, actor);
+        Map<String, Slot> results = nodes(run, graph);
+        Slot slot = results.get(nodeId);
         if (slot.decision() == null && !"WAITING".equals(slot.state())) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_STATE);
         }
-        Step step = graph
+        Binding approvalNode = graph
             .stream()
-            .map(Binding::step)
-            .filter(item -> item.id().equals(nodeId))
+            .filter(item -> item.step().id().equals(nodeId))
             .findFirst()
             .orElseThrow();
+        Set<String> reached = reachedPredecessors(nodeId, graph, results);
+        List<ApprovalArtifact> artifacts = artifactIds(slot)
+            .stream()
+            .map(id ->
+                approvalArtifact(id, approvalNode, graph, results, reached))
+            .toList();
+        Step step = approvalNode.step();
         return new ApprovalTask(project(projectId).name(),
             step.name(),
             candidate(run).ref(),
@@ -1462,7 +1626,98 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             outputs(slot)
                 .getOrDefault("reviewer", TextNode.valueOf(""))
                 .asText(),
-            slot.completedAt());
+            slot.completedAt(),
+            outputs(slot).getOrDefault("note", TextNode.valueOf("")).asText(),
+            artifacts);
+    }
+
+    private Set<String> reachedPredecessors(String id,
+        List<Binding> graph,
+        Map<String, Slot> results) {
+        Set<String> reached = new HashSet<>();
+        reached.add(id);
+        for (Binding binding : graph.reversed()) {
+            String key = binding.step().id();
+            if (!reached.contains(key)) continue;
+            Slot result = results.get(key);
+            reached.addAll(result.incoming() == null
+                    ? binding.step().after()
+                    : result.incoming());
+        }
+        return reached;
+    }
+
+    private ApprovalArtifact approvalArtifact(String id,
+        Binding approval,
+        List<Binding> graph,
+        Map<String, Slot> results,
+        Set<String> reached) {
+        try {
+            SpkArtifactDto artifact = packages.find(id, false);
+            SpkCompatibilityDto compatibility = packages.compatibility(id);
+            List<ApprovalStaticCheck> staticChecks = new ArrayList<>();
+            for (Binding candidate : graph) {
+                Step step = candidate.step();
+                Slot result = results.get(step.id());
+                if (!reached.contains(step.id()) ||
+                    result.completedAt() == null ||
+                    "SKIPPED".equals(result.state())) continue;
+                boolean sameArtifact = id.equals(result.artifactId());
+                boolean sameSource =
+                    result.artifactId() == null &&
+                    approval.source() != null &&
+                    approval.source().equals(candidate.source());
+                if (step.kind() == Kind.VERIFY_SPK &&
+                    (sameArtifact || sameSource)) {
+                    staticChecks.add(new ApprovalStaticCheck(step.name(),
+                            step.value(),
+                            result.state(),
+                            result.completedAt()));
+                } else if (step.loopVerification() != null &&
+                    result.succeeded() &&
+                    artifactIds(result).contains(id)) {
+                    Step verifier = step.loopVerification();
+                    staticChecks.add(new ApprovalStaticCheck(verifier.name(),
+                            verifier.value(),
+                            "SUCCEEDED",
+                            result.completedAt()));
+                }
+            }
+            List<ApprovalRuntimeCheck> physical = runtimeChecks
+                .list(id)
+                .stream()
+                .filter(check ->
+                    artifact.getSha256().equalsIgnoreCase(check.sha256()))
+                .map(check ->
+                    new ApprovalRuntimeCheck(check.firmware(),
+                        check.result(),
+                        check.checkedAt()))
+                .toList();
+            return new ApprovalArtifact(id,
+                artifact.getPackageId(),
+                artifact.getDisplayName(),
+                artifact.getVersion(),
+                artifact.getArch(),
+                compatibility.minimumDsm(),
+                compatibility.maximumDsm(),
+                artifact.getSha256(),
+                true,
+                staticChecks,
+                physical);
+        } catch (ArtifactException missing) {
+            if (!ArtifactErrorCode.SPK_NOT_FOUND.getCode().equals(missing.getErrorCode())) throw missing;
+            return new ApprovalArtifact(id,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                false,
+                List.of(),
+                List.of());
+        }
     }
 
     @Override
@@ -1472,11 +1727,37 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         String nodeId,
         String actor,
         ApprovalDecision decision) {
-        approvalTask(projectId, runId, nodeId, actor);
+        UpstreamWorkflowRunDo run = runs.selectById(runId);
+        if (run == null || !projectId.equals(run.getProjectId())) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RUN_NOT_FOUND);
+        }
+        requireAssignedApproval(UpstreamWorkflowGraph.resolve(readSteps(run.getStepsJson())),
+            nodeId,
+            actor);
         decide(projectId, runId, nodeId, actor, decision);
     }
 
+    private Approval requireAssignedApproval(List<Binding> graph,
+        String nodeId,
+        String actor) {
+        Approval approval = approvalConfiguration(graph, nodeId);
+        if (approval == null || !actor.equals(approval.approver())) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_FORBIDDEN);
+        }
+        return approval;
+    }
+
     private UpstreamWorkflowRunDo enqueue(UpstreamWorkflowDo workflow,
+        UpstreamCheckDto checked,
+        String executionId,
+        UpstreamWorkflowEntryDto entry,
+        String trigger) {
+        return enqueueRun(workflow, checked, executionId, entry, trigger).run();
+    }
+
+    private record EnqueuedRun(UpstreamWorkflowRunDo run, boolean created) {}
+
+    private EnqueuedRun enqueueRun(UpstreamWorkflowDo workflow,
         UpstreamCheckDto checked,
         String executionId,
         UpstreamWorkflowEntryDto entry,
@@ -1524,8 +1805,8 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         long now = System.currentTimeMillis();
         run.setCreatedAt(now);
         run.setAvailableAt(now);
-        runs.enqueue(run);
-        return runs.selectById(id);
+        int inserted = runs.enqueue(run);
+        return new EnqueuedRun(runs.selectById(id), inserted == 1);
     }
 
     @Override
@@ -1533,7 +1814,15 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         long now = System.currentTimeMillis();
         UpstreamWorkflowRunDo run = runs.next(now);
         long until = now + Duration.ofMinutes(20).toMillis();
-        if (run == null || runs.claim(run.getId(), now, until) != 1) {
+        if (run == null ||
+            !Boolean.TRUE.equals(transactions.execute(status -> {
+                    if (runs.claim(run.getId(), now, until) != 1) return false;
+                    boolean first =
+                        "QUEUED".equals(run.getState()) &&
+                        runs.runtime(run.getId()) == null;
+                    runs.startTiming(run.getId(), now, first);
+                    return true;
+                }))) {
             return;
         }
         List<Binding> graph = UpstreamWorkflowGraph.resolve(readSteps(run.getStepsJson()));
@@ -1883,6 +2172,16 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RETRY_STATE);
         }
         runs.saveRuntime(run.getId(), write(nodes));
+        boolean finished = "FAILED".equals(state) || "SUCCEEDED".equals(state);
+        boolean awaitingApproval =
+            !finished &&
+            graph
+                .stream()
+                .anyMatch(binding ->
+                        (binding.step().kind() == Kind.APPROVAL ||
+                            binding.step().kind() == Kind.GATE) &&
+                        "WAITING".equals(nodes.get(binding.step().id()).state()));
+        runs.updateTiming(run.getId(), now, awaitingApproval, finished);
         if ("FAILED".equals(state) && active != null) {
             SourceSnapshot snapshot = source(run);
             List<Notification> configured = snapshot.failureNotifications();
@@ -2863,27 +3162,29 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 .orElse(null),
             approver);
         if (approval != null) event.put("state", state);
-        boolean accepted = true;
+        Code firstFailure = null;
         List<Notification> items = step.settings().notifications();
         for (int index = 0; index < items.size(); index++) {
             Notification item = items.get(index);
             String resultKey = Integer.toString(index);
             if (deliveries.path(resultKey).asBoolean(false)) continue;
-            boolean sent;
+            Code result;
             try {
-                sent = notifications.send(item,
+                result = notifications.sendWithResult(item,
                     event,
                     runId(run.getId(), step.id() + "/" + index));
             } catch (RuntimeException failure) {
-                sent = false;
+                result = Code.DELIVERY_FAILED;
             }
+            boolean sent = result == Code.ACCEPTED;
             deliveries.put(resultKey, sent);
-            accepted &= sent;
+            if (!sent && firstFailure == null) firstFailure = result;
         }
+        boolean accepted = firstFailure == null;
         return slot.invocation(accepted ? "SUCCEEDED" : "FAILED",
             accepted
                 ? "通知渠道已受理消息。"
-                : "部分通知未受理，可重试未成功的渠道。",
+                : "通知发送失败。" + firstFailure.getMessage(),
             List.of(),
             Map.of("status",
                 IntNode.valueOf(accepted ? 200 : 502),
@@ -3591,7 +3892,8 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 })
                 .toList(),
             source(run).entry() == null ? null : source(run).entry().name(),
-            source(run).parentRunId());
+            source(run).parentRunId(),
+            timing(Objects.requireNonNullElse(runs.withTiming(run.getId()), run)));
     }
 
     private record EntrySnapshot(String name,

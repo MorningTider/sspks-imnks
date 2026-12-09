@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
-import { splitTimedLog } from "../utils/dateTime";
+import { formatElapsedTime, splitTimedLog } from "../utils/dateTime";
 import type { WorkflowRun } from "../api/upstreamWorkflow";
 
 const props = defineProps<{
@@ -60,7 +60,18 @@ const counts = computed(() => {
             <span
                 >本次运行 <strong>{{ states[run.state] }}</strong></span
             >
-            <span>开始 <PlatformDateTime :value="run.createdAt" /></span>
+            <span>入队 <PlatformDateTime :value="run.createdAt" /></span>
+            <span
+                >开始 <PlatformDateTime :value="run.timing?.startedAt"
+            /></span>
+            <span
+                >完成 <PlatformDateTime :value="run.timing?.completedAt"
+            /></span>
+            <span>排队 {{ formatElapsedTime(run.timing?.queueMs) }}</span>
+            <span>执行 {{ formatElapsedTime(run.timing?.executionMs) }}</span>
+            <span
+                >等待审批 {{ formatElapsedTime(run.timing?.approvalMs) }}</span
+            >
             <span
                 >{{ run.entryName || "默认入口" }} · {{ run.ref || "—" }}</span
             >

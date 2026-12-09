@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from "vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import {
     listWorkflowNotificationConnections,
+    testWorkflowNotificationConnection,
+    type WorkflowNotificationResult,
     saveWorkflowNotificationConnection,
     type WorkflowNotificationChannel,
     type WorkflowNotificationConnection,
@@ -18,6 +20,41 @@ const busy = ref(false);
 const error = ref("");
 const formError = ref("");
 const editing = ref("");
+const testDialog = ref(false);
+const testing = ref(false);
+const selectedTest = ref<WorkflowNotificationConnection>();
+const testRecipient = ref("");
+const testResult = ref<WorkflowNotificationResult>();
+const testError = ref("");
+
+function openTest(connection: WorkflowNotificationConnection) {
+    selectedTest.value = connection;
+    testRecipient.value = connection.recipient ?? "";
+    testResult.value = undefined;
+    testError.value = "";
+    testDialog.value = true;
+}
+
+async function sendTest() {
+    if (!selectedTest.value || testing.value) return;
+    testing.value = true;
+    testResult.value = undefined;
+    testError.value = "";
+    try {
+        const result = await testWorkflowNotificationConnection(
+            selectedTest.value.id,
+            testRecipient.value.trim(),
+        );
+        if (!result) throw new Error("无法读取测试结果。");
+        testResult.value = result;
+    } catch (failure) {
+        testError.value =
+            failure instanceof Error ? failure.message : "测试通知发送失败。";
+    } finally {
+        testing.value = false;
+    }
+}
+
 const draft = ref({
     name: "",
     channel: "WEBHOOK" as WorkflowNotificationChannel,
@@ -154,6 +191,13 @@ async function save() {
                             >
                                 编辑
                             </button>
+                            <button
+                                type="button"
+                                class="secondary"
+                                @click="openTest(item)"
+                            >
+                                发送测试
+                            </button>
                         </td>
                     </tr>
                 </tbody>
@@ -250,6 +294,38 @@ async function save() {
             </label>
             <p v-if="formError" role="alert" class="error">{{ formError }}</p>
             <button type="submit" :disabled="busy">保存连接</button>
+        </form>
+    </AdminFormDialog>
+    <AdminFormDialog v-model="testDialog" title="发送测试通知" :busy="testing">
+        <form
+            v-if="selectedTest"
+            class="notification-config"
+            @submit.prevent="sendTest"
+        >
+            <p>
+                {{ selectedTest.name }} ·
+                {{ notificationLabels[selectedTest.channel] }}
+            </p>
+            <label v-if="recipientLabels[selectedTest.channel]"
+                >{{ recipientLabels[selectedTest.channel] }}
+                <input
+                    v-model.trim="testRecipient"
+                    maxlength="200"
+                    required
+                    :disabled="testing"
+                />
+            </label>
+            <p v-if="testError" role="alert" class="error">{{ testError }}</p>
+            <p
+                v-if="testResult"
+                :class="{ error: testResult.code !== 'ACCEPTED' }"
+                role="status"
+            >
+                {{ testResult.message }}
+            </p>
+            <button type="submit" :disabled="testing">
+                {{ testing ? "正在发送…" : "发送测试通知" }}
+            </button>
         </form>
     </AdminFormDialog>
 </template>

@@ -32,11 +32,14 @@ public interface WorkflowNotificationDeliveryMapper {
         @Param("until") long until);
 
     /** 记录投递结果或下一次重试。 */
-    void finish(@Param("id") String id,
+    int finish(@Param("id") String id,
         @Param("until") long until,
         @Param("state") String state,
         @Param("available") long available,
         @Param("now") long now);
+
+    /** 保存最近一次尝试的诊断分类。 */
+    void saveDiagnostic(@Param("id") String id, @Param("code") String code);
 
     /** 结束达到重试上限后租约过期的投递。 */
     void expire(@Param("now") long now);

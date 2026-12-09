@@ -57,6 +57,20 @@ public interface UpstreamWorkflowRunMapper
         @Param("now") long now,
         @Param("until") long until);
 
+    /** 读取运行状态和已记录的计时。 */
+    UpstreamWorkflowRunDo withTiming(@Param("id") String id);
+
+    /** 记录第一次领取并开始或继续当前执行期间。 */
+    void startTiming(@Param("id") String id,
+        @Param("now") long now,
+        @Param("first") boolean first);
+
+    /** 更新审批等待区间，并在完成时封存本段计时。 */
+    void updateTiming(@Param("id") String id,
+        @Param("now") long now,
+        @Param("approval") boolean approval,
+        @Param("finished") boolean finished);
+
     /** 读取单次运行持久化的节点进度。 */
     String runtime(@Param("id") String id);
 

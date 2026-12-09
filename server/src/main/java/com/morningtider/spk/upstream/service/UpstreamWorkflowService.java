@@ -8,6 +8,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalTask;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Run;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunSummary;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScheduleCheck;
 import java.util.List;
 
 /**
@@ -91,6 +92,17 @@ public interface UpstreamWorkflowService {
         String state,
         String trigger,
         String entry,
+        int page,
+        int pageSize);
+
+    /** 记录平台轮询对已启用流水线的定时检查。 */
+    boolean checkPlatformSchedule(String projectId, long scheduledAt);
+
+    /** 按数据库条件读取所选入口的历次调度检查。 */
+    ListPage<ScheduleCheck> scheduleHistory(String projectId,
+        String entry,
+        String keyword,
+        String outcome,
         int page,
         int pageSize);
 

@@ -325,11 +325,11 @@ BindReadOnlyPaths=/run/user/1234
 
 在工作台的「通知配置」保存可复用的连接和默认收件人。可选通用 Webhook、SMTP 邮件、企业微信应用、企业微信群机器人、飞书自定义机器人、Synology Chat、Telegram、IYUU 和 WxPusher。节点内选择已有连接并编辑模板，使用「插入系统字段」来插入流水线名称、节点、执行摘要、状态或处理链接。
 
-通用 Webhook 和 Synology Chat 使用 HTTPS。通用 Webhook、Synology Chat 和 SMTP 的自定义目的主机需要在部署变量 `SPK_WEBHOOK_ALLOWED_HOSTS` 中登记。SMTP 支持 587（STARTTLS）和 465（TLS），使用发件人邮箱登录。连接凭证使用 `SPK_WEBHOOK_MASTER_KEY` 加密保存。第三方消息格式见各服务文档。 [飞书自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot) · [Synology Chat](https://kb.synology.com/en-au/DSM/help/Chat/chat_integration?version=6) · [Telegram Bot API](https://core.telegram.org/bots/api#sendmessage) · [IYUU](https://iyuu.cn/article/3)
+通用 Webhook 和 Synology Chat 使用 HTTPS。通用 Webhook、Synology Chat 和 SMTP 的自定义目的主机需要在部署变量 `SPK_WEBHOOK_ALLOWED_HOSTS` 中登记。SMTP 支持 587（STARTTLS）和 465（TLS），使用发件人邮箱登录。连接凭证使用 `SPK_WEBHOOK_MASTER_KEY` 加密保存。连接保存后可点「发送测试」，使用默认收件人或填写本次测试的收件人。测试和运行记录会显示渠道是否受理，以及允许列表、连接、TLS、认证等可识别的失败原因。第三方消息格式见各服务文档。 [飞书自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot) · [Synology Chat](https://kb.synology.com/en-au/DSM/help/Chat/chat_integration?version=6) · [Telegram Bot API](https://core.telegram.org/bots/api#sendmessage) · [IYUU](https://iyuu.cn/article/3)
 
-在「流水线编排 → 更多操作 → 失败通知设置」选择新运行最终失败时的通知目标。审批节点可以填写已注册的平台用户名并配置「待审批时自动通知」。收件人打开处理链接后登录，由指定账号提交批准或拒绝，流程跟踪会记录提交时间、账号和意见。待审批和失败通知在流程状态写入后异步投递，渠道未受理时最多尝试三次。投递状态可在「流程跟踪 → 自动通知记录」查看。
+在「流水线编排 → 更多操作 → 失败通知设置」选择新运行最终失败时的通知目标。审批节点可以填写已注册的平台用户名并配置「待审批时自动通知」。收件人打开处理链接后登录，可查看本次审批的套件版本、SHA-256、DSM 兼容性和匹配该摘要的实机验证结果，再由指定账号提交批准或拒绝。流程跟踪会记录提交时间、账号和意见。待审批和失败通知在流程状态写入后异步投递，渠道未受理时最多尝试三次。投递状态可在「流程跟踪 → 自动通知记录」查看。
 
-在「调度任务 → 执行记录」查看该触发入口的各次运行。点击「流程跟踪」后可以检索节点事件，点击构建节点可查看 HTTP Worker 当前阶段、最近心跳、实时日志及历史尝试的归档。旧任务使用对应 Worker 当时保存的日志。HTTP Worker 预检显示在「系统设置」。
+在「调度任务 → 执行记录」查看该入口的每次触发，包括成功入队、无可构建版本、同版本跳过及检查失败。点击「流程跟踪」后可以检索节点事件，点击构建节点可查看 HTTP Worker 当前阶段、最近心跳、实时日志及历史尝试的归档。流程跟踪分别显示首次领取时间、完成时间、首次排队耗时、执行耗时和审批等待。首次领取时间从新版启用后开始采集，缺少实际开始记录的历史任务留空。旧任务使用对应 Worker 当时保存的日志。HTTP Worker 预检显示在「系统设置」。
 
 ### AI 服务部署配置
 
