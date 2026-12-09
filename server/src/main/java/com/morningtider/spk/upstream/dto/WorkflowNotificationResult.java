@@ -19,11 +19,26 @@ public record WorkflowNotificationResult(Code code, String message) {
         INVALID_RECIPIENT("收件人为空或格式不正确。"),
         MESSAGE_TOO_LARGE("渲染后的通知内容过长。"),
         RATE_LIMITED("通知渠道限制了发送频率。"),
+        PROVIDER_UNAVAILABLE("通知渠道暂时不可用。"),
         REJECTED("通知渠道拒绝了请求，请检查收件信息和渠道配置。"),
         CONFIGURATION_ERROR("通知连接或凭证配置不可用。"),
         DELIVERY_FAILED("发送失败，渠道未返回可识别的原因。");
 
         private final String message;
+
+        /** 此类结果有机会随网络或渠道恢复而自行消失。 */
+        public boolean retryable() {
+            return switch (this) {
+                case
+                    DNS_FAILED,
+                    CONNECT_FAILED,
+                    TIMEOUT,
+                    RATE_LIMITED,
+                    PROVIDER_UNAVAILABLE,
+                    DELIVERY_FAILED -> true;
+                default -> false;
+            };
+        }
     }
 
     /** 添加用户可见的说明。 */

@@ -198,7 +198,16 @@ public enum UpstreamErrorCode implements ServiceCode {
         "该审批已指定给其他平台账号"),
     WORKFLOW_SMTP_HOST_DENIED("0030064",
         HttpStatus.BAD_REQUEST,
-        "SMTP 主机未列入部署允许列表，请联系管理员在 SPK_WEBHOOK_ALLOWED_HOSTS 中登记");
+        "SMTP 主机未列入部署允许列表，请联系管理员在 SPK_WEBHOOK_ALLOWED_HOSTS 中登记"),
+    WORKFLOW_SCHEDULE_RETRY_CONFLICT("0030065",
+        HttpStatus.CONFLICT,
+        "只能重试尚未补查的失败记录，请刷新调度历史"),
+    WORKFLOW_NOTIFICATION_RETRY_CONFLICT("0030066",
+        HttpStatus.CONFLICT,
+        "只能重发投递失败的通知，请刷新投递记录"),
+    WORKFLOW_NOTIFICATION_RECIPIENT_INVALID("0030067",
+        HttpStatus.BAD_REQUEST,
+        "请填写与通知渠道匹配的收件信息");
 
     private final String code;
     private final HttpStatus status;

@@ -486,7 +486,24 @@ public record UpstreamWorkflowDto(boolean scheduled,
         String detail,
         String ref,
         String runId,
-        String runState) {}
+        String runState,
+        boolean retryable) {}
+
+    /** 管理台跨项目监控行。 */
+    public record MonitoredRun(String projectId,
+        String projectName,
+        RunSummary run,
+        List<PendingApproval> approvals) {}
+
+    /** 运行中的审批节点摘要，供本人待办及管理员监控使用。 */
+    public record PendingApproval(String projectId,
+        String projectName,
+        String runId,
+        String nodeId,
+        String nodeName,
+        String ref,
+        String approver,
+        Long waitingSince) {}
 
     /** 向指定账号展示与当前审批相关的最小必要信息。 */
     public record ApprovalTask(String project,

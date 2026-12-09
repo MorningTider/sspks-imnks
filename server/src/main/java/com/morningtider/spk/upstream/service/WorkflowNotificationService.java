@@ -51,6 +51,9 @@ public interface WorkflowNotificationService {
     /** 查询某次运行的自动通知投递情况。 */
     List<WorkflowNotificationDeliveryDto> history(String runId);
 
+    /** 重发某次运行的单条失败通知，可更新本次收件人。 */
+    void retry(String runId, String deliveryId, String recipient);
+
     /** 执行一条持久化通知。 */
     void deliverNext();
 }

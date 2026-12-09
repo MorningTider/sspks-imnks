@@ -23,6 +23,17 @@ public interface UpstreamWorkflowScheduleCheckMapper {
         @Param("ref") String ref,
         @Param("run") String run);
 
+    /** 读取项目范围内的失败记录，过期检查也可补查。 */
+    RetrySource retrySource(@Param("project") String project,
+        @Param("id") String id,
+        @Param("cutoff") long cutoff);
+
+    /** 将新记录关联到原失败记录，防止重复补查。 */
+    int attachRetry(@Param("id") String id, @Param("original") String original);
+
+    /** 保留补查来源的原定触发时间与入口。 */
+    record RetrySource(String entryId, String entryName, long scheduledAt) {}
+
     /** 统计所选入口的检查结果及其历史运行。 */
     long count(@Param("project") String project,
         @Param("entry") String entry,

@@ -571,6 +571,37 @@ public class WorkflowNotificationServiceImpl
     }
 
     @Override
+    @Transactional
+    public void retry(String runId, String deliveryId, String recipient) {
+        WorkflowNotificationDeliveryDo row = deliveries.failed(runId,
+            deliveryId);
+        if (row == null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_NOTIFICATION_RETRY_CONFLICT);
+        String payload = row.getPayload();
+        if (recipient != null && !recipient.isBlank()) {
+            QueuedMessage message = decode(payload,
+                new TypeReference<QueuedMessage>() {});
+            Notification saved = message.notification();
+            WorkflowNotificationConnectionDo target = find(saved.target());
+            String replacement = recipient.strip();
+            if (replacement.length() > 200 ||
+                !validRecipient(Channel.valueOf(target.getChannel()),
+                    replacement)) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_NOTIFICATION_RECIPIENT_INVALID);
+            }
+            payload = encodeJson(new QueuedMessage(new Notification(saved.target(), replacement, saved.text()),
+                    message.event()));
+        }
+        if (deliveries.requeue(runId,
+                deliveryId,
+                payload,
+                row.getAttempts(),
+                System.currentTimeMillis()) != 1) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_NOTIFICATION_RETRY_CONFLICT);
+        }
+        deliveries.allowRetry(deliveryId, row.getAttempts() + 1);
+    }
+
+    @Override
     public void deliverNext() {
         long now = System.currentTimeMillis();
         deliveries.expire(now);
@@ -592,9 +623,10 @@ public class WorkflowNotificationServiceImpl
         String state =
             outcome == Code.ACCEPTED
                 ? "SENT"
-                : next.getAttempts() >= 2
-                  ? "FAILED"
-                  : "QUEUED";
+                : outcome.retryable() &&
+                    next.getAttempts() + 1 < next.getAttemptLimit()
+                  ? "QUEUED"
+                  : "FAILED";
         long available = "QUEUED".equals(state)
             ? finished +
               Duration.ofSeconds(next.getAttempts() == 0 ? 30 : 120).toMillis()
@@ -686,6 +718,7 @@ public class WorkflowNotificationServiceImpl
 
     private Code httpResult(int status) {
         if (status >= 200 && status < 300) return Code.ACCEPTED;
+        if (status >= 500 && status <= 599 && status != 504) return Code.PROVIDER_UNAVAILABLE;
         return switch (status) {
             case 401, 403 -> Code.AUTH_FAILED;
             case 408, 504 -> Code.TIMEOUT;

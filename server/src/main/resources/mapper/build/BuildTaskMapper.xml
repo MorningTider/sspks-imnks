@@ -194,6 +194,14 @@
           AND (task.pipeline_revision_id IS NOT NULL OR task.package_version IS NOT NULL)
           AND (task.state = 'QUEUED' OR (task.state IN ('RUNNING', 'CANCELLING') AND task.lease_until &gt; #{now}))
     </select>
+    <insert id="saveClaimTiming">
+        INSERT INTO spk_build_attempt_claims (attempt_id, task_id, claimed_at, queue_millis)
+        VALUES (#{attempt}, #{id}, #{claimedAt}, #{queueMillis})
+    </insert>
+    <select id="claimTiming" resultType="com.morningtider.spk.build.dto.BuildClaimTimingDto">
+        SELECT claimed_at, queue_millis FROM spk_build_attempt_claims
+        WHERE attempt_id = #{attempt} AND task_id = #{id}
+    </select>
     <insert id="savePhases">
 
         INSERT INTO spk_build_attempt_phases (attempt_id, task_id, position, stage, elapsed_millis, finished_at)
@@ -226,8 +234,10 @@
                CASE WHEN phase.next_elapsed IS NOT NULL THEN 'SUCCEEDED'
                     WHEN ending.stage = 'attempt-succeeded' THEN 'SUCCEEDED'
                     WHEN ending.stage = 'attempt-failed' THEN 'FAILED'
-               END AS state
+               END AS state,
+               claim.queue_millis
         FROM timeline phase
+        LEFT JOIN spk_build_attempt_claims claim ON claim.attempt_id = phase.attempt_id AND claim.task_id = phase.task_id
         JOIN spk_build_tasks task ON task.id = phase.task_id
         LEFT JOIN spk_build_attempt_phases ending ON ending.attempt_id = phase.attempt_id AND ending.position = -1
         LEFT JOIN spk_build_pipeline_revisions revision ON revision.id = task.pipeline_revision_id

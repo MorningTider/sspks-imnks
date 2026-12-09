@@ -72,9 +72,11 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Dependency;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.FlowCall;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Join;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.MonitoredRun;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.NodeRun;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Outcome;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.PendingApproval;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ResourcePreview;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Run;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunSummary;
@@ -97,7 +99,9 @@ import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowEntryMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper.MonitorFilter;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleCheckMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleCheckMapper.RetrySource;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleMapper;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
@@ -1261,8 +1265,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         String outcome,
         int page,
         int pageSize) {
-        long cutoff =
-            System.currentTimeMillis() - Duration.ofMinutes(10).toMillis();
+        long cutoff = scheduleCutoff();
         return ListPage.read(page,
             pageSize,
             scheduleChecks.count(projectId, entry, keyword, outcome, cutoff),
@@ -1274,6 +1277,51 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                     cutoff,
                     offset,
                     limit));
+    }
+
+    private long scheduleCutoff() {
+        return System.currentTimeMillis() - Duration.ofMinutes(10).toMillis();
+    }
+
+    @Override
+    public void retrySchedule(String projectId, String checkId) {
+        RetrySource source = scheduleChecks.retrySource(projectId,
+            checkId,
+            scheduleCutoff());
+        if (source == null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SCHEDULE_RETRY_CONFLICT);
+        String id = UUID.randomUUID().toString();
+        transactions.executeWithoutResult(status -> {
+            scheduleChecks.begin(id,
+                projectId,
+                source.entryId(),
+                source.entryName(),
+                source.scheduledAt(),
+                System.currentTimeMillis());
+            if (scheduleChecks.attachRetry(id, checkId) != 1) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SCHEDULE_RETRY_CONFLICT);
+            }
+        });
+        UpstreamWorkflowDo workflow = workflows.selectById(projectId);
+        UpstreamWorkflowEntryDo row = source.entryId().isEmpty()
+            ? null
+            : entries.read(projectId, source.entryId());
+        UpstreamWorkflowEntryDto entry = row == null ? null : entryView(row);
+        if (workflow == null ||
+            (source.entryId().isEmpty()
+                ? !workflow.isScheduled()
+                : entry == null || !entry.enabled())) {
+            scheduleChecks.finish(id,
+                "SKIPPED",
+                "触发入口已停用或移除。",
+                null,
+                null);
+            return;
+        }
+        checkSchedule(id,
+            projectId,
+            entry,
+            source.scheduledAt(),
+            UpstreamCandidateDto.WORKSPACE.equals(project(projectId).source()));
     }
 
     @Override
@@ -1377,6 +1425,50 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                     .stream()
                     .map(this::summary)
                     .toList());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ListPage<MonitoredRun> monitored(MonitorFilter filter,
+        int page,
+        int size) {
+        return ListPage.read(page,
+            size,
+            runs.countMonitored(filter),
+            (offset, limit) -> {
+                List<UpstreamWorkflowRunDo> rows = runs.monitored(filter,
+                    offset,
+                    limit);
+                if (rows.isEmpty()) return List.of();
+                List<String> ids = rows
+                    .stream()
+                    .map(UpstreamWorkflowRunDo::getId)
+                    .toList();
+                Map<String, List<PendingApproval>> approvals = runs
+                    .pendingForRuns(ids)
+                    .stream()
+                    .collect(Collectors.groupingBy(PendingApproval::runId));
+                return rows
+                    .stream()
+                    .map(run ->
+                        new MonitoredRun(run.getProjectId(),
+                            run.getProjectName(),
+                            summary(run),
+                            approvals.getOrDefault(run.getId(), List.of())))
+                    .toList();
+            });
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ListPage<PendingApproval> assigned(String actor,
+        String keyword,
+        int page,
+        int size) {
+        return ListPage.read(page,
+            size,
+            runs.countAssigned(actor, keyword),
+            (offset, limit) -> runs.assigned(actor, keyword, offset, limit));
     }
 
     private RunSummary summary(UpstreamWorkflowRunDo run) {

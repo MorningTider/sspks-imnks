@@ -43,6 +43,99 @@
         <include refid="historyFilter"/>
         ORDER BY created_at DESC, id LIMIT #{limit} OFFSET #{offset}
     </select>
+    <sql id="pendingNodes">
+        CROSS JOIN json_each(r.steps_json) AS step
+        JOIN upstream_workflow_runtime rt ON rt.run_id = r.id
+        CROSS JOIN json_each(rt.nodes_json) AS slot
+        WHERE slot.key = json_extract(step.value, '$.id')
+          AND json_extract(step.value, '$.kind') IN ('APPROVAL', 'GATE')
+          AND json_extract(slot.value, '$.state') = 'WAITING'
+    </sql>
+    <sql id="pendingSelect">
+        r.project_id, p.name AS project_name, r.id AS run_id, slot.key AS node_id,
+        coalesce(nullif(json_extract(step.value, '$.name'), ''), slot.key) AS node_name,
+        coalesce(json_extract(r.candidate_json, '$.candidate.ref'), json_extract(r.candidate_json, '$.ref')) AS ref,
+        json_extract(step.value, '$.settings.approval.approver') AS approver,
+        coalesce(
+            unixepoch(substr(json_extract(slot.value, '$.log[#-1]'), 1,
+                instr(json_extract(slot.value, '$.log[#-1]'), ' ') - 1)) * 1000,
+            t.approval_since) AS waiting_since
+    </sql>
+    <sql id="monitorWhere">
+        WHERE json_extract(r.candidate_json, '$.parentRunId') IS NULL
+        <if test="filter.projectId != null and filter.projectId != ''">AND r.project_id = #{filter.projectId}</if>
+        <if test="filter.trigger != null and filter.trigger != ''">
+            AND json_extract(r.candidate_json, '$.entry.trigger') = #{filter.trigger}
+        </if>
+        <if test="filter.from != null">AND r.created_at &gt;= #{filter.from}</if>
+        <if test="filter.to != null">AND r.created_at &lt; #{filter.to}</if>
+        <if test="filter.keyword != null and filter.keyword != ''">
+            AND instr(lower(p.name || ' ' || r.id || ' ' || coalesce(r.message, '') || ' ' ||
+                coalesce(json_extract(r.candidate_json, '$.entry.name'), '') || ' ' ||
+                coalesce(json_extract(r.candidate_json, '$.candidate.ref'),
+                    json_extract(r.candidate_json, '$.ref'), '')), lower(#{filter.keyword})) &gt; 0
+        </if>
+        <choose>
+            <when test="filter.state == 'ATTENTION'">AND r.state IN ('QUEUED', 'RUNNING', 'WAITING', 'FAILED')</when>
+            <when test="filter.state == 'APPROVAL'">
+                AND r.state IN ('QUEUED', 'RUNNING', 'WAITING')
+                AND EXISTS (SELECT 1 FROM upstream_workflow_runs inner_run
+                    JOIN upstream_workflow_runtime rt ON rt.run_id = inner_run.id
+                    CROSS JOIN json_each(inner_run.steps_json) AS step
+                    CROSS JOIN json_each(rt.nodes_json) AS slot
+                    WHERE inner_run.id = r.id AND slot.key = json_extract(step.value, '$.id')
+                     AND json_extract(step.value, '$.kind') IN ('APPROVAL', 'GATE')
+                     AND json_extract(slot.value, '$.state') = 'WAITING')
+            </when>
+            <when test="filter.state != null and filter.state != '' and filter.state != 'ALL'">AND r.state = #{filter.state}</when>
+        </choose>
+    </sql>
+    <select id="countMonitored" resultType="long">
+        SELECT count(*) FROM upstream_workflow_runs r JOIN upstream_projects p ON p.id = r.project_id
+        <include refid="monitorWhere"/>
+    </select>
+    <select id="monitored" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo">
+        SELECT r.id, r.project_id, p.name AS project_name, r.revision, r.candidate_json, r.state,
+               r.artifact_id, r.build_id, r.message, r.created_at, r.available_at,
+               t.started_at, t.completed_at, t.active_since, t.active_ms, t.approval_since, t.approval_ms
+        FROM upstream_workflow_runs r JOIN upstream_projects p ON p.id = r.project_id
+        LEFT JOIN upstream_workflow_run_timing t ON t.run_id = r.id
+        <include refid="monitorWhere"/>
+        ORDER BY r.created_at DESC, r.id LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="pendingForRuns" resultType="com.morningtider.spk.upstream.dto.UpstreamWorkflowDto$PendingApproval">
+        SELECT <include refid="pendingSelect"/>
+        FROM upstream_workflow_runs r JOIN upstream_projects p ON p.id = r.project_id
+        LEFT JOIN upstream_workflow_run_timing t ON t.run_id = r.id
+        <include refid="pendingNodes"/>
+          AND r.id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+          AND r.state IN ('QUEUED', 'RUNNING', 'WAITING')
+        ORDER BY waiting_since ASC, slot.key
+    </select>
+    <sql id="assignedFilter">
+        AND r.state IN ('QUEUED', 'RUNNING', 'WAITING')
+        AND json_extract(step.value, '$.kind') = 'APPROVAL'
+        AND json_extract(step.value, '$.settings.approval.approver') COLLATE BINARY = #{actor}
+        <if test="keyword != null and keyword != ''">
+            AND instr(lower(p.name || ' ' || r.id || ' ' || coalesce(json_extract(step.value, '$.name'), slot.key) || ' ' ||
+                coalesce(json_extract(r.candidate_json, '$.candidate.ref'),
+                    json_extract(r.candidate_json, '$.ref'), '')), lower(#{keyword})) &gt; 0
+        </if>
+    </sql>
+    <select id="countAssigned" resultType="long">
+        SELECT count(*) FROM upstream_workflow_runs r JOIN upstream_projects p ON p.id = r.project_id
+        <include refid="pendingNodes"/>
+        <include refid="assignedFilter"/>
+    </select>
+    <select id="assigned" resultType="com.morningtider.spk.upstream.dto.UpstreamWorkflowDto$PendingApproval">
+        SELECT <include refid="pendingSelect"/>
+        FROM upstream_workflow_runs r JOIN upstream_projects p ON p.id = r.project_id
+        LEFT JOIN upstream_workflow_run_timing t ON t.run_id = r.id
+        <include refid="pendingNodes"/>
+        <include refid="assignedFilter"/>
+        ORDER BY waiting_since IS NULL, waiting_since, r.created_at, r.id, slot.key
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
     <sql id="family">
         WITH RECURSIVE family(id, state) AS (
             SELECT id, state FROM upstream_workflow_runs

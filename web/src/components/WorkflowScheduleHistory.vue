@@ -4,6 +4,7 @@ import AdminPagination from "./AdminPagination.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import {
     listWorkflowScheduleChecks,
+    retryWorkflowScheduleCheck,
     type WorkflowRun,
     type WorkflowScheduleCheck,
 } from "../api/upstreamWorkflow";
@@ -19,7 +20,7 @@ const keyword = ref("");
 const outcome = ref("");
 const outcomes: Record<WorkflowScheduleCheck["outcome"], string> = {
     CHECKING: "检查中",
-    STARTED: "已启动",
+    STARTED: "已入队",
     SKIPPED: "跳过",
     FAILED: "检查或入队失败",
     LEGACY: "历史运行",
@@ -34,17 +35,56 @@ const { data, busy, error, page, pageSize, pageCount, total, load, search } =
             outcome: outcome.value,
         }),
     );
-let timer: ReturnType<typeof setInterval>;
+const retrying = ref("");
+const retryError = ref("");
+const notice = ref("");
+let timer: ReturnType<typeof setTimeout>;
+let mounted = false;
+
+async function poll() {
+    if (
+        document.visibilityState === "visible" &&
+        !busy.value &&
+        !retrying.value
+    )
+        await load();
+    if (mounted) {
+        const checking = data.value?.items.some(
+            (item) => item.outcome === "CHECKING",
+        );
+        timer = setTimeout(poll, checking ? 8000 : 30000);
+    }
+}
+
 onMounted(() => {
+    mounted = true;
     void search();
-    timer = setInterval(() => {
-        if (document.visibilityState === "visible" && !busy.value) void load();
-    }, 8000);
+    timer = setTimeout(poll, 15000);
 });
-onUnmounted(() => clearInterval(timer));
+onUnmounted(() => {
+    mounted = false;
+    clearTimeout(timer);
+});
 
 function viewRun(id: string) {
     emit("track", id);
+}
+
+async function retry(item: WorkflowScheduleCheck) {
+    if (retrying.value) return;
+    retrying.value = item.id;
+    retryError.value = "";
+    notice.value = "";
+    try {
+        await retryWorkflowScheduleCheck(props.projectId, item.id);
+        notice.value = "已完成补查，请查看最新记录。";
+    } catch (failure) {
+        retryError.value =
+            failure instanceof Error ? failure.message : "无法补查调度。";
+    } finally {
+        await load(1);
+        retrying.value = "";
+    }
 }
 </script>
 
@@ -73,6 +113,8 @@ function viewRun(id: string) {
         </label>
         <button type="submit" class="secondary" :disabled="busy">查询</button>
     </form>
+    <p v-if="retryError" role="alert" class="error">{{ retryError }}</p>
+    <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-else-if="busy && !data" role="status">正在读取调度记录…</p>
     <p v-else-if="!data?.items.length">暂无匹配的调度记录。</p>
@@ -113,6 +155,15 @@ function viewRun(id: string) {
                             @click="viewRun(item.runId)"
                         >
                             流程跟踪
+                        </button>
+                        <button
+                            v-else-if="item.retryable"
+                            type="button"
+                            class="secondary"
+                            :disabled="!!retrying"
+                            @click="retry(item)"
+                        >
+                            {{ retrying === item.id ? "补查中…" : "重新检查" }}
                         </button>
                         <span v-else>—</span>
                     </td>

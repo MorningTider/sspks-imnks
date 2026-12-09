@@ -213,7 +213,8 @@ public class BuildTaskController {
         return ResultUtils.success(new BuildProgressVo(BuildTaskVo.from(progress.task()),
                 progress.phase(),
                 progress.phaseName(),
-                progress.logTail()));
+                progress.logTail(),
+                progress.claim()));
     }
 
     /**

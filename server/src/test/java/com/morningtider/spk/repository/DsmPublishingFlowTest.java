@@ -418,7 +418,9 @@ class DsmPublishingFlowTest {
         mvc.perform(get("/api/admin/builds/" + id + "/progress").session(admin))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.phase").value("fetch-source"))
-            .andExpect(jsonPath("$.data.logTail").value("retrieving source"));
+            .andExpect(jsonPath("$.data.logTail").value("retrieving source"))
+            .andExpect(jsonPath("$.data.claim.claimedAt").isNumber())
+            .andExpect(jsonPath("$.data.claim.queueMillis").isNumber());
         mvc.perform(post(route + "/" + id + "/heartbeat")
                 .param("leaseId", lease)
                 .param("phase", "fetch-source")
@@ -1452,6 +1454,64 @@ class DsmPublishingFlowTest {
         workflowNotifications.deliverNext();
         assertEquals(WorkflowNotificationResult.Code.HOST_NOT_ALLOWED,
             workflowNotifications.history(run).getFirst().diagnostic().code());
+        WorkflowNotificationDeliveryDto first = workflowNotifications
+            .history(run)
+            .getFirst();
+        assertEquals("FAILED", first.state());
+        assertEquals(1, first.attempts());
+        String resend =
+            "/api/admin/upstream/projects/" +
+            project +
+            "/workflow/runs/" +
+            run +
+            "/notifications/" +
+            first.id() +
+            "/retry";
+        mvc.perform(authenticatedPost(resend, administrator, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}")).andExpect(status().isOk());
+        mvc.perform(authenticatedPost(resend, administrator, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}")).andExpect(status().isConflict());
+        workflowNotifications.deliverNext();
+        assertEquals(2,
+            workflowNotifications.history(run).getFirst().attempts());
+        assertEquals("FAILED",
+            workflowNotifications.history(run).getFirst().state());
+        String inbox = "/api/account/workflow-approvals";
+        mvc.perform(get(inbox)).andExpect(status().isUnauthorized());
+        mvc.perform(get(inbox)
+                .with(user("other-user").roles("USER"))
+                .param("keyword", "审批权限验证"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(0));
+        mvc.perform(get(inbox)
+                .with(user("assigned-user").roles("USER"))
+                .param("keyword", "审批权限验证")
+                .param("pageSize", "1"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(1))
+            .andExpect(jsonPath("$.data.items[0].runId").value(run))
+            .andExpect(jsonPath("$.data.items[0].waitingSince").isNumber());
+        String monitor = "/api/admin/workflow-runs";
+        mvc.perform(get(monitor).with(user("assigned-user").roles("USER"))).andExpect(status().isForbidden());
+        mvc.perform(get(monitor)
+                .session(administrator)
+                .param("projectId", project)
+                .param("state", "APPROVAL")
+                .param("from", "0")
+                .param("to", "2"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(1))
+            .andExpect(jsonPath("$.data.items[0].run.id").value(run))
+            .andExpect(jsonPath("$.data.items[0].approvals[0].nodeName").value("人工确认"));
+        mvc.perform(get(monitor)
+                .session(administrator)
+                .param("projectId", project)
+                .param("state", "ALL")
+                .param("from", "2"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(0));
         String path =
             "/api/account/workflow-approvals/" + project + "/" + run + "/check";
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
@@ -1477,6 +1537,11 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.note").value("不通过"));
         assertNotNull(workflowService.readRun(project, run).timing().startedAt());
         assertNotNull(workflowService.readRun(project, run).timing().approvalMs());
+        mvc.perform(get(inbox)
+                .with(user("assigned-user").roles("USER"))
+                .param("keyword", "审批权限验证"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(0));
         mvc.perform(post(path)
                 .with(user("assigned-user").roles("USER"))
                 .cookie(token)
@@ -7775,6 +7840,20 @@ class DsmPublishingFlowTest {
         upstream
             .expect(requestTo("https://api.github.com/repos/example/calendar/git/ref/heads/main"))
             .andRespond(withServerError());
+        upstream
+            .expect(requestTo("https://api.github.com/repos/example/calendar/git/ref/heads/main"))
+            .andRespond(withSuccess("""
+                    {"object":{"type":"commit","sha":"%s"}}
+                    """.formatted("b".repeat(40)),
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo("https://api.github.com/repos/example/calendar/compare/" +
+                        "a".repeat(40) +
+                        "..." +
+                        "b".repeat(40) +
+                        "?per_page=1"))
+            .andRespond(withSuccess("{\"status\":\"ahead\"}",
+                    MediaType.APPLICATION_JSON));
         Object original = ReflectionTestUtils.getField(github, "client");
         ReflectionTestUtils.setField(github, "client", builder.build());
         try {
@@ -7800,14 +7879,17 @@ class DsmPublishingFlowTest {
             workflowService.dispatchCalendarSchedules(workflowService.configuration(id).calendar().nextCheckAt());
             assertEquals(1, workflowService.recent(id).size());
             workflowService.dispatchCalendarSchedules(workflowService.configuration(id).calendar().nextCheckAt());
-            mvc.perform(get(path + "/schedule-history")
-                    .session(session)
-                    .param("pageSize", "1"))
+            MvcResult failed = mvc
+                .perform(get(path + "/schedule-history")
+                        .session(session)
+                        .param("pageSize", "1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.total").value(3))
                 .andExpect(jsonPath("$.data.items.length()").value(1))
                 .andExpect(jsonPath("$.data.items[0].outcome").value("FAILED"))
-                .andExpect(jsonPath("$.data.items[0].runId").isEmpty());
+                .andExpect(jsonPath("$.data.items[0].runId").isEmpty())
+                .andExpect(jsonPath("$.data.items[0].retryable").value(true))
+                .andReturn();
             mvc.perform(get(path + "/schedule-history")
                     .session(session)
                     .param("outcome", "SKIPPED")
@@ -7820,9 +7902,23 @@ class DsmPublishingFlowTest {
                     .param("outcome", "STARTED"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items[0].runId").value(workflowService.recent(id).getFirst().id()));
+            String checkId = JsonPath.read(failed.getResponse().getContentAsString(),
+                "$.data.items[0].id");
+            String retryPath = path + "/schedule-history/" + checkId + "/retry";
+            mvc.perform(authenticatedPost(retryPath, session, token)).andExpect(status().isOk());
+            mvc.perform(authenticatedPost(retryPath, session, token)).andExpect(status().isConflict());
+            mvc.perform(get(path + "/schedule-history")
+                    .session(session)
+                    .param("outcome", "FAILED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(checkId))
+                .andExpect(jsonPath("$.data.items[0].retryable").value(false));
+            assertEquals(2, workflowService.recent(id).size());
             upstream.verify();
         } finally {
             ReflectionTestUtils.setField(github, "client", original);
+            jdbcTemplate.update("DELETE FROM spk_platform_events WHERE category = 'UPSTREAM' AND subject_id = ?",
+                id);
             jdbcTemplate.update("DELETE FROM upstream_projects WHERE id = ?",
                 id);
         }
@@ -8441,6 +8537,11 @@ class DsmPublishingFlowTest {
                 @Override
                 public List<WorkflowNotificationDeliveryDto> history(String runId) {
                     return List.of();
+                }
+
+                @Override
+                public void retry(String runId, String id, String recipient) {
+                    throw new UnsupportedOperationException();
                 }
 
                 @Override

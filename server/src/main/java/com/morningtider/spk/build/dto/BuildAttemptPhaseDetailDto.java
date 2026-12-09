@@ -11,4 +11,5 @@ public record BuildAttemptPhaseDetailDto(String attemptId,
     String name,
     String executor,
     Long durationMillis,
-    String state) {}
+    String state,
+    Long queueMillis) {}

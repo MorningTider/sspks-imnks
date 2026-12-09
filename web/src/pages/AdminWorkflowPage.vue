@@ -2283,25 +2283,43 @@ onMounted(async () => {
     }
 });
 
-watch(projectId, (id, _, onCleanup) => {
-    emit("editorState", Boolean(id));
-    if (!id) return;
+watch(projectId, (id) => emit("editorState", Boolean(id)));
+
+watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
+    if (!id || !currentRun) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
+    let polling = false;
     async function poll() {
+        if (!active || polling || document.visibilityState !== "visible")
+            return;
+        polling = true;
         try {
             await refreshRun(id);
         } catch {
             if (active && projectId.value === id)
                 historyError.value = "刷新运行状态失败。";
         } finally {
-            if (active) timer = setTimeout(poll, 3000);
+            polling = false;
+            if (active) schedule();
         }
     }
-    timer = setTimeout(poll, 3000);
+    function schedule() {
+        const terminal = ["SUCCEEDED", "FAILED"].includes(
+            selectedRun.value?.state ?? "",
+        );
+        timer = setTimeout(poll, terminal ? 30000 : 3000);
+    }
+    function visibilityChanged() {
+        clearTimeout(timer);
+        if (document.visibilityState === "visible") void poll();
+    }
+    schedule();
+    document.addEventListener("visibilitychange", visibilityChanged);
     onCleanup(() => {
         active = false;
         clearTimeout(timer);
+        document.removeEventListener("visibilitychange", visibilityChanged);
     });
 });
 </script>
@@ -3849,6 +3867,7 @@ watch(projectId, (id, _, onCleanup) => {
                 :key="selectedRun.id"
                 :project="projectId"
                 :run="selectedRun.id"
+                :state="selectedRun.state"
             />
             <p v-if="historyError" class="error" role="status">
                 {{ historyError }}

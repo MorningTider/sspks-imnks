@@ -23,6 +23,20 @@ public interface WorkflowNotificationDeliveryMapper {
     /** 读取一次运行的各渠道投递状态。 */
     List<WorkflowNotificationDeliveryDo> history(@Param("run") String run);
 
+    /** 读取同一次运行中可重发的失败条目。 */
+    WorkflowNotificationDeliveryDo failed(@Param("run") String run,
+        @Param("id") String id);
+
+    /** 原子把选中的失败条目放回队列并保留累计尝试数。 */
+    int requeue(@Param("run") String run,
+        @Param("id") String id,
+        @Param("payload") String payload,
+        @Param("attempts") int attempts,
+        @Param("now") long now);
+
+    /** 为一次手工重发允许一次新的领取。 */
+    void allowRetry(@Param("id") String id, @Param("limit") int limit);
+
     /** 查询一个待投递或租约过期的通知。 */
     WorkflowNotificationDeliveryDo next(@Param("now") long now);
 

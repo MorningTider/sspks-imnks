@@ -79,6 +79,20 @@ public class UpstreamWorkflowController {
         return ResultUtils.success(notifications.history(runId));
     }
 
+    /** 在同一运行中只重发选中的失败通知。 */
+    @PostMapping("/runs/{runId}/notifications/{deliveryId}/retry")
+    public Result<Void> retryNotification(@PathVariable String projectId,
+        @PathVariable String runId,
+        @PathVariable String deliveryId,
+        @RequestBody RetryRecipient request) {
+        workflow.readRun(projectId, runId);
+        notifications.retry(runId, deliveryId, request.recipient());
+        return ResultUtils.success();
+    }
+
+    /** 管理员可选填本次重发使用的收件人。 */
+    public record RetryRecipient(String recipient) {}
+
     /** 删除编排和触发配置，保留项目及历史。 */
     @DeleteMapping
     public Result<Void> deleteConfiguration(@PathVariable String projectId) {
@@ -154,6 +168,14 @@ public class UpstreamWorkflowController {
                 outcome,
                 page,
                 pageSize));
+    }
+
+    /** 补查一次失败的调度触发，保留原失败记录。 */
+    @PostMapping("/schedule-history/{checkId}/retry")
+    public Result<Void> retrySchedule(@PathVariable String projectId,
+        @PathVariable String checkId) {
+        workflow.retrySchedule(projectId, checkId);
+        return ResultUtils.success();
     }
 
     /** 删除已结束的运行记录。 */

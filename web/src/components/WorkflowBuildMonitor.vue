@@ -4,6 +4,7 @@ import PlatformDateTime from "./PlatformDateTime.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import BuildTraceDetails from "./BuildTraceDetails.vue";
 import { buildStates, phaseLabel } from "../utils/buildDisplay";
+import { formatElapsedTime } from "../utils/dateTime";
 import {
     buildLogArchiveUrl,
     getBuildProgress,
@@ -56,6 +57,22 @@ const selectedLog = computed(() =>
 const attemptPhases = computed(() =>
     phases.value.filter((item) => item.attemptId === attempt.value),
 );
+const durationPhases = computed(() => {
+    const chosen = attempt.value || (!active.value ? attemptIds.value[0] : "");
+    return phases.value.filter(
+        (item) => item.attemptId === chosen && item.durationMillis != null,
+    );
+});
+const queueTime = computed(() => {
+    if (attempt.value && attemptPhases.value[0]?.queueMillis != null)
+        return attemptPhases.value[0].queueMillis;
+    if (attempt.value && attempt.value !== attemptIds.value[0]) return null;
+    if (task.value?.state === "QUEUED") {
+        const queued = Date.parse(task.value.queuedAt);
+        return Number.isNaN(queued) ? null : Math.max(0, Date.now() - queued);
+    }
+    return !attempt.value ? progress.value?.claim?.queueMillis : null;
+});
 const text = computed(() =>
     phase.value
         ? (selectedLog.value?.phaseOutputs?.[phase.value] ?? "")
@@ -175,6 +192,12 @@ onUnmounted(() => {
             </dd>
             <dt>入队时间</dt>
             <dd><PlatformDateTime :value="task.queuedAt" /></dd>
+            <template v-if="progress?.claim">
+                <dt>Worker 领取</dt>
+                <dd><PlatformDateTime :value="progress.claim.claimedAt" /></dd>
+            </template>
+            <dt>Worker 排队耗时</dt>
+            <dd>{{ formatElapsedTime(queueTime) }}</dd>
             <template v-if="task.heartbeatAt">
                 <dt>最近心跳</dt>
                 <dd><PlatformDateTime :value="task.heartbeatAt" /></dd>
@@ -184,6 +207,25 @@ onUnmounted(() => {
                 <dd>{{ phaseLabel(task.failureStage) }}</dd>
             </template>
         </dl>
+        <section
+            v-if="durationPhases.length"
+            class="build-duration-panel"
+            aria-label="构建阶段耗时"
+        >
+            <h5>构建阶段耗时</h5>
+            <dl class="monitor-fields">
+                <template
+                    v-for="item in durationPhases"
+                    :key="item.attemptId + '/' + item.position"
+                >
+                    <dt>{{ item.name || phaseLabel(item.stage) }}</dt>
+                    <dd>
+                        {{ formatElapsedTime(item.durationMillis)
+                        }}<span v-if="item.state === 'FAILED'"> · 失败</span>
+                    </dd>
+                </template>
+            </dl>
+        </section>
         <div class="monitor-actions">
             <button
                 type="button"
@@ -288,6 +330,16 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.build-duration-panel {
+    margin: 10px 0;
+    padding: 10px 12px;
+    background: #f3f8f8;
+    border: 1px solid #d4e3e7;
+    border-radius: 8px;
+}
+.build-duration-panel h5 {
+    margin: 0 0 6px;
+}
 .build-monitor {
     display: grid;
     gap: 10px;

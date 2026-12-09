@@ -22,9 +22,31 @@
         LEFT JOIN upstream_workflow_notification_diagnostics n ON n.delivery_id = d.id
         WHERE d.run_id = #{run} ORDER BY d.updated_at DESC, d.id
     </select>
-    <sql id="ready">state IN ('QUEUED', 'SENDING') AND available_at &lt;= #{now} AND attempts &lt; 3</sql>
+    <select id="failed" resultType="com.morningtider.spk.upstream.entity.WorkflowNotificationDeliveryDo">
+        SELECT * FROM upstream_workflow_notification_deliveries
+        WHERE run_id = #{run} AND id = #{id} AND state = 'FAILED'
+    </select>
+    <update id="requeue">
+        UPDATE upstream_workflow_notification_deliveries SET state = 'QUEUED',
+            payload = #{payload}, available_at = #{now}, updated_at = #{now}
+        WHERE run_id = #{run} AND id = #{id} AND state = 'FAILED' AND attempts = #{attempts}
+    </update>
+    <insert id="allowRetry">
+        INSERT INTO upstream_workflow_notification_retries (delivery_id, attempt_limit)
+        VALUES (#{id}, #{limit})
+        ON CONFLICT(delivery_id) DO UPDATE SET attempt_limit = excluded.attempt_limit
+    </insert>
+    <sql id="attemptLimit">
+        coalesce((SELECT attempt_limit FROM upstream_workflow_notification_retries
+                  WHERE delivery_id = upstream_workflow_notification_deliveries.id), 3)
+    </sql>
+    <sql id="ready">
+        state IN ('QUEUED', 'SENDING') AND available_at &lt;= #{now}
+        AND attempts &lt; <include refid="attemptLimit"/>
+    </sql>
     <select id="next" resultType="com.morningtider.spk.upstream.entity.WorkflowNotificationDeliveryDo">
-        SELECT * FROM upstream_workflow_notification_deliveries WHERE <include refid="ready"/>
+        SELECT *, <include refid="attemptLimit"/> AS attempt_limit
+        FROM upstream_workflow_notification_deliveries WHERE <include refid="ready"/>
         ORDER BY available_at, id LIMIT 1
     </select>
     <update id="claim">
@@ -42,6 +64,6 @@
     </insert>
     <update id="expire">
         UPDATE upstream_workflow_notification_deliveries SET state = 'FAILED', updated_at = #{now}
-        WHERE state = 'SENDING' AND attempts >= 3 AND available_at &lt;= #{now}
+        WHERE state = 'SENDING' AND attempts &gt;= <include refid="attemptLimit"/> AND available_at &lt;= #{now}
     </update>
 </mapper>

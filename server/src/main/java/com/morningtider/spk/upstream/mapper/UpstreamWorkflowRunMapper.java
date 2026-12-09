@@ -1,6 +1,7 @@
 package com.morningtider.spk.upstream.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.PendingApproval;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
@@ -31,6 +32,35 @@ public interface UpstreamWorkflowRunMapper
         @Param("entry") String entry,
         @Param("offset") long offset,
         @Param("limit") int limit);
+
+    /** 统计全局运行监控中匹配筛选条件的顶层运行。 */
+    long countMonitored(@Param("filter") MonitorFilter filter);
+
+    /** 对全局运行监控使用数据库排序和分页。 */
+    List<UpstreamWorkflowRunDo> monitored(@Param("filter") MonitorFilter filter,
+        @Param("offset") long offset,
+        @Param("limit") int limit);
+
+    /** 查询一页运行对应的待审批节点。 */
+    List<PendingApproval> pendingForRuns(@Param("ids") List<String> ids);
+
+    /** 统计当前账号待审项目。 */
+    long countAssigned(@Param("actor") String actor,
+        @Param("keyword") String keyword);
+
+    /** 按最早等待时间分页读取当前账号的待审节点。 */
+    List<PendingApproval> assigned(@Param("actor") String actor,
+        @Param("keyword") String keyword,
+        @Param("offset") long offset,
+        @Param("limit") int limit);
+
+    /** 管理台筛选参数，日期边界采用毫秒级时间戳。 */
+    record MonitorFilter(String projectId,
+        String keyword,
+        String state,
+        String trigger,
+        Long from,
+        Long to) {}
 
     /** 删除已结束的顶层运行及其子运行。 */
     int deleteFinished(@Param("projectId") String projectId,

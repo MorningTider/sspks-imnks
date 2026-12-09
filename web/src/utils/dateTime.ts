@@ -27,6 +27,7 @@ export function splitTimedLog(line: string) {
 
 export function formatElapsedTime(value?: number | null) {
     if (value == null) return "—";
+    if (value > 0 && value < 1000) return value + " 毫秒";
     const total = Math.floor(value / 1000);
     const hours = Math.floor(total / 3600);
     const minutes = Math.floor(total / 60) % 60;

@@ -6,9 +6,12 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalTask;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.MonitoredRun;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.PendingApproval;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Run;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunSummary;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScheduleCheck;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper.MonitorFilter;
 import java.util.List;
 
 /**
@@ -95,6 +98,15 @@ public interface UpstreamWorkflowService {
         int page,
         int pageSize);
 
+    /** 查询满足管理端条件的跨项目运行页。 */
+    ListPage<MonitoredRun> monitored(MonitorFilter filter, int page, int size);
+
+    /** 查询当前登录账号的待审批节点。 */
+    ListPage<PendingApproval> assigned(String actor,
+        String keyword,
+        int page,
+        int size);
+
     /** 记录平台轮询对已启用流水线的定时检查。 */
     boolean checkPlatformSchedule(String projectId, long scheduledAt);
 
@@ -105,6 +117,9 @@ public interface UpstreamWorkflowService {
         String outcome,
         int page,
         int pageSize);
+
+    /** 保留原触发记录并重新执行失败的调度检查。 */
+    void retrySchedule(String projectId, String checkId);
 
     /** 从失败节点重新运行。 */
     Run retry(String projectId, String runId, String nodeId);

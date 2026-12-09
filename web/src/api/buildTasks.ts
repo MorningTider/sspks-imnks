@@ -38,6 +38,7 @@ export interface BuildProgress {
     phase: string | null;
     phaseName: string | null;
     logTail?: string | null;
+    claim?: { claimedAt: number; queueMillis: number } | null;
 }
 
 export interface BuildProject {
@@ -375,6 +376,7 @@ export interface BuildAttemptPhase {
     executor?: StepExecutor | null;
     state?: "SUCCEEDED" | "FAILED" | null;
     durationMillis?: number | null;
+    queueMillis?: number | null;
 }
 
 export function listBuildPhases(id: string) {

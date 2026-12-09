@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { buildStates, phaseLabel } from "../utils/buildDisplay";
+import { formatElapsedTime } from "../utils/dateTime";
 import {
     buildLogArchiveUrl,
     type BuildAttemptLog,
@@ -132,6 +133,10 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
                 }}</code>
             </summary>
             <template v-if="attempt.stages.length">
+                <p v-if="attempt.stages[0].queueMillis != null">
+                    Worker 排队耗时
+                    {{ formatElapsedTime(attempt.stages[0].queueMillis) }}
+                </p>
                 <p>
                     项目测试 · {{ projectTestResult(attempt.stages) }} ／ SPK
                     静态校验 · {{ staticCheckResult(attempt.stages) }}

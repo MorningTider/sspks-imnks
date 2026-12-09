@@ -622,6 +622,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (claimed == 0) {
             return null;
         }
+        buildTaskMapper.saveClaimTiming(task.getId(),
+            WorkerLease.token(lease),
+            now,
+            Math.max(0, now - Instant.parse(task.getQueuedAt()).toEpochMilli()));
         if (heartbeat) {
             buildTaskMapper.startHeartbeat(task.getId(), lease, hardUntil);
         }
@@ -700,7 +704,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         return new BuildProgressDto(BuildTaskDto.from(task),
             phase,
             name,
-            current == null ? null : current.logTail());
+            current == null ? null : current.logTail(),
+            task.getLeaseId() == null
+                ? null
+                : buildTaskMapper.claimTiming(id,
+                      WorkerLease.token(task.getLeaseId())));
     }
 
     @Override

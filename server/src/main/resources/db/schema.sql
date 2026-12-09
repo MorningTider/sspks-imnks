@@ -1344,3 +1344,38 @@ INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description
     ('upstream_workflow_notification_diagnostics', '', '每条自动通知最近一次尝试的标准化投递原因。'),
     ('upstream_workflow_notification_diagnostics', 'delivery_id', '自动通知投递标识'),
     ('upstream_workflow_notification_diagnostics', 'result_code', '平台分类结果，不包含第三方响应或凭证');
+
+CREATE TABLE IF NOT EXISTS upstream_workflow_schedule_retries (
+    id TEXT PRIMARY KEY REFERENCES upstream_workflow_schedule_checks(id) ON DELETE CASCADE,
+    retry_of TEXT NOT NULL UNIQUE REFERENCES upstream_workflow_schedule_checks(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS upstream_workflow_notification_retries (
+    delivery_id TEXT PRIMARY KEY REFERENCES upstream_workflow_notification_deliveries(id) ON DELETE CASCADE,
+    attempt_limit INTEGER NOT NULL CHECK (attempt_limit > 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_workflow_run_monitor ON upstream_workflow_runs(created_at DESC, id);
+
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('upstream_workflow_schedule_retries', '', '补查与历史失败触发记录的关系。'),
+    ('upstream_workflow_schedule_retries', 'id', '新补查记录'),
+    ('upstream_workflow_schedule_retries', 'retry_of', '被补查的失败记录，同一记录只能领取一次'),
+    ('upstream_workflow_notification_retries', '', '通知管理员重发时允许领取的累计次数上限。'),
+    ('upstream_workflow_notification_retries', 'delivery_id', '投递标识'),
+    ('upstream_workflow_notification_retries', 'attempt_limit', '包括手动重发在内的累计尝试次数上限');
+
+-- 每次领取时固定工作端排队耗时，避免重试覆盖历史。
+CREATE TABLE IF NOT EXISTS spk_build_attempt_claims (
+    attempt_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
+    claimed_at INTEGER NOT NULL,
+    queue_millis INTEGER NOT NULL CHECK (queue_millis >= 0)
+);
+
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_build_attempt_claims', '', '构建尝试实际领取时间及本次排队耗时。'),
+    ('spk_build_attempt_claims', 'attempt_id', '与构建阶段记录一致的尝试标识'),
+    ('spk_build_attempt_claims', 'task_id', '所属构建任务'),
+    ('spk_build_attempt_claims', 'claimed_at', '本地或 HTTP Worker 领取的毫秒时间戳'),
+    ('spk_build_attempt_claims', 'queue_millis', '本次入队到领取的实际毫秒数');

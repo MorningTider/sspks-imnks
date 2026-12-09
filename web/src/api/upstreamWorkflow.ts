@@ -521,6 +521,7 @@ export interface WorkflowScheduleCheck {
     ref?: string | null;
     runId?: string | null;
     runState?: WorkflowRun["state"] | null;
+    retryable?: boolean;
 }
 
 export function listWorkflowScheduleChecks(
@@ -532,6 +533,77 @@ export function listWorkflowScheduleChecks(
         workflowPath(project) + "/schedule-history",
         page,
         filters,
+    );
+}
+
+export function retryWorkflowScheduleCheck(project: string, check: string) {
+    return request<void>(
+        workflowPath(project) +
+            "/schedule-history/" +
+            encodeURIComponent(check) +
+            "/retry",
+        { method: "POST" },
+    );
+}
+
+export interface PendingApproval {
+    projectId: string;
+    projectName: string;
+    runId: string;
+    nodeId: string;
+    nodeName: string;
+    ref?: string | null;
+    approver?: string | null;
+    waitingSince?: number | null;
+}
+
+export interface MonitoredWorkflowRun {
+    projectId: string;
+    projectName: string;
+    run: WorkflowRunSummary;
+    approvals: PendingApproval[];
+}
+
+export function listMonitoredWorkflowRuns(
+    page: number,
+    filters: Record<string, string>,
+) {
+    return requestPage<MonitoredWorkflowRun>(
+        "/api/admin/workflow-runs",
+        page,
+        filters,
+    );
+}
+
+export function listAssignedWorkflowApprovals(
+    page: number,
+    filters: Record<string, string>,
+) {
+    return requestPage<PendingApproval>(
+        "/api/account/workflow-approvals",
+        page,
+        filters,
+    );
+}
+
+export function retryWorkflowNotification(
+    project: string,
+    run: string,
+    id: string,
+    recipient: string,
+) {
+    return request<void>(
+        workflowPath(project) +
+            "/runs/" +
+            encodeURIComponent(run) +
+            "/notifications/" +
+            encodeURIComponent(id) +
+            "/retry",
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ recipient }),
+        },
     );
 }
 

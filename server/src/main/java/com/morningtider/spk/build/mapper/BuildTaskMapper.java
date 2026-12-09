@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.morningtider.spk.build.dto.BuildAttemptLogDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
+import com.morningtider.spk.build.dto.BuildClaimTimingDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.dto.BuildLiveOutput;
 import com.morningtider.spk.build.dto.BuildScriptDto;
@@ -112,6 +113,16 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
             , @Param("leaseId") String leaseId
             , @Param("until") long until
             , @Param("now") long now);
+
+    /** 记录本次领取的精确时间和实际工作端排队耗时。 */
+    void saveClaimTiming(@Param("id") String id,
+        @Param("attempt") String attempt,
+        @Param("claimedAt") long claimedAt,
+        @Param("queueMillis") long queueMillis);
+
+    /** 按当前尝试读取准确排队时间，旧尝试可能没有数据。 */
+    BuildClaimTimingDto claimTiming(@Param("id") String id,
+        @Param("attempt") String attempt);
 
     /**
      * 查询最近的构建任务及其当前尝试的失败阶段。

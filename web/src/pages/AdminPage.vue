@@ -12,6 +12,8 @@ import GitCredentialSettings from "../components/GitCredentialSettings.vue";
 import BuildTaskPanel from "../components/BuildTaskPanel.vue";
 import PlatformEventsPanel from "../components/PlatformEventsPanel.vue";
 import AssignedWorkflowApproval from "../components/AssignedWorkflowApproval.vue";
+import WorkflowApprovalInbox from "../components/WorkflowApprovalInbox.vue";
+import AdminWorkflowMonitorPage from "./AdminWorkflowMonitorPage.vue";
 import WorkflowNotificationSettings from "../components/WorkflowNotificationSettings.vue";
 import PlatformSettingsPanel from "../components/PlatformSettingsPanel.vue";
 import ExternalCatalogPanel from "../components/ExternalCatalogPanel.vue";
@@ -35,6 +37,16 @@ const approvalLink =
 const workflowLink = entryQuery.get("project") && entryQuery.get("run");
 const initialProjectId = ref(workflowLink ? entryQuery.get("project") : "");
 const initialRunId = ref(workflowLink ? entryQuery.get("run") : "");
+const initialNodeId = ref(entryQuery.get("node") ?? "");
+const assignedSelection = ref(
+    approvalLink && workflowLink
+        ? {
+              projectId: entryQuery.get("project"),
+              runId: entryQuery.get("run"),
+              nodeId: approvalLink,
+          }
+        : null,
+);
 const initialEntryId = ref("");
 const initialHistory = ref(false);
 const loginNotice = ref("");
@@ -62,6 +74,8 @@ const menuGroups = [
         items: [
             { id: "upstream", label: "上游项目" },
             { id: "workflow", label: "流水线编排" },
+            { id: "run-monitor", label: "运行监控" },
+            { id: "approval-inbox", label: "待我审批" },
             { id: "schedules", label: "调度任务" },
             { id: "git-credentials", label: "Git 凭证" },
         ],
@@ -101,6 +115,8 @@ function showSection(id) {
     initialArtifactId.value = "";
     initialProjectId.value = "";
     initialRunId.value = "";
+    initialNodeId.value = "";
+    assignedSelection.value = null;
     initialEntryId.value = "";
     initialHistory.value = false;
     workflowEditor.value = false;
@@ -131,6 +147,8 @@ function resetSessionView(notice) {
     initialBuildTrace.value = null;
     initialProjectId.value = "";
     initialRunId.value = "";
+    initialNodeId.value = "";
+    assignedSelection.value = null;
     workflowEditor.value = false;
     initialEntryId.value = "";
     initialHistory.value = false;
@@ -168,6 +186,17 @@ function openScheduleTrigger(projectId, entryId, history = false) {
     openProjectSection("workflow", projectId);
     initialEntryId.value = entryId;
     initialHistory.value = history;
+}
+
+function openMonitoredRun(projectId, runId, nodeId = "") {
+    openProjectSection("workflow", projectId);
+    initialRunId.value = runId;
+    initialNodeId.value = nodeId;
+}
+
+function openAssignedApproval(item) {
+    showSection("assigned-approval");
+    assignedSelection.value = item;
 }
 
 async function run(fn) {
@@ -244,6 +273,18 @@ onMounted(() =>
                     </div>
                 </details>
             </nav>
+            <nav v-else-if="user" class="admin-nav" aria-label="账号功能">
+                <button
+                    type="button"
+                    class="nav-item"
+                    :aria-current="
+                        section === 'approval-inbox' ? 'page' : undefined
+                    "
+                    @click="showSection('approval-inbox')"
+                >
+                    待我审批
+                </button>
+            </nav>
             <div class="sidebar-footer">
                 <span v-if="user">{{ user.username }}</span>
                 <button
@@ -273,7 +314,9 @@ onMounted(() =>
                                   (section === "build-history"
                                       ? "构建任务记录"
                                       : "套件工作台")
-                                : "套件工作台"
+                                : section === "approval-inbox"
+                                  ? "待我审批"
+                                  : "套件工作台"
                         }}
                     </h1>
                 </div>
@@ -315,16 +358,31 @@ onMounted(() =>
                         autocomplete="current-password" /></label
                 ><button :disabled="busy">登录工作台</button>
             </form>
-            <AssignedWorkflowApproval
-                v-else-if="
-                    section === 'assigned-approval' &&
-                    workflowLink &&
-                    approvalLink
-                "
-                :project="entryQuery.get('project')"
-                :run="entryQuery.get('run')"
-                :node="approvalLink"
-                :actor="user.username"
+            <template
+                v-else-if="section === 'assigned-approval' && assignedSelection"
+            >
+                <div class="row-actions">
+                    <button
+                        type="button"
+                        class="secondary"
+                        @click="showSection('approval-inbox')"
+                    >
+                        返回待我审批
+                    </button>
+                </div>
+                <AssignedWorkflowApproval
+                    :key="
+                        assignedSelection.runId + '/' + assignedSelection.nodeId
+                    "
+                    :project="assignedSelection.projectId"
+                    :run="assignedSelection.runId"
+                    :node="assignedSelection.nodeId"
+                    :actor="user.username"
+                />
+            </template>
+            <WorkflowApprovalInbox
+                v-else-if="section === 'approval-inbox'"
+                @open="openAssignedApproval"
             />
             <section v-else-if="!user.administrator" class="card">
                 <h2>已登录</h2>
@@ -354,12 +412,16 @@ onMounted(() =>
                 :initial-project-id="initialProjectId"
                 @open-project-section="openProjectSection"
             />
+            <AdminWorkflowMonitorPage
+                v-else-if="section === 'run-monitor'"
+                @track="openMonitoredRun"
+            />
             <AdminWorkflowPage
                 v-else-if="section === 'workflow'"
                 :initial-project-id="initialProjectId"
                 :initial-entry-id="initialEntryId"
                 :initial-run-id="initialRunId"
-                :initial-node-id="entryQuery.get('node') ?? ''"
+                :initial-node-id="initialNodeId"
                 :initial-history="initialHistory"
                 :actor="user.username"
                 @editor-state="workflowEditor = $event"
