@@ -1,17 +1,30 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
+import AdminFormDialog from "./AdminFormDialog.vue";
+import BuildTraceDetails from "./BuildTraceDetails.vue";
+import { buildStates, phaseLabel } from "../utils/buildDisplay";
 import {
     buildLogArchiveUrl,
     getBuildProgress,
     listBuildLogs,
     listBuildPhases,
+    listRecipeRepairs,
     type BuildProgress,
+    type BuildTask,
+    type RecipeRepairRecord,
     type BuildAttemptLog,
     type BuildAttemptPhase,
 } from "../api/buildTasks";
 
-const props = defineProps<{ buildId: string }>();
+const props = defineProps<{
+    buildId: string;
+    initialTask?: BuildTask;
+    detailed?: boolean;
+}>();
+const emit = defineEmits<{ settled: [] }>();
+const detailsOpen = ref(false);
+const repairHistory = ref<RecipeRepairRecord[]>([]);
 const progress = ref<BuildProgress>();
 const phases = ref<BuildAttemptPhase[]>([]);
 const logs = ref<BuildAttemptLog[]>([]);
@@ -20,21 +33,23 @@ const phase = ref("");
 const query = ref("");
 const error = ref("");
 const busy = ref(false);
-const states: Record<string, string> = {
-    QUEUED: "排队中",
-    RUNNING: "运行中",
-    CANCELLING: "正在取消",
-    SUCCEEDED: "完成",
-    FAILED: "失败",
-    TIMED_OUT: "超时",
-    CANCELLED: "已取消",
-    OUTPUT_DELETED: "产物已删除",
-};
+const task = computed(() => progress.value?.task ?? props.initialTask);
 const active = computed(
     () =>
-        !progress.value ||
-        ["QUEUED", "RUNNING", "CANCELLING"].includes(progress.value.task.state),
+        !task.value ||
+        ["QUEUED", "RUNNING", "CANCELLING"].includes(task.value.state),
 );
+const currentPhase = computed(
+    () =>
+        progress.value?.phaseName ??
+        (progress.value?.phase ? phaseLabel(progress.value.phase) : ""),
+);
+const attemptIds = computed(() => [
+    ...new Set([
+        ...phases.value.map((item) => item.attemptId),
+        ...logs.value.map((item) => item.attemptId),
+    ]),
+]);
 const selectedLog = computed(() =>
     logs.value.find((item) => item.attemptId === attempt.value),
 );
@@ -60,135 +75,215 @@ const output = computed(() =>
         : text.value,
 );
 let timer: ReturnType<typeof setInterval>;
-async function refresh() {
+let disposed = false;
+
+async function refresh(includeHistory = false) {
     if (busy.value) return;
     busy.value = true;
+    error.value = "";
+    const previous = task.value?.state;
+    const wasActive = active.value;
     try {
         const current = await getBuildProgress(props.buildId);
-        if (!current) return;
-        const changed = current.task.state !== progress.value?.task.state;
-        progress.value = current;
-        if (changed || !active.value || !logs.value.length) {
-            const [stages, records] = await Promise.all([
+        if (!disposed && current) progress.value = current;
+    } catch (failure) {
+        if (!disposed) {
+            error.value =
+                failure instanceof Error
+                    ? failure.message
+                    : "无法读取构建进度。";
+        }
+    }
+    try {
+        if (!disposed && (includeHistory || previous !== task.value?.state)) {
+            const [stages, records, repairs] = await Promise.allSettled([
                 listBuildPhases(props.buildId),
                 listBuildLogs(props.buildId),
+                task.value?.pipelineRevisionId
+                    ? listRecipeRepairs(task.value.projectId, props.buildId)
+                    : Promise.resolve([]),
             ]);
-            phases.value = stages ?? [];
-            logs.value = records ?? [];
+            if (disposed) return;
+            if (stages.status === "fulfilled")
+                phases.value = stages.value ?? [];
+            if (records.status === "fulfilled")
+                logs.value = records.value ?? [];
+            if (repairs.status === "fulfilled")
+                repairHistory.value = repairs.value ?? [];
+            const unavailable = [
+                stages.status === "rejected" && "阶段时间线",
+                records.status === "rejected" && "构建日志",
+                repairs.status === "rejected" && "AI 修复历史",
+            ].filter(Boolean);
+            if (unavailable.length)
+                error.value = "无法读取" + unavailable.join("、") + "。";
             if (
-                !active.value &&
-                !logs.value.some((item) => item.attemptId === attempt.value)
+                (!active.value && !attempt.value) ||
+                (attempt.value && !attemptIds.value.includes(attempt.value))
             ) {
-                attempt.value = logs.value[0]?.attemptId ?? "";
+                attempt.value = active.value ? "" : (attemptIds.value[0] ?? "");
                 phase.value = "";
             }
         }
-        error.value = "";
-    } catch (failure) {
-        error.value =
-            failure instanceof Error ? failure.message : "无法读取构建日志。";
     } finally {
         busy.value = false;
+        if (!disposed && previous && wasActive && !active.value)
+            emit("settled");
     }
 }
+
+function refreshLogs() {
+    void refresh(true);
+}
+
+function openDetails() {
+    detailsOpen.value = true;
+}
+
 onMounted(() => {
-    void refresh();
+    refreshLogs();
     timer = setInterval(() => {
         if (active.value && document.visibilityState === "visible")
             void refresh();
     }, 5000);
 });
-onUnmounted(() => clearInterval(timer));
+onUnmounted(() => {
+    disposed = true;
+    clearInterval(timer);
+});
 </script>
 
 <template>
     <section class="build-monitor" aria-label="构建日志监控">
-        <h4>构建日志监控</h4>
+        <div v-if="!detailed" class="monitor-heading">
+            <h4>构建日志监控</h4>
+            <button type="button" class="secondary" @click="openDetails">
+                查看构建详情
+            </button>
+        </div>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <p v-if="!progress && busy" role="status">正在读取构建进度…</p>
-        <dl v-if="progress" class="monitor-fields">
+        <p v-if="!task && busy" role="status">正在读取构建进度…</p>
+        <dl v-if="task" class="monitor-fields">
             <dt>任务</dt>
             <dd>
                 <code>{{ buildId }}</code>
             </dd>
             <dt>状态</dt>
             <dd>
-                {{ states[progress.task.state]
-                }}<span v-if="progress.phase">
-                    · {{ progress.phaseName ?? progress.phase }}</span
-                >
+                {{ buildStates[task.state]
+                }}<span v-if="currentPhase"> · {{ currentPhase }}</span>
             </dd>
             <dt>入队时间</dt>
-            <dd><PlatformDateTime :value="progress.task.queuedAt" /></dd>
-            <template v-if="progress.task.heartbeatAt"
-                ><dt>最近心跳</dt>
-                <dd><PlatformDateTime :value="progress.task.heartbeatAt" /></dd
-            ></template>
-            <template v-if="progress.task.failureStage"
-                ><dt>失败阶段</dt>
-                <dd>{{ progress.task.failureStage }}</dd></template
-            >
+            <dd><PlatformDateTime :value="task.queuedAt" /></dd>
+            <template v-if="task.heartbeatAt">
+                <dt>最近心跳</dt>
+                <dd><PlatformDateTime :value="task.heartbeatAt" /></dd>
+            </template>
+            <template v-if="task.failureStage">
+                <dt>失败阶段</dt>
+                <dd>{{ phaseLabel(task.failureStage) }}</dd>
+            </template>
         </dl>
         <div class="monitor-actions">
             <button
                 type="button"
                 class="secondary"
                 :disabled="busy"
-                @click="refresh"
+                @click="refreshLogs"
             >
                 刷新日志
             </button>
             <a
-                v-if="selectedLog?.archiveAvailable"
+                v-if="!detailed && selectedLog?.archiveAvailable"
                 class="button-link secondary"
                 :href="buildLogArchiveUrl(buildId, attempt)"
                 >下载完整日志</a
             >
         </div>
-        <label v-if="logs.length"
-            >构建尝试
-            <select v-model="attempt" @change="phase = ''">
-                <option v-if="active" value="">当前尝试 · 实时日志</option>
-                <option
-                    v-for="(item, index) in logs"
-                    :key="item.attemptId"
-                    :value="item.attemptId"
-                >
-                    尝试 {{ logs.length - index }} ·
-                    {{ item.attemptId.slice(0, 8) }}
-                </option>
-            </select>
-        </label>
-        <label v-if="attemptPhases.length"
-            >构建阶段
-            <select v-model="phase">
-                <option value="">全部阶段</option>
-                <option
-                    v-for="item in attemptPhases"
-                    :key="item.stage"
-                    :value="item.stage"
-                >
-                    {{ item.name || item.stage
-                    }}{{
-                        item.durationMillis == null
-                            ? ""
-                            : " · " +
-                              (item.durationMillis / 1000).toFixed(1) +
-                              " 秒"
-                    }}{{ item.state === "FAILED" ? " · 失败" : "" }}
-                </option>
-            </select>
-        </label>
-        <label v-if="text"
-            >过滤日志行 <input v-model.trim="query" type="search"
-        /></label>
-        <pre v-if="output" class="monitor-output" tabindex="0">{{
-            output
-        }}</pre>
-        <p v-else-if="query && text">没有匹配的日志行。</p>
-        <p v-else-if="progress">
-            {{ active ? "等待 Worker 上报日志…" : "当前阶段没有日志。" }}
-        </p>
+        <BuildTraceDetails
+            v-if="detailed && task"
+            :task="task"
+            :phases="phases"
+            :logs="logs"
+            :repair-history="repairHistory"
+            :loading="busy && !attemptIds.length"
+            :active="active"
+        />
+        <template v-if="!detailed || active">
+            <label v-if="!detailed && attemptIds.length"
+                >构建尝试
+                <select v-model="attempt" @change="phase = ''">
+                    <option v-if="active" value="">当前尝试 · 实时日志</option>
+                    <option
+                        v-for="(attemptId, index) in attemptIds"
+                        :key="attemptId"
+                        :value="attemptId"
+                    >
+                        尝试 {{ attemptIds.length - index }} ·
+                        {{ attemptId.slice(0, 8) }}
+                    </option>
+                </select>
+            </label>
+            <label v-if="!detailed && attemptPhases.length"
+                >构建阶段
+                <select v-model="phase">
+                    <option value="">全部阶段</option>
+                    <option
+                        v-for="item in attemptPhases"
+                        :key="item.stage"
+                        :value="item.stage"
+                    >
+                        {{ item.name ?? phaseLabel(item.stage)
+                        }}{{
+                            item.durationMillis == null
+                                ? ""
+                                : " · " +
+                                  (item.durationMillis / 1000).toFixed(1) +
+                                  " 秒"
+                        }}{{ item.state === "FAILED" ? " · 失败" : "" }}
+                    </option>
+                </select>
+            </label>
+            <label v-if="text"
+                >过滤日志行 <input v-model.trim="query" type="search"
+            /></label>
+            <pre v-if="output" class="monitor-output" tabindex="0">{{
+                output
+            }}</pre>
+            <p v-else-if="query && text">没有匹配的日志行。</p>
+            <p v-else-if="progress">
+                {{ active ? "等待 Worker 上报日志…" : "当前阶段没有日志。" }}
+            </p>
+        </template>
+        <AdminFormDialog
+            v-if="!detailed"
+            v-model="detailsOpen"
+            title="构建阶段时间线"
+            wide
+        >
+            <p v-if="error" class="error" role="alert">{{ error }}</p>
+            <p v-if="!task && busy" role="status">正在读取构建详情…</p>
+            <template v-if="task">
+                <p>
+                    {{ buildStates[task.state]
+                    }}<span v-if="currentPhase"> · {{ currentPhase }}</span>
+                </p>
+                <pre
+                    v-if="active && progress?.logTail"
+                    class="monitor-output"
+                    aria-label="实时日志"
+                    tabindex="0"
+                    >{{ progress.logTail }}</pre>
+                <BuildTraceDetails
+                    :task="task"
+                    :phases="phases"
+                    :logs="logs"
+                    :repair-history="repairHistory"
+                    :loading="busy && !attemptIds.length"
+                    :active="active"
+                />
+            </template>
+        </AdminFormDialog>
     </section>
 </template>
 
@@ -213,10 +308,15 @@ onUnmounted(() => clearInterval(timer));
     margin: 0;
     overflow-wrap: anywhere;
 }
+.monitor-heading,
 .monitor-actions {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+    align-items: center;
+}
+.monitor-heading {
+    justify-content: space-between;
 }
 .monitor-output {
     margin: 0;

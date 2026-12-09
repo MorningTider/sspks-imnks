@@ -4,6 +4,8 @@ import { confirmAdmin } from "../utils/adminConfirmation";
 import { formatDateTime } from "../utils/dateTime";
 import { defineAsyncComponent } from "vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
+import WorkflowBuildMonitor from "./WorkflowBuildMonitor.vue";
+import { buildStates as states, phaseLabel } from "../utils/buildDisplay";
 import BuildPackageMetadataFields from "./BuildPackageMetadataFields.vue";
 import WorkflowGraph from "./WorkflowGraph.vue";
 import type {
@@ -11,32 +13,24 @@ import type {
     WorkflowPosition,
     WorkflowStep,
 } from "../api/upstreamWorkflow";
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { listAiProviders, type AiProvider } from "../api/aiProviders";
 import {
     approvePipeline,
-    buildLogArchiveUrl,
     createPipeline,
     deleteBuildTask,
     enqueueBuild,
-    getBuildProgress,
     latestBuildCandidate,
     listBuildProjects,
-    listBuildLogs,
-    listBuildPhases,
-    type BuildAttemptLog,
-    type BuildAttemptPhase,
     listBuildTasks,
     listBuildHistory,
     listBuildRecipes,
     listPipelines,
     loadBuildRecipe,
     listRecipeCalls,
-    listRecipeRepairs,
     publishBuildRecipe,
     type BuildRecipeVersion,
     type RecipeConfiguration,
-    type RecipeRepairRecord,
     suggestRecipe,
     repairRecipe,
     recipePolicy,
@@ -76,29 +70,6 @@ const emit = defineEmits<{
     manualClosed: [];
 }>();
 
-const failureStages: Record<string, string> = {
-    claimed: "领取任务",
-    "fetch-source": "拉取源码",
-    "prepare-workspace": "准备独立工作区",
-    "check-image": "检查构建镜像",
-    "prepare-icon": "准备 SPK 图标",
-    "render-icon": "从构建产物生成 SPK 图标",
-    "build-spk": "执行构建",
-    "assemble-spk": "组装 SPK",
-    "validate-spk": "静态校验 SPK",
-    "read-recipe-digest": "读取配方摘要",
-    "prepare-archive": "读取应用归档",
-    "archive-application": "归档应用产物",
-    "upload-archive": "保存应用归档",
-    "upload-spk": "上传套件",
-    "report-script": "回传脚本结果",
-};
-
-function phaseLabel(stage: string) {
-    const step = /^custom-stage-(\d+)$/.exec(stage);
-    return step ? `构建步骤 ${step[1]}` : (failureStages[stage] ?? stage);
-}
-
 const ScriptCodeEditor = defineAsyncComponent(
     () => import("./ScriptCodeEditor.vue"),
 );
@@ -136,161 +107,14 @@ function producesArtifact(step: StepDraft) {
     return step.executor !== "test-shell";
 }
 
-function projectTestResult(attempt: BuildAttemptPhase[]) {
-    const tests = attempt.filter((phase) => phase.executor === "test-shell");
-    if (!tests.length) return "未执行";
-    if (tests.some((phase) => phase.state === "FAILED")) return "失败";
-    const passed = tests.filter((phase) => phase.state === "SUCCEEDED").length;
-    return passed === tests.length
-        ? `${passed} 步通过`
-        : `${passed} 步通过，其余结果未记录`;
-}
-
-function staticCheckResult(attempt: BuildAttemptPhase[]) {
-    const check = attempt.find((phase) => phase.stage === "validate-spk");
-    if (!check) return "未执行";
-    return check.state ? states[check.state] : "结果未记录";
-}
-
 const selectedTrace = ref<BuildTask>();
-const traceDialog = ref<HTMLDialogElement>();
-const traceLoading = ref(false);
-const traceError = ref("");
-const currentPhase = ref("");
-const progressError = ref(false);
-const phases = ref<BuildAttemptPhase[]>([]);
-const logs = ref<Record<string, BuildAttemptLog>>({});
-const activePhaseLog = ref("");
-const repairHistory = ref<RecipeRepairRecord[]>([]);
-const repairStatuses = {
-    RUNNING: "生成中",
-    FAILED: "生成失败",
-    NO_CHANGES: "无改动",
-    SUGGESTED: "已生成建议",
-};
-const attempts = computed(() => {
-    const grouped = new Map<string, BuildAttemptPhase[]>();
-    for (const phase of phases.value) {
-        const attempt = grouped.get(phase.attemptId) ?? [];
-        attempt.push(phase);
-        grouped.set(phase.attemptId, attempt);
-    }
-    return [...grouped.values()];
-});
+const traceOpen = ref(false);
 
-const archivesWithoutTimeline = computed(() => {
-    const displayed = new Set(
-        attempts.value.map((attempt) => attempt[0].attemptId),
-    );
-    return Object.values(logs.value).filter(
-        (log) => log.archiveAvailable && !displayed.has(log.attemptId),
-    );
-});
-
-function phaseLogKey(phase: BuildAttemptPhase) {
-    return phase.attemptId + ":" + phase.stage;
-}
-
-function phaseImage(phase: BuildAttemptPhase) {
-    return logs.value[phase.attemptId]?.phaseImages?.[phase.stage];
-}
-
-function togglePhaseLog(phase: BuildAttemptPhase) {
-    const key = phaseLogKey(phase);
-    activePhaseLog.value = activePhaseLog.value === key ? "" : key;
-}
-
-async function showPhases(task: BuildTask) {
-    if (traceLoading.value) return;
+function showPhases(task: BuildTask) {
     selectedTrace.value = task;
-    traceLoading.value = true;
-    traceError.value = "";
-    currentPhase.value = "";
-    progressError.value = false;
-    phases.value = [];
-    logs.value = {};
-    activePhaseLog.value = "";
-    repairHistory.value = [];
-    await nextTick();
-    if (!traceDialog.value?.open) traceDialog.value?.showModal();
-    try {
-        const [taskPhases, taskLogs, taskRepairs] = await Promise.all([
-            listBuildPhases(task.id),
-            listBuildLogs(task.id),
-            task.pipelineRevisionId
-                ? listRecipeRepairs(task.projectId, task.id)
-                : [],
-        ]);
-        phases.value = taskPhases ?? [];
-        repairHistory.value = taskRepairs ?? [];
-        logs.value = Object.fromEntries(
-            (taskLogs ?? []).map((log) => [log.attemptId, log]),
-        );
-    } catch (failure) {
-        traceError.value =
-            failure instanceof Error ? failure.message : "无法读取阶段时间线。";
-    } finally {
-        traceLoading.value = false;
-    }
+    traceOpen.value = true;
 }
 
-function closePhases() {
-    traceDialog.value?.close();
-    selectedTrace.value = undefined;
-}
-
-function isPending(state?: BuildState) {
-    return state === "QUEUED" || state === "RUNNING" || state === "CANCELLING";
-}
-
-watch(
-    () => selectedTrace.value?.id,
-    (id, _, onCleanup) => {
-        if (!id || !isPending(selectedTrace.value?.state)) return;
-        const taskId = id;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        let cancelled = false;
-        onCleanup(() => {
-            cancelled = true;
-            clearTimeout(timer);
-        });
-        async function refreshProgress() {
-            try {
-                const progress = await getBuildProgress(taskId);
-                if (!progress || cancelled) return;
-                progressError.value = false;
-                currentPhase.value =
-                    progress.phaseName ??
-                    (progress.phase ? phaseLabel(progress.phase) : "");
-                if (!isPending(progress.task.state)) {
-                    if (traceLoading.value) return;
-                    await showPhases(progress.task);
-                    if (!cancelled) await reloadHistory();
-                    return;
-                }
-                selectedTrace.value = progress.task;
-            } catch {
-                if (!cancelled) progressError.value = true;
-            } finally {
-                if (!cancelled && isPending(selectedTrace.value?.state)) {
-                    timer = setTimeout(refreshProgress, 2500);
-                }
-            }
-        }
-        void refreshProgress();
-    },
-);
-
-const states: Record<BuildState, string> = {
-    QUEUED: "排队中",
-    RUNNING: "构建中",
-    CANCELLING: "正在取消",
-    SUCCEEDED: "成功",
-    FAILED: "失败",
-    TIMED_OUT: "超时",
-    CANCELLED: "已取消",
-    OUTPUT_DELETED: "产物已删除",
-};
 const retryable = new Set<BuildState>([
     "FAILED",
     "TIMED_OUT",
@@ -1103,7 +927,7 @@ async function removeBuildTask(task: BuildTask) {
 
 onMounted(() => {
     void initializeProjects();
-    if (props.initialTrace) void showPhases(props.initialTrace);
+    if (props.initialTrace) showPhases(props.initialTrace);
 });
 
 async function initializeProjects() {
@@ -2443,7 +2267,6 @@ watch(
                                 <button
                                     type="button"
                                     class="secondary"
-                                    :disabled="traceLoading"
                                     @click="showPhases(task)"
                                 >
                                     阶段时间线
@@ -2527,263 +2350,16 @@ watch(
                 下一页
             </button>
         </nav>
-        <dialog
-            v-if="selectedTrace"
-            ref="traceDialog"
-            class="card build-trace"
-            @cancel.prevent="closePhases"
-            aria-labelledby="build-trace-title"
-        >
-            <div class="section-head">
-                <h3 id="build-trace-title">构建阶段时间线</h3>
-                <button type="button" class="secondary" @click="closePhases">
-                    关闭
-                </button>
-            </div>
-            <dl class="build-image">
-                <dt>源码仓库</dt>
-                <dd>{{ selectedTrace.repository }}</dd>
-                <dt>源码引用</dt>
-                <dd>{{ selectedTrace.refName }}</dd>
-                <dt>应用版本</dt>
-                <dd>{{ selectedTrace.applicationVersion ?? "未记录" }}</dd>
-                <dt>固定提交</dt>
-                <dd>
-                    <code>{{ selectedTrace.commitSha }}</code>
-                </dd>
-                <dt v-if="selectedTrace.pipelineRevisionId">流水线修订</dt>
-                <dd v-if="selectedTrace.pipelineRevisionId">
-                    <code>{{ selectedTrace.pipelineRevisionId }}</code>
-                </dd>
-                <dt v-if="selectedTrace.recipeSha256">配方 SHA-256</dt>
-                <dd v-if="selectedTrace.recipeSha256">
-                    <code>{{ selectedTrace.recipeSha256 }}</code>
-                </dd>
-                <template
-                    v-if="
-                        selectedTrace.artifactVersion ??
-                        selectedTrace.packageVersion
-                    "
-                >
-                    <dt>SPK 版本</dt>
-                    <dd>
-                        {{
-                            selectedTrace.artifactVersion ??
-                            selectedTrace.packageVersion
-                        }}
-                    </dd>
-                </template>
-                <dt v-if="selectedTrace.spkRevision">SPK 修订号</dt>
-                <dd v-if="selectedTrace.spkRevision">
-                    {{ selectedTrace.spkRevision }}
-                </dd>
-                <dt>配置镜像</dt>
-                <dd>
-                    <code>{{ selectedTrace.image }}</code>
-                </dd>
-                <dt>实际镜像 ID</dt>
-                <dd>
-                    <code v-if="selectedTrace.actualImageId">{{
-                        selectedTrace.actualImageId
-                    }}</code><span v-else>未记录</span>
-                </dd>
-                <dt>实际平台</dt>
-                <dd>{{ selectedTrace.actualImagePlatform ?? "未记录" }}</dd>
-            </dl>
-            <p role="status">
-                {{ states[selectedTrace.state] }}
-                <template v-if="currentPhase"> · {{ currentPhase }}</template>
-                <template v-if="progressError">
-                    · 状态刷新失败，正在重试</template
-                >
-            </p>
-            <p v-if="traceLoading" role="status">正在读取…</p>
-            <p v-else-if="traceError" class="error" role="alert">
-                {{ traceError }}
-            </p>
-            <p v-else-if="!attempts.length && !isPending(selectedTrace.state)">
-                Worker 尚未回传阶段时间线。
-            </p>
-            <details
-                v-for="(attempt, index) in attempts"
-                :key="attempt[0].attemptId"
-                :open="index === 0"
-            >
-                <summary>
-                    <PlatformDateTime :value="attempt[0].finishedAt" />
-                </summary>
-                <p>
-                    项目测试 · {{ projectTestResult(attempt) }} ／ SPK 静态校验
-                    ·
-                    {{ staticCheckResult(attempt) }}
-                </p>
-                <table class="phase-table">
-                    <thead>
-                        <tr>
-                            <th scope="col">阶段</th>
-                            <th scope="col">状态</th>
-                            <th scope="col">耗时</th>
-                            <th scope="col">日志</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <template
-                            v-for="phase in attempt"
-                            :key="phase.position"
-                        >
-                            <tr>
-                                <th scope="row">
-                                    <span v-if="phase.executor === 'test-shell'"
-                                        >项目测试 ·
-                                    </span>
-                                    {{ phase.name ?? phaseLabel(phase.stage) }}
-                                    <details
-                                        v-if="phaseImage(phase)"
-                                        class="phase-image"
-                                    >
-                                        <summary>
-                                            实际镜像 ·
-                                            {{
-                                                phaseImage(phase)
-                                                    ?.actualImagePlatform
-                                            }}
-                                        </summary>
-                                        <code>{{
-                                            phaseImage(phase)?.actualImageId
-                                        }}</code>
-                                    </details>
-                                </th>
-                                <td
-                                    :class="{
-                                        'phase-failed':
-                                            phase.state === 'FAILED',
-                                    }"
-                                >
-                                    {{
-                                        phase.state
-                                            ? states[phase.state]
-                                            : "未记录"
-                                    }}
-                                </td>
-                                <td class="phase-duration">
-                                    {{
-                                        phase.durationMillis == null
-                                            ? "—"
-                                            : (
-                                                  phase.durationMillis / 1000
-                                              ).toFixed(2) + " 秒"
-                                    }}
-                                </td>
-                                <td>
-                                    <button
-                                        v-if="
-                                            logs[phase.attemptId]
-                                                ?.phaseOutputs?.[phase.stage]
-                                        "
-                                        class="secondary phase-log-button"
-                                        type="button"
-                                        :aria-expanded="
-                                            activePhaseLog ===
-                                            phaseLogKey(phase)
-                                        "
-                                        :aria-label="
-                                            '日志 · ' +
-                                            (phase.name ??
-                                                phaseLabel(phase.stage))
-                                        "
-                                        @click="togglePhaseLog(phase)"
-                                    >
-                                        {{
-                                            activePhaseLog ===
-                                            phaseLogKey(phase)
-                                                ? "收起"
-                                                : "查看"
-                                        }}
-                                    </button>
-                                    <span v-else>—</span>
-                                </td>
-                            </tr>
-                            <tr v-if="activePhaseLog === phaseLogKey(phase)">
-                                <td colspan="4">
-                                    <pre class="build-output">{{
-                                        logs[phase.attemptId]?.phaseOutputs?.[
-                                            phase.stage
-                                        ]
-                                    }}</pre>
-                                </td>
-                            </tr>
-                        </template>
-                    </tbody>
-                </table>
-                <p v-if="logs[attempt[0].attemptId]?.archiveAvailable">
-                    <a
-                        :href="
-                            buildLogArchiveUrl(
-                                selectedTrace.id,
-                                attempt[0].attemptId,
-                            )
-                        "
-                    >
-                        下载构建日志（.gz）
-                    </a>
-                </p>
-                <details
-                    v-if="logs[attempt[0].attemptId]?.output"
-                    :open="index === 0 && Boolean(selectedTrace?.failureStage)"
-                >
-                    <summary>输出预览</summary>
-                    <pre class="build-output">{{
-                        logs[attempt[0].attemptId]?.output
-                    }}</pre>
-                </details>
-            </details>
-            <section
-                v-if="archivesWithoutTimeline.length"
-                aria-label="已取消构建日志"
-            >
-                <h4>已取消构建日志</h4>
-                <ul>
-                    <li
-                        v-for="log in archivesWithoutTimeline"
-                        :key="log.attemptId"
-                    >
-                        <a
-                            :href="
-                                buildLogArchiveUrl(
-                                    selectedTrace.id,
-                                    log.attemptId,
-                                )
-                            "
-                        >
-                            下载构建日志（.gz）
-                        </a>
-                        <code>{{ log.attemptId }}</code>
-                    </li>
-                </ul>
-            </section>
-            <section v-if="repairHistory.length" aria-label="AI 修复历史">
-                <h4>AI 修复历史</h4>
-                <details v-for="record in repairHistory" :key="record.id">
-                    <summary>
-                        <PlatformDateTime :value="record.startedAt" /> ·
-                        {{ repairStatuses[record.status] }}
-                    </summary>
-                    <p>
-                        原流水线修订
-                        <code>{{ record.originalRevisionId }}</code>
-                    </p>
-                    <div v-for="(change, field) in record.changes" :key="field">
-                        <h5>{{ field }}</h5>
-                        <p>原值</p>
-                        <pre class="build-output">{{
-                            change.before ?? "未设置"
-                        }}</pre>
-                        <p>建议值</p>
-                        <pre class="build-output">{{ change.after }}</pre>
-                    </div>
-                </details>
-            </section>
-        </dialog>
+        <AdminFormDialog v-model="traceOpen" title="构建阶段时间线" wide>
+            <WorkflowBuildMonitor
+                v-if="selectedTrace"
+                :key="selectedTrace.id"
+                :build-id="selectedTrace.id"
+                :initial-task="selectedTrace"
+                detailed
+                @settled="refreshView"
+            />
+        </AdminFormDialog>
     </section>
 </template>
 
@@ -2847,15 +2423,6 @@ watch(
 pre {
     overflow-x: auto;
     max-height: 16rem;
-}
-.build-trace {
-    width: min(36rem, calc(100% - 2rem));
-    max-height: calc(100dvh - 2rem);
-    overflow: auto;
-    color: inherit;
-}
-.build-trace::backdrop {
-    background: rgb(9 30 37 / 48%);
 }
 .inline-recipe {
     display: grid;
@@ -3128,45 +2695,6 @@ h3.recipe-inspector-heading {
     gap: 8px;
 }
 
-.build-image {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 8px 12px;
-}
-.build-image dd {
-    margin: 0;
-    overflow-wrap: anywhere;
-}
-.build-trace summary {
-    cursor: pointer;
-}
-.phase-table {
-    margin-block: 10px 12px;
-}
-.phase-table tbody th {
-    background: transparent;
-    font-weight: 500;
-    overflow-wrap: anywhere;
-}
-.phase-table td {
-    white-space: nowrap;
-}
-.phase-image {
-    margin-top: 4px;
-    font-size: 0.875rem;
-    overflow-wrap: anywhere;
-}
-.phase-failed {
-    color: var(--danger, #9c2727);
-    font-weight: 600;
-}
-.phase-duration {
-    font-variant-numeric: tabular-nums;
-}
-.phase-log-button {
-    padding: 4px 8px;
-    white-space: nowrap;
-}
 .build-history-filters {
     display: flex;
     flex-wrap: wrap;

@@ -2927,11 +2927,18 @@ watch(projectId, (id, _, onCleanup) => {
                             </button>
                         </div>
                     </fieldset>
-                    <details v-if="selectedNodeRun?.outputs">
+                    <details
+                        v-if="selectedNodeRun?.outputs"
+                        class="workflow-output-panel"
+                    >
                         <summary>输出值</summary>
-                        <pre class="workflow-output">{{
-                            JSON.stringify(selectedNodeRun.outputs, null, 2)
-                        }}</pre>
+                        <pre
+                            class="workflow-output"
+                            aria-label="节点 JSON 输出值"
+                            tabindex="0"
+                            >{{
+                                JSON.stringify(selectedNodeRun.outputs, null, 2)
+                            }}</pre>
                     </details>
                     <dl class="node-fields">
                         <dt>节点状态</dt>
@@ -4095,7 +4102,24 @@ watch(projectId, (id, _, onCleanup) => {
     border-bottom: 1px solid #dbe7e8;
     overflow-wrap: anywhere;
 }
+.workflow-output-panel {
+    min-width: 0;
+    border: 1px solid #a9cfd1;
+    border-radius: 8px;
+    background: #edf8f7;
+}
+.workflow-output-panel summary {
+    cursor: pointer;
+    padding: 10px 12px;
+    color: #125955;
+    font-weight: 700;
+}
 .workflow-output {
+    margin: 0 6px 6px;
+    padding: 10px;
+    border-radius: 5px;
+    background: #1c2935;
+    color: #edf5fa;
     max-height: 20rem;
     overflow: auto;
     white-space: pre-wrap;
