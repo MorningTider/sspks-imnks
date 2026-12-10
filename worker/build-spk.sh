@@ -13,10 +13,12 @@ check_buildkit() {
     if [[ $network == none && -z $proxy ]]; then
         return 0
     fi
-    local format='{{.Driver}} {{.Internal}} {{.EnableIPv6}} {{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}}'
+    local format='{{.Driver}} {{.Internal}} {{.EnableIPv6}} {{if eq (index .Options "com.docker.network.bridge.gateway_mode_ipv4") "isolated"}}isolated{{else}}{{index .Options "com.docker.network.bridge.inhibit_ipv4"}}{{end}}'
+    local network_settings
+    network_settings=$(docker network inspect --format "$format" "$network") || return 1
     if [[ ! $network =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]+$ ||
           ! $proxy =~ ^http://[a-zA-Z0-9][a-zA-Z0-9.-]*:[0-9]{1,5}$ ||
-          $(docker network inspect --format "$format" "$network") != "bridge true false isolated" ]]; then
+          ( $network_settings != "bridge true false isolated" && $network_settings != "bridge true false true" ) ]]; then
         echo "BuildKit egress requires an internal isolated IPv4 bridge and its allowlisting HTTP proxy." >&2
         return 1
     fi
@@ -272,9 +274,18 @@ if $buildkit_step; then
                        --env "NO_PROXY=localhost,127.0.0.1" --env "no_proxy=localhost,127.0.0.1")
         template_options+=("${proxy_options[@]}")
     fi
+    builder_mounts=()
+    if [[ "$container_user" == 0:0 ]]; then
+        # The outer rootless engine maps IDs 0..65536. Keep its UID/GID 0 outside the inner mapping.
+        printf 'user:1:999\nuser:1001:64536\n' > "$job/buildkit-subids"
+        chmod 644 "$job/buildkit-subids"
+        builder_mounts=(--mount "type=bind,src=$job/buildkit-subids,dst=/etc/subuid,readonly"
+                        --mount "type=bind,src=$job/buildkit-subids,dst=/etc/subgid,readonly")
+    fi
     memory="${SPK_BUILDKIT_MEMORY_GIB:-2}g"
     builder=$(docker create --pull never --platform "$target_platform" --user 1000:1000 \
         ${worker_labels[@]+"${worker_labels[@]}"} ${proxy_options[@]+"${proxy_options[@]}"} \
+        ${builder_mounts[@]+"${builder_mounts[@]}"} \
         --network "${SPK_BUILDKIT_NETWORK:-none}" --memory "$memory" --memory-swap "$memory" \
         --cpus 2 --pids-limit 512 --log-driver local --log-opt max-size=1m --log-opt max-file=1 \
         --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
