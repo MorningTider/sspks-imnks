@@ -193,6 +193,14 @@ Worker 将指定提交归档后只读挂载到容器。任务关闭网络，限�
 
 Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配置 `SPK_WORKER_PASSWORD`，值为随机生成的 64 位小写十六进制字符串。账号固定为 `spk-worker`，配置留空时该账号不可用。公开 Nginx 路由仅暴露套件源与下载，Worker API 经本机回环地址访问，默认端口为 8090。预览或验收实例使用其他本机端口时，在 Worker 环境设置 `SPK_WORKER_API_PORT`。
 
+### 隔离 BuildKit 构建
+
+需要调用 `docker buildx build` 的项目可以复用「隔离 BuildKit (Bash)」步骤。在流水线的「构建与测试」中编辑构建配方，选择该执行器，填写固定的客户端镜像、仓库构建入口命令及归档产物路径。客户端镜像应包含 Bash、Git、Docker CLI、Buildx 和项目脚本需要的解释器。保存并审批配方后，在节点中选中修订。资源来源选择 Git Tag，连接「生成 SPK」，首次验收从页面手动运行，按节点查看实际提交、构建日志及草稿结果。
+
+启用此能力的专用 Linux amd64 Worker 需支持非特权用户命名空间。部署时用 `SPK_BUILDKIT_IMAGE` 指定已缓存在本机的官方 rootless BuildKit 镜像摘要或完整镜像 ID，镜像用户为 1000:1000。`SPK_BUILDKIT_MEMORY_GIB` 控制单个构建后台的内存上限，默认 2 GiB。脚本容器沿用 1 GiB 上限。每个步骤启动独立的 rootless BuildKit，使用该步骤网络命名空间内的回环端点和独立存储，任务清理时移除。后台的 seccomp 和 AppArmor 配置允许 rootless 嵌套构建，请在专用构建节点启用。脚本容器保持原有权限，并通过 Buildx remote 驱动连接后台。[BuildKit rootless 运行说明](https://github.com/moby/buildkit/blob/master/docs/rootless.md)
+
+默认断网。需要联网的配方由部署方配置专用的 Docker 内部 IPv4 bridge（`--internal` 和 `com.docker.network.bridge.gateway_mode_ipv4=isolated`），仅连接受控出口代理及构建任务。`SPK_BUILDKIT_NETWORK` 指向该网络，`SPK_BUILDKIT_PROXY` 指向网络内的 HTTP 代理，例如 `http://egress:3128`。代理按项目依赖所需域名放行，并拒绝宿主、内网和元数据地址。配方不能更换出口网络。节点仅在本地镜像和网络检查通过后声明支持 v14，普通 Worker 继续领取已有任务。源码步骤需要真实 Git 提交，以便脚本校验 HEAD，仅有归档树时会给出错误提示。
+
 ### 注册远程 Worker
 
 在平台服务配置 `SPK_WORKER_REGISTRATIONS`，格式为逗号分隔的 `节点名=凭证`。节点名以小写字母开头，最多 32 个字符，支持小写字母、数字及连字符。每个节点使用独立的 64 位小写十六进制随机凭证。`spk-worker` 保留给既有本机账号。添加、轮换或移除节点配置后，重启平台服务使配置生效。

@@ -58,6 +58,7 @@ DEPENDENCY_ARCHIVE_SCHEMA_VERSION = 8
 NODE_SCRIPT_SCHEMA_VERSION = 9
 PAYLOAD_ICON_SCHEMA_VERSION = 10
 APPLICATION_PIPELINE_CAPABILITY = 13
+BUILDKIT_SCHEMA_VERSION = 14
 NODE_TEMPLATES = {"npm", "pnpm"}
 NODE_SCRIPT = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,63}")
 TEST_STEP_EXECUTOR = "test-shell"
@@ -480,6 +481,7 @@ class ScriptStepExecutor:
 
 STEP_EXECUTORS: dict[str, StepExecutor] = {
     "shell": ScriptStepExecutor("shell"),
+    "buildkit-shell": ScriptStepExecutor("buildkit-shell"),
     TEST_STEP_EXECUTOR: ScriptStepExecutor("shell"),
     "python-script": ScriptStepExecutor("python"),
     **{template: TemplateStepExecutor(template) for template in ("maven", "npm", "pnpm", "python", "compose")},
@@ -1025,7 +1027,8 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     environment.update(
         (name, os.environ[name])
         for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR", "SPK_WORKER_DEPENDENCY_ROOT",
-                     "SPK_BUILD_DEPENDENCY_ARCHIVES")
+                     "SPK_BUILD_DEPENDENCY_ARCHIVES", "SPK_BUILDKIT_IMAGE", "SPK_BUILDKIT_NETWORK",
+                     "SPK_BUILDKIT_PROXY", "SPK_BUILDKIT_MEMORY_GIB")
         if name in os.environ
     )
     if application_archive is not None:
@@ -1101,10 +1104,13 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         executors = {stage.get("executor", "shell") for stage in stages}
         step_pipeline = schema_version in (
             STEP_PIPELINE_SCHEMA_VERSION, PIPELINE_SCHEMA_VERSION, TEST_PIPELINE_SCHEMA_VERSION,
-            DEPENDENCY_ARCHIVE_SCHEMA_VERSION, NODE_SCRIPT_SCHEMA_VERSION, PAYLOAD_ICON_SCHEMA_VERSION,
+            DEPENDENCY_ARCHIVE_SCHEMA_VERSION, NODE_SCRIPT_SCHEMA_VERSION, PAYLOAD_ICON_SCHEMA_VERSION, BUILDKIT_SCHEMA_VERSION,
         )
         payload_icon = package_icon is not None and package_icon.startswith("payload:")
-        if payload_icon != (schema_version == PAYLOAD_ICON_SCHEMA_VERSION):
+        if ("buildkit-shell" in executors) != (schema_version == BUILDKIT_SCHEMA_VERSION):
+            raise ValueError("BuildKit steps require pipeline schema version 14")
+        if (payload_icon and schema_version < PAYLOAD_ICON_SCHEMA_VERSION
+                or schema_version == PAYLOAD_ICON_SCHEMA_VERSION and not payload_icon):
             raise ValueError("Icons from build outputs require pipeline schema version 10")
         has_dependencies = any(step.get("dependencyArchiveSha256") for step in stages)
         if (has_dependencies and schema_version < DEPENDENCY_ARCHIVE_SCHEMA_VERSION
@@ -1297,7 +1303,7 @@ def remove_scoped_containers(scope):
     if any(not re.fullmatch(r"[0-9a-f]{64}", item) for item in containers):
         raise RuntimeError("Docker returned an invalid container identifier")
     for container in containers:
-        subprocess.run(["docker", "rm", "-f", container],
+        subprocess.run(["docker", "rm", "-fv", container],
                        stdout=subprocess.DEVNULL, timeout=15, check=True)
 
 
@@ -1405,6 +1411,15 @@ def worker_schema_version():
         return 0
     if importlib.util.find_spec("PIL") is None:
         return PIPELINE_SCHEMA_VERSION
+    if os.environ.get("SPK_BUILDKIT_IMAGE"):
+        # Capability is opt-in. Validate local deployment settings before taking a lease.
+        try:
+            probe = subprocess.run([str(INSTALL_DIR / "build-spk.sh"), "--check-buildkit"], timeout=8)
+        except (OSError, subprocess.TimeoutExpired):
+            print("BuildKit capability check unavailable; claiming ordinary jobs only", flush=True)
+        else:
+            if probe.returncode == 0:
+                return BUILDKIT_SCHEMA_VERSION
     return APPLICATION_PIPELINE_CAPABILITY
 
 

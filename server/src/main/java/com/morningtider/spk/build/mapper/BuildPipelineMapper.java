@@ -70,6 +70,16 @@ public interface BuildPipelineMapper {
         @Param("stage") BuildPipelineStageDto stage);
 
     /**
+     * 标记需要隔离 BuildKit 的构建步骤。
+     *
+     * @param revision 修订标识
+     * @param position 步骤位置
+     */
+    // prettier-ignore
+    void insertBuildkitStage(@Param("revision") String revision
+            , @Param("position") int position);
+
+    /**
      * 保存已固定到步骤的依赖归档摘要。
      *
      * @param revision 修订标识

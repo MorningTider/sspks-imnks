@@ -60,7 +60,11 @@ export interface BuildHistory {
 
 export type PipelineTemplate = "maven" | "npm" | "pnpm" | "python" | "compose";
 export type StepExecutor =
-    PipelineTemplate | "shell" | "python-script" | "test-shell";
+    | PipelineTemplate
+    | "shell"
+    | "python-script"
+    | "test-shell"
+    | "buildkit-shell";
 
 export interface PipelineStage {
     executor: StepExecutor;

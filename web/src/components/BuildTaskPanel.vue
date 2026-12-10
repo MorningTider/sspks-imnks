@@ -76,6 +76,7 @@ const ScriptCodeEditor = defineAsyncComponent(
 
 const executorLabels: Record<StepExecutor, string> = {
     shell: "Shell (Bash)",
+    "buildkit-shell": "隔离 BuildKit (Bash)",
     "test-shell": "项目测试 (Bash)",
     "python-script": "Python 3 脚本",
     maven: "Maven",
@@ -94,6 +95,7 @@ type PipelineEditor = Omit<PipelineDraft, "stages" | "packageStep"> & {
 function runsScript(executor: StepExecutor) {
     return (
         executor === "shell" ||
+        executor === "buildkit-shell" ||
         executor === "python-script" ||
         executor === "test-shell"
     );
@@ -1816,6 +1818,16 @@ watch(
                                             pattern="[a-zA-Z][a-zA-Z0-9_-]{0,31}"
                                         />
                                     </label>
+                                    <p
+                                        v-if="
+                                            step.executor === 'buildkit-shell'
+                                        "
+                                        class="muted"
+                                    >
+                                        固定镜像需包含 Bash、Git、Docker CLI 和
+                                        Buildx。脚本可调用 docker buildx
+                                        build，产物写入配置的归档路径。
+                                    </p>
                                     <p
                                         v-if="step.executor === 'python-script'"
                                         class="muted"

@@ -55,6 +55,10 @@ public class PythonBuildExecutor implements BuildExecutor {
         "SPK_BUILD_DEPENDENCY_ARCHIVES",
         "SPK_BUILD_IMAGE_ARCHIVES",
         "SPK_WORKER_MIRROR_DIRECTORY",
+        "SPK_BUILDKIT_IMAGE",
+        "SPK_BUILDKIT_NETWORK",
+        "SPK_BUILDKIT_PROXY",
+        "SPK_BUILDKIT_MEMORY_GIB",
         "SPK_WORKER_MIN_FREE_BYTES",
         "SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES");
 
@@ -180,6 +184,12 @@ public class PythonBuildExecutor implements BuildExecutor {
                     case "6" -> 6;
                     case "7" -> 7;
                     case "8" -> 8;
+                    case "9" -> 9;
+                    case "10" -> 10;
+                    case "11" -> 11;
+                    case "12" -> 12;
+                    case "13" -> 13;
+                    case "14" -> 14;
                     case "0" -> 0;
                     default -> throw new IOException("本机构建预检格式无效");
                 };

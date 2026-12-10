@@ -32,6 +32,22 @@ def write_entry(archive, name, content, mode=0o644):
     archive.addfile(entry, io.BytesIO(content))
 
 
+class BuildKitCapabilityTest(unittest.TestCase):
+    def test_schema_requires_enabled_and_verified_builder(self):
+        with patch.object(worker, "supports_pipeline", return_value=True), patch.object(
+                worker.importlib.util, "find_spec", return_value=object()), patch.dict(os.environ, {}, clear=True), patch.object(
+                worker.subprocess, "run") as probe:
+            self.assertEqual(worker.worker_schema_version(), 13)
+            probe.assert_not_called()
+            os.environ["SPK_BUILDKIT_IMAGE"] = "sha256:" + "a" * 64
+            probe.return_value.returncode = 1
+            self.assertEqual(worker.worker_schema_version(), 13)
+            probe.return_value.returncode = 0
+            self.assertEqual(worker.worker_schema_version(), 14)
+            probe.side_effect = subprocess.TimeoutExpired("docker", 8)
+            self.assertEqual(worker.worker_schema_version(), 13)
+
+
 class SourceTransportTest(unittest.TestCase):
     def test_public_fetch_retries_interrupted_transfers_under_the_same_deadline(self):
         command = ["git", "fetch", "https://example.test/org/repo", "a" * 40]

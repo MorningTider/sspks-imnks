@@ -1,6 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+check_buildkit() {
+    local image=${SPK_BUILDKIT_IMAGE:-} network=${SPK_BUILDKIT_NETWORK:-none}
+    local proxy=${SPK_BUILDKIT_PROXY:-} memory=${SPK_BUILDKIT_MEMORY_GIB:-2}
+    if [[ ! $image =~ ^([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}$ ||
+          ! $memory =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ||
+          $(docker image inspect --format '{{.Config.User}} {{.Os}}/{{.Architecture}}' "$image") != "1000:1000 linux/amd64" ]]; then
+        echo "BuildKit requires a local digest-pinned linux/amd64 rootless image (UID/GID 1000) and 1–64 GiB." >&2
+        return 1
+    fi
+    if [[ $network == none && -z $proxy ]]; then
+        return 0
+    fi
+    local format='{{.Driver}} {{.Internal}} {{.EnableIPv6}} {{index .Options "com.docker.network.bridge.gateway_mode_ipv4"}}'
+    if [[ ! $network =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]+$ ||
+          ! $proxy =~ ^http://[a-zA-Z0-9][a-zA-Z0-9.-]*:[0-9]{1,5}$ ||
+          $(docker network inspect --format "$format" "$network") != "bridge true false isolated" ]]; then
+        echo "BuildKit egress requires an internal isolated IPv4 bridge and its allowlisting HTTP proxy." >&2
+        return 1
+    fi
+}
+
+if [[ $# == 1 && $1 == --check-buildkit ]]; then
+    check_buildkit
+    exit
+fi
+
 if [[ $# -ne 4 && $# -ne 5 ]] && (( $# < 9 || ($# - 9) % 2 != 0 )); then
     echo "Usage: build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK [RECIPE_DIGEST_FILE [TEMPLATE WORK_DIRECTORY ARTIFACT_PATH DSM_METADATA_DIRECTORY [INPUT_STEP INPUT_DIRECTORY]...]]" >&2
     exit 2
@@ -83,6 +109,7 @@ fi
 job=$(mktemp -d "${TMPDIR:-/tmp}/sspks-job.XXXXXXXX")
 job=$(realpath "$job")
 container=
+builder=
 attached=
 cleanup() {
     if [[ -n "$attached" ]]; then
@@ -92,6 +119,9 @@ cleanup() {
     if [[ -n "$container" ]]; then
         docker rm -f "$container" >/dev/null 2>&1 || true
     fi
+    if [[ -n "$builder" ]]; then
+        docker rm -fv "$builder" >/dev/null 2>&1 || true
+    fi
     rm -rf -- "$job"
 }
 trap cleanup EXIT
@@ -99,7 +129,19 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 mkdir "$job/source" "$job/output"
-if [[ "$empty_source" != 1 ]]; then
+buildkit_step=false
+if [[ ${6:-} == custom && ${SPK_WORKER_STAGE_EXECUTOR:-} == buildkit-shell ]]; then
+    buildkit_step=true
+    check_buildkit
+    if [[ "$empty_source" == 1 || -n ${SPK_WORKER_VERIFIED_TREE:-} ]]; then
+        echo "BuildKit source steps require a Git checkout of the exact commit; only a source tree is available." >&2
+        exit 2
+    fi
+    # Export only this commit and its tree, never the Worker's Git config, credentials or other refs.
+    git init -q --template= "$job/source"
+    git -C "$job/source" -c protocol.file.allow=always fetch --depth=1 --no-tags "file://$(realpath "$checkout")" "$commit"
+    git -C "$job/source" -c advice.detachedHead=false checkout --quiet --detach "$commit"
+elif [[ "$empty_source" != 1 ]]; then
     git -C "$checkout" archive "${archive_options[@]}" "$source_object" | tar -xf - -C "$job/source"
 fi
 source_mount="type=bind,src=$job/source,dst=/source,readonly"
@@ -221,11 +263,33 @@ if [[ -n ${SPK_WORKER_CONTAINER_SCOPE:-} ]]; then
     worker_labels=(--label "com.morningtider.sspks.worker=$SPK_WORKER_CONTAINER_SCOPE")
 fi
 
+network=none
+if $buildkit_step; then
+    proxy_options=()
+    if [[ -n ${SPK_BUILDKIT_PROXY:-} ]]; then
+        proxy_options=(--env "http_proxy=$SPK_BUILDKIT_PROXY" --env "https_proxy=$SPK_BUILDKIT_PROXY"
+                       --env "HTTP_PROXY=$SPK_BUILDKIT_PROXY" --env "HTTPS_PROXY=$SPK_BUILDKIT_PROXY"
+                       --env "NO_PROXY=localhost,127.0.0.1" --env "no_proxy=localhost,127.0.0.1")
+        template_options+=("${proxy_options[@]}")
+    fi
+    memory="${SPK_BUILDKIT_MEMORY_GIB:-2}g"
+    builder=$(docker create --pull never --platform "$target_platform" --user 1000:1000 \
+        ${worker_labels[@]+"${worker_labels[@]}"} ${proxy_options[@]+"${proxy_options[@]}"} \
+        --network "${SPK_BUILDKIT_NETWORK:-none}" --memory "$memory" --memory-swap "$memory" \
+        --cpus 2 --pids-limit 512 --log-driver local --log-opt max-size=1m --log-opt max-file=1 \
+        --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+        "$SPK_BUILDKIT_IMAGE" --addr tcp://127.0.0.1:1234 --oci-worker-snapshotter=native \
+        --oci-worker-no-process-sandbox)
+    docker start "$builder" >/dev/null
+    network="container:$builder"
+    echo "Starting isolated BuildKit ($SPK_BUILDKIT_IMAGE, $memory)." >&2
+fi
+
 container=$(docker create \
     ${worker_labels[@]+"${worker_labels[@]}"} \
     --pull never \
     --platform "$target_platform" \
-    --network none \
+    --network "$network" \
     --read-only \
     --cap-drop ALL \
     --security-opt no-new-privileges \

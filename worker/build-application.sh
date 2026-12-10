@@ -67,6 +67,19 @@ case "$template" in
                 /bin/bash -n /stage-command
                 /bin/bash -e /stage-command
                 ;;
+            buildkit-shell)
+                /bin/bash -n /stage-command
+                export DOCKER_CONFIG=/tmp/spk-docker
+                mkdir -m 700 "$DOCKER_CONFIG"
+                if [[ -n ${https_proxy:-} ]]; then
+                    printf '{"proxies":{"default":{"httpProxy":"%s","httpsProxy":"%s","noProxy":"localhost,127.0.0.1"}}}\n' \
+                        "$http_proxy" "$https_proxy" > "$DOCKER_CONFIG/config.json"
+                fi
+                docker buildx create --name spk-job --driver remote tcp://127.0.0.1:1234
+                export BUILDX_BUILDER=spk-job
+                docker buildx inspect --bootstrap "$BUILDX_BUILDER"
+                /bin/bash -e /stage-command
+                ;;
             python) python3 /stage-command ;;
             *) echo "Unknown custom script executor." >&2; exit 2 ;;
         esac

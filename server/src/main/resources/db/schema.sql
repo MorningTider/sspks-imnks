@@ -629,6 +629,14 @@ CREATE TABLE IF NOT EXISTS spk_build_pipeline_stages (
     UNIQUE (revision_id, step_key)
 );
 
+-- 现有阶段表保留 Bash 执行器，单独记录需要隔离 BuildKit 的阶段。
+CREATE TABLE IF NOT EXISTS spk_build_stage_buildkit (
+    revision_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (revision_id, position),
+    FOREIGN KEY (revision_id, position) REFERENCES spk_build_pipeline_stages(revision_id, position) ON DELETE CASCADE
+);
+
 -- 只有显式固定外部依赖归档的步骤在此保存配置。
 CREATE TABLE IF NOT EXISTS spk_build_stage_dependencies (
     revision_id TEXT NOT NULL,
@@ -1138,6 +1146,9 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_publication_events', 'actor', '执行操作的账号或自动发布来源'),
     ('spk_publication_events', 'occurred_at', '状态变更时间（UTC）'),
 
+    ('spk_build_stage_buildkit', '', '需要独立 BuildKit 环境的构建步骤。'),
+    ('spk_build_stage_buildkit', 'revision_id', '所属流水线修订标识'),
+    ('spk_build_stage_buildkit', 'position', '对应步骤的执行位置'),
     ('spk_build_stage_dependencies', '', '流水线修订中步骤固定使用的外部依赖归档。'),
     ('spk_build_stage_dependencies', 'revision_id', '所属流水线修订标识'),
     ('spk_build_stage_dependencies', 'position', '对应步骤的执行位置'),

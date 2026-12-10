@@ -4400,6 +4400,59 @@ class DsmPublishingFlowTest {
             null,
             null);
 
+        ObjectNode buildkitPipeline = stepsPipeline.deepCopy();
+        ((ObjectNode) buildkitPipeline.withArray("stages").get(0)).put("executor",
+            "buildkit-shell");
+        String buildkitRevision = JsonPath.read(mvc
+                .perform(authenticatedPost(path, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(buildkitPipeline.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.schemaVersion").value(14))
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(path + "/" + buildkitRevision + "/approve",
+                session,
+                token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.stages[0].executor").value("buildkit-shell"));
+        mvc.perform(authenticatedPost("/api/admin/builds", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(task
+                        .replace(revision, buildkitRevision)
+                        .replace("1.0-2", "1.0-14"))).andExpect(status().isOk());
+        assertNull(buildTaskService.claim(true,
+                true,
+                13,
+                true,
+                true,
+                true,
+                true,
+                WorkerLease.LOCAL_ACCOUNT));
+        BuildClaimDto buildkitClaim = buildTaskService.claim(true,
+            true,
+            14,
+            true,
+            true,
+            true,
+            true,
+            WorkerLease.LOCAL_ACCOUNT);
+        assertNotNull(buildkitClaim);
+        assertEquals("buildkit-shell",
+            buildkitClaim.pipeline().stages().getFirst().executor());
+        buildTaskService.finish(buildkitClaim.task().id(),
+            buildkitClaim.leaseId(),
+            null,
+            "custom-stage-1",
+            List.of("claimed:0", "fetch-source:1", "custom-stage-1:2"),
+            null,
+            null,
+            null,
+            null,
+            null);
+
         ObjectNode testStep = stepsPipeline.withArray("stages").addObject();
         testStep.put("stepKey", "verify");
         testStep.put("name", "验证部署物");

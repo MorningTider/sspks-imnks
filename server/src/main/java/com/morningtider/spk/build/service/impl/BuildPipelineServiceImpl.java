@@ -44,6 +44,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     private static final String TEST_EXECUTOR = "test-shell";
     private static final Set<String> PIPELINE_SCRIPT_EXECUTORS = Set.of("shell",
         "python-script",
+        "buildkit-shell",
         TEST_EXECUTOR);
     private static final Set<String> NODE_TEMPLATES = Set.of("npm", "pnpm");
     private static final Pattern NODE_SCRIPT = Pattern.compile("[A-Za-z0-9][A-Za-z0-9:._-]{0,63}");
@@ -102,6 +103,12 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                 : payloadIcon != null
                   ? BuildPipelineDto.PAYLOAD_ICON_SCHEMA_VERSION
                   : stepSchemaVersion(stages);
+        if (packageStep != null &&
+            stages
+                .stream()
+                .anyMatch(stage -> "buildkit-shell".equals(stage.executor()))) {
+            schemaVersion = BuildPipelineDto.BUILDKIT_SCHEMA_VERSION;
+        }
         String template =
             packageStep == null ? request.template() : packageStep.executor();
         String image = packageOnly
@@ -183,6 +190,9 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         for (int position = 0; position < stages.size(); position++) {
             BuildPipelineStageDto stage = stages.get(position);
             mapper.insertStage(revision.id(), position, stage);
+            if ("buildkit-shell".equals(stage.executor())) {
+                mapper.insertBuildkitStage(revision.id(), position);
+            }
             if (stage.dependencyArchiveSha256() != null) {
                 mapper.insertStageDependency(revision.id(),
                     position,
