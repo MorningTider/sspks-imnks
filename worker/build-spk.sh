@@ -288,7 +288,7 @@ if $buildkit_step; then
         ${worker_labels[@]+"${worker_labels[@]}"} ${proxy_options[@]+"${proxy_options[@]}"} \
         ${builder_mounts[@]+"${builder_mounts[@]}"} \
         --network "${SPK_BUILDKIT_NETWORK:-none}" --memory "$memory" --memory-swap "$memory" \
-        --cpus 2 --pids-limit 512 --log-driver local --log-opt max-size=1m --log-opt max-file=1 \
+        --cpus 2 --pids-limit 512 --log-driver local --log-opt max-size=1m --log-opt max-file=1 --log-opt compress=false \
         --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
         "$SPK_BUILDKIT_IMAGE" --addr tcp://127.0.0.1:1234 --oci-worker-snapshotter=native \
         --oci-worker-no-process-sandbox)
