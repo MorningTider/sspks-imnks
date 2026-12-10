@@ -77,7 +77,8 @@ SOURCE_TREE_MAX_BYTES = 2 * 1024 * 1024 * 1024
 GITHUB_REPOSITORY = re.compile(r"https://github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9_.-]{1,100})/?")
 GIT_TRANSIENT_ERROR = re.compile(
     rb"operation too slow|empty reply from server|curl (?:18|28|52|55|56)\b|"
-    rb"connection (?:timed out|reset by peer)|"
+    rb"connection (?:timed out|reset by peer)|GnuTLS recv error \(-110\)|"
+    rb"failed to connect to [^\s]+ port [0-9]+|"
     rb"(?:http(?: error)?|the requested url returned error:) (?:502|503|504)\b",
     re.IGNORECASE,
 )

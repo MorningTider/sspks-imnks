@@ -69,6 +69,15 @@ class SourceTransportTest(unittest.TestCase):
                 worker.fetch_public_git(command, {}, 3, Path("fetch-source.log"))
         self.assertEqual(run.call_count, 1)
 
+    def test_public_fetch_retries_interrupted_tls_and_tcp_connections(self):
+        command = ["git", "fetch"]
+        for message in (b"GnuTLS recv error (-110): The TLS connection was non-properly terminated.",
+                        b"Failed to connect to github.com port 443 after 133937 ms: Could not connect to server"):
+            with self.subTest(message=message), patch.object(worker, "run_build_command", side_effect=[
+                    subprocess.CalledProcessError(128, command, output=message), None]) as run:
+                worker.fetch_public_git(command, {}, 3, Path("fetch-source.log"))
+                self.assertEqual(run.call_count, 2)
+
     def test_worker_stops_before_retrying_a_revoked_lease(self):
         command = ["git", "fetch"]
         cancelled = threading.Event()
