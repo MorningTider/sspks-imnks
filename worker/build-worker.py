@@ -1024,6 +1024,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     }
     attempt_deadline = time.monotonic() + 18 * 60
     commit = task["commitSha"]
+    environment["SPK_WORKER_SOURCE_REF"] = task.get("refName") or ""
     environment.update(
         (name, os.environ[name])
         for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR", "SPK_WORKER_DEPENDENCY_ROOT",

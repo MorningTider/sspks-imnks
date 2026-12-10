@@ -199,7 +199,7 @@ Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配�
 
 启用此能力的专用 Linux amd64 Worker 需支持非特权用户命名空间。部署时用 `SPK_BUILDKIT_IMAGE` 指定已缓存在本机的官方 rootless BuildKit 镜像摘要或完整镜像 ID，镜像用户为 1000:1000。`SPK_BUILDKIT_MEMORY_GIB` 控制单个构建后台的内存上限，默认 2 GiB。脚本容器沿用 1 GiB 上限。每个步骤启动独立的 rootless BuildKit，使用该步骤网络命名空间内的回环端点和独立存储，任务清理时移除。后台的 seccomp 和 AppArmor 配置允许 rootless 嵌套构建，请在专用构建节点启用。脚本容器保持原有权限，并通过 Buildx remote 驱动连接后台。[BuildKit rootless 运行说明](https://github.com/moby/buildkit/blob/master/docs/rootless.md)
 
-默认断网。需要联网的配方由部署方配置专用的 Docker 内部 IPv4 bridge（`--internal` 和 `com.docker.network.bridge.gateway_mode_ipv4=isolated`，旧版 Docker 可设置 `com.docker.network.bridge.inhibit_ipv4=true` 禁止向网桥分配宿主地址），仅连接受控出口代理及构建任务。`SPK_BUILDKIT_NETWORK` 指向该网络，`SPK_BUILDKIT_PROXY` 指向网络内的 HTTP 代理，例如 `http://egress:3128`。代理按项目依赖所需域名放行，并拒绝宿主、内网和元数据地址。配方不能更换出口网络。节点仅在本地镜像和网络检查通过后声明支持 v14，普通 Worker 继续领取已有任务。源码步骤需要真实 Git 提交，以便脚本校验 HEAD，仅有归档树时会给出错误提示。
+默认断网。需要联网的配方由部署方配置专用的 Docker 内部 IPv4 bridge（`--internal` 和 `com.docker.network.bridge.gateway_mode_ipv4=isolated`，旧版 Docker 可设置 `com.docker.network.bridge.inhibit_ipv4=true` 禁止向网桥分配宿主地址），仅连接受控出口代理及构建任务。`SPK_BUILDKIT_NETWORK` 指向该网络，`SPK_BUILDKIT_PROXY` 指向网络内的 HTTP 代理，例如 `http://egress:3128`。代理按项目依赖所需域名放行，并拒绝宿主、内网和元数据地址。配方不能更换出口网络。节点仅在本地镜像和网络检查通过后声明支持 v14，普通 Worker 继续领取已有任务。源码步骤需要真实 Git 提交，以便脚本校验 HEAD。脚本可通过 `SPK_SOURCE_REF` 和 `SPK_SOURCE_COMMIT` 读取本次任务锁定的引用和提交，仅有归档树时会给出错误提示。
 
 ### 注册远程 Worker
 

@@ -267,6 +267,7 @@ fi
 
 network=none
 if $buildkit_step; then
+    template_options+=(--env "SPK_SOURCE_COMMIT=$commit" --env "SPK_SOURCE_REF=${SPK_WORKER_SOURCE_REF:-}")
     proxy_options=()
     if [[ -n ${SPK_BUILDKIT_PROXY:-} ]]; then
         proxy_options=(--env "http_proxy=$SPK_BUILDKIT_PROXY" --env "https_proxy=$SPK_BUILDKIT_PROXY"
