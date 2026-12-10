@@ -1,5 +1,6 @@
 package com.morningtider.spk.platform.service;
 
+import com.morningtider.spk.platform.dto.GitFetchSettings;
 import com.morningtider.spk.platform.dto.PlatformSettingsDto;
 
 /**
@@ -12,4 +13,10 @@ public interface PlatformSettingsService {
      * @return 当前部署设置
      */
     PlatformSettingsDto settings();
+
+    /** 读取新任务使用的源码拉取策略。 */
+    GitFetchSettings gitFetch();
+
+    /** 保存管理员提交的源码拉取策略。 */
+    void saveGitFetch(GitFetchSettings settings);
 }

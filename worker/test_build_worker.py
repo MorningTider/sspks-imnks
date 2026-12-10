@@ -58,7 +58,7 @@ class SourceTransportTest(unittest.TestCase):
                 worker.time, "monotonic", side_effect=[100, 101, 114, 115, 130, 131]):
             worker.fetch_public_git(command, {}, 3, log)
 
-        self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], [89, 75, 59])
+        self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], [599, 585, 569])
         self.assertEqual([call.args[0] for call in run.call_args_list], [command, command, command])
 
     def test_public_fetch_does_not_retry_a_missing_repository(self):
@@ -107,8 +107,22 @@ class SourceTransportTest(unittest.TestCase):
             workspace = Path(directory)
             environment = {}
             worker.fetch_pinned_source(task, workspace, environment, 5, None)
-            prepare.assert_called_once_with("example", "repo", commit, workspace, environment, 5)
+            prepare.assert_called_once_with("example", "repo", commit, workspace, environment, 5, worker.SOURCE_ARCHIVE_TIMEOUT)
 
+            prepare.reset_mock()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                worker.fetch_pinned_source(task, workspace, environment, 5, None, require_git_checkout=True)
+            prepare.assert_not_called()
+
+            task["gitFetchSettings"] = {"timeoutSeconds": 320, "lowSpeedSeconds": 42,
+                                        "maxAttempts": 2, "archiveFallback": False,
+                                        "archiveTimeoutSeconds": 78}
+            with patch.object(worker, "fetch_public_git", side_effect=failure) as direct:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    worker.fetch_pinned_source(task, workspace, environment, 5, None)
+                self.assertIn("http.lowSpeedTime=42", direct.call_args.args[0])
+                self.assertEqual(direct.call_args.args[-2:], (320, 2))
+            prepare.assert_not_called()
             task["repository"] = "https://git.example.test/example/repo"
             prepare.reset_mock()
             with self.assertRaises(subprocess.TimeoutExpired):

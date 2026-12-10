@@ -67,7 +67,9 @@ MAX_ICON_EDGE = 2048
 PACKAGE_ICONS = (("PACKAGE_ICON.PNG", 64), ("PACKAGE_ICON_256.PNG", 256))
 MAX_STEPS = 12
 STEP_KEY = re.compile(r"[a-z][a-z0-9-]{0,31}")
-SOURCE_FETCH_TIMEOUT = 90
+LOCAL_SOURCE_TIMEOUT = 90
+GIT_FETCH_TIMEOUT = 10 * 60
+GIT_LOW_SPEED_SECONDS = 90
 SOURCE_FETCH_ATTEMPTS = 3
 SOURCE_ARCHIVE_TIMEOUT = 420
 SOURCE_ARCHIVE_MAX_BYTES = 256 * 1024 * 1024
@@ -767,19 +769,19 @@ def fetch_script_input(password, task_id, lease, name):
     return payload
 
 
-def fetch_public_git(command, environment, lock_fd, log_path):
+def fetch_public_git(command, environment, lock_fd, log_path, timeout=GIT_FETCH_TIMEOUT, max_attempts=SOURCE_FETCH_ATTEMPTS):
     """Retry interrupted public HTTPS transfers within one source-stage deadline."""
-    deadline = time.monotonic() + SOURCE_FETCH_TIMEOUT
-    for attempt in range(SOURCE_FETCH_ATTEMPTS):
+    deadline = time.monotonic() + timeout
+    for attempt in range(max_attempts):
         try:
             run_build_command(command, environment, lock_fd, log_path, timeout=deadline - time.monotonic())
             return
         except subprocess.CalledProcessError as error:
-            if (attempt + 1 == SOURCE_FETCH_ATTEMPTS or time.monotonic() >= deadline
+            if (attempt + 1 == max_attempts or time.monotonic() >= deadline
                     or not GIT_TRANSIENT_ERROR.search(error.output or b"")):
                 raise
             require_active_attempt()
-            message = f"Git HTTPS transfer was interrupted. Retrying ({attempt + 2}/{SOURCE_FETCH_ATTEMPTS}).\n"
+            message = f"Git HTTPS transfer was interrupted. Retrying ({attempt + 2}/{max_attempts}).\n"
             print(message.rstrip(), flush=True)
             record_build_output(message.encode())
 
@@ -859,9 +861,9 @@ def extract_source_tree(snapshot, source, deadline):
                     archive.extract(member, path=source, filter="data")
 
 
-def prepare_github_source(owner, repo, commit, workspace, environment, lock_fd):
+def prepare_github_source(owner, repo, commit, workspace, environment, lock_fd, timeout=SOURCE_ARCHIVE_TIMEOUT):
     """Build a local Git tree from the official archive and verify its pinned identity."""
-    deadline = time.monotonic() + SOURCE_ARCHIVE_TIMEOUT
+    deadline = time.monotonic() + timeout
     metadata = io.BytesIO()
     read_github_source("api.github.com", f"/repos/{owner}/{repo}/git/commits/{commit}",
                        metadata, 1024 * 1024, deadline)
@@ -904,7 +906,7 @@ def verify_source_tree(snapshot, commit, expected, mtime, workspace, environment
 
 def restore_source_archive(task, digest, workspace, environment, lock_fd):
     """Mount a prepared archive for the claimed commit without network access."""
-    deadline = time.monotonic() + SOURCE_FETCH_TIMEOUT
+    deadline = time.monotonic() + LOCAL_SOURCE_TIMEOUT
     prepared = stage_dependency_directory(workspace, "source", digest, environment, deadline)
     match = GITHUB_REPOSITORY.fullmatch(task["repository"])
     with (prepared / "source.json").open("rb") as content:
@@ -925,7 +927,7 @@ def restore_source_archive(task, digest, workspace, environment, lock_fd):
                            workspace, environment, lock_fd, deadline)
 
 
-def fetch_pinned_source(task, workspace, environment, lock_fd, access):
+def fetch_pinned_source(task, workspace, environment, lock_fd, access, *, require_git_checkout=False):
     """Populate the private checkout at the commit pinned by the platform."""
     repository = task["repository"]
     commit = task["commitSha"]
@@ -980,29 +982,40 @@ def fetch_pinned_source(task, workspace, environment, lock_fd, access):
         "-c", f"protocol.{protocol}.allow=always",
         "fetch", "--no-tags", "--depth=1", remote, commit,
     ]
+    # Older servers do not include the policy in the task lease.
+    policy = task.get("gitFetchSettings") or {}
+    timeout = policy.get("timeoutSeconds", GIT_FETCH_TIMEOUT)
+    low_speed = policy.get("lowSpeedSeconds", GIT_LOW_SPEED_SECONDS)
+    attempts = policy.get("maxAttempts", SOURCE_FETCH_ATTEMPTS)
+    archive_timeout = policy.get("archiveTimeoutSeconds", SOURCE_ARCHIVE_TIMEOUT)
+    fallback = policy.get("archiveFallback", True) and not require_git_checkout
+    if protocol == "https":
+        fetch_command[1:1] = ["-c", "http.lowSpeedLimit=1", "-c", f"http.lowSpeedTime={low_speed}"]
     if access is None and not proxy and protocol == "https":
-        fetch_command[1:1] = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=12"]
+        dependency_log(workspace / "fetch-source.log",
+                       f"Git HTTPS: timeout {timeout}s, low-speed window {low_speed}s, "
+                       f"up to {attempts} attempts, official archive fallback {fallback}.")
         fetch_environment["LC_ALL"] = "C"
         try:
-            fetch_public_git(fetch_command, fetch_environment, lock_fd, workspace / "fetch-source.log")
+            fetch_public_git(fetch_command, fetch_environment, lock_fd, workspace / "fetch-source.log", timeout, attempts)
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
             github = GITHUB_REPOSITORY.fullmatch(repository)
-            if (not github or ca_file or not hasattr(tarfile, "data_filter")
+            if (not fallback or not github or ca_file or not hasattr(tarfile, "data_filter")
                     or (isinstance(error, subprocess.CalledProcessError)
                         and not GIT_TRANSIENT_ERROR.search(error.output or b""))):
                 raise
             owner, repo = github.groups()
             dependency_log(workspace / "fetch-source.log", "Trying the official GitHub source archive.")
-            prepare_github_source(owner, repo.removesuffix(".git"), commit, workspace, environment, lock_fd)
+            prepare_github_source(owner, repo.removesuffix(".git"), commit, workspace, environment, lock_fd, archive_timeout)
     elif access is None and not proxy:
         run_build_command(fetch_command, fetch_environment, lock_fd, workspace / "fetch-source.log",
-                          timeout=SOURCE_FETCH_TIMEOUT)
+                          timeout=LOCAL_SOURCE_TIMEOUT)
     else:
         # Authenticated remotes and proxies may return credential-bearing error text.
         with subprocess.Popen(fetch_command, env=fetch_environment, start_new_session=True,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as fetch:
             try:
-                exit_code = wait_for_build_process(fetch, timeout=SOURCE_FETCH_TIMEOUT)
+                exit_code = wait_for_build_process(fetch, timeout=timeout)
             except BaseException:
                 stop_build_process(fetch)
                 raise
@@ -1065,7 +1078,8 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             raise ValueError("A prepared public archive cannot replace an authenticated checkout")
         restore_source_archive(task, source_archive, workspace, environment, lock_fd)
     else:
-        fetch_pinned_source(task, workspace, environment, lock_fd, access)
+        require_git_checkout = pipeline is not None and pipeline.get("schemaVersion") == BUILDKIT_SCHEMA_VERSION
+        fetch_pinned_source(task, workspace, environment, lock_fd, access, require_git_checkout=require_git_checkout)
     environment["SPK_WORKER_CONTAINER_SCOPE"] = workspace.parent.name.removeprefix("sspks-worker-")
     environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / "image-evidence")
     deadline = min(time.monotonic() + 900, attempt_deadline)
@@ -1861,7 +1875,7 @@ def run_local(exchange, workspace, lock_fd):
 
     try:
         artifact, result = execute_attempt(
-            workspace, spec["task"], spec.get("pipeline"), spec.get("packageVersion"),
+            workspace, {**spec["task"], "gitFetchSettings": spec.get("gitFetchSettings")}, spec.get("pipeline"), spec.get("packageVersion"),
             lambda: spec.get("access"), lock_fd, spec.get("packageIcon"), report_phase,
             native_package_required=spec.get("nativePackageRequired", False), script=spec.get("script"),
             script_files=spec.get("scriptFiles"),
@@ -1896,7 +1910,7 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
     route = f"/{task['id']}/finish"
     fields = [f"leaseId={lease}"]
     artifact, result = execute_attempt(
-        workspace, task, claim.get("pipeline"), claim.get("packageVersion"),
+        workspace, {**task, "gitFetchSettings": claim.get("gitFetchSettings")}, claim.get("pipeline"), claim.get("packageVersion"),
         lambda: request(password, f"/{task['id']}/git-access", fields), lock_fd, claim.get("packageIcon"),
         report_phase, native_package_required=claim.get("nativePackageRequired", False), script=claim.get("script"),
         script_files=claim.get("scriptFiles"),

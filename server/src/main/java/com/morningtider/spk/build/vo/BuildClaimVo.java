@@ -3,6 +3,7 @@ package com.morningtider.spk.build.vo;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto;
+import com.morningtider.spk.platform.dto.GitFetchSettings;
 
 /**
  * 领取任务接口返回的任务与临时租约。
@@ -20,4 +21,5 @@ public record BuildClaimVo(BuildTaskVo task,
     BuildScriptValuesDto scriptValues,
     String sourceArchive,
     boolean applicationOnly,
-    String applicationArchive) {}
+    String applicationArchive,
+    GitFetchSettings gitFetchSettings) {}

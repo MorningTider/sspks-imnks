@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.platform.mapper.GitFetchSettingsMapper">
+    <select id="current" resultType="com.morningtider.spk.platform.dto.GitFetchSettings">
+        SELECT timeout_seconds, low_speed_seconds, max_attempts, archive_fallback, archive_timeout_seconds
+        FROM platform_git_fetch_settings WHERE id = 1
+    </select>
+    <update id="update">
+        UPDATE platform_git_fetch_settings
+        SET timeout_seconds = #{timeoutSeconds}, low_speed_seconds = #{lowSpeedSeconds},
+            max_attempts = #{maxAttempts}, archive_fallback = #{archiveFallback},
+            archive_timeout_seconds = #{archiveTimeoutSeconds}
+        WHERE id = 1
+    </update>
+</mapper>

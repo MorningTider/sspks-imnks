@@ -38,6 +38,7 @@ import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.BuildAttemptLogCodec;
 import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.build.support.WorkerLease;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
@@ -91,6 +92,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private BuildTaskMapper buildTaskMapper;
+
+    @Resource
+    private PlatformSettingsService platformSettings;
 
     @Resource
     private BuildTaskDeletion taskDeletion;
@@ -648,7 +652,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 BuildClaimDto.SOURCE_ARCHIVE_INPUT),
             producesApplication(task.getId()),
             pipelineMapper.findTaskArchive(task.getId(),
-                BuildClaimDto.APPLICATION_INPUT));
+                BuildClaimDto.APPLICATION_INPUT),
+            platformSettings.gitFetch());
     }
 
     @Override

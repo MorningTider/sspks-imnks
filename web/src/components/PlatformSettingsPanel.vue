@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import GitFetchSettingsPanel from "./GitFetchSettingsPanel.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { onMounted, ref } from "vue";
 import { request } from "../api/request";
@@ -185,6 +186,7 @@ onMounted(load);
             修改部署配置后重启服务生效。
         </p>
     </section>
+    <GitFetchSettingsPanel />
     <BuildImagesPanel />
     <section class="card">
         <button

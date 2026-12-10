@@ -14,6 +14,7 @@ import com.morningtider.spk.build.dto.BuildScriptValuesDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.service.BuildScriptFileService;
 import com.morningtider.spk.build.support.LocalBuildFile;
+import com.morningtider.spk.platform.dto.GitFetchSettings;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
@@ -233,7 +234,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                             claim.scriptValues(),
                             claim.sourceArchive(),
                             claim.applicationOnly(),
-                            claim.applicationArchive()));
+                            claim.applicationArchive(),
+                            claim.gitFetchSettings()));
                 }
                 if (!helper.waitFor(19, TimeUnit.MINUTES)) {
                     terminate(helper);
@@ -402,7 +404,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         BuildScriptValuesDto scriptValues,
         String sourceArchive,
         boolean applicationOnly,
-        String applicationArchive) {}
+        String applicationArchive,
+        GitFetchSettings gitFetchSettings) {}
 
     private record ToolReport(String recipeSha256,
         String failureStage,

@@ -1,5 +1,7 @@
 package com.morningtider.spk.build.dto;
 
+import com.morningtider.spk.platform.dto.GitFetchSettings;
+
 /**
  * Worker 执行任务所需的固定输入及本次租约。
  */
@@ -15,7 +17,8 @@ public record BuildClaimDto(BuildTaskDto task,
     BuildScriptValuesDto scriptValues,
     String sourceArchive,
     boolean applicationOnly,
-    String applicationArchive) {
+    String applicationArchive,
+    GitFetchSettings gitFetchSettings) {
     public static final String SOURCE_ARCHIVE_INPUT = "sourceArchive";
     public static final String APPLICATION_BUILD = "@application-build";
     public static final String APPLICATION_INPUT = "@application-input";

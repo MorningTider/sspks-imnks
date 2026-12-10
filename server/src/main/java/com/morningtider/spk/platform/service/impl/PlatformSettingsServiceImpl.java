@@ -1,6 +1,8 @@
 package com.morningtider.spk.platform.service.impl;
 
+import com.morningtider.spk.platform.dto.GitFetchSettings;
 import com.morningtider.spk.platform.dto.PlatformSettingsDto;
+import com.morningtider.spk.platform.mapper.GitFetchSettingsMapper;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import jakarta.annotation.Resource;
 import java.nio.file.Path;
@@ -25,6 +27,19 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
 
     @Resource
     private MultipartProperties multipartProperties;
+
+    @Resource
+    private GitFetchSettingsMapper gitFetchSettingsMapper;
+
+    @Override
+    public GitFetchSettings gitFetch() {
+        return gitFetchSettingsMapper.current();
+    }
+
+    @Override
+    public void saveGitFetch(GitFetchSettings settings) {
+        gitFetchSettingsMapper.update(settings);
+    }
 
     @Override
     public PlatformSettingsDto settings() {

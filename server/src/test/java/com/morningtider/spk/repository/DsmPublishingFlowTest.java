@@ -2159,6 +2159,50 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    void persistsGitFetchPolicyAndRejectsExcessTimeBudgets() throws Exception {
+        String path = "/api/admin/platform/settings/git-fetch";
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        byte[] response = mvc
+            .perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsByteArray();
+        ObjectNode original = (ObjectNode) objectMapper
+            .readTree(response)
+            .get("data");
+        ObjectNode draft = original
+            .deepCopy()
+            .put("timeoutSeconds", 300)
+            .put("lowSpeedSeconds", 45);
+        try {
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft.toString())).andExpect(status().isOk());
+            draft.put("lowSpeedSeconds", 301);
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft.toString())).andExpect(status().isBadRequest());
+            mvc.perform(get(path).session(session)).andExpect(jsonPath("$.data.lowSpeedSeconds").value(45));
+        } finally {
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(original.toString())).andExpect(status().isOk());
+        }
+    }
+
+    @Test
     void reportsEffectiveDeploymentSettingsOnlyToAdministrators() throws Exception {
         String path = "/api/admin/platform/settings";
         mvc.perform(get(path)).andExpect(status().isUnauthorized());

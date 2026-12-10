@@ -1430,3 +1430,24 @@ INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description)
     ('upstream_workflow_cancellations', 'requested_at', '受理时间'),
     ('upstream_workflow_cancellations', 'completed_at', '关闭运行的时间，空值表示仍在处理中'),
     ('upstream_workflow_cancellations', 'retry_at', '再次检查 Worker 是否已退出的时间');
+
+CREATE TABLE IF NOT EXISTS platform_git_fetch_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    timeout_seconds INTEGER NOT NULL CHECK (timeout_seconds BETWEEN 1 AND 900),
+    low_speed_seconds INTEGER NOT NULL CHECK (low_speed_seconds BETWEEN 1 AND timeout_seconds),
+    max_attempts INTEGER NOT NULL CHECK (max_attempts BETWEEN 1 AND 5),
+    archive_fallback INTEGER NOT NULL CHECK (archive_fallback IN (0, 1)),
+    archive_timeout_seconds INTEGER NOT NULL CHECK (archive_timeout_seconds BETWEEN 1 AND 900),
+    CHECK (archive_fallback = 0 OR timeout_seconds + archive_timeout_seconds <= 1020)
+);
+INSERT OR IGNORE INTO platform_git_fetch_settings
+    (id, timeout_seconds, low_speed_seconds, max_attempts, archive_fallback, archive_timeout_seconds)
+VALUES (1, 600, 90, 3, 1, 420);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('platform_git_fetch_settings', '', '全平台源码拉取策略'),
+    ('platform_git_fetch_settings', 'id', '唯一配置行'),
+    ('platform_git_fetch_settings', 'timeout_seconds', 'Git 拉取共享时限，单位秒'),
+    ('platform_git_fetch_settings', 'low_speed_seconds', '低速传输等待秒数'),
+    ('platform_git_fetch_settings', 'max_attempts', '公开直连的最大尝试次数'),
+    ('platform_git_fetch_settings', 'archive_fallback', '是否允许回退到官方归档'),
+    ('platform_git_fetch_settings', 'archive_timeout_seconds', '归档下载和校验的总秒数');

@@ -162,7 +162,8 @@ public class BuildWorkerController {
                       claim.scriptValues(),
                       claim.sourceArchive(),
                       claim.applicationOnly(),
-                      claim.applicationArchive()));
+                      claim.applicationArchive(),
+                            claim.gitFetchSettings()));
     }
 
     /**
