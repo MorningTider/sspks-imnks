@@ -7,6 +7,7 @@ import AccountRegistrationForm from "../components/AccountRegistrationForm.vue";
 import AdminPasswordForm from "../components/AdminPasswordForm.vue";
 import AiProviderSettings from "../components/AiProviderSettings.vue";
 import AiMcpSettings from "../components/AiMcpSettings.vue";
+import McpAccessSettings from "../components/McpAccessSettings.vue";
 import AiSkillSettings from "../components/AiSkillSettings.vue";
 import GitCredentialSettings from "../components/GitCredentialSettings.vue";
 import BuildTaskPanel from "../components/BuildTaskPanel.vue";
@@ -87,6 +88,7 @@ const menuGroups = [
         items: [
             { id: "ai", label: "模型服务" },
             { id: "ai-mcp", label: "MCP 服务" },
+            { id: "mcp-access", label: "MCP 接入令牌" },
             { id: "ai-skills", label: "Skill" },
         ],
     },
@@ -407,6 +409,7 @@ onMounted(() =>
             <ExternalCatalogPanel v-else-if="section === 'sources'" />
             <AiProviderSettings v-else-if="section === 'ai'" />
             <AiMcpSettings v-else-if="section === 'ai-mcp'" />
+            <McpAccessSettings v-else-if="section === 'mcp-access'" />
             <AiSkillSettings v-else-if="section === 'ai-skills'" />
             <GitCredentialSettings v-else-if="section === 'git-credentials'" />
             <UpstreamPreview

@@ -291,13 +291,15 @@ onMounted(loadCatalog);
     gap: 8px;
 }
 .device-filter input,
-.device-filter select,
 .catalog-search input {
     width: 100%;
     padding: 12px;
     border: 1px solid #ccd8df;
     border-radius: 6px;
     font: inherit;
+}
+.device-filter select {
+    min-block-size: 44px;
 }
 .package-credit {
     display: flex;

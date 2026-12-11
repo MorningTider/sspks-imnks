@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from "vue";
+import PlatformCombobox from "./PlatformCombobox.vue";
 import { listAdminPackageIds } from "../api/adminPackages";
 import {
     fetchSavedExternalCatalog,
@@ -9,7 +10,7 @@ import {
 
 const info = defineModel<string>({ required: true });
 const props = defineProps<{ compact?: boolean; versionFromTag?: boolean }>();
-const dependencyListId = useId();
+const dependencyFieldId = useId();
 const localPackageIds = ref<string[]>([]);
 const externalPackageIds = ref(new Map<string, string[]>());
 const loadingPackageIds = ref(false);
@@ -148,6 +149,11 @@ function writeDependencies() {
     dependencies.value = lastWritten;
 }
 
+function updateDependencyId(row: ReturnType<typeof dependencyRow>, id: string) {
+    row.id = id;
+    writeDependencies();
+}
+
 function addDependency() {
     dependencyRows.value.push(dependencyRow());
 }
@@ -203,33 +209,30 @@ function removeDependency(key: number) {
             <small v-else-if="suggestionsPartial" role="status"
                 >部分套件来源暂不可用，可直接输入 ID。</small
             >
-            <datalist :id="dependencyListId">
-                <option
-                    v-for="[id, label] in packageSuggestions"
-                    :key="id"
-                    :value="id"
-                    :label="label"
-                />
-            </datalist>
             <div
                 v-for="row in dependencyRows"
                 :key="row.key"
                 class="dependency"
             >
                 <div class="dependency-heading">
-                    <label>
-                        从属套件 ID
-                        <input
-                            v-model="row.id"
+                    <div class="dependency-id">
+                        <label :for="`${dependencyFieldId}-${row.key}`"
+                            >从属套件 ID</label
+                        >
+                        <PlatformCombobox
+                            :id="`${dependencyFieldId}-${row.key}`"
+                            :model-value="row.id"
+                            :options="packageSuggestions"
                             maxlength="128"
                             pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*"
                             placeholder="输入套件 ID 或选择已有套件"
-                            :list="dependencyListId"
                             @focus="loadDependencySuggestions"
                             :required="Boolean(row.operator)"
-                            @input="writeDependencies"
+                            @update:model-value="
+                                updateDependencyId(row, $event)
+                            "
                         />
-                    </label>
+                    </div>
                     <button
                         type="button"
                         class="secondary"
@@ -354,7 +357,9 @@ function removeDependency(key: number) {
     justify-content: space-between;
     gap: 8px;
 }
-.dependency-heading label {
+.dependency-id {
+    display: grid;
+    gap: 6px;
     flex: 1;
     min-width: 0;
 }

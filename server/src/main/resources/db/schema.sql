@@ -281,6 +281,17 @@ CREATE TABLE IF NOT EXISTS spk_ai_mcp_servers (
     allowed_tools TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS spk_mcp_access_tokens (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    token_digest TEXT NOT NULL UNIQUE,
+    trigger_allowed INTEGER NOT NULL CHECK (trigger_allowed IN (0, 1)),
+    issued_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS spk_ai_skills (
     name TEXT PRIMARY KEY,
     instructions TEXT NOT NULL
@@ -892,6 +903,15 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_ai_mcp_servers', 'endpoint', '服务的 Streamable HTTP 地址'),
     ('spk_ai_mcp_servers', 'encrypted_token', '加密保存的可选访问令牌'),
     ('spk_ai_mcp_servers', 'allowed_tools', '管理员授权的只读工具名称数组'),
+    ('spk_mcp_access_tokens', '', '供外部 AI 调用平台 MCP 工具的项目令牌。'),
+    ('spk_mcp_access_tokens', 'id', '令牌管理标识'),
+    ('spk_mcp_access_tokens', 'name', '管理员设置的凭据名称'),
+    ('spk_mcp_access_tokens', 'project_id', '允许访问的单个项目'),
+    ('spk_mcp_access_tokens', 'token_digest', '随机令牌的 SHA-256 摘要'),
+    ('spk_mcp_access_tokens', 'trigger_allowed', '是否允许触发项目流水线'),
+    ('spk_mcp_access_tokens', 'issued_at', '签发时间，Unix 毫秒'),
+    ('spk_mcp_access_tokens', 'expires_at', '到期时间，Unix 毫秒'),
+    ('spk_mcp_access_tokens', 'revoked_at', '已撤销的时间，Unix 毫秒'),
     ('spk_ai_skills', '', '管理员维护的 AI 生成补充说明。'),
     ('spk_ai_skills', 'name', '补充 Skill 的唯一名称'),
     ('spk_ai_skills', 'instructions', '生成脚本和画布时可选的 Markdown 说明'),

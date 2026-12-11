@@ -69,6 +69,9 @@ public interface UpstreamWorkflowService {
     /** 立即检测，并运行已保存的流程。 */
     Run start(String projectId);
 
+    /** 使用已认证调用方的去重标识启动默认流程。 */
+    Run startIntegration(String projectId, String event);
+
     /** 校验本地构建产物并将归档和套件版本固定到本次运行。 */
     Run startApplication(String projectId,
         String packageVersion,

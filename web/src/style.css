@@ -466,11 +466,7 @@ td small {
 }
 
 .admin-shell
-    :is(
-        input:not([type="checkbox"], [type="radio"], [type="file"]),
-        select,
-        textarea
-    ) {
+    :is(input:not([type="checkbox"], [type="radio"], [type="file"]), textarea) {
     width: 100%;
     min-width: 0;
     min-height: 38px;
@@ -484,6 +480,138 @@ td small {
 
 .admin-shell textarea {
     resize: vertical;
+}
+
+select {
+    --select-ink: #16343d;
+    --select-border: #c4d8d9;
+    --select-accent: #087a72;
+    --select-hover: #edf6f5;
+    --select-selected: #e1f3ef;
+    inline-size: 100%;
+    min-inline-size: 0;
+    min-block-size: 38px;
+    padding: 8px 10px;
+    border: 1px solid var(--select-border);
+    border-radius: 7px;
+    color: var(--select-ink);
+    background-color: #fbfdfd;
+    font: inherit;
+}
+
+select:not([multiple], [size]) {
+    appearance: none;
+    padding-inline-end: 2.25rem;
+    background-image:
+        linear-gradient(45deg, transparent 50%, #39646a 50%),
+        linear-gradient(135deg, #39646a 50%, transparent 50%);
+    background-position:
+        right 1.08rem center,
+        right 0.77rem center;
+    background-size: 0.32rem 0.32rem;
+    background-repeat: no-repeat;
+}
+
+select:focus-visible {
+    outline: 2px solid #31a69c;
+    outline-offset: 2px;
+}
+
+select:disabled {
+    color: #5c737b;
+    background-color: #edf2f2;
+    cursor: not-allowed;
+}
+
+select:is([multiple], [size]) option:checked {
+    background: #e1f3ef linear-gradient(#e1f3ef, #e1f3ef);
+    color: #16554f;
+}
+
+@supports (appearance: base-select) and selector(::picker(select)) {
+    select:not([multiple], [size]),
+    select:not([multiple], [size])::picker(select) {
+        appearance: base-select;
+    }
+
+    select:not([multiple], [size]) {
+        padding-inline-end: 0.75rem;
+        background-image: none;
+        align-items: center;
+    }
+
+    select::picker-icon {
+        content: "";
+        inline-size: 0.45rem;
+        block-size: 0.45rem;
+        margin-inline-start: auto;
+        margin-block-start: -0.2rem;
+        border: solid #39646a;
+        border-width: 0 2px 2px 0;
+        transform: rotate(45deg);
+    }
+
+    select:open::picker-icon {
+        margin-block-start: 0.2rem;
+        transform: rotate(225deg);
+    }
+
+    select::picker(select) {
+        position-area: block-end span-inline-end;
+        position-try-fallbacks:
+            flip-block,
+            flip-inline,
+            flip-block flip-inline;
+        max-inline-size: calc(100vw - 1rem);
+        max-block-size: min(22rem, 55dvh);
+        margin-block: 0.25rem;
+        padding: 0.25rem;
+        border: 1px solid #c4d8d9;
+        border-radius: 9px;
+        background: #fff;
+        color: #16343d;
+        box-shadow: 0 8px 24px #183f4626;
+    }
+
+    select:not([multiple], [size]) option {
+        min-block-size: 2.15rem;
+        padding: 0.45rem 0.65rem;
+        border-radius: 5px;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    select:not([multiple], [size]) option:checked {
+        background: var(--select-selected);
+        color: #16554f;
+        font-weight: 600;
+    }
+
+    select:not([multiple], [size])
+        option:is(:hover, :focus-visible):not(:disabled) {
+        background: var(--select-hover);
+    }
+
+    select:not([multiple], [size]) option:focus-visible {
+        outline: 2px solid var(--select-accent);
+        outline-offset: -2px;
+    }
+
+    select:not([multiple], [size]) option::checkmark {
+        color: var(--select-accent);
+    }
+
+    select:not([multiple], [size]) option:disabled {
+        color: #5c737b;
+    }
+}
+
+@media (forced-colors: active) {
+    select:not([multiple], [size]),
+    select::picker(select) {
+        appearance: auto;
+        background-image: none;
+    }
 }
 
 .admin-shell input::file-selector-button {

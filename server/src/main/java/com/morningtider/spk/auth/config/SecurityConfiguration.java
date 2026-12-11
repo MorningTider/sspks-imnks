@@ -2,6 +2,7 @@ package com.morningtider.spk.auth.config;
 
 import com.morningtider.spk.auth.exception.AuthErrorCode;
 import com.morningtider.spk.auth.exception.AuthException;
+import com.morningtider.spk.mcp.controller.PlatformMcpController;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -181,6 +182,8 @@ public class SecurityConfiguration {
                             "POST".equals(request.getMethod()) &&
                             "/repository".equals(request.getServletPath()))
                     .ignoringRequestMatchers(PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST,
+                            PlatformMcpController.PATH),
+                        PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST,
                             "/api/public/workflows/{projectId}/runs"),
                         PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST,
                             "/api/public/acceptance/{token}"),

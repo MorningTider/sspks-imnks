@@ -1331,7 +1331,15 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
 
     @Override
     public Run start(String projectId) {
-        return startForEvent(projectId, UUID.randomUUID().toString(), "MANUAL");
+        return startForEvent(projectId,
+            UUID.randomUUID().toString(),
+            "MANUAL",
+            false);
+    }
+
+    @Override
+    public Run startIntegration(String projectId, String event) {
+        return startForEvent(projectId, event, "MANUAL", true);
     }
 
     @Override
@@ -1374,10 +1382,13 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
 
     @Override
     public Run startForEvent(String projectId, String event) {
-        return startForEvent(projectId, event, "WEBHOOK");
+        return startForEvent(projectId, event, "WEBHOOK", false);
     }
 
-    private Run startForEvent(String projectId, String event, String trigger) {
+    private Run startForEvent(String projectId,
+        String event,
+        String trigger,
+        boolean fixedRunId) {
         UpstreamWorkflowDo workflow = workflows.selectById(projectId);
         if (workflow == null) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
@@ -1390,6 +1401,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             .stream()
             .allMatch(step -> step.kind().generic() || step.detectsSource());
         String executionId =
+            fixedRunId ||
             scriptsOnly ||
             UpstreamCandidateDto.WORKSPACE.equals(project(projectId).source())
                 ? runId(projectId, event)

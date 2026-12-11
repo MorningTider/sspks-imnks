@@ -189,6 +189,16 @@ Worker 在领任务之前会清理上次异常退出遗留的构建容器和临�
 
 应用归档可以直接以应用文件为根目录。需要额外 DSM 文件时，归档可包含 `sspks-application.json`（字段为 `schemaVersion: 1`、`packageId`、`version`）、`payload/`、可选的 `dsm/scripts/`、`dsm/conf/`、`dsm/WIZARD_UIFILES/` 和两种套件图标。打包时校验包 ID 和版本与平台配置匹配，使用已审批打包配置生成 INFO，从归档读取的 DSM 脚本在 Worker 上仅校验及归档，由 DSM 在安装或运行时执行。请先在隔离环境核对安装、启动和升级。
 
+### 外部 AI 接入工作台
+
+管理员在「AI 配置 → MCP 接入令牌」选择一个项目、有效期和权限。新令牌默认只读，有效期默认 90 天，可设为 1 至 365 天。只在签发后显示一次明文，工作台保存摘要。撤销后，客户端的下一次请求即失效。更换令牌时先签发并更新客户端，再撤销旧令牌。
+
+在支持自定义请求头的 MCP 客户端配置工作台所示 HTTPS 地址（路径 `/api/public/mcp`）、Streamable HTTP 和 `Authorization: Bearer <Token>`。该服务面向服务端客户端，支持版本 2026-07-28、2025-11-25、2025-06-18 和 2025-03-26。接口使用工作台签发的 Bearer 令牌。
+
+- `get_project`、`list_runs`、`get_run`、`search_logs`、`get_artifact` 查询令牌所属项目。
+- `start_workflow` 仅在勾选「允许触发流水线」后开放。调用方需提供 `requestId`，重试同一次操作时使用相同标识。可选的 `entryId` 指定项目已启用的手动入口。运行会按已保存的配置继续，包括自动审批和发布。
+- 本地应用归档仍从平台的文件上传入口发起。上传创建运行后，可用上面的 MCP 工具跟踪运行及生成的 SPK。
+
 Linux 构建节点可以用专用非 root Worker 账号运行 `worker/build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK`。管理员预先准备可信的本地 Git checkout 和支持 linux/amd64 的构建镜像，并提供完整提交 SHA，以及镜像仓库摘要或离线导入后核对的完整镜像 ID。使用无根 Docker 时，容器 UID 0 映射到专用宿主 Worker 的非 root UID，容器仍禁用 capabilities 和提权。该提交内的 `.spk/build.sh` 接收一个输出路径参数，负责将 SPK 写入该路径。构建脚本可以用 `/tmp` 暂存中间文件。
 
 Worker 将指定提交归档后只读挂载到容器。任务关闭网络，限制 CPU、内存和进程数，最长等待 15 分钟。依赖需预置于镜像或源码归档中。构建目录应位于有磁盘配额的独立节点，只执行已审核配方。产物须通过平台的上传校验和发布审核。该命令可由管理员手动运行，也由下文的自动 Worker 调用。
