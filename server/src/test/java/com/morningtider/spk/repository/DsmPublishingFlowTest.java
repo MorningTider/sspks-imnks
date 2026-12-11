@@ -3928,6 +3928,46 @@ class DsmPublishingFlowTest {
                     String.class,
                     revision));
 
+            ObjectNode packaging = objectMapper.createObjectNode()
+                .put("template", "package")
+                .put("serviceScript", "#!/bin/sh")
+                .put("packageInfo", sourceInfo +
+                    "maintainer=\"Node developer\"\nmaintainer_url=\"https://example.org/node\"\n" +
+                    "distributor=\"Node publisher\"\n");
+            packaging.putObject("packageIcon").put("mode", "ARCHIVE");
+            MvcResult withArchive = mvc.perform(authenticatedPost(pipelinePath, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(packaging.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.packageIconSource").isEmpty())
+                .andReturn();
+            String packagingInfo = JsonPath.read(withArchive.getResponse().getContentAsString(), "$.data.packageInfo");
+            assertTrue(packagingInfo.contains("maintainer=\"Node developer\""));
+            assertTrue(packagingInfo.contains("maintainer_url=\"https://example.org/node\""));
+            assertTrue(packagingInfo.contains("distributor=\"Node publisher\""));
+
+            packaging.putObject("packageIcon").put("mode", "UPLOAD").put("upload", "not-a-png");
+            mvc.perform(authenticatedPost(pipelinePath, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(packaging.toString()))
+                .andExpect(status().isBadRequest());
+            packaging.putObject("packageIcon").put("mode", "UPLOAD").put("upload", upload);
+            MvcResult withUpload = mvc.perform(authenticatedPost(pipelinePath, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(packaging.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.packageIconSource").value("UPLOAD"))
+                .andReturn();
+            String uploadedRevision = JsonPath.read(withUpload.getResponse().getContentAsString(), "$.data.id");
+            mvc.perform(authenticatedPost(pipelinePath + "/" + uploadedRevision + "/approve", session, token))
+                .andExpect(status().isOk());
+            packaging.putObject("packageIcon").put("mode", "KEEP").put("revisionId", uploadedRevision);
+            mvc.perform(authenticatedPost(pipelinePath, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(packaging.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.packageIconSource").value("UPLOAD"));
+
             project.putObject("packageMetadata");
             mvc.perform(put(projectsPath + "/" + projectId)
                     .session(session)

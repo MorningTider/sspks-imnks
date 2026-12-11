@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.controller;
 
+import com.morningtider.spk.build.dto.BuildPackageIconDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.service.BuildPipelineService;
@@ -44,7 +45,11 @@ public class BuildPipelineController {
             request.stages() == null ? List.of() : request.stages().stream().map(stage -> stage == null ? null :
                 new BuildPipelineStageDto(stage.name(), stage.image(), stage.workDirectory(), stage.command(),
                     stage.artifactPath(), stage.executor(), stage.stepKey(), stage.inputSteps(), stage.dependencyArchiveSha256(), stage.dependencyInput())).toList(), null, request.payloadIconPath(), null);
-        return ResultUtils.success(BuildPipelineVo.from(pipelineService.create(projectId, draft)));
+        BuildPipelineRequest.PackageIcon icon = request.packageIcon();
+        BuildPackageIconDto selection = icon == null
+            ? null
+            : new BuildPackageIconDto(icon.mode(), icon.upload(), icon.revisionId());
+        return ResultUtils.success(BuildPipelineVo.from(pipelineService.create(projectId, draft, selection)));
     }
 
     /**

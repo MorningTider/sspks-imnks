@@ -9,7 +9,11 @@ import {
 } from "../api/externalSources";
 
 const info = defineModel<string>({ required: true });
-const props = defineProps<{ compact?: boolean; versionFromTag?: boolean }>();
+const props = defineProps<{
+    compact?: boolean;
+    versionFromTag?: boolean;
+    attribution?: boolean;
+}>();
 const dependencyFieldId = useId();
 const localPackageIds = ref<string[]>([]);
 const externalPackageIds = ref(new Map<string, string[]>());
@@ -98,6 +102,9 @@ const packageSuggestions = computed(() => {
     return [...labels].sort(([left], [right]) => left.localeCompare(right));
 });
 const displayName = field("displayname");
+const developer = field("maintainer");
+const developerUrl = field("maintainer_url");
+const publisher = field("distributor");
 const version = field("version");
 const arch = field("arch");
 const minimumDsm = field("os_min_ver");
@@ -280,6 +287,33 @@ function removeDependency(key: number) {
                     显示名称
                     <input v-model.trim="displayName" maxlength="128" />
                 </label>
+                <template v-if="props.attribution">
+                    <label>
+                        开发者
+                        <input
+                            v-model.trim="developer"
+                            maxlength="120"
+                            placeholder="留空时沿用项目设置"
+                        />
+                    </label>
+                    <label>
+                        开发者主页
+                        <input
+                            v-model.trim="developerUrl"
+                            type="url"
+                            maxlength="2048"
+                            placeholder="留空时沿用项目设置"
+                        />
+                    </label>
+                    <label>
+                        发布者
+                        <input
+                            v-model.trim="publisher"
+                            maxlength="120"
+                            placeholder="留空时沿用项目或平台设置"
+                        />
+                    </label>
+                </template>
                 <label>
                     简体中文简介
                     <input v-model="chineseDescription" maxlength="2048" />

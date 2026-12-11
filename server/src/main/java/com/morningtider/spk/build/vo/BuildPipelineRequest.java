@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.vo;
 
+import com.morningtider.spk.build.dto.BuildPackageIconDto.Mode;
 import java.util.List;
 
 /**
@@ -16,4 +17,8 @@ public record BuildPipelineRequest(String template,
     String packageStep,
     String payloadIconPath,
     Integer schemaVersion,
-    List<BuildPipelineStageVo> stages) {}
+    List<BuildPipelineStageVo> stages,
+    PackageIcon packageIcon) {
+    /** 图标来源和对应的上传内容或已审批修订。 */
+    public record PackageIcon(Mode mode, String upload, String revisionId) {}
+}

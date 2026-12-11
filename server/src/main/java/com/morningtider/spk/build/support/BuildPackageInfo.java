@@ -6,6 +6,7 @@ import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.upstream.dto.ProjectPackageMetadata;
 import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
 import com.morningtider.spk.upstream.support.ProjectPackageMetadataValidator;
 import java.net.URI;
@@ -34,21 +35,33 @@ public final class BuildPackageInfo {
      * @param privateRepository 项目是否绑定了仓库凭证
      * @param publisher 平台默认发布人员
      * @param publicBase 平台公开地址
+     * @param packageOverrides 打包节点中明确填写的署名是否优先
      * @return 写入流水线修订的 INFO
      */
     public static String withAttribution(String info,
         UpstreamProjectDo project,
         boolean privateRepository,
         String publisher,
-        String publicBase) {
+        String publicBase,
+        boolean packageOverrides) {
         Map<String, String> fields = inspect(info);
-        String developer = first(project.getPackageDeveloper(),
+        ProjectPackageMetadata overrides = packageOverrides
+            ? ProjectPackageMetadataValidator.validate(new ProjectPackageMetadata(fields.get("maintainer"),
+                      fields.get("maintainer_url"),
+                      fields.get("distributor"),
+                      null,
+                      null))
+            : null;
+        String developer = first(overrides == null ? null : overrides.developer(),
+            project.getPackageDeveloper(),
             fields.get("maintainer"),
             project.getName());
-        String developerUrl = publicLink(project.getPackageDeveloperUrl(),
+        String developerUrl = publicLink(overrides == null ? null : overrides.developerUrl(),
+            project.getPackageDeveloperUrl(),
             fields.get("maintainer_url"),
             privateRepository ? null : project.getRepository());
-        String distributor = first(project.getPackagePublisher(),
+        String distributor = first(overrides == null ? null : overrides.publisher(),
+            project.getPackagePublisher(),
             publisher,
             "SPK 平台");
         String catalogUrl = ProjectPackageMetadataValidator.isWebUrl(publicBase)

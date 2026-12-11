@@ -5,6 +5,7 @@ import io
 import json
 import lzma
 import os
+import struct
 import subprocess
 import sys
 import tarfile
@@ -12,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -632,6 +634,12 @@ class ManagedSpkValidationTest(unittest.TestCase):
                    "packageInfo": 'package="fixture"\nversion="1.0-1"\narch="x86_64"\n',
                    "serviceScript": "#!/bin/sh\nexit 0\n"}
         start = b"#!/bin/sh\nexit 42\n"
+        text_chunk = b"tEXtSource\x00uploaded application"
+        marker = struct.pack(">I", len(text_chunk) - 4) + text_chunk + struct.pack(">I", zlib.crc32(text_chunk))
+        archive_icons = {}
+        for name, side in worker.PACKAGE_ICONS:
+            default_icon = (worker.INSTALL_DIR / f"default-package-icon-{side}.png").read_bytes()
+            archive_icons[name] = default_icon[:-12] + marker + default_icon[-12:]  # Before IEND.
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as lock:
             root = Path(directory)
             package_workspace = root / "workspace"
@@ -645,6 +653,8 @@ class ManagedSpkValidationTest(unittest.TestCase):
                 write_entry(bundle, "dsm/scripts/postinst", start, mode=0o755)
                 write_entry(bundle, "dsm/conf/privilege", b'{"defaults":{"run-as":"package"}}')
                 write_entry(bundle, "dsm/WIZARD_UIFILES/install_uifile", b"[]")
+                for name, content in archive_icons.items():
+                    write_entry(bundle, "dsm/" + name, content)
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             archive.rename(root / f"{digest}.tar.gz")
             with patch.dict(os.environ, {"SPK_BUILD_DEPENDENCY_ARCHIVES": str(root)}), patch.object(
@@ -658,6 +668,8 @@ class ManagedSpkValidationTest(unittest.TestCase):
                 self.assertIn(b'version="1.1-2"', spk.extractfile("INFO").read())
                 self.assertEqual(spk.extractfile("scripts/postinst").read(), start)
                 self.assertEqual(spk.extractfile("WIZARD_UIFILES/install_uifile").read(), b"[]")
+                for name, content in archive_icons.items():
+                    self.assertEqual(spk.extractfile(name).read(), content)
                 self.assertNotIn("sspks-application.json", spk.getnames())
                 with tarfile.open(fileobj=spk.extractfile("package.tgz"), mode="r:gz") as payload:
                     self.assertEqual(payload.getnames(), ["application"])

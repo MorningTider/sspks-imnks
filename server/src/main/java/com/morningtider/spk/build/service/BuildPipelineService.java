@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.service;
 
+import com.morningtider.spk.build.dto.BuildPackageIconDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildRecipeVersionDto;
 import java.util.List;
@@ -15,7 +16,22 @@ public interface BuildPipelineService {
      * @param request 构建模板及套件配置
      * @return 保存的草稿
      */
-    BuildPipelineDto create(String projectId, BuildPipelineDto request);
+    default BuildPipelineDto create(String projectId,
+        BuildPipelineDto request) {
+        return create(projectId, request, null);
+    }
+
+    /**
+     * 创建流水线修订并固定打包节点选择的图标。
+     *
+     * @param projectId 项目标识
+     * @param request 构建模板及套件配置
+     * @param icon 打包节点的可选图标设置
+     * @return 保存的草稿
+     */
+    BuildPipelineDto create(String projectId,
+        BuildPipelineDto request,
+        BuildPackageIconDto icon);
 
     /**
      * 查询项目的流水线修订。

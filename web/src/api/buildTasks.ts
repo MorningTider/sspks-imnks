@@ -121,6 +121,10 @@ export interface PipelineDraft {
     packageStep?: string | null;
     template?: "package" | "application";
     payloadIconPath?: string | null;
+    packageIcon?:
+        | { mode: "PROJECT" | "ARCHIVE" }
+        | { mode: "UPLOAD"; upload: string }
+        | { mode: "KEEP"; revisionId: string };
     packageInfo: string;
     serviceScript: string;
     preUpgrade?: string | null;
@@ -130,7 +134,7 @@ export interface PipelineDraft {
 
 export interface PipelineRevision extends Omit<
     PipelineDraft,
-    "packageStep" | "template"
+    "packageStep" | "template" | "packageIcon"
 > {
     packageStep?: string | null;
     template: StepExecutor | "package";

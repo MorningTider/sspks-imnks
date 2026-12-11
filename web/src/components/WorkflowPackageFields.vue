@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import {
     approvePipeline,
     createPipeline,
+    type PipelineDraft,
     type PipelineRevision,
 } from "../api/buildTasks";
 import { nativeServiceScript } from "../utils/nativeServiceScript";
@@ -16,6 +17,11 @@ const props = defineProps<{
 const emit = defineEmits<{ approved: [revision: PipelineRevision] }>();
 const info = ref("");
 const icon = ref("");
+const iconMode = ref<"ARCHIVE" | "PROJECT" | "PAYLOAD" | "UPLOAD" | "KEEP">(
+    "PROJECT",
+);
+const iconUpload = ref("");
+const iconFileReading = ref(false);
 const service = ref("");
 const beforeUpgrade = ref("");
 const afterUpgrade = ref("");
@@ -30,6 +36,10 @@ watch(
     (revision) => {
         info.value = revision?.packageInfoSource ?? revision?.packageInfo ?? "";
         icon.value = revision?.payloadIconPath ?? "";
+        if (!revision) iconMode.value = "PROJECT";
+        else if (icon.value) iconMode.value = "PAYLOAD";
+        else iconMode.value = revision.packageIconSource ? "KEEP" : "ARCHIVE";
+        iconUpload.value = "";
         service.value = revision?.serviceScript ?? "";
         beforeUpgrade.value = revision?.preUpgrade ?? "";
         afterUpgrade.value = revision?.postUpgrade ?? "";
@@ -39,9 +49,65 @@ watch(
     { immediate: true },
 );
 
-watch([info, icon, service, beforeUpgrade, afterUpgrade], () => {
-    draft.value = undefined;
-});
+watch(
+    [info, icon, iconMode, iconUpload, service, beforeUpgrade, afterUpgrade],
+    () => {
+        draft.value = undefined;
+    },
+);
+
+const canSave = computed(
+    () =>
+        Boolean(service.value.trim()) &&
+        (iconMode.value !== "UPLOAD" ||
+            (!iconFileReading.value && Boolean(iconUpload.value))),
+);
+
+function selectIcon(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    iconUpload.value = "";
+    error.value = "";
+    if (!file) return;
+    if (
+        !["image/png", "image/jpeg"].includes(file.type) ||
+        file.size > 256 * 1024
+    ) {
+        error.value = "请选择不超过 256 KiB 的 PNG 或 JPEG 图标。";
+        input.value = "";
+        return;
+    }
+    const reader = new FileReader();
+    iconFileReading.value = true;
+    reader.onload = () => {
+        iconUpload.value = String(reader.result);
+    };
+    reader.onerror = () => {
+        error.value = "无法读取图标文件。";
+    };
+    reader.onloadend = () => {
+        iconFileReading.value = false;
+    };
+    reader.readAsDataURL(file);
+}
+
+function iconSettings(): PipelineDraft["packageIcon"] {
+    switch (iconMode.value) {
+        case "PAYLOAD":
+            return undefined;
+        case "UPLOAD":
+            return { mode: "UPLOAD", upload: iconUpload.value.split(",")[1] };
+        case "KEEP":
+            return (
+                props.revision && {
+                    mode: "KEEP",
+                    revisionId: props.revision.id,
+                }
+            );
+        default:
+            return { mode: iconMode.value };
+    }
+}
 
 function generateService() {
     error.value = "";
@@ -53,6 +119,7 @@ function generateService() {
 }
 
 async function saveDraft() {
+    if (!canSave.value) return;
     busy.value = true;
     error.value = "";
     try {
@@ -62,7 +129,9 @@ async function saveDraft() {
                 stages: [],
                 packageInfo: info.value,
                 serviceScript: service.value,
-                payloadIconPath: icon.value || null,
+                payloadIconPath:
+                    iconMode.value === "PAYLOAD" ? icon.value : null,
+                packageIcon: iconSettings(),
                 preUpgrade: beforeUpgrade.value || null,
                 postUpgrade: afterUpgrade.value || null,
             })) ?? undefined;
@@ -95,16 +164,58 @@ async function approveDraft() {
             <BuildPackageMetadataFields
                 v-model="info"
                 compact
+                attribution
                 :version-from-tag="versionFromTag"
             />
-            <label
-                >应用归档中的图标（可选）
+            <label>
+                套件中心图标来源
+                <select v-model="iconMode" :disabled="iconFileReading">
+                    <option
+                        v-if="
+                            revision?.packageIconSource &&
+                            !revision.payloadIconPath
+                        "
+                        value="KEEP"
+                    >
+                        保留当前修订的图标
+                    </option>
+                    <option value="ARCHIVE">归档内的 DSM 图标</option>
+                    <option value="PROJECT">采用项目图标设置</option>
+                    <option value="UPLOAD">上传图标</option>
+                    <option value="PAYLOAD">应用文件中的图标路径</option>
+                </select>
+            </label>
+            <small v-if="iconMode === 'ARCHIVE'">
+                使用归档 dsm/
+                目录中的两种尺寸图标。归档未提供时使用平台默认图标。
+            </small>
+            <label v-if="iconMode === 'PAYLOAD'">
+                应用文件中的图标路径
                 <input
                     v-model.trim="icon"
                     maxlength="512"
                     placeholder="例如 public/logo.png"
+                    required
                 />
             </label>
+            <template v-if="iconMode === 'UPLOAD'">
+                <label>
+                    上传 SPK 图标
+                    <input
+                        type="file"
+                        accept="image/png,image/jpeg"
+                        :disabled="iconFileReading"
+                        @change="selectIcon"
+                    />
+                </label>
+                <img
+                    v-if="iconUpload"
+                    :src="iconUpload"
+                    alt="套件图标预览"
+                    width="64"
+                    height="64"
+                />
+            </template>
             <details>
                 <summary>启停与升级</summary>
                 <label
@@ -155,9 +266,7 @@ async function approveDraft() {
                 <summary>预览 INFO</summary>
                 <pre>{{ info }}</pre>
             </details>
-            <button type="submit" :disabled="!service.trim()">
-                保存打包草稿
-            </button>
+            <button type="submit" :disabled="!canSave">保存打包草稿</button>
             <button
                 v-if="draft"
                 type="button"

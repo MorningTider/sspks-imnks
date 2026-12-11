@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.service.impl;
 
 import com.morningtider.spk.artifact.support.Ds920Compatibility;
+import com.morningtider.spk.build.dto.BuildPackageIconDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildRecipeVersionDto;
@@ -12,9 +13,11 @@ import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.service.BuildScriptSyntaxService;
 import com.morningtider.spk.build.support.BuildPackageInfo;
+import com.morningtider.spk.upstream.dto.ProjectPackageMetadata;
 import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectCredentialMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
+import com.morningtider.spk.upstream.support.ProjectPackageMetadataValidator;
 import jakarta.annotation.Resource;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -75,7 +78,9 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
 
     @Transactional
     @Override
-    public BuildPipelineDto create(String projectId, BuildPipelineDto request) {
+    public BuildPipelineDto create(String projectId,
+        BuildPipelineDto request,
+        BuildPackageIconDto icon) {
         List<BuildPipelineStageDto> stages = request.stages();
         boolean packageOnly = "package".equals(request.template());
         boolean applicationOnly = "application".equals(request.template());
@@ -95,6 +100,10 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                 applicationOnly ||
                 !validPath(payloadIcon) ||
                 !payloadIcon.matches("(?i).+[.](png|jpe?g)"))) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+        }
+        if (icon != null &&
+            (!packageOnly || payloadIcon != null || icon.mode() == null)) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
         int schemaVersion =
@@ -155,7 +164,8 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                   project,
                   projectCredentials.selectById(projectId) != null,
                   publisherName,
-                  publicBaseUrl);
+                  publicBaseUrl,
+                  packageOnly);
         if (!applicationOnly) {
             validateDeployment(projectId,
                 template,
@@ -178,11 +188,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             request.postUpgrade(),
             request.packageStep(),
             schemaVersion,
-            payloadIcon == null
-                ? applicationOnly
-                    ? null
-                    : packageIcon(project)
-                : BuildPipelineDo.PAYLOAD_ICON_PREFIX + payloadIcon,
+            applicationOnly ? null : packageIcon(project, payloadIcon, icon),
             applicationOnly ? "" : request.packageInfo());
         if (mapper.insertRevision(revision) != 1) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
@@ -443,7 +449,49 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             image.matches("([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}"));
     }
 
-    private String packageIcon(UpstreamProjectDo project) {
+    private String packageIcon(UpstreamProjectDo project,
+        String payloadIcon,
+        BuildPackageIconDto icon) {
+        if (payloadIcon != null) {
+            return BuildPipelineDo.PAYLOAD_ICON_PREFIX + payloadIcon;
+        }
+        if (icon != null) {
+            return switch (icon.mode()) {
+                case PROJECT -> projectIcon(project);
+                case ARCHIVE -> null;
+                case UPLOAD -> validateIconUpload(icon.upload());
+                case KEEP -> previousIcon(project.getId(), icon.revisionId());
+            };
+        }
+        return projectIcon(project);
+    }
+
+    private String validateIconUpload(String upload) {
+        ProjectPackageMetadata valid = ProjectPackageMetadataValidator.validate(new ProjectPackageMetadata(null, null, null, null, upload));
+        if (valid.iconUpload().isBlank()) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+        }
+        return BuildPipelineDo.UPLOADED_ICON_PREFIX + valid.iconUpload();
+    }
+
+    private String previousIcon(String projectId, String revisionId) {
+        BuildPipelineDo previous =
+            revisionId == null
+                ? null
+                : mapper.findRevision(projectId, revisionId);
+        if (previous == null ||
+            previous.approvedBy() == null ||
+            !"package".equals(previous.template()) ||
+            previous.packageIcon() == null ||
+            previous
+                .packageIcon()
+                .startsWith(BuildPipelineDo.PAYLOAD_ICON_PREFIX)) {
+            throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+        }
+        return previous.packageIcon();
+    }
+
+    private String projectIcon(UpstreamProjectDo project) {
         String upload = project.getPackageIconUpload();
         if (upload != null && !upload.isBlank()) {
             return BuildPipelineDo.UPLOADED_ICON_PREFIX + upload;
