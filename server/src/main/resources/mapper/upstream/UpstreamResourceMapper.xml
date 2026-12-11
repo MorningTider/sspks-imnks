@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamResourceMapper">
+    <sql id="currentFilter">
+        WHERE archived = #{archived}
+        AND NOT EXISTS (
+            SELECT 1 FROM spk_upstream_resource_revisions newer
+            WHERE newer.resource_id = resource.resource_id AND newer.revision &gt; resource.revision
+        )
+        <if test="type != null">AND resource.type = #{type}</if>
+        <if test="keyword != null">
+            AND (instr(lower(resource.name), lower(#{keyword})) &gt; 0
+                OR instr(lower(resource.location_json), lower(#{keyword})) &gt; 0)
+        </if>
+    </sql>
+    <select id="latest" resultType="com.morningtider.spk.upstream.entity.UpstreamResourceDo">
+        SELECT * FROM spk_upstream_resource_revisions
+        WHERE resource_id = #{id} ORDER BY revision DESC LIMIT 1
+    </select>
+    <select id="countCurrent" resultType="long">
+        SELECT count(*) FROM spk_upstream_resource_revisions resource
+        <include refid="currentFilter"/>
+    </select>
+    <select id="current" resultType="com.morningtider.spk.upstream.entity.UpstreamResourceDo">
+        SELECT resource.* FROM spk_upstream_resource_revisions resource
+        <include refid="currentFilter"/>
+        ORDER BY resource.updated_at DESC, resource.resource_id ASC LIMIT #{limit} OFFSET #{offset}
+    </select>
+</mapper>

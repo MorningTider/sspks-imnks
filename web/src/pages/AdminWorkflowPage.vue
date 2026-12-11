@@ -3111,6 +3111,14 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                             }}</pre>
                     </details>
                     <dl class="node-fields">
+                        <template v-if="selectedStep.settings?.resource">
+                            <dt>上游资源</dt>
+                            <dd>
+                                {{ selectedStep.settings.resource.name }}
+                                · 第
+                                {{ selectedStep.settings.resource.revision }} 版
+                            </dd>
+                        </template>
                         <dt>节点状态</dt>
                         <dd>{{ stepStatus(selectedRunIndex) }}</dd>
                         <dt>执行次数</dt>

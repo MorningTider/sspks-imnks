@@ -221,7 +221,7 @@ async function deleteVersion(item: AdminArtifact) {
     if (
         !(await confirmAdmin({
             title: "删除安装包版本",
-            message: `永久删除 ${item.display_name} ${item.version}（${item.arch}）及对应的 SPK 文件？指向该版本的验收源也会失效。`,
+            message: `永久删除 ${item.display_name} ${item.version}（${item.arch}）及对应的 SPK 文件？引用此版本的验收源和上游资源会失效。`,
             confirmLabel: "删除版本",
         }))
     )
@@ -531,6 +531,7 @@ function unlist(item: AdminArtifact) {
                                                 'DRAFT',
                                                 'APPROVED',
                                                 'DELETING',
+                                                'UNLISTED',
                                             ].includes(item.state)
                                         "
                                         type="button"
@@ -580,6 +581,7 @@ function unlist(item: AdminArtifact) {
         :artifact="activeArtifact"
         @close="closeHistory"
         @changed="reloadPage"
+        @delete-version="deleteVersion"
         @open-build="openBuild"
     />
 </template>

@@ -55,6 +55,18 @@ CREATE TABLE IF NOT EXISTS upstream_projects (
     package_icon_upload TEXT
 );
 
+CREATE TABLE IF NOT EXISTS spk_upstream_resource_revisions (
+    id TEXT PRIMARY KEY,
+    resource_id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 1),
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    location_json TEXT NOT NULL,
+    archived INTEGER NOT NULL CHECK (archived IN (0, 1)),
+    updated_at INTEGER NOT NULL,
+    UNIQUE (resource_id, revision)
+);
+
 -- 上游项目最近一次成功检测的候选。
 CREATE TABLE IF NOT EXISTS upstream_observations (
     id VARCHAR(36) PRIMARY KEY,
@@ -735,6 +747,15 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_dsm_acceptance_sources', 'expires_at', '验收地址过期时间（Unix 毫秒）'),
 
     ('upstream_projects', '', '上游 Git 项目及候选版本的检测配置。'),
+    ('spk_upstream_resource_revisions', '', '可由流水线引用的不可变上游资源修订。'),
+    ('spk_upstream_resource_revisions', 'id', '每份资源修订的唯一标识'),
+    ('spk_upstream_resource_revisions', 'resource_id', '资源在修订之间保持稳定的标识'),
+    ('spk_upstream_resource_revisions', 'revision', '从一开始累加的资源修订号'),
+    ('spk_upstream_resource_revisions', 'name', '资源显示名称'),
+    ('spk_upstream_resource_revisions', 'type', '资源来源和输出类型'),
+    ('spk_upstream_resource_revisions', 'location_json', '资源的地址、版本选择与校验摘要'),
+    ('spk_upstream_resource_revisions', 'archived', '是否为归档记录'),
+    ('spk_upstream_resource_revisions', 'updated_at', '修订保存时间，Unix 毫秒'),
     ('upstream_projects', 'id', '上游项目标识'),
     ('upstream_projects', 'name', '项目显示名称'),
     ('upstream_projects', 'repository', '上游 Git 仓库地址'),

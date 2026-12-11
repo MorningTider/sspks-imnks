@@ -13,7 +13,7 @@ import { request } from "../api/request";
 import RuntimeChecksPanel from "./RuntimeChecksPanel.vue";
 
 const props = defineProps({ artifact: { type: Object, required: true } });
-const emit = defineEmits(["close", "changed", "open-build"]);
+const emit = defineEmits(["close", "changed", "open-build", "delete-version"]);
 const versionDetails = ref(null);
 const history = ref(null);
 const error = ref("");
@@ -288,6 +288,10 @@ function publishHistory() {
     return changePublication("publish");
 }
 
+function deleteHistory() {
+    emit("delete-version", history.value);
+}
+
 async function unlistHistory() {
     if (
         !(await confirmAdmin({
@@ -441,6 +445,22 @@ function approveHistory() {
                         @click="unlistHistory"
                     >
                         下架此版本
+                    </button>
+                    <button
+                        v-if="
+                            history.state === 'UNLISTED' ||
+                            history.state === 'DELETING'
+                        "
+                        type="button"
+                        class="secondary danger-action"
+                        :disabled="busy"
+                        @click="deleteHistory"
+                    >
+                        {{
+                            history.state === "DELETING"
+                                ? "重试删除"
+                                : "删除版本"
+                        }}
                     </button>
                 </section>
             </div>

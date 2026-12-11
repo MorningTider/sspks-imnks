@@ -19,7 +19,7 @@ import AdminWorkflowMonitorPage from "./AdminWorkflowMonitorPage.vue";
 import WorkflowNotificationSettings from "../components/WorkflowNotificationSettings.vue";
 import PlatformSettingsPanel from "../components/PlatformSettingsPanel.vue";
 import ExternalCatalogPanel from "../components/ExternalCatalogPanel.vue";
-import UpstreamPreview from "../components/UpstreamPreview.vue";
+import UpstreamResourcesPage from "./UpstreamResourcesPage.vue";
 
 import AdminPackagesPage from "./AdminPackagesPage.vue";
 import AdminUploadPage from "./AdminUploadPage.vue";
@@ -74,7 +74,7 @@ const menuGroups = [
     {
         title: "构建与上游",
         items: [
-            { id: "upstream", label: "上游项目" },
+            { id: "upstream", label: "上游资源" },
             { id: "workflow", label: "流水线编排" },
             { id: "run-monitor", label: "运行监控" },
             { id: "workflow-logs", label: "日志检索" },
@@ -412,7 +412,7 @@ onMounted(() =>
             <McpAccessSettings v-else-if="section === 'mcp-access'" />
             <AiSkillSettings v-else-if="section === 'ai-skills'" />
             <GitCredentialSettings v-else-if="section === 'git-credentials'" />
-            <UpstreamPreview
+            <UpstreamResourcesPage
                 v-else-if="section === 'upstream'"
                 :initial-project-id="initialProjectId"
                 @open-project-section="openProjectSection"

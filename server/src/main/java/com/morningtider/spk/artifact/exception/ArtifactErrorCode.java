@@ -78,7 +78,7 @@ public enum ArtifactErrorCode implements ServiceCode {
         "验收地址已失效，请生成新地址"),
     SPK_DELETE_INELIGIBLE("0010024",
         HttpStatus.CONFLICT,
-        "安装包曾公开发布、正在被流水线使用或当前状态不允许删除");
+        "安装包正在被流水线使用，或当前状态不允许删除。已发布的版本请先下架");
 
     private final String code;
     private final HttpStatus status;

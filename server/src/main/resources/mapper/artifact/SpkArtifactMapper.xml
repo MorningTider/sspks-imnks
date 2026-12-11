@@ -135,9 +135,11 @@
     </update>
     <update id="claimDeletion">
         UPDATE spk_artifacts AS a SET state = 'DELETING'
-        WHERE a.id = #{id} AND a.state IN ('DRAFT', 'APPROVED', 'ARCHIVED')
-          AND NOT EXISTS (SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
-              AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED'))
+        WHERE a.id = #{id} AND a.state IN ('DRAFT', 'APPROVED', 'ARCHIVED', 'UNLISTED')
+          AND (a.state = 'UNLISTED' OR NOT EXISTS (
+              SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
+              AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED')
+          ))
           AND NOT EXISTS (
               SELECT 1 FROM upstream_workflow_runs r
               LEFT JOIN upstream_workflow_runtime n ON n.run_id = r.id
@@ -146,6 +148,17 @@
                     SELECT 1 FROM json_each(n.nodes_json) j
                     WHERE json_extract(j.value, '$.artifactId') = a.id
                         OR json_extract(j.value, '$.outputs.artifactId') = a.id
+                ) OR EXISTS (
+                    SELECT 1 FROM json_each(r.steps_json) step
+                    WHERE (json_extract(step.value, '$.kind') = 'USE_SPK'
+                        AND json_extract(step.value, '$.value') = a.id)
+                       OR (json_extract(step.value, '$.kind') = 'RESOURCE'
+                        AND json_extract(step.value, '$.value') = 'UPLOAD'
+                        AND EXISTS (
+                            SELECT 1 FROM json_each(step.value, '$.values.inputs') input
+                            WHERE json_extract(input.value, '$.name') = 'artifactId'
+                                AND json_extract(input.value, '$.literal') = a.id
+                        ))
                 ))
           )
     </update>

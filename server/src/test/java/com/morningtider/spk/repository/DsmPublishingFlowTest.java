@@ -1382,6 +1382,16 @@ class DsmPublishingFlowTest {
             assertTrue(Files.exists(directory
                         .resolve("artifacts")
                         .resolve(replaced.getId() + ".spk")));
+            packageStore.state(replaced.getId(), "UNLISTED", "admin");
+            String offlinePath = "/api/admin/packages/" + replaced.getId();
+            Path offlineFile = directory.resolve("artifacts").resolve(replaced.getId() + ".spk");
+            Path offlineIndex = offlineFile.resolveSibling(replaced.getId() + ".spk.dsm-v1.json");
+            Files.writeString(offlineIndex, "{}");
+            mvc.perform(delete(offlinePath).session(session).cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isOk());
+            mvc.perform(get(offlinePath).session(session)).andExpect(status().isNotFound());
+            assertFalse(Files.exists(offlineFile));
+            assertFalse(Files.exists(offlineIndex));
         } finally {
             Files.deleteIfExists(obstruction);
             jdbcTemplate.update("DELETE FROM spk_build_tasks WHERE id=?", task);

@@ -108,6 +108,7 @@ import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
 import com.morningtider.spk.upstream.service.UpstreamVersionService;
+import com.morningtider.spk.upstream.service.UpstreamResourceService;
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import com.morningtider.spk.upstream.service.WorkflowNotificationService;
 import jakarta.annotation.Resource;
@@ -242,6 +243,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
 
     @Value("${platform.storage}")
     private String storage;
+
+    @Resource
+    private UpstreamResourceService reusableResources;
 
     @Override
     public UpstreamWorkflowDto configuration(String projectId) {
@@ -937,6 +941,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         List<Step> steps = draft
             .steps()
             .stream()
+            .map(step -> reusableResources.pin(step, priorSteps.get(step.id())))
             .map(step ->
                 new Step(step.kind(),
                     step.value() == null ? "" : step.value().trim(),
@@ -1026,7 +1031,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             case "GIT" -> !UpstreamCandidateDto.WORKSPACE.equals(project.source());
             case "LOCAL_APPLICATION" -> UpstreamCandidateDto.WORKSPACE.equals(project.source());
             case "PROJECT_RELEASE" -> "RELEASE".equals(project.source());
-            case "UPLOAD", "ARCHIVE", "BINARY", "SOURCE_ARCHIVE" -> true;
+            case "UPLOAD", "ARCHIVE", "BINARY", "SOURCE_ARCHIVE", "STORED_ARCHIVE" -> true;
             case
                 "RELEASE",
                 "WEBSITE",
@@ -2940,6 +2945,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         if (step == null || step.kind() != Kind.RESOURCE || step.value() == null) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SPK_SOURCE_INVALID);
         }
+        step = reusableResources.pin(step, step);
         try {
             Map<String, JsonNode> inputs =
                 step.values() == null
@@ -2967,7 +2973,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                         ? projects.preview(project)
                         : versions.releaseByTag(previewInput(inputs, "repository"),
                               previewInput(inputs, "tag"));
-                    UpstreamAssetDto asset = selectResourceAsset(step.value(),
+                    UpstreamAssetDto asset = selectResourceAsset(step,
                         release,
                         inputs);
                     yield new ResourcePreview(release.ref(),
@@ -3003,6 +3009,8 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                     null,
                     null,
                     previewInput(inputs, "repository"));
+                case "STORED_ARCHIVE" -> new ResourcePreview(null, null, null,
+                    dependencyArchives.describe(previewInput(inputs, "sha256")).sha256(), null);
                 case "CATALOG" -> {
                     ExternalPackageDto entry = spkSources.previewCatalog(previewInput(inputs, "sourceId"),
                         previewInput(inputs, "sourceUrl"),
@@ -3063,6 +3071,11 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                 List.of(),
                 Map.of("archive", mapper.valueToTree(result)));
         }
+        if ("STORED_ARCHIVE".equals(mode)) {
+            BuildDependencyArchiveDto result = dependencyArchives.describe(inputs.get("sha256").asText());
+            return slot.invocation("SUCCEEDED", "已定位平台归档。", List.of(),
+                Map.of("archive", mapper.valueToTree(result)));
+        }
         if ("ARCHIVE".equals(mode) || "SOURCE_ARCHIVE".equals(mode)) {
             Kind type = "ARCHIVE".equals(mode)
                 ? Kind.FETCH_ARCHIVE
@@ -3101,7 +3114,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             ? candidate(run)
             : versions.releaseByTag(inputs.get("repository").asText(),
                   inputs.get("tag").asText());
-        UpstreamAssetDto asset = selectResourceAsset(step.value(),
+        UpstreamAssetDto asset = selectResourceAsset(step,
             release,
             inputs);
         Path file = Files.createTempFile("workflow-release-", ".spk");
@@ -3119,18 +3132,22 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         }
     }
 
-    private UpstreamAssetDto selectResourceAsset(String mode,
+    private UpstreamAssetDto selectResourceAsset(Step step,
         UpstreamCandidateDto release,
         Map<String, JsonNode> inputs) throws IOException {
         String suffix = previewInput(inputs, "suffix");
-        if ("WEBSITE_RELEASE".equals(mode)) {
+        if ("WEBSITE_RELEASE".equals(step.value())) {
             suffix = fileName(spkSources.discover(previewInput(inputs, "url"),
                     suffix,
                     versionFromTag(release.ref())));
         }
         UpstreamAssetDto asset = selectAsset(release, suffix);
-        if ("WEBSITE_RELEASE".equals(mode) && !asset.name().equals(suffix)) {
+        if ("WEBSITE_RELEASE".equals(step.value()) && !asset.name().equals(suffix)) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SPK_LINK_SELECTION);
+        }
+        if (step.settings() != null && step.settings().resource() != null &&
+            !("sha256:" + step.settings().resource().sha256()).equalsIgnoreCase(asset.digest())) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
         }
         return asset;
     }

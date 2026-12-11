@@ -287,9 +287,20 @@ public record UpstreamWorkflowDto(boolean scheduled,
 
         public boolean resourceProvidesDraft() {
             return (kind == Kind.RESOURCE &&
-                !List.of("GIT", "ARCHIVE", "BINARY", "SOURCE_ARCHIVE", "LOCAL_APPLICATION").contains(value));
+                !List.of("GIT", "ARCHIVE", "BINARY", "SOURCE_ARCHIVE", "LOCAL_APPLICATION", "STORED_ARCHIVE").contains(value));
+        }
+
+        /** 将资源修订的有效值写入节点定义，随运行快照一起保存。 */
+        public Step withResource(ResourcePin pin, ScriptValues pinnedInputs) {
+            return new Step(kind, value, versionFromTag, id, name, after, input, targetArchitecture,
+                script, position, conditions, files, pinnedInputs, decision, call, action, routing,
+                new Settings(settings.dependencies(), settings.confirmed(), settings.approval(), settings.checks(),
+                    settings.notifications(), settings.variants(), settings.useCatalogDownloadToken(), pin));
         }
     }
+
+    /** 流水线保存时选择的资源修订及其历史展示数据。 */
+    public record ResourcePin(String id, String revisionId, Integer revision, String name, String sha256) {}
 
     /** 节点表单所声明的附加配置。 */
     public record Settings(List<Dependency> dependencies,
@@ -298,13 +309,19 @@ public record UpstreamWorkflowDto(boolean scheduled,
         Checks checks,
         List<Notification> notifications,
         List<Variant> variants,
-        Boolean useCatalogDownloadToken) {
+        Boolean useCatalogDownloadToken,
+        ResourcePin resource) {
         public Settings {
             dependencies =
                 dependencies == null ? List.of() : List.copyOf(dependencies);
             notifications =
                 notifications == null ? List.of() : List.copyOf(notifications);
             variants = variants == null ? List.of() : List.copyOf(variants);
+        }
+
+        public Settings(List<Dependency> dependencies, Boolean confirmed, Approval approval, Checks checks,
+            List<Notification> notifications, List<Variant> variants, Boolean useCatalogDownloadToken) {
+            this(dependencies, confirmed, approval, checks, notifications, variants, useCatalogDownloadToken, null);
         }
     }
 

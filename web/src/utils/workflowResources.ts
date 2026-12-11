@@ -61,6 +61,11 @@ export const resourceModes = [
         inputs: strings("url", "sha256"),
     },
     {
+        value: "STORED_ARCHIVE",
+        label: "平台已有归档",
+        inputs: strings("sha256"),
+    },
+    {
         value: "LOCAL_APPLICATION",
         label: "本地应用归档",
         inputs: [],
@@ -168,6 +173,7 @@ export function configurableOutputs(
             ];
         case "ARCHIVE":
         case "BINARY":
+        case "STORED_ARCHIVE":
             return [record("archive", "ARCHIVE")];
         case "LOCAL_APPLICATION":
             return [record("archive", "ARCHIVE"), ...strings("version")];

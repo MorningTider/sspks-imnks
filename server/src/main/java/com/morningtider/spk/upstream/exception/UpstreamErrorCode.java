@@ -216,7 +216,10 @@ public enum UpstreamErrorCode implements ServiceCode {
         "请输入至多 240 字符的日志关键词"),
     WORKFLOW_LOCAL_APPLICATION_INPUT("0030070",
         HttpStatus.BAD_REQUEST,
-        "请在不绑定仓库的流水线中配置本地应用归档，并提交归档与合法的 SPK 版本");
+        "请在不绑定仓库的流水线中配置本地应用归档，并提交归档与合法的 SPK 版本"),
+    RESOURCE_INVALID("0030071", HttpStatus.BAD_REQUEST, "资源类型、地址、版本或摘要无效"),
+    RESOURCE_REVISION_CONFLICT("0030072", HttpStatus.CONFLICT, "资源已更新或归档，请刷新后再选择"),
+    RESOURCE_NOT_FOUND("0030073", HttpStatus.NOT_FOUND, "未找到该上游资源或指定修订");
 
     private final String code;
     private final HttpStatus status;

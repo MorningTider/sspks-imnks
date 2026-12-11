@@ -356,6 +356,13 @@ export interface WorkflowStep {
     call?: WorkflowCall | null;
     action?: WorkflowAction | null;
     settings?: {
+        resource?: {
+            id: string;
+            revisionId: string;
+            revision: number;
+            name: string;
+            sha256?: string | null;
+        } | null;
         useCatalogDownloadToken?: boolean;
         dependencies?: WorkflowDependency[];
         confirmed?: boolean;
