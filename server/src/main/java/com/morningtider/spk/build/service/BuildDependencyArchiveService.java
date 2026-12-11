@@ -49,6 +49,11 @@ public interface BuildDependencyArchiveService {
      */
     public BuildDependencyArchiveDto uploadApplication(InputStream content,
         long size);
+
+    /** 校验本地应用归档的预期摘要，再按应用归档规则存储。 */
+    BuildDependencyArchiveDto uploadApplication(InputStream content,
+        long size,
+        String expectedSha256);
     /**
      * 读取已保存归档的摘要和大小。
      *

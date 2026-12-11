@@ -17,6 +17,9 @@ import com.morningtider.spk.upstream.service.WorkflowNotificationService;
 import com.morningtider.spk.upstream.vo.UpstreamWorkflowVo;
 import com.morningtider.spk.upstream.vo.UpstreamWorkflowVo.Run;
 import jakarta.annotation.Resource;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
+import java.io.InputStream;
 import java.security.Principal;
 import java.util.List;
 import java.util.UUID;
@@ -26,6 +29,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -121,6 +125,21 @@ public class UpstreamWorkflowController {
                           entryId,
                           "manual:" + UUID.randomUUID(),
                           false)));
+    }
+
+    /** 上传本地应用归档，完成摘要检查后提交打包流水线。 */
+    @PostMapping(value = "/runs/application", consumes = "application/gzip")
+    public Result<Run> startApplication(@PathVariable String projectId,
+        @RequestParam String version,
+        @RequestHeader(name = "X-Dependency-SHA256", required = false) String sha256,
+        HttpServletRequest request) throws IOException {
+        try (InputStream content = request.getInputStream()) {
+            return ResultUtils.success(Run.from(workflow.startApplication(projectId,
+                        version,
+                        sha256,
+                        content,
+                        request.getContentLengthLong())));
+        }
     }
 
     /** 查看运行详情，包括父流程下的子流水线。 */

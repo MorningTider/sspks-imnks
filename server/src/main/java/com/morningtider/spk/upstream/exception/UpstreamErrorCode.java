@@ -213,7 +213,10 @@ public enum UpstreamErrorCode implements ServiceCode {
         "只有活动运行可以取消"),
     WORKFLOW_LOG_SEARCH_INPUT("0030069",
         HttpStatus.BAD_REQUEST,
-        "请输入至多 240 字符的日志关键词");
+        "请输入至多 240 字符的日志关键词"),
+    WORKFLOW_LOCAL_APPLICATION_INPUT("0030070",
+        HttpStatus.BAD_REQUEST,
+        "请在不绑定仓库的流水线中配置本地应用归档，并提交归档与合法的 SPK 版本");
 
     private final String code;
     private final HttpStatus status;

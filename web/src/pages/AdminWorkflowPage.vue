@@ -77,6 +77,7 @@ import {
     saveWorkflow,
     saveWorkflowNodeTemplate,
     startWorkflow,
+    startWorkflowWithApplication,
     type WorkflowBranch,
     type WorkflowConfiguration,
     type WorkflowCall,
@@ -486,6 +487,7 @@ const templateKind = ref<
     | keyof typeof artifactTemplates
     | "release"
     | "build"
+    | "local-application"
     | "matrix"
     | "empty"
     | ""
@@ -549,6 +551,10 @@ const historyError = ref("");
 const notice = ref("");
 const historyChanged = ref(0);
 const listHistoryOpen = ref(false);
+const applicationRunOpen = ref(false);
+const applicationFile = ref<File>();
+const applicationVersion = ref("");
+const applicationSha256 = ref("");
 const historyProject = ref<BuildProject>();
 const scheduleHistory = ref(false);
 const runId = ref("");
@@ -1786,6 +1792,21 @@ function applyTemplate() {
         return;
     }
     const key = templateKind.value;
+    if (key === "local-application" && independent.value) {
+        const source = {
+            ...newNode("RESOURCE", []),
+            value: "LOCAL_APPLICATION",
+        };
+        const pack = newNode("PACKAGE_SPK", [source]);
+        bindApplicationArchive(source, pack);
+        configuration.value.steps = [
+            source,
+            pack,
+            newNode("VERIFY_SPK", [pack]),
+        ];
+        selectNode(pack.id);
+        return;
+    }
     if (
         key === "uploaded" ||
         key === "direct" ||
@@ -2099,6 +2120,18 @@ function saveConfiguration() {
 }
 
 function runNow() {
+    if (
+        configuration.value?.steps.some(
+            (step) =>
+                step.kind === "RESOURCE" && step.value === "LOCAL_APPLICATION",
+        )
+    ) {
+        applicationFile.value = undefined;
+        applicationVersion.value = "";
+        applicationSha256.value = "";
+        applicationRunOpen.value = true;
+        return;
+    }
     return operation(async () => {
         const run = await startWorkflow(
             projectId.value,
@@ -2109,6 +2142,29 @@ function runNow() {
             showRun(run);
             historyChanged.value++;
         }
+    });
+}
+
+function selectApplicationFile(event: Event) {
+    applicationFile.value = (event.target as HTMLInputElement).files?.[0];
+}
+
+function runWithApplication() {
+    const file = applicationFile.value;
+    if (!file) return;
+    return operation(async () => {
+        const run = await startWorkflowWithApplication(
+            projectId.value,
+            file,
+            applicationVersion.value.trim(),
+            applicationSha256.value.trim().toLowerCase(),
+        );
+        if (run) {
+            applicationRunOpen.value = false;
+            showRun(run);
+            historyChanged.value++;
+        }
+        await refreshRun(projectId.value);
     });
 }
 
@@ -2365,6 +2421,48 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
         @open-history="openManualBuildHistory"
     />
     <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <AdminFormDialog v-model="applicationRunOpen" title="上传应用归档并运行">
+        <form
+            v-if="applicationRunOpen"
+            class="form-stack"
+            @submit.prevent="runWithApplication"
+        >
+            <label>
+                应用归档
+                <input
+                    type="file"
+                    accept=".tar.gz,.tgz,application/gzip"
+                    required
+                    :disabled="busy"
+                    @change="selectApplicationFile"
+                />
+            </label>
+            <label>
+                SPK 版本
+                <input
+                    v-model="applicationVersion"
+                    placeholder="1.2.3-10001"
+                    pattern="[0-9]+([._\-][0-9]+)+"
+                    maxlength="64"
+                    required
+                    :disabled="busy"
+                />
+            </label>
+            <label>
+                归档 SHA-256（可选）
+                <input
+                    v-model="applicationSha256"
+                    pattern="[A-Fa-f0-9]{64}"
+                    maxlength="64"
+                    :disabled="busy"
+                />
+            </label>
+            <p v-if="error" class="error" role="alert">{{ error }}</p>
+            <button type="submit" :disabled="busy || !applicationFile">
+                {{ busy ? "正在校验并提交…" : "上传并运行" }}
+            </button>
+        </form>
+    </AdminFormDialog>
     <AdminFormDialog
         v-model="listHistoryOpen"
         :title="(historyProject?.name ?? '') + ' · 执行记录'"
@@ -2620,6 +2718,12 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                                 </option>
                                 <option value="empty">空白画布</option>
                                 <option value="uploaded">上传或选择 SPK</option>
+                                <option
+                                    v-if="independent"
+                                    value="local-application"
+                                >
+                                    本地应用归档打包
+                                </option>
                                 <option value="direct">HTTPS 直链 SPK</option>
                                 <option value="website">官网下载页 SPK</option>
                                 <option value="catalog">第三方套件源</option>

@@ -185,6 +185,10 @@ Worker 在领任务之前会清理上次异常退出遗留的构建容器和临�
 
 ### 按固定提交运行本地构建
 
+独立工作区项目可添加「资源来源 → 本地应用归档」，将归档输出连到「生成 SPK」，后接「校验套件」。点击「运行流水线」上传已在本地构建的 `.tar.gz`，填写本次 SPK 版本和可选的 SHA-256。档案和版本固定在运行记录中，重试按相同输入执行。
+
+应用归档可以直接以应用文件为根目录。需要额外 DSM 文件时，归档可包含 `sspks-application.json`（字段为 `schemaVersion: 1`、`packageId`、`version`）、`payload/`、可选的 `dsm/scripts/`、`dsm/conf/`、`dsm/WIZARD_UIFILES/` 和两种套件图标。打包时校验包 ID 和版本与平台配置匹配，使用已审批打包配置生成 INFO，从归档读取的 DSM 脚本在 Worker 上仅校验及归档，由 DSM 在安装或运行时执行。请先在隔离环境核对安装、启动和升级。
+
 Linux 构建节点可以用专用非 root Worker 账号运行 `worker/build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK`。管理员预先准备可信的本地 Git checkout 和支持 linux/amd64 的构建镜像，并提供完整提交 SHA，以及镜像仓库摘要或离线导入后核对的完整镜像 ID。使用无根 Docker 时，容器 UID 0 映射到专用宿主 Worker 的非 root UID，容器仍禁用 capabilities 和提权。该提交内的 `.spk/build.sh` 接收一个输出路径参数，负责将 SPK 写入该路径。构建脚本可以用 `/tmp` 暂存中间文件。
 
 Worker 将指定提交归档后只读挂载到容器。任务关闭网络，限制 CPU、内存和进程数，最长等待 15 分钟。依赖需预置于镜像或源码归档中。构建目录应位于有磁盘配额的独立节点，只执行已审核配方。产物须通过平台的上传校验和发布审核。该命令可由管理员手动运行，也由下文的自动 Worker 调用。
@@ -198,6 +202,8 @@ Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配�
 需要调用 `docker buildx build` 的项目可以复用「隔离 BuildKit (Bash)」步骤。在流水线的「构建与测试」中编辑构建配方，选择该执行器，填写固定的客户端镜像、仓库构建入口命令及归档产物路径。客户端镜像应包含 Bash、Git、Docker CLI、Buildx 和项目脚本需要的解释器。保存并审批配方后，在节点中选中修订。资源来源选择 Git Tag，连接「生成 SPK」，首次验收从页面手动运行，按节点查看实际提交、构建日志及草稿结果。
 
 启用此能力的专用 Linux amd64 Worker 需支持非特权用户命名空间。部署时用 `SPK_BUILDKIT_IMAGE` 指定已缓存在本机的官方 rootless BuildKit 镜像摘要或完整镜像 ID，镜像用户为 1000:1000。`SPK_BUILDKIT_MEMORY_GIB` 控制单个构建后台的内存上限，默认 2 GiB。脚本容器沿用 1 GiB 上限。每个步骤启动独立的 rootless BuildKit，使用该步骤网络命名空间内的回环端点和独立存储，任务清理时移除。后台的 seccomp 和 AppArmor 配置允许 rootless 嵌套构建，请在专用构建节点启用。脚本容器保持原有权限，并通过 Buildx remote 驱动连接后台。[BuildKit rootless 运行说明](https://github.com/moby/buildkit/blob/master/docs/rootless.md)
+
+管理员可将 `SPK_BUILDKIT_CONFIG` 设置为 Worker 宿主机上只读的 buildkitd.toml 绝对路径，在其中配置 registry 镜像。配置文件须可供后台用户读取，并由部署管理员维护。使用镜像时，出口代理也须允许其认证和镜像层下载域名。
 
 默认断网。需要联网的配方由部署方配置专用的 Docker 内部 IPv4 bridge（`--internal` 和 `com.docker.network.bridge.gateway_mode_ipv4=isolated`，旧版 Docker 可设置 `com.docker.network.bridge.inhibit_ipv4=true` 禁止向网桥分配宿主地址），仅连接受控出口代理及构建任务。`SPK_BUILDKIT_NETWORK` 指向该网络，`SPK_BUILDKIT_PROXY` 指向网络内的 HTTP 代理，例如 `http://egress:3128`。代理按项目依赖所需域名放行，并拒绝宿主、内网和元数据地址。配方不能更换出口网络。节点仅在本地镜像和网络检查通过后声明支持 v14，普通 Worker 继续领取已有任务。源码步骤需要真实 Git 提交，以便脚本校验 HEAD。脚本可通过 `SPK_SOURCE_REF` 和 `SPK_SOURCE_COMMIT` 读取本次任务锁定的引用和提交，仅有归档树时会给出错误提示。
 

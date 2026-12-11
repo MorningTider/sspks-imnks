@@ -17,7 +17,7 @@ DEFAULT_ICONS = {"PACKAGE_ICON.PNG": "default-package-icon-64.png",
 LIFECYCLE_HOOKS = ("preinst", "postinst", "preuninst", "postuninst", "preupgrade", "postupgrade")
 NOOP_HOOK = b"#!/bin/sh\nexit 0\n"
 
-PACKAGE_ENTRIES = ("INFO", "scripts", "conf", "PACKAGE_ICON.PNG", "PACKAGE_ICON_256.PNG")
+PACKAGE_ENTRIES = ("INFO", "scripts", "conf", "WIZARD_UIFILES", "PACKAGE_ICON.PNG", "PACKAGE_ICON_256.PNG")
 
 
 def validate_payload(payload):
@@ -56,12 +56,12 @@ def package_spk(payload, metadata, destination):
         raise ValueError("The DSM configuration must provide INFO and scripts")
     scripts = metadata / "scripts"
     validate_script(scripts / "start-stop-status")
+    for script in scripts.iterdir():
+        validate_script(script)
     missing_hooks = []
     for name in LIFECYCLE_HOOKS:
         hook = scripts / name
-        if hook.exists() or hook.is_symlink():
-            validate_script(hook)
-        else:
+        if not hook.exists():
             missing_hooks.append(name)
     if destination.is_relative_to(payload) or destination.is_relative_to(metadata):
         raise ValueError("The destination must be outside the input directories")

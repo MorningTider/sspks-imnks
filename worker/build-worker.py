@@ -316,8 +316,9 @@ def validate_spk(artifact, metadata=None, native=False):
         if metadata is not None:
             required.append("scripts/start-stop-status")
             required.extend(
-                f"scripts/{hook}" for hook in ("preupgrade", "postupgrade")
-                if (metadata / "scripts" / hook).is_file()
+                path.relative_to(metadata).as_posix()
+                for path in sorted((metadata / "scripts").iterdir())
+                if path.name != "start-stop-status"
             )
         entries_by_name = {}
         for name in required:
@@ -381,9 +382,11 @@ def validate_managed_metadata(package, entries, metadata):
     """Verify that platform-managed entries match the approved revision."""
     if package.extractfile(entries["INFO"]).read() != (metadata / "INFO").read_bytes():
         raise ValueError("SPK INFO differs from the approved package metadata")
-    resource = metadata / "conf" / "resource"
-    if resource.is_file() and package.extractfile("conf/resource").read() != resource.read_bytes():
-        raise ValueError("SPK resource differs from the configured DSM resource")
+    for directory in ("conf", "WIZARD_UIFILES"):
+        for path in sorted((metadata / directory).glob("*")):
+            entry = package.getmember(path.relative_to(metadata).as_posix())
+            if not entry.isfile() or package.extractfile(entry).read() != path.read_bytes():
+                raise ValueError(f"SPK {directory} entry differs from the packaging input: {path.name}")
     for name, _ in PACKAGE_ICONS:
         icon = metadata / name
         if icon.is_file() and package.extractfile(name).read() != icon.read_bytes():
@@ -1043,7 +1046,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         (name, os.environ[name])
         for name in ("DOCKER_HOST", "XDG_RUNTIME_DIR", "SPK_WORKER_DEPENDENCY_ROOT",
                      "SPK_BUILD_DEPENDENCY_ARCHIVES", "SPK_BUILDKIT_IMAGE", "SPK_BUILDKIT_NETWORK",
-                     "SPK_BUILDKIT_PROXY", "SPK_BUILDKIT_MEMORY_GIB")
+                     "SPK_BUILDKIT_PROXY", "SPK_BUILDKIT_MEMORY_GIB", "SPK_BUILDKIT_CONFIG")
         if name in os.environ
     )
     if application_archive is not None:
@@ -1053,6 +1056,8 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         log_stage("prepare-archive")
         payload = stage_dependency_directory(workspace, "application", application_archive, environment, deadline)
         metadata = prepare_package_metadata(workspace, pipeline, package_version)
+        if task.get("source") == "WORKSPACE" and pipeline["template"] == "package":
+            payload = local_application_payload(payload, metadata)
         if package_icon:
             if package_icon.startswith("payload:"):
                 log_stage("render-icon")
@@ -1238,6 +1243,58 @@ def prepare_package_metadata(workspace, pipeline, package_version):
             hook.write_text(pipeline[field], encoding="utf-8")
             hook.chmod(0o755)
     return metadata
+
+
+def local_application_payload(archive, metadata):
+    """Read the optional DSM layout supplied with an uploaded application."""
+    manifest = archive / "sspks-application.json"
+    if not manifest.exists() and not manifest.is_symlink():
+        return archive
+    if manifest.is_symlink() or not manifest.is_file() or manifest.stat().st_size > 4096:
+        raise ValueError("Invalid local application manifest")
+    declared = json.loads(manifest.read_text(encoding="utf-8"))
+    info = (metadata / "INFO").read_text(encoding="utf-8")
+    fields = {
+        field: value for field, _, value in re.findall(
+            r"""(?m)^[ \t]*(package|version)[ \t]*=[ \t]*(["'])([^"'\r\n]+)\2[ \t]*$""", info,
+        )
+    }
+    if fields.keys() != {"package", "version"}:
+        raise ValueError("The approved package must define a package ID and version")
+    expected = {
+        "schemaVersion": 1,
+        "packageId": fields["package"],
+        "version": fields["version"],
+    }
+    if declared != expected:
+        raise ValueError("Local application manifest must match the approved package ID and run version")
+    payload = archive / "payload"
+    if payload.is_symlink() or not payload.is_dir():
+        raise ValueError("The local application must contain a payload directory")
+    dsm = archive / "dsm"
+    if not dsm.exists() and not dsm.is_symlink():
+        return payload
+    if dsm.is_symlink() or not dsm.is_dir():
+        raise ValueError("Invalid DSM metadata directory")
+    file_limit = 1024 * 1024
+    for item in dsm.iterdir():
+        if item.name in ("scripts", "conf", "WIZARD_UIFILES"):
+            if item.is_symlink() or not item.is_dir():
+                raise ValueError(f"Invalid DSM metadata directory: {item.name}")
+            target_directory = metadata / item.name
+            target_directory.mkdir(exist_ok=True)
+            for entry in item.iterdir():
+                if (entry.is_symlink() or not entry.is_file()
+                        or entry.stat().st_size > file_limit):
+                    raise ValueError(f"Invalid DSM metadata file: {entry.name}")
+                shutil.copy2(entry, target_directory / entry.name)
+        elif item.name in dict(PACKAGE_ICONS):
+            if item.is_symlink() or not item.is_file() or item.stat().st_size > MAX_ICON_BYTES:
+                raise ValueError(f"Invalid DSM icon: {item.name}")
+            shutil.copy2(item, metadata / item.name)
+        else:
+            raise ValueError(f"Unsupported DSM metadata entry: {item.name}")
+    return payload
 
 
 def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd):

@@ -287,7 +287,7 @@ public record UpstreamWorkflowDto(boolean scheduled,
 
         public boolean resourceProvidesDraft() {
             return (kind == Kind.RESOURCE &&
-                !List.of("GIT", "ARCHIVE", "BINARY", "SOURCE_ARCHIVE").contains(value));
+                !List.of("GIT", "ARCHIVE", "BINARY", "SOURCE_ARCHIVE", "LOCAL_APPLICATION").contains(value));
         }
     }
 

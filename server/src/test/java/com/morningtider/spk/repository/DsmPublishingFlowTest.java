@@ -7820,10 +7820,96 @@ class DsmPublishingFlowTest {
         }
     }
 
+    @Test
+    @Transactional
+    void localUploadQueuesPackagingWithTheExactArchiveAndVersion() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        String project = JsonPath.read(mvc
+                .perform(authenticatedPost(projects, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"Local application fixture","source":"WORKSPACE","repository":""}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        String packageRevision = approveSplitRecipe("/api/admin/builds/projects/" + project + "/pipelines",
+            objectMapper.createObjectNode()
+                .put("template", "package")
+                .put("packageInfo", """
+                    package="local-application-fixture"
+                    version="1.0-1"
+                    arch="geminilake"
+                    os_min_ver="7.0-40000"
+                    description="Local application fixture"
+                    """)
+                .put("serviceScript", "#!/bin/sh\nexit 0")
+                .toString(),
+            session,
+            token);
+        String workflow = projects + "/" + project + "/workflow";
+        mvc.perform(put(workflow)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"scheduled":false,"steps":[
+                      {"id":"upload","kind":"RESOURCE","value":"LOCAL_APPLICATION","after":[]},
+                      {"id":"pack","kind":"PACKAGE_SPK","value":"%s","after":["upload"],"values":{
+                        "inputs":[{"name":"application","type":"ARCHIVE","binding":{"stepId":"upload","output":"archive"}}],
+                        "outputs":[]}}
+                    ]}
+                    """.formatted(packageRevision))).andExpect(status().isOk());
+        Path archiveDirectory = Files.createDirectory(directory.resolve("dependency-archives"));
+        byte[] payload = packagePayload(false);
+        String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload));
+        try {
+            mvc.perform(authenticatedPost(workflow + "/runs", session, token))
+                .andExpect(status().isBadRequest());
+            mvc.perform(authenticatedPost(workflow + "/runs/application", session, token)
+                    .param("version", "1.2-3")
+                    .header("X-Dependency-SHA256", "0".repeat(64))
+                    .contentType("application/gzip")
+                    .content(payload))
+                .andExpect(status().is4xxClientError());
+            MvcResult started = mvc.perform(authenticatedPost(workflow + "/runs/application", session, token)
+                    .param("version", "1.2-3")
+                    .header("X-Dependency-SHA256", sha)
+                    .contentType("application/gzip")
+                    .content(payload))
+                .andExpect(status().isOk())
+                .andReturn();
+            String runId = JsonPath.read(started.getResponse().getContentAsString(),
+                "$.data.id");
+            workflowService.executeNext();
+            assertEquals("SUCCEEDED", matrixNode(project, "upload").state());
+            wakeWorkflow(runId, "pack");
+            workflowService.executeNext();
+            UpstreamWorkflowDto.NodeRun packaging = matrixNode(project, "pack");
+            assertNotNull(packaging.buildId(), packaging.message());
+            prioritizeMatrixJobs(project);
+            BuildClaimVo work = claimSplitTask();
+            assertNotNull(work);
+            assertEquals(packaging.buildId(), work.task().id());
+            assertEquals("1.2-3", work.packageVersion());
+            assertEquals(sha, work.applicationArchive());
+            assertEquals("", work.task().repository());
+        } finally {
+            Files.deleteIfExists(archiveDirectory.resolve(sha + ".tar.gz"));
+            Files.delete(archiveDirectory);
+        }
+    }
+
     private BuildClaimVo claimSplitTask() throws Exception {
         MvcResult response = mvc
             .perform(post("/api/worker/builds/claim")
                     .param("platformPipeline", "true")
+                    .param("spkVersionOverride", "true")
                     .param("pipelineSchemaVersion", "13")
                     .param("upgradeHooks", "true")
                     .param("heartbeat", "true")

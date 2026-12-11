@@ -12,6 +12,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Run;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunSummary;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScheduleCheck;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper.MonitorFilter;
+import java.io.InputStream;
 import java.util.List;
 
 /**
@@ -67,6 +68,13 @@ public interface UpstreamWorkflowService {
 
     /** 立即检测，并运行已保存的流程。 */
     Run start(String projectId);
+
+    /** 校验本地构建产物并将归档和套件版本固定到本次运行。 */
+    Run startApplication(String projectId,
+        String packageVersion,
+        String expectedSha256,
+        InputStream content,
+        long size);
 
     /**
      * 处理已认证并带去重标识的外部触发。

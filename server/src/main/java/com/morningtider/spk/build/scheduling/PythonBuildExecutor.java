@@ -60,6 +60,7 @@ public class PythonBuildExecutor implements BuildExecutor {
         "SPK_BUILDKIT_NETWORK",
         "SPK_BUILDKIT_PROXY",
         "SPK_BUILDKIT_MEMORY_GIB",
+        "SPK_BUILDKIT_CONFIG",
         "SPK_WORKER_MIN_FREE_BYTES",
         "SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES");
 

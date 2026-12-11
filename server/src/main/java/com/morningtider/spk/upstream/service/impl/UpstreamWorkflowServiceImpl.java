@@ -112,6 +112,7 @@ import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import com.morningtider.spk.upstream.service.WorkflowNotificationService;
 import jakarta.annotation.Resource;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -353,6 +354,9 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         UpstreamWorkflowDto draft) {
         UpstreamWorkflowDo existing = workflows.selectById(projectId);
         List<Step> steps = prepareDraft(project(projectId), draft, existing);
+        if (draft.scheduled() && steps.stream().anyMatch(this::localApplication)) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_LOCAL_APPLICATION_INPUT);
+        }
         int interval =
             draft.calendar() != null &&
             draft.calendar().frequency() == Frequency.PLATFORM
@@ -1020,6 +1024,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         boolean preview) {
         return switch (step.value()) {
             case "GIT" -> !UpstreamCandidateDto.WORKSPACE.equals(project.source());
+            case "LOCAL_APPLICATION" -> UpstreamCandidateDto.WORKSPACE.equals(project.source());
             case "PROJECT_RELEASE" -> "RELEASE".equals(project.source());
             case "UPLOAD", "ARCHIVE", "BINARY", "SOURCE_ARCHIVE" -> true;
             case
@@ -1330,6 +1335,44 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
     }
 
     @Override
+    public Run startApplication(String projectId,
+        String packageVersion,
+        String expectedSha256,
+        InputStream content,
+        long size) {
+        UpstreamWorkflowDo workflow = workflows.selectById(projectId);
+        if (workflow == null ||
+            !UpstreamCandidateDto.WORKSPACE.equals(project(projectId).source()) ||
+            packageVersion == null ||
+            packageVersion.length() > 64 ||
+            !packageVersion.matches("[0-9]+(?:[._-][0-9]+)+")) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_LOCAL_APPLICATION_INPUT);
+        }
+        List<Step> steps = readSteps(workflow.getStepsJson());
+        if (steps.stream().noneMatch(this::localApplication) ||
+            steps.stream().noneMatch(step -> step.kind() == Kind.PACKAGE_SPK)) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_LOCAL_APPLICATION_INPUT);
+        }
+        BuildDependencyArchiveDto archive = dependencyArchives.uploadApplication(content,
+            size,
+            expectedSha256);
+        Map<String, JsonNode> parameters = Map.of("localApplication",
+            mapper.valueToTree(archive),
+            "localPackageVersion",
+            TextNode.valueOf(packageVersion));
+        return toRun(enqueueRun(workflow,
+                    workspaceCheck(System.currentTimeMillis()),
+                    UUID.randomUUID().toString(),
+                    null,
+                    "MANUAL",
+                    parameters).run());
+    }
+
+    private boolean localApplication(Step step) {
+        return step.kind() == Kind.RESOURCE && "LOCAL_APPLICATION".equals(step.value());
+    }
+
+    @Override
     public Run startForEvent(String projectId, String event) {
         return startForEvent(projectId, event, "WEBHOOK");
     }
@@ -1339,7 +1382,11 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         if (workflow == null) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
         }
-        boolean scriptsOnly = readSteps(workflow.getStepsJson())
+        List<Step> steps = readSteps(workflow.getStepsJson());
+        if (steps.stream().anyMatch(this::localApplication)) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_LOCAL_APPLICATION_INPUT);
+        }
+        boolean scriptsOnly = steps
             .stream()
             .allMatch(step -> step.kind().generic() || step.detectsSource());
         String executionId =
@@ -1919,6 +1966,15 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         String executionId,
         UpstreamWorkflowEntryDto entry,
         String trigger) {
+        return enqueueRun(workflow, checked, executionId, entry, trigger, null);
+    }
+
+    private EnqueuedRun enqueueRun(UpstreamWorkflowDo workflow,
+        UpstreamCheckDto checked,
+        String executionId,
+        UpstreamWorkflowEntryDto entry,
+        String trigger,
+        Map<String, JsonNode> parameters) {
         UpstreamCandidateDto candidate = checked.candidate();
         UpstreamCandidateDto pinned = new UpstreamCandidateDto(candidate.source(),
             candidate.ref(),
@@ -1948,7 +2004,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         run.setCandidateJson(write(new SourceSnapshot(pinned,
                     checked.repository(),
                     checked.credentialId(),
-                    null,
+                    parameters,
                     null,
                     entry == null
                         ? new EntrySnapshot(null, List.of(), null, trigger)
@@ -2970,10 +3026,22 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         Step step,
         Map<String, Slot> nodes,
         Slot slot) throws Exception {
+        String mode = step.value();
+        if ("LOCAL_APPLICATION".equals(mode)) {
+            Map<String, JsonNode> parameters = source(run).parameters();
+            JsonNode archive = parameters == null ? null : parameters.get("localApplication");
+            JsonNode version = parameters == null ? null : parameters.get("localPackageVersion");
+            if (!ValueType.ARCHIVE.accepts(archive) || !ValueType.STRING.accepts(version)) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_LOCAL_APPLICATION_INPUT);
+            }
+            return slot.invocation("SUCCEEDED",
+                "已固定本次上传的应用归档。",
+                List.of(),
+                Map.of("archive", archive, "version", version));
+        }
         Map<String, JsonNode> inputs = resolveValues(step,
             nodes,
             null).inputs();
-        String mode = step.value();
         if ("BINARY".equals(mode)) {
             BuildDependencyArchiveDto result = dependencyArchives.fetchBinary(inputs.get("url").asText(),
                 inputs.get("sha256").asText(),
@@ -3766,9 +3834,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
                       BuildTaskDto queued = builds.enqueueWorkflow(run.getProjectId(),
                           checked,
                           script ? null : iterationRecipe(run, step),
-                          Boolean.TRUE.equals(step.versionFromTag())
-                              ? versionFromTag(source.candidate().ref())
-                              : null,
+                          workflowPackageVersion(source, step),
                           step.script(),
                           script ? run.getId() + "/" + step.id() : null,
                           step.files() != null && step.files().output(),
@@ -3862,6 +3928,17 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
             }
             default -> archiveDigests(step, nodes);
         };
+    }
+
+    private String workflowPackageVersion(SourceSnapshot source, Step step) {
+        if (Boolean.TRUE.equals(step.versionFromTag())) {
+            return versionFromTag(source.candidate().ref());
+        }
+        if (step.kind() == Kind.PACKAGE_SPK && source.parameters() != null) {
+            JsonNode version = source.parameters().get("localPackageVersion");
+            return version == null ? null : version.asText();
+        }
+        return null;
     }
 
     private Map<String, String> archiveDigests(Step step,

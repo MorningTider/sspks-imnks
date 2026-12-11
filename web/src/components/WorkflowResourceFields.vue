@@ -37,7 +37,8 @@ const modes = computed(() =>
                   !step.value.after.length
                 : value === "PROJECT_RELEASE"
                   ? props.projectMode === "RELEASE"
-                  : true),
+                  : value !== "LOCAL_APPLICATION" ||
+                    props.projectMode === "WORKSPACE"),
     ),
 );
 const uploaded = computed({
@@ -129,6 +130,9 @@ function changeMode(event: Event) {
         {{ repository }} · 版本和凭证由项目配置提供
     </p>
     <WorkflowSpkInput v-else-if="step.value === 'UPLOAD'" v-model="uploaded" />
+    <p v-else-if="step.value === 'LOCAL_APPLICATION'">
+        运行时上传已编译的 .tar.gz 应用归档，并将归档输出连到「生成 SPK」。
+    </p>
     <WorkflowCatalogFields
         v-else-if="step.value === 'CATALOG'"
         v-model="step.values"
@@ -163,6 +167,7 @@ function changeMode(event: Event) {
         已确认可下载并用于所选发布渠道
     </label>
     <button
+        v-if="step.value !== 'LOCAL_APPLICATION'"
         type="button"
         class="secondary"
         :disabled="previewing"

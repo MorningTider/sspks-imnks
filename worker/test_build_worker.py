@@ -625,6 +625,44 @@ class BuildTranscriptTest(unittest.TestCase):
 
 
 class ManagedSpkValidationTest(unittest.TestCase):
+    def test_uploaded_bundle_preserves_dsm_files_and_approved_version(self):
+        task = {"commitSha": "0" * 40, "repository": "", "source": "WORKSPACE",
+                "pipelineRevisionId": "pack"}
+        profile = {"id": "pack", "template": "package",
+                   "packageInfo": 'package="fixture"\nversion="1.0-1"\narch="x86_64"\n',
+                   "serviceScript": "#!/bin/sh\nexit 0\n"}
+        start = b"#!/bin/sh\nexit 42\n"
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as lock:
+            root = Path(directory)
+            package_workspace = root / "workspace"
+            package_workspace.mkdir()
+            archive = root / "upload.tar.gz"
+            with tarfile.open(archive, "w:gz") as bundle:
+                write_entry(bundle, "sspks-application.json", json.dumps({
+                    "schemaVersion": 1, "packageId": "fixture", "version": "1.1-2",
+                }).encode())
+                write_entry(bundle, "payload/application", b"ready")
+                write_entry(bundle, "dsm/scripts/postinst", start, mode=0o755)
+                write_entry(bundle, "dsm/conf/privilege", b'{"defaults":{"run-as":"package"}}')
+                write_entry(bundle, "dsm/WIZARD_UIFILES/install_uifile", b"[]")
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            archive.rename(root / f"{digest}.tar.gz")
+            with patch.dict(os.environ, {"SPK_BUILD_DEPENDENCY_ARCHIVES": str(root)}), patch.object(
+                worker, "fetch_pinned_source",
+            ) as checkout:
+                spk_path, _ = worker.build(task, package_workspace, lambda _: None,
+                                           lock.fileno(), profile, package_version="1.1-2",
+                                           application_archive=digest)
+            checkout.assert_not_called()
+            with tarfile.open(spk_path, "r:") as spk:
+                self.assertIn(b'version="1.1-2"', spk.extractfile("INFO").read())
+                self.assertEqual(spk.extractfile("scripts/postinst").read(), start)
+                self.assertEqual(spk.extractfile("WIZARD_UIFILES/install_uifile").read(), b"[]")
+                self.assertNotIn("sspks-application.json", spk.getnames())
+                with tarfile.open(fileobj=spk.extractfile("package.tgz"), mode="r:gz") as payload:
+                    self.assertEqual(payload.getnames(), ["application"])
+                    self.assertEqual(payload.extractfile("application").read(), b"ready")
+
     def test_managed_workspace_packages_a_staged_payload_without_git(self):
         image = "sha256:" + "a" * 64
         task = {"commitSha": "0" * 40, "repository": "", "source": "WORKSPACE",

@@ -149,7 +149,7 @@ public final class UpstreamWorkflowPorts {
     public static List<Port> inputs(Step step) {
         if (step.kind() == Kind.RESOURCE) {
             return switch (step.value()) {
-                case "GIT" -> List.of();
+                case "GIT", "LOCAL_APPLICATION" -> List.of();
                 case "PROJECT_RELEASE" -> strings("suffix");
                 case "RELEASE" -> strings("repository", "tag", "suffix");
                 case "WEBSITE" -> strings("url", "suffix", "sha256");
@@ -217,6 +217,8 @@ public final class UpstreamWorkflowPorts {
             return switch (step.value()) {
                 case "GIT" -> contract(Kind.DETECT).outputs();
                 case "ARCHIVE", "BINARY" -> contract(Kind.FETCH_ARCHIVE).outputs();
+                case "LOCAL_APPLICATION" -> List.of(new Port("archive", ValueType.ARCHIVE),
+                    new Port("version", ValueType.STRING));
                 case "SOURCE_ARCHIVE" -> contract(Kind.PREPARE_SOURCE).outputs();
                 default -> contract(Kind.USE_SPK).outputs();
             };

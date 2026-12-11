@@ -4,6 +4,11 @@ set -euo pipefail
 check_buildkit() {
     local image=${SPK_BUILDKIT_IMAGE:-} network=${SPK_BUILDKIT_NETWORK:-none}
     local proxy=${SPK_BUILDKIT_PROXY:-} memory=${SPK_BUILDKIT_MEMORY_GIB:-2}
+    local config=${SPK_BUILDKIT_CONFIG:-}
+    if [[ -n $config && ( $config != /* || $config == *,* || ! -f $config || ! -r $config ) ]]; then
+        echo "SPK_BUILDKIT_CONFIG requires a readable absolute path without commas." >&2
+        return 1
+    fi
     if [[ ! $image =~ ^([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}$ ||
           ! $memory =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ||
           $(docker image inspect --format '{{.Config.User}} {{.Os}}/{{.Architecture}}' "$image") != "1000:1000 linux/amd64" ]]; then
@@ -114,15 +119,15 @@ container=
 builder=
 attached=
 cleanup() {
-    if [[ -n "$attached" ]]; then
-        kill "$attached" 2>/dev/null || true
-        wait "$attached" 2>/dev/null || true
-    fi
     if [[ -n "$container" ]]; then
         docker rm -f "$container" >/dev/null 2>&1 || true
     fi
     if [[ -n "$builder" ]]; then
         docker rm -fv "$builder" >/dev/null 2>&1 || true
+    fi
+    if [[ -n "$attached" ]]; then
+        kill "$attached" 2>/dev/null || true
+        wait "$attached" 2>/dev/null || true
     fi
     rm -rf -- "$job"
 }
@@ -283,6 +288,11 @@ if $buildkit_step; then
         builder_mounts=(--mount "type=bind,src=$job/buildkit-subids,dst=/etc/subuid,readonly"
                         --mount "type=bind,src=$job/buildkit-subids,dst=/etc/subgid,readonly")
     fi
+    builder_args=()
+    if [[ -n ${SPK_BUILDKIT_CONFIG:-} ]]; then
+        builder_mounts+=(--mount "type=bind,src=$SPK_BUILDKIT_CONFIG,dst=/etc/buildkit/worker.toml,readonly")
+        builder_args+=(--config /etc/buildkit/worker.toml)
+    fi
     memory="${SPK_BUILDKIT_MEMORY_GIB:-2}g"
     builder=$(docker create --pull never --platform "$target_platform" --user 1000:1000 \
         ${worker_labels[@]+"${worker_labels[@]}"} ${proxy_options[@]+"${proxy_options[@]}"} \
@@ -291,7 +301,7 @@ if $buildkit_step; then
         --cpus 2 --pids-limit 512 --log-driver local --log-opt max-size=1m --log-opt max-file=1 --log-opt compress=false \
         --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
         "$SPK_BUILDKIT_IMAGE" --addr tcp://127.0.0.1:1234 --oci-worker-snapshotter=native \
-        --oci-worker-no-process-sandbox)
+        --oci-worker-no-process-sandbox ${builder_args[@]+"${builder_args[@]}"})
     docker start "$builder" >/dev/null
     network="container:$builder"
     echo "Starting isolated BuildKit ($SPK_BUILDKIT_IMAGE, $memory)." >&2

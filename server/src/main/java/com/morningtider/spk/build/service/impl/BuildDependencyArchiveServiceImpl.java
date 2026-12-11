@@ -223,7 +223,14 @@ public class BuildDependencyArchiveServiceImpl
     @Override
     public BuildDependencyArchiveDto uploadApplication(InputStream content,
         long size) {
-        return store(content, size, null, true);
+        return uploadApplication(content, size, null);
+    }
+
+    @Override
+    public BuildDependencyArchiveDto uploadApplication(InputStream content,
+        long size,
+        String expectedSha256) {
+        return store(content, size, expectedSha256, true);
     }
 
     private synchronized BuildDependencyArchiveDto store(InputStream content,

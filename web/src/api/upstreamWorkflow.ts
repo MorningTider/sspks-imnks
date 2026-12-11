@@ -688,6 +688,21 @@ export function startWorkflow(projectId: string, entryId?: string) {
     });
 }
 
+export function startWorkflowWithApplication(
+    projectId: string,
+    file: File,
+    version: string,
+    sha256: string,
+) {
+    const query = new URLSearchParams({ version });
+    const headers = new Headers({ "Content-Type": "application/gzip" });
+    if (sha256) headers.set("X-Dependency-SHA256", sha256);
+    return request<WorkflowRun>(
+        workflowPath(projectId) + "/runs/application?" + query,
+        { method: "POST", headers, body: file },
+    );
+}
+
 export function readWorkflowRun(projectId: string, id: string) {
     return request<WorkflowRun>(
         workflowPath(projectId) + "/runs/" + encodeURIComponent(id),
