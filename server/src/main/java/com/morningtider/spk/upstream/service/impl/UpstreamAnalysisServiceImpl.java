@@ -78,7 +78,7 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         long attemptedAt = Instant.now().toEpochMilli();
         UpstreamAnalysisDto result;
         try {
-            result = inspect(projectId, observed);
+            result = inspect(projectId, observed, Map.of());
         } catch (UpstreamException failure) {
             if (!UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED.getCode().equals(failure.getErrorCode())) {
                 log.warn("上游分析失败，项目 {}，提交 {}，错误码 {}",
@@ -158,8 +158,18 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         return observed;
     }
 
+    @Override
+    public UpstreamAnalysisDto preview(String projectId,
+        String commitSha,
+        List<String> parameters) {
+        return inspect(projectId,
+            currentCandidate(projectId, commitSha),
+            ComposeInputs.parameters(parameters));
+    }
+
     private UpstreamAnalysisDto inspect(String projectId,
-        UpstreamCheckDto observed) {
+        UpstreamCheckDto observed,
+        Map<String, String> parameters) {
         String commitSha = observed.candidate().commitSha();
         HttpsGitVersionLookup.BuildFiles files = git.buildFiles(observed.repository(),
             commitSha,
@@ -198,7 +208,8 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             ContainerAnalysis.inspect(files.manifests(),
                 containerBuildFiles,
                 composeFiles,
-                unknowns);
+                unknowns,
+                parameters);
         boolean incompleteScan =
             !unknowns.isEmpty() ||
             files.nestedScanTruncated() ||

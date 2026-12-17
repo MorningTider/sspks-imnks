@@ -917,7 +917,34 @@ const portSources = computed(() => {
         );
 });
 
+const fallbackOptions = computed(() => {
+    const step = selectedStep.value;
+    const current = approvedRevisions.value.find(
+        (item) => item.id === step?.value,
+    );
+    return current
+        ? approvedRevisions.value.filter(
+              (item) =>
+                  item.id !== current.id &&
+                  item.template === current.template &&
+                  item.artifactPath === current.artifactPath &&
+                  (step?.kind === "BUILD_APPLICATION"
+                      ? item.schemaVersion >= 4
+                      : item.packageInfo === current.packageInfo),
+          )
+        : [];
+});
+function changeFallback(event: Event) {
+    const step = selectedStep.value;
+    if (step)
+        step.settings = {
+            ...step.settings,
+            fallbackRevision: (event.target as HTMLSelectElement).value || null,
+        };
+}
 function changeBuildRecipe() {
+    if (selectedStep.value?.settings)
+        delete selectedStep.value.settings.fallbackRevision;
     const step = selectedStep.value;
     if (!step?.values) return;
     const names = new Set(fixedInputs.value.map(({ name }) => name));
@@ -3585,6 +3612,30 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                                             {{ revision.id.slice(0, 8) }}
                                         </option>
                                     </select>
+                                </label>
+                                <label v-if="selectedStep.value"
+                                    >失败后备用配方
+                                    <select
+                                        :value="
+                                            selectedStep.settings
+                                                ?.fallbackRevision ?? ''
+                                        "
+                                        @change="changeFallback"
+                                    >
+                                        <option value="">不切换</option>
+                                        <option
+                                            v-for="revision in fallbackOptions"
+                                            :key="revision.id"
+                                            :value="revision.id"
+                                        >
+                                            {{ revision.template }} ·
+                                            {{ revision.id.slice(0, 8) }} ·
+                                            {{ revision.image.split("@")[0] }}
+                                        </option>
+                                    </select>
+                                    <small
+                                        >镜像检查或构建步骤失败时切换一次。仅列出已审批、模板和产物路径一致的修订。</small
+                                    >
                                 </label>
                                 <button
                                     type="button"

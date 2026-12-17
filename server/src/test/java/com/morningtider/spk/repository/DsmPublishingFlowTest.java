@@ -8658,6 +8658,187 @@ class DsmPublishingFlowTest {
 
     @Test
     @Transactional
+    void automaticSetupActivatesHourlyReleaseAndRecoversOnce() throws Exception {
+        exerciseAutomaticSetup(false, false);
+    }
+
+    @Test
+    @Transactional
+    void automaticSetupPublishesAfterRecovery() throws Exception {
+        exerciseAutomaticSetup(true, false);
+    }
+
+    @Test
+    void automaticSetupRollsBackWhenFallbackIsInvalid() throws Exception {
+        exerciseAutomaticSetup(false, true);
+    }
+
+    private void exerciseAutomaticSetup(boolean recover,
+        boolean invalid) throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String project = upstreamProjectService
+            .save(null,
+                objectMapper.readValue("""
+                    {"name":"Auto fixture","repository":"https://github.com/example/autosetup","source":"RELEASE"}
+                    """,
+                    UpstreamProjectDto.class))
+            .id();
+        String commit = "d".repeat(40);
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder).build();
+        String api = "https://api.github.com/repos/example/autosetup";
+        for (int i = 0; i < 2; i++) {
+            upstream
+                .expect(requestTo(api + "/releases/latest"))
+                .andRespond(withSuccess("{\"tag_name\":\"v1.2.3\"}",
+                        MediaType.APPLICATION_JSON));
+            upstream
+                .expect(requestTo(api + "/git/ref/tags/v1.2.3"))
+                .andRespond(withSuccess("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                            commit +
+                            "\"}}",
+                        MediaType.APPLICATION_JSON));
+        }
+        Object client = ReflectionTestUtils.getField(github, "client");
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        try {
+            upstreamProjectService.check(project);
+            String route =
+                "/api/admin/upstream/projects/" +
+                project +
+                "/workflow/initialize";
+            String recipe = """
+            {"packageInfo":"package=\\"auto-fixture\\"\\nversion=\\"1.2.3\\"\\narch=\\"x86_64\\"\\nos_min_ver=\\"7.4-90080\\"\\ndescription=\\"Fixture\\"\\n",
+            "serviceScript":"#!/bin/sh\\nexit 0","packageStep":"app","stages":[{"stepKey":"app","name":"Build",
+            "executor":"shell","image":"sha256:%s","workDirectory":".","command":"mkdir dist","artifactPath":"dist","inputSteps":[]}]}
+            """;
+            String setup = """
+            {"commitSha":"%s","recipe":%s,"fallback":%s}
+            """.formatted(commit,
+                recipe.formatted("a".repeat(64)),
+                recipe.formatted(invalid ? "invalid" : "b".repeat(64)));
+            if (invalid) {
+                mvc.perform(authenticatedPost(route, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(setup)).andExpect(status().isBadRequest());
+                assertNull(workflowService.configuration(project).revision());
+                assertEquals(0,
+                    jdbcTemplate.queryForObject("SELECT count(*) FROM spk_build_pipeline_revisions WHERE project_id=?",
+                        Integer.class,
+                        project));
+                return;
+            }
+            mvc.perform(authenticatedPost(route, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(setup))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.scheduled").value(true))
+                .andExpect(jsonPath("$.data.calendar.frequency").value("HOURLY"))
+                .andExpect(jsonPath("$.data.steps[4].settings.approval.mode").value("AUTO"));
+            UpstreamWorkflowDto config = workflowService.configuration(project);
+            UpstreamWorkflowDto.Step node = config.steps().get(1);
+            assertNotNull(node.settings().fallbackRevision());
+            workflowService.dispatchCalendarSchedules(config.calendar().nextCheckAt());
+            String run = workflowService.recent(project).getFirst().id();
+            workflowService.executeNext();
+            for (String revision : List.of(node.value(),
+                node.settings().fallbackRevision())) {
+                prioritizeMatrixJobs(project);
+                BuildClaimVo task = claimSplitTask();
+                assertEquals(revision,
+                    buildTaskService
+                        .progress(task.task().id())
+                        .task()
+                        .pipelineRevisionId());
+                assertEquals(commit, task.task().commitSha());
+                if (recover &&
+                    revision.equals(node.settings().fallbackRevision())) {
+                    completeAutomaticSetup(project,
+                        run,
+                        node.id(),
+                        config.steps().get(2).id(),
+                        task);
+                    break;
+                }
+                buildTaskService.finish(task.task().id(),
+                    task.leaseId(),
+                    null,
+                    "custom-stage-1",
+                    List.of("claimed:0", "fetch-source:1", "custom-stage-1:2"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    false);
+                wakeWorkflow(run, node.id());
+                workflowService.executeNext();
+            }
+            assertEquals(recover ? "SUCCEEDED" : "FAILED",
+                matrixNode(project, node.id()).state());
+            assertTrue(matrixNode(project, node.id())
+                    .log()
+                    .stream()
+                    .anyMatch(line -> line.contains("备用配方")));
+            mvc.perform(authenticatedPost(route, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(setup)).andExpect(status().isConflict());
+            assertEquals(2,
+                jdbcTemplate.queryForObject("SELECT count(*) FROM spk_build_pipeline_revisions WHERE project_id=?",
+                    Integer.class,
+                    project));
+        } finally {
+            ReflectionTestUtils.setField(github, "client", client);
+            if (invalid) upstreamProjectService.delete(project, true);
+        }
+    }
+
+    private void completeAutomaticSetup(String project,
+        String run,
+        String application,
+        String packaging,
+        BuildClaimVo task) throws Exception {
+        Path archives = Files.createDirectory(directory.resolve("dependency-archives"));
+        byte[] payload = packagePayload(false);
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload));
+        try {
+            finishSplitTask(task.task().id(),
+                task.leaseId(),
+                payload,
+                "upload-archive");
+            wakeWorkflow(run, application);
+            workflowService.executeNext();
+            workflowService.executeNext();
+            prioritizeMatrixJobs(project);
+            BuildClaimVo pack = claimSplitTask();
+            assertEquals(digest, pack.applicationArchive());
+            assertEquals("1.2.3-1", pack.packageVersion());
+            finishSplitTask(pack.task().id(),
+                pack.leaseId(),
+                spkWithPayload(pack
+                        .pipeline()
+                        .packageInfo()
+                        .replace("1.2.3", pack.packageVersion()),
+                    null,
+                    payload),
+                "upload-spk");
+            wakeWorkflow(run, packaging);
+            for (int i = 0; i < 4; i++) workflowService.executeNext();
+            assertEquals("SUCCEEDED",
+                workflowService.readRun(project, run).state());
+            assertEquals("PUBLISHED",
+                packageStore
+                    .find(matrixNode(project, packaging).artifactId(), false)
+                    .getState());
+        } finally {
+            Files.deleteIfExists(archives.resolve(digest + ".tar.gz"));
+            Files.delete(archives);
+        }
+    }
+
+    @Test
+    @Transactional
     void scheduledReleaseRecoversAndPublishesOnlyOnce() throws Exception {
         MockHttpSession session = login();
         Cookie token = csrfCookie();

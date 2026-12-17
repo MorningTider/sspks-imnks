@@ -143,3 +143,73 @@ class ComposeRecipes(unittest.TestCase):
             self.assertEqual("8181", str(spec["services"]["web"]["ports"][0]["published"]))
             self.assertIn("MODE=production", plans[0][1])
             self.assertNotIn("build", spec["services"]["web"])
+
+
+class RecipeUpdates(unittest.TestCase):
+    def test_runtime_contract_matches_server_and_rejects_changed_commands(self):
+        import sspks_recipe as recipe
+
+        original = 'FROM base\nARG VERSION=1.2.3\nWORKDIR /app\nCMD ["python3","main.py"]'
+        expected = "1910411dd1a35d55e1488f012d8fc07c93b6b8a9d2152f29a35a1dea5229db47"
+        self.assertEqual(expected, recipe.contract(original, True))
+        self.assertEqual(expected, recipe.contract("# update\r\n" + original.replace("1.2.3", "2.0.0"), True))
+        with tempfile.TemporaryDirectory() as folder, chdir(folder):
+            path = Path("Dockerfile")
+            path.write_text(original.replace("main.py", "other.py"))
+            with self.assertRaises(ValueError):
+                recipe.verify(path, "0"*64, expected)
+        compose_file = "services:\n  web:\n    image: example/web:2.0.1"
+        self.assertEqual(recipe.contract(compose_file, False), recipe.contract(compose_file[:-1]+"2", False))
+        self.assertNotEqual(recipe.contract(compose_file, False), recipe.contract(compose_file.replace("2.0", "2.1"), False))
+
+    def test_native_export_uses_only_selected_image_files(self):
+        with tempfile.TemporaryDirectory() as folder, chdir(folder):
+            root = Path("root")
+            (root / "app").mkdir(parents=True)
+            (root / "app/main.py").write_text("print(1)")
+            native.export_application(root, "app", "main.py", Path("python-app"), "python")
+            self.assertTrue(Path("python-app/main.py").exists())
+            with self.assertRaises(ValueError):
+                native.export_application(root, "app", "main.py", Path("other"), "node")
+            exe = root / "app/server"
+            exe.write_bytes(elf_fixture())
+            exe.chmod(0o755)
+            native.export_application(root, "app", "server", Path("native-app"), "elf")
+            self.assertTrue(os.access("native-app/sspks-run", os.X_OK))
+            (root / "lib").symlink_to("/app")
+            self.assertEqual(exe, native.image_file(root, "/lib/server"))
+            (root / "outside").symlink_to("../app")
+            with self.assertRaises(ValueError):
+                native.image_file(root, "/outside/server")
+
+    def test_public_parameters_and_build_context_pins(self):
+        self.assertEqual("8181:80", compose.compose_defaults("$"+"{PORT:-9090}:80", ["PORT=8181"]))
+        self.assertEqual("prod", compose.compose_defaults("$"+"{MODE}", ["MODE=prod"]))
+        for invalid in (["TOKEN=hidden"], ["X=value", "X=other"], ["MODE=$(id)"]):
+            with self.assertRaises(ValueError):
+                compose.compose_defaults("value", invalid)
+        git = "https://example.org/app/lib.git#" + "a"*40
+        image = "docker-image://example/app@sha256:"+"b"*64
+        plan = {"context": git, "additional_contexts": {"lib": image}}
+        result = compose.prepare_services({"services":{"app":{"build":plan}}},False,False)
+        self.assertEqual(git, result[0][2])
+        self.assertIn("lib="+image,result[0][1])
+        for bad in (git[:-1], "https://user:pw@example.org/app/lib.git", "../other", "docker-image://test:latest"):
+            with self.assertRaises((ValueError, OSError)):
+                compose.contexts({"input":bad})
+
+    def test_included_mount_is_explicit_read_only_and_checked(self):
+        with tempfile.TemporaryDirectory() as folder, chdir(folder):
+            Path("config").mkdir()
+            Path("config/app.json").write_text("{}")
+            mount = {"source":"./config", "target":"/app/cfg", "type":"bind", "read_only":False}
+            spec = {"services":{"web":{"image":"app", "volumes":[mount]}}}
+            with self.assertRaises(ValueError):
+                compose.prepare_services(spec,True,False,include_data=["./config"])
+            mount["read_only"] = True
+            copies = {}
+            compose.prepare_services(spec,True,False,include_data=["./config"], copies=copies)
+            self.assertEqual("./inputs/"+copies["./config"],mount["source"])
+            Path("config/.env").touch()
+            with self.assertRaises(ValueError):
+                compose.check_files(Path("config"))

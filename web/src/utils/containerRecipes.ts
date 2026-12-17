@@ -1,6 +1,7 @@
 export interface ContainerInsight {
     file: string;
     digest: string;
+    compatibleDigest?: string;
     service: string;
     image: string;
     context: string;
@@ -17,6 +18,7 @@ export interface ContainerInsight {
     nativeLaunch?: {
         directory: string;
         program: string;
+        runtime?: "elf" | "python" | "node" | "java";
         arguments: string[];
         environment: string[];
     } | null;
@@ -42,7 +44,11 @@ export function isNativeExport(step?: {
 }
 
 // Never interpolate arbitrary upstream text into either shell script.
-function nativeCandidate(item: ContainerInsight, port: string) {
+function nativeCandidate(
+    item: ContainerInsight,
+    port: string,
+    executable: string,
+) {
     const plan = item.nativeLaunch;
     const safe = (value: string) =>
         value.length <= 180 &&
@@ -55,6 +61,28 @@ function nativeCandidate(item: ContainerInsight, port: string) {
         !safe(plan.program)
     )
         return;
+    const runtime = plan.runtime;
+    let binary = "./" + plan.program;
+    let dependency = "";
+    if (runtime === "elf") binary = "./sspks-run";
+    else if (runtime) {
+        if (!["python", "node", "java"].includes(runtime)) return;
+        const path =
+            /^\/var\/packages\/([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})\/target\/(.+)$/.exec(
+                executable,
+            );
+        if (
+            path &&
+            safe(path[2]) &&
+            (runtime === "python"
+                ? /(^|\/)python(?:3(?:\.[0-9]+)?)?$/.test(path[2])
+                : path[2].split("/").pop() === runtime)
+        ) {
+            dependency = path[1];
+            binary =
+                executable + (runtime === "java" ? " -jar " : " ") + binary;
+        } else binary = "";
+    }
     const args: string[] = [];
     for (const arg of plan.arguments) {
         if (/^--data(?:-dir)?[= ]@data$/.test(arg))
@@ -74,19 +102,87 @@ function nativeCandidate(item: ContainerInsight, port: string) {
         key === "PORT" ? "PORT=" + port : 'DATA_DIR="$SPK_DATA_DIR"',
     );
     return {
-        launch: [
-            ...(env.length ? ["env", ...env] : []),
-            "./" + plan.program,
-            ...args,
-        ].join(" "),
-        paths: plan.directory + " " + plan.program,
+        dependency,
+        runtime,
+        launch:
+            binary &&
+            [...(env.length ? ["env", ...env] : []), binary, ...args].join(" "),
+        paths:
+            plan.directory +
+            " " +
+            plan.program +
+            (runtime ? " --runtime " + runtime : ""),
     };
+}
+
+export interface RecipeInputs {
+    executable?: string;
+    parameters?: string[];
+    files?: string[];
+}
+
+export function parseInputs(
+    executable: string,
+    parameters: string,
+    files: string,
+): RecipeInputs {
+    const lines = (raw: string) => raw.trim().split(/\s+/).filter(Boolean);
+    const pairs = lines(parameters);
+    if (
+        pairs.length > 32 ||
+        pairs.some(
+            (value) =>
+                !/^[a-zA-Z_][a-zA-Z0-9_]{0,63}=[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(
+                    value,
+                ) ||
+                /pass|token|secret|key|credential|auth|proxy|buildkit|ssh|cookie/i.test(
+                    value.split("=")[0],
+                ),
+        )
+    )
+        throw new Error("只允许公开的 NAME=value 参数，不能填入密码或令牌。");
+    const mounts = lines(files);
+    if (
+        mounts.length > 16 ||
+        mounts.some(
+            (path) =>
+                !/^\.\/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(
+                    path,
+                ),
+        )
+    )
+        throw new Error("只允许 ./ 开头的项目内只读目录或文件。");
+    return { executable: executable.trim(), parameters: pairs, files: mounts };
+}
+
+export function withRuntimeDependency(info: string, dependency?: string) {
+    if (!dependency) return info;
+    if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(dependency))
+        throw new Error("运行时套件标识无效。");
+    if (!/^\s*install_dep_packages\s*=/m.test(info))
+        return info.trimEnd() + '\ninstall_dep_packages="' + dependency + '"\n';
+    return info.replace(
+        /^([ \t]*install_dep_packages[ \t]*=[ \t]*)(["'])([^"'\n]*)\2/m,
+        (line, prefix, quote, items: string) =>
+            items.split(":").some((x) => x.split(/[<>=]/)[0] === dependency)
+                ? line
+                : prefix +
+                  quote +
+                  [items, dependency].filter(Boolean).join(":") +
+                  quote,
+    );
 }
 
 export function containerCandidates(
     items: ContainerInsight[],
     allowed: boolean,
+    options: RecipeInputs = {},
 ) {
+    const inputsChecked = parseInputs(
+        options.executable ?? "",
+        (options.parameters ?? []).join(" "),
+        (options.files ?? []).join(" "),
+    );
     const result = [];
     const files = new Map<string, ContainerInsight[]>();
     for (const item of items) {
@@ -103,6 +199,11 @@ export function containerCandidates(
     }
     for (const [file, group] of files) {
         const first = group[0];
+        const compatibility = /^[a-f0-9]{64}$/.test(
+            first.compatibleDigest ?? "",
+        )
+            ? " --compatible " + first.compatibleDigest
+            : "";
         const name = file.split("/").pop()!;
         const workDirectory =
             file.slice(0, file.lastIndexOf("/") + 1).replace(/\/$/, "") || ".";
@@ -122,7 +223,11 @@ export function containerCandidates(
         ];
         const port = ports.length === 1 ? ports[0] : "";
         if (!isCompose && /^(?:Dockerfile|Containerfile)$/.test(name)) {
-            const native = nativeCandidate(first, port);
+            const native = nativeCandidate(
+                first,
+                port,
+                inputsChecked.executable ?? "",
+            );
             if (native) {
                 result.push({
                     template: name + " · 原生服务",
@@ -135,15 +240,24 @@ export function containerCandidates(
                         " " +
                         first.digest +
                         " " +
-                        native.paths,
+                        native.paths +
+                        compatibility,
+                    dependency: native.dependency,
+                    runtime: native.runtime,
+                    incomplete: !native.launch,
                     artifactPath: "sspks-native",
                     launch: native.launch,
                     port,
                     compose: false,
-                    hint:
-                        "验证静态 x86_64 程序并生成启停脚本。启动命令 " +
-                        native.launch +
-                        "。动态链接或非 ELF 程序将停止构建。",
+                    hint: !native.launch
+                        ? "请配置 DSM 的 " +
+                          native.runtime +
+                          " 可执行文件路径后重新分析。"
+                        : (native.dependency
+                              ? "依赖 DSM 套件 " + native.dependency
+                              : "校验 x86_64 程序，提取动态加载器和链接库") +
+                          "。启动命令 " +
+                          native.launch,
                 });
             }
             const target = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(first.target)
@@ -199,7 +313,16 @@ export function containerCandidates(
             first.digest +
             (!isCompose && port ? " " + port + ":" + port : "");
         const convert = group.some((item) => item.dataMounts?.length);
-        const inputs = command + (convert ? " --map-data" : "");
+        const inputs =
+            command +
+            compatibility +
+            (convert ? " --map-data" : "") +
+            (isCompose
+                ? inputsChecked.parameters!.map((p) => " --set " + p).join("") +
+                  inputsChecked
+                      .files!.map((p) => " --include-data " + p)
+                      .join("")
+                : "");
         const external = group.filter((item) => !item.context);
         if (
             isCompose &&

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ProjectAutomation from "./ProjectAutomation.vue";
 import ContainerInsights from "./ContainerInsights.vue";
 import type { ContainerInsight } from "../utils/containerRecipes";
 import PlatformDateTime from "./PlatformDateTime.vue";
@@ -98,6 +99,12 @@ interface CheckFailure {
     occurredAt: string;
 }
 
+const setupProject = ref<Project>();
+function automationSaved() {
+    projectNotice.value =
+        setupProject.value?.name + " 已启用每小时检查和自动发布。";
+    setupProject.value = undefined;
+}
 const failures = ref<CheckFailure[]>([]);
 const failureHistoryError = ref("");
 
@@ -729,6 +736,12 @@ onMounted(loadCredentials);
         </p>
         <p v-else-if="!projectTotal" class="empty">没有符合条件的上游项目。</p>
         <p v-if="projectNotice" role="status">{{ projectNotice }}</p>
+        <ProjectAutomation
+            v-if="setupProject"
+            :project="setupProject"
+            @close="setupProject = undefined"
+            @saved="automationSaved"
+        />
         <div v-if="projectTotal" class="config-table">
             <table>
                 <thead>
@@ -759,6 +772,13 @@ onMounted(loadCredentials);
                         </td>
                         <td>
                             <div class="config-row-actions">
+                                <button
+                                    type="button"
+                                    v-if="project.repository"
+                                    @click="setupProject = project"
+                                >
+                                    自动接入
+                                </button>
                                 <button
                                     type="button"
                                     class="secondary"
@@ -949,6 +969,11 @@ onMounted(loadCredentials);
                     <option value="NATIVE_ONLY">必须原生</option>
                     <option value="CONTAINER_ALLOWED">允许容器运行</option>
                 </select>
+                <small>{{
+                    deploymentPolicy === "CONTAINER_ALLOWED"
+                        ? "可选择 Compose 套件。安装后由群晖 Container Manager 启动容器。"
+                        : "可以使用 Docker 构建，安装后直接在 DSM 上运行。"
+                }}</small>
             </label>
             <fieldset class="package-metadata">
                 <legend>套件信息（可选）</legend>

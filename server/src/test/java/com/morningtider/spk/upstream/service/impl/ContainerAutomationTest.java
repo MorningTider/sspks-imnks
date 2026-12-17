@@ -87,6 +87,57 @@ class ContainerAutomationTest {
     }
 
     @Test
+    void detectsLanguageServicesAndCompatibleChanges() {
+        String source =
+            "FROM base\nARG VERSION=1.2.3\nWORKDIR /app\nCMD [\"python3\",\"main.py\"]";
+        Container python = inspect(source, false);
+        assertEquals("python", python.nativeLaunch().runtime());
+        assertEquals("1910411dd1a35d55e1488f012d8fc07c93b6b8a9d2152f29a35a1dea5229db47",
+            python.compatibleDigest());
+        assertEquals(python.compatibleDigest(),
+            inspect("# update\n" + source.replace("1.2.3", "1.3.0"),
+                false).compatibleDigest());
+        assertFalse(python
+                .compatibleDigest()
+                .equals(inspect(source.replace("main.py", "new.py"),
+                        false).compatibleDigest()));
+        assertEquals("java",
+            inspect("FROM java\nWORKDIR /app\nCMD [\"java\",\"-jar\",\"app.jar\"]",
+                false)
+                .nativeLaunch()
+                .runtime());
+        assertEquals("node",
+            inspect("FROM node\nWORKDIR /app\nCMD [\"node\",\"main.js\"]",
+                false)
+                .nativeLaunch()
+                .runtime());
+    }
+
+    @Test
+    void acceptsOnlyPinnedExternalContextsAndPublicParameters() {
+        String url = "https://example.org/org/lib.git#" + "a".repeat(40);
+        String source =
+            "services:\n  api:\n    build:\n      context: " +
+            url +
+            "\n      additional_contexts: { shared: ./lib }\n    ports: [\"$" +
+            "{PORT}:80\"]";
+        Container report = ContainerAnalysis.inspect(Map.of("compose.yml", source),
+            List.of(),
+            List.of("compose.yml"),
+            new ArrayList<>(),
+            ComposeInputs.parameters(List.of("PORT=8080"))).getFirst();
+        assertEquals(url, report.context());
+        assertTrue(report.checks().isEmpty());
+        assertEquals(List.of("8080:80"), report.ports());
+        assertFalse(inspect(source
+                    .replace("a".repeat(40), "main")
+                    .replace("$" + "{PORT}", "8080"),
+                true)
+                .checks()
+                .isEmpty());
+    }
+
+    @Test
     void refusesImplicitAndSecretBuildInputs() {
         for (String item : List.of("TOKEN=hidden",
             "VERSION",

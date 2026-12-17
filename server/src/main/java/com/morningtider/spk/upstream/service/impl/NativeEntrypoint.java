@@ -57,12 +57,31 @@ final class NativeEntrypoint {
         List<String> words = new ArrayList<>();
         if (!append(entry, words) || !append(command, words) || words.isEmpty()) return null;
         String program = words.removeFirst();
+        String runtime = switch (program) {
+            case "node" -> "node";
+            case "python", "python3" -> "python";
+            case "java" -> "java";
+            default -> "elf";
+        };
+        if (!runtime.equals("elf")) {
+            if (runtime.equals("java") &&
+                (words.isEmpty() || !words.removeFirst().equals("-jar"))) return null;
+            if (words.isEmpty()) return null;
+            program = words.removeFirst();
+            boolean recognized = switch (runtime) {
+                case "python" -> program.endsWith(".py");
+                case "node" -> program.matches(".*[.](?:js|cjs|mjs)");
+                default -> program.endsWith(".jar");
+            };
+            if (!recognized) return null;
+        }
         String prefix = directory.equals(".") ? "/" : "/" + directory + "/";
         if (program.startsWith(prefix)) program = program.substring(prefix.length());
         else if (program.startsWith("./")) program = program.substring(2);
-        else return null;
+        else if (runtime.equals("elf")) return null;
         if (!safe(program) ||
-            program.matches("(?i).*\\.(?:sh|js|py|jar|rb|pl|php|exe)")) return null;
+            (runtime.equals("elf") &&
+                program.matches("(?i).*\\.(?:sh|js|py|jar|rb|pl|php|exe)"))) return null;
         String volume = volumes.isEmpty() ? "" : volumes.iterator().next();
         if (!volume.isEmpty() && !safe(volume.substring(1))) return null;
         List<String> env = new ArrayList<>();
@@ -104,6 +123,7 @@ final class NativeEntrypoint {
             args.stream().noneMatch(s -> s.endsWith("@data"))) return null;
         return new NativeLaunch(directory,
             program,
+            runtime,
             List.copyOf(args),
             List.copyOf(env));
     }

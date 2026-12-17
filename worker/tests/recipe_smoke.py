@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "worker"))
 
 import sspks_compose as compose
 import sspks_native as native
+import sspks_recipe as recipe
 from sspks_package import prepare_package_metadata, validate_spk, configure_compose_project
 from test_container_recipes import elf_fixture
 
@@ -40,20 +41,25 @@ ENTRYPOINT ["./app"]
     (source / "mode-prod").write_text("production")
     pipeline = {"template": "buildkit-shell", "packageInfo": 'package="demo"\nversion="1.0-1"\n'}
     if use_compose:
+        (source / "config").mkdir()
+        (source / "config/app.json").write_text('{"mode":"fixture"}')
+        (source / "shared").mkdir()
+        (source / "shared/seed").write_text("sample")
         manifest = source / "compose.yml"
         manifest.write_text("""services:
   web:
     build:
       args: {MODE: prod}
+      additional_contexts: {shared: ./shared}
     ports: ["${APP_PORT:-8181}:80"]
-    volumes: ["./data:/data"]
+    volumes: ["./data:/data", "./config:/app/config:ro"]
 """)
         pipeline["template"] = "compose"
         pipeline["packageInfo"] += 'install_dep_packages="ContainerManager>=1432"\n'
         js = "import {composeService} from './src/utils/containerRecipes.ts'; console.log(composeService('8181'))"
     else:
         js = ("import {nativeServiceScript} from './src/utils/nativeServiceScript.ts'; "
-              "console.log(nativeServiceScript('./app', 'data', '', 180, 'sspks-native'))")
+              "console.log(nativeServiceScript('./sspks-run', 'data', '', 180, 'sspks-native'))")
     pipeline["serviceScript"] = subprocess.check_output(
         ["node", "--experimental-strip-types", "--input-type=module", "-e", js], text=True, cwd=ROOT / "web")
     metadata = prepare_package_metadata(folder, pipeline, None)
@@ -63,12 +69,16 @@ ENTRYPOINT ["./app"]
     with chdir(source), patch.dict(os.environ, identity), patch("tempfile.TemporaryDirectory",
             side_effect=lambda dir: TemporaryDirectory(dir=folder)):
         if use_compose:
-            compose.build_bundle(manifest.name, hashlib.sha256(manifest.read_bytes()).hexdigest(), map_data=True)
+            compose.build_bundle(manifest.name, hashlib.sha256(manifest.read_bytes()).hexdigest(), map_data=True,
+                                 parameters=["APP_PORT=8181"], include_data=["./config"])
             for part in Path(compose.BUNDLE).iterdir():
                 part.rename(payload / part.name)
             configure_compose_project(payload, metadata, "input:web/sspks-bundle/compose.yaml", identity)
         else:
-            native.build_native("Dockerfile", hashlib.sha256(dockerfile.read_bytes()).hexdigest(), "opt/app", "app")
+            pinned = hashlib.sha256(dockerfile.read_bytes()).hexdigest()
+            compatible = recipe.contract(dockerfile.read_text(), True)
+            dockerfile.write_text("# release update\n" + dockerfile.read_text())
+            native.build_native("Dockerfile", pinned, "opt/app", "app", runtime="elf", compatible=compatible)
             Path("sspks-native").rename(payload / "sspks-native")
     spk = folder / "demo.spk"
     subprocess.run([sys.executable, str(ROOT / "worker/package-spk.py"), payload, metadata, spk], check=True)
@@ -76,10 +86,17 @@ ENTRYPOINT ["./app"]
     with tarfile.open(spk) as package, tarfile.open(fileobj=package.extractfile("package.tgz"), mode="r:gz") as inner:
         if use_compose:
             service = json.load(inner.extractfile("compose/compose.yaml"))["services"]["web"]
-            assert service["volumes"][0]["type"] == "volume" and str(service["ports"][0]["published"]) == "8181"
+            assert any(item["type"] == "volume" for item in service["volumes"])
+            assert str(service["ports"][0]["published"]) == "8181"
+            config = next(item for item in service["volumes"] if item["target"] == "/app/config")
+            assert config["read_only"] and config["source"].startswith("./inputs/")
+            assert inner.extractfile("compose/" + config["source"][2:] + "/app.json").read() == b'{"mode":"fixture"}'
+            resource = json.load(package.extractfile("conf/resource"))["docker-project"]
+            assert resource["preload-image"] == "image.tar.gz"
             assert "build" not in service and service["pull_policy"] == "never"
             assert inner.getmember("image.tar.gz").size > 0
         else:
+            assert inner.getmember("sspks-native/sspks-run").mode & 0o111
             assert inner.extractfile("sspks-native/app").read() == elf_fixture()
             assert inner.extractfile("sspks-native/mode").read() == b"default"
     print("PASS", pipeline["template"], "offline SPK")

@@ -1,6 +1,6 @@
 import { requestPage } from "../utils/adminPage";
 import { request } from "./request";
-import type { BuildProject } from "./buildTasks";
+import type { BuildProject, PipelineDraft } from "./buildTasks";
 
 export type WorkflowKind =
     | "RESOURCE"
@@ -371,6 +371,7 @@ export interface WorkflowStep {
         checks?: { packageId?: string | null; sha256?: string | null };
         notifications?: WorkflowNotification[];
         incrementRevision?: boolean | null;
+        fallbackRevision?: string | null;
         variants?: { architecture: string; revision: string }[];
     } | null;
     outputPorts?: WorkflowValuePort[];
@@ -523,6 +524,24 @@ export function deleteWorkflowNodeTemplate(id: string) {
 
 export function readWorkflow(projectId: string) {
     return request<WorkflowConfiguration>(workflowPath(projectId));
+}
+
+export function initializeWorkflow(
+    projectId: string,
+    setup: {
+        commitSha: string;
+        recipe: PipelineDraft;
+        fallback: PipelineDraft | null;
+    },
+) {
+    return request<WorkflowConfiguration>(
+        workflowPath(projectId) + "/initialize",
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(setup),
+        },
+    );
 }
 
 export function saveWorkflow(

@@ -42,6 +42,9 @@ fi
 if [[ -f "$incoming/build-worker.py" ]] && grep -q '^from sspks_core import' "$incoming/build-worker.py"; then
     worker_files+=(sspks_core.py sspks_package.py sspks_dependencies.py sspks_steps.py sspks_transport.py sspks_sources.py sspks_workspace.py sspks_images.py)
 fi
+if [[ -f "$incoming/sspks_recipe.py" ]]; then
+    worker_files+=(sspks_recipe.py)
+fi
 if [[ -f "$incoming/sspks_native.py" ]]; then
     worker_files+=(sspks_native.py)
 fi

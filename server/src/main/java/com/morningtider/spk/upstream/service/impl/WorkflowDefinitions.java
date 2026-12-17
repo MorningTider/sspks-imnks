@@ -13,6 +13,7 @@ import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.ValueType;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.service.BuildScriptSyntaxService;
+import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowApproval;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowCalendar;
@@ -21,6 +22,7 @@ import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowHttp;
 import com.morningtider.spk.upstream.component.WorkflowPackageVersions;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto.Frequency;
@@ -44,6 +46,7 @@ import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowEntryMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleMapper;
+import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamResourceService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
 import com.morningtider.spk.upstream.service.WorkflowNotificationService;
@@ -118,6 +121,9 @@ class WorkflowDefinitions {
 
     @Resource
     private WorkflowSnapshots flowSnapshots;
+
+    @Resource
+    private UpstreamProjectService setupProjects;
 
     UpstreamWorkflowDto configuration(String projectId) {
         UpstreamProjectDto project = flowSnapshots.project(projectId);
@@ -208,6 +214,106 @@ class WorkflowDefinitions {
                     null));
         }
         return new UpstreamWorkflowDto(false, null, steps, interval);
+    }
+
+    UpstreamWorkflowDto initialize(String projectId,
+        String commitSha,
+        BuildPipelineDto recipe,
+        BuildPipelineDto fallback,
+        String actor) {
+        UpstreamWorkflowDto defaults = configuration(projectId);
+        if (defaults.revision() != null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_ALREADY_CONFIGURED);
+        UpstreamCheckDto candidate = setupProjects.latestCheck(projectId);
+        if (candidate == null ||
+            commitSha == null ||
+            !commitSha.equals(candidate.candidate().commitSha())) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
+        }
+        if (defaults
+                .steps()
+                .stream()
+                .noneMatch(step -> step.kind() == Kind.BUILD_APPLICATION) ||
+            recipe.stages().isEmpty() ||
+            recipe.packageInfo() == null ||
+            recipe.serviceScript() == null ||
+            recipe.serviceScript().isBlank() ||
+            "application".equals(recipe.template()) ||
+            "package".equals(recipe.template())) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
+        BuildPipelineDto primary = approveSetup(projectId, recipe, actor);
+        String secondary =
+            fallback == null
+                ? null
+                : approveSetup(projectId, fallback, actor).id();
+        String packageId = BuildPackageInfo.inspect(primary.packageInfo()).get("package");
+        Approval approval = new Approval(Approval.Mode.AUTO,
+            packageId,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            true);
+        List<Step> steps = new ArrayList<>();
+        for (Step step : defaults.steps()) {
+            Kind kind = step.kind();
+            String value =
+                kind == Kind.BUILD_APPLICATION || kind == Kind.PACKAGE_SPK
+                    ? primary.id()
+                    : step.value();
+            UpstreamWorkflowDto.Settings options =
+                new UpstreamWorkflowDto.Settings(null,
+                    null,
+                    kind == Kind.APPROVAL ? approval : null,
+                    kind == Kind.VERIFY_SPK
+                        ? new Checks(packageId, null)
+                        : null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    kind == Kind.PACKAGE_SPK ? true : null,
+                    kind == Kind.BUILD_APPLICATION ? secondary : null);
+            steps.add(new Step(kind,
+                    value,
+                    step.versionFromTag(),
+                    step.id(),
+                    step.name(),
+                    step.after(),
+                    null,
+                    null,
+                    null,
+                    null,
+                    kind == Kind.PUBLISH
+                        ? Map.of(step.after().getFirst(),
+                              UpstreamWorkflowDto.Outcome.TRUE)
+                        : step.conditions(),
+                    null,
+                    step.values(),
+                    null,
+                    null,
+                    null,
+                    null,
+                    options));
+        }
+        UpstreamWorkflowCalendarDto hourly = new UpstreamWorkflowCalendarDto(Frequency.HOURLY,
+            null,
+            0,
+            null,
+            null,
+            "Asia/Shanghai",
+            null,
+            null);
+        return save(projectId,
+            new UpstreamWorkflowDto(true, null, steps, null, hourly),
+            actor);
+    }
+
+    private BuildPipelineDto approveSetup(String projectId,
+        BuildPipelineDto draft,
+        String actor) {
+        BuildPipelineDto saved = pipelines.create(projectId, draft);
+        return pipelines.approve(projectId, saved.id(), actor);
     }
 
     void deleteConfiguration(String projectId) {
@@ -734,11 +840,31 @@ class WorkflowDefinitions {
                   .stream()
                   .map(Variant::revision)
                   .collect(Collectors.toSet());
-        return (pipelines
-                .list(project.id())
+        String fallback =
+            step.settings() == null ? null : step.settings().fallbackRevision();
+        List<BuildPipelineDto> available = pipelines.list(project.id());
+        if (fallback != null) {
+            List<BuildPipelineDto> pair = available
+                .stream()
+                .filter(item ->
+                        item.id().equals(step.value()) ||
+                        item.id().equals(fallback))
+                .toList();
+            if (pair.size() != 2 ||
+                !Objects.equals(pair.getFirst().artifactPath(),
+                    pair.getLast().artifactPath()) ||
+                !Objects.equals(pair.getFirst().template(),
+                    pair.getLast().template()) ||
+                (step.kind() == Kind.BUILD_SPK &&
+                    !Objects.equals(pair.getFirst().packageInfo(),
+                        pair.getLast().packageInfo()))) return false;
+            revisions = Set.of(step.value(), fallback);
+        }
+        Set<String> required = revisions;
+        return (available
                 .stream()
                 .filter(revision -> {
-                    if (!revisions.contains(revision.id()) ||
+                    if (!required.contains(revision.id()) ||
                         revision.approvedBy() == null) return false;
                     if (incrementsRevision(step) &&
                         !Boolean.TRUE.equals(step.versionFromTag())) packageVersions.validate(revision.packageInfo());
@@ -872,6 +998,11 @@ class WorkflowDefinitions {
     private boolean validSettings(Step step) {
         UpstreamWorkflowDto.Settings settings = step.settings();
         if (settings == null) return step.kind() != Kind.ENVIRONMENT;
+        if (settings.fallbackRevision() != null &&
+            (!List.of(Kind.BUILD_APPLICATION, Kind.BUILD_SPK).contains(step.kind()) ||
+                !settings.variants().isEmpty() ||
+                settings.fallbackRevision().isBlank() ||
+                settings.fallbackRevision().equals(step.value()))) return false;
         if ((!settings.dependencies().isEmpty() &&
                 step.kind() != Kind.ENVIRONMENT) ||
             (settings.confirmed() != null && step.kind() != Kind.RESOURCE) ||

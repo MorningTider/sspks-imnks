@@ -323,7 +323,8 @@ public record UpstreamWorkflowDto(boolean scheduled,
                     settings.variants(),
                     settings.useCatalogDownloadToken(),
                     pin,
-                    settings.incrementRevision()));
+                    settings.incrementRevision(),
+                    settings.fallbackRevision()));
         }
     }
 
@@ -343,7 +344,29 @@ public record UpstreamWorkflowDto(boolean scheduled,
         List<Variant> variants,
         Boolean useCatalogDownloadToken,
         ResourcePin resource,
-        @JsonInclude(JsonInclude.Include.NON_NULL) Boolean incrementRevision) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) Boolean incrementRevision,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String fallbackRevision) {
+        public Settings(List<Dependency> dependencies,
+            Boolean confirmed,
+            Approval approval,
+            Checks checks,
+            List<Notification> notifications,
+            List<Variant> variants,
+            Boolean useCatalogDownloadToken,
+            ResourcePin resource,
+            Boolean incrementRevision) {
+            this(dependencies,
+                confirmed,
+                approval,
+                checks,
+                notifications,
+                variants,
+                useCatalogDownloadToken,
+                resource,
+                incrementRevision,
+                null);
+        }
+
         public Settings {
             dependencies =
                 dependencies == null ? List.of() : List.copyOf(dependencies);

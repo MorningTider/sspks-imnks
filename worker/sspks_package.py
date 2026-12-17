@@ -17,7 +17,7 @@ import sys
 import tarfile
 from pathlib import Path
 
-from sspks_compose import verify_bundle
+from sspks_compose import check_files, verify_bundle
 from sspks_core import (
     INSTALL_DIR,
     MAX_ICON_BYTES,
@@ -211,6 +211,23 @@ def configure_compose_project(payload, metadata, artifact_path, environment):
         raise ValueError("Compose build needs a prepared image bundle. Generate steps from the pinned commit.")
     project = payload / "compose"
     project.mkdir()
+    if bundled:
+        inputs = payload / "inputs"
+        expected = set()
+        for service in services.values():
+            for mount in service.get("volumes", []):
+                if mount.get("type") == "volume":
+                    continue
+                name = mount.get("source", "")
+                if (mount.get("type") != "bind" or not mount.get("read_only")
+                        or not re.fullmatch(r"\./inputs/[a-f0-9]{16}", name)):
+                    raise ValueError("Invalid packaged Compose mount")
+                expected.add(Path(name).name)
+        if inputs.is_symlink() or expected != ({p.name for p in inputs.iterdir()} if inputs.exists() else set()):
+            raise ValueError("Compose files do not match the approved mounts")
+        if expected:
+            check_files(inputs)
+            inputs.rename(project / "inputs")
     compose.rename(project / "compose.yaml")
     config = metadata / "conf"
     config.mkdir()

@@ -32,6 +32,7 @@ final class ContainerAnalysis {
     private static final Set<String> BUILD_KEYS = Set.of("context",
         "dockerfile",
         "args",
+        "additional_contexts",
         "target");
     private static final Set<String> SERVICE_KEYS = Set.of("image",
         "build",
@@ -52,6 +53,7 @@ final class ContainerAnalysis {
         "init",
         "stop_grace_period",
         "read_only");
+    private String compatibleDigest;
     private final Set<String> ports = new LinkedHashSet<>();
     private final Set<String> volumes = new LinkedHashSet<>();
     private final Set<String> variables = new LinkedHashSet<>();
@@ -62,6 +64,14 @@ final class ContainerAnalysis {
         List<String> builds,
         List<String> compose,
         List<String> unknowns) {
+        return inspect(manifests, builds, compose, unknowns, Map.of());
+    }
+
+    static List<Container> inspect(Map<String, String> manifests,
+        List<String> builds,
+        List<String> compose,
+        List<String> unknowns,
+        Map<String, String> parameters) {
         List<Container> results = new ArrayList<>();
         if (builds.size() + compose.size() > 32) unknowns.add("本次只分析前 32 个容器文件，请核对其余目录。");
         for (String file : Stream.concat(builds.stream(), compose.stream())
@@ -76,12 +86,15 @@ final class ContainerAnalysis {
                 continue;
             }
             String hash = digest(source);
+            String compatible = contract(source, builds.contains(file));
             if (builds.contains(file)) {
-                results.add(new ContainerAnalysis().docker(file, hash, source));
+                ContainerAnalysis analysis = new ContainerAnalysis();
+                analysis.compatibleDigest = compatible;
+                results.add(analysis.docker(file, hash, source));
                 continue;
             }
             try {
-                source = ComposeInputs.defaults(source);
+                source = ComposeInputs.defaults(source, parameters);
                 LoaderOptions options = new LoaderOptions();
                 options.setAllowDuplicateKeys(false);
                 options.setMaxAliasesForCollections(0);
@@ -98,6 +111,7 @@ final class ContainerAnalysis {
                         !name.matches("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}") ||
                         !(entry.getValue() instanceof Map<?, ?> definition)) throw new IllegalArgumentException();
                     ContainerAnalysis analysis = new ContainerAnalysis();
+                    analysis.compatibleDigest = compatible;
                     if (!Set.of("name",
                             "version",
                             "services",
@@ -121,6 +135,24 @@ final class ContainerAnalysis {
             }
         }
         return List.copyOf(results);
+    }
+
+    /** 与隔离客户端使用同一规范。保留入口、挂载、构建上下文和镜像摘要。 */
+    static String contract(String text, boolean docker) {
+        if (text.contains("<<") ||
+            text.contains("`") ||
+            text.contains("\\\n") ||
+            text.contains("\\\r")) return "";
+        List<String> lines = new ArrayList<>();
+        for (String line : text.replace("\r\n", "\n").split("\n")) {
+            if (line.matches("[ \\t]*(?:#(?:[ \\t]+[^=]*)?)?")) continue;
+            lines.add(docker
+                    ? line.replaceFirst("^(ARG[ \\t]+(?:[A-Z0-9_]+_)?VERSION=)v?[0-9]+(?:\\.[0-9]+){1,3}$",
+                          "$1@release")
+                    : line.replaceFirst("^([ \\t]+image:[ \\t]+[a-z0-9][a-zA-Z0-9_./:-]*:v?[0-9]+\\.[0-9]+\\.)[0-9]+$",
+                          "$1@patch"));
+        }
+        return digest(String.join("\n", lines));
     }
 
     private static String digest(String text) {
@@ -182,6 +214,7 @@ final class ContainerAnalysis {
             !"scratch".equalsIgnoreCase(image)) checks.add("请指定导出阶段或提取应用目录，避免打包整个镜像文件系统");
         return new Container(file,
             hash,
+            compatibleDigest,
             "",
             image,
             ".",
@@ -213,10 +246,12 @@ final class ContainerAnalysis {
             Object build = service.get("build");
             if (build instanceof Map<?, ?> details) {
                 if (!BUILD_KEYS.containsAll(details.keySet())) checks.add("含未支持的构建字段，请单独配置构建");
+                if (details.containsKey("additional_contexts") &&
+                    !ComposeInputs.additional(details.get("additional_contexts"))) checks.add("附加上下文需使用项目子目录、完整 Git 提交或固定镜像摘要");
                 if (details.containsKey("args")) arguments =
                     ComposeInputs.arguments(details.get("args"), checks);
                 context = details.containsKey("context")
-                    ? path(details.get("context"))
+                    ? context(details.get("context"))
                     : ".";
                 dockerfile = details.containsKey("dockerfile")
                     ? path(details.get("dockerfile"))
@@ -229,7 +264,7 @@ final class ContainerAnalysis {
                     }
                 }
             } else {
-                context = path(build);
+                context = context(build);
                 dockerfile = "Dockerfile";
             }
             if (context.isEmpty() || dockerfile.isEmpty()) checks.add("构建路径必须位于清单目录内");
@@ -281,6 +316,7 @@ final class ContainerAnalysis {
                 : service.get("command"));
         return new Container(file,
             hash,
+            compatibleDigest,
             name,
             image,
             context,
@@ -302,6 +338,12 @@ final class ContainerAnalysis {
             name.matches("[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,220}(?:@sha256:[a-f0-9]{64})?")
             ? name
             : "";
+    }
+
+    private static String context(Object value) {
+        return value instanceof String text && ComposeInputs.git(text)
+            ? text
+            : path(value);
     }
 
     private static String path(Object value) {

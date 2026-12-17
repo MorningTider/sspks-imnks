@@ -54,6 +54,12 @@ build_compose() {
             exit 2
         fi
         if [[ "$input_file" == "$input_dir/sspks-bundle/compose.yaml" ]]; then
+            local inputs="$input_dir/sspks-bundle/inputs"
+            if [[ -d "$inputs" ]]; then
+                [[ ! -L "$inputs" && ! -L "$input_dir/sspks-bundle" ]] || exit 2
+                mkdir -p "$output"
+                cp -R -- "$inputs" "$output/inputs"
+            fi
             local archive="$input_dir/sspks-bundle/image.tar.gz"
             if [[ -e "$archive" ]]; then
                 [[ -f "$archive" && ! -L "$archive" && ! -L "$input_dir/sspks-bundle" ]] || exit 2

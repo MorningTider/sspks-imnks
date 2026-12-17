@@ -2,7 +2,6 @@ package com.morningtider.spk.build.controller;
 
 import com.morningtider.spk.build.dto.BuildPackageIconDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
-import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.vo.BuildPipelineRequest;
 import com.morningtider.spk.build.vo.BuildPipelineVo;
@@ -39,12 +38,7 @@ public class BuildPipelineController {
     @PostMapping
     public Result<BuildPipelineVo> create(@PathVariable String projectId
             , @RequestBody BuildPipelineRequest request) {
-        BuildPipelineDto draft = new BuildPipelineDto(null,
-            projectId, request.template(), request.image(), request.workDirectory(),
-            request.artifactPath(), request.packageInfo(), request.serviceScript(), null, request.preUpgrade(), request.postUpgrade(), request.packageStep(), request.schemaVersion(),
-            request.stages() == null ? List.of() : request.stages().stream().map(stage -> stage == null ? null :
-                new BuildPipelineStageDto(stage.name(), stage.image(), stage.workDirectory(), stage.command(),
-                    stage.artifactPath(), stage.executor(), stage.stepKey(), stage.inputSteps(), stage.dependencyArchiveSha256(), stage.dependencyInput(),stage.timeoutSeconds(),stage.cpuPercent(),stage.memoryMiB(),stage.pids(),stage.tmpMiB(),stage.fileMiB())).toList(), null, request.payloadIconPath(), null);
+        BuildPipelineDto draft = request.toDraft(projectId);
         BuildPipelineRequest.PackageIcon icon = request.packageIcon();
         BuildPackageIconDto selection = icon == null
             ? null

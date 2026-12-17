@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.controller;
 
+import com.morningtider.spk.build.vo.BuildPipelineRequest;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.common.vo.Result;
@@ -60,6 +61,33 @@ public class UpstreamWorkflowController {
         Principal principal) {
         return ResultUtils.success(UpstreamWorkflowVo.from(workflow.save(projectId,
                     configuration.toDraft(),
+                    principal.getName())));
+    }
+
+    /** 管理员确认的自动接入配置。 */
+    public record Setup(String commitSha,
+        BuildPipelineRequest recipe,
+        BuildPipelineRequest fallback) {}
+
+    /**
+     * 原子创建已确认的配方和定时发布流程。
+     *
+     * @param projectId 项目标识
+     * @param setup 当前提交及管理员确认的配方
+     * @param principal 操作人
+     * @return 已启用的流程
+     */
+    @PostMapping("/initialize")
+    public Result<UpstreamWorkflowVo> initialize(@PathVariable String projectId,
+        @RequestBody Setup setup,
+        Principal principal) {
+        if (setup.recipe() == null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
+        return ResultUtils.success(UpstreamWorkflowVo.from(workflow.initialize(projectId,
+                    setup.commitSha(),
+                    setup.recipe().toDraft(projectId),
+                    setup.fallback() == null
+                        ? null
+                        : setup.fallback().toDraft(projectId),
                     principal.getName())));
     }
 

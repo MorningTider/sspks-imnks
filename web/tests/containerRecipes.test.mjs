@@ -219,3 +219,55 @@ test("预载外部镜像需要固定摘要，并单独选择，挂载转换显�
         false,
     );
 });
+
+import {
+    parseInputs,
+    withRuntimeDependency,
+} from "../src/utils/containerRecipes.ts";
+test("新配方启用兼容检查，原生入口区分 ELF、Python 和 Java", () => {
+    const report = {
+        ...native,
+        compatibleDigest: "1".repeat(64),
+        nativeLaunch: { ...native.nativeLaunch, runtime: "elf" },
+    };
+    const selected = containerCandidates([report], false)[0];
+    assert.match(selected.command, /--runtime elf --compatible 1{64}$/);
+    assert.match(selected.launch, /\.\/sspks-run/);
+    const java = {
+        ...report,
+        nativeLaunch: {
+            ...report.nativeLaunch,
+            program: "web.jar",
+            runtime: "java",
+        },
+    };
+    assert.equal(containerCandidates([java], false)[0].incomplete, true);
+    const item = containerCandidates([java], false, {
+        executable: "/var/packages/jre17/target/bin/java",
+    })[0];
+    assert.match(item.launch, /bin\/java -jar .\/web.jar/);
+    assert.match(
+        withRuntimeDependency("", item.dependency),
+        /install_dep_packages="jre17"/,
+    );
+    assert.equal(
+        containerCandidates([java], false, {
+            executable: "/usr/bin/java;id",
+        })[0].incomplete,
+        true,
+    );
+});
+test("公开参数与明确选择的只读挂载可以写入 Compose 配方", () => {
+    const item = containerCandidates(
+        [app],
+        true,
+        parseInputs("", "PORT=8181 MODE=prod", "./config"),
+    )[0];
+    assert.match(
+        item.command,
+        /--set PORT=8181 --set MODE=prod --include-data .\/config/,
+    );
+    for (const key of ["TOKEN=hidden", "A=$(id)", "A=1;ls"])
+        assert.throws(() => parseInputs("", key, ""));
+    assert.throws(() => parseInputs("", "", "./../host"));
+});

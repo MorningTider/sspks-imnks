@@ -1,5 +1,8 @@
 package com.morningtider.spk.upstream.service.impl;
 
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -11,15 +14,63 @@ import java.util.regex.Pattern;
 final class ComposeInputs {
 
     private static final Pattern SENSITIVE = Pattern.compile("(?i).*?(?:PASS|TOKEN|SECRET|KEY|CREDENTIAL|AUTH|PROXY|BUILDKIT|SSH|COOKIE).*");
-    private static final Pattern DEFAULT = Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_]{0,63}):?-([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})}");
+    private static final Pattern DEFAULT = Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_]{0,63})(?::?-([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}))?}");
     private static final Pattern DATA = Pattern.compile("\\./[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*");
 
-    static String defaults(String text) {
+    static Map<String, String> parameters(List<String> input) {
+        Map<String, String> values = new LinkedHashMap<>();
+        for (String item : input) {
+            if (item == null ||
+                !item.matches("[a-zA-Z_][a-zA-Z0-9_]{0,63}=[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}")) throw new UpstreamException(UpstreamErrorCode.COMPOSE_ARGUMENT_INVALID);
+            String[] pair = item.split("=", 2);
+            if (values.size() >= 32 ||
+                sensitive(pair[0]) ||
+                values.put(pair[0], pair[1]) != null) throw new UpstreamException(UpstreamErrorCode.COMPOSE_ARGUMENT_INVALID);
+        }
+        return values;
+    }
+
+    static String defaults(String text, Map<String, String> values) {
         Matcher matcher = DEFAULT.matcher(text);
-        return matcher.replaceAll(match ->
-            SENSITIVE.matcher(match.group(1)).matches()
+        return matcher.replaceAll(match -> {
+            String value = values.getOrDefault(match.group(1), match.group(2));
+            return value == null || sensitive(match.group(1))
                 ? Matcher.quoteReplacement(match.group())
-                : match.group(2));
+                : value;
+        });
+    }
+
+    static boolean git(String context) {
+        return context.matches("https://[a-zA-Z0-9][a-zA-Z0-9.-]*[.][a-zA-Z]{2,}/(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)+[a-zA-Z0-9_][a-zA-Z0-9_.-]*[.]git#[0-9a-f]{40}");
+    }
+
+    static boolean additional(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            return (map.size() <= 8 &&
+                map
+                    .entrySet()
+                    .stream()
+                    .allMatch(entry ->
+                        context(entry.getKey(), entry.getValue())));
+        }
+        if (!(value instanceof List<?> list) || list.size() > 8) return false;
+        Set<String> keys = new LinkedHashSet<>();
+        return list.stream().allMatch(item -> {
+            if (!(item instanceof String text)) return false;
+            String[] pair = text.split("=", 2);
+            return (pair.length == 2 &&
+                keys.add(pair[0]) &&
+                context(pair[0], pair[1]));
+        });
+    }
+
+    private static boolean context(Object name, Object value) {
+        return (name instanceof String key &&
+            key.matches("[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}") &&
+            value instanceof String path &&
+            (git(path) ||
+                path.matches("docker-image://[a-z0-9][a-zA-Z0-9_./:-]{0,220}@sha256:[a-f0-9]{64}") ||
+                path.matches("[.]|(?:[.]/)?[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*/?")));
     }
 
     static boolean sensitive(String name) {

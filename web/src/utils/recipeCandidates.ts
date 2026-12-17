@@ -1,9 +1,15 @@
 import type { StepExecutor } from "../api/buildTasks";
-import { containerCandidates, type ContainerInsight } from "./containerRecipes";
+import {
+    containerCandidates,
+    type ContainerInsight,
+    type RecipeInputs,
+} from "./containerRecipes";
 import { request } from "../api/request";
 
 export interface RecipeCandidate {
     template: string;
+    dependency?: string;
+    runtime?: string;
     workDirectory: string;
     executor: StepExecutor;
     command: string;
@@ -71,7 +77,10 @@ const choices: Record<string, [StepExecutor, string, string, string]> = {
         "需提供可用的 install 规则和本机工具链。",
     ],
 };
-export function candidates(layout: RepositoryLayout): RecipeCandidate[] {
+export function candidates(
+    layout: RepositoryLayout,
+    options: RecipeInputs = {},
+): RecipeCandidate[] {
     const native = layout.buildLocations.flatMap(
         ({
             workDirectory,
@@ -116,21 +125,34 @@ export function candidates(layout: RepositoryLayout): RecipeCandidate[] {
         ...containerCandidates(
             layout.containers ?? [],
             layout.containerAllowed === true,
+            options,
         ),
     ];
 }
-export async function analyzeCandidate(id: string, commit: string) {
+export async function analyzeCandidate(
+    id: string,
+    commit: string,
+    options: RecipeInputs = {},
+) {
     const layout = await request<RepositoryLayout>(
         "/api/admin/upstream/projects/" +
             encodeURIComponent(id) +
             "/analysis?" +
             new URLSearchParams({ commitSha: commit }),
-        { method: "POST" },
+        {
+            method: "POST",
+            ...(options.parameters?.length
+                ? {
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify(options.parameters),
+                  }
+                : {}),
+        },
     );
     if (!layout || layout.commitSha !== commit)
         throw new Error("固定提交已变化，请重新获取候选。");
     return {
-        items: candidates(layout),
+        items: candidates(layout, options),
         notes: layout.unknowns,
         containers: layout.containers ?? [],
         composeFiles: layout.composeFiles ?? [],

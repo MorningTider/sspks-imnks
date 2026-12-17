@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.service;
 
+import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
@@ -19,6 +20,22 @@ import java.util.List;
  * 保存项目编排，固定版本输入，并驱动每个更新节点。
  */
 public interface UpstreamWorkflowService {
+    /**
+     * 在创建的同一事务内批准管理员选择的修订并启用定时发布。
+     *
+     * @param projectId 项目标识
+     * @param commitSha 已分析的提交
+     * @param recipe 主配方
+     * @param fallback 可选备用配方
+     * @param actor 操作人
+     * @return 已保存的流水线
+     */
+    UpstreamWorkflowDto initialize(String projectId,
+        String commitSha,
+        BuildPipelineDto recipe,
+        BuildPipelineDto fallback,
+        String actor);
+
     /** 删除已保存的编排配置与触发入口。 */
     public void deleteConfiguration(String projectId);
 

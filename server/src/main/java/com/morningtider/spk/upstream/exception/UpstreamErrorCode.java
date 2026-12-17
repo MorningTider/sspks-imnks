@@ -241,6 +241,12 @@ public enum UpstreamErrorCode implements ServiceCode {
     GITHUB_CREDENTIAL_BOUND("0030079",
         HttpStatus.CONFLICT,
         "此凭证已绑定 GitHub API。请先在系统设置中切换查询凭证，再修改主机。"),
+    WORKFLOW_ALREADY_CONFIGURED("0030080",
+        HttpStatus.CONFLICT,
+        "项目已有流水线，自动接入不会覆盖已有配置。"),
+    COMPOSE_ARGUMENT_INVALID("0030081",
+        HttpStatus.BAD_REQUEST,
+        "Compose 仅允许最多 32 个不重复的公开参数，值请使用简单字母、数字、点或短横线。"),
     RESOURCE_NOT_FOUND("0030073",
         HttpStatus.NOT_FOUND,
         "未找到该上游资源或指定修订");

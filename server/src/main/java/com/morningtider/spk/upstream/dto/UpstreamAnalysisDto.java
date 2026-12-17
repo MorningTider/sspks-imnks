@@ -25,6 +25,7 @@ public record UpstreamAnalysisDto(String commitSha,
      */
     public record Container(String file,
         String digest,
+        String compatibleDigest,
         String service,
         String image,
         String context,
@@ -43,6 +44,7 @@ public record UpstreamAnalysisDto(String commitSha,
     /** 经过约束的原生运行参数。仅允许端口、数据目录标记和前台模式。 */
     public record NativeLaunch(String directory,
         String program,
+        String runtime,
         List<String> arguments,
         List<String> environment) {}
 

@@ -28,12 +28,17 @@ defineProps<{ items: ContainerInsight[] }>();
                     <dd>{{ item.buildArguments.join("、") }}</dd>
                 </template>
                 <template v-if="item.dataMounts?.length">
-                    <dt>待转换为空卷</dt>
+                    <dt>相对挂载</dt>
                     <dd>{{ item.dataMounts.join("、") }}</dd>
                 </template>
                 <template v-if="item.nativeLaunch">
                     <dt>原生工作目录</dt>
                     <dd>{{ item.nativeLaunch.directory }}</dd>
+                    <dt>运行入口</dt>
+                    <dd>
+                        {{ item.nativeLaunch.runtime }} ·
+                        {{ item.nativeLaunch.program }}
+                    </dd>
                 </template>
                 <template v-if="item.target"
                     ><dt>{{ item.service ? "构建阶段" : "候选导出阶段" }}</dt>

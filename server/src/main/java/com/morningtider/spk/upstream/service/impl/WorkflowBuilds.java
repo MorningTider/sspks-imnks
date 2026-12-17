@@ -103,7 +103,15 @@ class WorkflowBuilds {
                       null,
                       source.repository(),
                       source.credentialId());
-        if (slot.buildId() == null &&
+        BuildTaskDto previous =
+            slot.buildId() == null
+                ? null
+                : builds.progress(slot.buildId()).task();
+        String fallback =
+            step.settings() == null ? null : step.settings().fallbackRevision();
+        boolean switchRecipe =
+            previous != null && canRecover(previous, step.value(), fallback);
+        if ((previous == null || switchRecipe) &&
             (checked == null ||
                 !source
                     .candidate()
@@ -111,15 +119,28 @@ class WorkflowBuilds {
                     .equals(checked.candidate().commitSha()))) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_NO_CANDIDATE);
         }
+        String detail = switchRecipe
+            ? "主构建 " +
+              previous.id() +
+              " 在 " +
+              previous.failureStage() +
+              " 失败，自动切换到备用配方 " +
+              fallback +
+              "。"
+            : "等待构建任务完成。";
         BuildTaskDto task =
-            slot.buildId() == null
+            previous == null || switchRecipe
                 ? transactions.execute(status -> {
                       if (runs.cancellation(run.getId()) != null) {
                           throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
                       }
                       BuildTaskDto queued = builds.enqueueWorkflow(run.getProjectId(),
                           checked,
-                          script ? null : iterationRecipe(run, step),
+                          script
+                              ? null
+                              : switchRecipe
+                                ? fallback
+                                : iterationRecipe(run, step),
                           workflowPackageVersion(run, source, step),
                           step.script(),
                           script ? run.getId() + "/" + step.id() : null,
@@ -142,26 +163,27 @@ class WorkflowBuilds {
                       Map<String, Slot> snapshot = new LinkedHashMap<>(nodes);
                       snapshot.put(step.id(),
                           slot
-                              .result("WAITING",
-                                  null,
-                                  queued.id(),
-                                  "等待构建任务完成。")
+                              .result("WAITING", null, queued.id(), detail)
                               .withIncoming(slot.incoming()));
                       runs.saveRuntime(run.getId(),
                           flowSnapshots.write(snapshot));
                       return queued;
                   })
-                : builds.progress(slot.buildId()).task();
-        if (slot.buildId() == null && "CANCELLING".equals(task.state())) {
+                : previous;
+        Slot active = switchRecipe
+            ? slot.result("WAITING", null, task.id(), detail)
+            : slot;
+        if ((previous == null || switchRecipe) &&
+            "CANCELLING".equals(task.state())) {
             return slot.result("WAITING",
                 null,
-                null,
+                slot.buildId(),
                 "等待上次构建退出后重新入队。");
         }
         return switch (task.state()) {
             case "SUCCEEDED" -> {
                 if (step.kind() == Kind.BUILD_APPLICATION) {
-                    Slot success = slot.result("SUCCEEDED",
+                    Slot success = active.result("SUCCEEDED",
                         null,
                         task.id(),
                         "已生成应用归档。");
@@ -178,12 +200,12 @@ class WorkflowBuilds {
                             mapper.valueToTree(builds.applicationOutput(task.id()))),
                         null);
                 }
-                yield slot.result("SUCCEEDED",
+                yield active.result("SUCCEEDED",
                     task.artifactId(),
                     task.id(),
                     script ? "脚本执行成功。" : "已生成 SPK 草稿。");
             }
-            case "FAILED" -> slot.result("FAILED",
+            case "FAILED" -> active.result("FAILED",
                 null,
                 task.id(),
                 (script
@@ -204,25 +226,39 @@ class WorkflowBuilds {
                         default -> Objects.requireNonNullElse(task.failureStage(),
                             "查看构建日志");
                     });
-            case "CANCELLED" -> slot.result("FAILED",
+            case "CANCELLED" -> active.result("FAILED",
                 null,
                 task.id(),
                 "构建任务已取消。");
-            case "TIMED_OUT" -> slot.result("FAILED",
+            case "TIMED_OUT" -> active.result("FAILED",
                 null,
                 task.id(),
                 task.heartbeatAt() == null
                     ? "任务超时，未收到 Worker 心跳，请检查队列和节点能力。"
                     : "执行超时或 Worker 心跳中断。");
-            case "OUTPUT_DELETED" -> slot.result("FAILED",
+            case "OUTPUT_DELETED" -> active.result("FAILED",
                 null,
                 task.id(),
                 "构建产物已删除，可重新构建。");
-            default -> slot.result("WAITING",
+            default -> active.result("WAITING",
                 null,
                 task.id(),
                 "等待构建任务完成。");
         };
+    }
+
+    /** 只有主配方的执行或镜像检查失败才切换一次，不绕过取源、校验、取消和发布策略。 */
+    static boolean canRecover(BuildTaskDto task,
+        String primary,
+        String fallback) {
+        return (fallback != null &&
+            !fallback.equals(primary) &&
+            "FAILED".equals(task.state()) &&
+            Objects.equals(primary, task.pipelineRevisionId()) &&
+            task.failureStage() != null &&
+            task
+                .failureStage()
+                .matches("custom-stage-[0-9]+|check-image|build-application"));
     }
 
     private Map<String, String> buildArchives(Step step,

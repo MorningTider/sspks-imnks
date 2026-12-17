@@ -54,6 +54,7 @@ public record UpstreamAnalysisVo(String commitSha,
                       .map(item ->
                           new Container(item.file(),
                               item.digest(),
+                              item.compatibleDigest(),
                               item.service(),
                               item.image(),
                               item.context(),
@@ -86,6 +87,7 @@ public record UpstreamAnalysisVo(String commitSha,
             ? null
             : new NativeLaunch(source.directory(),
                   source.program(),
+                  source.runtime(),
                   source.arguments(),
                   source.environment());
     }
@@ -95,6 +97,7 @@ public record UpstreamAnalysisVo(String commitSha,
      */
     public record Container(String file,
         String digest,
+        String compatibleDigest,
         String service,
         String image,
         String context,
@@ -113,6 +116,7 @@ public record UpstreamAnalysisVo(String commitSha,
     /** 经过约束的原生运行参数。仅允许端口、数据目录标记和前台模式。 */
     public record NativeLaunch(String directory,
         String program,
+        String runtime,
         List<String> arguments,
         List<String> environment) {}
 

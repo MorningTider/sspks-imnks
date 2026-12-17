@@ -223,12 +223,16 @@ public class UpstreamProjectController {
      *
      * @param id 项目标识
      * @param commitSha 管理员当前查看的提交
+     * @param parameters 可选的 Compose 公开参数
      * @return 构建入口、可选模板和未知配置
      */
     @PostMapping("/{id}/analysis")
     public Result<UpstreamAnalysisVo> analyze(@PathVariable String id,
-        @RequestParam String commitSha) {
-        return ResultUtils.success(UpstreamAnalysisVo.from(analysis.analyze(id, commitSha)));
+        @RequestParam String commitSha,
+        @RequestBody(required = false) List<String> parameters) {
+        return ResultUtils.success(UpstreamAnalysisVo.from(parameters == null || parameters.isEmpty()
+                    ? analysis.analyze(id, commitSha)
+                    : analysis.preview(id, commitSha, parameters)));
     }
 
     /**

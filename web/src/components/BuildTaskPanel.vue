@@ -1,9 +1,12 @@
 <script setup lang="ts">
+import RecipeInputFields from "./RecipeInputFields.vue";
 import { chooseRecipe } from "../utils/recipeSelection";
 import ContainerInsights from "./ContainerInsights.vue";
 import {
     isNativeExport,
     layerCache,
+    parseInputs,
+    withRuntimeDependency,
     withCache,
     suggestInfo,
     composeService,
@@ -102,7 +105,7 @@ const executorLabels: Record<StepExecutor, string> = {
     npm: "npm",
     pnpm: "pnpm",
     python: "Python wheel",
-    compose: "Compose",
+    compose: "Compose（群晖容器运行）",
 };
 
 const revisionLabels = { ...executorLabels, package: "生成 SPK" };
@@ -598,6 +601,15 @@ function linkCompose(
         "已绑定 Compose 输出。请核对两个步骤的固定镜像、SPK 信息和状态检查，再保存修订。";
 }
 
+const executable = ref("");
+const parameters = ref("");
+const files = ref("");
+watch([executable, parameters, files], resetAnalysis, { flush: "sync" });
+watch(selected, () => {
+    executable.value = "";
+    parameters.value = "";
+    files.value = "";
+});
 const detectionNotes = ref<string[]>([]);
 const recommended = ref<RecipeCandidate>();
 const selectionReason = ref("");
@@ -625,7 +637,11 @@ function analyzeLayout(step?: StepDraft) {
         if (!sha)
             throw new Error("未获得可分析的上游提交，请检查上游版本配置。");
         const active = analysisVersion;
-        const result = await analyzeCandidate(id, sha);
+        const result = await analyzeCandidate(
+            id,
+            sha,
+            parseInputs(executable.value, parameters.value, files.value),
+        );
         if (
             active !== analysisVersion ||
             selected.value !== id ||
@@ -646,6 +662,10 @@ function analyzeLayout(step?: StepDraft) {
     });
 }
 async function selectLayout(step: StepDraft, item: RecipeCandidate) {
+    if (item.runtime && !item.launch) {
+        error.value = item.hint;
+        return;
+    }
     const existing = draft.value.stages.find(
         (entry) =>
             entry.executor === "compose" &&
@@ -667,7 +687,7 @@ async function selectLayout(step: StepDraft, item: RecipeCandidate) {
             message: item.compose
                 ? "将替换当前步骤，绑定 Compose 归档和套件依赖。请确认端口映射、命名卷、清单内的明文配置和外部镜像可以随包分发。" +
                   (item.convert
-                      ? "相对目录将转成空命名卷，已有文件不会复制。非空目录会阻止构建。"
+                      ? "明确选择的只读文件将随包分发。其余相对目录将转成命名卷，非空时会阻止构建。"
                       : "") +
                   (item.optional ? "将下载固定摘要的外部镜像并随包分发。" : "")
                 : "将替换执行器、命令、工作目录和产物路径。执行器变化时还会清空旧镜像和依赖绑定。",
@@ -714,13 +734,16 @@ async function selectLayout(step: StepDraft, item: RecipeCandidate) {
         !buildOnly.value &&
         (item.compose || step.stepKey === draft.value.packageStep)
     ) {
-        draft.value.packageInfo = suggestInfo(
-            draft.value.packageInfo,
-            selectedProject.value?.repository ?? "",
-            upstreamVersion.value,
-            defaultTarget.value?.firmware ?? "",
-            item.port ?? "",
-            Boolean(item.compose),
+        draft.value.packageInfo = withRuntimeDependency(
+            suggestInfo(
+                draft.value.packageInfo,
+                selectedProject.value?.repository ?? "",
+                upstreamVersion.value,
+                defaultTarget.value?.firmware ?? "",
+                item.port ?? "",
+                Boolean(item.compose),
+            ),
+            item.dependency,
         );
     }
 }
@@ -1955,6 +1978,11 @@ watch(
                             </label>
                             <details v-if="selectedProject?.repository">
                                 <summary>从固定提交生成步骤</summary>
+                                <RecipeInputFields
+                                    v-model:executable="executable"
+                                    v-model:parameters="parameters"
+                                    v-model:files="files"
+                                />
                                 <p>
                                     只读分析固定提交。自动生成只更新当前草稿，不会直接执行或发布。
                                 </p>

@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.service.impl;
 
+import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
@@ -50,6 +51,20 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
 
     @Resource
     private WorkflowResources flowResources;
+
+    @Override
+    @Transactional
+    public UpstreamWorkflowDto initialize(String projectId,
+        String commitSha,
+        BuildPipelineDto recipe,
+        BuildPipelineDto fallback,
+        String actor) {
+        return flowDefinitions.initialize(projectId,
+            commitSha,
+            recipe,
+            fallback,
+            actor);
+    }
 
     @Override
     public UpstreamWorkflowDto configuration(String projectId) {

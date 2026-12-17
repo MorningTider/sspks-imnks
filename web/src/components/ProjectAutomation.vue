@@ -1,0 +1,330 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from "vue";
+import { readAutomation, type Environment } from "../api/automation";
+import {
+    latestBuildCandidate,
+    stageLimits,
+    type PipelineDraft,
+    type PipelineStage,
+} from "../api/buildTasks";
+import { readWorkflow, initializeWorkflow } from "../api/upstreamWorkflow";
+import { readTargetProfile } from "../utils/targetProfile";
+import {
+    analyzeCandidate,
+    type RecipeCandidate,
+} from "../utils/recipeCandidates";
+import { chooseRecipe } from "../utils/recipeSelection";
+import {
+    composeService,
+    parseInputs,
+    suggestInfo,
+    withRuntimeDependency,
+} from "../utils/containerRecipes";
+import { nativeServiceScript } from "../utils/nativeServiceScript";
+import RecipeInputFields from "./RecipeInputFields.vue";
+import AdminFormDialog from "./AdminFormDialog.vue";
+
+const props = defineProps<{
+    project: { id: string; name: string; repository: string; source: string };
+}>();
+const emit = defineEmits<{ close: []; saved: [] }>();
+const open = ref(true);
+const busy = ref(false);
+const error = ref("");
+const executable = ref("");
+const parameters = ref("");
+const files = ref("");
+const commit = ref("");
+const version = ref("");
+const item = ref<RecipeCandidate>();
+const reason = ref("");
+const presets = ref<Environment[]>([]);
+const preset = ref("");
+const fallback = ref("");
+const start = ref("");
+const info = ref("");
+const options = computed(() =>
+    presets.value.filter(
+        (env) => env.executor === item.value?.executor && !env.dependency,
+    ),
+);
+watch(open, (value) => {
+    if (!value) emit("close");
+});
+watch([executable, parameters, files], () => {
+    item.value = undefined;
+    error.value = "";
+});
+watch(preset, () => {
+    if (preset.value === fallback.value) fallback.value = "";
+});
+
+async function analyze() {
+    busy.value = true;
+    error.value = "";
+    item.value = undefined;
+    fallback.value = "";
+    try {
+        const input = parseInputs(
+            executable.value,
+            parameters.value,
+            files.value,
+        );
+        const id = props.project.id;
+        if ((await readWorkflow(id))?.revision)
+            throw new Error("项目已有流水线，请在流水线编排中修改。");
+        const [candidate, policy, target] = await Promise.all([
+            latestBuildCandidate(id, true),
+            readAutomation(),
+            readTargetProfile(),
+        ]);
+        if (!candidate?.commitSha || !policy || !target)
+            throw new Error("未取得上游提交、目标 DSM 或平台设置。");
+        const result = await analyzeCandidate(id, candidate.commitSha, input);
+        const selected = chooseRecipe(
+            result.items,
+            result.composeFiles,
+            result.truncated,
+        );
+        const entry = result.items.find((i) => i.runtime && !i.launch);
+        if (
+            entry &&
+            !result.composeFiles.length &&
+            !selected.item?.launch &&
+            !selected.item?.compose
+        )
+            throw new Error(entry.hint);
+        const recipe = selected.item;
+        if (!recipe)
+            throw new Error(
+                [
+                    selected.reason,
+                    ...result.notes,
+                    ...result.containers.flatMap((row) => row.checks),
+                ].join(" "),
+            );
+        commit.value = candidate.commitSha;
+        version.value = candidate.ref ?? "";
+        presets.value = policy.environments;
+        item.value = recipe;
+        reason.value = selected.reason;
+        preset.value = options.value.length === 1 ? options.value[0].name : "";
+        start.value =
+            recipe.launch ?? (recipe.template === "go" ? "./dist/app" : "");
+        const tagged = ["RELEASE", "TAG", "LATEST_TAG"].includes(
+            props.project.source,
+        );
+        const base = suggestInfo(
+            "",
+            props.project.repository,
+            tagged ? version.value : "1.0-1",
+            target.firmware,
+            recipe.port ?? "",
+            !!recipe.compose,
+        );
+        if (!/^version=/m.test(base))
+            throw new Error(
+                "上游版本不是可用的数字版本，请在编排中设置版本规则。",
+            );
+        info.value = withRuntimeDependency(base, recipe.dependency);
+        if (
+            policy.protectedIds.some((name) =>
+                info.value.includes('package="' + name + '"'),
+            )
+        )
+            throw new Error(
+                "此套件已启用发布保护，请在编排中配置对应的审批策略。",
+            );
+    } catch (e) {
+        item.value = undefined;
+        error.value = e instanceof Error ? e.message : "分析失败。";
+    } finally {
+        busy.value = false;
+    }
+}
+function draft(name: string): PipelineDraft {
+    const selected = item.value!;
+    const env = options.value.find((option) => option.name === name);
+    if (!env) throw new Error("请先在系统设置中配置匹配的固定镜像环境。");
+    const main: PipelineStage = {
+        stepKey: "app",
+        name: "构建应用",
+        executor: selected.executor,
+        command: selected.command,
+        image: env.image,
+        workDirectory: selected.workDirectory,
+        artifactPath: selected.artifactPath,
+        inputSteps: [],
+    };
+    for (const [key] of stageLimits) main[key] = env[key] ?? null;
+    const stages = [main];
+    let serviceScript = "";
+    if (selected.compose) {
+        stages.push({
+            stepKey: "compose",
+            name: "归档服务",
+            executor: "compose",
+            command: "",
+            image: env.image,
+            workDirectory: ".",
+            artifactPath: "input:app/sspks-bundle/compose.yaml",
+            inputSteps: ["app"],
+        });
+        serviceScript = composeService(selected.port ?? "");
+        if (!serviceScript)
+            throw new Error(
+                "没有唯一的 HTTP 端口，请在编排中单独配置状态检查。",
+            );
+    } else
+        serviceScript = nativeServiceScript(
+            start.value,
+            "data",
+            "",
+            180,
+            selected.artifactPath === "sspks-native" ? "sspks-native" : ".",
+        );
+    return {
+        packageStep: stages[stages.length - 1].stepKey,
+        stages,
+        packageInfo: info.value,
+        serviceScript,
+    };
+}
+async function initialize() {
+    busy.value = true;
+    error.value = "";
+    try {
+        const setup = {
+            commitSha: commit.value,
+            recipe: draft(preset.value),
+            fallback: fallback.value ? draft(fallback.value) : null,
+        };
+        const result = await initializeWorkflow(props.project.id, setup);
+        if (!result?.scheduled || !result.revision)
+            throw new Error("没有收到调度启用结果，请刷新后核对。");
+        emit("saved");
+    } catch (e) {
+        error.value = e instanceof Error ? e.message : "创建失败。";
+    } finally {
+        busy.value = false;
+    }
+}
+onMounted(analyze);
+</script>
+<template>
+    <AdminFormDialog
+        v-model="open"
+        :title="project.name + ' · 自动接入'"
+        :busy="busy"
+    >
+        <form class="setup" @submit.prevent="initialize">
+            <fieldset :disabled="busy">
+                <RecipeInputFields
+                    v-model:executable="executable"
+                    v-model:parameters="parameters"
+                    v-model:files="files"
+                />
+                <button type="button" class="secondary" @click="analyze">
+                    重新分析
+                </button>
+                <p v-if="busy" role="status">正在处理，请稍候…</p>
+                <p v-if="error" role="alert" class="error">{{ error }}</p>
+                <template v-if="item">
+                    <strong
+                        >{{ version }} · {{ commit.slice(0, 8) }} ·
+                        {{ item.template }}</strong
+                    >
+                    <p v-if="item.compose">
+                        <strong>安装后由 Container Manager 运行容器</strong
+                        >。群晖需要安装 Container Manager
+                        并支持容器。即使镜像已随包分发，也需要它来启动服务。
+                    </p>
+                    <p v-else>
+                        <strong>安装后在 DSM 原生运行</strong>。群晖无需安装
+                        Container Manager。<span v-if="item.dependency"
+                            >需要运行时套件 {{ item.dependency }}。</span
+                        >
+                    </p>
+                    <p>{{ reason }} {{ item.hint }}</p>
+                    <p v-if="item.convert">
+                        指定的只读文件会随包分发。其余相对目录转成命名卷，非空时停止构建。
+                    </p>
+                    <label
+                        >主构建环境 · {{ item.executor }}
+                        <select v-model="preset" required>
+                            <option value="">选择固定镜像环境</option>
+                            <option
+                                v-for="option in options"
+                                :key="option.name"
+                                :value="option.name"
+                            >
+                                {{ option.name }} · {{ option.image }}
+                            </option>
+                        </select>
+                    </label>
+                    <p v-if="!options.length" class="error">
+                        请在系统设置中新增
+                        {{ item.executor }}
+                        环境并固定镜像摘要，自动接入仅使用无外部依赖绑定的环境。
+                    </p>
+                    <label v-if="options.length > 1"
+                        >备用构建环境
+                        <select v-model="fallback">
+                            <option value="">不切换</option>
+                            <option
+                                v-for="option in options.filter(
+                                    (o) => o.name !== preset,
+                                )"
+                                :key="option.name"
+                                :value="option.name"
+                            >
+                                {{ option.name }}
+                            </option>
+                        </select>
+                    </label>
+                    <label v-if="!item.compose"
+                        >前台启动命令<input
+                            v-model.trim="start"
+                            required
+                            maxlength="2048"
+                    /></label>
+                    <details>
+                        <summary>查看构建命令与套件属性</summary>
+                        <pre>{{ item.command || item.executor }}</pre>
+                        <pre>{{ info }}</pre>
+                    </details>
+                    <p>
+                        每小时整点按北京时间检查上游。新版本依次执行构建、组包、静态校验、自动审批和发布。发布保护仍生效。
+                    </p>
+                    <button type="submit" :disabled="!preset">
+                        批准配方并启用自动发布
+                    </button>
+                </template>
+            </fieldset>
+        </form>
+    </AdminFormDialog>
+</template>
+<style scoped>
+.setup fieldset {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+}
+.setup p {
+    margin: 0;
+}
+.setup pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.setup button {
+    justify-self: start;
+}
+.setup select,
+.setup input {
+    width: 100%;
+    min-width: 0;
+}
+</style>
