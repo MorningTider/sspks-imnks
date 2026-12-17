@@ -929,6 +929,7 @@ onUnmounted(() => {
             v-if="detailed && task"
             :task="task"
             :phases="phases"
+            :selected-attempt="attempt"
             :logs="logs"
             :repair-history="repairHistory"
             :loading="busy && !attemptIds.length"
@@ -944,17 +945,20 @@ onUnmounted(() => {
             <p v-if="!task && busy" role="status">正在读取构建详情…</p>
             <template v-if="task">
                 <p>
-                    {{ buildStates[task.state]
-                    }}<span v-if="currentPhase"> · {{ currentPhase }}</span>
+                    任务状态 · {{ buildStates[task.state]
+                    }}<span v-if="live && currentPhase">
+                        · {{ currentPhase }}</span
+                    >
                 </p>
                 <TraceCode
-                    v-if="active && progress?.logTail"
+                    v-if="live && progress?.logTail"
                     :text="progress.logTail"
                     label="实时日志"
                 />
                 <BuildTraceDetails
                     :task="task"
                     :phases="phases"
+                    :selected-attempt="attempt"
                     :logs="logs"
                     :repair-history="repairHistory"
                     :loading="busy && !attemptIds.length"

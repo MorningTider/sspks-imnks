@@ -14,6 +14,7 @@ import {
 
 const props = defineProps<{
     task: BuildTask;
+    selectedAttempt: string;
     phases: BuildAttemptPhase[];
     logs: BuildAttemptLog[];
     repairHistory: RecipeRepairRecord[];
@@ -119,19 +120,23 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
         <p v-else-if="!attempts.length && !active">尚无已保存的阶段或日志。</p>
         <details
             v-for="(attempt, index) in attempts"
-            :key="attempt.id"
+            :key="attempt.id + '/' + selectedAttempt"
             class="build-attempt"
-            :open="index === 0"
+            :class="{ selected: attempt.id === selectedAttempt }"
+            :open="attempt.id === selectedAttempt"
         >
             <summary>
                 <strong>尝试 {{ attempts.length - index }}</strong>
+                <code :title="attempt.id">{{ attempt.id.slice(0, 8) }}</code>
+                <span
+                    v-if="attempt.id === selectedAttempt"
+                    class="selected-label"
+                    >当前查看</span
+                >
                 <PlatformDateTime
                     v-if="attempt.stages[0]"
                     :value="attempt.stages[0].finishedAt"
                 />
-                <code v-else :title="attempt.id">{{
-                    attempt.id.slice(0, 8)
-                }}</code>
             </summary>
             <template v-if="attempt.stages.length">
                 <p v-if="attempt.stages[0].queueMillis != null">
@@ -331,8 +336,23 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
     border-radius: 8px;
     padding: 10px 12px;
 }
-.build-attempt > summary > strong {
-    margin-right: 8px;
+.build-attempt.selected {
+    border-color: #79b5ad;
+}
+.build-attempt > summary > * {
+    margin-right: 10px;
+}
+.build-attempt > summary code,
+.build-attempt > summary time {
+    font-size: 0.81rem;
+    color: #506879;
+}
+.selected-label {
+    color: #0a6556;
+    background: #ddf3eb;
+    border-radius: 5px;
+    padding: 3px 7px;
+    font-size: 0.8rem;
 }
 .phase-table {
     margin-block: 10px 12px;
