@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { traceNodeId, rejectedNode } from "../src/utils/workflowTrace.ts";
+import {
+    traceDiagram,
+    traceNodeId,
+    rejectedNode,
+} from "../src/utils/workflowTrace.ts";
 import { indexBuildLog, logLevel, markMatches } from "../src/utils/buildLog.ts";
 
 function makeRun() {
@@ -124,4 +128,58 @@ test("预览与归档筛选限定在同一阶段，合并上下文仍能按原�
             0,
         );
     }
+});
+
+test("分支汇合按实际前序着色，未选择分支不连成成功路径", () => {
+    const steps = [
+        { id: "end", after: ["yes", "no"] },
+        { id: "gate", kind: "APPROVAL", after: [] },
+        { id: "yes", after: ["gate"], conditions: { gate: "TRUE" } },
+        { id: "no", after: ["gate"], conditions: { gate: "FALSE" } },
+    ];
+    const nodes = [
+        { id: "gate", state: "SUCCEEDED", outputs: { approved: true } },
+        { id: "yes", state: "SUCCEEDED", incoming: ["gate"] },
+        { id: "no", state: "SKIPPED" },
+        { id: "end", state: "RUNNING", incoming: ["yes"] },
+    ];
+    const draw = () => traceDiagram({ steps, nodes, state: "RUNNING" }, 900);
+    const diagram = draw();
+    const at = (id) => diagram.nodes.find((n) => n.id === id);
+    assert.ok(at("gate").x < at("yes").x && at("end").x > at("yes").x);
+    assert.equal(at("yes").x, at("no").x);
+    assert.notEqual(at("yes").y, at("no").y);
+    assert.equal(at("yes").branch, "通过");
+    assert.equal(at("no").branch, "拒绝");
+    assert.deepEqual(diagram.edges.map((edge) => edge.state).sort(), [
+        "passed",
+        "running",
+        "unused",
+        "unused",
+    ]);
+    nodes[3].state = "FAILED";
+    assert.equal(draw().edges.find((e) => e.from === "yes").state, "failed");
+    delete nodes[3].incoming;
+    assert.ok(
+        draw()
+            .edges.filter((e) => e.to === "end")
+            .every((e) => e.state === "unknown"),
+    );
+});
+
+test("跨列线绕开中间节点，历史审批拒绝不标成通过", () => {
+    const run = makeRun();
+    run.steps[0].after = [];
+    run.steps[1].after = ["app"];
+    run.steps[2].after = ["gate", "app"];
+    run.nodes[1].incoming = ["app"];
+    run.nodes[1].outputs.approved = false;
+    run.nodes[2].incoming = ["gate"];
+    const diagram = traceDiagram(run, 350);
+    assert.ok(diagram.extent > 350);
+    assert.match(
+        diagram.edges.find((e) => e.from === "app" && e.to === "publish").d,
+        / V .* H .* V /,
+    );
+    assert.equal(diagram.edges.find((e) => e.to === "gate").state, "rejected");
 });

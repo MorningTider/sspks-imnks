@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WorkflowRunFlow from "./WorkflowRunFlow.vue";
 import WorkflowRunBadge from "./WorkflowRunBadge.vue";
 import WorkflowConclusion from "./WorkflowConclusion.vue";
 import WorkflowEvents from "./WorkflowEvents.vue";
@@ -10,6 +11,8 @@ import { rejectedNode } from "../utils/workflowTrace";
 
 const props = defineProps<{
     run: WorkflowRun;
+    status: (index: number) => string;
+    active: string;
     title: (nodeId: string) => string;
     labels: Record<WorkflowRun["state"], string>;
     graph: boolean;
@@ -81,14 +84,14 @@ function locate(id: string) {
                         :aria-pressed="!graph"
                         @click="emit('view', false)"
                     >
-                        节点列表
+                        跟踪概览
                     </button>
                     <button
                         type="button"
                         :aria-pressed="graph"
                         @click="emit('view', true)"
                     >
-                        流程图
+                        完整流程图
                     </button>
                 </div>
             </div>
@@ -143,6 +146,14 @@ function locate(id: string) {
                 />
             </details>
         </div>
+        <WorkflowRunFlow
+            v-if="!graph"
+            :run="run"
+            :active="active"
+            :title="title"
+            :status="status"
+            @select="locate"
+        />
     </section>
 </template>
 <style scoped>

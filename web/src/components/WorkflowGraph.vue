@@ -7,6 +7,7 @@ import {
     ref,
     useId,
 } from "vue";
+import { workflowLevels } from "../utils/workflowTrace";
 import ContextActionMenu, { type ContextAction } from "./ContextActionMenu.vue";
 import { detectsGit, resourceModes } from "../utils/workflowResources";
 import type {
@@ -22,6 +23,7 @@ const props = defineProps<{
     editable: boolean;
     selectedLink?: Edge | null;
     traversedLinks?: string[];
+    runningNodes?: string[];
     returnLink?: Edge | null;
     accepting?: boolean;
     nested?: boolean;
@@ -221,22 +223,7 @@ onBeforeUnmount(() => {
 });
 
 const diagram = computed(() => {
-    const levels: WorkflowStep[][] = [];
-    const depth = new Map<string, number>();
-    const pending = [...props.steps];
-    while (pending.length) {
-        const ready = pending.findIndex((step) =>
-            step.after.every((id) => depth.has(id)),
-        );
-        const [step] = pending.splice(Math.max(ready, 0), 1);
-        const level =
-            ready === -1
-                ? levels.length
-                : Math.max(-1, ...step.after.map((id) => depth.get(id) ?? -1)) +
-                  1;
-        depth.set(step.id, level);
-        (levels[level] ??= []).push(step);
-    }
+    const levels = workflowLevels(props.steps);
     const offsets: number[] = [];
     let currentX = 26;
     for (let index = 0; index < levels.length; index++) {
@@ -1135,6 +1122,9 @@ function canvasKey(event: KeyboardEvent) {
                                 class="edge"
                                 :class="{
                                     selected: line.key === selectedEdge?.key,
+                                    flowing:
+                                        runningNodes?.includes(line.to) &&
+                                        traversedLinks?.includes(line.key),
                                     traversed: traversedLinks?.includes(
                                         line.key,
                                     ),
@@ -1650,6 +1640,20 @@ function canvasKey(event: KeyboardEvent) {
 }
 .edge.traversed {
     stroke-width: 3.5px;
+}
+.diagram .edge.traversed.flowing {
+    stroke: #176ed0;
+    stroke-dasharray: 9 5;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .edge.flowing {
+        animation: flow-line 0.85s linear infinite;
+    }
+    @keyframes flow-line {
+        to {
+            stroke-dashoffset: -14;
+        }
+    }
 }
 .edge.bypassed:not(.selected) {
     opacity: 0.38;

@@ -707,6 +707,13 @@ const loopReturnLink = computed(() => {
     const { entry, exit } = loopBounds(loopCall.value?.steps ?? []);
     return entry && exit ? { from: exit.id, to: entry.id } : null;
 });
+const runningNodeIds = computed(() =>
+    selectedRun.value?.state === "RUNNING"
+        ? selectedRun.value.nodes
+              .filter((node) => node.state === "RUNNING")
+              .map((node) => node.id)
+        : [],
+);
 const traversedLinks = computed(() =>
     selectedRun.value?.nodes.flatMap((node) =>
         (node.incoming ?? []).map((id) => id + "/" + node.id),
@@ -2945,6 +2952,8 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
             :key="selectedRun.id"
             :run="selectedRun"
             :title="runNodeTitle"
+            :status="stepStatus"
+            :active="selectedId"
             :labels="labels"
             :follow="autoFollow"
             :graph="tracingGraph"
@@ -2999,6 +3008,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     :active="selectedId"
                     :selected-link="selectedLink"
                     :traversed-links="traversedLinks"
+                    :running-nodes="runningNodeIds"
                     :trigger="{
                         selected: triggerSelected && !entryId,
                         detail: triggerDetails,
