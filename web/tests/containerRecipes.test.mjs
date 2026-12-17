@@ -106,3 +106,116 @@ test("缓存选择只添加一条可逆指令", () => {
     );
     assert.equal(withCache(withCache(command, true), false), command);
 });
+
+import { chooseRecipe } from "../src/utils/recipeSelection.ts";
+import { nativeServiceScript } from "../src/utils/nativeServiceScript.ts";
+import { spawnSync } from "node:child_process";
+
+const native = {
+    ...docker,
+    target: "",
+    nativeLaunch: {
+        directory: "opt/app",
+        program: "bin/web",
+        arguments: ["serve", "--data-dir=@data", "--port=8080"],
+        environment: ["PORT"],
+    },
+};
+
+test("原生服务的生成命令锁定清单，数据目录和启动工作目录与载荷一致", () => {
+    const items = containerCandidates([native], true);
+    const { item } = chooseRecipe(items, [], false);
+    assert.equal(item.artifactPath, "sspks-native");
+    assert.match(
+        item.command,
+        /sspks-native\.py Containerfile a{64} opt\/app bin\/web$/,
+    );
+    assert.equal(
+        item.launch,
+        'env PORT=8080 ./bin/web serve --data-dir="$SPK_DATA_DIR" --port=8080',
+    );
+    const script = nativeServiceScript(
+        item.launch,
+        "data",
+        "",
+        180,
+        item.artifactPath,
+    );
+    assert.match(script, /cd "\$SYNOPKG_PKGDEST\/sspks-native"/);
+    assert.match(script, /export SPK_DATA_DIR="\$SYNOPKG_PKGVAR"/);
+    assert.equal(spawnSync("sh", ["-n"], { input: script }).status, 0);
+});
+
+test("拒绝将任意仓库参数和路径插入启停脚本", () => {
+    for (const bad of [
+        { directory: "../app" },
+        { program: "bin/server; id" },
+        { arguments: ["--password=test"] },
+        { environment: ["PATH"] },
+        { arguments: ["$(echo secret)"] },
+    ]) {
+        const items = containerCandidates(
+            [{ ...native, nativeLaunch: { ...native.nativeLaunch, ...bad } }],
+            false,
+        );
+        assert.equal(
+            items.some((item) => item.launch),
+            false,
+        );
+    }
+});
+
+test("自动选型遇到冲突、不完整扫描和受限 Compose 时不会拆解服务或覆盖草稿", () => {
+    const list = containerCandidates([native, app, db], true);
+    const { item } = chooseRecipe(list, [app.file], false);
+    assert.equal(item.manifest, true);
+    assert.equal(item.port, "8181");
+    assert.equal(
+        chooseRecipe(list, [app.file, "compose.yml"], false).item,
+        undefined,
+    );
+    assert.equal(chooseRecipe(list, [app.file], true).item, undefined);
+    assert.equal(
+        chooseRecipe(
+            containerCandidates([native, app], false),
+            [app.file],
+            false,
+        ).item,
+        undefined,
+    );
+    const source = { template: "npm", executor: "npm", workDirectory: "." };
+    assert.equal(chooseRecipe([source], [], false).item, source);
+    assert.equal(
+        chooseRecipe([source, { ...source, template: "pnpm" }], [], false).item,
+        undefined,
+    );
+    assert.equal(
+        chooseRecipe([source, { ...source, workDirectory: "web" }], [], false)
+            .item,
+        undefined,
+    );
+    assert.equal(
+        chooseRecipe([{ ...source, incomplete: true }], [], false).item,
+        undefined,
+    );
+});
+
+test("预载外部镜像需要固定摘要，并单独选择，挂载转换显式生效", () => {
+    const fixed = {
+        ...db,
+        image: "postgres@sha256:" + "b".repeat(64),
+        dataMounts: ["./db"],
+    };
+    const list = containerCandidates([fixed], true);
+    assert.equal(list.length, 2);
+    const preload = list.find((item) => item.optional);
+    assert.equal(preload.executor, "buildkit-shell");
+    assert.match(preload.command, / --map-data --preload$/);
+    const { item } = chooseRecipe(list, [db.file], false);
+    assert.equal(item.executor, "shell");
+    assert.match(item.command, / --map-data$/);
+    assert.equal(
+        containerCandidates([db], true).some((item) => item.optional),
+        false,
+    );
+});

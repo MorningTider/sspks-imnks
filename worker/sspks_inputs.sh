@@ -49,6 +49,9 @@ prepare_step_inputs() {
             maven|python|compose) ;;
             custom)
                 test -f "${SPK_WORKER_STAGE_COMMAND:?Missing stage command}"
+                if grep -Fq '/sspks-native.py' "$SPK_WORKER_STAGE_COMMAND"; then
+                    template_options+=(--mount "type=bind,src=$script_dir/sspks_native.py,dst=/sspks-native.py,readonly")
+                fi
                 if grep -Fq '/sspks-compose.py' "$SPK_WORKER_STAGE_COMMAND"; then
                     template_options+=(--mount "type=bind,src=$script_dir/sspks_compose.py,dst=/sspks-compose.py,readonly"
                                        --env "SPK_PROJECT_SCOPE=${SPK_PROJECT_SCOPE:-}")

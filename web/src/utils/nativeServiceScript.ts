@@ -13,6 +13,7 @@ export function nativeServiceScript(
     dataDirectory: string,
     readinessCommand = "",
     readinessTimeout = 180,
+    workDirectory: "." | "sspks-native" = ".",
 ): string {
     if (!command.trim() || command.length > 2048 || /[\r\n\0]/.test(command)) {
         throw new Error("请输入一行在前台运行的启动命令。");
@@ -27,6 +28,10 @@ export function nativeServiceScript(
             "持久化子目录须使用相对路径，例如 data 或 app/config。",
         );
     }
+    const workingPath =
+        workDirectory === "sspks-native"
+            ? '"$SYNOPKG_PKGDEST/sspks-native"'
+            : '"$SYNOPKG_PKGDEST"';
     const startCommand = foregroundCommand(command);
     const probe = readinessCommand.trim();
     if (
@@ -48,7 +53,7 @@ export function nativeServiceScript(
         : "";
     const checkExisting = probe
         ? `if running; then
-            cd "$SYNOPKG_PKGDEST" || exit 1
+            cd ${workingPath} || exit 1
             wait_for_readiness || report_start_failure
             exit 0
         fi`
@@ -104,7 +109,7 @@ case "\${1:-}" in
         ${checkExisting}
         umask 077
         mkdir -p "$SPK_DATA_DIR" || exit 1
-        cd "$SYNOPKG_PKGDEST" || exit 1
+        cd ${workingPath} || exit 1
         nohup /bin/sh -c ${startCommand} >> "$SYNOPKG_PKGVAR/service.log" 2>&1 </dev/null &
         pid=$!
         ${recordStamp}

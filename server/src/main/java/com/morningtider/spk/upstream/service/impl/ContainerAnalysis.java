@@ -1,6 +1,7 @@
 package com.morningtider.spk.upstream.service.impl;
 
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.Container;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.NativeLaunch;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -30,6 +31,7 @@ final class ContainerAnalysis {
     private static final Pattern PORT = Pattern.compile("(?:(?:[0-9]+[.]){3}[0-9]+:)?(?:(\\d{1,5}):)?(\\d{1,5})(?:/(tcp|udp))?");
     private static final Set<String> BUILD_KEYS = Set.of("context",
         "dockerfile",
+        "args",
         "target");
     private static final Set<String> SERVICE_KEYS = Set.of("image",
         "build",
@@ -68,7 +70,7 @@ final class ContainerAnalysis {
             .toList()) {
             String source = manifests.get(file);
             if (source == null ||
-                source.length() > 65536 ||
+                source.getBytes(StandardCharsets.UTF_8).length > 65536 ||
                 source.contains("\uFFFD")) {
                 unknowns.add(file + " 未读取，请检查文件编码、大小或扫描上限。");
                 continue;
@@ -79,6 +81,7 @@ final class ContainerAnalysis {
                 continue;
             }
             try {
+                source = ComposeInputs.defaults(source);
                 LoaderOptions options = new LoaderOptions();
                 options.setAllowDuplicateKeys(false);
                 options.setMaxAliasesForCollections(0);
@@ -129,6 +132,7 @@ final class ContainerAnalysis {
     }
 
     private Container docker(String file, String hash, String source) {
+        NativeEntrypoint launch = new NativeEntrypoint();
         String image = "";
         String entry = "";
         String cmd = "";
@@ -140,6 +144,7 @@ final class ContainerAnalysis {
             .toList()) {
             Matcher from = FROM.matcher(line);
             if (from.matches()) {
+                launch = new NativeEntrypoint();
                 image = image(from.group(1));
                 if ("scratch".equalsIgnoreCase(image) && from.group(2) != null) exports.add(from.group(2));
                 ports.clear();
@@ -151,7 +156,9 @@ final class ContainerAnalysis {
             }
             String[] pair = line.split("\\s+", 2);
             if (pair.length != 2) continue;
-            switch (pair[0].toUpperCase(Locale.ROOT)) {
+            String instruction = pair[0].toUpperCase(Locale.ROOT);
+            launch.instruction(instruction, pair[1]);
+            switch (instruction) {
                 case "EXPOSE" -> Arrays.stream(pair[1].split("\\s+")).forEach(this::port);
                 case "VOLUME" -> Arrays.stream(pair[1].split("[\\[\\]\",\\s]+")).forEach(this::volume);
                 case "ENV" -> {
@@ -166,7 +173,13 @@ final class ContainerAnalysis {
             }
         }
         if (image.isEmpty()) checks.add("未识别固定的最终基础镜像，请核对 FROM");
-        if (exports.size() != 1 && !"scratch".equalsIgnoreCase(image)) checks.add("请指定导出阶段或提取应用目录，避免打包整个镜像文件系统");
+        NativeLaunch plan =
+            source.contains("<<") || source.contains("`")
+                ? null
+                : launch.derive(image, volumes, ports);
+        if (plan == null &&
+            exports.size() != 1 &&
+            !"scratch".equalsIgnoreCase(image)) checks.add("请指定导出阶段或提取应用目录，避免打包整个镜像文件系统");
         return new Container(file,
             hash,
             "",
@@ -179,7 +192,10 @@ final class ContainerAnalysis {
             limited(volumes),
             limited(variables),
             List.of(),
-            limited(checks));
+            limited(checks),
+            List.of(),
+            List.of(),
+            plan);
     }
 
     private Container service(String file,
@@ -191,10 +207,14 @@ final class ContainerAnalysis {
         String context = "";
         String dockerfile = "";
         String target = "";
+        List<String> arguments = List.of();
+        Set<String> mounts = new LinkedHashSet<>();
         if (service.containsKey("build")) {
             Object build = service.get("build");
             if (build instanceof Map<?, ?> details) {
-                if (!BUILD_KEYS.containsAll(details.keySet())) checks.add("含构建参数或扩展字段，请单独配置构建");
+                if (!BUILD_KEYS.containsAll(details.keySet())) checks.add("含未支持的构建字段，请单独配置构建");
+                if (details.containsKey("args")) arguments =
+                    ComposeInputs.arguments(details.get("args"), checks);
                 context = details.containsKey("context")
                     ? path(details.get("context"))
                     : ".";
@@ -220,20 +240,26 @@ final class ContainerAnalysis {
         items(service.get("expose")).forEach(this::port);
         for (Object item : items(service.get("volumes"))) {
             if (item instanceof Map<?, ?> mount) {
-                if (!"volume".equals(mount.get("type"))) checks.add("挂载需转换为命名卷");
+                if ("bind".equals(mount.get("type")) &&
+                    mount.get("source") instanceof String path &&
+                    ComposeInputs.dataPath(path) &&
+                    Set.of("type", "source", "target", "read_only").containsAll(mount.keySet())) mounts.add(path);
+                else if (!"volume".equals(mount.get("type"))) checks.add("挂载需转换为命名卷");
                 volume(String.valueOf(mount.get("target")));
             } else {
                 String[] parts = String.valueOf(item).split(":");
                 if (parts.length > 1 &&
+                    ComposeInputs.dataPath(parts[0]) &&
+                    (parts.length == 2 ||
+                        (parts.length == 3 &&
+                            Set.of("ro", "rw").contains(parts[2])))) mounts.add(parts[0]);
+                else if (parts.length > 1 &&
                     !parts[0].matches("[a-zA-Z0-9_][a-zA-Z0-9_.-]*")) checks.add("挂载需转换为命名卷");
                 volume(parts.length > 1 ? parts[1] : parts[0]);
             }
         }
         items(service.get("environment")).forEach(this::variable);
-        if (variables
-                .stream()
-                .anyMatch(key ->
-                    key.matches("(?i).*(?:PASSWORD|PASSWD|TOKEN|SECRET|API_KEY|PRIVATE_KEY).*"))) {
+        if (variables.stream().anyMatch(ComposeInputs::sensitive)) {
             checks.add("检测到敏感变量名，请从分发清单移除凭证并改为安装时配置");
         }
         if ((service.get("environment") instanceof Map<?, ?> env &&
@@ -265,7 +291,10 @@ final class ContainerAnalysis {
             limited(volumes),
             limited(variables),
             dependencies,
-            limited(checks));
+            limited(checks),
+            arguments,
+            limited(mounts),
+            null);
     }
 
     private static String image(Object value) {

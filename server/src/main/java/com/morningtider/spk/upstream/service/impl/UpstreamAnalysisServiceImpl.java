@@ -199,6 +199,10 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
                 containerBuildFiles,
                 composeFiles,
                 unknowns);
+        boolean incompleteScan =
+            !unknowns.isEmpty() ||
+            files.nestedScanTruncated() ||
+            buildLocations.size() > MAX_BUILD_LOCATIONS;
         if (!composeFiles.isEmpty() && !containersAllowed) unknowns.add("当前项目要求原生运行，Compose 只提供分析线索。");
         if (composeFiles.isEmpty() &&
             buildLocations.stream().noneMatch(l -> !l.templates().isEmpty())) {
@@ -217,7 +221,7 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             buildLocations
                 .stream()
                 .anyMatch(location -> location.templates().size() > 1)) {
-            unknowns.add("发现多个构建入口，请指定工作目录和执行器，避免误选子项目。");
+            unknowns.add("发现多个构建入口，请核对建议采用的工作目录和执行器。");
         }
         if (templates.contains("pip")) unknowns.add("仅有依赖清单，需要配置应用入口和产物路径，并提供离线依赖。");
         if (templates.contains("buildkit")) unknowns.add("请确认 Dockerfile 的导出阶段和输出目录，并选择已授权的隔离 BuildKit 环境。");
@@ -242,7 +246,8 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             mavenDependencies(files.manifests().get("pom.xml")),
             pythonDependencies(files.manifests().get("requirements.txt"),
                 files.manifests().get("pyproject.toml")),
-            unknowns);
+            unknowns,
+            incompleteScan);
     }
 
     List<UpstreamAnalysisDto.BuildLocation> buildLocations(HttpsGitVersionLookup.BuildFiles files) {

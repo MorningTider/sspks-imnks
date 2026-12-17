@@ -1,0 +1,130 @@
+package com.morningtider.spk.upstream.service.impl;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.NativeLaunch;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/** 解析最终阶段的显式前台入口，不执行命令或将任意参数、环境值写入报告。 */
+final class NativeEntrypoint {
+
+    private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final Pattern FILE = Pattern.compile("[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*");
+    private static final Set<String> FLAGS = Set.of("serve",
+        "server",
+        "--foreground",
+        "--no-daemon");
+    private String directory = ".";
+    private String entry;
+    private String command;
+    private boolean unsupported;
+    private final List<String> environment = new ArrayList<>();
+
+    void instruction(String name, String value) {
+        switch (name) {
+            case "WORKDIR" -> {
+                if (value.equals("/")) directory = ".";
+                else if (value.startsWith("/") && safe(value.substring(1))) directory = value.substring(1);
+                else unsupported = true;
+            }
+            case "ENTRYPOINT" -> entry = value;
+            case "CMD" -> command = value;
+            case "ENV" -> environment.add(value);
+            case "FROM" -> unsupported = true;
+            case "VOLUME" -> {
+                if (!value.matches("/[a-zA-Z0-9_./-]+|\\[\\s*\"/[a-zA-Z0-9_./-]+\"\\s*]")) unsupported = true;
+            }
+            case
+                "SHELL",
+                "ONBUILD",
+                "HEALTHCHECK",
+                "STOPSIGNAL" -> unsupported = true;
+            default -> {
+            }
+        }
+    }
+
+    NativeLaunch derive(String image, Set<String> volumes, Set<String> ports) {
+        if (unsupported ||
+            image.isEmpty() ||
+            volumes.size() > 1 ||
+            (directory.equals(".") && !"scratch".equalsIgnoreCase(image))) return null;
+        List<String> words = new ArrayList<>();
+        if (!append(entry, words) || !append(command, words) || words.isEmpty()) return null;
+        String program = words.removeFirst();
+        String prefix = directory.equals(".") ? "/" : "/" + directory + "/";
+        if (program.startsWith(prefix)) program = program.substring(prefix.length());
+        else if (program.startsWith("./")) program = program.substring(2);
+        else return null;
+        if (!safe(program) ||
+            program.matches("(?i).*\\.(?:sh|js|py|jar|rb|pl|php|exe)")) return null;
+        String volume = volumes.isEmpty() ? "" : volumes.iterator().next();
+        if (!volume.isEmpty() && !safe(volume.substring(1))) return null;
+        List<String> env = new ArrayList<>();
+        for (String assignment : environment) {
+            if (assignment.startsWith("PORT=") &&
+                ports.contains(assignment.substring(5)) &&
+                assignment.matches("PORT=[0-9]{1,5}")) env.add("PORT");
+            else if (!volume.isEmpty() && assignment.equals("DATA_DIR=" + volume)) env.add("DATA_DIR");
+            else return null;
+        }
+        if (env.contains("PORT") && ports.size() != 1) return null;
+        List<String> args = new ArrayList<>();
+        for (int i = 0; i < words.size(); i++) {
+            String token = words.get(i);
+            if (FLAGS.contains(token)) {
+                args.add(token);
+                continue;
+            }
+            String[] pair = token.split("=", 2);
+            String key = pair[0];
+            String value =
+                pair.length == 2
+                    ? pair[1]
+                    : ++i < words.size()
+                      ? words.get(i)
+                      : "";
+            if (key.equals("--port") &&
+                value.matches("[0-9]{1,5}") &&
+                ports.contains(value)) {
+                args.add(key + (pair.length == 2 ? "=" : " ") + value);
+            } else if ((key.equals("--data-dir") || key.equals("--data")) &&
+                !volume.isEmpty() &&
+                value.equals(volume)) {
+                args.add(key + (pair.length == 2 ? "=" : " ") + "@data");
+            } else return null;
+        }
+        if (!volume.isEmpty() &&
+            !env.contains("DATA_DIR") &&
+            args.stream().noneMatch(s -> s.endsWith("@data"))) return null;
+        return new NativeLaunch(directory,
+            program,
+            List.copyOf(args),
+            List.copyOf(env));
+    }
+
+    private static boolean safe(String value) {
+        return value.length() <= 180 && FILE.matcher(value).matches();
+    }
+
+    private static boolean append(String text, List<String> words) {
+        if (text == null) return true;
+        if (text.length() > 2048 || !text.startsWith("[")) return false;
+        try {
+            JsonNode list = JSON.readTree(text);
+            if (!list.isArray() || list.size() > 16 || list.isEmpty()) return false;
+            for (JsonNode word : list) {
+                if (!word.isTextual()) return false;
+                words.add(word.textValue());
+            }
+            return true;
+        } catch (JsonProcessingException invalid) {
+            return false;
+        }
+    }
+}

@@ -27,7 +27,7 @@ mvn -f "$source_dir/server/pom.xml" package
 jars=("$source_dir"/server/target/spk-platform-*.jar)
 [[ ${#jars[@]} == 1 && -s "${jars[0]}" ]]
 cp "${jars[0]}" "$release_dir/platform.jar"
-worker_files=(build-worker.py sspks_core.py sspks_package.py sspks_compose.py sspks_dependencies.py sspks_steps.py sspks_transport.py sspks_sources.py sspks_workspace.py sspks_images.py sspks_inputs.sh sspks_containers.sh sspks_outputs.sh build-spk.sh build-application.sh package-spk.py)
+worker_files=(build-worker.py sspks_core.py sspks_package.py sspks_compose.py sspks_native.py sspks_dependencies.py sspks_steps.py sspks_transport.py sspks_sources.py sspks_workspace.py sspks_images.py sspks_inputs.sh sspks_containers.sh sspks_outputs.sh build-spk.sh build-application.sh package-spk.py)
 worker_assets=(default-package-icon-64.png default-package-icon-256.png)
 deployment_files=(
     upgrade-systemd.sh

@@ -6338,7 +6338,8 @@ class DsmPublishingFlowTest {
             List.of(),
             List.of(),
             List.of(),
-            List.of());
+            List.of(),
+            false);
         long dayStart = Instant.now()
             .truncatedTo(ChronoUnit.DAYS)
             .toEpochMilli();

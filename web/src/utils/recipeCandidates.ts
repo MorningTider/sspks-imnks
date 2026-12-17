@@ -10,6 +10,11 @@ export interface RecipeCandidate {
     artifactPath: string;
     hint: string;
     compose?: boolean;
+    manifest?: boolean;
+    optional?: boolean;
+    convert?: boolean;
+    launch?: string;
+    incomplete?: boolean;
     port?: string;
 }
 interface RepositoryLayout {
@@ -23,6 +28,8 @@ interface RepositoryLayout {
         checks?: string[];
     }[];
     containerBuildFiles: string[];
+    composeFiles?: string[];
+    analysisTruncated?: boolean;
     containerAllowed?: boolean;
     containers?: ContainerInsight[];
     unknowns: string[];
@@ -84,6 +91,8 @@ export function candidates(layout: RepositoryLayout): RecipeCandidate[] {
                         executor,
                         workDirectory,
                         artifactPath,
+                        incomplete:
+                            Boolean(checks?.length) || template === "pip",
                         hint: [
                             hint,
                             ...(checks ?? []),
@@ -124,5 +133,7 @@ export async function analyzeCandidate(id: string, commit: string) {
         items: candidates(layout),
         notes: layout.unknowns,
         containers: layout.containers ?? [],
+        composeFiles: layout.composeFiles ?? [],
+        truncated: layout.analysisTruncated === true,
     };
 }

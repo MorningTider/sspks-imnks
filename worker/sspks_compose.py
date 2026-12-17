@@ -1,12 +1,12 @@
 """Compose preparation runs in the isolated client. The host only verifies archives."""
 
+import argparse
 import hashlib
 import io
 import json
 import os
 import re
 import subprocess
-import sys
 import tarfile
 import tempfile
 from pathlib import Path
@@ -110,7 +110,7 @@ def local_path(text):
     return path
 
 
-def build_bundle(file, digest, publish=None):
+def build_bundle(file, digest, publish=None, *, map_data=False, preload=False):
     """Inside the client only. No Docker socket or container startup is required."""
     manifest = local_path(file)
     if (manifest.is_symlink() or not manifest.is_file() or manifest.stat().st_size > 65536
@@ -125,13 +125,26 @@ def build_bundle(file, digest, publish=None):
         spec = {"services": {"app": service}}
     else:
         spec = compose_config(file)
-    package_services(spec)
+    package_services(spec, map_data=map_data, preload=preload)
+
+
+SENSITIVE = re.compile(r"PASS|TOKEN|SECRET|KEY|CREDENTIAL|AUTH|PROXY|BUILDKIT|SSH|COOKIE", re.I)
+DEFAULT = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]{0,63}):?-([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})\}")
+PINNED_IMAGE = re.compile(r"[a-z0-9][a-zA-Z0-9_./:-]{0,220}@sha256:[a-f0-9]{64}")
+
+
+def compose_defaults(text):
+    resolved = DEFAULT.sub(lambda match: match[0] if SENSITIVE.search(match[1]) else match[2], text)
+    if "$" in resolved:
+        raise ValueError("Compose requires explicit public defaults, without host variables or credentials")
+    return resolved
 
 
 def compose_config(file):
-    config = subprocess.run(["docker", "compose", "--env-file", "/dev/null", "-p", "spk", "-f", file, "config",
+    source = compose_defaults(Path(file).read_text(encoding="utf-8"))
+    config = subprocess.run(["docker", "compose", "--env-file", "/dev/null", "-p", "spk", "-f", "-", "config",
                              "--no-interpolate", "--no-env-resolution", "--no-path-resolution", "--format", "json"],
-                            capture_output=True, timeout=30)
+                            input=source.encode(), capture_output=True, timeout=30)
     if config.returncode or len(config.stdout) > 262144:
         raise ValueError("Compose configuration validation failed. Check CLI version, service references and paths.")
     spec = json.loads(config.stdout)
@@ -143,55 +156,134 @@ def compose_config(file):
     return spec
 
 
-def package_services(spec):
-    bundle = Path(BUNDLE)
-    if bundle.is_symlink() or bundle.exists():
-        raise ValueError("Reserved Compose output path already exists")
+def build_arguments(values):
+    if isinstance(values, list):
+        pairs = [value.partition("=")[::2] for value in values if isinstance(value, str)]
+        if len(pairs) != len(values) or len(dict(pairs)) != len(pairs):
+            raise ValueError("Expected unique, explicit Compose build arguments")
+        values = dict(pairs)
+    if not isinstance(values, dict) or len(values) > 32:
+        raise ValueError("Expected up to 32 Compose build arguments")
+    args = []
+    for key, value in values.items():
+        if isinstance(value, bool):
+            value = str(value).lower()
+        if (not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", key) or SENSITIVE.search(key)
+                or not isinstance(value, (str, int)) or not re.fullmatch(r"[a-zA-Z0-9_./+:-]{1,256}", str(value))):
+            raise ValueError("Use explicit, simple public build arguments. Secrets and inherited values are not supported.")
+        args.extend(["--build-arg", f"{key}={value}"])
+    return args
+
+
+def map_volume(spec, mount, mapped):
+    """Convert only empty project-relative data directories, never arbitrary host paths."""
+    source = mount.get("source", "")
+    if (mount.get("type") != "bind" or len(source) > 180
+            or not re.fullmatch(r"\./[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*", source)
+            or set(mount) - {"source", "target", "type", "read_only", "bind"}
+            or mount.get("bind") not in (None, {}, {"create_host_path": True})):
+        raise ValueError("Only simple relative data directory mounts can become named volumes")
+    path = Path(source)
+    if path.resolve() != Path.cwd() / path or path.is_symlink() or (
+            path.exists() and (not path.is_dir() or any(path.iterdir()))):
+        raise ValueError("Cannot replace a linked or populated bind mount with an empty named volume")
+    key = "sspks_data_" + hashlib.sha256(source.encode()).hexdigest()[:16]
+    volumes = spec.setdefault("volumes", {})
+    if key in volumes and mapped.get(key) != source:
+        raise ValueError("Generated volume name conflicts with a declared volume")
+    mapped[key] = source
+    volumes[key] = {}
+    mount.pop("bind", None)
+    mount.update(type="volume", source=key)
+
+
+def prepare_services(spec, map_data, preload):
     services = spec["services"]
     if not 1 <= len(services) <= 16:
         raise ValueError("Expected 1 to 16 Compose services")
+    if set(spec) - {"services", "networks", "volumes", "version"} or any(spec.get("volumes", {}).values()):
+        raise ValueError("External Compose resources and volume drivers require an explicit runtime manifest")
+    builds = []
+    mapped = {}
+    for name, service in services.items():
+        if any(field in service for field in ("privileged", "network_mode", "devices", "volumes_from", "cap_add", "env_file", "secrets", "configs")):
+            raise ValueError("Unsupported Compose host access or external resources")
+        if service.get("platform", "linux/amd64") != "linux/amd64":
+            raise ValueError("This build requires linux/amd64 services")
+        for mount in service.get("volumes", []):
+            if not isinstance(mount, dict):
+                raise ValueError("Expected a normalized Compose volume")
+            if mount.get("type") != "volume":
+                if not map_data:
+                    raise ValueError("Confirm conversion of empty data paths to named volumes first")
+                map_volume(spec, mount, mapped)
+        env = service.get("environment") or {}
+        if any(SENSITIVE.search(key.split("=", 1)[0]) or (
+                env[key] is None if isinstance(env, dict) else "=" not in key) for key in env):
+            raise ValueError("Remove inherited or sensitive environment variables from the distributed manifest")
+        if "build" not in service:
+            image = service.get("image")
+            if not image:
+                raise ValueError("Compose service needs an image or build")
+            if not preload:
+                continue
+            if not PINNED_IMAGE.fullmatch(image):
+                raise ValueError("Pin every external image by SHA-256 before embedding external services")
+            builds.append((name, [], "-", f"FROM {image}\n".encode()))
+            continue
+        build = service.pop("build")
+        if isinstance(build, str):
+            build = {"context": build}
+        if set(build) - {"context", "target", "dockerfile", "args"}:
+            raise ValueError("Unsupported Compose build options")
+        context = local_path(build.get("context", "."))
+        dockerfile = local_path(str(context / build.get("dockerfile", "Dockerfile")))
+        if not context.is_dir() or not dockerfile.is_file():
+            raise ValueError("Invalid build context or Dockerfile")
+        args = ["--file", str(dockerfile), *build_arguments(build.get("args", {}))]
+        if build.get("target"):
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}", build["target"]):
+                raise ValueError("Invalid Compose target")
+            args.extend(["--target", build["target"]])
+        builds.append((name, args, "./" + str(context), None))
+    return builds
+
+
+def package_services(spec, *, map_data=False, preload=False):
+    bundle = Path(BUNDLE)
+    if bundle.is_symlink() or bundle.exists():
+        raise ValueError("Reserved Compose output path already exists")
+    builds = prepare_services(spec, map_data, preload)
+    services = spec["services"]
     images = []
     with tempfile.TemporaryDirectory(dir="/output") as directory:
-        for name, service in services.items():
-            if any(field in service for field in ("privileged", "network_mode", "devices", "volumes_from", "cap_add", "env_file", "secrets", "configs")):
-                raise ValueError("Unsupported Compose host access or external resources")
-            if any(not isinstance(mount,dict) or mount.get("type") != "volume" for mount in service.get("volumes",[])):
-                raise ValueError("Automatic packaging accepts named volumes only")
-            if any(re.search(r"PASSWORD|PASSWD|TOKEN|SECRET|API_KEY|PRIVATE_KEY", key, re.I)
-                   for key in service.get("environment") or {}):
-                raise ValueError("Remove secrets from the distributed Compose manifest")
-            if "build" not in service:
-                if not service.get("image"):
-                    raise ValueError("Compose service needs an image or build")
-                continue
-            build = service.pop("build")
-            if isinstance(build, str):
-                build = {"context": build}
-            if set(build) - {"context", "target", "dockerfile"}:
-                raise ValueError("Unsupported Compose build options")
-            context = local_path(build.get("context", "."))
-            dockerfile = local_path(str(context / build.get("dockerfile", "Dockerfile")))
-            if not context.is_dir() or not dockerfile.is_file():
-                raise ValueError("Invalid build context or Dockerfile")
+        for name, options, context, source in builds:
             tag = image_tag(os.environ["SPK_PROJECT_SCOPE"], name, os.environ["SPK_SOURCE_COMMIT"])
             path = Path(directory) / f"{len(images)}.tar"
-            args = ["--platform", "linux/amd64", "--file", str(dockerfile), "--tag", tag,
-                    "--output", f"type=docker,dest={path}"]
-            if build.get("target"):
-                args.extend(["--target", build["target"]])
-            # The Bash function provides the same opt-in layer cache as native exports.
-            subprocess.run(["/bin/bash", "-ec", 'docker buildx build "$@"', "build", *args, "./" + str(context)], check=True)
-            service.update(image=tag, pull_policy="never")
+            args = ["--platform", "linux/amd64", *options, "--tag", tag, "--output", f"type=docker,dest={path}"]
+            # Use the same exported Bash cache wrapper as native builds.
+            print(f"Preparing Compose service {name} ({len(images) + 1}/{len(builds)})", flush=True)
+            status = subprocess.run(["/bin/bash", "-ec", 'docker buildx build "$@"', "build", *args, context],
+                                    input=source)
+            if status.returncode:
+                raise ValueError(f"Compose service {name} failed to build (exit {status.returncode})")
+            services[name].update(image=tag, pull_policy="never")
             images.append((tag, path))
         bundle.mkdir()
         if images:
             merge_images(images, bundle / "image.tar.gz")
         (bundle / "compose.yaml").write_text(json.dumps(spec) + "\n")
-        print(f"Compose ready: {len(services)} services, {len(images)} locally built images.")
+        print(f"Compose ready: {len(services)} services, {len(images)} bundled images.")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("file")
+    parser.add_argument("digest")
+    parser.add_argument("publish", nargs="?")
+    parser.add_argument("--map-data", action="store_true")
+    parser.add_argument("--preload", action="store_true")
     try:
-        build_bundle(*sys.argv[1:])
+        build_bundle(**vars(parser.parse_args()))
     except ValueError as error:
         raise SystemExit(str(error)) from None

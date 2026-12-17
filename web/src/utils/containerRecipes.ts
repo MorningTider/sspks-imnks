@@ -12,6 +12,14 @@ export interface ContainerInsight {
     volumes: string[];
     dependencies: string[];
     checks: string[];
+    buildArguments?: string[];
+    dataMounts?: string[];
+    nativeLaunch?: {
+        directory: string;
+        program: string;
+        arguments: string[];
+        environment: string[];
+    } | null;
 }
 export const layerCache = "# sspks-cache=project\n";
 export function withCache(command: string, enabled: boolean) {
@@ -19,6 +27,60 @@ export function withCache(command: string, enabled: boolean) {
         ? command.slice(layerCache.length)
         : command;
     return enabled ? layerCache + body : body;
+}
+
+export function isNativeExport(step?: {
+    executor: string;
+    artifactPath: string;
+    command?: string | null;
+}) {
+    return (
+        step?.executor === "buildkit-shell" &&
+        step.artifactPath === "sspks-native" &&
+        Boolean(step.command?.includes("/sspks-native.py "))
+    );
+}
+
+// Never interpolate arbitrary upstream text into either shell script.
+function nativeCandidate(item: ContainerInsight, port: string) {
+    const plan = item.nativeLaunch;
+    const safe = (value: string) =>
+        value.length <= 180 &&
+        /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:\/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*$/.test(
+            value,
+        );
+    if (
+        !plan ||
+        (plan.directory !== "." && !safe(plan.directory)) ||
+        !safe(plan.program)
+    )
+        return;
+    const args: string[] = [];
+    for (const arg of plan.arguments) {
+        if (/^--data(?:-dir)?[= ]@data$/.test(arg))
+            args.push(arg.replace("@data", '"$SPK_DATA_DIR"'));
+        else if (
+            /^(?:serve|server|--foreground|--no-daemon|--port[= ][0-9]{1,5})$/.test(
+                arg,
+            )
+        )
+            args.push(arg);
+        else return;
+    }
+    for (const key of plan.environment) {
+        if (key !== "DATA_DIR" && !(key === "PORT" && port)) return;
+    }
+    const env = plan.environment.map((key) =>
+        key === "PORT" ? "PORT=" + port : 'DATA_DIR="$SPK_DATA_DIR"',
+    );
+    return {
+        launch: [
+            ...(env.length ? ["env", ...env] : []),
+            "./" + plan.program,
+            ...args,
+        ].join(" "),
+        paths: plan.directory + " " + plan.program,
+    };
 }
 
 export function containerCandidates(
@@ -60,6 +122,30 @@ export function containerCandidates(
         ];
         const port = ports.length === 1 ? ports[0] : "";
         if (!isCompose && /^(?:Dockerfile|Containerfile)$/.test(name)) {
+            const native = nativeCandidate(first, port);
+            if (native) {
+                result.push({
+                    template: name + " · 原生服务",
+                    workDirectory,
+                    executor: "buildkit-shell" as const,
+                    command:
+                        layerCache +
+                        "python3 -I /sspks-native.py " +
+                        name +
+                        " " +
+                        first.digest +
+                        " " +
+                        native.paths,
+                    artifactPath: "sspks-native",
+                    launch: native.launch,
+                    port,
+                    compose: false,
+                    hint:
+                        "验证静态 x86_64 程序并生成启停脚本。启动命令 " +
+                        native.launch +
+                        "。动态链接或非 ELF 程序将停止构建。",
+                });
+            }
             const target = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(first.target)
                 ? " --target " + first.target
                 : "";
@@ -82,6 +168,7 @@ export function containerCandidates(
                 artifactPath: "dist",
                 port,
                 compose: false,
+                incomplete: !ready,
                 hint: ready
                     ? "导出 " +
                       (first.target || "最终 scratch 阶段") +
@@ -111,11 +198,34 @@ export function containerCandidates(
             " " +
             first.digest +
             (!isCompose && port ? " " + port + ":" + port : "");
+        const convert = group.some((item) => item.dataMounts?.length);
+        const inputs = command + (convert ? " --map-data" : "");
+        const external = group.filter((item) => !item.context);
+        if (
+            isCompose &&
+            external.length &&
+            external.every((item) => /@sha256:[a-f0-9]{64}$/.test(item.image))
+        ) {
+            result.push({
+                template: name + " · 全部镜像随包分发",
+                workDirectory,
+                executor: "buildkit-shell" as const,
+                command: layerCache + inputs + " --preload",
+                compose: true,
+                optional: true,
+                convert,
+                artifactPath: "sspks-bundle",
+                port,
+                hint: "由隔离 BuildKit 获取固定摘要的外部镜像，随本地镜像一起预载。需要构建端可访问镜像源并有再分发许可。",
+            });
+        }
         result.push({
             template: name + " · 容器运行",
             workDirectory,
             executor: count ? ("buildkit-shell" as const) : ("shell" as const),
-            command: (count ? layerCache : "") + command,
+            command: (count ? layerCache : "") + inputs,
+            convert,
+            manifest: isCompose,
             compose: true,
             artifactPath: "sspks-bundle",
             port,

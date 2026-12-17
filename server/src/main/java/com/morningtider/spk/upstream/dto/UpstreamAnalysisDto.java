@@ -18,7 +18,8 @@ public record UpstreamAnalysisDto(String commitSha,
     List<String> nodeDependencies,
     List<String> mavenDependencies,
     List<String> pythonDependencies,
-    List<String> unknowns) {
+    List<String> unknowns,
+    boolean analysisTruncated) {
     /**
      * 单个镜像定义或编排服务的构建和运行线索，环境变量仅含名称。
      */
@@ -34,7 +35,16 @@ public record UpstreamAnalysisDto(String commitSha,
         List<String> volumes,
         List<String> variables,
         List<String> dependencies,
-        List<String> checks) {}
+        List<String> checks,
+        List<String> buildArguments,
+        List<String> dataMounts,
+        NativeLaunch nativeLaunch) {}
+
+    /** 经过约束的原生运行参数。仅允许端口、数据目录标记和前台模式。 */
+    public record NativeLaunch(String directory,
+        String program,
+        List<String> arguments,
+        List<String> environment) {}
 
     /**
      * 同一工作目录中可以使用的构建模板。

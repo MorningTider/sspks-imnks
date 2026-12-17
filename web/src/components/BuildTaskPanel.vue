@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { chooseRecipe } from "../utils/recipeSelection";
 import ContainerInsights from "./ContainerInsights.vue";
 import {
+    isNativeExport,
     layerCache,
     withCache,
     suggestInfo,
@@ -388,8 +390,12 @@ const packageSource = computed(() =>
         (step) => step.stepKey === draft.value.packageStep,
     ),
 );
+const nativeExport = computed(() => isNativeExport(packageSource.value));
 const buildOnly = computed(
-    () => props.applicationOnly && packageSource.value?.executor !== "compose",
+    () =>
+        props.applicationOnly &&
+        packageSource.value?.executor !== "compose" &&
+        !nativeExport.value,
 );
 const busy = ref(false);
 const error = ref("");
@@ -406,6 +412,7 @@ function generateNativeServiceScript() {
             nativeDataDirectory.value,
             nativeReadinessCommand.value,
             nativeReadinessTimeout.value,
+            nativeExport.value ? "sspks-native" : ".",
         );
     } catch (failure) {
         error.value =
@@ -592,23 +599,50 @@ function linkCompose(
 }
 
 const detectionNotes = ref<string[]>([]);
-watch([selected, commit], () => {
+const recommended = ref<RecipeCandidate>();
+const selectionReason = ref("");
+let analysisVersion = 0;
+function resetAnalysis() {
+    analysisVersion++;
+    recommended.value = undefined;
+    selectionReason.value = "";
     detected.value = [];
     insights.value = [];
     detectionNotes.value = [];
-});
-function analyzeLayout() {
-    const id = selected.value,
-        sha = commit.value;
+}
+watch([selected, commit], resetAnalysis, { flush: "sync" });
+function analyzeLayout(step?: StepDraft) {
+    const id = selected.value;
     return run(async () => {
-        detected.value = [];
-        insights.value = [];
-        detectionNotes.value = [];
+        resetAnalysis();
+        const pending = analysisVersion;
+        if (!commit.value) {
+            const candidate = await latestBuildCandidate(id, true);
+            if (pending !== analysisVersion || selected.value !== id) return;
+            applyCandidate(candidate);
+        }
+        const sha = commit.value;
+        if (!sha)
+            throw new Error("未获得可分析的上游提交，请检查上游版本配置。");
+        const active = analysisVersion;
         const result = await analyzeCandidate(id, sha);
-        if (selected.value !== id || commit.value !== sha) return;
+        if (
+            active !== analysisVersion ||
+            selected.value !== id ||
+            commit.value !== sha
+        )
+            return;
         detected.value = result.items;
         insights.value = result.containers;
         detectionNotes.value = result.notes;
+        const choice = chooseRecipe(
+            detected.value,
+            result.composeFiles,
+            result.truncated,
+        );
+        recommended.value = choice.item;
+        selectionReason.value = choice.reason;
+        if (step && choice.item) await selectLayout(step, choice.item);
     });
 }
 async function selectLayout(step: StepDraft, item: RecipeCandidate) {
@@ -631,7 +665,11 @@ async function selectLayout(step: StepDraft, item: RecipeCandidate) {
         !(await confirmAdmin({
             title: "替换步骤配置",
             message: item.compose
-                ? "将替换当前步骤，绑定 Compose 归档和套件依赖。请确认端口映射、命名卷、清单内的明文配置和外部镜像可以随包分发。"
+                ? "将替换当前步骤，绑定 Compose 归档和套件依赖。请确认端口映射、命名卷、清单内的明文配置和外部镜像可以随包分发。" +
+                  (item.convert
+                      ? "相对目录将转成空命名卷，已有文件不会复制。非空目录会阻止构建。"
+                      : "") +
+                  (item.optional ? "将下载固定摘要的外部镜像并随包分发。" : "")
                 : "将替换执行器、命令、工作目录和产物路径。执行器变化时还会清空旧镜像和依赖绑定。",
             confirmLabel: "套用候选",
         }))
@@ -656,6 +694,22 @@ async function selectLayout(step: StepDraft, item: RecipeCandidate) {
             : "构建 " + item.template.replace(" · ", " ");
     selectPreset(step);
     if (item.compose) linkCompose(step, item, existing);
+    else if (item.launch && step.stepKey === draft.value.packageStep) {
+        nativeStartCommand.value = item.launch;
+        nativeDataDirectory.value = "data";
+        nativeReadinessCommand.value = "";
+        if (!draft.value.serviceScript.trim()) {
+            generateNativeServiceScript();
+            notice.value =
+                "已生成原生构建步骤、数据目录和启停脚本，请核对运行配置并保存修订。";
+        } else {
+            notice.value =
+                "已保留现有启停脚本。若入口有变化，可在运行配置中按新命令重新生成脚本。";
+        }
+    } else {
+        notice.value =
+            "已生成构建步骤。保留现有运行配置，请核对应用入口及依赖。";
+    }
     if (
         !buildOnly.value &&
         (item.compose || step.stepKey === draft.value.packageStep)
@@ -1902,7 +1956,7 @@ watch(
                             <details v-if="selectedProject?.repository">
                                 <summary>从固定提交生成步骤</summary>
                                 <p>
-                                    只分析文件和依赖清单，选择候选后写入当前草稿。
+                                    只读分析固定提交。自动生成只更新当前草稿，不会直接执行或发布。
                                 </p>
                                 <button
                                     type="button"
@@ -1917,10 +1971,20 @@ watch(
                                     v-if="commit"
                                     type="button"
                                     class="secondary"
-                                    @click="analyzeLayout"
+                                    @click="analyzeLayout()"
                                 >
                                     分析 {{ commit.slice(0, 8) }}
                                 </button>
+                                <button
+                                    type="button"
+                                    :disabled="busy"
+                                    @click="analyzeLayout(step)"
+                                >
+                                    自动选型并生成草稿
+                                </button>
+                                <p v-if="selectionReason" role="status">
+                                    {{ selectionReason }}
+                                </p>
                                 <ContainerInsights :items="insights" />
                                 <div
                                     v-for="item in detected"
@@ -1933,10 +1997,17 @@ watch(
                                         class="secondary"
                                         @click="selectLayout(step, item)"
                                     >
-                                        {{ item.workDirectory }} ·
+                                        {{
+                                            item === recommended
+                                                ? "推荐 · "
+                                                : ""
+                                        }}{{ item.workDirectory }} ·
                                         {{ item.template }}
                                     </button>
                                     <small>{{ item.hint }}</small>
+                                    <small v-if="item.convert"
+                                        >需要确认将空相对目录转换成命名卷。</small
+                                    >
                                 </div>
                                 <p
                                     v-for="note in detectionNotes"
@@ -2295,6 +2366,11 @@ watch(
                                 "
                             >
                                 <summary>按启动命令生成 DSM 启停脚本</summary>
+                                <small v-if="nativeExport"
+                                    >启动工作目录为套件内的
+                                    sspks-native，数据目录通过 SPK_DATA_DIR
+                                    提供。</small
+                                >
                                 <label>
                                     前台启动命令
                                     <input

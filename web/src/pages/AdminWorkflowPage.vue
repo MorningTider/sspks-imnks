@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isNativeExport } from "../utils/containerRecipes";
 import { useTargetProfile } from "../utils/targetProfile";
 import { confirmAdmin } from "../utils/adminConfirmation";
 import { formatDateTime, splitTimedLog } from "../utils/dateTime";
@@ -2379,7 +2380,12 @@ function useApprovedRecipe(revision: PipelineRevision) {
     notice.value = "构建修订已应用到节点，请保存流水线。";
     if (
         target.kind === "BUILD_APPLICATION" &&
-        revision.template === "compose" &&
+        (revision.template === "compose" ||
+            isNativeExport(
+                revision.stages.find(
+                    (stage) => stage.stepKey === revision.packageStep,
+                ),
+            )) &&
         revision.packageInfo
     ) {
         const packs = steps.filter(
@@ -2392,7 +2398,7 @@ function useApprovedRecipe(revision: PipelineRevision) {
             notice.value = "已绑定构建和生成 SPK 两个节点，请保存流水线。";
         } else {
             notice.value =
-                "构建修订已应用。请在生成 SPK 节点选择相同的 Compose 修订，现有打包配置保持不变。";
+                "构建修订已应用。请在生成 SPK 节点选择相同的修订，现有打包配置保持不变。";
         }
     }
 }

@@ -19,7 +19,8 @@ public record UpstreamAnalysisVo(String commitSha,
     List<String> nodeDependencies,
     List<String> mavenDependencies,
     List<String> pythonDependencies,
-    List<String> unknowns) {
+    List<String> unknowns,
+    boolean analysisTruncated) {
     /**
      * 映射固定提交的分析内容。
      *
@@ -63,13 +64,30 @@ public record UpstreamAnalysisVo(String commitSha,
                               item.volumes(),
                               item.variables(),
                               item.dependencies(),
-                              item.checks()))
+                              item.checks(),
+                              item.buildArguments() == null
+                                  ? List.of()
+                                  : item.buildArguments(),
+                              item.dataMounts() == null
+                                  ? List.of()
+                                  : item.dataMounts(),
+                              launch(item.nativeLaunch())))
                       .toList(),
             result.existingRecipe(),
             result.nodeDependencies(),
             result.mavenDependencies(),
             result.pythonDependencies(),
-            result.unknowns());
+            result.unknowns(),
+            result.analysisTruncated());
+    }
+
+    private static NativeLaunch launch(UpstreamAnalysisDto.NativeLaunch source) {
+        return source == null
+            ? null
+            : new NativeLaunch(source.directory(),
+                  source.program(),
+                  source.arguments(),
+                  source.environment());
     }
 
     /**
@@ -87,7 +105,16 @@ public record UpstreamAnalysisVo(String commitSha,
         List<String> volumes,
         List<String> variables,
         List<String> dependencies,
-        List<String> checks) {}
+        List<String> checks,
+        List<String> buildArguments,
+        List<String> dataMounts,
+        NativeLaunch nativeLaunch) {}
+
+    /** 经过约束的原生运行参数。仅允许端口、数据目录标记和前台模式。 */
+    public record NativeLaunch(String directory,
+        String program,
+        List<String> arguments,
+        List<String> environment) {}
 
     /**
      * 展示工作目录和可用的构建模板。
