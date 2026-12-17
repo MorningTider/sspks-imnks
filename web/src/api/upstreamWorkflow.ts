@@ -402,6 +402,7 @@ export interface WorkflowEntry {
 
 export interface WorkflowConfiguration {
     scheduled: boolean;
+    tagOnly?: boolean | null;
     intervalMinutes?: number | null;
     calendar?: WorkflowCalendar | null;
     entries?: WorkflowEntry[] | null;
@@ -674,6 +675,10 @@ export type WorkflowRunSummary = Omit<
 > & {
     completedAt?: number | null;
     trigger?: "CRON" | "MANUAL" | "WEBHOOK" | null;
+    triggerReason?: string | null;
+    commitSha?: string | null;
+    previousCommitSha?: string | null;
+    spkVersion?: string | null;
 };
 
 export function listWorkflowRunPage(

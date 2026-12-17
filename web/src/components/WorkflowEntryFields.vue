@@ -86,7 +86,7 @@ function changeCalendar(calendar?: WorkflowEntry["calendar"]) {
             <label v-if="!workspace"
                 >上游版本
                 <select v-model="entry.newVersionOnly" :disabled="disabled">
-                    <option :value="true">检测到新版本才运行</option>
+                    <option :value="true">按上游变化触发</option>
                     <option :value="false">每次到点都运行</option>
                 </select>
             </label>

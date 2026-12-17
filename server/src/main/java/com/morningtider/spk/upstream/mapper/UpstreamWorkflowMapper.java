@@ -11,6 +11,15 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface UpstreamWorkflowMapper extends BaseMapper<UpstreamWorkflowDo> {
+    /** 对已运行的标签忽略同名更新。 */
+    public boolean tagOnly(@Param("id") String id);
+
+    /** 启用按标签名去重的调度策略。 */
+    public void trackTags(@Param("id") String id);
+
+    /** 恢复按完整输入去重的调度策略。 */
+    public void trackContent(@Param("id") String id);
+
     /** 查询流水线创建人的账号。 */
     public String creator(@Param("projectId") String projectId);
 

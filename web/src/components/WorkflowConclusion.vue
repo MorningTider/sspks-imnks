@@ -4,7 +4,7 @@ import type { WorkflowRun } from "../api/upstreamWorkflow";
 defineProps<{ outcome: WorkflowRun["outcome"] }>();
 function nodeName(value: string) {
     return /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(value)
-        ? value.slice(0, 8)
+        ? "节点 " + value.slice(0, 8)
         : value;
 }
 function reason(value: string) {

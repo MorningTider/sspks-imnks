@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import WorkflowScheduleHistory from "../components/WorkflowScheduleHistory.vue";
+import WorkflowRunSource from "../components/WorkflowRunSource.vue";
 import WorkflowConclusion from "../components/WorkflowConclusion.vue";
 import BuildEnvironmentStatus from "../components/BuildEnvironmentStatus.vue";
 import { onMounted, onUnmounted, ref } from "vue";
@@ -227,11 +228,12 @@ onUnmounted(() => clearInterval(timer));
                             <th scope="row">
                                 {{ projectName }}
                                 <small
-                                    >{{ run.ref || "—" }} ·
+                                    >{{ run.ref || "—" }} · 运行 运行
                                     <code :title="run.id">{{
                                         run.id.slice(0, 8)
                                     }}</code></small
                                 >
+                                <WorkflowRunSource :run="run" />
                             </th>
                             <td>
                                 {{ run.entryName || "默认入口"

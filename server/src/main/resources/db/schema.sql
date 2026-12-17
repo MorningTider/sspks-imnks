@@ -141,6 +141,11 @@ CREATE TABLE IF NOT EXISTS upstream_workflow_schedules (
 CREATE INDEX IF NOT EXISTS idx_upstream_workflow_schedules_due
     ON upstream_workflow_schedules(next_check_at);
 
+-- 仅登记主动选择只跟踪标签名的流水线，旧配置继续检测同名标签内容变化。
+CREATE TABLE IF NOT EXISTS upstream_workflow_tag_only (
+    project_id TEXT PRIMARY KEY REFERENCES upstream_workflows(project_id) ON DELETE CASCADE
+);
+
 -- 每条流水线可有多个触发入口。
 CREATE TABLE IF NOT EXISTS upstream_workflow_entries (
     project_id TEXT NOT NULL REFERENCES upstream_workflows(project_id) ON DELETE CASCADE,
@@ -842,6 +847,8 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('upstream_workflows', 'scheduled', '是否由该项目的定时检测触发'),
     ('upstream_workflows', 'revision', '流程修订标识'),
     ('upstream_workflows', 'steps_json', '有序的步骤类型及参数'),
+    ('upstream_workflow_tag_only', '', '仅在出现新标签时触发流水线的项目。'),
+    ('upstream_workflow_tag_only', 'project_id', '选择仅跟踪标签名的项目'),
     ('upstream_workflow_creators', '', '流水线创建人及默认人工审批账号。'),
     ('upstream_workflow_creators', 'project_id', '所属流水线项目'),
     ('upstream_workflow_creators', 'username', '创建人账号'),

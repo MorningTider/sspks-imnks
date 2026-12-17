@@ -1,11 +1,13 @@
 package com.morningtider.spk.upstream.service.impl;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
 import com.morningtider.spk.upstream.component.WorkflowRunReport;
 import com.morningtider.spk.upstream.component.WorkflowStagedFiles;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.MonitoredRun;
@@ -129,10 +131,42 @@ class WorkflowQueries {
             (offset, limit) -> runs.assigned(actor, keyword, offset, limit));
     }
 
+    private record PreviousSource(String revision,
+        UpstreamCandidateDto candidate) {}
+
+    /** 比较同一入口最近保留的运行快照，避免被中间的定时空检查覆盖。 */
+    private String triggerReason(UpstreamWorkflowRunDo run,
+        SourceSnapshot source,
+        PreviousSource previous) {
+        if (source.entry() == null || !"CRON".equals(source.entry().trigger())) return null;
+        UpstreamCandidateDto current = source.candidate();
+        if (UpstreamCandidateDto.WORKSPACE.equals(current.source())) return "周期运行";
+        if (previous == null) return "首次记录";
+        UpstreamCandidateDto prior = previous.candidate();
+        if (!Objects.equals(current.source(), prior.source())) return "版本来源变化";
+        if (!Objects.equals(current.ref(), prior.ref())) return "BRANCH".equals(current.source())
+            ? "分支变化"
+            : "发现新版本";
+        if (!Objects.equals(current.commitSha(), prior.commitSha())) return "BRANCH".equals(current.source())
+            ? "分支有新提交"
+            : "同版本源码变化";
+        if (!Objects.equals(current.assets(), prior.assets())) return "同版本附件变化";
+        if (!Objects.equals(run.getRevision(), previous.revision())) return "流水线修订变化";
+        return "与上次输入相同";
+    }
+
     private RunSummary summary(UpstreamWorkflowRunDo run) {
         SourceSnapshot snapshot = flowSnapshots.source(run);
         EntrySnapshot entry = snapshot.entry();
         RunTiming timing = report.timing(run);
+        PreviousSource previous =
+            run.getPreviousSource() == null
+                ? null
+                : flowSnapshots.read(run.getPreviousSource(),
+                      new TypeReference<PreviousSource>() {});
+        String commit = UpstreamCandidateDto.WORKSPACE.equals(snapshot.candidate().source())
+            ? null
+            : snapshot.candidate().commitSha();
         return new RunSummary(run.getId(),
             run.getRevision(),
             snapshot.candidate().ref(),
@@ -144,6 +178,12 @@ class WorkflowQueries {
             timing.completedAt(),
             entry == null ? null : entry.name(),
             entry == null ? null : entry.trigger(),
+            triggerReason(run, snapshot, previous),
+            commit,
+            previous == null || commit == null
+                ? null
+                : previous.candidate().commitSha(),
+            run.getSpkVersion(),
             timing,
             report.outcome(run));
     }

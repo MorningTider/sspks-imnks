@@ -19,6 +19,17 @@
             #{run.projectId}, #{run.revision}, #{commit}
         ON CONFLICT(project_id, workflow_revision, commit_sha, package_id, base) DO NOTHING
     </insert>
+    <select id="existingTagRun" resultType="string">
+        SELECT r.id FROM upstream_workflow_runs r
+        WHERE r.project_id = #{projectId} AND r.state IN ('QUEUED','RUNNING','WAITING','SUCCEEDED')
+          AND json_extract(r.candidate_json, '$.parentRunId') IS NULL
+          AND json_extract(r.candidate_json, '$.entry.id') IS #{entryId}
+          AND json_extract(r.candidate_json, '$.repository') IS #{repository}
+          AND json_extract(r.candidate_json, '$.candidate.source') IN ('TAG','LATEST_TAG','RELEASE')
+          AND json_extract(r.candidate_json, '$.candidate.ref') = #{ref}
+          AND NOT EXISTS (SELECT 1 FROM upstream_workflow_cancellations c WHERE c.run_id = r.id)
+        ORDER BY r.created_at DESC LIMIT 1
+    </select>
     <select id="recent" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo">
         SELECT * FROM upstream_workflow_runs WHERE project_id = #{projectId}
             AND json_extract(candidate_json, '$.parentRunId') IS NULL
@@ -76,11 +87,26 @@
                 AND json_extract(step.value, '$.kind') IN ('APPROVAL','PUBLISH','PACKAGE_SPK','BUILD_SPK','IMPORT_SPK','BUILD_APPLICATION'))))
         AS outcome_json
     </sql>
+    <!-- 只对当前页查找同一入口的上次实际运行，历史记录也能直接对比。 -->
+    <sql id="sourceComparison">
+        (SELECT version FROM spk_artifacts WHERE id = r.artifact_id) AS spk_version,
+        CASE WHEN json_extract(r.candidate_json, '$.entry.trigger') = 'CRON' THEN
+            (SELECT json_object('revision', prev.revision, 'candidate', json_extract(prev.candidate_json, '$.candidate'))
+             FROM upstream_workflow_runs prev
+             WHERE prev.project_id = r.project_id AND prev.created_at &lt;= r.created_at
+               AND (prev.created_at &lt; r.created_at OR prev.rowid &lt; r.rowid)
+               AND json_extract(prev.candidate_json, '$.parentRunId') IS NULL
+               AND json_extract(prev.candidate_json, '$.candidate') IS NOT NULL
+               AND json_extract(prev.candidate_json, '$.repository') IS json_extract(r.candidate_json, '$.repository')
+               AND json_extract(prev.candidate_json, '$.entry.id') IS json_extract(r.candidate_json, '$.entry.id')
+             ORDER BY prev.created_at DESC, prev.rowid DESC LIMIT 1)
+        END AS previous_source
+    </sql>
     <select id="history" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo">
         SELECT r.id, project_id, revision, candidate_json, state, next_step, artifact_id,
             build_id, message, created_at, available_at, started_at, t.completed_at, active_since,
             active_ms, approval_since, approval_ms, c.requested_at AS cancel_requested_at, c.completed_at AS cancelled_at,
-            <include refid="outcome"/>
+            <include refid="sourceComparison"/>, <include refid="outcome"/>
         FROM upstream_workflow_runs r LEFT JOIN upstream_workflow_run_timing t ON t.run_id = r.id
         LEFT JOIN upstream_workflow_cancellations c ON c.run_id = r.id
         <include refid="historyFilter"/>
@@ -155,7 +181,7 @@
                r.artifact_id, r.build_id, r.message, r.created_at, r.available_at,
                t.started_at, t.completed_at, t.active_since, t.active_ms, t.approval_since, t.approval_ms,
                c.requested_at AS cancel_requested_at, c.completed_at AS cancelled_at,
-            <include refid="outcome"/>
+            <include refid="sourceComparison"/>, <include refid="outcome"/>
         FROM upstream_workflow_runs r JOIN upstream_projects p ON p.id = r.project_id
         LEFT JOIN upstream_workflow_run_timing t ON t.run_id = r.id
         LEFT JOIN upstream_workflow_cancellations c ON c.run_id = r.id

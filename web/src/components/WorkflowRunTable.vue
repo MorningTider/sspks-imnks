@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WorkflowRunSource from "../components/WorkflowRunSource.vue";
 import WorkflowConclusion from "../components/WorkflowConclusion.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { elapsedBetween, formatElapsedTime } from "../utils/dateTime";
@@ -46,10 +47,12 @@ function wallTime(run: WorkflowRunSummary) {
                             {{ run.ref || "—" }}</small
                         >
                         <small
-                            ><code :title="run.id">{{
+                            >运行
+                            <code :title="run.id">{{
                                 run.id.slice(0, 8)
                             }}</code></small
                         >
+                        <WorkflowRunSource :run="run" />
                     </th>
                     <td class="run-time">
                         <PlatformDateTime :value="run.timing?.startedAt" />

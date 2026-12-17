@@ -138,7 +138,8 @@ class WorkflowDefinitions {
                 flowSnapshots.readSteps(workflow.getStepsJson()),
                 interval,
                 calendarView(calendars.selectById(projectId)),
-                entries.list(projectId).stream().map(this::entryView).toList());
+                entries.list(projectId).stream().map(this::entryView).toList(),
+                workflows.tagOnly(projectId));
         }
         if (UpstreamCandidateDto.WORKSPACE.equals(project.source())) {
             return new UpstreamWorkflowDto(false, null, List.of(), interval);
@@ -377,7 +378,8 @@ class WorkflowDefinitions {
                     steps,
                     interval,
                     saveCalendar(projectId, draft.calendar(), enabling),
-                    saveEntries(projectId, draft.entries(), steps));
+                    saveEntries(projectId, draft.entries(), steps),
+                    saveTagPolicy(projectId, draft.tagOnly()));
             }
         }
         UpstreamWorkflowDo workflow = new UpstreamWorkflowDo();
@@ -396,7 +398,15 @@ class WorkflowDefinitions {
             steps,
             interval,
             saveCalendar(projectId, draft.calendar(), enabling),
-            saveEntries(projectId, draft.entries(), steps));
+            saveEntries(projectId, draft.entries(), steps),
+            saveTagPolicy(projectId, draft.tagOnly()));
+    }
+
+    private boolean saveTagPolicy(String projectId, Boolean tagOnly) {
+        if (tagOnly == null) return workflows.tagOnly(projectId);
+        if (tagOnly) workflows.trackTags(projectId);
+        else workflows.trackContent(projectId);
+        return tagOnly;
     }
 
     private List<UpstreamWorkflowEntryDto> saveEntries(String projectId,

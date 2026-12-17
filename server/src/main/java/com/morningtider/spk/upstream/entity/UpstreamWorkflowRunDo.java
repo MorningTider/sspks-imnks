@@ -31,6 +31,12 @@ public class UpstreamWorkflowRunDo {
     private String outcomeJson;
 
     @TableField(exist = false)
+    private String previousSource;
+
+    @TableField(exist = false)
+    private String spkVersion;
+
+    @TableField(exist = false)
     private String projectName;
 
     @TableField(exist = false)

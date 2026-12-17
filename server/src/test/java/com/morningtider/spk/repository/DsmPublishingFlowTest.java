@@ -8648,6 +8648,10 @@ class DsmPublishingFlowTest {
         run.setRevision(UUID.randomUUID().toString());
         assertEquals("5.3.1-2",
             packageVersions.reserveTag(run, first, recipe, "5.3.1"));
+        assertEquals("5.3.1-3",
+            packageVersions.reserveTag(run, "b".repeat(40), recipe, "5.3.1"));
+        assertEquals("5.3.1-3",
+            packageVersions.reserveTag(run, "b".repeat(40), recipe, "5.3.1"));
         assertEquals("5.3.2-1",
             packageVersions.reserveTag(run, first, recipe, "5.3.2"));
         assertEquals("1.0-22",
@@ -8671,6 +8675,97 @@ class DsmPublishingFlowTest {
     @Test
     void automaticSetupRollsBackWhenFallbackIsInvalid() throws Exception {
         exerciseAutomaticSetup(false, true);
+    }
+
+    @Test
+    @Transactional
+    void retaggedReleaseHonorsPolicyAndShowsBothCommits() throws Exception {
+        String project = upstreamProjectService
+            .save(null,
+                objectMapper.readValue("""
+                    {"name":"Release policy","repository":"https://github.com/example/retag","source":"RELEASE"}
+                    """,
+                    UpstreamProjectDto.class))
+            .id();
+        String graph = """
+        {"scheduled":true, "tagOnly":%s,
+         "calendar":{"frequency":"HOURLY","minute":0,"zone":"Asia/Shanghai"},
+         "steps":[{"id":"step","kind":"SCRIPT","after":[],
+           "script":{"image":"sha256:%s","workDirectory":".","command":"true"}}]}
+        """;
+        String image = "a".repeat(64);
+        UpstreamWorkflowDto normal = objectMapper.readValue(graph.formatted(false, image),
+            UpstreamWorkflowDto.class);
+        UpstreamWorkflowDto tags = objectMapper.readValue(graph.formatted(true, image),
+            UpstreamWorkflowDto.class);
+        String revision = workflowService
+            .save(project, normal, "admin")
+            .revision();
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder).build();
+        String url = "https://api.github.com/repos/example/retag";
+        List<String> commits = List.of("a", "b", "b", "b", "c", "d");
+        for (String sha : commits) {
+            String tag = sha.equals("d") ? "v3.3.7" : "v3.3.6";
+            upstream
+                .expect(requestTo(url + "/releases/latest"))
+                .andRespond(withSuccess("{\"tag_name\":\"" + tag + "\"}",
+                        MediaType.APPLICATION_JSON));
+            upstream
+                .expect(requestTo(url + "/git/ref/tags/" + tag))
+                .andRespond(withSuccess("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                            sha.repeat(40) +
+                            "\"}}",
+                        MediaType.APPLICATION_JSON));
+        }
+        Object client = ReflectionTestUtils.getField(github, "client");
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        try {
+            for (int index = 0; index < commits.size(); index++) {
+                if (index == 1 || index == 4) {
+                    assertEquals(revision,
+                        workflowService.save(project, tags, "admin").revision());
+                    assertTrue(workflowService.configuration(project).tagOnly());
+                }
+                if (index == 2) {
+                    assertEquals(revision,
+                        workflowService
+                            .save(project, normal, "admin")
+                            .revision());
+                    assertFalse(workflowService.configuration(project).tagOnly());
+                }
+                workflowService.dispatchCalendarSchedules(workflowService
+                        .configuration(project)
+                        .calendar()
+                        .nextCheckAt());
+                assertEquals(List.of(1, 1, 2, 2, 2, 3).get(index),
+                    workflowService.recent(project).size());
+                if (index == 0) {
+                    jdbcTemplate.update("UPDATE upstream_workflow_runs SET state='SUCCEEDED' WHERE project_id=?",
+                        project);
+                }
+            }
+            assertEquals(2,
+                workflowService
+                    .scheduleHistory(project,
+                        "",
+                        "仅跟踪新标签",
+                        "SKIPPED",
+                        1,
+                        10)
+                    .total());
+            List<UpstreamWorkflowDto.RunSummary> rows = workflowService
+                .history(project, "", "", "CRON", "", 1, 10)
+                .items();
+            assertEquals("发现新版本", rows.getFirst().triggerReason());
+            assertEquals("同版本源码变化", rows.get(1).triggerReason());
+            assertEquals("a".repeat(40), rows.get(1).previousCommitSha());
+            assertEquals("b".repeat(40), rows.get(1).commitSha());
+            assertEquals("首次记录", rows.getLast().triggerReason());
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", client);
+        }
     }
 
     @Test
@@ -9106,6 +9201,19 @@ class DsmPublishingFlowTest {
                 packageStore
                     .find(matrixNode(project, "pack").artifactId(), false)
                     .getState());
+            assertEquals(pack.packageVersion(),
+                workflowService
+                    .history(project, "", "", "CRON", "", 1, 10)
+                    .items()
+                    .getFirst()
+                    .spkVersion());
+            mvc.perform(get("/api/admin/workflow-runs")
+                    .session(session)
+                    .param("projectId", project)
+                    .param("state", "ALL"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].run.spkVersion").value("2.3.4-1"))
+                .andExpect(jsonPath("$.data.items[0].run.commitSha").value(commit));
             workflowService.dispatchCalendarSchedules(workflowService.configuration(project).calendar().nextCheckAt());
             assertEquals(1, workflowService.recent(project).size());
             assertEquals(1,

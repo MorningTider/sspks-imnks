@@ -32,7 +32,7 @@ SQLite 默认启用 WAL，连接池上限为 4，可用 `SPK_DB_POOL_SIZE` 调�
 
 在源码根目录用 JDK 21 执行 `mvn -f server/pom.xml package`，在 `web` 目录执行 `npm ci` 和 `npm run build`。回到根目录执行 `bash deploy/stage-macos.sh NEW_DIRECTORY`，提供一个尚不存在的目录。交付目录包含同批次的服务、前端、Worker、升级脚本和 SHA256SUMS。通过受信任的通道核对清单摘要。工作区有未提交改动时，revision 仅标识基线。
 
-将完整目录传到目标 Mac 的同一文件系统，在交付目录内执行 `CHECK_ONLY=1 bash upgrade-macos.sh .`。确认预检通过后执行 `bash upgrade-macos.sh .`。脚本使用现有的 LaunchDaemon、虚拟环境及配置，仅对服务启停使用 sudo。默认安装位置为 `~/Library/Application Support/SSPKS Platform`，默认回环端口 18090。非默认实例使用 `SSPKS_HOME` 和 `SSPKS_PORT`。首次安装和已安装实例升级要分开处理。
+将完整目录传到目标 Mac 的同一文件系统，默认安装可用原安装账号双击解压目录内的 `Upgrade.command`。它会核对文件并调用同一升级脚本。需要先单独预检时，在交付目录内执行 `CHECK_ONLY=1 bash upgrade-macos.sh .`。确认预检通过后执行 `bash upgrade-macos.sh .`。脚本使用现有的 LaunchDaemon、虚拟环境及配置，仅对服务启停使用 sudo。默认安装位置为 `~/Library/Application Support/SSPKS Platform`，默认回环端口 18090。非默认实例使用 `SSPKS_HOME` 和 `SSPKS_PORT`。首次安装和已安装实例升级要分开处理。
 
 切换前和停服期间复查活动任务。脚本移动旧版 runtime 与 web 并保留路径，启动后核对健康状态、首页和主脚本。检查失败会尝试恢复同批旧程序。数据库、配置、制品留在原目录。成功后在系统设置核对 Worker 心跳和能力，在运行监控核对队列与告警。恢复到较早程序前，核对旧版本是否识别当前发布保护和数据库结构。
 

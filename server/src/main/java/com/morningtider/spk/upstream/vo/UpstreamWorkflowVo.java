@@ -28,7 +28,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
     List<Node> steps,
     Integer intervalMinutes,
     UpstreamWorkflowCalendarDto calendar,
-    List<UpstreamWorkflowEntryDto> entries) {
+    List<UpstreamWorkflowEntryDto> entries,
+    Boolean tagOnly) {
     /**
      * 表示一个可配置的流程节点。
      */
@@ -64,7 +65,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
             stepViews(workflow.steps()),
             workflow.intervalMinutes(),
             workflow.calendar(),
-            workflow.entries());
+            workflow.entries(),
+            workflow.tagOnly());
     }
 
     /**
@@ -103,7 +105,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
                       .toList(),
             intervalMinutes,
             calendar,
-            entries);
+            entries,
+            tagOnly);
     }
 
     private static List<Node> stepViews(List<UpstreamWorkflowDto.Step> steps) {

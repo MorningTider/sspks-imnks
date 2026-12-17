@@ -52,7 +52,9 @@ class WorkflowQueueing {
         return enqueueRun(workflow, checked, executionId, entry, trigger).run();
     }
 
-    record EnqueuedRun(UpstreamWorkflowRunDo run, boolean created) {}
+    record EnqueuedRun(UpstreamWorkflowRunDo run,
+        boolean created,
+        boolean tagSkipped) {}
 
     EnqueuedRun enqueueRun(UpstreamWorkflowDo workflow,
         UpstreamCheckDto checked,
@@ -69,6 +71,20 @@ class WorkflowQueueing {
         String trigger,
         Map<String, JsonNode> parameters) {
         UpstreamCandidateDto candidate = checked.candidate();
+        // 只有按变更触发的调度可跳过同名标签。显式执行、分支和每次到点运行不受影响。
+        if (executionId == null &&
+            "CRON".equals(trigger) &&
+            candidate.ref() != null &&
+            List.of("RELEASE", "TAG", "LATEST_TAG").contains(candidate.source()) &&
+            workflows.tagOnly(workflow.getProjectId())) {
+            String previous = runs.existingTagRun(workflow.getProjectId(),
+                entry == null ? null : entry.id(),
+                checked.repository(),
+                candidate.ref());
+            if (previous != null) return new EnqueuedRun(runs.selectById(previous),
+                false,
+                true);
+        }
         UpstreamCandidateDto pinned = new UpstreamCandidateDto(candidate.source(),
             candidate.ref(),
             candidate.commitSha(),
@@ -121,7 +137,7 @@ class WorkflowQueueing {
         run.setCreatedAt(now);
         run.setAvailableAt(now);
         int inserted = runs.enqueue(run);
-        return new EnqueuedRun(runs.selectById(id), inserted == 1);
+        return new EnqueuedRun(runs.selectById(id), inserted == 1, false);
     }
 
     UpstreamCheckDto workspaceCheck(long time) {

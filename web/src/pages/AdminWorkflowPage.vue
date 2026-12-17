@@ -1028,6 +1028,7 @@ function defaultValue(kind: WorkflowKind) {
 }
 
 function useConfiguration(value: WorkflowConfiguration) {
+    value.tagOnly ??= false;
     configuration.value = value;
     stored.value = JSON.stringify(value);
     if (
@@ -3174,6 +3175,34 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                             <BuildAutomationPanel :project-id="projectId" />
                         </details>
                     </template>
+                    <label
+                        v-if="
+                            !selectedRun &&
+                            taggedSource &&
+                            (selectedEntry
+                                ? selectedEntry.mode === 'CRON' &&
+                                  selectedEntry.newVersionOnly
+                                : configuration.scheduled)
+                        "
+                    >
+                        版本检测策略（整条流水线）
+                        <select
+                            v-model="configuration.tagOnly"
+                            :disabled="busy"
+                        >
+                            <option :value="false">
+                                新标签或同标签的源码、附件变化
+                            </option>
+                            <option :value="true">仅新标签</option>
+                        </select>
+                        <small
+                            >{{
+                                configuration.tagOnly
+                                    ? "同一入口已成功或正在构建的标签会跳过后续修复。需要时可手动构建。"
+                                    : "同名标签更新时重新构建。组包时建议启用 SPK 修订号递增。"
+                            }}
+                        </small>
+                    </label>
                 </template>
                 <template v-else-if="selectedRun && selectedStep">
                     <h3>

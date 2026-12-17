@@ -27,6 +27,12 @@ public interface UpstreamWorkflowRunMapper
         @Param("base") String base,
         @Param("floor") long floor);
 
+    /** 查询同一入口同一仓库中已成功或正在执行的标签，排除已取消和失败的记录。 */
+    String existingTagRun(@Param("projectId") String projectId,
+        @Param("entryId") String entryId,
+        @Param("repository") String repository,
+        @Param("ref") String ref);
+
     /** 查询流水线的最近顶层运行。 */
     List<UpstreamWorkflowRunDo> recent(@Param("projectId") String projectId);
 

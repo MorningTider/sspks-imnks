@@ -16,7 +16,23 @@ public record UpstreamWorkflowDto(boolean scheduled,
     List<Step> steps,
     Integer intervalMinutes,
     UpstreamWorkflowCalendarDto calendar,
-    List<UpstreamWorkflowEntryDto> entries) {
+    List<UpstreamWorkflowEntryDto> entries,
+    Boolean tagOnly) {
+    public UpstreamWorkflowDto(boolean scheduled,
+        String revision,
+        List<Step> steps,
+        Integer intervalMinutes,
+        UpstreamWorkflowCalendarDto calendar,
+        List<UpstreamWorkflowEntryDto> entries) {
+        this(scheduled,
+            revision,
+            steps,
+            intervalMinutes,
+            calendar,
+            entries,
+            null);
+    }
+
     public UpstreamWorkflowDto(boolean scheduled,
         String revision,
         List<Step> steps,
@@ -564,6 +580,10 @@ public record UpstreamWorkflowDto(boolean scheduled,
         Long completedAt,
         String entryName,
         String trigger,
+        String triggerReason,
+        String commitSha,
+        String previousCommitSha,
+        String spkVersion,
         RunTiming timing,
         RunOutcome outcome) {}
 

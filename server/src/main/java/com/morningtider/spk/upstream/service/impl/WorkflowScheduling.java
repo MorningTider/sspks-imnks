@@ -298,11 +298,13 @@ class WorkflowScheduling {
             UpstreamScheduleDo interval = intervals.selectById(projectId);
             if (interval != null) period = Integer.toString(interval.getIntervalMinutes());
         }
+        // 默认策略保留升级前的检查标识，已有补查不会因升级而失效。
+        String config = flowSnapshots.write(List.of(workflow.getRevision(),
+                project,
+                period,
+                rule == null ? "" : rule.getRuleJson()));
         return flowSnapshots.runId(projectId,
-            flowSnapshots.write(List.of(workflow.getRevision(),
-                    project,
-                    period,
-                    rule == null ? "" : rule.getRuleJson())));
+            workflows.tagOnly(projectId) ? "tag-only:" + config : config);
     }
 
     private void checkSchedule(CheckPlan plan) {
@@ -439,8 +441,13 @@ class WorkflowScheduling {
             entry,
             "CRON");
         boolean started = queued.created();
-        String detail = started ? "已加入运行队列。" : "该版本已存在运行记录。";
+        String detail = started
+            ? "已加入运行队列。"
+            : queued.tagSkipped()
+              ? "仅跟踪新标签。该标签已有运行中或成功的记录，跳过本次构建。"
+              : "该版本已存在运行记录。";
         if (!started &&
+            !queued.tagSkipped() &&
             execution == null &&
             "FAILED".equals(queued.run().getState())) {
             String reason = retryFailedSchedule(queued.run(), check);
