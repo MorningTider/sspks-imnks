@@ -1,197 +1,222 @@
 <script setup lang="ts">
-import WorkflowConclusion from "../components/WorkflowConclusion.vue";
+import WorkflowRunBadge from "./WorkflowRunBadge.vue";
+import WorkflowConclusion from "./WorkflowConclusion.vue";
+import WorkflowEvents from "./WorkflowEvents.vue";
 import { computed, ref } from "vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
-import {
-    elapsedBetween,
-    formatElapsedTime,
-    splitTimedLog,
-} from "../utils/dateTime";
+import { elapsedBetween, formatElapsedTime } from "../utils/dateTime";
 import type { WorkflowRun } from "../api/upstreamWorkflow";
+import { rejectedNode } from "../utils/workflowTrace";
 
 const props = defineProps<{
     run: WorkflowRun;
     title: (nodeId: string) => string;
+    labels: Record<WorkflowRun["state"], string>;
+    graph: boolean;
+    follow: boolean;
 }>();
-const emit = defineEmits<{ select: [nodeId: string] }>();
-const keyword = ref("");
-const nodeFilter = ref("");
-const sort = ref("newest");
+const emit = defineEmits<{
+    select: [nodeId: string];
+    view: [graph: boolean];
+    follow: [];
+}>();
+const events = ref<HTMLDetailsElement>();
+const viewedEvents = ref(false);
+function openEvents() {
+    viewedEvents.value = true;
+}
 const wallTime = computed(() =>
     elapsedBetween(props.run.timing?.startedAt, props.run.timing?.completedAt),
 );
-const states = {
-    QUEUED: "排队中",
-    RUNNING: "运行中",
-    WAITING: "等待中",
-    FAILED: "失败",
-    CANCELLING: "取消中",
-    CANCELLED: "已取消",
-    SUCCEEDED: "完成",
-};
-const logs = computed(() =>
-    props.run.nodes
-        .flatMap((node) =>
-            node.log.map((line, index) => ({
-                ...splitTimedLog(line),
-                node: node.id,
-                key: node.id + "/" + index,
-            })),
-        )
-        .sort(
-            (left, right) =>
-                (Date.parse(right.at ?? "") || 0) -
-                (Date.parse(left.at ?? "") || 0),
-        ),
-);
-const filtered = computed(() => {
-    const matching = logs.value.filter(
-        (line) =>
-            (!nodeFilter.value || line.node === nodeFilter.value) &&
-            (line.message + " " + props.title(line.node))
-                .toLowerCase()
-                .includes(keyword.value.toLowerCase()),
-    );
-    return sort.value === "oldest" ? matching.reverse() : matching;
+const outcome = computed(() => {
+    const result = props.run.outcome;
+    if (!result) return;
+    return { ...result, node: props.title(result.node) };
 });
+const rejected = computed(() =>
+    props.run.nodes.some((node) => rejectedNode(props.run, node)),
+);
 const counts = computed(() => {
     const count = (state: string) =>
-        props.run.nodes.filter((node) => node.state === state).length;
+        props.run.nodes.filter((n) => n.state === state).length;
     return {
-        completed: count("SUCCEEDED"),
+        done: count("SUCCEEDED"),
         failed: count("FAILED"),
         waiting: count("WAITING"),
         skipped: count("SKIPPED"),
+        events: props.run.nodes.reduce((n, node) => n + node.log.length, 0),
     };
 });
+function locate(id: string) {
+    if (events.value) events.value.open = false;
+    emit("select", id);
+}
 </script>
 
 <template>
     <section class="run-monitor" aria-label="本次运行概览">
-        <div class="run-summary">
-            <span
-                >本次运行 <strong>{{ states[run.state] }}</strong></span
-            >
-            <WorkflowConclusion :outcome="run.outcome" />
-            <span>入队 <PlatformDateTime :value="run.createdAt" /></span>
-            <span
-                >开始 <PlatformDateTime :value="run.timing?.startedAt"
-            /></span>
-            <span
-                >完成 <PlatformDateTime :value="run.timing?.completedAt"
-            /></span>
-            <span>排队 {{ formatElapsedTime(run.timing?.queueMs) }}</span>
-            <span title="各次执行时间累计，含重试，扣除等待审批">
-                累计执行 {{ formatElapsedTime(run.timing?.executionMs) }}
-            </span>
-            <span
-                v-if="wallTime != null"
-                title="首次开始至最终完成的时间，包含中间间隔"
-            >
-                首尾跨度 {{ formatElapsedTime(wallTime) }}
-            </span>
-            <span
-                >等待审批 {{ formatElapsedTime(run.timing?.approvalMs) }}</span
-            >
-            <span
-                >{{ run.entryName || "默认入口" }} · {{ run.ref || "—" }}</span
-            >
-            <span
-                >完成 {{ counts.completed }} · 失败 {{ counts.failed }} · 等待
-                {{ counts.waiting }} · 跳过 {{ counts.skipped }}</span
-            >
-            <span
-                >运行 ID
-                <code :title="run.id">{{ run.id.slice(0, 8) }}</code></span
-            >
-        </div>
-        <details>
-            <summary>运行事件 · {{ logs.length }} 条</summary>
-            <div class="run-filter">
-                <label
-                    >节点
-                    <select v-model="nodeFilter">
-                        <option value="">全部节点</option>
-                        <option
-                            v-for="node in run.nodes"
-                            :key="node.id"
-                            :value="node.id"
-                        >
-                            {{ title(node.id) }}
-                        </option>
-                    </select>
-                </label>
-                <label
-                    >搜索日志 <input v-model.trim="keyword" type="search"
-                /></label>
-                <label
-                    >时间顺序
-                    <select v-model="sort">
-                        <option value="newest">最新在前</option>
-                        <option value="oldest">最早在前</option>
-                    </select>
-                </label>
+        <div class="summary">
+            <div class="result">
+                <WorkflowRunBadge
+                    :run="run"
+                    :label="labels[run.state]"
+                    :rejected="rejected"
+                />
+                <WorkflowConclusion v-if="outcome" :outcome="outcome" />
+                <span v-else-if="run.message">{{ run.message }}</span>
             </div>
-            <p class="event-hint">
-                点击事件的节点名称可查看节点详情和构建日志。
-            </p>
-            <p v-if="!filtered.length">暂无匹配的节点日志。</p>
-            <ul v-else class="run-timeline">
-                <li v-for="line in filtered" :key="line.key">
-                    <PlatformDateTime v-if="line.at" :value="line.at" />
+            <div class="actions">
+                <button
+                    v-if="['RUNNING', 'WAITING', 'QUEUED'].includes(run.state)"
+                    type="button"
+                    class="secondary follow"
+                    :aria-pressed="follow"
+                    @click="emit('follow')"
+                >
+                    {{ follow ? "正在跟随节点" : "跟随当前节点" }}
+                </button>
+                <div role="group" aria-label="跟踪视图">
                     <button
                         type="button"
-                        class="secondary"
-                        @click="emit('select', line.node)"
+                        :aria-pressed="!graph"
+                        @click="emit('view', false)"
                     >
-                        {{ title(line.node) }}
+                        节点列表
                     </button>
-                    <span>{{ line.message }}</span>
-                </li>
-            </ul>
-        </details>
+                    <button
+                        type="button"
+                        :aria-pressed="graph"
+                        @click="emit('view', true)"
+                    >
+                        流程图
+                    </button>
+                </div>
+            </div>
+        </div>
+        <div class="stats">
+            <strong
+                >{{ run.entryName || "默认入口" }} ·
+                {{ run.ref || "—" }}</strong
+            >
+            <code :title="run.id">#{{ run.id.slice(0, 8) }}</code>
+            <span>完成 {{ counts.done }} / {{ run.nodes.length }}</span
+            ><b v-if="counts.failed" class="failed">失败 {{ counts.failed }}</b
+            ><span v-if="counts.waiting">等待 {{ counts.waiting }}</span
+            ><span v-if="counts.skipped">跳过 {{ counts.skipped }}</span>
+            <span
+                >累计执行 {{ formatElapsedTime(run.timing?.executionMs) }}</span
+            >
+            <span>北京时间 · UTC+8</span>
+            <details>
+                <summary>时间明细</summary>
+                <div class="stats times">
+                    <span
+                        >入队 <PlatformDateTime :value="run.createdAt"
+                    /></span>
+                    <span
+                        >开始 <PlatformDateTime :value="run.timing?.startedAt"
+                    /></span>
+                    <span
+                        >完成
+                        <PlatformDateTime :value="run.timing?.completedAt"
+                    /></span>
+                    <span
+                        >排队 {{ formatElapsedTime(run.timing?.queueMs) }}</span
+                    >
+                    <span
+                        >等待审批
+                        {{ formatElapsedTime(run.timing?.approvalMs) }}</span
+                    >
+                    <span v-if="wallTime != null"
+                        >首尾跨度 {{ formatElapsedTime(wallTime) }}</span
+                    >
+                    <code>运行 ID {{ run.id }}</code>
+                </div>
+            </details>
+            <details ref="events" @toggle="openEvents">
+                <summary>运行事件 · {{ counts.events }} 条</summary>
+                <WorkflowEvents
+                    v-if="viewedEvents"
+                    :nodes="run.nodes"
+                    :title="title"
+                    @select="locate"
+                />
+            </details>
+        </div>
     </section>
 </template>
 <style scoped>
 .run-monitor {
-    display: grid;
-    gap: 8px;
-    padding: 12px;
+    padding: 12px 16px;
     margin: 0 0 12px;
-    background: #f3f8f8;
+    background: white;
     border: 1px solid #d4e3e7;
-    border-radius: 8px;
+    border-radius: 10px;
 }
-.run-summary,
-.run-filter {
+.summary,
+.result,
+.stats,
+.actions {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 10px 20px;
-}
-.run-filter {
-    margin: 8px 0;
-}
-.run-timeline {
-    margin: 8px 0 0;
-    padding-left: 18px;
-    max-height: 16rem;
-    overflow: auto;
-}
-.run-timeline li {
-    margin: 6px 0;
+    gap: 8px 14px;
     overflow-wrap: anywhere;
 }
-.event-hint {
-    color: #526675;
-    margin: 6px 0;
-    font-size: 0.875rem;
+.summary {
+    justify-content: space-between;
 }
-.run-timeline button {
-    margin-inline: 8px;
-    padding: 3px 6px;
+.result {
+    flex: 1 1 20rem;
 }
-.run-monitor summary {
+.result :deep(.conclusion) {
+    flex: 1;
+    min-width: 10rem;
+}
+.result :deep(small) {
+    max-width: none;
+    color: #73424a;
+}
+.actions [role="group"] {
+    display: flex;
+    background: #edf3f5;
+    border-radius: 7px;
+    padding: 3px;
+}
+.actions button {
+    padding: 6px 12px;
+    background: transparent;
+    color: #405868;
+    font-weight: 600;
+    border-radius: 5px;
+    min-height: 30px;
+}
+.actions button[aria-pressed="true"] {
+    color: white;
+    background: #086d65;
+}
+.stats {
+    color: #506879;
+    margin-top: 8px;
+    font-size: 0.82rem;
+}
+.stats strong {
+    color: #193c4b;
+}
+.failed {
+    color: #a32435;
+}
+summary {
     cursor: pointer;
+    color: #06675d;
+    font-weight: 600;
+}
+details[open] {
+    flex-basis: 100%;
+    min-width: 0;
+}
+.times {
+    padding: 10px;
+    background: #f5f8fa;
 }
 </style>

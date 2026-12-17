@@ -663,7 +663,26 @@ select:is([multiple], [size]) option:checked {
     color: #4d6269;
 }
 
+.admin-shell .mobile-menu {
+    display: none;
+}
 @media (max-width: 760px) {
+    .admin-sidebar.compact .admin-brand {
+        margin: 0;
+    }
+    .admin-sidebar.compact .mobile-menu {
+        display: inline-flex;
+        margin-left: auto;
+    }
+    .admin-sidebar.compact:not(.expanded) :is(.admin-nav, .sidebar-footer) {
+        display: none;
+    }
+    .admin-sidebar.compact.expanded .admin-nav {
+        margin-top: 12px;
+    }
+    .admin-sidebar.compact .sidebar-footer .sidebar-logout {
+        width: auto;
+    }
     .admin-shell {
         grid-template-columns: minmax(0, 1fr);
     }

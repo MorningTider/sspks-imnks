@@ -42,6 +42,10 @@ const WorkflowNotificationSettings = defineAsyncComponent(
 );
 
 const user = ref(null);
+const menuVisible = ref(false);
+function toggleMenu() {
+    menuVisible.value = !menuVisible.value;
+}
 const username = ref("");
 const password = ref("");
 const error = ref("");
@@ -54,6 +58,8 @@ const approvalLink =
 const workflowLink = entryQuery.get("project") && entryQuery.get("run");
 const initialProjectId = ref(workflowLink ? entryQuery.get("project") : "");
 const initialRunId = ref(workflowLink ? entryQuery.get("run") : "");
+const initialKeyword = ref("");
+const initialAttemptId = ref("");
 const initialNodeId = ref(entryQuery.get("node") ?? "");
 const assignedSelection = ref(
     approvalLink && workflowLink
@@ -130,11 +136,14 @@ const activeTitle = computed(
 );
 
 function showSection(id) {
+    menuVisible.value = false;
     initialBuildTrace.value = null;
     initialArtifactId.value = "";
     initialProjectId.value = "";
     initialRunId.value = "";
     initialNodeId.value = "";
+    initialKeyword.value = "";
+    initialAttemptId.value = "";
     assignedSelection.value = null;
     initialEntryId.value = "";
     initialHistory.value = false;
@@ -167,6 +176,8 @@ function resetSessionView(notice) {
     initialProjectId.value = "";
     initialRunId.value = "";
     initialNodeId.value = "";
+    initialKeyword.value = "";
+    initialAttemptId.value = "";
     assignedSelection.value = null;
     workflowEditor.value = false;
     initialEntryId.value = "";
@@ -191,9 +202,11 @@ function openBuildArtifact(id) {
     initialArtifactId.value = id;
 }
 
-function openBuildTrace(build) {
+function openBuildTrace(build, attemptId = "", keyword = "") {
     showSection("build-history");
     initialBuildTrace.value = build;
+    initialAttemptId.value = attemptId;
+    initialKeyword.value = keyword;
 }
 
 function openProjectSection(id, projectId) {
@@ -207,10 +220,11 @@ function openScheduleTrigger(projectId, entryId, history = false) {
     initialHistory.value = history;
 }
 
-function openMonitoredRun(projectId, runId, nodeId = "") {
+function openMonitoredRun(projectId, runId, nodeId = "", keyword = "") {
     openProjectSection("workflow", projectId);
     initialRunId.value = runId;
     initialNodeId.value = nodeId;
+    initialKeyword.value = keyword;
 }
 
 function openAssignedApproval(item) {
@@ -261,9 +275,27 @@ onMounted(() =>
         class="shell admin-shell"
         :class="{ 'workflow-workspace': workflowWorkspace }"
     >
-        <aside class="admin-sidebar">
+        <aside
+            class="admin-sidebar"
+            :class="{
+                compact:
+                    user &&
+                    (workflowWorkspace ||
+                        section === 'workflow-logs' ||
+                        section === 'build-history'),
+                expanded: menuVisible,
+            }"
+        >
             <div class="admin-brand">
                 <span class="brand-mark">SPK</span><strong>套件工作台</strong>
+                <button
+                    type="button"
+                    class="secondary mobile-menu"
+                    :aria-expanded="menuVisible"
+                    @click="toggleMenu"
+                >
+                    {{ menuVisible ? "收起菜单" : "展开菜单" }}
+                </button>
             </div>
             <nav
                 v-if="user?.administrator"
@@ -447,6 +479,7 @@ onMounted(() =>
                 :initial-entry-id="initialEntryId"
                 :initial-run-id="initialRunId"
                 :initial-node-id="initialNodeId"
+                :initial-keyword="initialKeyword"
                 :initial-history="initialHistory"
                 :actor="user.username"
                 @editor-state="workflowEditor = $event"
@@ -464,6 +497,8 @@ onMounted(() =>
                 v-else-if="section === 'build-history'"
                 mode="history"
                 :initial-trace="initialBuildTrace"
+                :initial-attempt-id="initialAttemptId"
+                :initial-keyword="initialKeyword"
                 :initial-project-id="initialProjectId"
                 @open-artifact="openBuildArtifact"
                 @open-history="openBuildTrace"

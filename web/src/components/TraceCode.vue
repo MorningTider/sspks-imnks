@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { failurePattern, isBuildInstruction } from "../utils/buildLog";
+import {
+    failurePattern,
+    literalSearch,
+    logLevel,
+    levelNames,
+    warningPattern,
+    successPattern,
+} from "../utils/buildLog";
 
 const props = defineProps<{
     text: string;
@@ -31,12 +38,11 @@ function tokenize(text: string, pattern: RegExp) {
 }
 
 const instructionTokens =
-    /(?<phase>^---[^\n]*---(?=\r?$))|(?<warning>\b(?:warn(?:ing)?|omitted)\b)|(?<success>\b(?:done|succeeded|passed|cached)\b)|(?<keyword>\b(?:run|copy|from|exporting)\b)|(?<number>#\d+|\b\d+(?:\.\d+)?(?:ms|s|MiB|GiB|MB|GB)\b)|(?<symbol>[\[\]{}])/gim;
+    /(?<phase>^---[^\n]*---(?=\r?$))|(?<keyword>\b(?:run|copy|from|exporting)\b)|(?<number>#\d+|\b\d+(?:\.\d+)?(?:ms|s|MiB|GiB|MB|GB)\b)|(?<symbol>[\[\]{}])/gim;
 const logTokens = new RegExp(
-    `(?<error>${failurePattern.source})|${instructionTokens.source}`,
+    `(?<error>${failurePattern.source})|(?<warning>${warningPattern.source})|(?<success>${successPattern.source})|${instructionTokens.source}`,
     "gim",
 );
-
 function tokensFor(value: string, pattern = logTokens) {
     return tokenize(
         value,
@@ -48,25 +54,29 @@ function tokensFor(value: string, pattern = logTokens) {
 
 const tokens = computed(() => tokensFor(props.text));
 const rows = computed(() => {
-    const needle = props.search?.trim();
-    const pattern = needle
-        ? new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "ig")
-        : undefined;
+    const pattern = literalSearch(props.search ?? "");
     return props.text.split("\n").map((line) => {
-        if (line.length > 32768) return [{ text: line, kind: undefined }];
-        const syntax = isBuildInstruction(line) ? instructionTokens : logTokens;
-        if (!pattern) return tokensFor(line, syntax);
+        const level = logLevel(line);
+        const syntax =
+            level === "phase" || level === "info"
+                ? instructionTokens
+                : logTokens;
         const parts: ReturnType<typeof tokenize> = [];
-        let start = 0;
-        for (const match of line.matchAll(pattern)) {
-            parts.push(...tokensFor(line.slice(start, match.index), syntax), {
-                text: match[0],
-                kind: "match",
-            });
-            start = match.index + match[0].length;
+        const plain = line.length > 32768;
+        function append(value: string) {
+            if (plain) parts.push({ text: value });
+            else parts.push(...tokensFor(value, syntax));
         }
-        parts.push(...tokensFor(line.slice(start), syntax));
-        return parts;
+        let start = 0;
+        if (pattern)
+            for (const match of line.matchAll(pattern)) {
+                if (parts.length >= 1000) break;
+                append(line.slice(start, match.index));
+                parts.push({ text: match[0], kind: "match" });
+                start = match.index + match[0].length;
+            }
+        append(line.slice(start));
+        return { parts, level };
     });
 });
 const viewport = ref<HTMLPreElement>();
@@ -105,7 +115,7 @@ defineExpose({ moveTo });
         "
         :aria-label="label"
         tabindex="0"
-    ><code v-if="lineNumbers" class="numbered"><span v-for="(row, i) in rows" :key="lineNumbers[i]" class="code-row" :data-line="lineNumbers[i]" :class="{highlighted:lineNumbers[i]===highlighted}"><span v-for="(token, j) in row" :key="j" :class="token.kind && 'token-' + token.kind">{{ token.text }}</span>{{ i + 1 === rows.length ? "" : "\n" }}</span></code><code v-else><span v-for="(token, index) in tokens" :key="index" :class="token.kind && 'token-' + token.kind">{{ token.text }}</span></code></pre>
+    ><code v-if="lineNumbers" class="numbered"><span v-for="(row, i) in rows" :key="lineNumbers[i]" class="code-row" :data-line="lineNumbers[i]" :data-level="row.level" :title="levelNames[row.level]+' · 第 '+lineNumbers[i]+' 行'" :class="{highlighted:lineNumbers[i]===highlighted}"><span v-for="(token, j) in row.parts" :key="j" :class="token.kind && 'token-' + token.kind">{{ token.text }}</span>{{ i + 1 === rows.length ? "" : "\n" }}</span></code><code v-else><span v-for="(token, index) in tokens" :key="index" :class="token.kind && 'token-' + token.kind">{{ token.text }}</span></code></pre>
 </template>
 
 <style scoped>
@@ -165,9 +175,39 @@ defineExpose({ moveTo });
     text-align: right;
     user-select: none;
 }
+.code-row[data-level="error"] {
+    background: #502c3a;
+    color: #ffe1df;
+    box-shadow: inset 3px 0 #f57883;
+}
+.code-row[data-level="warning"] {
+    background: #443928;
+    color: #ffebc0;
+    box-shadow: inset 3px 0 #efb64e;
+}
+.code-row[data-level="success"] {
+    background: #153e3b;
+    color: #b0f4d0;
+}
+.code-row[data-level="phase"] {
+    background: #263c59;
+    color: #d4e4ff;
+    font-weight: 600;
+}
+.code-row[data-level="error"]::before {
+    color: #ffadb2;
+}
+.code-row[data-level="warning"]::before {
+    color: #ffe081;
+}
 .code-row.highlighted {
-    background: #603741;
-    box-shadow: inset 3px 0 #ffadb2;
+    outline: 1px solid #ffd665;
+    outline-offset: -1px;
+}
+.code-row.highlighted::before {
+    background: #ffdb6e;
+    color: #182e3a;
+    font-weight: 700;
 }
 .token-match {
     color: #172c37;

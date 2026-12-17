@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import WorkflowRunSource from "../components/WorkflowRunSource.vue";
+import WorkflowRunBadge from "./WorkflowRunBadge.vue";
 import WorkflowConclusion from "../components/WorkflowConclusion.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { elapsedBetween, formatElapsedTime } from "../utils/dateTime";
@@ -72,7 +73,10 @@ function wallTime(run: WorkflowRunSummary) {
                         </small>
                     </td>
                     <td>
-                        {{ labels[run.state] }}
+                        <WorkflowRunBadge
+                            :run="run"
+                            :label="labels[run.state]"
+                        />
                         <WorkflowConclusion
                             v-if="run.outcome"
                             :outcome="run.outcome"

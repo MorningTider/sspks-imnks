@@ -75,6 +75,8 @@ const defaultTarget = useTargetProfile();
 const props = defineProps<{
     mode: "submit" | "history";
     initialTrace?: BuildTask | null;
+    initialAttemptId?: string;
+    initialKeyword?: string;
     initialProjectId?: string;
     initialRevisionId?: string;
     embedded?: boolean;
@@ -2731,6 +2733,16 @@ watch(
                 :key="selectedTrace.id"
                 :build-id="selectedTrace.id"
                 :initial-task="selectedTrace"
+                :initial-attempt-id="
+                    selectedTrace.id === initialTrace?.id
+                        ? initialAttemptId
+                        : undefined
+                "
+                :initial-keyword="
+                    selectedTrace.id === initialTrace?.id
+                        ? initialKeyword
+                        : undefined
+                "
                 detailed
                 @settled="refreshView"
             />

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import WorkflowScheduleHistory from "../components/WorkflowScheduleHistory.vue";
 import WorkflowRunSource from "../components/WorkflowRunSource.vue";
+import WorkflowRunBadge from "../components/WorkflowRunBadge.vue";
 import WorkflowConclusion from "../components/WorkflowConclusion.vue";
 import BuildEnvironmentStatus from "../components/BuildEnvironmentStatus.vue";
 import { onMounted, onUnmounted, ref } from "vue";
@@ -255,11 +256,14 @@ onUnmounted(() => clearInterval(timer));
                                 />
                             </td>
                             <td>
-                                {{
-                                    approvals.length
-                                        ? "待人工审批"
-                                        : states[run.state]
-                                }}
+                                <WorkflowRunBadge
+                                    :run="run"
+                                    :label="
+                                        approvals.length
+                                            ? '待人工审批'
+                                            : states[run.state]
+                                    "
+                                />
                                 <small
                                     v-for="approval in approvals"
                                     :key="approval.nodeId"

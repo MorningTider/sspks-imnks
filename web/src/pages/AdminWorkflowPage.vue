@@ -2,7 +2,10 @@
 import { isNativeExport } from "../utils/containerRecipes";
 import { useTargetProfile } from "../utils/targetProfile";
 import { confirmAdmin } from "../utils/adminConfirmation";
-import { formatDateTime, splitTimedLog } from "../utils/dateTime";
+import WorkflowEvents from "../components/WorkflowEvents.vue";
+import WorkflowNodeList from "../components/WorkflowNodeList.vue";
+import { traceNodeId } from "../utils/workflowTrace";
+import { formatDateTime } from "../utils/dateTime";
 import PlatformDateTime from "../components/PlatformDateTime.vue";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import WorkflowPackageVersionFields from "../components/WorkflowPackageVersionFields.vue";
@@ -107,6 +110,7 @@ const props = defineProps<{
     initialRunId?: string;
     initialHistory?: boolean;
     initialNodeId?: string;
+    initialKeyword?: string;
     actor?: string;
 }>();
 const emit = defineEmits<{
@@ -731,9 +735,28 @@ watch(
     },
     { flush: "post" },
 );
-const nodeLogs = computed(() =>
-    (selectedNodeRun.value?.log ?? []).map(splitTimedLog),
+const tracingGraph = ref(false);
+const autoFollow = ref(false);
+const eventQuery = computed(() =>
+    runId.value === props.initialRunId &&
+    props.initialNodeId === selectedId.value
+        ? props.initialKeyword
+        : undefined,
 );
+function setTraceView(graphView: boolean) {
+    tracingGraph.value = graphView;
+    if (!graphView && !selectedId.value && selectedRun.value)
+        selectNode(traceNodeId(selectedRun.value));
+}
+function followNode() {
+    autoFollow.value = !autoFollow.value;
+    if (autoFollow.value && selectedRun.value)
+        selectNode(traceNodeId(selectedRun.value));
+}
+function inspectNode(id: string) {
+    if (selectedRun.value) autoFollow.value = false;
+    selectNode(id);
+}
 function runNodeTitle(id: string) {
     const step = selectedRun.value?.steps.find((item) => item.id === id);
     return step?.name || (step && nodeTypes[step.kind].name) || id;
@@ -1040,6 +1063,7 @@ function useConfiguration(value: WorkflowConfiguration) {
 }
 
 function selectTrigger(id = "") {
+    if (selectedRun.value) autoFollow.value = false;
     selectLink(null);
     entryId.value = id;
     triggerSelected.value = true;
@@ -1361,6 +1385,7 @@ function selectLink(link: Link | null) {
     loopPreviewOpen.value = false;
     selectedLink.value = link;
     if (link) {
+        if (selectedRun.value) autoFollow.value = false;
         selectedId.value = "";
         triggerSelected.value = false;
     }
@@ -1986,7 +2011,8 @@ function stepStatus(index: number) {
         ["GATE", "APPROVAL"].includes(visibleSteps.value[index]?.kind) &&
         node.state === "SUCCEEDED"
     ) {
-        return node.outputs?.approved ? "审批通过" : "审批拒绝";
+        if (typeof node.outputs?.approved === "boolean")
+            return node.outputs.approved ? "审批通过" : "审批拒绝";
     }
     return labels[node.state];
 }
@@ -2012,6 +2038,8 @@ async function refreshRun(id: string) {
     const refreshed = await readWorkflowRun(id, active);
     if (refreshed && projectId.value === id && runId.value === active) {
         childRun.value = refreshed;
+        if (autoFollow.value && traceNodeId(refreshed) !== selectedId.value)
+            selectNode(traceNodeId(refreshed));
         historyError.value = "";
     }
 }
@@ -2311,24 +2339,9 @@ function showRun(run: WorkflowRun) {
     selectLink(null);
     childRun.value = run;
     runId.value = run.id;
-    const current = run.steps[Math.min(run.nextStep, run.steps.length - 1)];
-    const failed = run.nodes.find((node) => node.state === "FAILED");
-    const build = run.nodes.find(
-        (node) =>
-            node.buildId &&
-            run.steps.some(
-                (step) =>
-                    step.id === node.id && step.kind === "BUILD_APPLICATION",
-            ),
-    );
-    selectedId.value =
-        (run.state === "FAILED"
-            ? failed?.id
-            : run.state === "SUCCEEDED"
-              ? build?.id
-              : undefined) ??
-        current?.id ??
-        "";
+    tracingGraph.value = false;
+    autoFollow.value = ["QUEUED", "RUNNING", "WAITING"].includes(run.state);
+    selectNode(traceNodeId(run));
 }
 
 function openRecipe(view: "steps" | "package", id = selectedStep.value?.id) {
@@ -2483,21 +2496,13 @@ onMounted(async () => {
     }
     if (props.initialRunId && configuration.value) {
         await openRelatedRun(props.initialRunId);
-        const approval = selectedRun.value?.steps.find(
-            (step) =>
-                step.kind === "APPROVAL" &&
-                selectedRun.value?.nodes.some(
-                    (node) => node.id === step.id && node.state === "WAITING",
-                ),
-        );
         if (
             props.initialNodeId &&
             selectedRun.value?.steps.some(
                 (step) => step.id === props.initialNodeId,
             )
         )
-            selectNode(props.initialNodeId);
-        else if (approval) selectNode(approval.id);
+            inspectNode(props.initialNodeId);
     }
 });
 
@@ -2940,7 +2945,12 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
             :key="selectedRun.id"
             :run="selectedRun"
             :title="runNodeTitle"
-            @select="selectNode"
+            :labels="labels"
+            :follow="autoFollow"
+            :graph="tracingGraph"
+            @view="setTraceView"
+            @follow="followNode"
+            @select="inspectNode"
         />
         <div
             v-if="configuration"
@@ -2948,7 +2958,8 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
             class="workflow-layout"
             :class="{
                 editing: !selectedRun,
-                tracing: selectedRun && selectedNodeRun?.buildId,
+                tracing: !!selectedRun,
+                'trace-list': selectedRun && !tracingGraph,
             }"
             :style="
                 inspectorWidth
@@ -2970,7 +2981,15 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     {{ libraryError }}
                 </p>
             </WorkflowNodeLibrary>
-            <div class="workflow-canvas" aria-label="流水线流程图">
+            <WorkflowNodeList
+                v-if="selectedRun && !tracingGraph"
+                :run="selectedRun"
+                :active="selectedId"
+                :title="runNodeTitle"
+                :status="stepStatus"
+                @select="inspectNode"
+            />
+            <div v-else class="workflow-canvas" aria-label="流水线流程图">
                 <WorkflowGraph
                     :key="selectedRun?.id ?? projectId"
                     ref="graph"
@@ -3000,7 +3019,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     "
                     :labels="nodeTypes"
                     :status="stepStatus"
-                    @select="selectNode"
+                    @select="inspectNode"
                     @select-trigger="selectTrigger"
                     @move="moveNode"
                     @connect="connectFromCanvas"
@@ -3016,6 +3035,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                 />
             </div>
             <div
+                v-if="!selectedRun || tracingGraph"
                 class="workflow-splitter"
                 role="separator"
                 tabindex="0"
@@ -3205,12 +3225,51 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     </label>
                 </template>
                 <template v-else-if="selectedRun && selectedStep">
-                    <h3>
-                        {{
-                            selectedStep.name ||
-                            nodeTypes[selectedStep.kind].name
-                        }}
-                    </h3>
+                    <div class="node-heading">
+                        <h3>{{ nodeTitle(selectedStep) }}</h3>
+                        <strong
+                            :data-state="selectedNodeRun?.state"
+                            :class="{
+                                rejected:
+                                    stepStatus(selectedRunIndex) === '审批拒绝',
+                            }"
+                            >{{ stepStatus(selectedRunIndex) }}</strong
+                        >
+                        <span>{{ nodeTypes[selectedStep.kind].name }}</span>
+                        <span v-if="selectedNodeRun?.attempts"
+                            >执行 {{ selectedNodeRun.attempts }} 次</span
+                        >
+                        <span v-if="selectedNodeRun?.completedAt"
+                            >结束
+                            <PlatformDateTime
+                                :value="selectedNodeRun.completedAt"
+                        /></span>
+                        <button
+                            v-if="selectedNodeRun?.state === 'FAILED'"
+                            :disabled="busy || selectedRun.state === 'RUNNING'"
+                            type="button"
+                            class="secondary"
+                            @click="retryRun"
+                        >
+                            重试此节点
+                        </button>
+                    </div>
+                    <p
+                        v-if="selectedNodeRun?.message"
+                        class="node-message"
+                        :class="{ error: selectedNodeRun.state === 'FAILED' }"
+                    >
+                        {{ selectedNodeRun.message }}
+                    </p>
+                    <WorkflowEvents
+                        v-if="
+                            selectedNodeRun &&
+                            (!selectedNodeRun.buildId || eventQuery)
+                        "
+                        :key="selectedRun.id + selectedId"
+                        :nodes="[selectedNodeRun]"
+                        :initial-keyword="eventQuery"
+                    />
                     <button
                         v-if="selectedRun.parentRunId"
                         type="button"
@@ -3305,26 +3364,23 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                             </button>
                         </div>
                     </fieldset>
-                    <button
-                        v-if="selectedNodeRun?.state === 'FAILED'"
-                        :disabled="busy || selectedRun.state === 'RUNNING'"
-                        type="button"
-                        @click="retryRun"
-                    >
-                        重试此节点
-                    </button>
                     <WorkflowBuildMonitor
                         v-if="selectedNodeRun?.buildId"
                         :key="selectedNodeRun.buildId"
                         :build-id="selectedNodeRun.buildId"
                     />
-                    <component
-                        :is="selectedNodeRun?.buildId ? 'details' : 'div'"
-                        class="node-run-information"
-                    >
-                        <summary v-if="selectedNodeRun?.buildId">
-                            节点信息与输出
-                        </summary>
+                    <WorkflowEvents
+                        v-if="
+                            selectedNodeRun?.buildId &&
+                            !eventQuery &&
+                            selectedNodeRun.log.length
+                        "
+                        :key="selectedRun.id + selectedId"
+                        :nodes="[selectedNodeRun]"
+                    />
+                    <details class="node-run-information">
+                        <summary>节点信息与输出</summary>
+                        <code>节点 ID {{ selectedId }}</code>
                         <details
                             v-if="selectedNodeRun?.outputs"
                             class="workflow-output-panel"
@@ -3385,33 +3441,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                             <dt>输出</dt>
                             <dd>{{ nodeTypes[selectedStep.kind].output }}</dd>
                         </dl>
-                        <p
-                            v-if="selectedNodeRun?.message"
-                            :class="{
-                                error: selectedNodeRun.state === 'FAILED',
-                            }"
-                        >
-                            {{ selectedNodeRun.message }}
-                        </p>
-                        <details v-if="nodeLogs.length">
-                            <summary>
-                                节点日志 · {{ nodeLogs.length }} 条，
-                                {{ selectedNodeRun?.attempts ?? 0 }} 次执行
-                            </summary>
-                            <ul class="node-log">
-                                <li
-                                    v-for="(line, index) in nodeLogs"
-                                    :key="index"
-                                >
-                                    <PlatformDateTime
-                                        v-if="line.at"
-                                        :value="line.at"
-                                    />
-                                    <span>{{ line.message }}</span>
-                                </li>
-                            </ul>
-                        </details>
-                    </component>
+                    </details>
                     <button
                         v-if="selectedNodeRun?.artifactId"
                         type="button"
@@ -4581,16 +4611,59 @@ details.node-run-information > summary {
 .source-line {
     overflow-wrap: anywhere;
 }
-.node-log {
-    list-style: none;
-    padding: 0;
-    margin: 8px 0;
+.node-heading {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 7px 12px;
+    color: #506879;
+    font-size: 0.82rem;
 }
-.node-log li {
-    display: grid;
-    gap: 3px;
-    padding: 8px 0;
-    border-bottom: 1px solid #dbe7e8;
+.node-heading h3 {
+    font-size: 1.03rem;
+    overflow-wrap: anywhere;
+    color: #193847;
+}
+.node-heading strong {
+    padding: 3px 8px;
+    border-radius: 5px;
+    background: #e9eef1;
+}
+.node-heading [data-state="SUCCEEDED"] {
+    color: #0a7047;
+    background: #e2f6ec;
+}
+.node-heading [data-state="RUNNING"] {
+    color: #13539f;
+    background: #e3f0ff;
+}
+.node-heading [data-state="WAITING"],
+.node-heading strong.rejected {
+    color: #864804;
+    background: #ffedce;
+}
+.node-heading [data-state="FAILED"] {
+    color: #ad2638;
+    background: #ffe3e6;
+}
+.node-heading button {
+    margin-left: auto;
+    padding: 5px 10px;
+}
+.node-message {
+    overflow-wrap: anywhere;
+    padding: 6px 10px;
+    font-size: 0.87rem;
+    background: #f0f5f8;
+    color: #385368;
+    border-left: 3px solid #8aabba;
+}
+.node-message.error {
+    background: #fff1f2;
+    color: #992334;
+    border-left-color: #cf3a4a;
+}
+.node-run-information code {
     overflow-wrap: anywhere;
 }
 .workflow-output-panel {
@@ -4635,6 +4708,24 @@ details.node-run-information > summary {
     margin: 0 0 10px;
     font-weight: 540;
 }
+.workflow-layout.trace-list {
+    grid-template-columns: clamp(255px, 25cqi, 330px) minmax(0, 1fr);
+}
+.workflow-layout.trace-list > .workflow-properties {
+    height: auto;
+    overflow: visible;
+    min-height: 24rem;
+    gap: 12px;
+    padding: 16px;
+}
+@container (max-width:850px) {
+    .workflow-layout.trace-list {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .workflow-layout.trace-list > .workflow-properties {
+        padding: 12px;
+    }
+}
 @container (max-width: 930px) {
     .workflow-layout.editing {
         grid-template-columns: minmax(8rem, 10rem) minmax(0, 1fr);
@@ -4650,7 +4741,7 @@ details.node-run-information > summary {
     }
 }
 @container (max-width: 930px) {
-    .workflow-layout.tracing {
+    .workflow-layout.tracing:not(.trace-list) {
         grid-template-columns: minmax(0, 1fr);
     }
     .tracing .workflow-splitter {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { indexBuildLog, nextLogError } from "../utils/buildLog";
+import { indexBuildLog, nextLogError, stageRange } from "../utils/buildLog";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import BuildTraceDetails from "./BuildTraceDetails.vue";
@@ -25,6 +25,8 @@ import {
 const props = defineProps<{
     buildId: string;
     initialTask?: BuildTask;
+    initialAttemptId?: string;
+    initialKeyword?: string;
     detailed?: boolean;
 }>();
 const emit = defineEmits<{ settled: [] }>();
@@ -35,14 +37,16 @@ const phases = ref<BuildAttemptPhase[]>([]);
 const logs = ref<BuildAttemptLog[]>([]);
 const attempt = ref("");
 const phase = ref("");
-const query = ref("");
-const showContext = ref(false);
+const query = ref(props.initialKeyword ?? "");
+const showContext = ref(!!props.initialKeyword);
+let initialAttempt = props.initialAttemptId;
+const copyStatus = ref("");
 const wrapLogs = ref(true);
 const reader = ref<HTMLDialogElement>();
 const expanded = ref(false);
 const code = ref<InstanceType<typeof TraceCode>>();
 const searchInput = ref<HTMLInputElement>();
-const focusedError = ref<number>();
+const focusedIndex = ref<number>();
 const pausedText = ref<string>();
 const live = computed(() => active.value && !attempt.value);
 const following = computed(
@@ -91,6 +95,10 @@ function statusForAttempt(id: string): BuildState | undefined {
     if (!active.value && id === attemptIds.value[0]) return task.value?.state;
     return attemptStages.at(-1)?.state ?? undefined;
 }
+function attemptLabel(id: string) {
+    const status = statusForAttempt(id);
+    return status ? buildStates[status] : "";
+}
 const selectedStatus = computed(() =>
     attempt.value ? statusForAttempt(attempt.value) : task.value?.state,
 );
@@ -114,41 +122,58 @@ const queueTime = computed(() => {
     return progress.value?.claim?.queueMillis;
 });
 const preview = computed(() =>
-    phase.value
-        ? (selectedLog.value?.phaseOutputs?.[phase.value] ?? "")
-        : !attempt.value && active.value
-          ? (pausedText.value ?? progress.value?.logTail ?? "")
-          : selectedLog.value?.output ||
-            Object.values(selectedLog.value?.phaseOutputs ?? {}).join("\n"),
+    !attempt.value && active.value
+        ? (pausedText.value ?? progress.value?.logTail ?? "")
+        : selectedLog.value?.output ||
+          Object.entries(selectedLog.value?.phaseOutputs ?? {})
+              .map(([key, body]) => "--- " + key + " ---\n" + body)
+              .join("\n"),
 );
 const readingArchive = computed(() => archive.value !== undefined);
-const text = computed(() => {
-    if (archive.value === undefined) return preview.value;
-    if (!phase.value) return archive.value;
-    const lines: string[] = [];
-    let inPhase = false;
-    for (const line of archive.value.split("\n")) {
-        const header = /^--- ([a-z0-9-]+) \(\d+ ms\) ---\s*$/.exec(line);
-        if (header) inPhase = header[1] === phase.value;
-        if (inPhase) lines.push(line);
-    }
-    return lines.join("\n");
-});
+const text = computed(() => archive.value ?? preview.value);
 const logIndex = computed(() =>
-    indexBuildLog(text.value, query.value, showContext.value),
+    indexBuildLog(text.value, query.value, showContext.value, phase.value),
 );
 const logLines = computed(() => logIndex.value.matches);
 const errors = computed(() => logIndex.value.errors);
-const errorPosition = computed(() =>
-    focusedError.value == null
+const hitPosition = computed(() =>
+    focusedIndex.value == null
         ? 0
-        : errors.value.indexOf(focusedError.value) + 1,
+        : logIndex.value.hits.indexOf(focusedIndex.value) + 1,
 );
-const currentErrorLine = computed(() =>
-    focusedError.value == null
+const currentLine = computed(() =>
+    focusedIndex.value == null || logLines.value[focusedIndex.value] == null
         ? undefined
-        : logLines.value[focusedError.value] + 1,
+        : logLines.value[focusedIndex.value] + 1,
 );
+const failureStage = computed(
+    () =>
+        selectedFailure.value?.stage ??
+        (showingCurrentAttempt.value ? task.value?.failureStage : null),
+);
+const failureName = computed(
+    () => selectedFailure.value?.name ?? phaseLabel(failureStage.value ?? ""),
+);
+// 仅把实际失败阶段内的报错作为首选。较早阶段可能已有成功的自动重试。
+const failureRange = computed(() => {
+    if (
+        query.value ||
+        !failureStage.value ||
+        (phase.value && phase.value !== failureStage.value)
+    )
+        return;
+    const [start, end] = stageRange(logIndex.value.lines, failureStage.value);
+    if (start < end) return { start, end };
+});
+const firstProblem = computed(() => {
+    const range = failureRange.value;
+    if (range)
+        return errors.value.find(
+            (i) =>
+                logLines.value[i] >= range.start &&
+                logLines.value[i] < range.end,
+        );
+});
 const pageCount = computed(() =>
     Math.ceil(logLines.value.length / linesPerPage),
 );
@@ -182,8 +207,7 @@ async function toggleReader() {
     }
     await nextTick();
     if (following.value) code.value?.moveTo("bottom");
-    else if (currentErrorLine.value != null)
-        code.value?.moveTo(currentErrorLine.value);
+    else if (currentLine.value != null) code.value?.moveTo(currentLine.value);
 }
 
 function pause() {
@@ -199,13 +223,13 @@ function onScroll(event: Event) {
 
 function changePage(page: number) {
     pause();
-    focusedError.value = undefined;
+    focusedIndex.value = undefined;
     logPage.value = page;
     void nextTick(() => code.value?.moveTo("top"));
 }
 
 function jumpToEnd() {
-    focusedError.value = undefined;
+    focusedIndex.value = undefined;
     logPage.value = pageCount.value - 1;
     void nextTick(() => code.value?.moveTo("bottom"));
 }
@@ -213,21 +237,43 @@ function jumpToEnd() {
 function resume() {
     query.value = "";
     logPage.value = undefined;
-    focusedError.value = undefined;
+    focusedIndex.value = undefined;
     pausedText.value = undefined;
     void nextTick(() => code.value?.moveTo("bottom"));
 }
 
-function jumpError(direction: -1 | 1) {
-    const index = nextLogError(errors.value, focusedError.value, direction);
-    if (index === undefined) return;
+function focusLine(index: number) {
     pause();
-    focusedError.value = index;
+    focusedIndex.value = index;
     logPage.value = Math.floor(index / linesPerPage);
     void nextTick(() => {
-        if (currentErrorLine.value != null)
-            code.value?.moveTo(currentErrorLine.value);
+        if (currentLine.value != null) code.value?.moveTo(currentLine.value);
     });
+}
+function jump(indexes: number[], direction: -1 | 1) {
+    const current = focusedIndex.value;
+    const index = nextLogError(
+        indexes,
+        current != null && indexes.includes(current) ? current : undefined,
+        direction,
+    );
+    if (index != null) focusLine(index);
+}
+function selectFailure() {
+    query.value = "";
+    phase.value = failureStage.value ?? "";
+}
+function jumpHit(event: KeyboardEvent) {
+    jump(logIndex.value.hits, event.shiftKey ? -1 : 1);
+}
+async function copyPage() {
+    const content = output.value;
+    try {
+        await navigator.clipboard.writeText(content);
+        if (content === output.value) copyStatus.value = "本页已复制";
+    } catch {
+        copyStatus.value = "无法写入剪贴板，请手动选择日志复制。";
+    }
 }
 
 function readerKey(event: KeyboardEvent) {
@@ -273,28 +319,35 @@ const logMode = computed(() =>
             ? "日志尾部"
             : "日志预览",
 );
-watch([phase, query, archive, showContext], () => {
-    focusedError.value = undefined;
-    if (query.value) pause();
-    logPage.value = undefined;
-    void nextTick(() => code.value?.moveTo(following.value ? "bottom" : "top"));
+watch(output, () => {
+    copyStatus.value = "";
 });
 watch(attempt, () => {
     pausedText.value = undefined;
-    focusedError.value = undefined;
+    phase.value = "";
     archiveRequest?.abort();
     archiveRequest = undefined;
     archive.value = undefined;
     archiveError.value = "";
     loadingArchive.value = false;
+});
+watch([attempt, phase, query, archive, showContext], () => {
+    focusedIndex.value = undefined;
     logPage.value = undefined;
-    if (
-        !query.value &&
-        selectedStatus.value === "FAILED" &&
-        errors.value.length
+    if (query.value) {
+        pause();
+        if (logIndex.value.hits.length)
+            return focusLine(logIndex.value.hits[0]);
+    } else if (
+        selectedStatus.value === "FAILED" ||
+        selectedStatus.value === "TIMED_OUT"
     ) {
-        jumpError(1);
+        if (firstProblem.value != null) return focusLine(firstProblem.value);
+        if (failureRange.value)
+            return focusLine(phase.value ? 0 : failureRange.value.start);
+        if (errors.value.length) return focusLine(errors.value[0]);
     }
+    void nextTick(() => code.value?.moveTo(following.value ? "bottom" : "top"));
 });
 
 async function openArchive() {
@@ -362,7 +415,24 @@ async function refresh(includeHistory = false) {
             ].filter(Boolean);
             if (unavailable.length)
                 error.value = "无法读取" + unavailable.join("、") + "。";
-            if (
+            if (initialAttempt && records.status === "fulfilled") {
+                const requested = initialAttempt;
+                initialAttempt = undefined;
+                if (!attemptIds.value.includes(requested)) {
+                    error.value = "找不到检索命中的尝试，请重新检索。";
+                    return;
+                }
+                attempt.value = requested;
+                await nextTick();
+                if (
+                    !disposed &&
+                    attempt.value === requested &&
+                    selectedLog.value?.archiveAvailable &&
+                    query.value &&
+                    !logIndex.value.count
+                )
+                    void openArchive();
+            } else if (
                 (!active.value && !attempt.value) ||
                 (attempt.value && !attemptIds.value.includes(attempt.value))
             ) {
@@ -412,10 +482,8 @@ onUnmounted(() => {
             <div class="log-panel" :class="{ expanded }">
                 <header class="monitor-heading">
                     <div class="log-title">
-                        <h4 v-if="!detailed || expanded">构建日志</h4>
-                        <code v-if="expanded" :title="buildId">{{
-                            buildId.slice(0, 8)
-                        }}</code>
+                        <h4>构建日志</h4>
+                        <code :title="buildId">{{ buildId.slice(0, 8) }}</code>
                         <span
                             v-if="selectedStatus"
                             class="attempt-status"
@@ -431,7 +499,6 @@ onUnmounted(() => {
                     </div>
                     <div class="log-title">
                         <button
-                            v-if="!detailed || active || expanded"
                             type="button"
                             class="secondary quiet-action"
                             @click="toggleReader"
@@ -459,14 +526,47 @@ onUnmounted(() => {
                 </header>
                 <p v-if="error" class="error" role="alert">{{ error }}</p>
                 <p v-if="!task && busy" role="status">正在读取构建进度…</p>
-                <div class="reader-tools">
-                    <div
-                        v-if="(!detailed || expanded) && attemptIds.length"
-                        class="log-filters"
+                <div
+                    v-if="attemptPhases.length"
+                    class="stage-list"
+                    aria-label="按阶段筛选日志"
+                >
+                    <button
+                        type="button"
+                        :aria-pressed="!phase"
+                        @click="phase = ''"
                     >
-                        <label>
-                            构建尝试
-                            <select v-model="attempt" @change="phase = ''">
+                        全部阶段
+                    </button>
+                    <button
+                        v-for="(item, i) in attemptPhases"
+                        :key="item.position"
+                        type="button"
+                        :data-state="item.state"
+                        :aria-pressed="phase === item.stage"
+                        :title="item.stage"
+                        @click="phase = item.stage"
+                    >
+                        <b
+                            >{{ i + 1 }}.
+                            {{ item.name ?? phaseLabel(item.stage) }}</b
+                        >
+                        <span
+                            >{{ item.state ? buildStates[item.state] : "未记录"
+                            }}<template v-if="item.durationMillis != null">
+                                ·
+                                {{
+                                    formatElapsedTime(item.durationMillis)
+                                }}</template
+                            ></span
+                        >
+                    </button>
+                </div>
+                <div class="reader-tools">
+                    <div v-if="attemptIds.length" class="log-filters">
+                        <label
+                            >构建尝试
+                            <select v-model="attempt">
                                 <option v-if="active" value="">
                                     当前尝试 · 实时日志
                                 </option>
@@ -477,30 +577,12 @@ onUnmounted(() => {
                                 >
                                     尝试 {{ attemptIds.length - index }} ·
                                     {{ id.slice(0, 8) }}
-                                </option>
-                            </select>
-                        </label>
-                        <label v-if="attemptPhases.length">
-                            构建阶段
-                            <select v-model="phase">
-                                <option value="">全部阶段</option>
-                                <option
-                                    v-for="item in attemptPhases"
-                                    :key="item.stage"
-                                    :value="item.stage"
-                                >
-                                    {{ item.name ?? phaseLabel(item.stage)
-                                    }}{{
-                                        item.state === "FAILED" ? " · 失败" : ""
-                                    }}
+                                    {{ attemptLabel(id) }}
                                 </option>
                             </select>
                         </label>
                     </div>
-                    <div
-                        v-if="text && (!detailed || active || expanded)"
-                        class="log-search"
-                    >
+                    <div v-if="text || query" class="log-search">
                         <label>
                             搜索日志
                             <input
@@ -515,6 +597,8 @@ onUnmounted(() => {
                                 "
                                 type="search"
                                 aria-label="搜索构建日志"
+                                maxlength="240"
+                                @keydown.enter.prevent="jumpHit"
                             />
                         </label>
                         <label class="log-wrap">
@@ -527,62 +611,118 @@ onUnmounted(() => {
                         </label>
                     </div>
                 </div>
-                <div v-if="!detailed || active || expanded" class="log-viewer">
+                <div class="log-viewer">
                     <p v-if="archiveError" class="error" role="alert">
                         {{ archiveError }}
                     </p>
                     <div class="log-console">
-                        <div
-                            v-if="
-                                errors.length ||
-                                (selectedFailure &&
-                                    (!phase || selectedFailure.stage === phase))
-                            "
-                            class="error-nav"
-                        >
-                            <strong
-                                v-if="
-                                    selectedFailure &&
-                                    (!phase || selectedFailure.stage === phase)
-                                "
-                                >{{
-                                    selectedFailure.name ??
-                                    phaseLabel(selectedFailure.stage)
-                                }}失败</strong
-                            >
-                            <span v-if="errors.length"
-                                >疑似报错
-                                {{ errorPosition ? errorPosition + " / " : ""
-                                }}{{ errors.length }} 行</span
-                            >
+                        <div v-if="failureName" class="error-nav">
+                            <strong>失败阶段 · {{ failureName }}</strong>
                             <button
-                                v-if="errors.length > 1 && errorPosition"
+                                v-if="firstProblem != null"
                                 type="button"
-                                @click="jumpError(-1)"
+                                class="problem-line"
+                                :title="logIndex.lines[logLines[firstProblem]]"
+                                @click="focusLine(firstProblem)"
                             >
-                                上一处
-                            </button>
-                            <button
-                                v-if="errors.length"
-                                type="button"
-                                @click="jumpError(1)"
-                            >
+                                第 {{ logLines[firstProblem] + 1 }} 行 ·
                                 {{
-                                    errorPosition && errors.length > 1
-                                        ? "下一处"
-                                        : "定位报错"
+                                    logIndex.lines[
+                                        logLines[firstProblem]
+                                    ].slice(0, 240)
                                 }}
                             </button>
+                            <button
+                                v-if="
+                                    phase !== failureStage &&
+                                    attemptPhases.some(
+                                        (p) => p.stage === failureStage,
+                                    )
+                                "
+                                type="button"
+                                @click="selectFailure"
+                            >
+                                查看失败阶段
+                            </button>
+                        </div>
+                        <div
+                            v-if="
+                                query ||
+                                errors.length ||
+                                logIndex.warnings.length
+                            "
+                            class="markers"
+                        >
+                            <div v-if="query">
+                                <b
+                                    >命中 {{ hitPosition }} /
+                                    {{ logIndex.count }} 行</b
+                                >
+                                <button
+                                    type="button"
+                                    v-if="logIndex.count"
+                                    @click="jump(logIndex.hits, -1)"
+                                >
+                                    上一条
+                                </button>
+                                <button
+                                    type="button"
+                                    v-if="logIndex.count"
+                                    @click="jump(logIndex.hits, 1)"
+                                >
+                                    下一条
+                                </button>
+                            </div>
+                            <div v-if="errors.length" class="errors">
+                                <b>疑似报错 {{ errors.length }} 行</b>
+                                <button
+                                    type="button"
+                                    v-if="errors.length > 1"
+                                    @click="jump(errors, -1)"
+                                >
+                                    上一处
+                                </button>
+                                <button type="button" @click="jump(errors, 1)">
+                                    {{
+                                        errors.length > 1
+                                            ? "下一处报错"
+                                            : "定位报错"
+                                    }}
+                                </button>
+                            </div>
+                            <div
+                                v-if="logIndex.warnings.length"
+                                class="warnings"
+                            >
+                                <button
+                                    type="button"
+                                    @click="jump(logIndex.warnings, 1)"
+                                >
+                                    定位警告 · {{ logIndex.warnings.length }} 行
+                                </button>
+                            </div>
                         </div>
                         <div class="console-bar">
                             <div class="console-status" aria-live="polite">
                                 <strong>{{ logMode }}</strong>
                                 <span v-if="text"
-                                    >{{ query ? "匹配 " : ""
-                                    }}{{ logIndex.count }} 行</span
+                                    >{{ logLines.length }} 行</span
+                                >
+                                <span v-if="currentLine"
+                                    >第 {{ currentLine }} 行</span
                                 >
                             </div>
                             <div class="console-actions">
+                                <button
+                                    v-if="output"
+                                    type="button"
+                                    @click="copyPage"
+                                >
+                                    复制本页
+                                </button>
+                                <span role="status" v-if="copyStatus">{{
+                                    copyStatus
+                                }}</span>
                                 <button
                                     v-if="live && text"
                                     type="button"
@@ -605,10 +745,7 @@ onUnmounted(() => {
                                     末行
                                 </button>
                                 <button
-                                    v-if="
-                                        (!detailed || expanded) &&
-                                        selectedLog?.archiveAvailable
-                                    "
+                                    v-if="selectedLog?.archiveAvailable"
                                     type="button"
                                     :disabled="loadingArchive"
                                     @click="
@@ -626,10 +763,7 @@ onUnmounted(() => {
                                     }}
                                 </button>
                                 <a
-                                    v-if="
-                                        (!detailed || expanded) &&
-                                        selectedLog?.archiveAvailable
-                                    "
+                                    v-if="selectedLog?.archiveAvailable"
                                     :href="buildLogArchiveUrl(buildId, attempt)"
                                     aria-label="下载完整日志"
                                     >下载 .gz</a
@@ -652,7 +786,7 @@ onUnmounted(() => {
                             :key="attempt + '/' + phase + '/' + pageIndex"
                             :text="output"
                             :line-numbers="lineNumbers"
-                            :highlighted="currentErrorLine"
+                            :highlighted="currentLine"
                             :search="query"
                             @scroll="onScroll"
                             :wrap="wrapLogs"
@@ -660,11 +794,16 @@ onUnmounted(() => {
                         />
                         <p v-else class="log-empty">
                             {{
-                                query && text
-                                    ? "没有匹配的日志行。"
-                                    : active
-                                      ? "等待 Worker 上报日志…"
-                                      : "当前阶段没有日志。"
+                                loadingArchive
+                                    ? "正在读取归档日志…"
+                                    : query && text
+                                      ? selectedLog?.archiveAvailable &&
+                                        !readingArchive
+                                          ? "预览中没有匹配行，可查看完整日志后继续搜索。"
+                                          : "没有匹配的日志行。"
+                                      : active
+                                        ? "等待 Worker 上报日志…"
+                                        : "当前阶段没有日志。"
                             }}
                         </p>
                     </div>
@@ -705,33 +844,7 @@ onUnmounted(() => {
                 </div>
             </div>
         </Teleport>
-        <details
-            v-if="!detailed && attemptPhases.length"
-            class="monitor-disclosure"
-        >
-            <summary>构建阶段耗时</summary>
-            <dl class="duration-list">
-                <div
-                    v-for="item in attemptPhases"
-                    :key="item.attemptId + '/' + item.position"
-                >
-                    <dt>{{ item.name ?? phaseLabel(item.stage) }}</dt>
-                    <dd>
-                        {{
-                            item.durationMillis == null
-                                ? "未记录"
-                                : formatElapsedTime(item.durationMillis)
-                        }}
-                        <span
-                            v-if="item.state === 'FAILED'"
-                            class="duration-failed"
-                            >失败</span
-                        >
-                    </dd>
-                </div>
-            </dl>
-        </details>
-        <details v-if="task" class="monitor-disclosure" :open="detailed">
+        <details v-if="task" class="monitor-disclosure">
             <summary>任务信息</summary>
             <dl class="monitor-fields">
                 <dt>任务 ID</dt>
@@ -874,6 +987,10 @@ onUnmounted(() => {
     min-width: 0;
     container-type: inline-size;
 }
+.stage-list {
+    max-height: 9.5rem;
+    overflow: auto;
+}
 .log-panel.expanded {
     height: 100%;
 }
@@ -897,9 +1014,68 @@ onUnmounted(() => {
 }
 @container (min-width: 670px) {
     .reader-tools:has(.log-filters):has(.log-search) {
-        grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+        grid-template-columns: minmax(12rem, 27%) minmax(0, 1fr);
         align-items: end;
     }
+}
+.stage-list,
+.markers,
+.markers > div {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.stage-list button {
+    white-space: normal;
+    display: grid;
+    gap: 3px;
+    padding: 6px 10px;
+    font-size: 0.78rem;
+    text-align: left;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    background: #f3f7fa;
+    color: #3e5c71;
+    border: 1px solid #d9e3e9;
+}
+.stage-list button[data-state="SUCCEEDED"] span {
+    color: #086242;
+}
+.stage-list button[data-state="FAILED"] {
+    background: #fff0f0;
+    color: #ac2536;
+    border-color: #eda3a8;
+}
+.stage-list button[aria-pressed="true"] {
+    box-shadow: inset 0 0 0 1px #0b756e;
+    border-color: #0b756e;
+}
+.stage-list button:hover {
+    border-color: #12867b;
+}
+.markers {
+    padding: 6px 10px;
+    gap: 6px 18px;
+    background: #1c3546;
+    color: #ffdf89;
+    font-size: 0.8rem;
+    border-bottom: 1px solid #405667;
+}
+.markers button {
+    color: inherit;
+    padding: 3px 7px;
+    min-height: 24px;
+    background: #ffffff0d;
+    border: 1px solid #ffffff50;
+    font-size: 0.8rem;
+    border-radius: 5px;
+}
+.markers .errors {
+    color: #ffb7bb;
+}
+.markers button:hover {
+    background: #ffffff26;
 }
 .error-nav {
     display: flex;
@@ -920,6 +1096,20 @@ onUnmounted(() => {
     font: inherit;
     border-radius: 4px;
 }
+.error-nav button.problem-line {
+    flex: 1 1 14rem;
+    min-width: 0;
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: left;
+    border: none;
+    font-family: ui-monospace, monospace;
+}
+.error-nav button:hover {
+    background: #ffffff1f;
+}
 .error-nav strong {
     overflow-wrap: anywhere;
 }
@@ -931,8 +1121,7 @@ onUnmounted(() => {
 }
 .build-monitor h4,
 .build-monitor p,
-.monitor-fields,
-.duration-list {
+.monitor-fields {
     margin: 0;
 }
 .monitor-heading,
@@ -1081,29 +1270,6 @@ onUnmounted(() => {
 }
 .monitor-disclosure[open] summary {
     margin-bottom: 8px;
-}
-.duration-list > div {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: baseline;
-    gap: 8px 12px;
-    padding: 6px 0;
-}
-.duration-list > div + div {
-    border-top: 1px solid #dbe7ea;
-}
-.duration-list dt {
-    overflow-wrap: anywhere;
-}
-.duration-list dd {
-    margin: 0;
-    text-align: end;
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-}
-.duration-failed {
-    color: var(--danger, #9c2727);
-    margin-inline-start: 4px;
 }
 .monitor-fields {
     display: grid;
