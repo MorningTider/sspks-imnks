@@ -2,6 +2,7 @@ export interface ContainerInsight {
     file: string;
     digest: string;
     compatibleDigest?: string;
+    adaptationDigest?: string;
     service: string;
     image: string;
     context: string;
@@ -81,7 +82,7 @@ function nativeCandidate(
             dependency = path[1];
             binary =
                 executable + (runtime === "java" ? " -jar " : " ") + binary;
-        } else binary = "";
+        } else binary = executable ? "" : "./sspks-run";
     }
     const args: string[] = [];
     for (const arg of plan.arguments) {
@@ -95,12 +96,19 @@ function nativeCandidate(
             args.push(arg);
         else return;
     }
+    const env: string[] = [];
     for (const key of plan.environment) {
-        if (key !== "DATA_DIR" && !(key === "PORT" && port)) return;
+        if (key === "PORT" && port) env.push("PORT=" + port);
+        else if (key === "DATA_DIR") env.push('DATA_DIR="$SPK_DATA_DIR"');
+        else if (runtime === "node" && key === "NODE_ENV=production")
+            env.push(key);
+        else if (
+            runtime === "python" &&
+            ["PYTHONDONTWRITEBYTECODE=1", "PYTHONUNBUFFERED=1"].includes(key)
+        )
+            env.push(key);
+        else return;
     }
-    const env = plan.environment.map((key) =>
-        key === "PORT" ? "PORT=" + port : 'DATA_DIR="$SPK_DATA_DIR"',
-    );
     return {
         dependency,
         runtime,
@@ -111,7 +119,10 @@ function nativeCandidate(
             plan.directory +
             " " +
             plan.program +
-            (runtime ? " --runtime " + runtime : ""),
+            (runtime ? " --runtime " + runtime : "") +
+            (runtime && runtime !== "elf" && !executable
+                ? " --bundle-runtime"
+                : ""),
     };
 }
 
@@ -132,7 +143,7 @@ export function parseInputs(
         pairs.length > 32 ||
         pairs.some(
             (value) =>
-                !/^[a-zA-Z_][a-zA-Z0-9_]{0,63}=[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(
+                !/^[a-zA-Z_][a-zA-Z0-9_]{0,63}=[a-zA-Z0-9_.\/:+-]{0,128}$/.test(
                     value,
                 ) ||
                 /pass|token|secret|key|credential|auth|proxy|buildkit|ssh|cookie/i.test(
@@ -146,12 +157,12 @@ export function parseInputs(
         mounts.length > 16 ||
         mounts.some(
             (path) =>
-                !/^\.\/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(
+                !/^(?:rw:)?\.\/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(
                     path,
                 ),
         )
     )
-        throw new Error("只允许 ./ 开头的项目内只读目录或文件。");
+        throw new Error("请输入 ./ 开头的只读路径或 rw:./ 开头的持久目录。");
     return { executable: executable.trim(), parameters: pairs, files: mounts };
 }
 
@@ -255,7 +266,11 @@ export function containerCandidates(
                           " 可执行文件路径后重新分析。"
                         : (native.dependency
                               ? "依赖 DSM 套件 " + native.dependency
-                              : "校验 x86_64 程序，提取动态加载器和链接库") +
+                              : native.runtime && native.runtime !== "elf"
+                                ? "从最终镜像自动提取 " +
+                                  native.runtime +
+                                  " 运行时及动态库"
+                                : "校验 x86_64 程序，提取动态加载器和链接库") +
                           "。启动命令 " +
                           native.launch,
                 });
@@ -320,7 +335,11 @@ export function containerCandidates(
             (isCompose
                 ? inputsChecked.parameters!.map((p) => " --set " + p).join("") +
                   inputsChecked
-                      .files!.map((p) => " --include-data " + p)
+                      .files!.map((p) =>
+                          p.startsWith("rw:")
+                              ? " --persist-data " + p.slice(3)
+                              : " --include-data " + p,
+                      )
                       .join("")
                 : "");
         const external = group.filter((item) => !item.context);

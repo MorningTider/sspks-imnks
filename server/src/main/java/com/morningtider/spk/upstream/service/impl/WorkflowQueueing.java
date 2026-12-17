@@ -39,6 +39,9 @@ class WorkflowQueueing {
     private UpstreamWorkflowRunMapper runs;
 
     @Resource
+    private WorkflowAdaptation adaptation;
+
+    @Resource
     private WorkflowSnapshots flowSnapshots;
 
     UpstreamWorkflowRunDo enqueue(UpstreamWorkflowDo workflow,
@@ -90,7 +93,15 @@ class WorkflowQueueing {
         run.setId(id);
         run.setProjectId(workflow.getProjectId());
         run.setRevision(workflow.getRevision());
-        run.setStepsJson(workflow.getStepsJson());
+        String steps = workflow.getStepsJson();
+        if (entry == null &&
+            steps.contains("BUILD_APPLICATION") &&
+            runs.selectById(id) == null) {
+            steps = adaptation.adapt(workflow.getProjectId(),
+                pinned.commitSha(),
+                steps);
+        }
+        run.setStepsJson(steps);
         run.setCandidateJson(flowSnapshots.write(new SourceSnapshot(pinned,
                     checked.repository(),
                     checked.credentialId(),

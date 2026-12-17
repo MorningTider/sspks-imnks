@@ -67,7 +67,8 @@ public class UpstreamWorkflowController {
     /** 管理员确认的自动接入配置。 */
     public record Setup(String commitSha,
         BuildPipelineRequest recipe,
-        BuildPipelineRequest fallback) {}
+        BuildPipelineRequest fallback,
+        Boolean startNow) {}
 
     /**
      * 原子创建已确认的配方和定时发布流程。
@@ -88,6 +89,7 @@ public class UpstreamWorkflowController {
                     setup.fallback() == null
                         ? null
                         : setup.fallback().toDraft(projectId),
+                    Boolean.TRUE.equals(setup.startNow()),
                     principal.getName())));
     }
 

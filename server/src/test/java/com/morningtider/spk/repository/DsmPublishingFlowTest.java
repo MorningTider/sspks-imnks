@@ -8673,6 +8673,110 @@ class DsmPublishingFlowTest {
         exerciseAutomaticSetup(false, true);
     }
 
+    @Test
+    @Transactional
+    void adaptsNewReleaseBeforeEnqueueAndKeepsBaseline() throws Exception {
+        String project = upstreamProjectService
+            .save(null,
+                objectMapper.readValue("""
+                    {"name":"Adaptive","repository":"https://github.com/example/adaptive","source":"RELEASE"}
+                    """,
+                    UpstreamProjectDto.class))
+            .id();
+        String sha = "c".repeat(40);
+        String next = "e".repeat(40);
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer api = MockRestServiceServer.bindTo(builder).build();
+        String url = "https://api.github.com/repos/example/adaptive";
+        for (String commit : List.of(sha, next)) {
+            String ref = commit.equals(sha) ? "v1.2.3" : "v1.2.4";
+            api.expect(requestTo(url + "/releases/latest")).andRespond(withSuccess("{\"tag_name\":\"" + ref + "\"}",
+                    MediaType.APPLICATION_JSON));
+            api.expect(requestTo(url + "/git/ref/tags/" + ref)).andRespond(withSuccess("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                        commit +
+                        "\"}}",
+                    MediaType.APPLICATION_JSON));
+        }
+        Object client = ReflectionTestUtils.getField(github, "client");
+        Object git = ReflectionTestUtils.getField(upstreamAnalysis, "git");
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        ReflectionTestUtils.setField(upstreamAnalysis,
+            "git",
+            new HttpsGitVersionLookup() {
+                @Override
+                public BuildFiles buildFiles(String address,
+                    String commit,
+                    GitRepositoryAccessDto access) {
+                    String text =
+                        "FROM python:3.12\nWORKDIR /app\nENV PORT=8080\nEXPOSE 8080\nCMD [\"python3\",\"main.py\"]";
+                    if (next.equals(commit)) text = text
+                        .replace("main.py", "serve.py")
+                        .replace("8080", "9090");
+                    return new BuildFiles(List.of("Dockerfile"),
+                        Map.of("Dockerfile", text),
+                        List.of(),
+                        false);
+                }
+            });
+        try {
+            upstreamProjectService.check(project);
+            UpstreamAnalysisDto.Container container = upstreamAnalysis
+                .analyze(project, sha)
+                .containers()
+                .getFirst();
+            String command =
+                "# sspks-cache=project\npython3 -I /sspks-native.py Dockerfile " +
+                container.digest() +
+                " app main.py --runtime python --bundle-runtime --compatible " +
+                container.compatibleDigest() +
+                "\n# sspks-adapt=" +
+                sha +
+                ":" +
+                container.adaptationDigest();
+            String body = """
+            {"commitSha":"%s","recipe":{"packageInfo":"package=\\"adaptive\\"\\nversion=\\"1.2.3\\"\\narch=\\"x86_64\\"\\nos_min_ver=\\"7.4-90080\\"\\ndescription=\\"Fixture\\"\\nadminport=\\"8080\\"\\n",
+            "serviceScript":"#!/bin/sh\\nexec env PORT=8080 ./sspks-run","packageStep":"app","stages":[{"stepKey":"app","name":"Build",
+            "executor":"buildkit-shell","image":"sha256:%s","workDirectory":".","command":%s,"artifactPath":"sspks-native","inputSteps":[]}]}}
+            """.formatted(sha,
+                "b".repeat(64),
+                objectMapper.writeValueAsString(command));
+            mvc.perform(authenticatedPost("/api/admin/upstream/projects/" +
+                        project +
+                        "/workflow/initialize",
+                    login(),
+                    csrfCookie())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(body)).andExpect(status().isOk());
+            UpstreamWorkflowDto config = workflowService.configuration(project);
+            String primary = config.steps().get(1).value();
+            workflowService.dispatchCalendarSchedules(config.calendar().nextCheckAt());
+            String run = workflowService.recent(project).getFirst().id();
+            String snapshot = jdbcTemplate.queryForObject("SELECT steps_json FROM upstream_workflow_runs WHERE id=?",
+                String.class,
+                run);
+            JsonNode nodes = objectMapper.readTree(snapshot);
+            String bound = nodes.get(1).get("value").asText();
+            assertFalse(primary.equals(bound));
+            assertEquals(bound, nodes.get(2).get("value").asText());
+            assertEquals(primary,
+                workflowService.configuration(project).steps().get(1).value());
+            assertTrue(jdbcTemplate
+                    .queryForObject("SELECT command FROM spk_build_pipeline_stages WHERE revision_id=?",
+                        String.class,
+                        bound)
+                    .contains("app serve.py"));
+            assertTrue(jdbcTemplate
+                    .queryForObject("SELECT service_script FROM spk_build_pipeline_revisions WHERE id=?",
+                        String.class,
+                        bound)
+                    .contains("PORT=9090"));
+            api.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", client);
+            ReflectionTestUtils.setField(upstreamAnalysis, "git", git);
+        }
+    }
+
     private void exerciseAutomaticSetup(boolean recover,
         boolean invalid) throws Exception {
         MockHttpSession session = login();
@@ -8714,8 +8818,9 @@ class DsmPublishingFlowTest {
             "executor":"shell","image":"sha256:%s","workDirectory":".","command":"mkdir dist","artifactPath":"dist","inputSteps":[]}]}
             """;
             String setup = """
-            {"commitSha":"%s","recipe":%s,"fallback":%s}
+            {"commitSha":"%s","startNow":%s,"recipe":%s,"fallback":%s}
             """.formatted(commit,
+                recover,
                 recipe.formatted("a".repeat(64)),
                 recipe.formatted(invalid ? "invalid" : "b".repeat(64)));
             if (invalid) {
@@ -8739,7 +8844,9 @@ class DsmPublishingFlowTest {
             UpstreamWorkflowDto config = workflowService.configuration(project);
             UpstreamWorkflowDto.Step node = config.steps().get(1);
             assertNotNull(node.settings().fallbackRevision());
-            workflowService.dispatchCalendarSchedules(config.calendar().nextCheckAt());
+            if (recover) assertEquals(1,
+                workflowService.recent(project).size());
+            else workflowService.dispatchCalendarSchedules(config.calendar().nextCheckAt());
             String run = workflowService.recent(project).getFirst().id();
             workflowService.executeNext();
             for (String revision : List.of(node.value(),

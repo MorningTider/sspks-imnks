@@ -2,6 +2,7 @@
 
 from contextlib import chdir
 import os
+import json
 from pathlib import Path
 import shutil
 import struct
@@ -35,6 +36,30 @@ class NativeRecipes(unittest.TestCase):
             native.export_application(root, "opt/app", "server", dest)
             self.assertEqual({"server", "favicon.png"}, {p.name for p in dest.iterdir()})
             self.assertTrue(os.access(dest / "server", os.X_OK))
+
+    def test_node_bin_link_is_materialized_only_for_local_command_files(self):
+        with tempfile.TemporaryDirectory() as folder, chdir(folder):
+            root = Path("root")
+            (root / "usr/local/bin").mkdir(parents=True)
+            binary = root / "usr/local/bin/node"
+            binary.write_bytes(elf_fixture())
+            binary.chmod(0o755)
+            modules = root / "app/node_modules"
+            (modules / ".bin").mkdir(parents=True)
+            (modules / "cli").mkdir()
+            (modules / "cli/run.js").write_text("console.log(1)")
+            (root / "app/main.js").write_text("console.log(2)")
+            command = modules / ".bin/cli"
+            command.symlink_to("../cli/run.js")
+            dest = Path("app")
+            native.export_application(root, "app", "main.js", dest, "node", True)
+            self.assertEqual("console.log(1)", (dest / "node_modules/.bin/cli").read_text())
+            self.assertFalse((dest / "node_modules/.bin/cli").is_symlink())
+            self.assertIn("./sspks-runtime/bin/node ./main.js", (dest / "sspks-run").read_text())
+            command.unlink()
+            command.symlink_to("../../../usr/local/bin/node")
+            with self.assertRaises(ValueError):
+                native.export_application(root, "app", "main.js", Path("unsafe"), "node", True)
 
     def test_reject_interpreter_dynamic_and_wrong_architecture(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -213,3 +238,70 @@ class RecipeUpdates(unittest.TestCase):
             Path("config/.env").touch()
             with self.assertRaises(ValueError):
                 compose.check_files(Path("config"))
+
+    def test_persist_with_no_seed_keeps_writable_mount_separate(self):
+        with tempfile.TemporaryDirectory() as folder, chdir(folder):
+            mount = {"source": "./data", "target": "/data", "type": "bind"}
+            spec = {"services": {"web": {"image": "app", "volumes": [mount]}}}
+            copies = {}
+            compose.prepare_services(spec, True, False, persist_data=["./data"], copies=copies)
+            self.assertEqual("./persist/data", mount["source"])
+            self.assertIn("./data", copies)
+            self.assertFalse(Path("data").exists())
+            with self.assertRaises(ValueError):
+                compose.approved_mount(dict(mount, source="./data", read_only="false"), {})
+
+    def test_nested_public_interpolation(self):
+        self.assertEqual("8080-prod:80", compose.compose_defaults(
+            "$"+"{PORT:-$"+"{HTTP:-8080}}-$"+"{MODE:+prod}:$TARGET", ["MODE=x", "TARGET=80"]))
+        self.assertEqual("yes", compose.compose_defaults("$"+"{MODE:?missing}", ["MODE=yes"]))
+        self.assertEqual("exists", compose.compose_defaults("$"+"{A:-$"+"{B:?missing}}", ["A=exists"]))
+        self.assertEqual("/app", compose.compose_defaults("$"+"{ROOT:-/app}", ["ROOT="]))
+        self.assertEqual("", compose.compose_defaults("$"+"{ROOT-/app}", ["ROOT="]))
+        for raw in ["$"+"{MODE:?required}", "$"+"{TOKEN:-private}", "$"+"{PORT:-$(cmd)}"]:
+            with self.assertRaises(ValueError):
+                compose.compose_defaults(raw)
+        git = "https://example.org/x/y.git#" + "1"*40 + ":dir/sub"
+        self.assertTrue(compose.GIT.fullmatch(git))
+        self.assertFalse(compose.GIT.fullmatch(git + "/.."))
+
+    def test_persistent_mount_survives_reinstall_and_refuses_links(self):
+        from sspks_package import configure_compose_project
+        for scenario in ("upgrade", "install", "link"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as folder, chdir(folder):
+                payload = Path("payload").absolute()
+                meta = Path("meta").absolute()
+                data = Path("var").absolute()
+                data.mkdir()
+                (meta/"scripts").mkdir(parents=True)
+                (meta/"INFO").write_text('package="demo"\n')
+                Path("data").mkdir()
+                Path("data/file").write_text("seed")
+                mount = {"type":"bind", "source":"./data", "target":"/data"}
+                spec = {"services":{"app":{"image":"test:1", "volumes":[mount]}}}
+                files = {}
+                compose.prepare_services(spec, True, False, persist_data=["./data"], copies=files)
+                key = files["./data"]
+                shutil.copytree("data", payload/"inputs"/key)
+                (payload/"compose.yaml").write_text(json.dumps(spec))
+                configure_compose_project(payload, meta, "input:app/sspks-bundle/compose.yaml", {}, ["./data"])
+                target = data/"sspks-data"/key
+                self.assertIn("/var/packages/demo/var/sspks-data/" + key, (payload/"compose/compose.yaml").read_text())
+                if scenario == "upgrade":
+                    (data/"data").mkdir()
+                    (data/"data/file").write_text("legacy")
+                if scenario == "link":
+                    (data/"data").symlink_to(payload)
+                env = dict(os.environ, SYNOPKG_PKGVAR=str(data), SYNOPKG_PKGDEST=str(payload))
+                script = ["/bin/sh", str(meta/"scripts/postinst")]
+                if scenario == "link":
+                    self.assertNotEqual(0, subprocess.run(script, env=env).returncode)
+                    self.assertFalse(target.exists())
+                    continue
+                subprocess.run(script, env=env, check=True)
+                self.assertEqual("legacy" if scenario == "upgrade" else "seed", (target/"file").read_text())
+                (target/"file").write_text("changed")
+                subprocess.run(script, env=env, check=True)
+                self.assertEqual("changed", (target/"file").read_text())
+                if scenario == "upgrade":
+                    self.assertEqual("legacy", (data/"data/file").read_text())

@@ -14,14 +14,14 @@ import java.util.regex.Pattern;
 final class ComposeInputs {
 
     private static final Pattern SENSITIVE = Pattern.compile("(?i).*?(?:PASS|TOKEN|SECRET|KEY|CREDENTIAL|AUTH|PROXY|BUILDKIT|SSH|COOKIE).*");
-    private static final Pattern DEFAULT = Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_]{0,63})(?::?-([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}))?}");
+    private static final Pattern VARIABLE = Pattern.compile("\\$([a-zA-Z_][a-zA-Z0-9_]{0,63})|\\$\\{([a-zA-Z_][a-zA-Z0-9_]{0,63})(?:(:?[-+?])([^{}$\\r\\n]*))?}");
     private static final Pattern DATA = Pattern.compile("\\./[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*");
 
     static Map<String, String> parameters(List<String> input) {
         Map<String, String> values = new LinkedHashMap<>();
         for (String item : input) {
             if (item == null ||
-                !item.matches("[a-zA-Z_][a-zA-Z0-9_]{0,63}=[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}")) throw new UpstreamException(UpstreamErrorCode.COMPOSE_ARGUMENT_INVALID);
+                !item.matches("[a-zA-Z_][a-zA-Z0-9_]{0,63}=[a-zA-Z0-9_./:+-]{0,128}")) throw new UpstreamException(UpstreamErrorCode.COMPOSE_ARGUMENT_INVALID);
             String[] pair = item.split("=", 2);
             if (values.size() >= 32 ||
                 sensitive(pair[0]) ||
@@ -31,17 +31,35 @@ final class ComposeInputs {
     }
 
     static String defaults(String text, Map<String, String> values) {
-        Matcher matcher = DEFAULT.matcher(text);
-        return matcher.replaceAll(match -> {
-            String value = values.getOrDefault(match.group(1), match.group(2));
-            return value == null || sensitive(match.group(1))
-                ? Matcher.quoteReplacement(match.group())
-                : value;
-        });
+        for (int depth = 0; depth < 8 && text.contains("$"); depth++) {
+            Matcher matcher = VARIABLE.matcher(text);
+            text = matcher.replaceAll(match -> {
+                String key =
+                    match.group(1) == null ? match.group(2) : match.group(1);
+                String operator = match.group(3) == null ? "" : match.group(3);
+                String value = values.get(key);
+                boolean present =
+                    value != null &&
+                    (!operator.startsWith(":") || !value.isEmpty());
+                if (operator.endsWith("+")) value = present
+                    ? match.group(4)
+                    : "";
+                else if (!present) value = operator.endsWith("-")
+                    ? match.group(4)
+                    : null;
+                if (value == null || value.contains("\0")) return "\0";
+                if (sensitive(key) || !value.matches("[a-zA-Z0-9_./:+-]{0,256}")) {
+                    return Matcher.quoteReplacement(match.group());
+                }
+                return value;
+            });
+            if (text.length() > 65536) throw new IllegalArgumentException();
+        }
+        return text.replace('\0', '$');
     }
 
     static boolean git(String context) {
-        return context.matches("https://[a-zA-Z0-9][a-zA-Z0-9.-]*[.][a-zA-Z]{2,}/(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)+[a-zA-Z0-9_][a-zA-Z0-9_.-]*[.]git#[0-9a-f]{40}");
+        return context.matches("https://[a-zA-Z0-9][a-zA-Z0-9.-]*[.][a-zA-Z]{2,}/(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*/)+[a-zA-Z0-9_][a-zA-Z0-9_.-]*[.]git#[0-9a-f]{40}(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*)?");
     }
 
     static boolean additional(Object value) {

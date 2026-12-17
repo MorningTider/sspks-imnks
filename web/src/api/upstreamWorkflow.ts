@@ -532,6 +532,7 @@ export function initializeWorkflow(
         commitSha: string;
         recipe: PipelineDraft;
         fallback: PipelineDraft | null;
+        startNow?: boolean;
     },
 ) {
     return request<WorkflowConfiguration>(

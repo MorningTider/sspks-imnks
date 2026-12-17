@@ -54,6 +54,7 @@ final class ContainerAnalysis {
         "stop_grace_period",
         "read_only");
     private String compatibleDigest;
+    private String adaptationDigest;
     private final Set<String> ports = new LinkedHashSet<>();
     private final Set<String> volumes = new LinkedHashSet<>();
     private final Set<String> variables = new LinkedHashSet<>();
@@ -90,6 +91,7 @@ final class ContainerAnalysis {
             if (builds.contains(file)) {
                 ContainerAnalysis analysis = new ContainerAnalysis();
                 analysis.compatibleDigest = compatible;
+                analysis.adaptationDigest = shape(source, true);
                 results.add(analysis.docker(file, hash, source));
                 continue;
             }
@@ -106,12 +108,14 @@ final class ContainerAnalysis {
                     services.isEmpty() ||
                     services.size() > 16) throw new IllegalArgumentException();
                 List<Container> group = new ArrayList<>();
+                String shape = shape(source, false);
                 for (Map.Entry<?, ?> entry : services.entrySet()) {
                     if (!(entry.getKey() instanceof String name) ||
                         !name.matches("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}") ||
                         !(entry.getValue() instanceof Map<?, ?> definition)) throw new IllegalArgumentException();
                     ContainerAnalysis analysis = new ContainerAnalysis();
                     analysis.compatibleDigest = compatible;
+                    analysis.adaptationDigest = shape;
                     if (!Set.of("name",
                             "version",
                             "services",
@@ -153,6 +157,37 @@ final class ContainerAnalysis {
                           "$1@patch"));
         }
         return digest(String.join("\n", lines));
+    }
+
+    /** 自动接入只放开显式入口、端口和包内路径。保留镜像来源、卷来源和其他指令。 */
+    private static String shape(String text, boolean docker) {
+        if (contract(text, docker).isEmpty()) return "";
+        List<String> result = new ArrayList<>();
+        for (String line : text.replace("\r\n", "\n").split("\n")) {
+            if (docker) {
+                if (line.matches("(?i)(CMD|ENTRYPOINT|EXPOSE|WORKDIR|VOLUME)\\s+.*")) {
+                    line = line.split("\\s+", 2)[0].toUpperCase(Locale.ROOT);
+                } else if (line.matches("ENV (PORT=[0-9]+|DATA_DIR=/[a-zA-Z0-9_./-]+)")) {
+                    line = line.split("=", 2)[0];
+                } else if (line.matches("COPY (?:\\./)?[a-zA-Z0-9_][a-zA-Z0-9_./-]* [a-zA-Z0-9_./-]+")) {
+                    line = "COPY @local";
+                }
+            } else {
+                line = line
+                    .replaceFirst("^(\\s*-\\s*[\"']?)[0-9]{1,5}:[0-9]{1,5}([\"']?)$",
+                        "$1@tcp$2")
+                    .replaceFirst("^(\\s*(?:-\\s+)?(?:target|published):\\s*[\"']?)[0-9]{1,5}([\"']?)$",
+                        "$1@port$2")
+                    .replaceFirst("^(\\s*-\\s*[\"']?(?:\\./)?[a-zA-Z0-9_][a-zA-Z0-9_./-]*:)/[a-zA-Z0-9_./-]+((?::(?:ro|rw))?[\"']?)$",
+                        "$1@target$2")
+                    .replaceFirst("^(\\s*(?:context|dockerfile):\\s*)(?:\\./)?[a-zA-Z0-9_][a-zA-Z0-9_./-]*$",
+                        "$1@local")
+                    .replaceFirst("^(\\s*image:\\s*[a-zA-Z0-9_./-]+:v?[0-9]+\\.)[0-9]+\\.[0-9]+$",
+                        "$1@minor");
+            }
+            result.add(line);
+        }
+        return contract(String.join("\n", result), docker);
     }
 
     private static String digest(String text) {
@@ -215,6 +250,20 @@ final class ContainerAnalysis {
         return new Container(file,
             hash,
             compatibleDigest,
+            plan == null || adaptationDigest.isEmpty()
+                ? ""
+                : digest(adaptationDigest +
+                          "|" +
+                          plan.runtime() +
+                          "|" +
+                          plan.environment() +
+                          "|" +
+                          plan
+                              .arguments()
+                              .toString()
+                              .replaceAll("--port[= ][0-9]+", "--port") +
+                          "|" +
+                          ports.size()),
             "",
             image,
             ".",
@@ -317,6 +366,7 @@ final class ContainerAnalysis {
         return new Container(file,
             hash,
             compatibleDigest,
+            adaptationDigest,
             name,
             image,
             context,

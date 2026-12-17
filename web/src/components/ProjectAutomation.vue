@@ -25,6 +25,7 @@ import RecipeInputFields from "./RecipeInputFields.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 
 const props = defineProps<{
+    quick?: boolean;
     project: { id: string; name: string; repository: string; source: string };
 }>();
 const emit = defineEmits<{ close: []; saved: [] }>();
@@ -35,6 +36,7 @@ const executable = ref("");
 const parameters = ref("");
 const files = ref("");
 const commit = ref("");
+const adapt = ref("");
 const version = ref("");
 const item = ref<RecipeCandidate>();
 const reason = ref("");
@@ -59,7 +61,7 @@ watch(preset, () => {
     if (preset.value === fallback.value) fallback.value = "";
 });
 
-async function analyze() {
+async function analyze(quick = false) {
     busy.value = true;
     error.value = "";
     item.value = undefined;
@@ -104,11 +106,33 @@ async function analyze() {
                 ].join(" "),
             );
         commit.value = candidate.commitSha;
+        const manifest = result.containers.find(
+            (row) =>
+                recipe.command.includes(" " + row.digest + " ") ||
+                recipe.command.endsWith(" " + row.digest),
+        );
+        adapt.value =
+            manifest?.adaptationDigest &&
+            /^[a-f0-9]{64}$/.test(manifest.adaptationDigest) &&
+            (recipe.manifest ||
+                (recipe.launch?.includes("./sspks-run") && !recipe.dependency))
+                ? "# sspks-adapt=" +
+                  candidate.commitSha +
+                  ":" +
+                  manifest.adaptationDigest
+                : "";
         version.value = candidate.ref ?? "";
         presets.value = policy.environments;
         item.value = recipe;
         reason.value = selected.reason;
-        preset.value = options.value.length === 1 ? options.value[0].name : "";
+        preset.value =
+            options.value.length === 1 || quick
+                ? (options.value[0]?.name ?? "")
+                : "";
+        if (quick)
+            fallback.value =
+                options.value.find((o) => o.image !== options.value[0]?.image)
+                    ?.name ?? "";
         start.value =
             recipe.launch ?? (recipe.template === "go" ? "./dist/app" : "");
         const tagged = ["RELEASE", "TAG", "LATEST_TAG"].includes(
@@ -117,7 +141,9 @@ async function analyze() {
         const base = suggestInfo(
             "",
             props.project.repository,
-            tagged ? version.value : "1.0-1",
+            tagged
+                ? version.value.replace(/^[^0-9]+(?=[0-9]+[.])/, "")
+                : "1.0-1",
             target.firmware,
             recipe.port ?? "",
             !!recipe.compose,
@@ -135,6 +161,7 @@ async function analyze() {
             throw new Error(
                 "此套件已启用发布保护，请在编排中配置对应的审批策略。",
             );
+        if (quick) await initialize();
     } catch (e) {
         item.value = undefined;
         error.value = e instanceof Error ? e.message : "分析失败。";
@@ -150,7 +177,12 @@ function draft(name: string): PipelineDraft {
         stepKey: "app",
         name: "构建应用",
         executor: selected.executor,
-        command: selected.command,
+        command:
+            selected.command +
+            (adapt.value &&
+            (selected.compose || start.value === selected.launch)
+                ? "\n" + adapt.value
+                : ""),
         image: env.image,
         workDirectory: selected.workDirectory,
         artifactPath: selected.artifactPath,
@@ -196,6 +228,7 @@ async function initialize() {
     try {
         const setup = {
             commitSha: commit.value,
+            startNow: props.quick,
             recipe: draft(preset.value),
             fallback: fallback.value ? draft(fallback.value) : null,
         };
@@ -209,7 +242,7 @@ async function initialize() {
         busy.value = false;
     }
 }
-onMounted(analyze);
+onMounted(() => analyze(props.quick));
 </script>
 <template>
     <AdminFormDialog
@@ -224,7 +257,7 @@ onMounted(analyze);
                     v-model:parameters="parameters"
                     v-model:files="files"
                 />
-                <button type="button" class="secondary" @click="analyze">
+                <button type="button" class="secondary" @click="analyze()">
                     重新分析
                 </button>
                 <p v-if="busy" role="status">正在处理，请稍候…</p>
@@ -246,8 +279,11 @@ onMounted(analyze);
                         >
                     </p>
                     <p>{{ reason }} {{ item.hint }}</p>
+                    <p v-if="adapt">
+                        新提交会重新分析入口、端口和挂载目标。权限或数据来源变化时停止自动适配。
+                    </p>
                     <p v-if="item.convert">
-                        指定的只读文件会随包分发。其余相对目录转成命名卷，非空时停止构建。
+                        指定的只读文件和持久目录初始内容会随包分发。未指定的相对目录须为空，将转成命名卷。
                     </p>
                     <label
                         >主构建环境 · {{ item.executor }}
@@ -297,7 +333,9 @@ onMounted(analyze);
                         每小时整点按北京时间检查上游。新版本依次执行构建、组包、静态校验、自动审批和发布。发布保护仍生效。
                     </p>
                     <button type="submit" :disabled="!preset">
-                        批准配方并启用自动发布
+                        {{
+                            quick ? "启用并立即构建" : "批准配方并启用自动发布"
+                        }}
                     </button>
                 </template>
             </fieldset>

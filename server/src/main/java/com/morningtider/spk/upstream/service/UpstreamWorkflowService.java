@@ -27,6 +27,7 @@ public interface UpstreamWorkflowService {
      * @param commitSha 已分析的提交
      * @param recipe 主配方
      * @param fallback 可选备用配方
+     * @param startNow 使用刚分析的固定提交立即入队
      * @param actor 操作人
      * @return 已保存的流水线
      */
@@ -34,6 +35,7 @@ public interface UpstreamWorkflowService {
         String commitSha,
         BuildPipelineDto recipe,
         BuildPipelineDto fallback,
+        boolean startNow,
         String actor);
 
     /** 删除已保存的编排配置与触发入口。 */

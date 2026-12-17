@@ -100,10 +100,107 @@ interface CheckFailure {
 }
 
 const setupProject = ref<Project>();
+const quickUrl = ref("");
+const quickBusy = ref(false);
+const quick = ref(false);
+async function connectRepository() {
+    if (quickBusy.value || setupProject.value) return;
+    quickBusy.value = true;
+    projectNotice.value = "";
+    try {
+        const repo = quickUrl.value
+            .trim()
+            .replace(/\/$/, "")
+            .replace(/\.git$/, "");
+        const match =
+            /^https:\/\/github\.com\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,109})$/.exec(
+                repo,
+            );
+        if (!match)
+            throw new Error("请输入完整的 GitHub 公开仓库 HTTPS 地址。");
+        const path = "/api/admin/upstream/projects";
+        const saved = await request<Project[]>(path);
+        if (!saved) throw new Error("读取已保存的项目失败。");
+        const existing = saved.find(
+            (p) =>
+                p.repository
+                    .replace(/\/$/, "")
+                    .replace(/\.git$/, "")
+                    .toLowerCase() === repo.toLowerCase(),
+        );
+        if (existing)
+            throw new Error(
+                "已存在项目「" +
+                    existing.name +
+                    "」，请使用该行的自动接入或流水线编排。",
+            );
+        let source = "RELEASE",
+            refName = "";
+        async function probe(kind: string, branch = "") {
+            const params = new URLSearchParams({
+                repository: repo,
+                source: kind,
+                fallbackBranch: branch,
+            });
+            return request<Candidate>(
+                "/api/admin/upstream/preview?" + params.toString(),
+            );
+        }
+        const release = await probe("RELEASE");
+        if (!release?.commitSha) {
+            source = "LATEST_TAG";
+            const tag = await probe("LATEST_TAG");
+            if (!tag?.commitSha) {
+                const branch = await probe("FALLBACK", "main");
+                const latest = branch?.commitSha
+                    ? branch
+                    : await probe("FALLBACK", "master");
+                if (!latest?.commitSha || !latest.ref)
+                    throw new Error(
+                        "没有可构建的正式版本、稳定标签、main 或 master 分支。",
+                    );
+                source = latest.source;
+                if (source === "BRANCH") refName = latest.ref;
+            }
+        }
+        const project = await request<Project>(path, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                name: match[2],
+                repository: repo,
+                source,
+                refName,
+                deploymentPolicy: "CONTAINER_ALLOWED",
+                packageMetadata: {
+                    ...emptyPackageMetadata(),
+                    developer: match[1],
+                    developerUrl: repo,
+                },
+            }),
+        });
+        if (!project) throw new Error("项目创建失败。");
+        quick.value = true;
+        setupProject.value = project;
+        quickUrl.value = "";
+        await loadProjectPage();
+    } catch (e) {
+        projectNotice.value = e instanceof Error ? e.message : "接入失败";
+    } finally {
+        quickBusy.value = false;
+    }
+}
+function closeAutomation() {
+    setupProject.value = undefined;
+    quick.value = false;
+}
 function automationSaved() {
     projectNotice.value =
-        setupProject.value?.name + " 已启用每小时检查和自动发布。";
-    setupProject.value = undefined;
+        setupProject.value?.name +
+        (quick.value
+            ? " 已提交首次构建，已启用每小时检查和自动发布。"
+            : " 已启用每小时检查和自动发布。");
+    closeAutomation();
 }
 const failures = ref<CheckFailure[]>([]);
 const failureHistoryError = ref("");
@@ -693,6 +790,23 @@ onMounted(loadCredentials);
                 新建项目
             </button>
         </div>
+        <form class="admin-list-filters" @submit.prevent="connectRepository">
+            <label class="list-keyword"
+                >从 GitHub 直接接入
+                <input
+                    type="url"
+                    v-model.trim="quickUrl"
+                    required
+                    placeholder="https://github.com/owner/project"
+            /></label>
+            <button type="submit" :disabled="quickBusy || !!setupProject">
+                {{ quickBusy ? "正在接入…" : "接入并自动发布" }}
+            </button>
+        </form>
+        <p class="muted">
+            仅提交可信的公开仓库。按正式 Release、稳定标签、main 或 master
+            分支的顺序选择来源，使用首个匹配的固定镜像环境，优先原生，允许容器。首次立即构建，之后每小时检查。校验与自动审批通过后发布。
+        </p>
         <form class="admin-list-filters" @submit.prevent="searchProjects">
             <label class="list-keyword">
                 搜索项目
@@ -739,7 +853,8 @@ onMounted(loadCredentials);
         <ProjectAutomation
             v-if="setupProject"
             :project="setupProject"
-            @close="setupProject = undefined"
+            :quick="quick"
+            @close="closeAutomation"
             @saved="automationSaved"
         />
         <div v-if="projectTotal" class="config-table">

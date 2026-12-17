@@ -90,6 +90,11 @@ final class NativeEntrypoint {
                 ports.contains(assignment.substring(5)) &&
                 assignment.matches("PORT=[0-9]{1,5}")) env.add("PORT");
             else if (!volume.isEmpty() && assignment.equals("DATA_DIR=" + volume)) env.add("DATA_DIR");
+            else if (runtime.equals("node") &&
+                assignment.equals("NODE_ENV=production")) env.add(assignment);
+            else if (runtime.equals("python") &&
+                (assignment.equals("PYTHONDONTWRITEBYTECODE=1") ||
+                    assignment.equals("PYTHONUNBUFFERED=1"))) env.add(assignment);
             else return null;
         }
         if (env.contains("PORT") && ports.size() != 1) return null;

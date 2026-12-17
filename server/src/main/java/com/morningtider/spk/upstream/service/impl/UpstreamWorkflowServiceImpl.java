@@ -58,11 +58,13 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         String commitSha,
         BuildPipelineDto recipe,
         BuildPipelineDto fallback,
+        boolean startNow,
         String actor) {
         return flowDefinitions.initialize(projectId,
             commitSha,
             recipe,
             fallback,
+            startNow,
             actor);
     }
 

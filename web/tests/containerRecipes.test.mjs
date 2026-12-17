@@ -241,7 +241,10 @@ test("新配方启用兼容检查，原生入口区分 ELF、Python 和 Java", (
             runtime: "java",
         },
     };
-    assert.equal(containerCandidates([java], false)[0].incomplete, true);
+    const bundled = containerCandidates([java], false)[0];
+    assert.equal(bundled.incomplete, false);
+    assert.match(bundled.command, /--runtime java --bundle-runtime/);
+    assert.match(bundled.launch, /\.\/sspks-run/);
     const item = containerCandidates([java], false, {
         executable: "/var/packages/jre17/target/bin/java",
     })[0];
@@ -270,4 +273,27 @@ test("公开参数与明确选择的只读挂载可以写入 Compose 配方", ()
     for (const key of ["TOKEN=hidden", "A=$(id)", "A=1;ls"])
         assert.throws(() => parseInputs("", key, ""));
     assert.throws(() => parseInputs("", "", "./../host"));
+});
+
+test("Node 生产环境随运行时打包，仅接受明确支持的环境值", () => {
+    const make = (value) =>
+        containerCandidates(
+            [
+                {
+                    ...native,
+                    nativeLaunch: {
+                        ...native.nativeLaunch,
+                        runtime: "node",
+                        program: "main.js",
+                        arguments: [],
+                        environment: [value],
+                    },
+                },
+            ],
+            true,
+        );
+    const item = make("NODE_ENV=production").find((x) => x.launch);
+    assert.equal(item.launch, "env NODE_ENV=production ./sspks-run");
+    assert.match(item.command, /--runtime node --bundle-runtime/);
+    assert.ok(!make("NODE_ENV=production; id").some((x) => x.launch));
 });

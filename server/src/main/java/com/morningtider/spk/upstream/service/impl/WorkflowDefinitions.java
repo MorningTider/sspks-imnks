@@ -123,6 +123,9 @@ class WorkflowDefinitions {
     private WorkflowSnapshots flowSnapshots;
 
     @Resource
+    private WorkflowQueueing setupQueue;
+
+    @Resource
     private UpstreamProjectService setupProjects;
 
     UpstreamWorkflowDto configuration(String projectId) {
@@ -220,6 +223,7 @@ class WorkflowDefinitions {
         String commitSha,
         BuildPipelineDto recipe,
         BuildPipelineDto fallback,
+        boolean startNow,
         String actor) {
         UpstreamWorkflowDto defaults = configuration(projectId);
         if (defaults.revision() != null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_ALREADY_CONFIGURED);
@@ -304,9 +308,17 @@ class WorkflowDefinitions {
             "Asia/Shanghai",
             null,
             null);
-        return save(projectId,
+        UpstreamWorkflowDto result = save(projectId,
             new UpstreamWorkflowDto(true, null, steps, null, hourly),
             actor);
+        if (startNow) {
+            setupQueue.enqueue(workflows.selectById(projectId),
+                candidate,
+                null,
+                null,
+                "MANUAL");
+        }
+        return result;
     }
 
     private BuildPipelineDto approveSetup(String projectId,

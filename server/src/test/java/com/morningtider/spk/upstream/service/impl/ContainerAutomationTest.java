@@ -3,9 +3,14 @@ package com.morningtider.spk.upstream.service.impl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.morningtider.spk.build.dto.BuildPipelineDto;
+import com.morningtider.spk.build.dto.BuildPipelineStageDto;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.Container;
+import com.morningtider.spk.upstream.exception.UpstreamException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -106,11 +111,16 @@ class ContainerAutomationTest {
                 false)
                 .nativeLaunch()
                 .runtime());
-        assertEquals("node",
-            inspect("FROM node\nWORKDIR /app\nCMD [\"node\",\"main.js\"]",
+        Container node = inspect("FROM node\nWORKDIR /app\nENV NODE_ENV=production\nCMD [\"node\",\"main.js\"]",
+            false);
+        assertEquals("node", node.nativeLaunch().runtime());
+        assertEquals(List.of("NODE_ENV=production"),
+            node.nativeLaunch().environment());
+        assertEquals(List.of("PYTHONUNBUFFERED=1"),
+            inspect(source.replace("WORKDIR", "ENV PYTHONUNBUFFERED=1\nWORKDIR"),
                 false)
                 .nativeLaunch()
-                .runtime());
+                .environment());
     }
 
     @Test
@@ -138,6 +148,27 @@ class ContainerAutomationTest {
     }
 
     @Test
+    void expandsNestedParametersAndGitSubdirectories() {
+        Map<String, String> input = ComposeInputs.parameters(List.of("PORT=8080", "EMPTY=", "MODE=on"));
+        assertEquals("8080-prod",
+            ComposeInputs.defaults("$" + "{HTTP:-$" + "{PORT:?required}}-$" + "{MODE:+prod}",
+                input));
+        assertEquals("/app",
+            ComposeInputs.defaults("$" + "{EMPTY:-/app}", input));
+        assertEquals("", ComposeInputs.defaults("$" + "{EMPTY-/app}", input));
+        assertEquals("8080", ComposeInputs.defaults("$PORT", input));
+        assertEquals("8080",
+            ComposeInputs.defaults("$" + "{PORT:-$" + "{MISSING:?required}}",
+                input));
+        String git =
+            "https://example.org/app/svc.git#" +
+            "a".repeat(40) +
+            ":service/prod";
+        assertTrue(ComposeInputs.git(git));
+        assertFalse(ComposeInputs.git(git + "/.."));
+    }
+
+    @Test
     void refusesImplicitAndSecretBuildInputs() {
         for (String item : List.of("TOKEN=hidden",
             "VERSION",
@@ -150,5 +181,116 @@ class ContainerAutomationTest {
             assertFalse(app.checks().isEmpty());
             assertFalse(app.toString().contains("hidden"));
         }
+    }
+
+    @Test
+    void rebindsPortAndInterpreterForNewCommitWithoutChangingOriginal() {
+        String original =
+            "FROM python:3.12\nWORKDIR /srv\nCOPY main.py .\nENV PORT=8080\nEXPOSE 8080\nCMD [\"python3\",\"main.py\"]";
+        Container before = inspect(original, false);
+        String next = original
+            .replace("main.py", "backend.py")
+            .replace("8080", "9191")
+            .replace("/srv", "/app");
+        Container after = inspect(next, false);
+        BuildPipelineDto base = base(before, false);
+        BuildPipelineDto changed = WorkflowAdaptation.derive(base,
+            report(after, false));
+        assertTrue(changed.packageInfo().contains("adminport=\"9191\""));
+        assertTrue(changed.serviceScript().contains("PORT=9191"));
+        assertTrue(changed
+                .stages()
+                .getFirst()
+                .command()
+                .contains(after.digest() + " app backend.py --runtime python"));
+        assertTrue(base.serviceScript().contains("PORT=8080"));
+        assertThrows(UpstreamException.class, () ->
+            WorkflowAdaptation.derive(base,
+                report(inspect(next.replace("FROM python", "FROM other"), false),
+                    false)));
+    }
+
+    @Test
+    void composeKeepsDataSourceWhileRebindingTargets() {
+        String yaml =
+            "services:\n  web:\n    image: example/web:1.2.3\n    ports:\n      - \"8080:80\"\n    volumes:\n      - ./data:/old";
+        BuildPipelineDto base = base(inspect(yaml, true), true);
+        String updated = yaml
+            .replace("8080:80", "9191:90")
+            .replace("/old", "/new");
+        BuildPipelineDto result = WorkflowAdaptation.derive(base,
+            report(inspect(updated, true), true));
+        assertTrue(result.serviceScript().contains("127.0.0.1:9191"));
+        for (String unsafe : List.of(updated.replace("9191", "22"),
+            updated.replace("./data", "./another"),
+            updated + "\n    privileged: true")) {
+            assertThrows(UpstreamException.class, () ->
+                WorkflowAdaptation.derive(base,
+                    report(inspect(unsafe, true), true)));
+        }
+    }
+
+    private UpstreamAnalysisDto report(Container item, boolean compose) {
+        return new UpstreamAnalysisDto("b".repeat(40),
+            List.of(),
+            List.of(),
+            List.of(),
+            true,
+            List.of(),
+            compose ? List.of(item.file()) : List.of(),
+            true,
+            List.of(item),
+            true,
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            false);
+    }
+
+    private BuildPipelineDto base(Container item, boolean compose) {
+        String command =
+            "# sspks-cache=project\npython3 -I /sspks-" +
+            (compose ? "compose" : "native") +
+            ".py " +
+            item.file() +
+            " " +
+            item.digest() +
+            (compose ? "" : " srv main.py --runtime python --bundle-runtime") +
+            " --compatible " +
+            item.compatibleDigest() +
+            "\n# sspks-adapt=" +
+            "a".repeat(40) +
+            ":" +
+            item.adaptationDigest();
+        BuildPipelineStageDto stage = new BuildPipelineStageDto("app",
+            "image",
+            ".",
+            command,
+            "out",
+            "buildkit-shell",
+            "app",
+            List.of(),
+            null);
+        String info = "adminport=\"8080\"\n";
+        return new BuildPipelineDto("id",
+            "project",
+            "buildkit-shell",
+            "image",
+            ".",
+            "out",
+            info,
+            compose
+                ? "curl http://127.0.0.1:8080/"
+                : "env PORT=8080 ./sspks-run",
+            "admin",
+            null,
+            null,
+            "app",
+            14,
+            List.of(stage),
+            null,
+            null,
+            info);
     }
 }

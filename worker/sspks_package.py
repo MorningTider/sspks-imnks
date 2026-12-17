@@ -187,7 +187,49 @@ def validate_managed_metadata(package, entries, metadata):
             raise ValueError(f"SPK script differs from the approved executable: {name}")
 
 
-def configure_compose_project(payload, metadata, artifact_path, environment):
+def persist_hook(metadata, mappings):
+    """Initialize package-owned data on installation. Never update a populated target."""
+    hook = metadata / "scripts" / "postinst"
+    if hook.exists() or hook.is_symlink():
+        raise ValueError("Cannot combine managed data migration and an existing installation hook")
+    script = """#!/bin/sh
+set -eu
+umask 077
+: "${SYNOPKG_PKGVAR:?}" "${SYNOPKG_PKGDEST:?}"
+cd -P "$SYNOPKG_PKGVAR"
+base=$(pwd -P)
+[ "$base" != / ] && [ ! -L sspks-data ] || exit 1
+mkdir -p sspks-data
+initialize() {
+    key=$1
+    legacy=$2
+    target="sspks-data/$key"
+    [ ! -L "$target" ] || exit 1
+    if [ -d "$target" ]; then return; fi
+    [ ! -e "$target" ] && [ ! -L "$legacy" ] || exit 1
+    source="$SYNOPKG_PKGDEST/compose/inputs/$key"
+    if [ -e "$legacy" ]; then
+        [ -d "$legacy" ] && [ "$(cd -P "$legacy" && pwd -P)" = "$base/$legacy" ] || exit 1
+        source="$legacy"
+    fi
+    [ -d "$source" ] && [ ! -L "$source" ] || exit 1
+    invalid=$(find "$source" ! -type d ! -type f -print) || exit 1
+    [ -z "$invalid" ] || exit 1
+    temp=$(mktemp -d "sspks-data/.init.XXXXXXXX")
+    trap 'rm -rf "$temp"' EXIT
+    cp -Rp "$source/." "$temp/"
+    [ ! -e "$target" ] && [ ! -L "$target" ] || exit 1
+    mv "$temp" "$target"
+    trap - EXIT
+}
+"""
+    for name, key in sorted(mappings.items()):
+        script += f"initialize {key} {name}\n"
+    hook.write_text(script)
+    hook.chmod(0o755)
+
+
+def configure_compose_project(payload, metadata, artifact_path, environment, approved_data=()):
     """Let DSM's Container Manager resource worker own the Compose lifecycle."""
     info = (metadata / "INFO").read_text(encoding="utf-8")
     names = re.findall(r"""(?m)^[ \t]*package[ \t]*=[ \t]*(["'])([A-Za-z0-9_.-]{1,128})\1[ \t]*$""", info)
@@ -202,7 +244,8 @@ def configure_compose_project(payload, metadata, artifact_path, environment):
     if compose.stat().st_size > 1024 * 1024:
         raise ValueError("Compose manifest exceeds 1 MiB")
     if bundled:
-        services = json.loads(compose.read_bytes())["services"]
+        spec = json.loads(compose.read_bytes())
+        services = spec["services"]
         if not services or any("build" in item or not item.get("image") for item in services.values()):
             raise ValueError("Incomplete Compose bundle")
         if any(item.get("pull_policy") == "never" for item in services.values()) or archive.exists():
@@ -214,15 +257,35 @@ def configure_compose_project(payload, metadata, artifact_path, environment):
     if bundled:
         inputs = payload / "inputs"
         expected = set()
+        persistent = {}
         for service in services.values():
             for mount in service.get("volumes", []):
                 if mount.get("type") == "volume":
                     continue
                 name = mount.get("source", "")
+                if name.startswith("./persist/"):
+                    path = name.removeprefix("./persist/")
+                    if (not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*", path)
+                            or path.split("/")[0] == "sspks-data" or "./" + path not in approved_data
+                            or mount.get("type") != "bind" or mount.get("read_only")
+                            or set(mount) - {"type", "source", "target", "read_only"}):
+                        raise ValueError("Unapproved persistent data directory")
+                    key = hashlib.sha256(("./" + path).encode()).hexdigest()[:16]
+                    if not (inputs / key).is_dir():
+                        raise ValueError("Missing initial data directory")
+                    expected.add(key)
+                    persistent[path] = key
+                    mount["source"] = "/var/packages/" + names[0][1] + "/var/sspks-data/" + key
+                    continue
                 if (mount.get("type") != "bind" or not mount.get("read_only")
                         or not re.fullmatch(r"\./inputs/[a-f0-9]{16}", name)):
                     raise ValueError("Invalid packaged Compose mount")
                 expected.add(Path(name).name)
+        if set(approved_data) != {"./" + name for name in persistent}:
+            raise ValueError("Persistent data settings do not match the application archive")
+        if persistent:
+            persist_hook(metadata, persistent)
+            compose.write_text(json.dumps(spec) + "\n")
         if inputs.is_symlink() or expected != ({p.name for p in inputs.iterdir()} if inputs.exists() else set()):
             raise ValueError("Compose files do not match the approved mounts")
         if expected:
@@ -330,7 +393,9 @@ def local_application_payload(archive, metadata, *, built=False):
 
 def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd):
     if pipeline["template"] == "compose":
-        configure_compose_project(payload, metadata, pipeline["artifactPath"], environment)
+        paths = [name for stage in pipeline.get("stages", [])
+                 for name in re.findall(r" --persist-data (\./[A-Za-z0-9_./-]+)(?=\s|$)", stage.get("command") or "")]
+        configure_compose_project(payload, metadata, pipeline["artifactPath"], environment, paths)
     run_build_command(
         [sys.executable, str(INSTALL_DIR / "package-spk.py"), str(payload), str(metadata), str(artifact)],
         environment, lock_fd, artifact.parent / "assemble-spk.log",
