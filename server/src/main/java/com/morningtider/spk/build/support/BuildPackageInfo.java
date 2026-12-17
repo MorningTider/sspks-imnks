@@ -64,11 +64,7 @@ public final class BuildPackageInfo {
             project.getPackagePublisher(),
             publisher,
             "SPK 平台");
-        String catalogUrl = ProjectPackageMetadataValidator.isWebUrl(publicBase)
-            ? publicBase.replaceFirst("/+$", "") +
-              "/?package=" +
-              fields.get("package")
-            : "";
+        String catalogUrl = catalogUrl(publicBase, fields.get("package"));
 
         String rendered = withField(info, "maintainer", developer);
         rendered = withField(rendered, "maintainer_url", developerUrl);
@@ -85,6 +81,13 @@ public final class BuildPackageInfo {
             rendered = withField(rendered, "adminurl", launchPath.substring(1));
         }
         return rendered;
+    }
+
+    /** 由平台公开地址和套件标识生成发布者主页。 */
+    public static String catalogUrl(String publicBase, String packageId) {
+        return ProjectPackageMetadataValidator.isWebUrl(publicBase)
+            ? publicBase.replaceFirst("/+$", "") + "/?package=" + packageId
+            : "";
     }
 
     /**
@@ -154,9 +157,9 @@ public final class BuildPackageInfo {
      *
      * @param info 经解析的套件元数据
      */
-    public static void requireAcceptanceTarget(Map<String, String> info) {
-        if (!Ds920Compatibility.matches(info,
-                Ds920Compatibility.ACCEPTANCE_FIRMWARE)) {
+    public static void requireAcceptanceTarget(Map<String, String> info,
+        String firmware) {
+        if (!Ds920Compatibility.matches(info, firmware)) {
             throw new BuildException(BuildErrorCode.BUILD_DSM_TARGET_INCOMPATIBLE);
         }
     }
@@ -166,17 +169,15 @@ public final class BuildPackageInfo {
      *
      * @param info 审批时固定的套件声明
      */
-    public static void requireConfiguredTarget(Map<String, String> info) {
+    public static void requireConfiguredTarget(Map<String, String> info,
+        String firmware) {
         String arch = info.get("arch");
         if (SpkArchitecture.accepts(arch, Ds920Compatibility.ARCHITECTURE)) {
-            requireAcceptanceTarget(info);
+            requireAcceptanceTarget(info, firmware);
             return;
         }
         String arm = SpkArchitecture.armTarget(arch);
-        if (arm == null ||
-            !Ds920Compatibility.matches(info,
-                Ds920Compatibility.ACCEPTANCE_FIRMWARE,
-                arm)) {
+        if (arm == null || !Ds920Compatibility.matches(info, firmware, arm)) {
             throw new BuildException(BuildErrorCode.BUILD_DSM_TARGET_INCOMPATIBLE);
         }
     }

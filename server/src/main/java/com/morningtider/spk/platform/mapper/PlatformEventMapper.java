@@ -10,6 +10,9 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface PlatformEventMapper {
+    /** 读取当前尚未恢复的告警，跨进程重启去重。 */
+    List<String> activeWarnings();
+
     /**
      * 写入一次检测结果。
      *

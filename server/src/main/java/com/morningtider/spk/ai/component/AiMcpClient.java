@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.ai.exception.AiErrorCode;
 import com.morningtider.spk.ai.exception.AiException;
+import com.morningtider.spk.platform.dto.ServicePolicy;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.net.URI;
@@ -25,6 +27,15 @@ import org.springframework.stereotype.Component;
 /** 连接管理员选定的 Streamable HTTP MCP 服务。 */
 @Component
 public class AiMcpClient {
+
+    @Resource
+    private PlatformSettingsService platformPolicy;
+
+    private ServicePolicy options() {
+        return platformPolicy == null
+            ? ServicePolicy.defaults()
+            : platformPolicy.automation().services();
+    }
 
     private static final String VERSION = "2025-11-25";
     private static final Set<String> VERSIONS = Set.of(VERSION,
@@ -167,7 +178,7 @@ public class AiMcpClient {
 
     private HttpRequest.Builder request(Session session) {
         HttpRequest.Builder request = HttpRequest.newBuilder(session.endpoint())
-            .timeout(TIMEOUT)
+            .timeout(Duration.ofSeconds(options().mcpSeconds()))
             .header("Accept", "application/json, text/event-stream");
         if (session.token() != null) request.header("Authorization",
             "Bearer " + session.token());

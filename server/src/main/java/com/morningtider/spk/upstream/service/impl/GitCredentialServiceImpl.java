@@ -34,6 +34,7 @@ public class GitCredentialServiceImpl implements GitCredentialService {
 
     @Override
     public List<GitCredentialDto> list() {
+        String bound = mapper.githubApiBinding();
         return mapper
             .selectList(Wrappers.lambdaQuery(GitCredentialDo.class)
                     .select(GitCredentialDo::getId,
@@ -43,7 +44,7 @@ public class GitCredentialServiceImpl implements GitCredentialService {
                         GitCredentialDo::getEnabled)
                     .orderByAsc(GitCredentialDo::getName))
             .stream()
-            .map(this::metadata)
+            .map(record -> metadata(record, bound))
             .toList();
     }
 
@@ -74,6 +75,10 @@ public class GitCredentialServiceImpl implements GitCredentialService {
         if (record == null) {
             throw new UpstreamException(UpstreamErrorCode.GIT_CREDENTIAL_MISSING);
         }
+        String bound = mapper.githubApiBinding();
+        if (id != null && id.equals(bound) && !GITHUB_API.equals(origin)) {
+            throw new UpstreamException(UpstreamErrorCode.GITHUB_CREDENTIAL_BOUND);
+        }
         if (secret == null && !origin.equals(record.getOrigin())) {
             throw new UpstreamException(UpstreamErrorCode.GIT_CREDENTIAL_INVALID);
         }
@@ -94,11 +99,24 @@ public class GitCredentialServiceImpl implements GitCredentialService {
         } catch (DuplicateKeyException exception) {
             throw new UpstreamException(UpstreamErrorCode.GIT_CREDENTIAL_NAME_CONFLICT);
         }
-        return metadata(record);
+        return metadata(record, bound);
     }
 
     @Override
     public GitRepositoryAccessDto resolve(String id, String repository) {
+        String origin = normalizeOrigin(repository, true);
+        if (GITHUB_API.equals(origin)) {
+            throw new UpstreamException(UpstreamErrorCode.GITHUB_CREDENTIAL_PURPOSE);
+        }
+        return resolveForOrigin(id, origin);
+    }
+
+    @Override
+    public GitRepositoryAccessDto resolveGithubApi(String id) {
+        return resolveForOrigin(id, GITHUB_API);
+    }
+
+    private GitRepositoryAccessDto resolveForOrigin(String id, String origin) {
         GitCredentialDo credential = mapper.selectById(id);
         if (credential == null) {
             throw new UpstreamException(UpstreamErrorCode.GIT_CREDENTIAL_MISSING);
@@ -106,7 +124,7 @@ public class GitCredentialServiceImpl implements GitCredentialService {
         if (!credential.getEnabled()) {
             throw new UpstreamException(UpstreamErrorCode.GIT_CREDENTIAL_DISABLED);
         }
-        if (!credential.getOrigin().equals(normalizeOrigin(repository, true))) {
+        if (!credential.getOrigin().equals(origin)) {
             throw new UpstreamException(UpstreamErrorCode.GIT_CREDENTIAL_ORIGIN_MISMATCH);
         }
         TextEncryptor encryptor = encryptor();
@@ -154,11 +172,12 @@ public class GitCredentialServiceImpl implements GitCredentialService {
                 : ":" + uri.getPort()));
     }
 
-    private GitCredentialDto metadata(GitCredentialDo record) {
+    private GitCredentialDto metadata(GitCredentialDo record, String bound) {
         return new GitCredentialDto(record.getId(),
             record.getName(),
             record.getOrigin(),
             record.getUsername(),
-            record.getEnabled());
+            record.getEnabled(),
+            record.getId().equals(bound));
     }
 }

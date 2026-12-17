@@ -13,6 +13,7 @@ import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.service.BuildScriptSyntaxService;
 import com.morningtider.spk.build.support.BuildPackageInfo;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.ProjectPackageMetadata;
 import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectCredentialMapper;
@@ -24,6 +25,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
@@ -41,6 +43,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
     private static final int TEMPLATE_SCHEMA_VERSION = 1;
     private static final int SHELL_STAGE_SCHEMA_VERSION = 2;
     private static final int PYTHON_STAGE_SCHEMA_VERSION = 3;
+    private static final Pattern DUPLICATE_EXEC = Pattern.compile("(?m)^[ \\t]*(?:(?:nohup[ \\t]+)?(?:/bin/)?sh[ \\t]+-c[ \\t]+['\"])?exec[ \\t]+exec(?:[ \\t]|$)");
     private static final Pattern COMPOSE_INPUT = Pattern.compile("input:([a-z][a-z0-9-]{0,31})/(.+)");
     private static final Set<String> SCRIPT_EXECUTORS = Set.of("shell",
         "python");
@@ -69,6 +72,9 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
 
     @Resource
     private BuildScriptSyntaxService syntax;
+
+    @Resource
+    private PlatformSettingsService policyService;
 
     @Value("${platform.publisher-name}")
     private String publisherName;
@@ -118,6 +124,14 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                 .anyMatch(stage -> "buildkit-shell".equals(stage.executor()))) {
             schemaVersion = BuildPipelineDto.BUILDKIT_SCHEMA_VERSION;
         }
+        if (stages.stream().anyMatch(BuildPipelineStageDto::hasLimits)) {
+            if (packageStep == null ||
+                stages.stream().anyMatch(s -> !s.validLimits())) throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+            schemaVersion =
+                schemaVersion == BuildPipelineDto.BUILDKIT_SCHEMA_VERSION
+                    ? BuildPipelineDto.LIMITED_BUILDKIT
+                    : BuildPipelineDto.LIMITED_STEPS;
+        }
         String template =
             packageStep == null ? request.template() : packageStep.executor();
         String image = packageOnly
@@ -163,7 +177,8 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             : BuildPackageInfo.withAttribution(request.packageInfo(),
                   project,
                   projectCredentials.selectById(projectId) != null,
-                  publisherName,
+                  Objects.requireNonNullElse(policyService.automation().runtime().publisher(),
+                      publisherName),
                   publicBaseUrl,
                   packageOnly);
         if (!applicationOnly) {
@@ -196,6 +211,9 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         for (int position = 0; position < stages.size(); position++) {
             BuildPipelineStageDto stage = stages.get(position);
             mapper.insertStage(revision.id(), position, stage);
+            if (stage.hasLimits()) mapper.insertLimits(revision.id(),
+                position,
+                stage);
             if ("buildkit-shell".equals(stage.executor())) {
                 mapper.insertBuildkitStage(revision.id(), position);
             }
@@ -526,9 +544,12 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             !Ds920Compatibility.supportedMinimum(info.getOrDefault("os_min_ver", ""))) {
             throw new BuildException(BuildErrorCode.BUILD_DSM_INFO_REQUIRED);
         }
-        BuildPackageInfo.requireConfiguredTarget(info);
+        BuildPackageInfo.requireConfiguredTarget(info,
+            policyService.acceptanceFirmware());
         BuildPackageInfo.validateDsmPresentation(info);
-        if (!serviceScript.startsWith("#!/") || serviceScript.indexOf('\r') >= 0) {
+        if (!serviceScript.startsWith("#!/") ||
+            serviceScript.indexOf('\r') >= 0 ||
+            DUPLICATE_EXEC.matcher(serviceScript).find()) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
         }
         return info;

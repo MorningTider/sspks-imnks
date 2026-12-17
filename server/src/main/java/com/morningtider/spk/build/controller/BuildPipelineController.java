@@ -44,7 +44,7 @@ public class BuildPipelineController {
             request.artifactPath(), request.packageInfo(), request.serviceScript(), null, request.preUpgrade(), request.postUpgrade(), request.packageStep(), request.schemaVersion(),
             request.stages() == null ? List.of() : request.stages().stream().map(stage -> stage == null ? null :
                 new BuildPipelineStageDto(stage.name(), stage.image(), stage.workDirectory(), stage.command(),
-                    stage.artifactPath(), stage.executor(), stage.stepKey(), stage.inputSteps(), stage.dependencyArchiveSha256(), stage.dependencyInput())).toList(), null, request.payloadIconPath(), null);
+                    stage.artifactPath(), stage.executor(), stage.stepKey(), stage.inputSteps(), stage.dependencyArchiveSha256(), stage.dependencyInput(),stage.timeoutSeconds(),stage.cpuPercent(),stage.memoryMiB(),stage.pids(),stage.tmpMiB(),stage.fileMiB())).toList(), null, request.payloadIconPath(), null);
         BuildPipelineRequest.PackageIcon icon = request.packageIcon();
         BuildPackageIconDto selection = icon == null
             ? null

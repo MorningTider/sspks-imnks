@@ -31,6 +31,7 @@ import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
+import com.morningtider.spk.build.scheduling.BuildQueueExpiry;
 import com.morningtider.spk.build.service.BuildDependencyArchiveService;
 import com.morningtider.spk.build.service.BuildScriptFileService;
 import com.morningtider.spk.build.service.BuildScriptValuesService;
@@ -38,6 +39,9 @@ import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.BuildAttemptLogCodec;
 import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.build.support.WorkerLease;
+import com.morningtider.spk.platform.dto.AutomationSettings;
+import com.morningtider.spk.platform.dto.GitFetchSettings;
+import com.morningtider.spk.platform.dto.RuntimePolicy.ExecutionBudget;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
@@ -61,6 +65,7 @@ import java.util.TreeMap;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -87,8 +92,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     private static final Pattern APPLICATION_VERSION = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}._+~/-]{0,127}");
     private static final String STEP_PREFIX = "custom-stage-";
     private static final List<String> BUILD_PHASES = buildPhases();
+    private int buildTimeoutSeconds = 900;
 
     // SQLite 只允许一个有效的构建租约。阶段快照由下一次心跳重报。
+
+    @Resource
+    private BuildQueueExpiry queueExpiry;
 
     @Resource
     private BuildTaskMapper buildTaskMapper;
@@ -131,6 +140,14 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private UpstreamProjectMapper projects;
+
+    @Value("${SPK_BUILD_TIMEOUT_SECONDS:900}")
+    void configureBuildTimeout(int timeoutSeconds) {
+        if (timeoutSeconds < 60 || timeoutSeconds > 3600) {
+            throw new BuildException(BuildErrorCode.BUILD_TIMEOUT_CONFIGURATION_INVALID);
+        }
+        buildTimeoutSeconds = timeoutSeconds;
+    }
 
     @Override
     @Transactional
@@ -251,7 +268,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 if (revision.packageInfo().isBlank()) {
                     throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
                 }
-                BuildPackageInfo.requireConfiguredTarget(BuildPackageInfo.inspect(revision.packageInfo()));
+                BuildPackageInfo.requireConfiguredTarget(BuildPackageInfo.inspect(revision.packageInfo()),
+                    platformSettings.acceptanceFirmware());
             }
             if ((applicationOnly &&
                     (revision.schemaVersion() <
@@ -590,14 +608,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         boolean scriptValueTransfers,
         String worker) {
         long now = Instant.now().toEpochMilli();
-        buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
-                .eq(BuildTaskDo::getState, "RUNNING")
-                .le(BuildTaskDo::getLeaseUntil, now)
-                .set(BuildTaskDo::getState, "TIMED_OUT"));
-        buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
-                .eq(BuildTaskDo::getState, "CANCELLING")
-                .le(BuildTaskDo::getLeaseUntil, now)
-                .set(BuildTaskDo::getState, "CANCELLED"));
+        queueExpiry.expire(now);
         buildTaskMapper.pruneLiveOutput();
         BuildTaskDo task = buildTaskMapper.selectClaimable(platformPipeline,
             spkVersionOverride,
@@ -616,7 +627,13 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             ? pipelineMapper.findTaskRevision(task.getId())
             : null;
         String lease = WorkerLease.issue(worker);
-        long hardUntil = now + Duration.ofMinutes(20).toMillis();
+        AutomationSettings settings = platformSettings.automation();
+        ExecutionBudget budget = settings
+            .runtime()
+            .budget(settings.revision(), buildTimeoutSeconds);
+        if (budget.buildSeconds() > buildTimeoutSeconds) throw new BuildException(BuildErrorCode.BUILD_POLICY_LIMIT);
+        long hardUntil =
+            now + Duration.ofSeconds(budget.buildSeconds() + 300L).toMillis();
         long until = heartbeat
             ? now + Duration.ofSeconds(90).toMillis()
             : hardUntil;
@@ -627,10 +644,17 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (claimed == 0) {
             return null;
         }
+        GitFetchSettings git = platformSettings.gitFetch();
         buildTaskMapper.saveClaimTiming(task.getId(),
             WorkerLease.token(lease),
             now,
             Math.max(0, now - Instant.parse(task.getQueuedAt()).toEpochMilli()));
+        buildTaskMapper.saveAttemptPolicy(WorkerLease.token(lease),
+            worker,
+            settings.revision(),
+            budget.buildSeconds(),
+            hardUntil,
+            git);
         if (heartbeat) {
             buildTaskMapper.startHeartbeat(task.getId(), lease, hardUntil);
         }
@@ -653,7 +677,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             producesApplication(task.getId()),
             pipelineMapper.findTaskArchive(task.getId(),
                 BuildClaimDto.APPLICATION_INPUT),
-            platformSettings.gitFetch());
+            git,
+            budget);
     }
 
     @Override
@@ -675,6 +700,14 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (phase != null) {
             buildTaskMapper.saveLiveOutput(id, leaseId, phase, logTail);
         }
+    }
+
+    @Override
+    public boolean expiredInQueue(String id) {
+        BuildTaskDo task = buildTaskMapper.findSnapshot(id);
+        return (task != null &&
+            "TIMED_OUT".equals(task.getState()) &&
+            task.getLeaseId() == null);
     }
 
     @Override
@@ -875,7 +908,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         if (failureStage != null &&
             (file != null ||
-                !failureStage.matches("fetch-source|prepare-workspace|prepare-archive|prepare-icon|archive-application|custom-stage-(?:[1-9]|1[0-2])|check-image|build-spk|render-icon|assemble-spk|validate-spk|read-recipe-digest|upload-spk|upload-archive|report-script"))) {
+                !failureStage.matches("fetch-source|source-transient|source-auth|prepare-workspace|prepare-archive|prepare-icon|archive-application|custom-stage-(?:[1-9]|1[0-2])|check-image|build-spk|render-icon|assemble-spk|validate-spk|read-recipe-digest|upload-spk|upload-archive|report-script"))) {
             throw new BuildException(BuildErrorCode.BUILD_FAILURE_STAGE_INVALID);
         }
         if ((actualImageId != null &&
@@ -1118,6 +1151,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     private static List<String> buildPhases() {
         List<String> phases = new ArrayList<>(List.of("claimed",
                 "fetch-source",
+                "source-transient",
+                "source-auth",
                 "prepare-workspace",
                 "prepare-archive",
                 "prepare-icon"));

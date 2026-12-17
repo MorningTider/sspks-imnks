@@ -22,7 +22,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 class UpstreamCheckSchedulerTest {
 
     @Test
-    void continuesAfterProjectFailureButStopsWhenGithubRateLimits() {
+    void continuesWithIndependentGitWhenGithubRateLimits() {
         List<String> checked = new ArrayList<>();
         UpstreamProjectService projects = new UpstreamProjectService() {
             @Override
@@ -36,6 +36,11 @@ class UpstreamCheckSchedulerTest {
             }
 
             @Override
+            public UpstreamProjectDto read(String id) {
+                throw new AssertionError("轮询已加载项目列表");
+            }
+
+            @Override
             public List<UpstreamProjectDto> list() {
                 return List.of("offline",
                     "not-due",
@@ -46,8 +51,10 @@ class UpstreamCheckSchedulerTest {
                     .map(id ->
                         new UpstreamProjectDto(id,
                             id,
-                            "https://github.com/example/demo",
-                            "RELEASE",
+                            "later".equals(id)
+                                ? "https://git.example.org/example/demo"
+                                : "https://github.com/example/demo",
+                            "later".equals(id) ? "BRANCH" : "RELEASE",
                             "",
                             "",
                             null,
@@ -141,6 +148,7 @@ class UpstreamCheckSchedulerTest {
 
         scheduler.checkProjects();
 
-        assertEquals(List.of("offline", "working", "limited"), checked);
+        assertEquals(List.of("offline", "working", "limited", "later"),
+            checked);
     }
 }

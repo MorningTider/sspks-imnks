@@ -1,17 +1,17 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { request } from "../api/request";
 import AdminFormDialog from "./AdminFormDialog.vue";
 
-interface GitCredential {
-    id: string;
-    name: string;
-    origin: string;
-    username: string;
-    enabled: boolean;
-}
+import {
+    GITHUB_API_ORIGIN,
+    gitCredentialsUrl as endpoint,
+    listGitCredentials,
+    probeGithubCredential,
+    type GitCredential,
+} from "../api/gitCredentials";
+import { formatDateTime } from "../utils/dateTime";
 
-const endpoint = "/api/admin/upstream/git-credentials";
 const credentials = ref<GitCredential[]>([]);
 const editing = ref<string | null>(null);
 const editorOpen = ref(false);
@@ -26,6 +26,42 @@ const busy = ref(false);
 const error = ref("");
 const notice = ref("");
 
+const bound = computed(() =>
+    credentials.value.some((c) => c.id === editing.value && c.githubApiBound),
+);
+const probing = ref("");
+watch(editorOpen, (open) => {
+    if (!open) form.secret = "";
+});
+
+async function probe(credential: GitCredential) {
+    busy.value = true;
+    probing.value = credential.id;
+    error.value = "";
+    notice.value = "";
+    try {
+        const result = await probeGithubCredential(credential.id);
+        if (!result) throw new Error("未收到 GitHub 测试结果");
+        const parts = [credential.name, "GitHub API 认证成功"];
+        if (result.remaining != null && result.limit != null)
+            parts.push("剩余额度 " + result.remaining + " / " + result.limit);
+        if (result.resetAt != null)
+            parts.push(
+                "重置时间 " + formatDateTime(result.resetAt) + "（北京时间）",
+            );
+        notice.value = parts.join(" · ");
+        if (!result.usernameMatches)
+            error.value =
+                "令牌所属账号与已填的 Git 用户名不一致，请核对后再使用。";
+    } catch (failure) {
+        error.value =
+            failure instanceof Error ? failure.message : "GitHub 连接测试失败";
+    } finally {
+        probing.value = "";
+        busy.value = false;
+    }
+}
+
 function edit(credential?: GitCredential) {
     editing.value = credential?.id ?? null;
     form.name = credential?.name ?? "";
@@ -38,6 +74,12 @@ function edit(credential?: GitCredential) {
     editorOpen.value = true;
 }
 
+function startGitHubApi() {
+    edit();
+    form.name = "GitHub 公开版本检查";
+    form.origin = GITHUB_API_ORIGIN;
+}
+
 function startNew() {
     edit();
 }
@@ -45,7 +87,7 @@ function startNew() {
 async function load() {
     busy.value = true;
     try {
-        credentials.value = (await request<GitCredential[]>(endpoint)) ?? [];
+        credentials.value = await listGitCredentials();
     } catch (failure) {
         error.value =
             failure instanceof Error ? failure.message : "读取凭证失败";
@@ -99,6 +141,14 @@ onMounted(load);
                 type="button"
                 class="secondary"
                 :disabled="busy"
+                @click="startGitHubApi"
+            >
+                新建 GitHub API 凭证
+            </button>
+            <button
+                type="button"
+                class="secondary"
+                :disabled="busy"
                 @click="startNew"
             >
                 新建凭证
@@ -108,7 +158,9 @@ onMounted(load);
             {{ error }}
         </p>
         <p v-if="notice" role="status">{{ notice }}</p>
-        <p v-if="busy && !editorOpen" role="status">正在读取凭证…</p>
+        <p v-if="busy && !editorOpen && !probing" role="status">
+            正在读取凭证…
+        </p>
         <p v-else-if="!credentials.length && !error" class="empty">
             暂无 Git 凭证。
         </p>
@@ -117,7 +169,7 @@ onMounted(load);
                 <thead>
                     <tr>
                         <th scope="col">凭证名称</th>
-                        <th scope="col">仓库主机</th>
+                        <th scope="col">凭证主机</th>
                         <th scope="col">Git 用户名</th>
                         <th scope="col">状态</th>
                         <th scope="col">操作</th>
@@ -128,7 +180,12 @@ onMounted(load);
                         <th scope="row">{{ credential.name }}</th>
                         <td>{{ credential.origin }}</td>
                         <td>{{ credential.username }}</td>
-                        <td>{{ credential.enabled ? "已启用" : "已停用" }}</td>
+                        <td>
+                            {{ credential.enabled ? "已启用" : "已停用"
+                            }}<small v-if="credential.githubApiBound">
+                                · 已绑定上游检查</small
+                            >
+                        </td>
                         <td>
                             <button
                                 type="button"
@@ -137,6 +194,19 @@ onMounted(load);
                                 @click="edit(credential)"
                             >
                                 编辑
+                            </button>
+                            <button
+                                v-if="credential.origin === GITHUB_API_ORIGIN"
+                                type="button"
+                                class="secondary"
+                                :disabled="busy || !credential.enabled"
+                                @click="probe(credential)"
+                            >
+                                {{
+                                    probing === credential.id
+                                        ? "测试中…"
+                                        : "测试连接"
+                                }}
                             </button>
                         </td>
                     </tr>
@@ -158,13 +228,13 @@ onMounted(load);
                     :disabled="busy"
             /></label>
             <label
-                >仓库主机<input
+                >凭证主机<input
                     v-model="form.origin"
                     type="url"
                     placeholder="https://git.example.com"
                     required
                     maxlength="255"
-                    :disabled="busy"
+                    :disabled="busy || bound"
             /></label>
             <label
                 >Git 用户名<input
@@ -173,6 +243,16 @@ onMounted(load);
                     maxlength="255"
                     :disabled="busy"
             /></label>
+            <p v-if="bound && !form.enabled" role="alert" class="error">
+                停用后 GitHub 版本检查将失败。可先在「系统设置 →
+                定时检查与发现」切换为其他凭证或匿名查询。
+            </p>
+            <p v-else-if="bound" class="muted">
+                上游检查正在使用该凭证。更换令牌后，请保存并测试连接。更换主机前需先在系统设置中解除绑定。
+            </p>
+            <p class="muted" v-else-if="form.origin === GITHUB_API_ORIGIN">
+                请使用仅可读取公开仓库的专用令牌。保存后到系统设置的「定时检查与发现」选择该凭证。
+            </p>
             <label
                 >Token 或密码<input
                     v-model="form.secret"
@@ -183,7 +263,9 @@ onMounted(load);
                     :disabled="busy"
                 />
                 <small v-if="editing"
-                    >留空保留现有值。修改主机时须填写新凭证。</small
+                    >留空保留现有值。<template v-if="!bound"
+                        >修改主机时须填写新凭证。</template
+                    ></small
                 >
             </label>
             <label class="credential-enabled"

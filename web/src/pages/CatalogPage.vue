@@ -14,6 +14,9 @@ interface CatalogArtifact {
     arch: string;
     category: string | null;
     maintainer: string | null;
+    maintainer_url: string | null;
+    distributor: string | null;
+    distributor_url: string | null;
     description: string | null;
 }
 
@@ -183,12 +186,39 @@ onMounted(loadCatalog);
                 <div>
                     <h2>{{ versions[0].display_name || packageId }}</h2>
                     <p
-                        v-if="versions[0].maintainer || versions[0].category"
+                        v-if="
+                            versions[0].maintainer ||
+                            versions[0].distributor ||
+                            versions[0].category
+                        "
                         class="package-credit"
                     >
-                        <span v-if="versions[0].maintainer"
-                            >开发者 {{ versions[0].maintainer }}</span
-                        >
+                        <span v-if="versions[0].maintainer">
+                            开发者
+                            <a
+                                v-if="versions[0].maintainer_url"
+                                :href="versions[0].maintainer_url"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                >{{ versions[0].maintainer }}</a
+                            >
+                            <template v-else>{{
+                                versions[0].maintainer
+                            }}</template>
+                        </span>
+                        <span v-if="versions[0].distributor">
+                            发布者
+                            <a
+                                v-if="versions[0].distributor_url"
+                                :href="versions[0].distributor_url"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                >{{ versions[0].distributor }}</a
+                            >
+                            <template v-else>{{
+                                versions[0].distributor
+                            }}</template>
+                        </span>
                         <span v-if="versions[0].category">{{
                             versions[0].category
                         }}</span>
@@ -307,6 +337,11 @@ onMounted(loadCatalog);
     gap: 4px 12px;
     margin: 3px 0 0;
     font-size: 13px;
+}
+.package-credit a {
+    color: #096b65;
+    text-underline-offset: 3px;
+    overflow-wrap: anywhere;
 }
 .catalog-description {
     margin: 12px 0 0;

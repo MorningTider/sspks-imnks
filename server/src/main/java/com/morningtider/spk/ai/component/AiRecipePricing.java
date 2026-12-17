@@ -7,6 +7,8 @@ import com.morningtider.spk.ai.dto.AiRecipeCallDto;
 import com.morningtider.spk.ai.dto.AiRecipeUsageDto.Estimate;
 import com.morningtider.spk.ai.exception.AiErrorCode;
 import com.morningtider.spk.ai.exception.AiException;
+import com.morningtider.spk.platform.dto.ServicePolicy;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import java.math.BigDecimal;
@@ -22,6 +24,15 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class AiRecipePricing {
+
+    @Resource
+    private PlatformSettingsService platformPolicy;
+
+    private ServicePolicy options() {
+        return platformPolicy == null
+            ? ServicePolicy.defaults()
+            : platformPolicy.automation().services();
+    }
 
     @Resource
     private ObjectMapper objectMapper;
@@ -109,6 +120,39 @@ public class AiRecipePricing {
         }
     }
 
+    private Map<Key, Rate> activeRates() {
+        List<ServicePolicy.Rate> overrides = options().rates();
+        if (overrides == null) return rates;
+        Map<Key, Rate> result = new HashMap<>();
+        for (ServicePolicy.Rate r : overrides)
+            result.put(new Key(r.provider(), r.model()),
+                new Rate(r.provider(),
+                    r.model(),
+                    r.currency(),
+                    r.inputPerMillion(),
+                    r.outputPerMillion()));
+        return result;
+    }
+
+    /** 供管理员查看部署基线，无模型凭据。 */
+    public List<ServicePolicy.Rate> baselineRates() {
+        return rates
+            .values()
+            .stream()
+            .map(r ->
+                new ServicePolicy.Rate(r.provider(),
+                    r.model(),
+                    r.currency(),
+                    r.inputPerMillion(),
+                    r.outputPerMillion()))
+            .toList();
+    }
+
+    /** 原有项目预算只读，变更在新修订生效。 */
+    public List<DailyBudget> baselineBudgets() {
+        return List.copyOf(dailyBudgets.values());
+    }
+
     /**
      * 读取项目配置的每日估算费用阈值。
      *
@@ -116,7 +160,14 @@ public class AiRecipePricing {
      * @return 项目配置，未启用费用阈值时为空
      */
     public DailyBudget dailyBudget(String project) {
-        return dailyBudgets.get(project);
+        List<ServicePolicy.Budget> overrides = options().budgets();
+        if (overrides == null) return dailyBudgets.get(project);
+        return overrides
+            .stream()
+            .filter(b -> b.projectId().equals(project))
+            .map(b -> new DailyBudget(project, b.currency(), b.amount()))
+            .findFirst()
+            .orElse(null);
     }
 
     /**
@@ -130,13 +181,14 @@ public class AiRecipePricing {
     public void checkDailyBudget(DailyBudget budget,
         AiRecipeCallDto next,
         List<AiRecipeCallDto> previous) {
-        Rate nextRate = rates.get(new Key(next.provider(), next.model()));
+        Map<Key, Rate> active = activeRates();
+        Rate nextRate = active.get(new Key(next.provider(), next.model()));
         if (nextRate == null || !budget.currency().equals(nextRate.currency())) {
             throw new AiException(AiErrorCode.AI_RECIPE_FEE_UNAVAILABLE);
         }
         BigDecimal total = BigDecimal.ZERO;
         for (AiRecipeCallDto call : previous) {
-            Estimate cost = estimate(call);
+            Estimate cost = estimate(call, active);
             if (cost == null || !budget.currency().equals(cost.currency())) {
                 throw new AiException(AiErrorCode.AI_RECIPE_FEE_UNAVAILABLE);
             }
@@ -154,7 +206,11 @@ public class AiRecipePricing {
      * @return 匹配费率且用量完整时的费用，否则为空
      */
     public Estimate estimate(AiRecipeCallDto call) {
-        Rate rate = rates.get(new Key(call.provider(), call.model()));
+        return estimate(call, activeRates());
+    }
+
+    private Estimate estimate(AiRecipeCallDto call, Map<Key, Rate> active) {
+        Rate rate = active.get(new Key(call.provider(), call.model()));
         if (rate == null ||
             call.promptTokens() == null ||
             call.completionTokens() == null) {

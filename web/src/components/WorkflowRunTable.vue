@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import WorkflowConclusion from "../components/WorkflowConclusion.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
-import { formatElapsedTime } from "../utils/dateTime";
+import { elapsedBetween, formatElapsedTime } from "../utils/dateTime";
 import type { WorkflowRun, WorkflowRunSummary } from "../api/upstreamWorkflow";
 
 defineProps<{
@@ -14,6 +15,13 @@ const emit = defineEmits<{
     remove: [run: WorkflowRunSummary];
 }>();
 const triggers = { CRON: "调度", MANUAL: "手动", WEBHOOK: "Webhook" };
+
+function wallTime(run: WorkflowRunSummary) {
+    return elapsedBetween(
+        run.timing?.startedAt,
+        run.timing?.completedAt ?? run.completedAt,
+    );
+}
 </script>
 
 <template>
@@ -24,7 +32,7 @@ const triggers = { CRON: "调度", MANUAL: "手动", WEBHOOK: "Webhook" };
                     <th scope="col">运行入口 / 版本</th>
                     <th scope="col">开始时间</th>
                     <th scope="col">完成时间</th>
-                    <th scope="col">执行耗时</th>
+                    <th scope="col">累计执行</th>
                     <th scope="col">状态</th>
                     <th scope="col">操作</th>
                 </tr>
@@ -51,12 +59,22 @@ const triggers = { CRON: "调度", MANUAL: "手动", WEBHOOK: "Webhook" };
                             :value="run.timing?.completedAt ?? run.completedAt"
                         />
                     </td>
-                    <td>
+                    <td
+                        class="run-time"
+                        title="各次执行时间累计，含重试，扣除等待审批"
+                    >
                         {{ formatElapsedTime(run.timing?.executionMs) }}
+                        <small v-if="wallTime(run) != null">
+                            首尾 {{ formatElapsedTime(wallTime(run)) }}
+                        </small>
                     </td>
                     <td>
                         {{ labels[run.state] }}
-                        <small v-if="run.state === 'FAILED'">
+                        <WorkflowConclusion
+                            v-if="run.outcome"
+                            :outcome="run.outcome"
+                        />
+                        <small v-else-if="run.state === 'FAILED'">
                             {{ run.message || "查看失败节点" }}
                         </small>
                         <small

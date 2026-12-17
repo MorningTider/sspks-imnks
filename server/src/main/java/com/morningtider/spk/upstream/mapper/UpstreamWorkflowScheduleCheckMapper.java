@@ -16,6 +16,9 @@ public interface UpstreamWorkflowScheduleCheckMapper {
         @Param("scheduled") long scheduled,
         @Param("now") long now);
 
+    /** 入队前确认本次检查仍有效，未被补查接替。 */
+    boolean checking(@Param("id") String id);
+
     /** 记录上游检查及入队的最终结果。 */
     int finish(@Param("id") String id,
         @Param("outcome") String outcome,
@@ -33,6 +36,29 @@ public interface UpstreamWorkflowScheduleCheckMapper {
 
     /** 保留补查来源的原定触发时间与入口。 */
     record RetrySource(String entryId, String entryName, long scheduledAt) {}
+
+    /** 调度器领取的补查记录。 */
+    record Pending(String checkId,
+        String projectId,
+        int attempt,
+        String revision) {}
+
+    /** 仅为没有更新触发记录的失败检查安排一次补查。 */
+    int defer(@Param("checkId") String checkId,
+        @Param("due") long due,
+        @Param("attempt") int attempt,
+        @Param("revision") String revision);
+
+    /** 按时间读取待补查记录。 */
+    List<Pending> due(@Param("now") long now);
+
+    /** 手动补查、自动领取或调度失效后移除待办。 */
+    int removePending(@Param("checkId") String checkId);
+
+    /** 新一轮正常调度覆盖同入口尚未领取的旧补查。 */
+    void supersede(@Param("project") String project,
+        @Param("entry") String entry,
+        @Param("scheduled") long scheduled);
 
     /** 统计所选入口的检查结果及其历史运行。 */
     long count(@Param("project") String project,

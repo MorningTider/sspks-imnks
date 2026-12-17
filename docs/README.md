@@ -1,5 +1,9 @@
 # 智能 SPK 构建与发布平台方案
 
+本轮实施以[通用 SPK 平台重构计划与执行台账](spk-workflow/refactoring-plan.md)为准。P0 的 [Worker 重构设计](spk-workflow/worker-design.md) 记录模块划分、兼容协议与验收步骤。
+
+[平台配置排查与迁移清单](spk-workflow/configuration-audit.md)列出目前写在代码、部署文件和页面中的参数，说明实际生效范围和迁移顺序。
+
 方案初稿发表于 2026-12-01。当前运行、发布与配置入口见 [运行与部署手册](operations.md)。
 
 ## 阅读顺序
@@ -27,4 +31,4 @@
 
 ## 最新决策入口
 
-[决策记录与评审补充](decisions-and-open-items.md) 汇总所有新增决定和遗漏，范围冲突时以最新决策为准。核心为已有配方的 CI/CD；固定 DS920+（DSM 7.4-90080）；BookOrbit 不自动合并开发；默认同机 Docker Compose 部署，AI 为可选能力。
+[决策记录与评审补充](decisions-and-open-items.md) 汇总所有新增决定和遗漏，历史决策与本轮范围有差异时按[重构台账](spk-workflow/refactoring-plan.md)执行。核心为已有配方的 CI/CD；目标 DS920+（静态固件默认 7.4-90080，可在系统设置调整）；BookOrbit 不自动合并开发；默认同机 Docker Compose 部署，AI 为可选能力。

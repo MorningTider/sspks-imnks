@@ -8,14 +8,14 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.ai.service.AiProviderService;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
-import com.morningtider.spk.artifact.dto.SpkRuntimeCheckDto;
-import com.morningtider.spk.artifact.service.SpkRuntimeCheckService;
+import com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Approval;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import jakarta.annotation.Resource;
+import java.util.List;
 import org.springframework.stereotype.Component;
 
 /** 根据已校验产物和项目规则产生流水线审批决定。 */
@@ -26,7 +26,7 @@ public class UpstreamWorkflowApproval {
     private AiProviderService providers;
 
     @Resource
-    private SpkRuntimeCheckService checks;
+    private SpkRuntimeCheckMapper checks;
 
     @Resource
     private ObjectMapper mapper;
@@ -68,26 +68,50 @@ public class UpstreamWorkflowApproval {
     public ApprovalDecision decide(String project,
         Approval approval,
         SpkArtifactDto artifact) {
+        ApprovalDecision check = verifyRules(approval, artifact);
+        if (check == null ||
+            !check.approved() ||
+            approval.mode() == Approval.Mode.AUTO) {
+            return check;
+        }
+        return askModel(project, approval, artifact);
+    }
+
+    /** 对当前制品重新核对强制条件。发布前复核不触发模型请求。 */
+    public ApprovalDecision verifyRules(Approval approval,
+        SpkArtifactDto artifact) {
+        if (artifact.isPublicReleaseBlocked()) {
+            return new ApprovalDecision(false,
+                "此套件受发布策略保护，当前流程无法发布。");
+        }
+        if (approval == null || approval.mode() == Approval.Mode.MANUAL) {
+            return new ApprovalDecision(true, "已核对发布保护。");
+        }
         if (!approval.packageId().equals(artifact.getPackageId())) {
             return new ApprovalDecision(false, "套件 ID 不符合审批规则。");
         }
-        if (artifact.isPublicReleaseBlocked()) return null;
-        if (approval.firmware() != null &&
-            checks
-                .list(artifact.getId())
+        if (approval.firmware() != null) {
+            String result = checks
+                .latestResults(List.of(artifact.getId()), approval.firmware())
                 .stream()
-                .filter(check ->
-                        approval.firmware().equals(check.firmware()) &&
-                        artifact.getSha256().equals(check.sha256()))
                 .findFirst()
-                .map(SpkRuntimeCheckDto::result)
-                .filter("PASSED"::equals)
-                .isEmpty()) return null;
-        if (approval.mode() == Approval.Mode.AUTO) {
-            return new ApprovalDecision(true,
-                "套件标识和所需验证记录符合审批规则。");
+                .map(SpkRuntimeCheckMapper.LatestResult::result)
+                .orElse(null);
+            if ("FAILED".equals(result)) {
+                return new ApprovalDecision(false,
+                    "DSM " + approval.firmware() + " 最新实机验证失败。");
+            }
+            if (!"PASSED".equals(result)) {
+                return Boolean.TRUE.equals(approval.rejectMissingEvidence())
+                    ? new ApprovalDecision(false,
+                          "缺少当前摘要在 DSM " +
+                              approval.firmware() +
+                              " 的通过记录。")
+                    : null;
+            }
         }
-        return askModel(project, approval, artifact);
+        return new ApprovalDecision(true,
+            "套件标识和所需验证记录符合审批规则。");
     }
 
     private ApprovalDecision askModel(String project,

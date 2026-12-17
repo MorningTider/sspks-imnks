@@ -8,6 +8,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.IntNode;
 import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.TextNode;
+import com.morningtider.spk.platform.dto.ServicePolicy;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowActionDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowActionDto.Method;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
@@ -27,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -42,8 +45,16 @@ import org.springframework.stereotype.Component;
 @Component
 public class UpstreamWorkflowHttp {
 
+    @Resource
+    private PlatformSettingsService platformPolicy;
+
+    private ServicePolicy options() {
+        return platformPolicy == null
+            ? ServicePolicy.defaults()
+            : platformPolicy.automation().services();
+    }
+
     private static final int MAX_BYTES = 64 * 1024;
-    private static final Duration TIMEOUT = Duration.ofSeconds(15);
 
     private final HttpClient client = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(5))
@@ -80,6 +91,15 @@ public class UpstreamWorkflowHttp {
 
     /** 返回工作台可选择的连接名称和路径能力。 */
     public List<Connection> connections() {
+        Set<String> disabled = options().disabledHttp();
+        return declared()
+            .stream()
+            .filter(c -> !disabled.contains(c.id()))
+            .toList();
+    }
+
+    /** 列出允许的连接标识，不包含地址和凭据。 */
+    public List<Connection> declared() {
         return targets
             .entrySet()
             .stream()
@@ -125,7 +145,7 @@ public class UpstreamWorkflowHttp {
         byte[] bytes = input == null ? null : json(input);
         if (bytes != null && bytes.length > MAX_BYTES) throw invalid();
         HttpRequest.Builder request = HttpRequest.newBuilder(uri)
-            .timeout(TIMEOUT)
+            .timeout(Duration.ofSeconds(options().httpSeconds()))
             .header("Accept", "application/json, text/plain, */*")
             .header("Idempotency-Key", idempotencyKey);
         String bearer = targets.get(action.target()).bearer();
@@ -140,7 +160,7 @@ public class UpstreamWorkflowHttp {
         CompletableFuture<HttpResponse<byte[]>> pending = client.sendAsync(request.build(),
             info -> new BoundedBody());
         try {
-            HttpResponse<byte[]> response = pending.get(TIMEOUT.toMillis(),
+            HttpResponse<byte[]> response = pending.get(request.build().timeout().orElseThrow().toMillis(),
                 TimeUnit.MILLISECONDS);
             JsonNode body = parse(response.body());
             return new Response(response.statusCode(),
@@ -158,9 +178,29 @@ public class UpstreamWorkflowHttp {
         }
     }
 
+    /** 只对已授权连接的固定地址发出 HEAD 探测，不接受临时 URL。 */
+    public int probe(String id) {
+        Target target = targets.get(id);
+        if (target == null || options().disabledHttp().contains(id)) throw invalid();
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(target.url()))
+            .timeout(Duration.ofSeconds(options().httpSeconds()))
+            .method("HEAD", HttpRequest.BodyPublishers.noBody());
+        if (target.bearer() != null && !target.bearer().isBlank()) request.header("Authorization", "Bearer " + target.bearer());
+        try {
+            return client
+                .send(request.build(), HttpResponse.BodyHandlers.discarding())
+                .statusCode();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw failed();
+        } catch (IOException e) {
+            throw failed();
+        }
+    }
+
     private URI uri(UpstreamWorkflowActionDto action) {
         Target target = targets.get(action.target());
-        if (target == null) throw invalid();
+        if (target == null || options().disabledHttp().contains(action.target())) throw invalid();
         if (action.path() == null || action.path().isBlank()) return URI.create(target.url());
         if (!target.allowPath() || action.path().length() > 1024) throw invalid();
         try {

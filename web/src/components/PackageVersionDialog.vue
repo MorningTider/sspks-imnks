@@ -1,4 +1,5 @@
 <script setup>
+import { useTargetProfile } from "../utils/targetProfile";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { computed, onMounted, ref } from "vue";
 import { formatDateTime } from "../utils/dateTime";
@@ -10,8 +11,10 @@ import { listArtifactBuilds } from "../api/buildTasks";
 import { getExternalImportSources } from "../api/externalSources";
 import { stateLabel } from "../api/artifactState";
 import { request } from "../api/request";
+import CatalogCreditEditor from "./CatalogCreditEditor.vue";
 import RuntimeChecksPanel from "./RuntimeChecksPanel.vue";
 
+const defaultTarget = useTargetProfile();
 const props = defineProps({ artifact: { type: Object, required: true } });
 const emit = defineEmits(["close", "changed", "open-build", "delete-version"]);
 const versionDetails = ref(null);
@@ -390,7 +393,7 @@ function approveHistory() {
                         查看 DS920+ 当前供源版本
                     </button>
                     <p v-if="offeredVersion" role="status">
-                        DSM 7.4-90080 ·
+                        DSM {{ defaultTarget?.firmware ?? "未读取" }} ·
                         {{
                             offeredVersion.configured
                                 ? offeredVersion.version || "暂无兼容发布版本"
@@ -538,6 +541,7 @@ function approveHistory() {
                     保存分类
                 </button>
             </form>
+            <CatalogCreditEditor :key="history.id" :artifact-id="history.id" />
             <section class="version-section" v-if="history.compatibility">
                 <h3>DSM 兼容声明</h3>
                 <dl class="version-facts">

@@ -40,3 +40,7 @@ export function formatElapsedTime(value?: number | null) {
         .filter(Boolean)
         .join(" ");
 }
+
+export function elapsedBetween(start?: number | null, end?: number | null) {
+    return start != null && end != null && end >= start ? end - start : null;
+}

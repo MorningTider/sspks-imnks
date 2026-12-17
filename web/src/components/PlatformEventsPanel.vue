@@ -36,6 +36,7 @@ async function markDisplayedRead() {
 const categories: Record<string, string> = {
     UPSTREAM: "上游项目",
     EXTERNAL: "第三方套件源",
+    OPERATIONS: "运行告警",
     PACKAGE: "套件发布",
     WORKFLOW: "流水线",
 };
@@ -59,6 +60,8 @@ const outcomes: Record<string, string> = {
     REFERENCE_CHANGED: "引用已变化",
     NO_CANDIDATE: "暂无候选",
     RECOVERED: "恢复查询",
+    ALERT_OPEN: "告警触发",
+    ALERT_RESOLVED: "告警解除",
     FAILED: "检测失败",
     APPROVED: "审核通过",
     PUBLISHED: "已发布",

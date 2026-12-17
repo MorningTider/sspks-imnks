@@ -19,6 +19,16 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 
+import sspks_core
+import sspks_compose
+import sspks_dependencies
+import sspks_images
+import sspks_package
+import sspks_sources
+import sspks_steps
+import sspks_transport
+import sspks_workspace
+
 spec = importlib.util.spec_from_file_location(
     "sspks_build_worker", Path(__file__).with_name("build-worker.py")
 )
@@ -34,20 +44,157 @@ def write_entry(archive, name, content, mode=0o644):
     archive.addfile(entry, io.BytesIO(content))
 
 
+class ContainerRecipeTest(unittest.TestCase):
+    def test_cache_is_opt_in_scoped_and_last_good_survives_invalid_export(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder) / "attempt-1"
+            work.mkdir()
+            env = {"SPK_WORKER_CACHE_SCOPE": "project-a/revision-1"}
+            step = {"executor": "buildkit-shell", "command": "docker buildx build ."}
+            self.assertIsNone(sspks_steps.prepare_layer_cache(step, work, env, 1))
+            step["command"] = "# sspks-cache=project\n" + step["command"]
+            cache = sspks_steps.prepare_layer_cache(step, work, env, 1)
+            self.assertNotIn("SPK_LAYER_IMPORT", env)
+            slot = cache[0] / "1"
+            slot.mkdir()
+            (slot / "index.json").write_text('{"schemaVersion":2,"manifests":[{}]}')
+            sspks_steps.promote_layer_cache(cache)
+            for index, identity in enumerate(["project-b/revision-1", "project-a/revision-2", "project-a/revision-1"], 2):
+                target = {"SPK_WORKER_CACHE_SCOPE": identity}
+                export = sspks_steps.prepare_layer_cache(step, work, target, index)
+                self.assertEqual("SPK_LAYER_IMPORT" in target, identity == env["SPK_WORKER_CACHE_SCOPE"])
+                (export[0] / "1").symlink_to(cache[1])
+                sspks_steps.promote_layer_cache(export)
+                self.assertTrue((cache[1] / "1/index.json").is_file())
+            with patch.dict(os.environ, {"SPK_WORKER_LAYER_CACHE_MIB":"0"}):
+                self.assertIsNone(sspks_steps.prepare_layer_cache(step, work, env, 5))
+            sspks_steps.prune_layer_cache(cache[1].parent, 0)
+            self.assertFalse(cache[1].exists())
+
+    def test_cache_ttl_and_budget_preserve_unrelated_data(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for key, age in (("a"*64, 8*86400), ("b"*64, 10), ("c"*64, 1), ("unrelated", 8*86400)):
+                item = root / key
+                item.mkdir()
+                (item / "data").write_bytes(b"123")
+                os.utime(item, (time.time()-age, time.time()-age))
+            sspks_steps.prune_layer_cache(root, 3)
+            self.assertEqual({item.name for item in root.iterdir()}, {"c"*64, "unrelated"})
+
+    def test_preload_rejects_tag_replacement_missing_image_and_other_projects(self):
+        with tempfile.TemporaryDirectory() as folder:
+            manifest = Path(folder) / "compose.yaml"
+            archive = Path(folder) / "image.tar.gz"
+            scope, commit = "a"*16, "b"*40
+            tag = sspks_compose.image_tag(scope, "web", commit)
+            manifest.write_text(json.dumps({"services": {"web": {"image":tag,"pull_policy":"never"}}}))
+            with self.assertRaises(ValueError):
+                sspks_compose.verify_bundle(manifest,archive,scope,commit)
+            blob = "blobs/sha256/" + "c"*64
+            for image in (tag,"unrelated:latest"):
+                with tarfile.open(archive, "w:gz") as output:
+                    write_entry(output,blob,b"{}")
+                    write_entry(output,"manifest.json",json.dumps([{"Config":blob,"Layers":[],"RepoTags":[image]}]).encode())
+                if image == tag:
+                    sspks_compose.verify_bundle(manifest,archive,scope,commit)
+                else:
+                    with self.assertRaises(ValueError):
+                        sspks_compose.verify_bundle(manifest,archive,scope,commit)
+                with self.assertRaises(ValueError):
+                    sspks_compose.verify_bundle(manifest,archive,"e"*16,commit)
+
+    def test_compose_preserves_image_only_and_rejects_unprepared_build(self):
+        for raw in ('services:\n  app:\n    build: .\n','{"services":{"app":{"build":"."}}}', 'services:\n  app:\n    image: example:1\n'):
+            with tempfile.TemporaryDirectory() as folder:
+                payload = Path(folder) / "payload"
+                payload.mkdir()
+                (payload / "compose.yml").write_text(raw)
+                (Path(folder)/"INFO").write_text('package="sample"\n')
+                if "build" in raw:
+                    with self.assertRaises(ValueError):
+                        sspks_package.configure_compose_project(payload, Path(folder), "compose.yml", {})
+                else:
+                    sspks_package.configure_compose_project(payload, Path(folder), "compose.yml", {})
+                    resource=json.loads((Path(folder)/"conf/resource").read_text())["docker-project"]
+                    self.assertNotIn("preload-image",resource)
+                    self.assertEqual((payload/"compose/compose.yaml").read_text(),raw)
+
+    def test_changed_manifest_does_not_start_a_build(self):
+        with tempfile.TemporaryDirectory() as folder, patch("sspks_compose.subprocess.run") as invoked:
+            manifest = Path(folder)/"compose.yaml"
+            manifest.write_text("services: {}")
+            with patch("sspks_compose.local_path", return_value=manifest):
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    sspks_compose.build_bundle("compose.yaml","0"*64)
+            invoked.assert_not_called()
+
+
+class ExecutionContractTest(unittest.TestCase):
+    def test_capacity_is_anonymous_and_distinguishes_verified_buildkit(self):
+        with patch.dict(os.environ, {"SPK_BUILD_TIMEOUT_SECONDS": "1800", "SPK_BUILDKIT_SNAPSHOTTER": "overlayfs",
+                                     "SPK_BUILDKIT_CLIENT_MEMORY_GIB": "2", "SPK_BUILDKIT_NETWORK": "isolated-name"}):
+            details = worker.worker_capacity(16)
+            self.assertEqual(details["snapshotter"], "overlayfs")
+            self.assertTrue(details["controlledNetwork"])
+            self.assertEqual(details["clientLimit"], 2)
+            self.assertEqual(details["buildLimit"], 1800)
+            self.assertNotIn("isolated-name", str(details))
+            self.assertNotIn("snapshotter", worker.worker_capacity(15))
+
+    def test_resource_and_time_limits_are_never_increased(self):
+        with patch.dict(os.environ, {"SPK_BUILD_TIMEOUT_SECONDS": "1800", "SPK_BUILDKIT_CLIENT_MEMORY_GIB": "2",
+                                     "SPK_BUILDKIT_MEMORY_GIB": "6"}):
+            self.assertEqual(sspks_core.execution_budget({})["buildSeconds"], 1800)
+            self.assertEqual(sspks_core.execution_budget({"executionBudget": {"clientGiB": 2}})["clientGiB"], 2)
+            for values in [{"buildSeconds":1801}, {"builderGiB":7}, {"clientGiB":3}, {"builderPids":513},
+                           {"builderCpus":True}, {"containerPids":0}]:
+                with self.assertRaises(ValueError):
+                    sspks_core.execution_budget({"executionBudget":values})
+
+    def test_only_identified_connection_failures_are_retried(self):
+        for message, stage in [(b"curl 56", "source-transient"), (b"authentication failed", "source-auth"),
+                               (b"unknown ref", "fetch-source"), (None, "fetch-source")]:
+            failure = subprocess.CalledProcessError(128, ["git"], output=message)
+            self.assertEqual(sspks_sources.source_failure(failure), stage)
+
+    def test_disconnect_revocation_and_successful_recovery(self):
+        for errors, expected in [
+            ([OSError()] * 8, True),
+            ([OSError()]*3 + [None] + [OSError()]*4, False),
+            ([sspks_transport.WorkerApiError(409, "0040003")], True),
+        ]:
+            shutdown, cancelled = Mock(), threading.Event()
+            shutdown.wait.side_effect = [False]*len(errors) + [True]
+            with patch.object(sspks_transport, "request", side_effect=errors), patch.object(
+                    time, "monotonic", side_effect=range(0, 150, 10)):
+                sspks_transport.send_heartbeats("", "fixture", "lease", shutdown, cancelled, ["claimed", b""])
+            self.assertEqual(cancelled.is_set(), expected)
+
+    def test_attempt_budget_cancels_only_the_current_attempt(self):
+        token = sspks_core.ATTEMPT_DEADLINE.set(time.monotonic()-1)
+        try:
+            with self.assertRaises(TimeoutError):
+                sspks_core.require_active_attempt()
+        finally:
+            sspks_core.ATTEMPT_DEADLINE.reset(token)
+        sspks_core.require_active_attempt()
+
+
 class BuildKitCapabilityTest(unittest.TestCase):
     def test_schema_requires_enabled_and_verified_builder(self):
         with patch.object(worker, "supports_pipeline", return_value=True), patch.object(
-                worker.importlib.util, "find_spec", return_value=object()), patch.dict(os.environ, {}, clear=True), patch.object(
-                worker.subprocess, "run") as probe:
-            self.assertEqual(worker.worker_schema_version(), 13)
+                importlib.util, "find_spec", return_value=object()), patch.dict(os.environ, {}, clear=True), patch.object(
+                subprocess, "run") as probe:
+            self.assertEqual(worker.worker_schema_version(), 15)
             probe.assert_not_called()
             os.environ["SPK_BUILDKIT_IMAGE"] = "sha256:" + "a" * 64
             probe.return_value.returncode = 1
-            self.assertEqual(worker.worker_schema_version(), 13)
+            self.assertEqual(worker.worker_schema_version(), 15)
             probe.return_value.returncode = 0
-            self.assertEqual(worker.worker_schema_version(), 14)
+            self.assertEqual(worker.worker_schema_version(), 16)
             probe.side_effect = subprocess.TimeoutExpired("docker", 8)
-            self.assertEqual(worker.worker_schema_version(), 13)
+            self.assertEqual(worker.worker_schema_version(), 15)
 
 
 class SourceTransportTest(unittest.TestCase):
@@ -56,28 +203,50 @@ class SourceTransportTest(unittest.TestCase):
         log = Path("fetch-source.log")
         stalled = subprocess.CalledProcessError(128, command, output=b"Operation too slow.")
         disconnected = subprocess.CalledProcessError(128, command, output=b"Empty reply from server")
-        with patch.object(worker, "run_build_command", side_effect=[stalled, disconnected, None]) as run, patch.object(
-                worker.time, "monotonic", side_effect=[100, 101, 114, 115, 130, 131]):
-            worker.fetch_public_git(command, {}, 3, log)
+        with patch.object(sspks_sources, "run_build_command", side_effect=[stalled, disconnected, None]) as run, patch.object(
+                time, "monotonic", side_effect=[100, 101, 114, 115, 130, 131]):
+            sspks_sources.fetch_public_git(command, {}, 3, log)
 
         self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], [599, 585, 569])
         self.assertEqual([call.args[0] for call in run.call_args_list], [command, command, command])
 
+    def test_private_transport_classifies_without_exposing_command_output(self):
+        for message, stage, count in [
+            ("curl 56", "source-transient", 2),
+            ("Authentication failed curl 56", "source-auth", 1),
+            ("The requested URL returned error: 407", "source-auth", 1),
+            ("certificate verify failed", "fetch-source", 1),
+            ("unknown", "fetch-source", 1),
+        ]:
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as directory, \
+                    tempfile.TemporaryFile() as lock, patch.object(
+                        sys, "stdout", io.TextIOWrapper(io.BytesIO(), encoding="utf8")) as stdout, \
+                    patch.object(sspks_core, "record_build_output") as stream:
+                log = Path(directory) / "fetch-source.log"
+                env = dict(os.environ, DETAIL="do-not-record " + message)
+                cmd = [sys.executable, "-c", "import os, sys; print(os.environ['DETAIL']); sys.exit(128)"]
+                with self.assertRaises(subprocess.CalledProcessError) as caught:
+                    sspks_sources.fetch_public_git(cmd, env, lock.fileno(), log, 20, 2, private=True)
+                self.assertEqual(caught.exception.output, stage.encode())
+                self.assertEqual(log.read_text().count(stage), count)
+                self.assertNotIn(b"do-not-record", log.read_bytes()+stdout.buffer.getvalue())
+                stream.assert_not_called()
+
     def test_public_fetch_does_not_retry_a_missing_repository(self):
         command = ["git", "fetch"]
         missing = subprocess.CalledProcessError(128, command, output=b"repository not found")
-        with patch.object(worker, "run_build_command", side_effect=missing) as run:
+        with patch.object(sspks_sources, "run_build_command", side_effect=missing) as run:
             with self.assertRaises(subprocess.CalledProcessError):
-                worker.fetch_public_git(command, {}, 3, Path("fetch-source.log"))
+                sspks_sources.fetch_public_git(command, {}, 3, Path("fetch-source.log"))
         self.assertEqual(run.call_count, 1)
 
     def test_public_fetch_retries_interrupted_tls_and_tcp_connections(self):
         command = ["git", "fetch"]
         for message in (b"GnuTLS recv error (-110): The TLS connection was non-properly terminated.",
                         b"Failed to connect to github.com port 443 after 133937 ms: Could not connect to server"):
-            with self.subTest(message=message), patch.object(worker, "run_build_command", side_effect=[
+            with self.subTest(message=message), patch.object(sspks_sources, "run_build_command", side_effect=[
                     subprocess.CalledProcessError(128, command, output=message), None]) as run:
-                worker.fetch_public_git(command, {}, 3, Path("fetch-source.log"))
+                sspks_sources.fetch_public_git(command, {}, 3, Path("fetch-source.log"))
                 self.assertEqual(run.call_count, 2)
 
     def test_worker_stops_before_retrying_a_revoked_lease(self):
@@ -88,23 +257,23 @@ class SourceTransportTest(unittest.TestCase):
             cancelled.set()
             raise subprocess.CalledProcessError(128, command, output=b"curl 56 Read failure")
 
-        state = worker.BUILD_CANCELLED.set(cancelled)
+        state = sspks_core.BUILD_CANCELLED.set(cancelled)
         try:
-            with patch.object(worker, "run_build_command", side_effect=revoke) as run:
-                with self.assertRaises(worker.BuildLeaseRevoked):
-                    worker.fetch_public_git(command, {}, 3, Path("fetch-source.log"))
+            with patch.object(sspks_sources, "run_build_command", side_effect=revoke) as run:
+                with self.assertRaises(sspks_core.BuildLeaseRevoked):
+                    sspks_sources.fetch_public_git(command, {}, 3, Path("fetch-source.log"))
                 self.assertEqual(run.call_count, 1)
         finally:
-            worker.BUILD_CANCELLED.reset(state)
+            sspks_core.BUILD_CANCELLED.reset(state)
 
     def test_command_error_only_reports_output_from_the_current_attempt(self):
         command = [sys.executable, "-c", "import sys; print('repository not found'); sys.exit(128)"]
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as lock:
             log = Path(directory) / "fetch-source.log"
             log.write_bytes(b"Operation too slow.\n")
-            with patch.object(worker.sys, "stdout", SimpleNamespace(buffer=io.BytesIO())):
+            with patch.object(sys, "stdout", SimpleNamespace(buffer=io.BytesIO())):
                 with self.assertRaises(subprocess.CalledProcessError) as caught:
-                    worker.run_build_command(command, os.environ, lock.fileno(), log, timeout=10)
+                    sspks_core.run_build_command(command, os.environ, lock.fileno(), log, timeout=10)
             self.assertEqual(caught.exception.output, b"repository not found\n")
             self.assertEqual(log.read_bytes(), b"Operation too slow.\nrepository not found\n")
 
@@ -113,31 +282,31 @@ class SourceTransportTest(unittest.TestCase):
         task = {"repository": "https://github.com/example/repo.git", "commitSha": commit}
         failure = subprocess.TimeoutExpired(["git", "fetch"], 90)
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True), patch.object(
-                worker.subprocess, "run"), patch.object(worker, "fetch_public_git", side_effect=failure), patch.object(
-                worker, "prepare_github_source") as prepare:
+                subprocess, "run"), patch.object(sspks_sources, "fetch_public_git", side_effect=failure), patch.object(
+                sspks_sources, "prepare_github_source") as prepare:
             workspace = Path(directory)
             environment = {}
-            worker.fetch_pinned_source(task, workspace, environment, 5, None)
-            prepare.assert_called_once_with("example", "repo", commit, workspace, environment, 5, worker.SOURCE_ARCHIVE_TIMEOUT)
+            sspks_sources.fetch_pinned_source(task, workspace, environment, 5, None)
+            prepare.assert_called_once_with("example", "repo", commit, workspace, environment, 5, sspks_core.SOURCE_ARCHIVE_TIMEOUT)
 
             prepare.reset_mock()
             with self.assertRaises(subprocess.TimeoutExpired):
-                worker.fetch_pinned_source(task, workspace, environment, 5, None, require_git_checkout=True)
+                sspks_sources.fetch_pinned_source(task, workspace, environment, 5, None, require_git_checkout=True)
             prepare.assert_not_called()
 
             task["gitFetchSettings"] = {"timeoutSeconds": 320, "lowSpeedSeconds": 42,
                                         "maxAttempts": 2, "archiveFallback": False,
                                         "archiveTimeoutSeconds": 78}
-            with patch.object(worker, "fetch_public_git", side_effect=failure) as direct:
+            with patch.object(sspks_sources, "fetch_public_git", side_effect=failure) as direct:
                 with self.assertRaises(subprocess.TimeoutExpired):
-                    worker.fetch_pinned_source(task, workspace, environment, 5, None)
+                    sspks_sources.fetch_pinned_source(task, workspace, environment, 5, None)
                 self.assertIn("http.lowSpeedTime=42", direct.call_args.args[0])
                 self.assertEqual(direct.call_args.args[-2:], (320, 2))
             prepare.assert_not_called()
             task["repository"] = "https://git.example.test/example/repo"
             prepare.reset_mock()
             with self.assertRaises(subprocess.TimeoutExpired):
-                worker.fetch_pinned_source(task, workspace, environment, 5, None)
+                sspks_sources.fetch_pinned_source(task, workspace, environment, 5, None)
             prepare.assert_not_called()
 
 
@@ -178,8 +347,8 @@ class SourceArchiveTest(unittest.TestCase):
                 data = archive
             target.write(data)
 
-        with tempfile.TemporaryFile() as lock, patch.object(worker, "read_github_source", side_effect=read):
-            worker.prepare_github_source("example", "repo", self.commit, self.workspace,
+        with tempfile.TemporaryFile() as lock, patch.object(sspks_sources, "read_github_source", side_effect=read):
+            sspks_sources.prepare_github_source("example", "repo", self.commit, self.workspace,
                                          self.environment, lock.fileno())
 
     def test_imports_only_the_verified_git_tree_and_keeps_file_modes(self):
@@ -191,7 +360,7 @@ class SourceArchiveTest(unittest.TestCase):
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
             self.assertEqual(archive.getmember("scripts/test.sh").mode & 0o111, 0o111)
             self.assertEqual(archive.getmember("test-link").linkname, "scripts/test.sh")
-        self.assertEqual(worker.read_source_icon(self.workspace, self.commit, "scripts/test.sh", self.environment),
+        self.assertEqual(sspks_package.read_source_icon(self.workspace, self.commit, "scripts/test.sh", self.environment),
                          b"#!/bin/sh\nexit 0\n")
 
     def test_rejects_two_archive_members_with_the_same_path(self):
@@ -238,13 +407,13 @@ class SourceArchiveTest(unittest.TestCase):
         (directory / f"{digest}.tar.gz").write_bytes(packed.getvalue())
         self.environment["SPK_BUILD_DEPENDENCY_ARCHIVES"] = str(directory)
         task = {"repository": "https://github.com/example/repo.git", "commitSha": self.commit}
-        with tempfile.TemporaryFile() as lock, patch.object(worker, "read_github_source") as network:
-            worker.restore_source_archive(task, digest, self.workspace, self.environment, lock.fileno())
+        with tempfile.TemporaryFile() as lock, patch.object(sspks_sources, "read_github_source") as network:
+            sspks_sources.restore_source_archive(task, digest, self.workspace, self.environment, lock.fileno())
             self.assertEqual(self.environment["SPK_WORKER_VERIFIED_TREE"], self.tree)
             wrong_commit = self.workspace.parent / "wrong"
             wrong_commit.mkdir()
             with self.assertRaisesRegex(ValueError, "different repository or commit"):
-                worker.restore_source_archive({**task, "commitSha": "b" * 40}, digest,
+                sspks_sources.restore_source_archive({**task, "commitSha": "b" * 40}, digest,
                                               wrong_commit, self.environment, lock.fileno())
             network.assert_not_called()
 
@@ -253,7 +422,7 @@ class NodeBuildScriptTest(unittest.TestCase):
     def test_node_executors_forward_a_script_name_only_when_configured(self):
         for template in ("npm", "pnpm"):
             with self.subTest(template=template):
-                executor = worker.STEP_EXECUTORS[template]
+                executor = sspks_steps.STEP_EXECUTORS[template]
                 self.assertEqual(executor.prepare({}, None, 1), (template, {}))
                 self.assertEqual(
                     executor.prepare({"command": "compile:release"}, None, 1),
@@ -270,7 +439,7 @@ class WorkerApiEndpointTest(unittest.TestCase):
         password = "a" * 64
         response = subprocess.CompletedProcess([], 0, '{"code":"0","data":null}\n200', "")
         with patch.dict(os.environ, env, clear=True), patch.object(subprocess, "run", return_value=response) as run:
-            self.assertIsNone(worker.request(password, "/claim"))
+            self.assertIsNone(sspks_transport.request(password, "/claim"))
             command = run.call_args.args[0]
             self.assertIn("https://workers.example:8443/api/worker/builds/claim", command)
             self.assertNotIn(password, " ".join(command))
@@ -278,7 +447,7 @@ class WorkerApiEndpointTest(unittest.TestCase):
 
     def test_worker_uses_loopback_by_default_and_restricts_remote_origins(self):
         with patch.dict(os.environ, {"SPK_WORKER_API_PORT": "8091"}, clear=True):
-            self.assertEqual(worker.worker_api(), ("spk-worker", "http://127.0.0.1:8091"))
+            self.assertEqual(sspks_transport.worker_api(), ("spk-worker", "http://127.0.0.1:8091"))
         for name, origin in (
             ("spk-worker", "https://workers.example"),
             ("worker-east", "http://workers.example"),
@@ -290,7 +459,7 @@ class WorkerApiEndpointTest(unittest.TestCase):
                 "SPK_WORKER_NAME": name, "SPK_WORKER_API_URL": origin,
             }, clear=True):
                 with self.assertRaises(ValueError):
-                    worker.worker_api()
+                    sspks_transport.worker_api()
 
 
 class BuildImagePreparationTest(unittest.TestCase):
@@ -303,7 +472,7 @@ class BuildImagePreparationTest(unittest.TestCase):
             subprocess.CompletedProcess([], 0, "", ""),
             subprocess.CompletedProcess([], 0, self.image_id + " linux/amd64\n", ""),
         ]) as run:
-            self.assertEqual(worker.prepare_image(self.image), {"actualImageId": self.image_id})
+            self.assertEqual(sspks_images.prepare_image(self.image), {"actualImageId": self.image_id})
             self.assertEqual(
                 run.call_args_list[1].args[0],
                 ["docker", "pull", "--platform", "linux/amd64", self.image],
@@ -314,7 +483,7 @@ class BuildImagePreparationTest(unittest.TestCase):
             subprocess.CompletedProcess([], 0, self.image_id + " linux/arm64", ""),
             subprocess.CompletedProcess([], 1, "", "platform unavailable"),
         ]) as run:
-            self.assertEqual(worker.prepare_image(self.image), {"failure": "WRONG_PLATFORM"})
+            self.assertEqual(sspks_images.prepare_image(self.image), {"failure": "WRONG_PLATFORM"})
             self.assertEqual(run.call_count, 2)
 
     def test_cached_multi_platform_image_uses_the_amd64_configuration(self):
@@ -323,7 +492,7 @@ class BuildImagePreparationTest(unittest.TestCase):
             subprocess.CompletedProcess([], 0, index_id + " /", ""),
             subprocess.CompletedProcess([], 0, self.image_id + " linux/amd64", ""),
         ]) as run:
-            self.assertEqual(worker.prepare_image(self.image), {"actualImageId": self.image_id})
+            self.assertEqual(sspks_images.prepare_image(self.image), {"actualImageId": self.image_id})
             self.assertEqual(run.call_args.args[0][0:5],
                              ["docker", "image", "inspect", "--platform", "linux/amd64"])
 
@@ -336,7 +505,7 @@ class BuildImagePreparationTest(unittest.TestCase):
             index,
             subprocess.CompletedProcess([], 0, self.image_id + " linux/amd64", ""),
         ]) as run:
-            self.assertEqual(worker.prepare_image(self.image), {"actualImageId": self.image_id})
+            self.assertEqual(sspks_images.prepare_image(self.image), {"actualImageId": self.image_id})
             self.assertEqual(run.call_args_list[2].args[0],
                              ["docker", "pull", "--platform", "linux/amd64", self.image])
 
@@ -345,7 +514,170 @@ class BuildImagePreparationTest(unittest.TestCase):
             subprocess.CompletedProcess([], 1, "", ""),
             subprocess.CompletedProcess([], 1, "", "unauthorized: fixture-credential"),
         ]):
-            self.assertEqual(worker.prepare_image(self.image), {"failure": "REGISTRY_AUTH"})
+            self.assertEqual(sspks_images.prepare_image(self.image), {"failure": "REGISTRY_AUTH"})
+
+
+class ShellRuntimeTest(unittest.TestCase):
+    """Run the shipped shell entry point with isolated CLI doubles and no Docker or Git access."""
+
+    def invoke(self, root, mode, builder=False):
+        digest = "sha256:" + "a" * 64
+        alternate = "sha256:" + "b" * 64
+        log = root / "events"
+        command = root / "command"
+        command.write_text("exit 0\n")
+        for name, body in {
+            "git": "echo git >> \"$EVENTS\"\nexit 0",
+            "id": "echo 501",
+            "docker": r"""
+echo "$*" >> "$EVENTS"
+case "$1" in
+  image) if [[ $MODE == missing ]]; then exit 1; fi; case "$*" in
+    *Config.User*) echo '1000:1000 linux/amd64';;
+    *"$DIFFERENT"*) echo "$DIFFERENT linux/amd64";;
+    *) echo "$PIN linux/amd64";;
+  esac;;
+  info) echo '[]';;
+  create) case "$*" in
+    *--oci-worker*) echo backend;;
+    *) echo client;;
+  esac;;
+  inspect) case "$*" in
+    *".Image"*) if [[ $MODE == mismatch ]]; then echo "$DIFFERENT"; else echo "$PIN"; fi;;
+    *) echo 'false 0';;
+  esac;;
+  start)
+    if [[ "$2" == backend && $MODE == builder-error ]]; then exit 8; fi
+    if [[ "$2" == --attach && $MODE == fail ]]; then exit 9; fi
+    if [[ "$2" == --attach && $MODE == slow ]]; then exec sleep 8; fi;;
+  rm) ;;
+  *) exit 42;;
+esac
+""",
+        }.items():
+            shim = root / name
+            shim.write_text("#!/bin/bash\n" + body)
+            shim.chmod(0o700)
+        env = dict(PATH=f"{root}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", HOME=str(root),
+                   TMPDIR=str(root), SPK_HOST_PYTHON=sys.executable, MODE=mode, EVENTS=str(log), PIN=digest, DIFFERENT=alternate,
+                   SPK_WORKER_STAGE_COMMAND=str(command), SPK_WORKER_TEST_ONLY="1",
+                   SPK_WORKER_IMAGE_EVIDENCE=str(root / "image"), SPK_WORKER_BUILD_SECONDS="2",
+                   SPK_WORKER_STAGE_EXECUTOR="buildkit-shell" if builder else "shell",
+                   SPK_BUILDKIT_IMAGE=digest, SPK_CONTAINER_PIDS="81",
+                   SPK_WORKER_EMPTY_SOURCE="0" if builder else "1")
+        ran = subprocess.run(["bash", str(Path(__file__).with_name("build-spk.sh")), str(root),
+                              ("c" if builder else "0") * 40, digest, str(root / "out"), "",
+                              "custom", ".", "", str(root)], text=True, capture_output=True, env=env, timeout=10)
+        self.assertFalse((root / "out").exists())
+        self.assertFalse(list(root.glob("sspks-job.*")))
+        return ran, log.read_text()
+
+    def test_resolves_host_paths_without_external_utilities(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            link = root / "real path"
+            link.symlink_to(root)
+            helpers = Path(__file__).resolve().with_name("sspks_inputs.sh")
+            def resolve(path):
+                return subprocess.run(
+                    ["/bin/bash", "-c", 'source "$1"; resolve_worker_path "$2"', "bash", str(helpers), str(path)],
+                    env={"PATH": folder, "SPK_HOST_PYTHON": sys.executable},
+                    capture_output=True, text=True, timeout=5,
+                )
+            result = resolve(link)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), str(root.resolve()))
+            self.assertNotEqual(resolve(root / "missing").returncode, 0)
+
+    def test_validates_actual_image_before_start_and_cleans_cancelled_containers(self):
+        for mode in ("ok", "mismatch", "fail", "slow"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                ran, events = self.invoke(Path(folder), mode)
+                self.assertEqual(ran.returncode == 0, mode == "ok", ran.stderr)
+                self.assertIn("rm -f client", events)
+                self.assertIn("--pids-limit 81", events)
+                self.assertNotIn("git", events)
+                self.assertEqual("start --attach" in events, mode != "mismatch")
+                if mode == "mismatch":
+                    self.assertEqual(ran.returncode, 43)
+                if mode == "slow":
+                    self.assertIn("exceeded", ran.stderr)
+
+    def test_builder_and_client_have_separate_cleanup(self):
+        for mode in ("builder-error", "fail", "slow", "ok"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                ran, events = self.invoke(Path(folder), mode, True)
+                self.assertEqual(ran.returncode == 0, mode == "ok", ran.stderr)
+                self.assertIn("rm -fv backend", events)
+                self.assertEqual("rm -f client" in events, mode != "builder-error")
+
+    def test_missing_local_image_does_not_start_user_command_or_pull(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result, events = self.invoke(Path(directory), "missing")
+            self.assertEqual(result.returncode, 43)
+            for verb in ("pull ", "start ", "create "):
+                self.assertNotIn(verb, events)
+
+    def test_force_killed_owner_releases_lock_for_scoped_recovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            shared = state / "cache"
+            shared.write_bytes(b"preserved")
+            script = """
+import fcntl, os, pathlib, sys, time
+base = pathlib.Path(sys.argv[1])
+with (base / 'worker.lock').open('w') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    (base / 'attempt-killed').mkdir()
+    print('ready', flush=True)
+    time.sleep(60)
+"""
+            with subprocess.Popen([sys.executable, "-c", script, directory], stdout=subprocess.PIPE) as owner, \
+                    patch.object(sspks_workspace, "worker_state", return_value=(state,"test-node")), \
+                    patch.object(sspks_workspace, "check_build_environment"), \
+                    patch.object(sspks_workspace, "remove_scoped_containers") as clean, \
+                    patch.object(sspks_workspace, "check_workspace_capacity", return_value=(1000, 10)), \
+                    patch.object(sspks_workspace, "check_memory_capacity", return_value={}):
+                run = Mock()
+                try:
+                    self.assertEqual(owner.stdout.readline(), b"ready\n")
+                    sspks_workspace.in_worker_workspace(run, Mock())
+                    run.assert_not_called()
+                    clean.assert_not_called()
+                finally:
+                    owner.kill()
+                    owner.wait(timeout=5)
+                sspks_workspace.in_worker_workspace(run, Mock())
+                run.assert_called_once()
+                clean.assert_called_once_with("test-node")
+                self.assertEqual(list(state.glob("attempt-*")), [])
+                self.assertEqual(shared.read_bytes(), b"preserved")
+
+    def test_workspace_lock_and_scoped_recovery(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(sspks_workspace, "check_build_environment"), \
+                patch.object(sspks_workspace, "remove_scoped_containers") as remove, \
+                patch.object(sspks_workspace, "check_workspace_capacity", return_value=(1000, 10)), \
+                patch.object(sspks_workspace, "check_memory_capacity", return_value={}):
+            root = Path(directory)
+            state = root / "node"
+            state.mkdir(mode=0o700)
+            (state / "attempt-interrupted").mkdir()
+            (state / "cache").mkdir()
+            (root / "other").mkdir()
+            (state / "attempt-link").symlink_to(root / "other")
+            nested = Mock()
+            def run(path, lock):
+                self.assertTrue(path.exists())
+                self.assertFalse((state / "attempt-interrupted").exists())
+                sspks_workspace.in_worker_workspace(nested, nested)
+            with patch.object(sspks_workspace, "worker_state", return_value=(state, "scope")):
+                sspks_workspace.in_worker_workspace(run, Mock())
+            nested.assert_not_called()
+            remove.assert_called_once_with("scope")
+            self.assertTrue((state / "cache").is_dir())
+            self.assertTrue((root / "other").is_dir())
+            self.assertEqual(list(state.glob("attempt-*")), [state / "attempt-link"])
 
 
 class BuildPreflightTest(unittest.TestCase):
@@ -354,17 +686,17 @@ class BuildPreflightTest(unittest.TestCase):
             run = Mock()
             report = Mock()
             state = Path(directory)
-            with patch.object(worker, "worker_state", return_value=(state, "fixture")), patch.object(
-                    worker, "check_build_environment"), patch.object(worker, "remove_interrupted_work"), patch.dict(
+            with patch.object(sspks_workspace, "worker_state", return_value=(state, "fixture")), patch.object(
+                    sspks_workspace, "check_build_environment"), patch.object(sspks_workspace, "remove_interrupted_work"), patch.dict(
                     os.environ, {"SPK_WORKER_MIN_FREE_BYTES": "2048"}):
-                with patch.object(worker.shutil, "disk_usage", return_value=SimpleNamespace(free=512)):
-                    with self.assertRaises(worker.PreflightFailure):
-                        worker.in_worker_workspace(run, report)
+                with patch.object(sspks_workspace.shutil, "disk_usage", return_value=SimpleNamespace(free=512)):
+                    with self.assertRaises(sspks_workspace.PreflightFailure):
+                        sspks_workspace.in_worker_workspace(run, report)
                     report.assert_called_once_with({"state": "DISK_LOW", "freeBytes": 512, "minimumFreeBytes": 2048})
                     run.assert_not_called()
                 report.reset_mock()
-                with patch.object(worker.shutil, "disk_usage", return_value=SimpleNamespace(free=4096)):
-                    worker.in_worker_workspace(run, report)
+                with patch.object(sspks_workspace.shutil, "disk_usage", return_value=SimpleNamespace(free=4096)):
+                    sspks_workspace.in_worker_workspace(run, report)
                     report.assert_called_once_with({"state": "READY", "freeBytes": 4096, "minimumFreeBytes": 2048})
                     run.assert_called_once()
 
@@ -373,27 +705,27 @@ class BuildPreflightTest(unittest.TestCase):
             run = Mock()
             report = Mock()
             state = Path(directory)
-            with patch.object(worker, "worker_state", return_value=(state, "fixture")), patch.object(
-                    worker, "check_build_environment"), patch.object(worker, "remove_interrupted_work"), patch.object(
-                    worker.shutil, "disk_usage", return_value=SimpleNamespace(free=4096)), patch.dict(os.environ, {
+            with patch.object(sspks_workspace, "worker_state", return_value=(state, "fixture")), patch.object(
+                    sspks_workspace, "check_build_environment"), patch.object(sspks_workspace, "remove_interrupted_work"), patch.object(
+                    sspks_workspace.shutil, "disk_usage", return_value=SimpleNamespace(free=4096)), patch.dict(os.environ, {
                         "SPK_WORKER_MIN_FREE_BYTES": "2048", "SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES": "2048",
-                    }), patch.object(worker.Path, "read_text", side_effect=[
+                    }), patch.object(Path, "read_text", side_effect=[
                         "MemFree: 100 kB\nMemAvailable: 1 kB\n", "MemAvailable: 2 kB\n", FileNotFoundError(),
                     ]):
-                with self.assertRaises(worker.PreflightFailure):
-                    worker.in_worker_workspace(run, report)
+                with self.assertRaises(sspks_workspace.PreflightFailure):
+                    sspks_workspace.in_worker_workspace(run, report)
                 report.assert_called_once_with({"state": "MEMORY_LOW", "availableMemoryBytes": 1024,
                                                 "minimumAvailableMemoryBytes": 2048})
                 run.assert_not_called()
                 report.reset_mock()
-                worker.in_worker_workspace(run, report)
+                sspks_workspace.in_worker_workspace(run, report)
                 report.assert_called_once_with({"state": "READY", "freeBytes": 4096, "minimumFreeBytes": 2048,
                                                 "availableMemoryBytes": 2048, "minimumAvailableMemoryBytes": 2048})
                 run.assert_called_once()
                 report.reset_mock()
                 run.reset_mock()
-                with self.assertRaises(worker.PreflightFailure):
-                    worker.in_worker_workspace(run, report)
+                with self.assertRaises(sspks_workspace.PreflightFailure):
+                    sspks_workspace.in_worker_workspace(run, report)
                 report.assert_called_once_with({"state": "MEMORY_UNAVAILABLE"})
                 run.assert_not_called()
 
@@ -426,14 +758,14 @@ class OfflineImageArchiveTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"SPK_WORKER_MIN_FREE_BYTES": "1"}):
             output = Path(directory) / "verified.tar"
             dump(layer_bytes)
-            self.assertIsNone(worker.docker_load_archive(archive, output, pinned, time.monotonic() + 20))
+            self.assertIsNone(sspks_images.docker_load_archive(archive, output, pinned, time.monotonic() + 20))
             with tarfile.open(output) as checked:
                 manifest = json.load(checked.extractfile("manifest.json"))
                 self.assertIsNone(manifest[0]["RepoTags"])
                 self.assertEqual(checked.extractfile("layers/0/layer.tar").read(), layer_bytes)
             dump(layer_bytes[:-1] + b"!")
             with self.assertRaisesRegex(ValueError, "layer digest mismatch"):
-                worker.docker_load_archive(archive, output, pinned, time.monotonic() + 20)
+                sspks_images.docker_load_archive(archive, output, pinned, time.monotonic() + 20)
 
 class RepositorySpkValidationTest(unittest.TestCase):
     def test_server_native_policy_rejection_closes_upload_as_failed(self):
@@ -442,11 +774,12 @@ class RepositorySpkValidationTest(unittest.TestCase):
             result = {"phaseTrace": ["claimed:0", "validate-spk:1", "upload-spk:2"],
                       "recipeSha256": "b" * 64}
             with patch.object(worker, "execute_attempt", return_value=(workspace / "package.spk", result)), \
-                    patch.object(worker, "request", side_effect=[worker.WorkerApiError(400, "0040020"), None]) as report:
+                    patch.object(worker, "request", side_effect=[sspks_transport.WorkerApiError(400, "0040020"), None]) as report:
                 worker.run_claimed_task("fixture", workspace, {}, {"id": "native-policy"},
                                         "lease", 0, lambda phase: None)
             path, fields = report.call_args.args[1:]
             self.assertEqual(path, "/native-policy/finish")
+            self.assertIn("0040020", (workspace / "upload-spk.log").read_text())
             self.assertIn("failureStage=upload-spk", fields)
             self.assertFalse(any(field.startswith(("file=", "recipeSha256=")) for field in fields))
 
@@ -502,9 +835,9 @@ class RepositorySpkValidationTest(unittest.TestCase):
                             write_entry(archive, "./conf/PKG_DEPS", dependency_files[case])
                     Path(command[5]).write_text("b" * 64)
 
-                with patch.object(worker.subprocess, "run"), patch.object(
+                with patch.object(subprocess, "run"), patch.object(
                     worker, "run_build_command", complete_build
-                ):
+                ), patch.object(sspks_sources, "run_build_command", complete_build):
                     artifact, result = worker.execute_attempt(
                         workspace, task, None, None, lambda: None, 0,
                         native_package_required=case != "permitted docker project",
@@ -537,27 +870,132 @@ class DependencyArchiveTest(unittest.TestCase):
             archive_file = archives / f"{digest}.tar.gz"
             environment = {"SPK_WORKER_DEPENDENCY_ROOT": str(root)}
             with patch.dict(os.environ, {"SPK_WORKER_MIN_FREE_BYTES": "1"}):
-                with self.assertRaisesRegex(worker.DependencyArchiveError, "archive is missing"):
-                    worker.stage_dependency_directory(workspace, 1, digest, environment, time.monotonic() + 20)
+                with self.assertRaisesRegex(sspks_core.DependencyArchiveError, "archive is missing"):
+                    sspks_dependencies.stage_dependency_directory(workspace, 1, digest, environment, time.monotonic() + 20)
                 archive_file.write_bytes(b"different data")
-                with self.assertRaisesRegex(worker.DependencyArchiveError, "SHA-256 mismatch"):
-                    worker.stage_dependency_directory(workspace, 1, digest, environment, time.monotonic() + 20)
+                with self.assertRaisesRegex(sspks_core.DependencyArchiveError, "SHA-256 mismatch"):
+                    sspks_dependencies.stage_dependency_directory(workspace, 1, digest, environment, time.monotonic() + 20)
                 archive_file.write_bytes(archive_bytes.getvalue())
-                cache = worker.stage_dependency_directory(workspace, 1, digest, environment, time.monotonic() + 20)
+                cache = sspks_dependencies.stage_dependency_directory(workspace, 1, digest, environment, time.monotonic() + 20)
             self.assertEqual((cache / "input.txt").read_bytes(), b"pinned dependency")
+
+
+    def test_cache_fallback_does_not_share_extracted_files_across_attempts(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"SPK_WORKER_MIN_FREE_BYTES":"1"}):
+            cache = Path(root) / "archives"
+            managed = Path(root) / "managed"
+            managed.mkdir()
+            cache.mkdir()
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data,mode="w:gz") as tar:
+                write_entry(tar, "entry", b"original")
+            digest = hashlib.sha256(data.getvalue()).hexdigest()
+            location = cache / (digest + ".tar.gz")
+            location.write_bytes(data.getvalue())
+            env = {"SPK_BUILD_DEPENDENCY_ARCHIVES":str(managed), "SPK_WORKER_DEPENDENCY_ROOT":root}
+            def extract(index):
+                return sspks_dependencies.stage_dependency_directory(Path(root),index,digest,env,time.monotonic()+10)
+            (extract(1)/"entry").write_text("modified")
+            self.assertEqual((extract(2)/"entry").read_text(),"original")
+            self.assertEqual(location.read_bytes(),data.getvalue())
+            primary=managed/location.name
+            primary.write_bytes(b"invalid")
+            with self.assertRaisesRegex(sspks_core.DependencyArchiveError,"mismatch"):
+                extract(3)
+            primary.unlink()
+            primary.symlink_to(location)
+            with self.assertRaises(sspks_core.DependencyArchiveError):
+                extract(4)
+
+    def test_cache_rejects_unsafe_members_disk_pressure_and_revocation(self):
+        with tempfile.TemporaryDirectory() as root:
+            env = {"SPK_BUILD_DEPENDENCY_ARCHIVES":root}
+            buf=io.BytesIO()
+            with tarfile.open(fileobj=buf,mode="w:gz") as tar:
+                write_entry(tar,"../escaped",b"escape")
+            digest=hashlib.sha256(buf.getvalue()).hexdigest()
+            (Path(root)/(digest+".tar.gz")).write_bytes(buf.getvalue())
+            def extract():
+                return sspks_dependencies.stage_dependency_directory(Path(root),1,digest,env,time.monotonic()+10)
+            with patch("shutil.disk_usage",return_value=SimpleNamespace(free=1)),self.assertRaisesRegex(sspks_core.DependencyArchiveError,"Insufficient space"):
+                extract()
+            cancel=threading.Event()
+            cancel.set()
+            token=sspks_core.BUILD_CANCELLED.set(cancel)
+            try:
+                with self.assertRaises(sspks_core.BuildLeaseRevoked):
+                    extract()
+            finally:
+                sspks_core.BUILD_CANCELLED.reset(token)
+            with self.assertRaises(sspks_core.DependencyArchiveError):
+                extract()
+            self.assertFalse((Path(root)/"escaped").exists())
+
+
+class IsolatedExecutionTests(unittest.TestCase):
+    def test_lost_receipt_reuses_the_same_artifact_and_lease(self):
+        with tempfile.TemporaryDirectory() as path:
+            workspace=Path(path)
+            artifact=workspace/"package.spk"
+            artifact.write_bytes(b"delivery")
+            result={"phaseTrace":["claimed:0","upload-spk:1"], "recipeSha256":"b"*64}
+            interrupted=subprocess.CalledProcessError(56,["curl"])
+            with patch.object(worker,"execute_attempt",return_value=(artifact,result)) as assemble, patch.object(
+                    worker,"request",side_effect=[interrupted,{"state":"SUCCEEDED"}]) as finish:
+                worker.run_claimed_task("test",workspace,{},{"id":"one"},"lease",0,lambda phase:None)
+            assemble.assert_called_once()
+            self.assertEqual(finish.call_count,2)
+            self.assertEqual(finish.call_args_list[0],finish.call_args_list[1])
+            self.assertIn("file=@"+str(artifact),finish.call_args.args[2])
+
+    def test_buildkit_never_runs_from_a_tree_only_snapshot(self):
+        with tempfile.TemporaryDirectory() as path,patch.object(worker,"restore_source_archive") as restore:
+            for schema in (14,16):
+                with self.assertRaisesRegex(ValueError,"exact Git checkout"):
+                    worker.build({"commitSha":"a"*40},Path(path),lambda phase:None,0,{"schemaVersion":schema},source_archive="b"*64)
+            restore.assert_not_called()
+
+    def test_step_budget_applies_equally_to_scripts_and_templates(self):
+        for executor in ("shell","python-script","npm","buildkit-shell"):
+            step={"executor":executor,"timeoutSeconds":1141,"cpuPercent":70,"memoryMiB":400,"fileMiB":256,"tmpMiB":128,"pids":32}
+            env={"SPK_CONTAINER_PIDS":"48"}
+            with patch.object(time,"monotonic",return_value=100):
+                self.assertEqual(sspks_steps.step_limits(step,env,2200),1241)
+                self.assertEqual(sspks_steps.step_limits(step,env,1200),1200)
+            self.assertEqual(env["SPK_STEP_MEMORY_MIB"],"400")
+            self.assertEqual(env["SPK_CONTAINER_PIDS"],"32")
+            for invalid in [dict(pids=49),dict(timeoutSeconds=True),dict(memoryMiB=1025),dict(tmpMiB=0),dict(fileMiB=513),dict(cpuPercent=101)]:
+                with self.assertRaises(ValueError):
+                    sspks_steps.step_limits(invalid,env,2200)
+
+    def test_expired_lease_does_not_resubmit_after_a_lost_receipt(self):
+        def revoke(*args):
+            cancelled.set()
+            raise subprocess.CalledProcessError(56,["curl"])
+        cancelled=threading.Event()
+        token=sspks_core.BUILD_CANCELLED.set(cancelled)
+        try:
+            with tempfile.TemporaryDirectory() as path:
+                artifact=Path(path)/"out.spk"
+                with patch.object(worker,"execute_attempt",return_value=(artifact,{"phaseTrace":["claimed:0"]})),patch.object(worker,"request",side_effect=revoke) as finish:
+                    with self.assertRaises(sspks_core.BuildLeaseRevoked):
+                        worker.run_claimed_task("test",Path(path),{},{"id":"one"},"lease",0,lambda phase:None)
+                    finish.assert_called_once()
+        finally:
+            sspks_core.BUILD_CANCELLED.reset(token)
 
 
 class BuildCancellationTest(unittest.TestCase):
     def test_cancel_interrupts_a_silent_process(self):
         event = threading.Event()
-        token = worker.BUILD_CANCELLED.set(event)
+        token = sspks_core.BUILD_CANCELLED.set(event)
         timer = threading.Timer(0.1, event.set)
         try:
             with tempfile.TemporaryDirectory() as directory, open(os.devnull, "rb") as lock:
                 path = Path(directory) / "completed"
                 timer.start()
-                with self.assertRaises(worker.BuildLeaseRevoked):
-                    worker.run_build_command(
+                with self.assertRaises(sspks_core.BuildLeaseRevoked):
+                    sspks_core.run_build_command(
                         [sys.executable, "-c", "import pathlib, sys, time; time.sleep(3); pathlib.Path(sys.argv[1]).touch()", str(path)],
                         os.environ,
                         lock.fileno(),
@@ -566,7 +1004,7 @@ class BuildCancellationTest(unittest.TestCase):
                 self.assertFalse(path.exists())
         finally:
             timer.cancel()
-            worker.BUILD_CANCELLED.reset(token)
+            sspks_core.BUILD_CANCELLED.reset(token)
 
 
 class BuildTranscriptTest(unittest.TestCase):
@@ -579,11 +1017,11 @@ class BuildTranscriptTest(unittest.TestCase):
             (workspace / "stage-2-image-evidence").write_text(f"{spoofed_id}\nlinux/arm64\n")
             (workspace / "custom-stage-1.log").write_text("x" * 280000 + "\nlast\n")
             (workspace / "custom-stage-2.log").write_text(f"{spoofed_id}\nlinux/amd64\n")
-            path = worker.stage_log_report(workspace, [
+            path = sspks_core.stage_log_report(workspace, [
                 "custom-stage-1:10", "custom-stage-2:20", "custom-stage-3:30",
             ])
             self.assertEqual(path.name, "build-stage-report.json")
-            self.assertLessEqual(path.stat().st_size, worker.BUILD_LOG_LIMIT)
+            self.assertLessEqual(path.stat().st_size, sspks_core.BUILD_LOG_LIMIT)
             report = json.loads(path.read_bytes())
             self.assertEqual(report["phaseImages"], {
                 "custom-stage-1": {"actualImageId": image_id, "actualImagePlatform": "linux/amd64"},
@@ -595,7 +1033,7 @@ class BuildTranscriptTest(unittest.TestCase):
         def build(task, workspace, log_stage, lock_fd, *inputs, native_package_required=False, script=None,
                   source_archive=None, application_only=False, application_archive=None):
             log_stage("build-spk")
-            worker.run_build_command(
+            sspks_core.run_build_command(
                 [sys.executable, "-c", "print('early'); print('x' * 280000); print('last')"],
                 os.environ,
                 lock_fd,
@@ -605,31 +1043,38 @@ class BuildTranscriptTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory, open(os.devnull, "rb") as lock:
             workspace = Path(directory)
-            with open(os.devnull, "w") as quiet, patch.object(worker.sys, "stdout", quiet), patch.object(
+            with open(os.devnull, "w") as quiet, patch.object(sys, "stdout", quiet), patch.object(
                     worker, "build", build):
                 _, result = worker.execute_attempt(
                     workspace, {"id": "archive-fixture"}, None, None, lambda: None, lock.fileno(),
                 )
-            archive = gzip.decompress((workspace / worker.ARCHIVE_LOG_NAME).read_bytes())
+            archive = gzip.decompress((workspace / sspks_core.ARCHIVE_LOG_NAME).read_bytes())
             self.assertIn(b"early\n" + b"x" * 280000 + b"\nlast\n", archive)
             self.assertIn(b"--- build-spk", archive)
-            preview = worker.stage_log_report(workspace, result["phaseTrace"]).read_bytes()
+            preview = sspks_core.stage_log_report(workspace, result["phaseTrace"]).read_bytes()
             self.assertIn(b"[Earlier build output omitted]", preview)
             self.assertIn(b"last", preview)
             self.assertNotIn(b"early", preview)
 
     def test_archive_is_bounded_and_reports_truncation(self):
         stream = io.BytesIO()
-        transcript = worker.BuildTranscript(stream, remaining=4)
+        transcript = sspks_core.BuildTranscript(stream, remaining=4)
         transcript.write(b"abcdefgh")
         transcript.write(b"later")
-        self.assertEqual(stream.getvalue(), b"abcd" + worker.ARCHIVE_LIMIT_NOTICE)
+        self.assertEqual(stream.getvalue(), b"abcd" + sspks_core.ARCHIVE_LIMIT_NOTICE)
 
 
 class ManagedSpkValidationTest(unittest.TestCase):
     def test_uploaded_bundle_preserves_dsm_files_and_approved_version(self):
-        task = {"commitSha": "0" * 40, "repository": "", "source": "WORKSPACE",
-                "pipelineRevisionId": "pack"}
+        self.check_package_application_layout("WORKSPACE", "")
+
+    def test_git_build_bundle_preserves_dsm_files_and_approved_version(self):
+        self.check_package_application_layout("BRANCH", "build-output/")
+
+    def check_package_application_layout(self, source, prefix):
+        task = {"commitSha": ("0" if source == "WORKSPACE" else "a") * 40,
+                "repository": "" if source == "WORKSPACE" else "https://git.example.com/project",
+                "source": source, "pipelineRevisionId": "pack"}
         profile = {"id": "pack", "template": "package",
                    "packageInfo": 'package="fixture"\nversion="1.0-1"\narch="x86_64"\n',
                    "serviceScript": "#!/bin/sh\nexit 0\n"}
@@ -637,8 +1082,8 @@ class ManagedSpkValidationTest(unittest.TestCase):
         text_chunk = b"tEXtSource\x00uploaded application"
         marker = struct.pack(">I", len(text_chunk) - 4) + text_chunk + struct.pack(">I", zlib.crc32(text_chunk))
         archive_icons = {}
-        for name, side in worker.PACKAGE_ICONS:
-            default_icon = (worker.INSTALL_DIR / f"default-package-icon-{side}.png").read_bytes()
+        for name, side in sspks_core.PACKAGE_ICONS:
+            default_icon = (sspks_core.INSTALL_DIR / f"default-package-icon-{side}.png").read_bytes()
             archive_icons[name] = default_icon[:-12] + marker + default_icon[-12:]  # Before IEND.
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as lock:
             root = Path(directory)
@@ -646,15 +1091,15 @@ class ManagedSpkValidationTest(unittest.TestCase):
             package_workspace.mkdir()
             archive = root / "upload.tar.gz"
             with tarfile.open(archive, "w:gz") as bundle:
-                write_entry(bundle, "sspks-application.json", json.dumps({
+                write_entry(bundle, prefix + "sspks-application.json", json.dumps({
                     "schemaVersion": 1, "packageId": "fixture", "version": "1.1-2",
                 }).encode())
-                write_entry(bundle, "payload/application", b"ready")
-                write_entry(bundle, "dsm/scripts/postinst", start, mode=0o755)
-                write_entry(bundle, "dsm/conf/privilege", b'{"defaults":{"run-as":"package"}}')
-                write_entry(bundle, "dsm/WIZARD_UIFILES/install_uifile", b"[]")
+                write_entry(bundle, prefix + "payload/application", b"ready")
+                write_entry(bundle, prefix + "dsm/scripts/postinst", start, mode=0o755)
+                write_entry(bundle, prefix + "dsm/conf/privilege", b'{"defaults":{"run-as":"package"}}')
+                write_entry(bundle, prefix + "dsm/WIZARD_UIFILES/install_uifile", b"[]")
                 for name, content in archive_icons.items():
-                    write_entry(bundle, "dsm/" + name, content)
+                    write_entry(bundle, prefix + "dsm/" + name, content)
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             archive.rename(root / f"{digest}.tar.gz")
             with patch.dict(os.environ, {"SPK_BUILD_DEPENDENCY_ARCHIVES": str(root)}), patch.object(
@@ -750,7 +1195,7 @@ class ManagedSpkValidationTest(unittest.TestCase):
             with patch.dict(os.environ, {"SPK_BUILD_DEPENDENCY_ARCHIVES": str(root)}), patch.object(
                 worker, "fetch_pinned_source",
             ) as checkout, patch.object(worker, "run_pipeline_steps") as rebuild, patch.object(
-                worker, "run_build_command", wraps=worker.run_build_command,
+                sspks_package, "run_build_command", wraps=sspks_core.run_build_command,
             ) as execute_packager:
                 spk_path, _ = worker.build(pack_task, package_workspace, lambda _: None,
                                            lock.fileno(), profile, application_archive=digest)
@@ -775,7 +1220,7 @@ class ManagedSpkValidationTest(unittest.TestCase):
             (payload / "link.png").symlink_to(outside)
             for path in ("../outside.png", str(outside), "link.png"):
                 with self.subTest(path=path), self.assertRaisesRegex(ValueError, "build output"):
-                    worker.write_payload_icons(payload, path, root)
+                    sspks_package.write_payload_icons(payload, path, root)
 
     @unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow is required to render package icons")
     def test_payload_icon_is_rendered_at_both_dsm_sizes(self):
@@ -789,15 +1234,15 @@ class ManagedSpkValidationTest(unittest.TestCase):
             metadata.mkdir()
             icon_path = payload / "public" / "logo.png"
             Image.new("RGB", (512, 256), (98, 50, 210)).save(icon_path)
-            worker.write_payload_icons(payload, "public/logo.png", metadata)
-            for name, side in worker.PACKAGE_ICONS:
+            sspks_package.write_payload_icons(payload, "public/logo.png", metadata)
+            for name, side in sspks_core.PACKAGE_ICONS:
                 with Image.open(metadata / name) as icon:
                     self.assertEqual(icon.size, (side, side))
                     self.assertEqual(icon.getpixel((side // 2, side // 2)), (98, 50, 210, 255))
                     self.assertEqual(icon.getpixel((0, 0))[3], 0)
-            icon_path.write_bytes(bytes(worker.MAX_ICON_BYTES + 1))
+            icon_path.write_bytes(bytes(sspks_core.MAX_ICON_BYTES + 1))
             with self.assertRaisesRegex(ValueError, "exceeds 256 KiB"):
-                worker.write_payload_icons(payload, "public/logo.png", metadata)
+                sspks_package.write_payload_icons(payload, "public/logo.png", metadata)
 
     def test_service_and_configured_upgrade_script_must_match_the_revision(self):
         application = io.BytesIO()
@@ -826,10 +1271,10 @@ class ManagedSpkValidationTest(unittest.TestCase):
                         if upgrade_content is not None:
                             write_entry(spk, "scripts/preupgrade", upgrade_content, 0o755)
                     if outcome == "matches":
-                        worker.validate_spk(artifact, metadata, native=True)
+                        sspks_package.validate_spk(artifact, metadata, native=True)
                     else:
                         with self.assertRaisesRegex(ValueError, "scripts/"):
-                            worker.validate_spk(artifact, metadata, native=True)
+                            sspks_package.validate_spk(artifact, metadata, native=True)
 
 
 if __name__ == "__main__":

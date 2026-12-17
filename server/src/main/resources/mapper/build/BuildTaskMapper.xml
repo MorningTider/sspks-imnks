@@ -44,15 +44,22 @@
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
                t.image, t.state, t.queued_at, t.lease_id, t.lease_until, t.artifact_id, t.git_credential_id,
                t.pipeline_revision_id, t.package_version, t.automatic_task, a.version AS artifact_version,
-               f.failure_stage, t.recipe_sha256, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform,
+               h.heartbeat_at, f.failure_stage, t.recipe_sha256, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform,
                v.application_version
         FROM spk_build_tasks t
         LEFT JOIN spk_artifacts a ON a.id = t.artifact_id
         LEFT JOIN spk_build_image_evidence e ON e.task_id = t.id AND e.lease_id = t.lease_id
+        LEFT JOIN spk_build_heartbeats h ON h.task_id = t.id AND h.lease_id = t.lease_id
         LEFT JOIN spk_build_failures f ON f.task_id = t.id AND f.lease_id = t.lease_id
         LEFT JOIN spk_build_application_versions v ON v.task_id = t.id
         WHERE t.id = #{id}
     </select>
+    <update id="expireTasks">
+        UPDATE spk_build_tasks
+        SET state = CASE WHEN state = 'CANCELLING' THEN 'CANCELLED' ELSE 'TIMED_OUT' END
+        WHERE (state IN ('RUNNING','CANCELLING') AND lease_until &lt;= #{now})
+           OR (state='QUEUED' AND julianday(queued_at) &lt;= julianday(#{cutoff}/1000.0,'unixepoch'))
+    </update>
     <select id="selectClaimable" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         SELECT t.*, v.application_version FROM spk_build_tasks t
         LEFT JOIN spk_build_application_versions v ON v.task_id = t.id
@@ -74,6 +81,8 @@
           <if test="!platformPipeline">AND t.pipeline_revision_id IS NULL</if>
           <if test="!spkVersionOverride">AND (t.pipeline_revision_id IS NULL OR t.package_version IS NULL)</if>
           AND (r.id IS NULL OR r.schema_version &lt;= #{pipelineSchemaVersion})
+          <!-- 15 表示支持步骤额度的普通节点，14 和 16 才具备 BuildKit。 -->
+          <if test="pipelineSchemaVersion == 15">AND (r.id IS NULL OR r.schema_version != 14)</if>
           <if test="pipelineSchemaVersion &lt; 11">
               AND NOT EXISTS (
                   SELECT 1 FROM spk_build_task_archives a
@@ -198,9 +207,17 @@
         INSERT INTO spk_build_attempt_claims (attempt_id, task_id, claimed_at, queue_millis)
         VALUES (#{attempt}, #{id}, #{claimedAt}, #{queueMillis})
     </insert>
+    <insert id="saveAttemptPolicy">
+        INSERT INTO spk_attempt_policy(attempt_id, worker_name, policy_revision, build_seconds, hard_until, git_policy)
+        VALUES (#{attempt}, #{worker}, #{revision}, #{seconds}, #{hardUntil},
+            json_object('timeoutSeconds',#{git.timeoutSeconds},'lowSpeedSeconds',#{git.lowSpeedSeconds},
+              'maxAttempts',#{git.maxAttempts},'archiveFallback',#{git.archiveFallback},
+              'archiveTimeoutSeconds',#{git.archiveTimeoutSeconds}))
+    </insert>
     <select id="claimTiming" resultType="com.morningtider.spk.build.dto.BuildClaimTimingDto">
-        SELECT claimed_at, queue_millis FROM spk_build_attempt_claims
-        WHERE attempt_id = #{attempt} AND task_id = #{id}
+        SELECT c.claimed_at, c.queue_millis, p.worker_name, p.policy_revision, p.build_seconds, p.hard_until, p.git_policy
+        FROM spk_build_attempt_claims c LEFT JOIN spk_attempt_policy p ON c.attempt_id=p.attempt_id
+        WHERE c.attempt_id = #{attempt} AND c.task_id = #{id}
     </select>
     <insert id="savePhases">
 

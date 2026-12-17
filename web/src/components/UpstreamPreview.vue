@@ -1,9 +1,16 @@
 <script setup lang="ts">
+import ContainerInsights from "./ContainerInsights.vue";
+import type { ContainerInsight } from "../utils/containerRecipes";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { confirmAdmin } from "../utils/adminConfirmation";
 import { formatDateTime } from "../utils/dateTime";
 import { computed, onMounted, ref, watch } from "vue";
 import { request } from "../api/request";
+import {
+    GITHUB_API_ORIGIN,
+    listGitCredentials,
+    type GitCredential,
+} from "../api/gitCredentials";
 import { deleteBuildProject } from "../api/buildTasks";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import AdminPagination from "./AdminPagination.vue";
@@ -54,20 +61,21 @@ interface PackageMetadata {
     iconUpload: string;
 }
 
-interface GitCredentialOption {
-    id: string;
-    name: string;
-    origin: string;
-    enabled: boolean;
-}
-
 interface RepositoryAnalysis {
     commitSha: string;
     evidence: string[];
     templates: string[];
-    buildLocations?: { workDirectory: string; templates: string[] }[];
+    buildLocations?: {
+        workDirectory: string;
+        templates: string[];
+        dependencies?: string[];
+        entries?: string[];
+        outputs?: string[];
+        checks?: string[];
+    }[];
     containerBuildFiles: string[];
     composeFiles: string[];
+    containers?: ContainerInsight[];
     existingRecipe: boolean;
     nodeDependencies?: string[];
     mavenDependencies?: string[];
@@ -153,7 +161,7 @@ const source = ref("RELEASE");
 const gitRef = ref("");
 const releasePrefix = ref("");
 const credentialId = ref("");
-const credentials = ref<GitCredentialOption[]>([]);
+const credentials = ref<GitCredential[]>([]);
 const credentialError = ref("");
 const repositoryOrigin = computed(() => {
     try {
@@ -170,8 +178,9 @@ const selectedCredential = computed(() =>
 );
 const invalidCredential = computed(
     () =>
-        !!selectedCredential.value &&
-        (!selectedCredential.value.enabled ||
+        !!credentialId.value &&
+        (!selectedCredential.value ||
+            !selectedCredential.value.enabled ||
             (!!repositoryOrigin.value &&
                 selectedCredential.value.origin !== repositoryOrigin.value)),
 );
@@ -645,10 +654,9 @@ async function saveProject() {
 
 async function loadCredentials() {
     try {
-        credentials.value =
-            (await request<GitCredentialOption[]>(
-                "/api/admin/upstream/git-credentials",
-            )) ?? [];
+        credentials.value = (await listGitCredentials()).filter(
+            (c) => c.origin !== GITHUB_API_ORIGIN,
+        );
     } catch (failure) {
         credentialError.value =
             failure instanceof Error ? failure.message : "读取 Git 凭证失败";
@@ -1095,16 +1103,43 @@ onMounted(loadCredentials);
                     :key="location.workDirectory"
                 >
                     <code>{{ location.workDirectory }}</code>
-                    {{ location.templates.join("、") }}
+                    {{ location.templates.join("、") || "缺少可执行模板" }}
+                    <p v-if="location.entries?.length">
+                        入口候选 {{ location.entries.join("、") }}
+                    </p>
+                    <p v-if="location.outputs?.length">
+                        产物候选 {{ location.outputs.join("、") }}
+                    </p>
+                    <p v-if="location.dependencies?.length">
+                        依赖 {{ location.dependencies.join("、") }}
+                    </p>
+                    <p
+                        v-for="check in location.checks"
+                        :key="check"
+                        class="muted"
+                    >
+                        {{ check }}
+                    </p>
                 </li>
             </ul>
             <p v-else>
                 候选模板：{{ analysis.templates.join("、") || "待人工确认" }}
             </p>
-            <p v-if="analysis.containerBuildFiles?.length">
+            <ContainerInsights :items="analysis.containers ?? []" />
+            <p
+                v-if="
+                    !analysis.containers?.length &&
+                    analysis.containerBuildFiles?.length
+                "
+            >
                 容器镜像定义 {{ analysis.containerBuildFiles.join("、") }}
             </p>
-            <p v-if="analysis.composeFiles?.length">
+            <p
+                v-if="
+                    !analysis.containers?.length &&
+                    analysis.composeFiles?.length
+                "
+            >
                 Compose 运行配置 {{ analysis.composeFiles.join("、") }}
             </p>
             <p v-if="analysis.existingRecipe">发现仓库自带的 SPK 配方。</p>

@@ -28,6 +28,9 @@ public class UpstreamWorkflowRunDo {
     private long availableAt;
 
     @TableField(exist = false)
+    private String outcomeJson;
+
+    @TableField(exist = false)
     private String projectName;
 
     @TableField(exist = false)

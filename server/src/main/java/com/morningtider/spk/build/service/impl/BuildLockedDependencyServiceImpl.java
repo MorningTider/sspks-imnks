@@ -18,7 +18,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -262,7 +261,8 @@ public class BuildLockedDependencyServiceImpl
         List<String> unavailable) {
         BuildDependencyArchiveDto.Settings settings = archives.list();
         if (!settings.enabled()) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_STORAGE);
-        long deadline = System.nanoTime() + Duration.ofMinutes(8).toNanos();
+        BuildDependencyMirrorClient batch = mirrors.snapshot();
+        long deadline = batch.deadline();
         try {
             byte[] manifest = mapper.writeValueAsBytes(new Manifest(resolver,
                     HexFormat.of().formatHex(digest("sha256").digest(lock)),
@@ -275,7 +275,7 @@ public class BuildLockedDependencyServiceImpl
                     .values()
                     .stream()
                     .allMatch(file ->
-                        mirrors.isUnauthenticatedRegistry(file.url()))) {
+                        batch.isUnauthenticatedRegistry(file.url()))) {
                 List<EntryDigest> entries = new ArrayList<>();
                 for (LockedFile file : files.values()) {
                     entries.add(new EntryDigest(file.path(),
@@ -303,7 +303,8 @@ public class BuildLockedDependencyServiceImpl
                     tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX);
                     long remaining = limit;
                     for (LockedFile item : files.values()) {
-                        remaining -= addDownload(tar,
+                        remaining -= addDownload(batch,
+                            tar,
                             item,
                             remaining,
                             deadline);
@@ -325,12 +326,13 @@ public class BuildLockedDependencyServiceImpl
         }
     }
 
-    private long addDownload(TarArchiveOutputStream tar,
+    private long addDownload(BuildDependencyMirrorClient batch,
+        TarArchiveOutputStream tar,
         LockedFile file,
         long limit,
         long deadline) {
         checkTime(deadline);
-        return mirrors.readRegistry(file.url(), (content, size) -> {
+        return batch.readRegistry(file.url(), (content, size) -> {
             if (size <= 0 || size > limit) {
                 throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_TOO_LARGE);
             }

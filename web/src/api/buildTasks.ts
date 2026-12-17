@@ -38,10 +38,20 @@ export interface BuildProgress {
     phase: string | null;
     phaseName: string | null;
     logTail?: string | null;
-    claim?: { claimedAt: number; queueMillis: number } | null;
+    claim?: {
+        claimedAt: number;
+        queueMillis: number;
+        workerName?: string;
+        policyRevision?: number;
+        buildSeconds?: number;
+        hardUntil?: number;
+        gitPolicy?: string;
+    } | null;
 }
 
 export interface BuildProject {
+    parentId?: string | null;
+    parentName?: string | null;
     id: string;
     name: string;
     repository?: string;
@@ -66,7 +76,18 @@ export type StepExecutor =
     | "test-shell"
     | "buildkit-shell";
 
-export interface PipelineStage {
+export const stageLimits = [
+    ["timeoutSeconds", "时限（秒）", 1, 3600],
+    ["cpuPercent", "CPU（单核 %）", 10, 100],
+    ["memoryMiB", "内存（MiB）", 64, 1024],
+    ["pids", "进程数", 16, 128],
+    ["tmpMiB", "临时空间（MiB）", 8, 256],
+    ["fileMiB", "单文件（MiB）", 1, 512],
+] as const;
+export type StageLimits = Partial<
+    Record<(typeof stageLimits)[number][0], number | null>
+>;
+export interface PipelineStage extends StageLimits {
     executor: StepExecutor;
     stepKey?: string | null;
     inputSteps?: string[];
@@ -425,4 +446,19 @@ export function buildLogArchiveUrl(id: string, attemptId: string) {
         encodeURIComponent(attemptId) +
         "/download"
     );
+}
+
+export async function readBuildLogArchive(
+    id: string,
+    attemptId: string,
+    signal: AbortSignal,
+) {
+    const response = await fetch(buildLogArchiveUrl(id, attemptId), { signal });
+    if (!response.ok || !response.body)
+        throw new Error("无法读取已归档的构建日志。");
+    if (typeof DecompressionStream === "undefined")
+        throw new Error("此浏览器无法展开 gzip，可下载日志查看。");
+    return await new Response(
+        response.body.pipeThrough(new DecompressionStream("gzip")),
+    ).text();
 }

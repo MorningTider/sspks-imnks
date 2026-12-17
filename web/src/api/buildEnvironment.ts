@@ -27,3 +27,25 @@ export interface BuildEnvironment {
 export function getBuildEnvironment() {
     return request<BuildEnvironment>("/api/admin/builds/environment");
 }
+
+export interface WorkerStatus {
+    name: string;
+    schema: number;
+    executionVersion: number;
+    buildSeconds: number;
+    clientGiB: number;
+    builderGiB: number;
+    lastSeen: number;
+    activity: string;
+    snapshotter: string | null;
+    controlledNetwork: boolean;
+    check: Pick<
+        BuildEnvironment,
+        "state" | "freeBytes" | "availableMemoryBytes"
+    > | null;
+    checkedAt: number | null;
+    taskId: string | null;
+}
+export function listWorkers() {
+    return request<WorkerStatus[]>("/api/admin/builds/workers");
+}

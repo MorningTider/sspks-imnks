@@ -40,6 +40,7 @@ public class PlatformWebhookServiceImpl implements PlatformWebhookService {
 
     private static final Set<String> SUPPORTED = Set.of("UPSTREAM",
         "EXTERNAL",
+        "OPERATIONS",
         "PACKAGE");
 
     @Resource

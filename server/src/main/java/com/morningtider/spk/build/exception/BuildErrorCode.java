@@ -135,7 +135,7 @@ public enum BuildErrorCode implements ServiceCode {
         "构建日志保留期须为 1 至 3650 天"),
     BUILD_DSM_TARGET_INCOMPATIBLE("0040042",
         HttpStatus.BAD_REQUEST,
-        "套件 INFO 必须兼容 DS920+（DSM 7.4-90080），请检查 DSM 版本范围、机型和排除架构"),
+        "套件 INFO 必须兼容系统设置中的目标固件和套件架构，请检查 DSM 版本范围、机型和排除架构"),
     BUILD_DSM_LAUNCH_INVALID("0040043",
         HttpStatus.BAD_REQUEST,
         "DSM 打开入口需使用 1 至 65535 的端口、HTTP 或 HTTPS 协议以及套件内页面路径"),
@@ -177,7 +177,26 @@ public enum BuildErrorCode implements ServiceCode {
         "下载的依赖字节数或内容摘要与锁文件不符"),
     BUILD_DELETE_INELIGIBLE("0040075",
         HttpStatus.CONFLICT,
-        "任务仍在执行、保有安装包或被使用，请先处理对应的版本或运行记录");
+        "任务仍在执行、保有安装包或被使用，请先处理对应的版本或运行记录"),
+    BUILD_POLICY_CONFLICT("0040077",
+        HttpStatus.CONFLICT,
+        "策略已更新，请重新载入后再保存"),
+    BUILD_POLICY_LIMIT("0040078",
+        HttpStatus.BAD_REQUEST,
+        "构建时限超过当前部署上限"),
+    BUILD_POLICY_MISSING("0040079", HttpStatus.NOT_FOUND, "配置修订不存在"),
+    BUILD_MIRROR_IN_USE("0040080",
+        HttpStatus.CONFLICT,
+        "当前策略仍在使用此镜像，请先移除映射并保存策略"),
+    BUILD_MIRROR_KEY("0040081",
+        HttpStatus.CONFLICT,
+        "镜像凭证不可用，请检查部署主密钥或重新设置令牌"),
+    BUILD_MIRROR_ADDRESS("0040082",
+        HttpStatus.BAD_REQUEST,
+        "请使用受信任的公网 HTTPS 域名，不能包含路径、参数或非标准端口。内部镜像请通过部署白名单添加"),
+    BUILD_TIMEOUT_CONFIGURATION_INVALID("0040076",
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        "构建时限 SPK_BUILD_TIMEOUT_SECONDS 须为 60 至 3600 秒");
 
     private final String code;
     private final HttpStatus status;

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# 在空目录中收集同一工作区已构建的 JAR、前端和执行端文件。
+set -euo pipefail
+umask 077
+if [[ $# != 1 || -e "$1" ]]; then
+    echo "Usage: bash deploy/stage-macos.sh NEW_DIRECTORY" >&2
+    exit 2
+fi
+mkdir -p "$1"/{runtime,web}
+stage=$(cd "$1" && pwd)
+cd "$(dirname "$0")/.."
+jars=(server/target/spk-platform-*.jar)
+[[ ${#jars[@]} == 1 && -s "${jars[0]}" && -s web/dist/index.html ]]
+cp "${jars[0]}" "$stage/runtime/platform.jar"
+cp deploy/upgrade-macos.sh "$stage/"
+cp -R web/dist/. "$stage/web/"
+cp worker/{build-worker.py,sspks_*.py,sspks_*.sh,build-spk.sh,build-application.sh,package-spk.py,default-package-icon-*.png} "$stage/runtime/"
+chmod 700 "$stage/runtime/"*.sh "$stage/runtime/package-spk.py"
+git rev-parse HEAD > "$stage/runtime/revision"
+cd "$stage"
+python3 -B runtime/build-worker.py --help >/dev/null
+bash -n upgrade-macos.sh
+for module in runtime/sspks_*.sh runtime/build-spk.sh; do bash -n "$module"; done
+bash runtime/build-spk.sh --check-runtime
+bash -n runtime/build-application.sh
+# 修订文件标识基线，清单标识实际文件，包括工作区尚未提交的改动。
+find runtime web upgrade-macos.sh -type f -print | LC_ALL=C sort | while IFS= read -r file; do
+    shasum -a 256 "$file"
+done > SHA256SUMS
+shasum -a 256 -c SHA256SUMS >/dev/null
+shasum -a 256 SHA256SUMS

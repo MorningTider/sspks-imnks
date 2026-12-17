@@ -14,6 +14,9 @@ import com.morningtider.spk.artifact.vo.SpkPublicationEventVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.repository.dto.CatalogCreditDto;
+import com.morningtider.spk.repository.service.DsmRepositoryService;
+import com.morningtider.spk.repository.vo.CatalogCreditVo;
 import jakarta.annotation.Resource;
 import java.security.Principal;
 import java.util.List;
@@ -22,6 +25,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -38,10 +42,33 @@ public class SpkArtifactAdminController {
     private PackageStore packages;
 
     @Resource
+    private DsmRepositoryService repository;
+
+    @Resource
     private SpkDownloadService spkDownloadService;
 
     @Resource
     private SpkUploadHistoryService uploadHistory;
+
+    /** 查询单个版本的目录署名，空字段表示保留原始 INFO。 */
+    @GetMapping("/{id}/catalog-credit")
+    public Result<CatalogCreditVo> catalogCredit(@PathVariable String id) {
+        CatalogCreditDto data = repository.credit(id);
+        return ResultUtils.success(new CatalogCreditVo(data.developer(),
+                data.developerUrl(),
+                data.publisher()));
+    }
+
+    /** 保存管理员补充的目录署名，不修改安装包。 */
+    @PutMapping("/{id}/catalog-credit")
+    public Result<Void> saveCatalogCredit(@PathVariable String id,
+        @RequestBody CatalogCreditVo credit) {
+        repository.saveCredit(id,
+            new CatalogCreditDto(credit.developer(),
+                credit.developerUrl(),
+                credit.publisher()));
+        return ResultUtils.success();
+    }
 
     /**
      * 预览超过指定保留期的未引用草稿。

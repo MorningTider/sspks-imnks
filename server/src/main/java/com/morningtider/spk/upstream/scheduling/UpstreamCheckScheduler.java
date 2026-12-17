@@ -5,7 +5,6 @@ import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
-import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
@@ -13,7 +12,6 @@ import jakarta.annotation.Resource;
 import java.time.Instant;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.EnableScheduling;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
@@ -37,10 +35,8 @@ public class UpstreamCheckScheduler {
     private UpstreamWorkflowService workflows;
 
     /**
-     * 顺序检查上游项目，遇到共享 GitHub 请求额度用尽时结束本轮。
+     * 顺序检查到期项目。GitHub 客户端负责按身份退避，其他项目仍可继续检查。
      */
-    @Scheduled(cron = "${platform.upstream.check-cron}",
-        zone = "${platform.upstream.check-zone}")
     public void checkProjects() {
         for (UpstreamProjectDto project : projects.list()) {
             try {
@@ -68,9 +64,6 @@ public class UpstreamCheckScheduler {
                 log.warn("上游项目 {} 定时检测失败，错误码 {}",
                     project.id(),
                     code);
-                if (UpstreamErrorCode.UPSTREAM_RATE_LIMITED.getCode().equals(code)) {
-                    break;
-                }
             } catch (RuntimeException exception) {
                 log.warn("上游项目 {} 定时检测异常，类型 {}",
                     project.id(),

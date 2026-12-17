@@ -12,13 +12,37 @@ public record UpstreamAnalysisDto(String commitSha,
     boolean containerManifest,
     List<String> containerBuildFiles,
     List<String> composeFiles,
+    boolean containerAllowed,
+    List<Container> containers,
     boolean existingRecipe,
     List<String> nodeDependencies,
     List<String> mavenDependencies,
     List<String> pythonDependencies,
     List<String> unknowns) {
     /**
+     * 单个镜像定义或编排服务的构建和运行线索，环境变量仅含名称。
+     */
+    public record Container(String file,
+        String digest,
+        String service,
+        String image,
+        String context,
+        String dockerfile,
+        String target,
+        String executable,
+        List<String> ports,
+        List<String> volumes,
+        List<String> variables,
+        List<String> dependencies,
+        List<String> checks) {}
+
+    /**
      * 同一工作目录中可以使用的构建模板。
      */
-    public record BuildLocation(String workDirectory, List<String> templates) {}
+    public record BuildLocation(String workDirectory,
+        List<String> templates,
+        List<String> dependencies,
+        List<String> entries,
+        List<String> outputs,
+        List<String> checks) {}
 }

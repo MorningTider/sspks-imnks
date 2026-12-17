@@ -1,0 +1,322 @@
+"""SPK assembly, INFO and icon validation."""
+
+from __future__ import annotations
+
+import base64
+import gzip
+import hashlib
+import io
+import json
+import lzma
+import os
+import posixpath
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+from sspks_compose import verify_bundle
+from sspks_core import (
+    INSTALL_DIR,
+    MAX_ICON_BYTES,
+    MAX_ICON_EDGE,
+    PACKAGE_ICONS,
+    run_build_command,
+)
+
+
+def read_source_icon(workspace, commit, path, environment):
+    git = ["git", "-C", str(workspace), "--literal-pathspecs"]
+    source = environment.get("SPK_WORKER_VERIFIED_TREE", commit)
+    entry = subprocess.check_output(
+        [*git, "ls-tree", "-z", source, "--", path], env=environment, timeout=10,
+    )
+    header, separator, _ = entry.partition(b"\t")
+    if not separator or not re.fullmatch(rb"100(?:644|755) blob [a-f0-9]{40}", header):
+        raise ValueError("The selected icon must be a regular file in the source commit")
+    blob = header.rsplit(b" ", 1)[1].decode("ascii")
+    size = int(subprocess.check_output(
+        [*git, "cat-file", "-s", blob], env=environment, timeout=10,
+    ))
+    if not 0 < size <= MAX_ICON_BYTES:
+        raise ValueError("The source icon exceeds 256 KiB or is empty")
+    return subprocess.check_output(
+        [*git, "cat-file", "blob", blob], env=environment, timeout=10,
+    )
+
+
+def write_package_icons(icon, workspace, commit, environment, metadata):
+    """Produce both DSM icon sizes from an approved upload or a fixed Git blob."""
+    if icon.startswith("base64:"):
+        encoded = icon.removeprefix("base64:")
+        if len(encoded) > (MAX_ICON_BYTES + 2) // 3 * 4:
+            raise ValueError("The uploaded icon exceeds 256 KiB")
+        image_bytes = base64.b64decode(encoded, validate=True)
+    else:
+        image_bytes = read_source_icon(workspace, commit, icon, environment)
+    write_package_icon_variants(image_bytes, metadata)
+
+
+def write_payload_icons(payload, icon_path, metadata):
+    """Render a completed build output into both DSM icon sizes."""
+    relative = Path(icon_path)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise ValueError("The package icon path leaves the build output")
+    root = payload.resolve()
+    source = (root / relative).resolve(strict=True)
+    if not source.is_relative_to(root) or not source.is_file():
+        raise ValueError("The package icon must be a file inside the build output")
+    with source.open("rb") as stream:
+        write_package_icon_variants(stream.read(MAX_ICON_BYTES + 1), metadata)
+
+
+def write_package_icon_variants(image_bytes, metadata):
+    """Render validated PNG or JPEG bytes at the sizes required by DSM."""
+    from PIL import Image, ImageOps
+
+    if not 0 < len(image_bytes) <= MAX_ICON_BYTES:
+        raise ValueError("The icon exceeds 256 KiB or is empty")
+    try:
+        source_image = Image.open(io.BytesIO(image_bytes), formats=["PNG", "JPEG"])
+    except Image.DecompressionBombError as error:
+        raise ValueError("The icon exceeds 2048 pixels") from error
+    with source_image as source:
+        if max(source.size) > MAX_ICON_EDGE:
+            raise ValueError("The icon exceeds 2048 pixels")
+        rgba = ImageOps.exif_transpose(source).convert("RGBA")
+        for filename, side in PACKAGE_ICONS:
+            resized = ImageOps.contain(rgba, (side, side), Image.Resampling.LANCZOS)
+            canvas = Image.new("RGBA", (side, side))
+            canvas.paste(resized, ((side - resized.width) // 2, (side - resized.height) // 2))
+            destination = metadata / filename
+            canvas.save(destination, "PNG", optimize=True)
+            if destination.stat().st_size > MAX_ICON_BYTES:
+                canvas.quantize(method=Image.Quantize.FASTOCTREE).save(destination, "PNG", optimize=True)
+
+
+def validate_spk(artifact, metadata=None, native=False):
+    """Check the assembled archive and its payload without extracting or executing files."""
+    with tarfile.open(artifact, "r:") as package:
+        required = ["INFO", "package.tgz"]
+        if metadata is not None:
+            required.append("scripts/start-stop-status")
+            required.extend(
+                path.relative_to(metadata).as_posix()
+                for path in sorted((metadata / "scripts").iterdir())
+                if path.name != "start-stop-status"
+            )
+        entries_by_name = {}
+        for name in required:
+            entries = [entry for entry in package.getmembers()
+                       if posixpath.normpath(entry.name) == name]
+            if len(entries) != 1 or not entries[0].isfile() or entries[0].size == 0:
+                raise ValueError(f"Invalid SPK entry: {name}")
+            entries_by_name[name] = entries[0]
+        if metadata is not None:
+            validate_managed_metadata(package, entries_by_name, metadata)
+        if native:
+            info = entries_by_name["INFO"]
+            if info.size > 65536:
+                raise ValueError("Invalid SPK entry: INFO")
+            require_native_dependencies(package.extractfile(info).read().decode("utf-8"))
+            validate_native_configuration(package)
+        with package.extractfile(entries_by_name["package.tgz"]) as compressed:
+            if compressed.peek(6).startswith(b"\xfd7zXZ\x00"):
+                decoded = lzma.LZMAFile(compressed)
+            else:
+                decoded = gzip.GzipFile(fileobj=compressed)
+            with decoded, tarfile.open(fileobj=decoded, mode="r|") as payload:
+                contains_file = False
+                for entry in payload:
+                    contains_file |= entry.isfile()
+                if not contains_file:
+                    raise ValueError("SPK payload contains no regular application files")
+                while decoded.read(65536):
+                    pass  # Check compression integrity after reaching the tar end marker.
+
+
+def require_native_dependencies(info):
+    if re.search(r"(?im)^[ \t]*install_dep_packages[ \t]*=[^\r\n]*\b(?:Docker|ContainerManager)\b", info):
+        raise ValueError("A native SPK cannot depend on Docker or Container Manager")
+
+
+def validate_native_configuration(package):
+    configurations = {}
+    for entry in package.getmembers():
+        name = posixpath.normpath(entry.name)
+        if name not in ("conf/resource", "conf/PKG_DEPS"):
+            continue
+        if name in configurations or not entry.isfile() or entry.size > 65536:
+            raise ValueError(f"Invalid DSM configuration: {name}")
+        configurations[name] = entry
+    resource = configurations.get("conf/resource")
+    if resource is not None:
+        declaration = json.load(package.extractfile(resource))
+        if not isinstance(declaration, dict):
+            raise ValueError("Invalid DSM resource declaration")
+        if "docker-project" in declaration:
+            raise ValueError("A native SPK cannot declare a Docker project")
+    dependencies = configurations.get("conf/PKG_DEPS")
+    if dependencies is not None:
+        content = package.extractfile(dependencies).read().decode("utf-8-sig")
+        if re.search(r"(?im)^[ \t]*\[[ \t]*(?:Docker|ContainerManager)[ \t]*\]", content):
+            raise ValueError("A native SPK cannot declare Docker or Container Manager in conf/PKG_DEPS")
+
+
+def validate_managed_metadata(package, entries, metadata):
+    """Verify that platform-managed entries match the approved revision."""
+    if package.extractfile(entries["INFO"]).read() != (metadata / "INFO").read_bytes():
+        raise ValueError("SPK INFO differs from the approved package metadata")
+    for directory in ("conf", "WIZARD_UIFILES"):
+        for path in sorted((metadata / directory).glob("*")):
+            entry = package.getmember(path.relative_to(metadata).as_posix())
+            if not entry.isfile() or package.extractfile(entry).read() != path.read_bytes():
+                raise ValueError(f"SPK {directory} entry differs from the packaging input: {path.name}")
+    for name, _ in PACKAGE_ICONS:
+        icon = metadata / name
+        if icon.is_file() and package.extractfile(name).read() != icon.read_bytes():
+            raise ValueError("SPK icon differs from the approved icon")
+    for name, entry in entries.items():
+        if not name.startswith("scripts/"):
+            continue
+        approved = (metadata / name).read_bytes()
+        if (not entry.mode & 0o111 or entry.size != len(approved)
+                or package.extractfile(entry).read() != approved):
+            raise ValueError(f"SPK script differs from the approved executable: {name}")
+
+
+def configure_compose_project(payload, metadata, artifact_path, environment):
+    """Let DSM's Container Manager resource worker own the Compose lifecycle."""
+    info = (metadata / "INFO").read_text(encoding="utf-8")
+    names = re.findall(r"""(?m)^[ \t]*package[ \t]*=[ \t]*(["'])([A-Za-z0-9_.-]{1,128})\1[ \t]*$""", info)
+    if len(names) != 1:
+        raise ValueError("Compose requires a single valid package identifier")
+    project_id = hashlib.sha256(names[0][1].lower().encode()).hexdigest()[:24]
+    compose = payload / Path(artifact_path).name
+    if compose.is_symlink() or not compose.is_file():
+        raise ValueError("The Compose payload must contain its regular application file")
+    archive = payload / "image.tar.gz"
+    bundled = re.fullmatch(r"input:[a-z][a-z0-9-]{0,31}/sspks-bundle/compose\.yaml", artifact_path)
+    if compose.stat().st_size > 1024 * 1024:
+        raise ValueError("Compose manifest exceeds 1 MiB")
+    if bundled:
+        services = json.loads(compose.read_bytes())["services"]
+        if not services or any("build" in item or not item.get("image") for item in services.values()):
+            raise ValueError("Incomplete Compose bundle")
+        if any(item.get("pull_policy") == "never" for item in services.values()) or archive.exists():
+            verify_bundle(compose, archive, environment["SPK_PROJECT_SCOPE"], environment["SPK_SOURCE_COMMIT"])
+    elif archive.exists() or re.search(r"""(?m)(?:^|[{,])\s*["']?build["']?\s*:""", compose.read_text(encoding="utf-8")):
+        raise ValueError("Compose build needs a prepared image bundle. Generate steps from the pinned commit.")
+    project = payload / "compose"
+    project.mkdir()
+    compose.rename(project / "compose.yaml")
+    config = metadata / "conf"
+    config.mkdir()
+    resource = {
+        "docker-project": {
+            "projects": [{
+                "name": f"sspks-{project_id}",
+                "path": "compose",
+                "build_params": {"build": False},
+            }],
+        },
+    }
+    if bundled and archive.is_file():
+        resource["docker-project"]["preload-image"] = "image.tar.gz"
+    (config / "resource").write_text(json.dumps(resource) + "\n", encoding="utf-8")
+
+
+def prepare_package_metadata(workspace, pipeline, package_version):
+    metadata = workspace / "dsm-metadata"
+    scripts = metadata / "scripts"
+    scripts.mkdir(parents=True)
+    info = pipeline["packageInfo"]
+    if pipeline["template"] != "compose":
+        require_native_dependencies(info)
+    if package_version is not None:
+        if not re.fullmatch(r"[0-9]+(?:[._-][0-9]+)+", package_version):
+            raise ValueError("Invalid SPK version in build task")
+        info, count = re.subn(r"(?m)^[ \t]*version[ \t]*=.*$", f'version="{package_version}"', info)
+        if count != 1:
+            raise ValueError("The approved INFO must define exactly one version")
+    (metadata / "INFO").write_text(info, encoding="utf-8")
+    for field, filename in (("serviceScript", "start-stop-status"), ("preUpgrade", "preupgrade"),
+                            ("postUpgrade", "postupgrade")):
+        if pipeline.get(field):
+            hook = scripts / filename
+            hook.write_text(pipeline[field], encoding="utf-8")
+            hook.chmod(0o755)
+    return metadata
+
+
+def local_application_payload(archive, metadata, *, built=False):
+    """Read the optional DSM layout supplied with an application archive."""
+    layout = archive
+    if built:
+        # A build exports its selected directory under its original basename.
+        with os.scandir(archive) as entries:
+            first = next(entries, None)
+            if first is None or next(entries, None) is not None or not first.is_dir(follow_symlinks=False):
+                return archive
+            layout = Path(first.path)
+    manifest = layout / "sspks-application.json"
+    if not manifest.exists() and not manifest.is_symlink():
+        return archive
+    if manifest.is_symlink() or not manifest.is_file() or manifest.stat().st_size > 4096:
+        raise ValueError("Invalid local application manifest")
+    declared = json.loads(manifest.read_text(encoding="utf-8"))
+    info = (metadata / "INFO").read_text(encoding="utf-8")
+    fields = {
+        field: value for field, _, value in re.findall(
+            r"""(?m)^[ \t]*(package|version)[ \t]*=[ \t]*(["'])([^"'\r\n]+)\2[ \t]*$""", info,
+        )
+    }
+    if fields.keys() != {"package", "version"}:
+        raise ValueError("The approved package must define a package ID and version")
+    expected = {
+        "schemaVersion": 1,
+        "packageId": fields["package"],
+        "version": fields["version"],
+    }
+    if declared != expected:
+        raise ValueError("Local application manifest must match the approved package ID and run version")
+    payload = layout / "payload"
+    if payload.is_symlink() or not payload.is_dir():
+        raise ValueError("The local application must contain a payload directory")
+    dsm = layout / "dsm"
+    if not dsm.exists() and not dsm.is_symlink():
+        return payload
+    if dsm.is_symlink() or not dsm.is_dir():
+        raise ValueError("Invalid DSM metadata directory")
+    file_limit = 1024 * 1024
+    for item in dsm.iterdir():
+        if item.name in ("scripts", "conf", "WIZARD_UIFILES"):
+            if item.is_symlink() or not item.is_dir():
+                raise ValueError(f"Invalid DSM metadata directory: {item.name}")
+            target_directory = metadata / item.name
+            target_directory.mkdir(exist_ok=True)
+            for entry in item.iterdir():
+                if (entry.is_symlink() or not entry.is_file()
+                        or entry.stat().st_size > file_limit):
+                    raise ValueError(f"Invalid DSM metadata file: {entry.name}")
+                shutil.copy2(entry, target_directory / entry.name)
+        elif item.name in dict(PACKAGE_ICONS):
+            if item.is_symlink() or not item.is_file() or item.stat().st_size > MAX_ICON_BYTES:
+                raise ValueError(f"Invalid DSM icon: {item.name}")
+            shutil.copy2(item, metadata / item.name)
+        else:
+            raise ValueError(f"Unsupported DSM metadata entry: {item.name}")
+    return payload
+
+
+def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd):
+    if pipeline["template"] == "compose":
+        configure_compose_project(payload, metadata, pipeline["artifactPath"], environment)
+    run_build_command(
+        [sys.executable, str(INSTALL_DIR / "package-spk.py"), str(payload), str(metadata), str(artifact)],
+        environment, lock_fd, artifact.parent / "assemble-spk.log",
+    )
+    log_stage("validate-spk")
+    validate_spk(artifact, metadata, pipeline["template"] != "compose")

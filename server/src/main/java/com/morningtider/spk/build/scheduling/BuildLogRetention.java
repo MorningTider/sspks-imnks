@@ -3,6 +3,7 @@ package com.morningtider.spk.build.scheduling;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import java.time.Instant;
@@ -22,6 +23,9 @@ public class BuildLogRetention {
 
     @Resource
     private BuildTaskMapper tasks;
+
+    @Resource
+    private PlatformSettingsService policyService;
 
     @Value("${SPK_BUILD_LOG_RETENTION_DAYS:30}")
     private int retentionDays;
@@ -43,8 +47,9 @@ public class BuildLogRetention {
      */
     @Scheduled(fixedDelay = 5, timeUnit = TimeUnit.MINUTES)
     public void expire() {
+        Integer days = policyService.automation().runtime().logDays();
         String cutoff = Instant.now()
-            .minus(retentionDays, ChronoUnit.DAYS)
+            .minus(days == null ? retentionDays : days, ChronoUnit.DAYS)
             .toString();
         int expired = tasks.expireLogs(cutoff);
         if (expired > 0) {

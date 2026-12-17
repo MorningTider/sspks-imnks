@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
+import TraceCode from "./TraceCode.vue";
 import { buildStates, phaseLabel } from "../utils/buildDisplay";
 import { formatElapsedTime } from "../utils/dateTime";
 import {
@@ -139,7 +140,8 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
                 </p>
                 <p>
                     项目测试 · {{ projectTestResult(attempt.stages) }} ／ SPK
-                    静态校验 · {{ staticCheckResult(attempt.stages) }}
+                    静态校验 ·
+                    {{ staticCheckResult(attempt.stages) }}
                 </p>
                 <div class="config-table">
                     <table class="phase-table">
@@ -247,14 +249,14 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
                                     v-if="activePhaseLog === phaseLogKey(phase)"
                                 >
                                     <td colspan="4">
-                                        <pre
-                                            class="build-output"
-                                            tabindex="0"
-                                            >{{
+                                        <TraceCode
+                                            :text="
                                                 attempt.log?.phaseOutputs?.[
                                                     phase.stage
-                                                ]
-                                            }}</pre>
+                                                ] ?? ''
+                                            "
+                                            label="阶段日志"
+                                        />
                                     </td>
                                 </tr>
                             </template>
@@ -275,9 +277,7 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
                 "
             >
                 <summary>输出预览</summary>
-                <pre class="build-output" tabindex="0">{{
-                    attempt.log.output
-                }}</pre>
+                <TraceCode :text="attempt.log.output" label="构建输出预览" />
             </details>
         </details>
         <section v-if="repairHistory.length" aria-label="AI 修复历史">
@@ -294,11 +294,13 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
                 <div v-for="(change, field) in record.changes" :key="field">
                     <h5>{{ field }}</h5>
                     <p>原值</p>
-                    <pre class="build-output">{{
-                        change.before ?? "未设置"
-                    }}</pre>
+                    <TraceCode
+                        :text="change.before ?? '未设置'"
+                        label="原值"
+                        wrap
+                    />
                     <p>建议值</p>
-                    <pre class="build-output">{{ change.after }}</pre>
+                    <TraceCode :text="change.after" label="建议值" wrap />
                 </div>
             </details>
         </section>
@@ -351,20 +353,10 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
 }
 .phase-duration {
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 .phase-log-button {
     padding: 4px 8px;
     white-space: nowrap;
-}
-.build-output {
-    margin: 0;
-    max-height: 24rem;
-    overflow: auto;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    padding: 10px;
-    border-radius: 7px;
-    background: #1c2935;
-    color: #edf5fa;
 }
 </style>

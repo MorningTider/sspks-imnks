@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.platform.mapper.AutomationSettingsMapper">
+    <select id="warnings" resultType="com.morningtider.spk.platform.dto.OperationalWarning">
+        WITH latest AS (
+            SELECT project_id,state,ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY queued_at DESC,id DESC) AS seq
+            FROM spk_build_tasks
+            WHERE state IN ('SUCCEEDED','OUTPUT_DELETED','CANCELLED','FAILED','TIMED_OUT')
+        ), overdue AS (
+            SELECT project_id FROM upstream_workflow_entries WHERE next_at &lt;= #{cutoff}
+            UNION ALL
+            SELECT s.project_id FROM upstream_workflow_schedules s
+            JOIN upstream_workflows w ON s.project_id=w.project_id AND w.scheduled=1
+            WHERE next_check_at &lt;= #{cutoff}
+            UNION ALL
+            SELECT project_id FROM upstream_workflow_schedule_checks
+            WHERE outcome='CHECKING' AND checked_at &lt;= #{cutoff}
+            UNION ALL
+            SELECT c.project_id FROM upstream_schedule_backoff b
+            JOIN upstream_workflow_schedule_checks c ON c.id=b.check_id WHERE b.due_at &lt;= #{cutoff}
+        ), alerts AS (
+            SELECT 'QUEUE' AS kind,project_id,COUNT(*) AS amount FROM spk_build_tasks
+            WHERE state='QUEUED' AND julianday(queued_at) &lt;= julianday(#{cutoff}/1000.0,'unixepoch') GROUP BY project_id
+            UNION ALL
+            SELECT 'SCHEDULE',project_id,COUNT(*) FROM overdue GROUP BY project_id
+            UNION ALL
+            SELECT CASE WHEN b.check_id IS NULL THEN 'UPSTREAM_FAILED' ELSE 'UPSTREAM_RETRY' END AS kind,
+                   c.project_id, COUNT(*)
+            FROM upstream_workflow_schedule_checks c
+            JOIN upstream_workflows w ON w.project_id = c.project_id
+            LEFT JOIN upstream_schedule_backoff b ON b.check_id = c.id
+            WHERE c.outcome = 'FAILED' AND ((c.entry_id='' AND w.scheduled=1)
+                OR EXISTS (SELECT 1 FROM upstream_workflow_entries e WHERE e.project_id=c.project_id AND e.id=c.entry_id
+                           AND e.next_at IS NOT NULL))
+              AND c.id = (SELECT latest.id FROM upstream_workflow_schedule_checks latest
+                          WHERE latest.project_id=c.project_id AND latest.entry_id=c.entry_id
+                          ORDER BY latest.scheduled_at DESC, latest.checked_at DESC, latest.rowid DESC LIMIT 1)
+            GROUP BY c.project_id, kind
+            UNION ALL
+            SELECT 'DELIVERY',r.project_id,COUNT(*) FROM upstream_workflow_notification_deliveries d
+            JOIN upstream_workflow_runs r ON d.run_id=r.id WHERE d.state='FAILED' GROUP BY r.project_id
+            UNION ALL
+            SELECT 'TIMEOUT',project_id,COUNT(*) FROM latest WHERE seq=1 AND state='TIMED_OUT' GROUP BY project_id
+            UNION ALL
+            SELECT 'FAILURES',project_id,COUNT(*) FROM latest WHERE seq &lt;= #{failures} AND state IN ('FAILED','TIMED_OUT')
+            GROUP BY project_id HAVING COUNT(*) = #{failures}
+        )
+        SELECT a.kind,COALESCE(p.name,a.project_id) AS project,a.amount AS count
+        FROM alerts a LEFT JOIN upstream_projects p ON p.id=a.project_id ORDER BY a.kind,a.project_id
+    </select>
+    <select id="current" resultType="string">
+        SELECT settings FROM platform_automation_settings WHERE id = 1
+    </select>
+    <select id="history" resultType="string">
+        SELECT settings FROM platform_policy_revisions WHERE revision = #{revision}
+    </select>
+    <insert id="append">
+        INSERT OR IGNORE INTO platform_policy_revisions(revision, settings)
+        SELECT #{previous} + 1, #{settings}
+        WHERE #{previous} = COALESCE((SELECT MAX(revision) FROM platform_policy_revisions), 0)
+    </insert>
+    <insert id="author">
+        INSERT INTO platform_policy_authors(revision,operator) VALUES(#{revision},#{operator})
+    </insert>
+    <select id="revisions" resultType="com.morningtider.spk.platform.dto.PolicyRevision">
+        SELECT r.revision,a.operator,r.saved_at FROM platform_policy_revisions r
+        LEFT JOIN platform_policy_authors a ON a.revision=r.revision ORDER BY r.revision DESC LIMIT 50
+    </select>
+    <insert id="save">
+        INSERT INTO platform_automation_settings(id,settings) VALUES (1,#{settings})
+        ON CONFLICT(id) DO UPDATE SET settings=excluded.settings
+    </insert>
+</mapper>

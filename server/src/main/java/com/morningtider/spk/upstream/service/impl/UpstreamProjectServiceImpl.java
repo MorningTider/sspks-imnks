@@ -99,6 +99,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     @Override
     @Transactional
     public void delete(String id, boolean purgeHistory) {
+        if (projects.hasMembers(id)) throw new UpstreamException(UpstreamErrorCode.PROJECT_HAS_WORKFLOWS);
         List<String> runIds = runs.projectRunIds(id);
         if (projects.deleteIdle(id) == 0) {
             if (projects.selectById(id) == null) {
@@ -123,6 +124,12 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         }
         stagedFiles.delete(runIds);
         platformEvents.record("UPSTREAM", id, "DELETED", null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public UpstreamProjectDto read(String id) {
+        return toDto(findProject(id));
     }
 
     @Override
@@ -248,6 +255,15 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 gitCredentials.resolve(credential, repository);
             }
         }
+        String parentId = clean(draft.parentId());
+        if (!parentId.isEmpty()) {
+            if (!workspace ||
+                projects.parentId(parentId) != null ||
+                (id != null && !parentId.equals(projects.parentId(id)))) {
+                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+            }
+            findProject(parentId);
+        }
         UpstreamProjectDo project = new UpstreamProjectDo();
         project.setId(id == null ? UUID.randomUUID().toString() : id);
         project.setName(name);
@@ -272,6 +288,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         }
         if (id == null) {
             projects.insert(project);
+            if (!parentId.isEmpty()) projects.attach(project.getId(), parentId);
         } else if (projects.updateById(project) != 1) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_NOT_FOUND);
         }
@@ -704,6 +721,8 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 clean(project.getPackageDeveloperUrl()),
                 clean(project.getPackagePublisher()),
                 clean(project.getPackageIconPath()),
-                clean(project.getPackageIconUpload())));
+                clean(project.getPackageIconUpload())),
+            projects.parentId(project.getId()),
+            projects.parentName(project.getId()));
     }
 }

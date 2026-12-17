@@ -87,6 +87,12 @@ public class BuildTaskController {
      *
      * @return 执行方式、状态、空闲空间及观测时间
      */
+    @GetMapping("/workers")
+    public Result<List<BuildEnvironmentMonitor.Worker>> workers() {
+        return ResultUtils.success(environmentMonitor.workers());
+    }
+
+    /** 查看最近一次预检。 */
     @GetMapping("/environment")
     public Result<BuildEnvironmentVo> environment() {
         return ResultUtils.success(BuildEnvironmentVo.from(environmentMonitor.status()));

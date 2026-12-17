@@ -14,4 +14,35 @@ public record UpstreamProjectDto(String id,
     Boolean includePrereleases,
     String releaseTagPrefix,
     String releaseAssetSuffix,
-    ProjectPackageMetadata packageMetadata) {}
+    ProjectPackageMetadata packageMetadata,
+    String parentId,
+    String parentName) {
+    /** 兼容默认项目和预览调用。 */
+    public UpstreamProjectDto(String id,
+        String name,
+        String repository,
+        String source,
+        String refName,
+        String fallbackBranch,
+        String credentialId,
+        String deploymentPolicy,
+        Boolean includePrereleases,
+        String releaseTagPrefix,
+        String releaseAssetSuffix,
+        ProjectPackageMetadata packageMetadata) {
+        this(id,
+            name,
+            repository,
+            source,
+            refName,
+            fallbackBranch,
+            credentialId,
+            deploymentPolicy,
+            includePrereleases,
+            releaseTagPrefix,
+            releaseAssetSuffix,
+            packageMetadata,
+            null,
+            null);
+    }
+}

@@ -1,11 +1,20 @@
 package com.morningtider.spk.upstream.service;
 
+import com.morningtider.spk.upstream.dto.GithubApiProbeDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 
 /**
  * 解析上游仓库版本候选，不触发构建。
  */
 public interface UpstreamVersionService {
+    /**
+     * 通过 GitHub 官方接口验证已保存的 API 凭证，不改变当前绑定。
+     *
+     * @param id 凭证标识
+     * @return 账户匹配和请求额度
+     */
+    GithubApiProbeDto probeGithubApi(String id);
+
     /**
      * 检查当前提交是否继承上一次观察到的提交。
      *

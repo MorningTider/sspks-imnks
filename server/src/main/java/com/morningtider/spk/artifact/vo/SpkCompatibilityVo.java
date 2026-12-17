@@ -8,7 +8,7 @@ package com.morningtider.spk.artifact.vo;
  * @param models 允许安装的机型列表
  * @param excludedModels 排除的机型列表
  * @param excludedArchitectures 排除的架构列表
- * @param maintainer 发布者
+ * @param maintainer 开发者
  * @param description 套件说明
  */
 public record SpkCompatibilityVo(String minimumDsm,

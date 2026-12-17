@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { useTargetProfile } from "../utils/targetProfile";
 import { confirmAdmin } from "../utils/adminConfirmation";
 import { formatDateTime, splitTimedLog } from "../utils/dateTime";
 import PlatformDateTime from "../components/PlatformDateTime.vue";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
+import WorkflowPackageVersionFields from "../components/WorkflowPackageVersionFields.vue";
 import WorkflowChildRuns from "../components/WorkflowChildRuns.vue";
 import WorkflowHttpFields from "../components/WorkflowHttpFields.vue";
 import WorkflowCallFields from "../components/WorkflowCallFields.vue";
@@ -16,6 +18,7 @@ import WorkflowRunHistory from "../components/WorkflowRunHistory.vue";
 import WorkflowScheduleHistory from "../components/WorkflowScheduleHistory.vue";
 import WorkflowRunMonitor from "../components/WorkflowRunMonitor.vue";
 import WorkflowBuildMonitor from "../components/WorkflowBuildMonitor.vue";
+import TraceCode from "../components/TraceCode.vue";
 import WorkflowFailureNotifications from "../components/WorkflowFailureNotifications.vue";
 import WorkflowNotificationDeliveryLog from "../components/WorkflowNotificationDeliveryLog.vue";
 import WorkflowLinkFields from "../components/WorkflowLinkFields.vue";
@@ -96,6 +99,7 @@ import {
     type WorkflowStep,
 } from "../api/upstreamWorkflow";
 
+const defaultTarget = useTargetProfile();
 const props = defineProps<{
     initialProjectId?: string;
     initialEntryId?: string;
@@ -454,7 +458,9 @@ const serviceKinds = new Set<WorkflowKind>(["HTTP", "NOTIFY"]);
 const approvalNote = ref("");
 const failureNotificationsOpen = ref(false);
 const assignedApprover = computed(
-    () => selectedStep.value?.settings?.approval?.approver,
+    () =>
+        selectedNodeRun.value?.approver ??
+        selectedStep.value?.settings?.approval?.approver,
 );
 const callKinds = new Set<WorkflowKind>(["FOR_EACH", "REPEAT", "CALL"]);
 const valuesDialog = ref(false);
@@ -463,6 +469,7 @@ const acceptingNode = ref(false);
 const nodeTemplates = ref<WorkflowNodeTemplate[]>([]);
 const nodeDialog = ref(false);
 const workspaceDialog = ref(false);
+const workspaceParent = ref<BuildProject>();
 const workspaceName = ref("");
 const workspaceError = ref("");
 const scriptDialog = ref(false);
@@ -561,6 +568,53 @@ const runId = ref("");
 const selectedRun = computed(() =>
     childRun.value?.id === runId.value ? childRun.value : undefined,
 );
+const inspectorWidth = ref<number>();
+let inspectorDrag: { pointer: number; x: number; width: number } | undefined;
+
+function setInspectorWidth(handle: HTMLElement, width: number) {
+    const layout = handle.parentElement;
+    if (!layout) return;
+    const available = layout.clientWidth * (selectedRun.value ? 0.64 : 0.55);
+    inspectorWidth.value = Math.round(
+        Math.min(Math.max(width, 260), 840, available),
+    );
+}
+
+function startInspectorResize(event: PointerEvent) {
+    const handle = event.currentTarget as HTMLElement;
+    const panel = handle.nextElementSibling;
+    if (event.button !== 0 || !panel) return;
+    inspectorDrag = {
+        pointer: event.pointerId,
+        x: event.clientX,
+        width: panel.getBoundingClientRect().width,
+    };
+    handle.setPointerCapture(event.pointerId);
+}
+
+function moveInspectorResize(event: PointerEvent) {
+    if (!inspectorDrag || event.pointerId !== inspectorDrag.pointer) return;
+    setInspectorWidth(
+        event.currentTarget as HTMLElement,
+        inspectorDrag.width + inspectorDrag.x - event.clientX,
+    );
+}
+
+function endInspectorResize(event: PointerEvent) {
+    if (inspectorDrag?.pointer === event.pointerId) inspectorDrag = undefined;
+}
+
+function resizeInspectorByKey(event: KeyboardEvent) {
+    const handle = event.currentTarget as HTMLElement;
+    const width = handle.nextElementSibling?.getBoundingClientRect().width;
+    if (width === undefined) return;
+    if (event.key === "ArrowLeft") setInspectorWidth(handle, width + 24);
+    else if (event.key === "ArrowRight") setInspectorWidth(handle, width - 24);
+    else if (event.key === "Home") setInspectorWidth(handle, 260);
+    else if (event.key === "End") setInspectorWidth(handle, 840);
+    else return;
+    event.preventDefault();
+}
 const selectedProject = computed(() =>
     projects.value.find((project) => project.id === projectId.value),
 );
@@ -667,6 +721,14 @@ const linkRunStatus = computed(() => {
 
 const selectedNodeRun = computed(() =>
     selectedRun.value?.nodes.find((node) => node.id === selectedId.value),
+);
+const inspector = ref<HTMLElement>();
+watch(
+    [runId, selectedId],
+    () => {
+        if (selectedRun.value && inspector.value) inspector.value.scrollTop = 0;
+    },
+    { flush: "post" },
 );
 const nodeLogs = computed(() =>
     (selectedNodeRun.value?.log ?? []).map(splitTimedLog),
@@ -912,7 +974,7 @@ function defaultValue(kind: WorkflowKind) {
                 ? "UPLOAD"
                 : "GIT";
         case "VERIFY_SPK":
-            return "7.4-90080";
+            return defaultTarget.value?.firmware ?? "";
         case "BUILD_APPLICATION":
             return (
                 approvedRevisions.value.find(
@@ -1449,6 +1511,10 @@ function splitBuildNode() {
     const pack = newNode("PACKAGE_SPK", [build]);
     pack.value = build.value;
     pack.versionFromTag = build.versionFromTag;
+    if (build.settings?.incrementRevision) {
+        pack.settings = { ...pack.settings, incrementRevision: true };
+        delete build.settings.incrementRevision;
+    }
     build.kind = "BUILD_APPLICATION";
     build.versionFromTag = null;
     bindApplicationArchive(build, pack);
@@ -1620,15 +1686,15 @@ function removeInputBindings(step: WorkflowStep, predecessor: string) {
     }
 }
 
-function hasInputBinding(step: WorkflowStep, predecessor: string) {
-    return (
+function hasInputBinding(step: WorkflowStep, predecessor: string): boolean {
+    return Boolean(
         step.decision?.source.stepId === predecessor ||
         step.call?.input?.stepId === predecessor ||
         step.action?.input?.stepId === predecessor ||
         step.files?.inputs.some((input) => input.stepId === predecessor) ||
         step.values?.inputs.some(
             (input) => input.binding?.stepId === predecessor,
-        )
+        ),
     );
 }
 
@@ -1921,7 +1987,8 @@ async function refreshRun(id: string) {
     }
 }
 
-function openWorkspaceDialog() {
+function openWorkspaceDialog(parent?: BuildProject) {
+    workspaceParent.value = parent;
     workspaceName.value = "";
     workspaceError.value = "";
     workspaceDialog.value = true;
@@ -1933,7 +2000,10 @@ async function createWorkspace() {
     workspaceError.value = "";
     await operation(async () => {
         try {
-            const saved = await createIndependentWorkflow(workspaceName.value);
+            const saved = await createIndependentWorkflow(
+                workspaceName.value,
+                workspaceParent.value?.id,
+            );
             if (saved) {
                 workspaceDialog.value = false;
                 id = saved.id;
@@ -2212,8 +2282,24 @@ function showRun(run: WorkflowRun) {
     selectLink(null);
     childRun.value = run;
     runId.value = run.id;
+    const current = run.steps[Math.min(run.nextStep, run.steps.length - 1)];
+    const failed = run.nodes.find((node) => node.state === "FAILED");
+    const build = run.nodes.find(
+        (node) =>
+            node.buildId &&
+            run.steps.some(
+                (step) =>
+                    step.id === node.id && step.kind === "BUILD_APPLICATION",
+            ),
+    );
     selectedId.value =
-        run.steps[Math.min(run.nextStep, run.steps.length - 1)]?.id ?? "";
+        (run.state === "FAILED"
+            ? failed?.id
+            : run.state === "SUCCEEDED"
+              ? build?.id
+              : undefined) ??
+        current?.id ??
+        "";
 }
 
 function openRecipe(view: "steps" | "package", id = selectedStep.value?.id) {
@@ -2291,6 +2377,24 @@ function useApprovedRecipe(revision: PipelineRevision) {
     changeBuildRecipe();
     recipeOpen.value = false;
     notice.value = "构建修订已应用到节点，请保存流水线。";
+    if (
+        target.kind === "BUILD_APPLICATION" &&
+        revision.template === "compose" &&
+        revision.packageInfo
+    ) {
+        const packs = steps.filter(
+            (step) =>
+                step.kind === "PACKAGE_SPK" && step.after.includes(target.id),
+        );
+        const pack = packs[0];
+        if (packs.length === 1 && pack.after.length === 1 && !pack.value) {
+            pack.value = revision.id;
+            notice.value = "已绑定构建和生成 SPK 两个节点，请保存流水线。";
+        } else {
+            notice.value =
+                "构建修订已应用。请在生成 SPK 节点选择相同的 Compose 修订，现有打包配置保持不变。";
+        }
+    }
 }
 
 function applyPackageProfile(revision: PipelineRevision) {
@@ -2486,13 +2590,21 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
         <p v-if="notice" role="status" class="success">{{ notice }}</p>
         <div class="section-head">
             <h2>项目流水线</h2>
-            <button type="button" :disabled="busy" @click="openWorkspaceDialog">
+            <button
+                type="button"
+                :disabled="busy"
+                @click="openWorkspaceDialog()"
+            >
                 新建独立流水线
             </button>
         </div>
         <AdminFormDialog
             v-model="workspaceDialog"
-            title="新建独立流水线"
+            :title="
+                workspaceParent
+                    ? '为 ' + workspaceParent.name + ' 新建流水线'
+                    : '新建独立流水线'
+            "
             :busy="busy"
         >
             <form class="node-template-form" @submit.prevent="createWorkspace">
@@ -2553,7 +2665,11 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                 </thead>
                 <tbody>
                     <tr v-for="project in projectPage?.items" :key="project.id">
-                        <th scope="row">{{ project.name }}</th>
+                        <th scope="row">
+                            <small v-if="project.parentName"
+                                >{{ project.parentName }} / </small
+                            >{{ project.name }}
+                        </th>
                         <td>
                             {{
                                 project.source === "WORKSPACE"
@@ -2563,6 +2679,14 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                         </td>
                         <td>
                             <div class="table-actions">
+                                <button
+                                    v-if="!project.parentId"
+                                    type="button"
+                                    class="secondary"
+                                    @click="openWorkspaceDialog(project)"
+                                >
+                                    新增流水线
+                                </button>
                                 <button
                                     type="button"
                                     @click="openProject(project.id)"
@@ -2788,7 +2912,15 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
             v-if="configuration"
             v-show="!recipeOpen"
             class="workflow-layout"
-            :class="{ editing: !selectedRun }"
+            :class="{
+                editing: !selectedRun,
+                tracing: selectedRun && selectedNodeRun?.buildId,
+            }"
+            :style="
+                inspectorWidth
+                    ? { '--workflow-inspector-width': inspectorWidth + 'px' }
+                    : undefined
+            "
         >
             <WorkflowNodeLibrary
                 v-if="!selectedRun"
@@ -2849,7 +2981,26 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     @expand-build="openBuildSteps"
                 />
             </div>
-            <div class="workflow-properties">
+            <div
+                class="workflow-splitter"
+                role="separator"
+                tabindex="0"
+                aria-label="调整画布与右侧面板宽度"
+                aria-orientation="vertical"
+                aria-controls="workflow-inspector"
+                :aria-valuemin="260"
+                :aria-valuemax="840"
+                :aria-valuenow="inspectorWidth ?? (selectedRun ? 380 : 324)"
+                @keydown="resizeInspectorByKey"
+                @pointerdown="startInspectorResize"
+                @pointermove="moveInspectorResize"
+                @lostpointercapture="endInspectorResize"
+            ></div>
+            <div
+                id="workflow-inspector"
+                ref="inspector"
+                class="workflow-properties"
+            >
                 <WorkflowLoopFields
                     v-if="loopCall"
                     :key="
@@ -2922,16 +3073,11 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                         class="inspector-fields"
                     >
                         <div ref="recipeInspectorTarget"></div>
-                        <label
-                            v-if="selectedStep && taggedSource"
-                            class="schedule-switch"
-                        >
-                            <input
-                                type="checkbox"
-                                v-model="selectedStep.versionFromTag"
-                            />
-                            使用上游标签作为 SPK 版本
-                        </label>
+                        <WorkflowPackageVersionFields
+                            v-if="selectedStep"
+                            :step="selectedStep"
+                            :source="selectedProject?.source"
+                        />
                     </div>
                     <div
                         v-if="propertyTab === 'ports'"
@@ -3029,7 +3175,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     >
                         <legend>待审批</legend>
                         <p v-if="assignedApprover">
-                            指定审批人 <strong>{{ assignedApprover }}</strong>
+                            审批人 <strong>{{ assignedApprover }}</strong>
                         </p>
                         <p
                             v-if="
@@ -3097,78 +3243,6 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                             </button>
                         </div>
                     </fieldset>
-                    <details
-                        v-if="selectedNodeRun?.outputs"
-                        class="workflow-output-panel"
-                    >
-                        <summary>输出值</summary>
-                        <pre
-                            class="workflow-output"
-                            aria-label="节点 JSON 输出值"
-                            tabindex="0"
-                            >{{
-                                JSON.stringify(selectedNodeRun.outputs, null, 2)
-                            }}</pre>
-                    </details>
-                    <dl class="node-fields">
-                        <template v-if="selectedStep.settings?.resource">
-                            <dt>上游资源</dt>
-                            <dd>
-                                {{ selectedStep.settings.resource.name }}
-                                · 第
-                                {{ selectedStep.settings.resource.revision }} 版
-                            </dd>
-                        </template>
-                        <dt>节点状态</dt>
-                        <dd>{{ stepStatus(selectedRunIndex) }}</dd>
-                        <dt>执行次数</dt>
-                        <dd>{{ selectedNodeRun?.attempts ?? 0 }}</dd>
-                        <dt>结束时间</dt>
-                        <dd>
-                            <PlatformDateTime
-                                :value="selectedNodeRun?.completedAt"
-                            />
-                        </dd>
-                        <dt v-if="selectedNodeRun?.incoming?.length">
-                            实际前序
-                        </dt>
-                        <dd v-if="selectedNodeRun?.incoming?.length">
-                            {{
-                                selectedNodeRun.incoming
-                                    .map(
-                                        (id) =>
-                                            selectedRun?.steps.find(
-                                                (step) => step.id === id,
-                                            )?.name || id,
-                                    )
-                                    .join("、")
-                            }}
-                        </dd>
-                        <dt>输入</dt>
-                        <dd>{{ nodeTypes[selectedStep.kind].input }}</dd>
-                        <dt>输出</dt>
-                        <dd>{{ nodeTypes[selectedStep.kind].output }}</dd>
-                    </dl>
-                    <p
-                        v-if="selectedNodeRun?.message"
-                        :class="{ error: selectedNodeRun.state === 'FAILED' }"
-                    >
-                        {{ selectedNodeRun.message }}
-                    </p>
-                    <details v-if="nodeLogs.length">
-                        <summary>
-                            节点日志 · {{ selectedNodeRun.attempts }} 次执行
-                        </summary>
-                        <ul class="node-log">
-                            <li v-for="(line, index) in nodeLogs" :key="index">
-                                <PlatformDateTime
-                                    v-if="line.at"
-                                    :value="line.at"
-                                />
-                                <span>{{ line.message }}</span>
-                            </li>
-                        </ul>
-                    </details>
                     <button
                         v-if="selectedNodeRun?.state === 'FAILED'"
                         :disabled="busy || selectedRun.state === 'RUNNING'"
@@ -3177,6 +3251,105 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     >
                         重试此节点
                     </button>
+                    <WorkflowBuildMonitor
+                        v-if="selectedNodeRun?.buildId"
+                        :key="selectedNodeRun.buildId"
+                        :build-id="selectedNodeRun.buildId"
+                    />
+                    <component
+                        :is="selectedNodeRun?.buildId ? 'details' : 'div'"
+                        class="node-run-information"
+                    >
+                        <summary v-if="selectedNodeRun?.buildId">
+                            节点信息与输出
+                        </summary>
+                        <details
+                            v-if="selectedNodeRun?.outputs"
+                            class="workflow-output-panel"
+                        >
+                            <summary>输出值</summary>
+                            <TraceCode
+                                class="workflow-output"
+                                label="节点 JSON 输出值"
+                                language="json"
+                                :text="
+                                    JSON.stringify(
+                                        selectedNodeRun.outputs,
+                                        null,
+                                        2,
+                                    )
+                                "
+                            />
+                        </details>
+                        <dl class="node-fields">
+                            <template v-if="selectedStep.settings?.resource">
+                                <dt>上游资源</dt>
+                                <dd>
+                                    {{ selectedStep.settings.resource.name }}
+                                    · 第
+                                    {{
+                                        selectedStep.settings.resource.revision
+                                    }}
+                                    版
+                                </dd>
+                            </template>
+                            <dt>节点状态</dt>
+                            <dd>{{ stepStatus(selectedRunIndex) }}</dd>
+                            <dt>执行次数</dt>
+                            <dd>{{ selectedNodeRun?.attempts ?? 0 }}</dd>
+                            <dt>结束时间</dt>
+                            <dd>
+                                <PlatformDateTime
+                                    :value="selectedNodeRun?.completedAt"
+                                />
+                            </dd>
+                            <dt v-if="selectedNodeRun?.incoming?.length">
+                                实际前序
+                            </dt>
+                            <dd v-if="selectedNodeRun?.incoming?.length">
+                                {{
+                                    selectedNodeRun.incoming
+                                        .map(
+                                            (id) =>
+                                                selectedRun?.steps.find(
+                                                    (step) => step.id === id,
+                                                )?.name || id,
+                                        )
+                                        .join("、")
+                                }}
+                            </dd>
+                            <dt>输入</dt>
+                            <dd>{{ nodeTypes[selectedStep.kind].input }}</dd>
+                            <dt>输出</dt>
+                            <dd>{{ nodeTypes[selectedStep.kind].output }}</dd>
+                        </dl>
+                        <p
+                            v-if="selectedNodeRun?.message"
+                            :class="{
+                                error: selectedNodeRun.state === 'FAILED',
+                            }"
+                        >
+                            {{ selectedNodeRun.message }}
+                        </p>
+                        <details v-if="nodeLogs.length">
+                            <summary>
+                                节点日志 · {{ nodeLogs.length }} 条，
+                                {{ selectedNodeRun?.attempts ?? 0 }} 次执行
+                            </summary>
+                            <ul class="node-log">
+                                <li
+                                    v-for="(line, index) in nodeLogs"
+                                    :key="index"
+                                >
+                                    <PlatformDateTime
+                                        v-if="line.at"
+                                        :value="line.at"
+                                    />
+                                    <span>{{ line.message }}</span>
+                                </li>
+                            </ul>
+                        </details>
+                    </component>
                     <button
                         v-if="selectedNodeRun?.artifactId"
                         type="button"
@@ -3217,11 +3390,6 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     >
                         查看输出值
                     </a>
-                    <WorkflowBuildMonitor
-                        v-if="selectedNodeRun?.buildId"
-                        :key="selectedNodeRun.buildId"
-                        :build-id="selectedNodeRun.buildId"
-                    />
                 </template>
                 <template v-else-if="selectedStep">
                     <h3>
@@ -3380,19 +3548,10 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                                 />
                             </label>
                             <template v-else>
-                                <label
-                                    v-if="
-                                        taggedSource &&
-                                        selectedStep.kind === 'BUILD_SPK'
-                                    "
-                                    class="schedule-switch"
-                                >
-                                    <input
-                                        type="checkbox"
-                                        v-model="selectedStep.versionFromTag"
-                                    />
-                                    使用上游标签中的 SPK 版本
-                                </label>
+                                <WorkflowPackageVersionFields
+                                    :step="selectedStep"
+                                    :source="selectedProject?.source"
+                                />
                                 <label
                                     >已审批构建配方
                                     <select
@@ -3501,28 +3660,32 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                                             :key="revision.id"
                                             :value="revision.id"
                                         >
-                                            {{ revisionArchitecture(revision) }}
+                                            {{
+                                                revision.template === "compose"
+                                                    ? "Compose · "
+                                                    : ""
+                                            }}{{
+                                                revisionArchitecture(revision)
+                                            }}
                                             · 修订 {{ revision.id.slice(0, 8) }}
                                         </option>
                                     </select>
                                 </label>
                             </details>
-                            <label v-if="taggedSource" class="schedule-switch">
-                                <input
-                                    type="checkbox"
-                                    v-model="selectedStep.versionFromTag"
-                                />
-                                使用上游标签作为 SPK 版本
-                            </label>
-                            <small
+                            <WorkflowPackageVersionFields
+                                :step="selectedStep"
+                                :source="selectedProject?.source"
+                            />
+                            <p
                                 v-if="
-                                    taggedSource && selectedStep.versionFromTag
+                                    activePackageProfile?.template === 'compose'
                                 "
                             >
-                                每次打包从本次 Git
-                                标签取版本号。项目使用固定标签时，调度也会沿用该标签。
-                            </small>
+                                Compose
+                                的套件信息和容器归档使用同一修订，请在「构建与测试」中修改后将两个节点绑定到新修订。
+                            </p>
                             <WorkflowPackageFields
+                                v-else
                                 :key="selectedStep.id"
                                 :project-id="projectId"
                                 :revision="activePackageProfile"
@@ -3978,7 +4141,10 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     :context="{
                         nodeName: selectedStep?.name,
                         inputs: selectedStep?.values?.inputs.map(
-                            ({ name, type }) => ({ name, type }),
+                            ({ name, type }) => ({
+                                name,
+                                type,
+                            }),
                         ),
                         outputs: selectedStep?.values?.outputs,
                         files: selectedStep?.files,
@@ -4186,15 +4352,39 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
 
 .workflow-layout {
     --workflow-panel-height: clamp(438px, 76vh, 860px);
+    --workflow-inspector-default: 380px;
+    --workflow-inspector-max: min(840px, 64cqi);
     background: #fff;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(14rem, 19rem);
+    grid-template-columns: minmax(0, 1fr) 10px clamp(
+            260px,
+            var(--workflow-inspector-width, var(--workflow-inspector-default)),
+            var(--workflow-inspector-max)
+        );
     border: 1px solid #d4deea;
     border-radius: 12px;
     overflow: hidden;
 }
+.workflow-layout.tracing {
+    --workflow-inspector-default: clamp(380px, 54cqi, 840px);
+}
+.tracing .workflow-properties {
+    padding: 14px;
+    gap: 8px;
+    grid-template-columns: minmax(0, 1fr);
+}
+.tracing .workflow-properties > h3 {
+    font-size: 1rem;
+    overflow-wrap: anywhere;
+}
 .workflow-layout.editing {
-    grid-template-columns: minmax(10rem, 16%) minmax(0, 1fr) minmax(16rem, 24%);
+    --workflow-inspector-default: 324px;
+    --workflow-inspector-max: min(840px, 55cqi);
+    grid-template-columns: minmax(10rem, 16%) minmax(0, 1fr) 10px clamp(
+            260px,
+            var(--workflow-inspector-width, var(--workflow-inspector-default)),
+            var(--workflow-inspector-max)
+        );
 }
 .workflow-layout > :is(.node-library, .workflow-canvas, .workflow-properties) {
     box-sizing: border-box;
@@ -4202,6 +4392,26 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
 }
 .workflow-canvas {
     min-width: 0;
+}
+.workflow-splitter {
+    display: grid;
+    place-items: center;
+    cursor: col-resize;
+    touch-action: none;
+    background: #edf3f6;
+    border-left: 1px solid #d4deea;
+}
+.workflow-splitter::after {
+    content: "";
+    width: 3px;
+    height: 32px;
+    border-radius: 4px;
+    background: #8aabae;
+}
+.workflow-splitter:is(:hover, :focus-visible) {
+    background: #d8edef;
+    outline: 2px solid #187f7c;
+    outline-offset: -2px;
 }
 .node-dependencies {
     min-inline-size: 0;
@@ -4236,7 +4446,6 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
     min-width: 0;
     overflow: auto;
     padding: 20px;
-    border-left: 1px solid #d4deea;
 }
 .workflow-properties :is(h3, p) {
     margin: 0;
@@ -4255,6 +4464,23 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
     display: flex;
     align-items: center;
     gap: 8px;
+}
+div.node-run-information,
+.node-run-information[open] {
+    display: grid;
+    min-width: 0;
+    gap: 10px;
+}
+details.node-run-information {
+    padding: 8px 10px;
+    border: 1px solid #d4e3e7;
+    border-radius: 7px;
+    background: #f7fafb;
+    font-size: 0.85rem;
+}
+details.node-run-information > summary {
+    cursor: pointer;
+    font-weight: 600;
 }
 .node-fields {
     display: grid;
@@ -4294,15 +4520,8 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
     font-weight: 700;
 }
 .workflow-output {
+    --trace-height: 20rem;
     margin: 0 6px 6px;
-    padding: 10px;
-    border-radius: 5px;
-    background: #1c2935;
-    color: #edf5fa;
-    max-height: 20rem;
-    overflow: auto;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
 }
 .remove-node {
     color: #8d3636;
@@ -4334,6 +4553,9 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
     .workflow-layout.editing {
         grid-template-columns: minmax(8rem, 10rem) minmax(0, 1fr);
     }
+    .workflow-layout.editing .workflow-splitter {
+        display: none;
+    }
     .workflow-layout.editing .workflow-properties {
         grid-column: 1 / -1;
         height: auto;
@@ -4341,10 +4563,29 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
         border-top: 1px solid #d4e0e1;
     }
 }
+@container (max-width: 930px) {
+    .workflow-layout.tracing {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .tracing .workflow-splitter {
+        display: none;
+    }
+    .tracing > .workflow-canvas {
+        height: clamp(150px, 23vh, 230px);
+    }
+    .tracing > .workflow-properties {
+        height: auto;
+        border-top: 1px solid #d4deea;
+        border-left: 0;
+    }
+}
 @container (max-width: 680px) {
     .workflow-layout,
     .workflow-layout.editing {
         grid-template-columns: 1fr;
+    }
+    .workflow-splitter {
+        display: none;
     }
     .workflow-layout.editing .node-library :deep(ul) {
         grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));

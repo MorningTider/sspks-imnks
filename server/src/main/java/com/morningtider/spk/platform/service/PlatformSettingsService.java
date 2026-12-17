@@ -1,12 +1,38 @@
 package com.morningtider.spk.platform.service;
 
+import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
+import com.morningtider.spk.platform.dto.OperationalWarning;
 import com.morningtider.spk.platform.dto.PlatformSettingsDto;
+import com.morningtider.spk.platform.dto.PolicyRevision;
+import java.util.List;
+import java.util.Set;
 
 /**
  * 查询平台当前生效的部署设置。
  */
 public interface PlatformSettingsService {
+    /** 按当前策略和实时队列列出仍未恢复的问题。 */
+    List<OperationalWarning> warnings();
+
+    /** 不含敏感值的最近策略变更。 */
+    List<PolicyRevision> revisions();
+
+    /** 当前静态兼容性目标，不决定是否强制实机验证。 */
+    String acceptanceFirmware();
+
+    /** 查询既往修订。 */
+    AutomationSettings history(long revision);
+
+    /** 读取队列、重试、发布保护和构建环境。 */
+    AutomationSettings automation();
+
+    /** 保存经校验的自动化策略。 */
+    void saveAutomation(AutomationSettings settings, String operator);
+
+    /** 部署时锁定的套件清单。 */
+    Set<String> lockedPackages();
+
     /**
      * 获取套件源地址、存储目录和上传限制。
      *

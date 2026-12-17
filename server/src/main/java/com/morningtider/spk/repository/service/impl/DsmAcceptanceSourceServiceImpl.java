@@ -5,7 +5,7 @@ import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
-import com.morningtider.spk.artifact.support.Ds920Compatibility;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.repository.entity.DsmAcceptanceSourceDo;
 import com.morningtider.spk.repository.mapper.DsmAcceptanceSourceMapper;
 import com.morningtider.spk.repository.service.DsmAcceptanceSourceService;
@@ -41,6 +41,9 @@ public class DsmAcceptanceSourceServiceImpl
     private String baseUrl;
 
     @Resource
+    private PlatformSettingsService targetPolicy;
+
+    @Resource
     private DsmAcceptanceSourceMapper sources;
 
     @Resource
@@ -73,7 +76,7 @@ public class DsmAcceptanceSourceServiceImpl
             repository
                 .acceptanceCatalog(artifact,
                     packages.verificationFile(artifactId),
-                    Ds920Compatibility.ACCEPTANCE_FIRMWARE,
+                    targetPolicy.acceptanceFirmware(),
                     baseUrl,
                     "")
                 .packages()

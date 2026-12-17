@@ -9,6 +9,7 @@ import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.dto.BuildLiveOutput;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
+import com.morningtider.spk.platform.dto.GitFetchSettings;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -18,6 +19,9 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
+    /** 在没有 Worker 轮询时也按排队时限和有效租约关闭过期任务。 */
+    int expireTasks(@Param("now") long now, @Param("cutoff") long cutoff);
+
     /** 删除不再被其他步骤引用的已结束任务。 */
     int deleteFinished(@Param("id") String id,
         @Param("retainArtifact") boolean retainArtifact);
@@ -119,6 +123,14 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
         @Param("attempt") String attempt,
         @Param("claimedAt") long claimedAt,
         @Param("queueMillis") long queueMillis);
+
+    /** 固定领取时的预算及实际取源参数。 */
+    void saveAttemptPolicy(@Param("attempt") String attempt,
+        @Param("worker") String worker,
+        @Param("revision") long revision,
+        @Param("seconds") int seconds,
+        @Param("hardUntil") long hardUntil,
+        @Param("git") GitFetchSettings git);
 
     /** 按当前尝试读取准确排队时间，旧尝试可能没有数据。 */
     BuildClaimTimingDto claimTiming(@Param("id") String id,

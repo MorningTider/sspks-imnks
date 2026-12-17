@@ -5,19 +5,25 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.headerDoesNotExist;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withResourceNotFound;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withTooManyRequests;
 
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.exception.UpstreamTransientException;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.client.MockRestServiceServer;
@@ -251,6 +257,55 @@ class GithubUpstreamVersionServiceTest {
         ServiceException missing = assertThrows(ServiceException.class, () ->
             service.preview(REPO, "BRANCH", "missing", ""));
         assertEquals("0030002", missing.getErrorCode());
+        upstream.verify();
+    }
+
+    @Test
+    void cachedResponseRequiresServerConfirmationAndNeverSubstitutesForAnError() {
+        String uri = API + "/git/ref/heads/main";
+        upstream
+            .expect(requestTo(uri))
+            .andExpect(headerDoesNotExist("Authorization"))
+            .andExpect(headerDoesNotExist("If-None-Match"))
+            .andRespond(withSuccess(gitObject("commit", SHA),
+                    MediaType.APPLICATION_JSON).header("ETag", "W/\"rev1\""));
+        upstream
+            .expect(requestTo(uri))
+            .andExpect(header("If-None-Match", "W/\"rev1\""))
+            .andRespond(withStatus(HttpStatus.NOT_MODIFIED));
+        upstream
+            .expect(requestTo(uri))
+            .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertEquals(SHA,
+                service.preview(REPO, "BRANCH", "main", "").commitSha());
+        }
+        assertThrows(UpstreamTransientException.class, () ->
+            service.preview(REPO, "BRANCH", "main", ""));
+        upstream.verify();
+    }
+
+    @Test
+    void quotaWaitsForTheLaterHeaderAndAuthenticationErrorsAreNotRetried() {
+        long reset = Instant.now().plusSeconds(120).getEpochSecond();
+        upstream
+            .expect(requestTo(API + "/releases/latest"))
+            .andRespond(withStatus(HttpStatus.UNAUTHORIZED));
+        upstream
+            .expect(requestTo(API + "/releases/latest"))
+            .andRespond(withStatus(HttpStatus.FORBIDDEN)
+                    .header("X-RateLimit-Remaining", "0")
+                    .header("X-RateLimit-Reset", Long.toString(reset))
+                    .header("Retry-After", "5"));
+        assertEquals("0030076",
+            assertThrows(ServiceException.class, () ->
+                service.preview(REPO, "RELEASE", "", "")).getErrorCode());
+        UpstreamTransientException blocked = assertThrows(UpstreamTransientException.class,
+            () -> service.preview(REPO, "RELEASE", "", ""));
+        assertTrue(blocked.getRetryAfter().getEpochSecond() > reset);
+        assertEquals(blocked.getRetryAfter(),
+            assertThrows(UpstreamTransientException.class, () ->
+                service.preview(REPO, "RELEASE", "", "")).getRetryAfter());
         upstream.verify();
     }
 

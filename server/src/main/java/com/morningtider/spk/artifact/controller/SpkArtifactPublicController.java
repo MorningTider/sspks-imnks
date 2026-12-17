@@ -8,6 +8,7 @@ import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.common.component.FileDownloadResponse;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.repository.service.DsmRepositoryService;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
@@ -29,6 +30,9 @@ public class SpkArtifactPublicController {
     private PackageStore packages;
 
     @Resource
+    private DsmRepositoryService repository;
+
+    @Resource
     private FileDownloadResponse fileDownloadResponse;
 
     /**
@@ -38,7 +42,7 @@ public class SpkArtifactPublicController {
      */
     @GetMapping("/api/public/packages")
     public Result<List<SpkArtifactVo>> catalog() {
-        return ResultUtils.success(SpkArtifactVo.catalog(packages.list(true)));
+        return ResultUtils.success(SpkArtifactVo.catalog(repository.listPublished()));
     }
 
     /**

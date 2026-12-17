@@ -1,5 +1,7 @@
 # 决策记录与评审补充
 
+本轮实施以[通用 SPK 平台重构计划与执行台账](spk-workflow/refactoring-plan.md)为准。P0 的 [Worker 重构设计](spk-workflow/worker-design.md) 记录模块划分、兼容协议与验收步骤。
+
 日期：2026-12-01。本文记录已确认方向和待决定项，不代表功能已经实施。
 
 ## 已确认的完整决策

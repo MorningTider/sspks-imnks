@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.scheduling;
 
 import com.morningtider.spk.artifact.exception.ArtifactException;
+import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.exception.BuildErrorCode;
@@ -8,6 +9,7 @@ import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.WorkerLease;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -17,7 +19,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
@@ -29,6 +33,15 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "platform.local-build.enabled",
     havingValue = "true")
 public class LocalBuildScheduler {
+
+    @Resource
+    private PlatformSettingsService policies;
+
+    @Resource
+    private BuildEnvironmentMonitor monitor;
+
+    @Value("${SPK_BUILD_TIMEOUT_SECONDS:900}")
+    private int buildSeconds;
 
     @Resource
     private BuildTaskService tasks;
@@ -98,6 +111,16 @@ public class LocalBuildScheduler {
                 return;
             }
             int schema = session.schemaVersion();
+            if (!session
+                    .capacity()
+                    .supports(policies.automation().runtime(), buildSeconds)) {
+                monitor.observe("local",
+                    schema,
+                    session.capacity(),
+                    "本机执行器协议或资源额度不匹配",
+                    null);
+                return;
+            }
             boolean pipeline = schema >= 2;
             BuildClaimDto claim = tasks.claim(pipeline,
                 pipeline,
@@ -110,8 +133,21 @@ public class LocalBuildScheduler {
                 session.scriptFileTransfers(),
                 session.scriptValueTransfers(),
                 WorkerLease.LOCAL_ACCOUNT);
+            monitor.observe("local",
+                schema,
+                session.capacity(),
+                claim == null ? "等待匹配任务" : "已领取",
+                claim == null ? null : claim.task().id());
             if (claim != null) {
-                runClaimedBuild(session, claim);
+                try {
+                    runClaimedBuild(session, claim);
+                } finally {
+                    monitor.observe("local",
+                        schema,
+                        session.capacity(),
+                        "按需启动",
+                        null);
+                }
             }
         }
     }
@@ -120,15 +156,22 @@ public class LocalBuildScheduler {
         BuildClaimDto claim) throws Exception {
         String task = claim.task().id();
         String lease = claim.leaseId();
+        AtomicLong lastRenewal = new AtomicLong(System.nanoTime());
         ScheduledFuture<?> renewal = heartbeatExecutor.scheduleWithFixedDelay(() -> {
                 try {
+                    long requested = System.nanoTime();
                     tasks.heartbeat(task, lease, session.currentPhase());
+                    lastRenewal.set(requested);
+                    monitor.active("local", task);
                 } catch (BuildException failure) {
                     if (BuildErrorCode.BUILD_LEASE_LOST.getCode().equals(failure.getErrorCode())) {
                         session.cancel();
                     }
                 } catch (RuntimeException failure) {
                     log.warn("本机构建租约续期失败，任务 {}", task);
+                } finally {
+                    if (System.nanoTime() - lastRenewal.get() >=
+                        TimeUnit.SECONDS.toNanos(70)) session.cancel();
                 }
             },
             10,

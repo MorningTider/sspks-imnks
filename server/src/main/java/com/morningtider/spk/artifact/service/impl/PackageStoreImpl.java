@@ -28,6 +28,7 @@ import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
 import com.morningtider.spk.platform.service.PlatformEventService;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
 import com.morningtider.spk.repository.component.DsmArtifactIndex;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
@@ -47,6 +48,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -118,10 +120,17 @@ public class PackageStoreImpl implements PackageStore {
     @Value("${platform.private-package-ids:}")
     private String configuredPrivatePackages;
 
-    @Value("${SPK_TARGET_DSM:" + Ds920Compatibility.ACCEPTANCE_FIRMWARE + "}")
-    private String targetFirmware;
-
     private Path storage;
+
+    @Resource
+    private PlatformSettingsService automationPolicy;
+
+    private Set<String> protectedPackages() {
+        Set<String> ids = new HashSet<>(privatePackages);
+        ids.addAll(automationPolicy.automation().protectedIds());
+        return ids;
+    }
+
     private Set<String> privatePackages;
 
     /**
@@ -161,13 +170,14 @@ public class PackageStoreImpl implements PackageStore {
     }
 
     private List<SpkArtifactDto> list(boolean publishedOnly, String packageId) {
+        Set<String> excluded = protectedPackages();
         return toArtifacts(artifactService
                 .lambdaQuery()
                 .eq(publishedOnly, SpkArtifactDo::getState, "PUBLISHED")
                 .eq(packageId != null, SpkArtifactDo::getPackageId, packageId)
-                .notIn(publishedOnly && !privatePackages.isEmpty(),
+                .notIn(publishedOnly && !excluded.isEmpty(),
                     SpkArtifactDo::getPackageId,
-                    privatePackages)
+                    excluded)
                 .orderByDesc(SpkArtifactDo::getCreatedAt)
                 .orderByDesc(SpkArtifactDo::getId)
                 .list());
@@ -177,6 +187,7 @@ public class PackageStoreImpl implements PackageStore {
         if (rows.isEmpty()) {
             return List.of();
         }
+        Set<String> excluded = protectedPackages();
         List<String> packageIds = rows
             .stream()
             .map(SpkArtifactDo::getPackageId)
@@ -194,7 +205,7 @@ public class PackageStoreImpl implements PackageStore {
             .stream()
             .map(record -> {
                 SpkArtifactDto artifact = SpkArtifactDto.from(record);
-                artifact.setPublicReleaseBlocked(privatePackages.contains(record.getPackageId()));
+                artifact.setPublicReleaseBlocked(excluded.contains(record.getPackageId()));
                 artifact.setCategory(categories.get(record.getPackageId()));
                 return artifact;
             })
@@ -228,7 +239,7 @@ public class PackageStoreImpl implements PackageStore {
             throw new ArtifactException(ArtifactErrorCode.SPK_PAGE_INVALID);
         }
         String query = keyword.strip();
-        List<String> privateIds = List.copyOf(privatePackages);
+        List<String> privateIds = List.copyOf(protectedPackages());
         long reviewing = artifactMapper.countAdmin("review",
             privateIds,
             null,
@@ -295,6 +306,9 @@ public class PackageStoreImpl implements PackageStore {
         }
         List<SpkArtifactDto> items = toArtifacts(records);
         List<String> ids = items.stream().map(SpkArtifactDto::getId).toList();
+        String targetFirmware = queue.isEmpty()
+            ? null
+            : automationPolicy.acceptanceFirmware();
         Map<String, String> latestResults =
             queue.isEmpty() || ids.isEmpty()
                 ? Map.of()
@@ -497,15 +511,16 @@ public class PackageStoreImpl implements PackageStore {
      */
     @Override
     public SpkArtifactDto find(String id, boolean published) {
+        Set<String> excluded = protectedPackages();
         SpkArtifactDo artifact = artifactService.getById(id);
         if (artifact == null ||
             (published &&
                 (!"PUBLISHED".equals(artifact.getState()) ||
-                    privatePackages.contains(artifact.getPackageId())))) {
+                    excluded.contains(artifact.getPackageId())))) {
             throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
         }
         SpkArtifactDto result = SpkArtifactDto.from(artifact);
-        result.setPublicReleaseBlocked(privatePackages.contains(artifact.getPackageId()));
+        result.setPublicReleaseBlocked(excluded.contains(artifact.getPackageId()));
         return result;
     }
 
@@ -605,7 +620,9 @@ public class PackageStoreImpl implements PackageStore {
 
     private String archiveRecoveryCutoff() {
         return Instant.now()
-            .minus(archiveRecoveryDays, ChronoUnit.DAYS)
+            .minus(Objects.requireNonNullElse(automationPolicy.automation().runtime().recoveryDays(),
+                    archiveRecoveryDays),
+                ChronoUnit.DAYS)
             .toString();
     }
 

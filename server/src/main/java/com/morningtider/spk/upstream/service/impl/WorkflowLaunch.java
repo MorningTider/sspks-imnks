@@ -1,0 +1,172 @@
+package com.morningtider.spk.upstream.service.impl;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.TextNode;
+import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
+import com.morningtider.spk.build.service.BuildDependencyArchiveService;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Run;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowEntryDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowEntryDto.Mode;
+import com.morningtider.spk.upstream.entity.UpstreamWorkflowDo;
+import com.morningtider.spk.upstream.entity.UpstreamWorkflowEntryDo;
+import com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo;
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowEntryMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
+import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import jakarta.annotation.Resource;
+import java.io.InputStream;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.stereotype.Component;
+
+/**
+ * 用户和集成触发及归档绑定。事务边界由编排服务统一管理。
+ */
+@Component
+class WorkflowLaunch {
+
+    @Resource
+    private UpstreamWorkflowMapper workflows;
+
+    @Resource
+    private BuildDependencyArchiveService dependencyArchives;
+
+    @Resource
+    private UpstreamWorkflowEntryMapper entries;
+
+    @Resource
+    private UpstreamWorkflowRunMapper runs;
+
+    @Resource
+    private UpstreamProjectService projects;
+
+    @Resource
+    private ObjectMapper mapper;
+
+    @Resource
+    private WorkflowDefinitions flowDefinitions;
+
+    @Resource
+    private WorkflowQueries flowQueries;
+
+    @Resource
+    private WorkflowQueueing flowQueueing;
+
+    @Resource
+    private WorkflowSnapshots flowSnapshots;
+
+    Run start(String projectId) {
+        return startForEvent(projectId,
+            UUID.randomUUID().toString(),
+            "MANUAL",
+            false);
+    }
+
+    Run startIntegration(String projectId, String event) {
+        return startForEvent(projectId, event, "MANUAL", true);
+    }
+
+    Run startApplication(String projectId,
+        String packageVersion,
+        String expectedSha256,
+        InputStream content,
+        long size) {
+        UpstreamWorkflowDo workflow = workflows.selectById(projectId);
+        if (workflow == null ||
+            !UpstreamCandidateDto.WORKSPACE.equals(flowSnapshots.project(projectId).source()) ||
+            packageVersion == null ||
+            packageVersion.length() > 64 ||
+            !packageVersion.matches("[0-9]+(?:[._-][0-9]+)+")) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_LOCAL_APPLICATION_INPUT);
+        }
+        List<Step> steps = flowSnapshots.readSteps(workflow.getStepsJson());
+        if (steps.stream().noneMatch(flowDefinitions::localApplication) ||
+            steps.stream().noneMatch(step -> step.kind() == Kind.PACKAGE_SPK)) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_LOCAL_APPLICATION_INPUT);
+        }
+        BuildDependencyArchiveDto archive =
+            dependencyArchives.uploadApplication(content, size, expectedSha256);
+        Map<String, JsonNode> parameters = Map.of("localApplication",
+            mapper.valueToTree(archive),
+            "localPackageVersion",
+            TextNode.valueOf(packageVersion));
+        return flowQueries.toRun(flowQueueing
+                .enqueueRun(workflow,
+                    flowQueueing.workspaceCheck(System.currentTimeMillis()),
+                    UUID.randomUUID().toString(),
+                    null,
+                    "MANUAL",
+                    parameters)
+                .run());
+    }
+
+    Run startForEvent(String projectId, String event) {
+        return startForEvent(projectId, event, "WEBHOOK", false);
+    }
+
+    private Run startForEvent(String projectId,
+        String event,
+        String trigger,
+        boolean fixedRunId) {
+        UpstreamWorkflowDo workflow = workflows.selectById(projectId);
+        if (workflow == null) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
+        }
+        List<Step> steps = flowSnapshots.readSteps(workflow.getStepsJson());
+        if (steps.stream().anyMatch(flowDefinitions::localApplication)) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_LOCAL_APPLICATION_INPUT);
+        }
+        boolean scriptsOnly = steps
+            .stream()
+            .allMatch(step -> step.kind().generic() || step.detectsSource());
+        String executionId =
+            fixedRunId ||
+            scriptsOnly ||
+            UpstreamCandidateDto.WORKSPACE.equals(flowSnapshots.project(projectId).source())
+                ? flowSnapshots.runId(projectId, event)
+                : null;
+        if (executionId != null) {
+            UpstreamWorkflowRunDo previous = runs.selectById(executionId);
+            if (previous != null) {
+                return flowQueries.toRun(previous);
+            }
+        }
+        UpstreamCheckDto check = projects.check(projectId);
+        if (check.candidate().commitSha() == null) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_NO_CANDIDATE);
+        }
+        return flowQueries.toRun(flowQueueing.enqueue(workflow, check, executionId, null, trigger));
+    }
+
+    Run startEntry(String projectId,
+        String entryId,
+        String event,
+        boolean webhook) {
+        UpstreamWorkflowEntryDo row = entries.read(projectId, entryId);
+        if (row == null) throw flowDefinitions.invalidEntry();
+        UpstreamWorkflowEntryDto entry = flowDefinitions.entryView(row);
+        if (webhook && (!entry.enabled() || entry.mode() != Mode.WEBHOOK)) throw flowDefinitions.invalidEntry();
+        String runId = flowSnapshots.runId(projectId,
+            "entry:" + entryId + ":" + event);
+        UpstreamWorkflowRunDo existing = runs.selectById(runId);
+        if (existing != null) return flowQueries.toRun(existing);
+        UpstreamCheckDto check = projects.check(projectId);
+        if (check.candidate().commitSha() == null) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_NO_CANDIDATE);
+        }
+        return flowQueries.toRun(flowQueueing.enqueue(workflows.selectById(projectId),
+                check,
+                runId,
+                entry,
+                webhook ? "WEBHOOK" : "MANUAL"));
+    }
+}

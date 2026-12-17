@@ -4,8 +4,10 @@ import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.upstream.dto.GitCredentialDto;
 import com.morningtider.spk.upstream.service.GitCredentialService;
+import com.morningtider.spk.upstream.service.UpstreamVersionService;
 import com.morningtider.spk.upstream.vo.GitCredentialRequest;
 import com.morningtider.spk.upstream.vo.GitCredentialVo;
+import com.morningtider.spk.upstream.vo.GithubApiProbeVo;
 import jakarta.annotation.Resource;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -25,6 +27,20 @@ public class GitCredentialController {
 
     @Resource
     private GitCredentialService credentials;
+
+    @Resource
+    private UpstreamVersionService versions;
+
+    /**
+     * 测试已启用的 GitHub API 凭证，不改变项目配置和调度。
+     *
+     * @param id 凭证标识
+     * @return 用户名匹配结果和本次查询返回的请求额度
+     */
+    @PostMapping("/{id}/probe")
+    public Result<GithubApiProbeVo> probe(@PathVariable String id) {
+        return ResultUtils.success(GithubApiProbeVo.from(versions.probeGithubApi(id)));
+    }
 
     /**
      * 查询凭证列表。

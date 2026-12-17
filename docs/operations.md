@@ -28,11 +28,67 @@ SQLite 默认启用 WAL，连接池上限为 4，可用 `SPK_DB_POOL_SIZE` 调�
 
 私有目录支持 Bearer Token。部署环境设置 `SPK_EXTERNAL_SOURCE_MASTER_KEY` 为独立的 64 位小写十六进制密钥，然后在管理台保存套件源和令牌。更新配置时留空保留令牌，修改 URL 时需重新填写，也可勾选清除令牌。服务端向绑定的 HTTPS 目录发送令牌。导入时可勾选让服务端为同源 SPK 下载使用该令牌。服务端重新读取已保存目录，核对所选套件、版本和 MD5，再请求目录声明的下载地址。文件主机仍须列入 `SPK_EXTERNAL_PACKAGE_HOSTS`，下载不跟随重定向。
 
+## 已安装的 MacBook 服务升级
+
+在源码根目录用 JDK 21 执行 `mvn -f server/pom.xml package`，在 `web` 目录执行 `npm ci` 和 `npm run build`。回到根目录执行 `bash deploy/stage-macos.sh NEW_DIRECTORY`，提供一个尚不存在的目录。交付目录包含同批次的服务、前端、Worker、升级脚本和 SHA256SUMS。通过受信任的通道核对清单摘要。工作区有未提交改动时，revision 仅标识基线。
+
+将完整目录传到目标 Mac 的同一文件系统，在交付目录内执行 `CHECK_ONLY=1 bash upgrade-macos.sh .`。确认预检通过后执行 `bash upgrade-macos.sh .`。脚本使用现有的 LaunchDaemon、虚拟环境及配置，仅对服务启停使用 sudo。默认安装位置为 `~/Library/Application Support/SSPKS Platform`，默认回环端口 18090。非默认实例使用 `SSPKS_HOME` 和 `SSPKS_PORT`。首次安装和已安装实例升级要分开处理。
+
+切换前和停服期间复查活动任务。脚本移动旧版 runtime 与 web 并保留路径，启动后核对健康状态、首页和主脚本。检查失败会尝试恢复同批旧程序。数据库、配置、制品留在原目录。成功后在系统设置核对 Worker 心跳和能力，在运行监控核对队列与告警。恢复到较早程序前，核对旧版本是否识别当前发布保护和数据库结构。
+
+### 在群晖排查保存第三方套件源时无响应
+
+在目标 DSM 上测试配置的根地址。浏览器能打开目录只能说明浏览器所在设备的连接可用。以下示例面向 DS920+，`SOURCE_URL` 使用套件中心中填写的地址。命令保留系统的证书验证。
+
+```sh
+curl -sS --connect-timeout 5 --max-time 15 \
+    --data 'unique=synology_geminilake_920%2B&arch=geminilake&major=7&minor=4&build=90080&package_update_channel=stable' \
+    -w '\nHTTP %{http_code}  TLS %{ssl_verify_result}  connect %{time_connect}  total %{time_total}\n' \
+    "${SOURCE_URL:?请指定套件源地址}"
+```
+
+- 连接超时时，核对 NAS 的出站路由和目标端口。使用 Tailscale 的 DSM 7 应用默认不能主动连接其他节点，参阅 [Tailscale 的群晖出站设置](https://tailscale.com/docs/integrations/synology#enable-outbound-connections)。
+- 遇到证书校验错误时，检查证书链和地址是否匹配。采用 [Tailscale HTTPS 证书](https://tailscale.com/docs/how-to/set-up-https-certificates)时使用证书覆盖的完整域名，目录内下载与缩略图链接也应使用该域名。
+- HTTP 200 时确认响应是含 `packages` 的 JSON，检查其中的图标和下载路径。返回 HTML 时检查根路径 POST 分流，返回空列表时检查机型及已发布版本。
+
+### MacBook 的可选只读套件源
+
+`deploy/macos-dsm-source.conf` 供单独的 macOS Apache 进程使用，平台升级时不会自动启用。它只转发套件目录和已发布的 SPK、图标，重写下载链接并限制客户端 IP。使用明文 HTTP，限回环测试或经所有者同意的可信局域网。不得配置公网端口转发。管理台继续使用独立的 HTTPS 地址。
+
+在 MacBook 上从仓库根目录进行回环测试，先将 `PLATFORM_ORIGIN` 指向当前套件目录中下载链接的源地址，去掉末尾的斜杠。按 Ctrl+C 结束测试。
+
+```sh
+export SOURCE_ROOT="$(mktemp -d)"
+mkdir "$SOURCE_ROOT/empty"
+export SOURCE_ADDRESS=127.0.0.1 SOURCE_CLIENT=127.0.0.1 SOURCE_PORT=18996
+export PLATFORM_PORT=18090
+export PLATFORM_ORIGIN="${PLATFORM_ORIGIN:?请填写当前下载链接的协议与主机地址}"
+/usr/sbin/httpd -t -f "$PWD/deploy/macos-dsm-source.conf" && \
+    /usr/sbin/httpd -DFOREGROUND -f "$PWD/deploy/macos-dsm-source.conf"
+```
+
+如明确选用局域网模式，将 `SOURCE_ADDRESS` 固定为 MacBook 的局域网 IPv4，将 `SOURCE_CLIENT` 固定为 NAS 的单个局域网 IPv4，并确保两个地址都有固定租约。使用 `http://<MacBook 局域网 IPv4>:<SOURCE_PORT>/`。复核非指定客户端被拒绝、目录返回的域名和端口正确、管理路径不可访问、整包摘要和断点续传通过。访问记录在 `SOURCE_ROOT/source-access.log`，仅含时间、客户端、方法、状态、字节数和请求耗时。
+
 ## 系统设置
+
+进入「系统管理 → 系统设置 → 自动化与构建环境」。修改前查看修订号，保存时系统检查版本。遇到其他管理员已保存的提示时，重新载入后再改。回退会写入新修订，镜像令牌独立管理。
+
+- **依赖源与下载时限**　先登记 HTTPS 镜像并测试连接，再添加来源规则，将 npm 或 Python 锁文件的原站映射到目标，启用并保存策略。目标需要提供相同路径和内容。连接测试只检查站点响应，下载时仍逐个核对摘要。使用部署白名单或代理的实例按部署授权选择目标。令牌仅交给相应目标，建议设置独立的 `SPK_DEPENDENCY_MASTER_KEY`，未单独指定时沿用 Git 凭证主密钥。替换或清空令牌后，旧策略不会恢复原凭据。
+- **构建环境**　预设保存执行器、固定镜像和依赖摘要。选用时复制到配方，更新环境后需重新选择并保存新修订。旧配方和进行中的任务保留原输入。
+- **队列与重试、运行监控告警**　排队默认上限 180 分钟，符合条件的调度补试默认最多 2 次。已执行发布、通知等写操作时不自动重放。监控页显示连续失败、延误、缓存空间及投递异常，外部通知通过流水线或通知连接配置。
+- **静态校验与供源预览、署名与发布保护**　静态固件与审批节点的实机证据要求分开。修改默认值后核对已有节点，已明确填写的值继续有效。页面可追加受保护套件，部署锁定的清单保持生效。
+
+- **定时检查与发现**　上游检查和目录发现可分别设置包含秒的六段 cron 表达式。留空继承，填 `-` 停用。保存后核对时区、下次执行和检查记录。单条流水线的入口调度独立配置。
+- **连接、通知与重试**　可调整 SMTP 连接与读写时限、Webhook 和 MCP 请求时限、目录和包下载时限、投递次数及退避。可停用授权的工作流 HTTP 目标。历史通知沿用入队时的次数上限，重投时核对原投递记录。
+- **AI 计费与每日预算**　按提供方、模型及币种设置每百万输入和输出令牌价格，按 UTC 自然日统计。普通流水线不依赖模型服务。
+
+部署端用 `SPK_APPROVED_PROXIES` 登记可选择的代理，格式为 `office=http://proxy.example:3128`，多项用逗号分隔。地址禁止携带凭据、路径或查询参数。依赖和第三方目录分别选择代理名称。页面登记的公共镜像要求直连。镜像令牌留空会保留，清除时需勾选清空。状态巡检周期由 `SPK_WARNING_POLL_MS` 控制，默认 60000 毫秒。需要外部告警时订阅 `OPERATIONS` 平台事件，核对首次告警和恢复事件。
+
+配置分布和迁移计划见[平台配置排查](spk-workflow/configuration-audit.md)。仓库的 Compose 模板只传递显式映射的环境变量。自定义依赖源、工作流 HTTP 连接和发布保护清单等需按部署方式确认实际注入，不能仅凭宿主机的 `.env` 判断生效。
 
 管理台「系统设置」显示生效的公开源前缀、安装包目录和上传上限。部署可通过 `SPK_PUBLIC_BASE_URL`、`SPK_STORAGE`、`SPK_MAX_UPLOAD_FILE_SIZE` 和 `SPK_MAX_UPLOAD_REQUEST_SIZE` 配置，修改后重启服务。单文件和单次请求上限默认均为 1 GiB。调整为大文件上传时，单次请求上限还需容纳 multipart 请求开销。
 
-在「系统设置」可预览并归档超期且无引用的草稿。归档保留原安装包和操作记录。需要再次发布时，先在「套件管理」恢复为草稿。恢复期由 `SPK_ARCHIVE_RECOVERY_DAYS` 配置，默认 30 天。期满后，管理员可以手动清理原 SPK 和派生索引。清理会再次核对引用，保留套件记录及操作历史，失败后可以重试。
+在「系统设置」可预览并归档超期且无引用的草稿。归档保留原安装包和操作记录。需要再次发布时，先在「套件管理」恢复为草稿。恢复期可在「执行额度与保留期限」设置，留空沿用 `SPK_ARCHIVE_RECOVERY_DAYS`，默认 30 天。期满后，管理员可以手动清理原 SPK 和派生索引。清理会再次核对引用，保留套件记录及操作历史，失败后可以重试。
 
 ## DSM 7 套件源预览
 
@@ -155,6 +211,10 @@ Worker 在领任务之前会清理上次异常退出遗留的构建容器和临�
 
 在 Linux 的 HTTP Worker 环境（例如 `/etc/sspks-worker.env`）或 Java 本地构建的平台环境中，可设置 `SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES`。例如 `536870912` 表示领取构建前至少留有 512 MiB 宿主可用内存，默认 `0` 表示关闭这项检查。工作台显示宿主机 `MemAvailable` 和配置阈值。低于阈值或无法读取时，任务继续排队，资源恢复后的预检通过时可领取原任务。
 
+使用独立 HTTP Worker 时，长时间源码构建需要在平台服务与 Worker 环境中同时设置 `SPK_BUILD_TIMEOUT_SECONDS`。默认 `900` 秒，允许 `60` 至 `3600` 秒。平台的构建租约预留额外 300 秒处理拉取、归档和上报。若使用 systemd HTTP Worker，同时将 `TimeoutStartSec` 调整为至少构建时限加 300 秒。
+
+**执行预算**　Java 本机模式也传递构建时限、BuildKit 客户端内存与快照驱动，外层超时按任务预算加 300 秒计算。独立 Worker 需同时满足平台注册能力和本机资源限制。仓库的 systemd 示例保留 66 分钟，升级旧服务时核对已安装单元。已领取的尝试保留当时的额度与 Git 策略。详见[配置排查](spk-workflow/configuration-audit.md)。
+
 ### 平台事件 Webhook
 
 默认关闭。设置 `SPK_WEBHOOK_URL` 为受信 HTTPS 接收地址，并用 `SPK_WEBHOOK_CATEGORIES` 指定逗号分隔的 `UPSTREAM`、`EXTERNAL` 或 `PACKAGE`。可在部署环境中设置 `SPK_WEBHOOK_TOKEN` 作为 Bearer 令牌。启用后，新事件以 JSON POST 投递，字段为事件 ID、分类、对象 ID、结果、业务错误码及毫秒时间戳。请求携带 `Idempotency-Key`，接收方可据此去重。临时错误最多尝试三次，投递状态保存在 SQLite。
@@ -169,7 +229,7 @@ Worker 在领任务之前会清理上次异常退出遗留的构建容器和临�
 
 ### 上游定时检测
 
-默认关闭。设置 `SPK_UPSTREAM_CHECK_CRON` 为 Spring 六段 cron 表达式即可启用，例如 `0 0 */6 * * *` 每 6 小时检查一次。通过 `SPK_UPSTREAM_CHECK_ZONE` 指定时区，默认为 UTC。检测按顺序处理已保存项目，沿用手动检测的成功记录。项目可设置 1 至 10080 分钟的独立间隔，填 0 跟随平台。自定义间隔到期后，在下一次平台定时轮询时执行。手动检测仍可随时触发。GitHub 限流时结束本轮并等待下次调度。默认只记录候选与变化。保存项目后可在「上游处理策略」启用构建待审，选择已审批流水线和 SPK 基础版本及下一个修订号。下次定时检测会将当前固定提交入队，按项目、流水线修订和提交去重。修改仓库、来源、引用或关联 Git 凭证会暂停自动构建与发布，已开始的任务完成后交人工审核。重新启用后，同一仓库及凭证下已在运行或成功的相同提交、流水线修订和 SPK 基础版本继续复用。旧任务的来源记录保留，其自动发布资格需遵守原有暂停规则。源切换前撤销的排队任务可按新来源重新排队。
+默认关闭。设置 `SPK_UPSTREAM_CHECK_CRON` 为 Spring 六段 cron 表达式即可启用，例如 `0 0 */6 * * *` 每 6 小时检查一次。通过 `SPK_UPSTREAM_CHECK_ZONE` 指定时区，默认为 UTC。检测按顺序处理已保存项目，沿用手动检测的成功记录。项目可设置 1 至 10080 分钟的独立间隔，填 0 跟随平台。自定义间隔到期后，在下一次平台定时轮询时执行。手动检测仍可随时触发。GitHub 限流时，客户端对同一身份暂停请求，其他到期项目继续检查。定时流水线的版本查询按[上游补查策略](spk-workflow/configuration.md#github-版本查询与限流)恢复。默认只记录候选与变化。保存项目后可在「上游处理策略」启用构建待审，选择已审批流水线和 SPK 基础版本及下一个修订号。下次定时检测会将当前固定提交入队，按项目、流水线修订和提交去重。修改仓库、来源、引用或关联 Git 凭证会暂停自动构建与发布，已开始的任务完成后交人工审核。重新启用后，同一仓库及凭证下已在运行或成功的相同提交、流水线修订和 SPK 基础版本继续复用。旧任务的来源记录保留，其自动发布资格需遵守原有暂停规则。源切换前撤销的排队任务可按新来源重新排队。
 
 选择「通过 DS920+ 实机验证后发布」时，需确认再分发权限并指定 DSM 构建号。定时检测仍指向最新自动构建的固定提交时，平台核对产出该包的构建记录。该次构建须通过已配置的项目测试及 SPK 静态校验。该 SPK 摘要在指定构建号的最新实机记录也须通过。缺少构建记录的旧产物继续留在人工审核流程。启用自动发布时，下一 SPK 版本必须高于该套件已公开发布的任何数字版本，包括已下架版本。发布前也会复查历史。解除手动回退的暂停后，可按原审批门槛恢复先前发布的同一安装包。
 
@@ -221,6 +281,10 @@ Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配�
 
 启用此能力的专用 Linux amd64 Worker 需支持非特权用户命名空间。部署时用 `SPK_BUILDKIT_IMAGE` 指定已缓存在本机的官方 rootless BuildKit 镜像摘要或完整镜像 ID，镜像用户为 1000:1000。`SPK_BUILDKIT_MEMORY_GIB` 控制单个构建后台的内存上限，默认 2 GiB。脚本容器沿用 1 GiB 上限。每个步骤启动独立的 rootless BuildKit，使用该步骤网络命名空间内的回环端点和独立存储，任务清理时移除。后台的 seccomp 和 AppArmor 配置允许 rootless 嵌套构建，请在专用构建节点启用。脚本容器保持原有权限，并通过 Buildx remote 驱动连接后台。[BuildKit rootless 运行说明](https://github.com/moby/buildkit/blob/master/docs/rootless.md)
 
+`SPK_BUILDKIT_SNAPSHOTTER` 默认 `native`。确认构建卷支持无根 OverlayFS 挂载和写入时，可配置 `overlayfs` 以减少构建层复制，也可设为 `auto` 由 BuildKit 选择。
+
+`SPK_BUILDKIT_CLIENT_MEMORY_GIB` 设置 BuildKit 客户端容器内存上限，默认 1 GiB，可配置为 1 至 16 GiB。大型本地导出会消耗客户端内存。分配时为 BuildKit 后端、客户端及其他容器合计预留足够的 Worker 内存。
+
 管理员可将 `SPK_BUILDKIT_CONFIG` 设置为 Worker 宿主机上只读的 buildkitd.toml 绝对路径，在其中配置 registry 镜像。配置文件须可供后台用户读取，并由部署管理员维护。使用镜像时，出口代理也须允许其认证和镜像层下载域名。
 
 默认断网。需要联网的配方由部署方配置专用的 Docker 内部 IPv4 bridge（`--internal` 和 `com.docker.network.bridge.gateway_mode_ipv4=isolated`，旧版 Docker 可设置 `com.docker.network.bridge.inhibit_ipv4=true` 禁止向网桥分配宿主地址），仅连接受控出口代理及构建任务。`SPK_BUILDKIT_NETWORK` 指向该网络，`SPK_BUILDKIT_PROXY` 指向网络内的 HTTP 代理，例如 `http://egress:3128`。代理按项目依赖所需域名放行，并拒绝宿主、内网和元数据地址。配方不能更换出口网络。节点仅在本地镜像和网络检查通过后声明支持 v14，普通 Worker 继续领取已有任务。源码步骤需要真实 Git 提交，以便脚本校验 HEAD。脚本可通过 `SPK_SOURCE_REF` 和 `SPK_SOURCE_COMMIT` 读取本次任务锁定的引用和提交，仅有归档树时会给出错误提示。
@@ -233,7 +297,7 @@ Worker 用独立的 HTTP Basic 凭证访问本机后端。部署时为平台配�
 
 注册的节点从同一队列按执行能力领取任务。构建和镜像任务的租约绑定领取节点，续期、Git 凭证领取及结果回传均核对该绑定。停用一个节点后，已领取任务按租约期限回收。远程执行节点应能读取相应的已核验依赖归档，以及任务需要的离线镜像归档。
 
-`POST /api/worker/builds/claim` 返回最早排队的任务。支持心跳的 Worker 使用 90 秒滚动租约，总执行窗口最长 20 分钟。旧 Worker 沿用原有 20 分钟租约。 `POST /api/worker/builds/{id}/finish` 接收 `leaseId`，成功时附带 `file`，失败时省略文件。成功产物经过标准 SPK 上传检查并关联到任务。下一次领取会把过期运行任务标为超时。管理员可在构建任务记录中取消排队或运行中的任务。排队任务立即取消；运行任务进入「正在取消」，此时服务端拒绝产物入库，执行端在下一次心跳发现租约失效后停止构建，清理本任务的构建容器，再用无文件的完成请求确认取消。待确认的任务仍占用构建槽位。执行端离线时，租约到期后显示「已取消」，即可重试。
+`POST /api/worker/builds/claim` 返回最早排队的任务。支持心跳的 Worker 使用 90 秒滚动租约。平台按构建时限加 300 秒计算硬截止时间，默认合计 20 分钟。无心跳的兼容模式直接使用硬截止时间。执行端或服务管理器可能更早终止进程。 `POST /api/worker/builds/{id}/finish` 接收 `leaseId`，成功时附带 `file`，失败时省略文件。成功产物经过标准 SPK 上传检查并关联到任务。下一次领取会把过期运行任务标为超时。管理员可在构建任务记录中取消排队或运行中的任务。排队任务立即取消；运行任务进入「正在取消」，此时服务端拒绝产物入库，执行端在下一次心跳发现租约失效后停止构建，清理本任务的构建容器，再用无文件的完成请求确认取消。待确认的任务仍占用构建槽位。执行端离线时，租约到期后显示「已取消」，即可重试。
 
 ### 构建镜像缓存
 
@@ -263,7 +327,7 @@ npm 和 pnpm 步骤可填写 `package.json` 中的构建脚本名，例如 `comp
 
 在「流水线编排」打开项目，从画布工具栏进入「单次构建」，可填写独立的应用版本。留空时，Release 和 Tag 使用入队时固定的完整标签，分支显示固定提交及「应用版本未记录」。构建时间线和安装包详情分别显示应用版本、SPK 版本及可识别的数字修订号、源码提交和流水线修订。自动构建继续使用策略中的 SPK 基础版本和递增修订号。相同构建输入重复提交时复用已有任务，之前记录的应用版本保持固定。
 
-Compose 步骤可直接读取仓库中的清单。也可先用脚本步骤生成清单并归档，随后在 Compose 步骤勾选对应的前序产物，将归档路径填为 `input:prepare/compose.yaml`。其中 `prepare` 是前序步骤标识，文件路径相对于它的归档根目录。引用前序 Compose 产物的修订使用 v5；执行端须支持 v5。
+Compose 步骤可直接读取仅引用现成镜像的仓库清单。含 build 的服务请使用[容器方案与缓存说明](spk-workflow/configuration.md#从-dockerfile-和-compose-生成套件)中的准备和归档步骤。也可先用脚本步骤生成清单并归档，随后在 Compose 步骤勾选对应的前序产物，将归档路径填为 `input:prepare/compose.yaml`。其中 `prepare` 是前序步骤标识，文件路径相对于它的归档根目录。只引用前序 Compose 产物的基础修订使用 v5。含 BuildKit 的修订使用 v14 或 v16。使用自动生成的镜像归档方案时，平台和 Worker 一起更新，确保包含 sspks_compose.py。
 
 常规步骤配置使用 v4。旧版模板和前置阶段的修订可继续构建。通过「复制到新草稿」可将旧主模板转成普通构建步骤，并保留前后步骤的产物交接。保存修订后先审批，再提交构建任务。
 

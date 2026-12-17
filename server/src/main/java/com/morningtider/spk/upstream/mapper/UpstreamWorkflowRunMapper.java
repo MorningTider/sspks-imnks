@@ -14,6 +14,19 @@ import org.apache.ibatis.annotations.Param;
 public interface UpstreamWorkflowRunMapper
     extends BaseMapper<UpstreamWorkflowRunDo>
 {
+    /** 同一项目、流程修订及提交复用已分配的版本。 */
+    Long branchRevision(@Param("run") UpstreamWorkflowRunDo run,
+        @Param("commit") String commit,
+        @Param("packageId") String packageId,
+        @Param("base") String base);
+
+    /** 在构建入队事务内按套件已有版本和预约记录分配下一个修订号。 */
+    void reserveBranchRevision(@Param("run") UpstreamWorkflowRunDo run,
+        @Param("commit") String commit,
+        @Param("packageId") String packageId,
+        @Param("base") String base,
+        @Param("floor") long floor);
+
     /** 查询流水线的最近顶层运行。 */
     List<UpstreamWorkflowRunDo> recent(@Param("projectId") String projectId);
 

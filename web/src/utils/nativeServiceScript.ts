@@ -2,6 +2,12 @@ function shellLiteral(value: string): string {
     return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
+function foregroundCommand(command: string): string {
+    const executable = command.trim().replace(/^(?:exec(?:[ \t]+|$))+/, "");
+    if (!executable) throw new Error("exec 后需要填写可执行命令。");
+    return shellLiteral("exec " + executable);
+}
+
 export function nativeServiceScript(
     command: string,
     dataDirectory: string,
@@ -21,7 +27,7 @@ export function nativeServiceScript(
             "持久化子目录须使用相对路径，例如 data 或 app/config。",
         );
     }
-    const startCommand = shellLiteral("exec " + command.trim());
+    const startCommand = foregroundCommand(command);
     const probe = readinessCommand.trim();
     if (
         probe &&
@@ -132,7 +138,7 @@ before_deadline() {
 }
 
 probe_ready() {
-    /bin/sh -c ${shellLiteral("exec " + command)} >/dev/null 2>&1 </dev/null &
+    /bin/sh -c ${foregroundCommand(command)} >/dev/null 2>&1 </dev/null &
     probe_pid=$!
     if probe_stamp=$(process_stamp "$probe_pid"); then
         while [ "$(process_stamp "$probe_pid")" = "$probe_stamp" ]; do

@@ -14,7 +14,34 @@ public record BuildPipelineStageDto(String name,
     String stepKey,
     List<String> inputSteps,
     String dependencyArchiveSha256,
-    String dependencyInput) {
+    String dependencyInput,
+    Integer timeoutSeconds,
+    Integer cpuPercent,
+    Integer memoryMiB,
+    Integer pids,
+    Integer tmpMiB,
+    Integer fileMiB) {
+    /** 有独立额度的步骤必须由支持新格式的执行端领取。 */
+    public boolean hasLimits() {
+        return (timeoutSeconds != null ||
+            cpuPercent != null ||
+            memoryMiB != null ||
+            pids != null ||
+            tmpMiB != null ||
+            fileMiB != null);
+    }
+
+    /** 与容器端检查相同的资源边界。 */
+    public boolean validLimits() {
+        return ((timeoutSeconds == null ||
+                (timeoutSeconds >= 1 && timeoutSeconds <= 3600)) &&
+            (cpuPercent == null || (cpuPercent >= 10 && cpuPercent <= 100)) &&
+            (memoryMiB == null || (memoryMiB >= 64 && memoryMiB <= 1024)) &&
+            (pids == null || (pids >= 16 && pids <= 128)) &&
+            (tmpMiB == null || (tmpMiB >= 8 && tmpMiB <= 256)) &&
+            (fileMiB == null || (fileMiB >= 1 && fileMiB <= 512)));
+    }
+
     public BuildPipelineStageDto(String name,
         String image,
         String workDirectory,
@@ -33,6 +60,12 @@ public record BuildPipelineStageDto(String name,
             stepKey,
             inputSteps,
             dependencyArchiveSha256,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
             null);
     }
 

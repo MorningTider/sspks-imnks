@@ -11,6 +11,19 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface UpstreamProjectMapper extends BaseMapper<UpstreamProjectDo> {
+    /** 新增同一软件的工作区流水线。 */
+    void attach(@Param("workflow") String workflow,
+        @Param("project") String project);
+
+    /** 查找工作区所属软件。 */
+    String parentId(@Param("workflow") String workflow);
+
+    /** 查找所属软件的当前名称。 */
+    String parentName(@Param("workflow") String workflow);
+
+    /** 删除软件前检查独立流程。 */
+    boolean hasMembers(@Param("project") String project);
+
     record ScheduleRow(String projectId,
         String projectName,
         String entryId,

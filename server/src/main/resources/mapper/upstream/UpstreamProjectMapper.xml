@@ -2,12 +2,26 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamProjectMapper">
+    <insert id="attach">
+        INSERT INTO upstream_workflow_members(workflow_id, project_id) VALUES (#{workflow}, #{project})
+    </insert>
+    <select id="parentId" resultType="string">
+        SELECT project_id FROM upstream_workflow_members WHERE workflow_id = #{workflow}
+    </select>
+    <select id="parentName" resultType="string">
+        SELECT p.name FROM upstream_workflow_members m JOIN upstream_projects p ON p.id=m.project_id WHERE m.workflow_id=#{workflow}
+    </select>
+    <select id="hasMembers" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM upstream_workflow_members WHERE project_id=#{project})
+    </select>
     <sql id="projectPageFilter">
         <where>
             <if test="keyword != ''">
                 (instr(lower(name), lower(#{keyword})) &gt; 0
                  OR instr(lower(repository), lower(#{keyword})) &gt; 0
-                 OR instr(lower(ref_name), lower(#{keyword})) &gt; 0 OR id = #{keyword})
+                 OR instr(lower(ref_name), lower(#{keyword})) &gt; 0 OR id = #{keyword}
+                 OR id IN (SELECT workflow_id FROM upstream_workflow_members m JOIN upstream_projects p ON p.id=m.project_id
+                     WHERE instr(lower(p.name),lower(#{keyword})) &gt; 0 OR m.project_id=#{keyword}))
             </if>
             <if test="source != ''">AND source = #{source}</if>
             <if test="policy != ''">AND deployment_policy = #{policy}</if>

@@ -2,6 +2,7 @@ package com.morningtider.spk.build.scheduling;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
+import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
@@ -15,6 +16,7 @@ import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.service.BuildScriptFileService;
 import com.morningtider.spk.build.support.LocalBuildFile;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
+import com.morningtider.spk.platform.dto.RuntimePolicy.ExecutionBudget;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
@@ -59,6 +61,9 @@ public class PythonBuildExecutor implements BuildExecutor {
         "SPK_BUILDKIT_IMAGE",
         "SPK_BUILDKIT_NETWORK",
         "SPK_BUILDKIT_PROXY",
+        "SPK_BUILD_TIMEOUT_SECONDS",
+        "SPK_BUILDKIT_CLIENT_MEMORY_GIB",
+        "SPK_BUILDKIT_SNAPSHOTTER",
         "SPK_BUILDKIT_MEMORY_GIB",
         "SPK_BUILDKIT_CONFIG",
         "SPK_WORKER_MIN_FREE_BYTES",
@@ -117,10 +122,16 @@ public class PythonBuildExecutor implements BuildExecutor {
             if (schema == null) {
                 return null;
             }
+            Path limits = exchange.resolve("capacity.json");
+            BuildCapacity capacity = Files.isRegularFile(limits,
+                LinkOption.NOFOLLOW_LINKS)
+                ? objectMapper.readValue(limits.toFile(), BuildCapacity.class)
+                : BuildCapacity.LEGACY;
             ready = true;
             return new PythonBuildSession(helper,
                 exchange,
                 schema,
+                capacity,
                 objectMapper,
                 scriptFiles);
         } finally {
@@ -144,7 +155,7 @@ public class PythonBuildExecutor implements BuildExecutor {
                     Check check = objectMapper.readValue(report.toFile(),
                         Check.class);
                     if (check != null && check.valid()) {
-                        environmentMonitor.report(check);
+                        environmentMonitor.report("local", check);
                         return;
                     }
                 } catch (IOException ignored) {
@@ -152,7 +163,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                 }
             }
         }
-        environmentMonitor.report(new Check(fallback, null, null, null, null));
+        environmentMonitor.report("local",
+            new Check(fallback, null, null, null, null));
     }
 
     private Process startTool(Path exchange) throws IOException {
@@ -191,6 +203,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                     case "11" -> 11;
                     case "12" -> 12;
                     case "13" -> 13;
+                    case "15" -> 15;
+                    case "16" -> 16;
                     case "14" -> 14;
                     case "0" -> 0;
                     default -> throw new IOException("本机构建预检格式无效");
@@ -206,6 +220,7 @@ public class PythonBuildExecutor implements BuildExecutor {
     private record PythonBuildSession(Process helper,
         Path exchange,
         int schemaVersion,
+        BuildCapacity capacity,
         ObjectMapper objectMapper,
         BuildScriptFileService scriptFiles) implements Session {
         @Override
@@ -236,9 +251,11 @@ public class PythonBuildExecutor implements BuildExecutor {
                             claim.sourceArchive(),
                             claim.applicationOnly(),
                             claim.applicationArchive(),
-                            claim.gitFetchSettings()));
+                            claim.gitFetchSettings(),
+                            claim.executionBudget()));
                 }
-                if (!helper.waitFor(19, TimeUnit.MINUTES)) {
+                if (!helper.waitFor(claim.executionBudget().buildSeconds() + 300L,
+                        TimeUnit.SECONDS)) {
                     terminate(helper);
                     return null;
                 }
@@ -406,7 +423,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         String sourceArchive,
         boolean applicationOnly,
         String applicationArchive,
-        GitFetchSettings gitFetchSettings) {}
+        GitFetchSettings gitFetchSettings,
+        ExecutionBudget executionBudget) {}
 
     private record ToolReport(String recipeSha256,
         String failureStage,

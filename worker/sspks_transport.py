@@ -1,0 +1,129 @@
+"""Authenticated HTTP transport and lease renewal."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+
+class WorkerApiError(RuntimeError):
+    """A completed HTTP response that rejected a worker operation."""
+
+    def __init__(self, status, error_code):
+        super().__init__(f"Worker API returned HTTP {status} ({error_code or 'no code'})")
+        self.status = status
+        self.error_code = error_code
+
+    def rejects_artifact(self):
+        """Identify responses that confirm the artifact was rejected."""
+        return self.status == 413 or (self.status, self.error_code) in {
+            (400, "0010001"),
+            (400, "0040020"),
+            (400, "0040027"),
+            (400, "0040050"),
+            (400, "0040051"),
+            (409, "0010002"),
+            (409, "0010015"),
+            (409, "0010021"),
+        }
+
+
+def worker_api():
+    """Resolve the registered worker and its loopback or HTTPS API origin."""
+    name = os.environ.get("SPK_WORKER_NAME", "spk-worker")
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
+        raise ValueError("Invalid SPK_WORKER_NAME")
+    origin = os.environ.get("SPK_WORKER_API_URL")
+    if origin:
+        url = urlsplit(origin)
+        if (name == "spk-worker" or url.scheme != "https" or not url.hostname
+                or not re.fullmatch(r"[A-Za-z0-9.\[\]:-]+", url.netloc)
+                or url.port == 0 or url.path not in ("", "/") or url.query or url.fragment):
+            raise ValueError("SPK_WORKER_API_URL requires an HTTPS origin and a registered worker name")
+        return name, f"https://{url.netloc}"
+    port = os.environ.get("SPK_WORKER_API_PORT", "8090")
+    if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+        raise ValueError("SPK_WORKER_API_PORT must be a TCP port from 1 to 65535")
+    return name, f"http://127.0.0.1:{int(port)}"
+
+
+def request(password, route, fields=(), timeout=90):
+    """Call the worker API without exposing credentials in process arguments."""
+    name, origin = worker_api()
+    command = [
+        "curl",
+        "--disable",
+        "--write-out",
+        "\n%{http_code}",
+        "--silent",
+        "--show-error",
+        "--max-time",
+        str(timeout),
+        "--config",
+        "-",
+        "--noproxy",
+        "*",
+        "--request",
+        "POST",
+        f"{origin}/api/worker/builds{route}",
+    ]
+    for field in fields:
+        command.extend(("--form", field))
+    response = subprocess.run(
+        command,
+        input=f'user = "{name}:{password}"\n',
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    body, _, status_text = response.stdout.rpartition("\n")
+    status = int(status_text)
+    try:
+        result = json.loads(body)
+    except json.JSONDecodeError:
+        if 200 <= status < 300:
+            raise
+        result = {}
+    if not 200 <= status < 300 or result.get("code") != "0":
+        raise WorkerApiError(status, result.get("errorCode"))
+    return result["data"]
+
+
+def fetch_script_input(password, task_id, lease, name):
+    result = request(password, f"/{task_id}/script-input", [f"leaseId={lease}", f"name={name}"])
+    payload = base64.b64decode(result["bytes"], validate=True)
+    if hashlib.sha256(payload).hexdigest() != result["sha256"]:
+        raise ValueError("Script input checksum mismatch")
+    return payload
+
+
+def send_heartbeats(password, task_id, lease, shutdown, cancelled, progress):
+    """Keep the active attempt alive during subprocess and upload work."""
+    # Leave time for the final request and process-group teardown within the 90s lease.
+    renewed = time.monotonic()
+    while not shutdown.wait(10):
+        sent = time.monotonic()
+        if sent - renewed >= 70:
+            cancelled.set()
+            return
+        try:
+            with tempfile.NamedTemporaryFile() as tail:
+                tail.write(progress[1].decode("utf-8", errors="replace").replace("\x00", "").encode())
+                tail.flush()
+                request(password, f"/{task_id}/heartbeat",
+                        [f"leaseId={lease}", f"phase={progress[0]}", f"logTail=<{tail.name}"], timeout=8)
+            renewed = sent
+        except WorkerApiError as error:
+            if (error.status, error.error_code) == (409, "0040003"):
+                cancelled.set()
+                return
+            print(f"Build {task_id} heartbeat rejected (HTTP {error.status})", flush=True)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            print(f"Build {task_id} heartbeat transport failed", flush=True)

@@ -1,0 +1,39 @@
+package com.morningtider.spk.build.dto;
+
+import com.morningtider.spk.platform.dto.RuntimePolicy;
+
+/** 本机进程和 HTTP Worker 共用领取前的额度检查。 */
+public record BuildCapacity(int executionVersion,
+    int buildLimit,
+    int clientLimit,
+    int builderLimit,
+    String snapshotter,
+    boolean controlledNetwork) {
+    /** 旧执行器不声明可用资源。 */
+    public static final BuildCapacity LEGACY = new BuildCapacity(0,
+        0,
+        0,
+        0,
+        null,
+        false);
+
+    /** 记录模式名称，丢弃外部传入的任意文本。 */
+    public BuildCapacity {
+        if (snapshotter != null && !snapshotter.matches("native|overlayfs|auto")) snapshotter = null;
+    }
+
+    /** 旧版只能领取未覆盖额度的任务。 */
+    public boolean supports(RuntimePolicy runtime, int defaultSeconds) {
+        if (executionVersion == 0) return (runtime.buildSeconds() == null &&
+            runtime.clientGiB() == null &&
+            runtime.builderGiB() == null &&
+            runtime.builderCpus() == null &&
+            runtime.builderPids() == null &&
+            runtime.containerPids() == null);
+        return (executionVersion == 1 &&
+            runtime.budget(0, defaultSeconds).buildSeconds() <= buildLimit &&
+            (runtime.builderGiB() == null ||
+                runtime.builderGiB() <= builderLimit) &&
+            (runtime.clientGiB() == null || runtime.clientGiB() <= clientLimit));
+    }
+}

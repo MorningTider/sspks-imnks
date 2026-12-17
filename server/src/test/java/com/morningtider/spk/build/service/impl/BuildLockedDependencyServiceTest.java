@@ -18,6 +18,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.HashMap;
@@ -94,9 +95,20 @@ class BuildLockedDependencyServiceTest {
             "/" +
             hex.substring(4);
         assertArrayEquals(fixture, entries(archive).get(key));
+        Path original = storage.resolve(archive.sha256() + ".tar.gz");
+        Files.setLastModifiedTime(original, FileTime.fromMillis(1000));
+        for (int i = 0; i < 100; i++) {
+            Files.writeString(storage.resolve("%064x.tar.gz".formatted(i)),
+                "unrelated");
+        }
+        registry.clear();
+        assertEquals(archive.sha256(), service.npm(lock).sha256());
+        for (int i = 0; i < 100; i++) {
+            Files.delete(storage.resolve("%064x.tar.gz".formatted(i)));
+        }
         registry.put(url,
             "altered package file".getBytes(StandardCharsets.UTF_8));
-        assertEquals(archive, service.npm(lock));
+        assertEquals(archive.sha256(), service.npm(lock).sha256());
         Files.delete(storage.resolve(archive.sha256() + ".tar.gz"));
         BuildException error = assertThrows(BuildException.class, () ->
             service.npm(lock));

@@ -1,0 +1,319 @@
+package com.morningtider.spk.upstream.service.impl;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
+import com.morningtider.spk.build.dto.BuildScriptValuesDto;
+import com.morningtider.spk.build.dto.BuildTaskDto;
+import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.upstream.component.WorkflowPackageVersions;
+import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ValueBinding;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ValueInput;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Variant;
+import com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo;
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
+import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import com.morningtider.spk.upstream.service.impl.WorkflowSnapshots.SourceSnapshot;
+import jakarta.annotation.Resource;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * 构建参数、版本预留和制品关联。事务边界由编排服务统一管理。
+ */
+@Component
+class WorkflowBuilds {
+
+    private static final Pattern TAG_VERSION = Pattern.compile("([0-9]+(?:[._-][0-9]+)+)$");
+
+    @Resource
+    private UpstreamWorkflowRunMapper runs;
+
+    @Resource
+    private UpstreamProjectService projects;
+
+    @Resource
+    private BuildTaskService builds;
+
+    @Resource
+    private WorkflowPackageVersions packageVersions;
+
+    @Resource
+    private ObjectMapper mapper;
+
+    @Resource
+    private TransactionTemplate transactions;
+
+    @Resource
+    private WorkflowDefinitions flowDefinitions;
+
+    @Resource
+    private WorkflowSnapshots flowSnapshots;
+
+    String iterationArchitecture(UpstreamWorkflowRunDo run) {
+        Map<String, JsonNode> parameters = flowSnapshots
+            .source(run)
+            .parameters();
+        JsonNode item = parameters == null ? null : parameters.get("item");
+        if (item == null ||
+            !item.isTextual() ||
+            !flowDefinitions.validArchitecture(item.asText())) {
+            throw flowDefinitions.invalidCall();
+        }
+        return item.asText();
+    }
+
+    private String iterationRecipe(UpstreamWorkflowRunDo run, Step step) {
+        if (step.settings() == null || step.settings().variants().isEmpty()) return step.value();
+        String architecture = iterationArchitecture(run);
+        return step
+            .settings()
+            .variants()
+            .stream()
+            .filter(item -> item.architecture().equals(architecture))
+            .map(Variant::revision)
+            .findFirst()
+            .orElseThrow(flowDefinitions::invalidCall);
+    }
+
+    Slot build(UpstreamWorkflowRunDo run,
+        Step step,
+        Map<String, Slot> nodes,
+        Slot slot) {
+        boolean script = step.kind() == Kind.SCRIPT;
+        SourceSnapshot source = flowSnapshots.source(run);
+        UpstreamCheckDto checked =
+            source.repository() == null
+                ? projects.latestCheck(run.getProjectId())
+                : new UpstreamCheckDto(source.candidate(),
+                      null,
+                      null,
+                      source.repository(),
+                      source.credentialId());
+        if (slot.buildId() == null &&
+            (checked == null ||
+                !source
+                    .candidate()
+                    .commitSha()
+                    .equals(checked.candidate().commitSha()))) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_NO_CANDIDATE);
+        }
+        BuildTaskDto task =
+            slot.buildId() == null
+                ? transactions.execute(status -> {
+                      if (runs.cancellation(run.getId()) != null) {
+                          throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
+                      }
+                      BuildTaskDto queued = builds.enqueueWorkflow(run.getProjectId(),
+                          checked,
+                          script ? null : iterationRecipe(run, step),
+                          workflowPackageVersion(run, source, step),
+                          step.script(),
+                          script ? run.getId() + "/" + step.id() : null,
+                          step.files() != null && step.files().output(),
+                          step.files() == null
+                              ? List.of()
+                              : step
+                                    .files()
+                                    .inputs()
+                                    .stream()
+                                    .map(input ->
+                                        new Source(input.name(),
+                                            nodes.get(input.stepId()).buildId()))
+                                    .toList(),
+                          script
+                              ? resolveValues(step, nodes, source.parameters())
+                              : null,
+                          buildArchives(step, nodes));
+                      if ("CANCELLING".equals(queued.state())) return queued;
+                      Map<String, Slot> snapshot = new LinkedHashMap<>(nodes);
+                      snapshot.put(step.id(),
+                          slot
+                              .result("WAITING",
+                                  null,
+                                  queued.id(),
+                                  "等待构建任务完成。")
+                              .withIncoming(slot.incoming()));
+                      runs.saveRuntime(run.getId(),
+                          flowSnapshots.write(snapshot));
+                      return queued;
+                  })
+                : builds.progress(slot.buildId()).task();
+        if (slot.buildId() == null && "CANCELLING".equals(task.state())) {
+            return slot.result("WAITING",
+                null,
+                null,
+                "等待上次构建退出后重新入队。");
+        }
+        return switch (task.state()) {
+            case "SUCCEEDED" -> {
+                if (step.kind() == Kind.BUILD_APPLICATION) {
+                    Slot success = slot.result("SUCCEEDED",
+                        null,
+                        task.id(),
+                        "已生成应用归档。");
+                    yield new Slot(success.state(),
+                        null,
+                        success.buildId(),
+                        success.message(),
+                        success.attempts(),
+                        success.readyAt(),
+                        success.completedAt(),
+                        success.log(),
+                        null,
+                        Map.of("archive",
+                            mapper.valueToTree(builds.applicationOutput(task.id()))),
+                        null);
+                }
+                yield slot.result("SUCCEEDED",
+                    task.artifactId(),
+                    task.id(),
+                    script ? "脚本执行成功。" : "已生成 SPK 草稿。");
+            }
+            case "FAILED" -> slot.result("FAILED",
+                null,
+                task.id(),
+                (script
+                    ? "脚本失败 · "
+                    : step.kind() == Kind.PACKAGE_SPK
+                      ? "组包失败 · "
+                      : "构建失败 · ") +
+                    switch (Objects.requireNonNullElse(task.failureStage(),
+                            "查看构建日志")) {
+                        case "fetch-source" -> "拉取源码，请核对仓库地址和固定提交";
+                        case "prepare-archive" -> "读取应用归档，请检查上游产物绑定";
+                        case "assemble-spk" -> "组装 SPK，请检查 INFO 和套件脚本";
+                        case "validate-spk" -> "静态校验 SPK";
+                        case "check-image" -> "检查构建镜像，请核对镜像及架构";
+                        case "source-transient" -> "源码传输中断或超时";
+                        case "source-auth" -> "源码访问授权失败，请检查 Git 凭证及仓库权限";
+                        case "upload-spk" -> "平台拒绝接收 SPK，请查看回传记录";
+                        default -> Objects.requireNonNullElse(task.failureStage(),
+                            "查看构建日志");
+                    });
+            case "CANCELLED" -> slot.result("FAILED",
+                null,
+                task.id(),
+                "构建任务已取消。");
+            case "TIMED_OUT" -> slot.result("FAILED",
+                null,
+                task.id(),
+                task.heartbeatAt() == null
+                    ? "任务超时，未收到 Worker 心跳，请检查队列和节点能力。"
+                    : "执行超时或 Worker 心跳中断。");
+            case "OUTPUT_DELETED" -> slot.result("FAILED",
+                null,
+                task.id(),
+                "构建产物已删除，可重新构建。");
+            default -> slot.result("WAITING",
+                null,
+                task.id(),
+                "等待构建任务完成。");
+        };
+    }
+
+    private Map<String, String> buildArchives(Step step,
+        Map<String, Slot> nodes) {
+        return switch (step.kind()) {
+            case SCRIPT -> Map.of();
+            case PACKAGE_SPK -> Map.of(BuildClaimDto.APPLICATION_INPUT,
+                resolveValues(step, nodes, null)
+                    .inputs()
+                    .get("application")
+                    .get("sha256")
+                    .asText());
+            case BUILD_APPLICATION -> {
+                Map<String, String> archives = new LinkedHashMap<>(archiveDigests(step, nodes));
+                archives.put(BuildClaimDto.APPLICATION_BUILD, "0".repeat(64));
+                yield archives;
+            }
+            default -> archiveDigests(step, nodes);
+        };
+    }
+
+    private String workflowPackageVersion(UpstreamWorkflowRunDo run,
+        SourceSnapshot source,
+        Step step) {
+        if (flowDefinitions.incrementsRevision(step)) {
+            if (Boolean.TRUE.equals(step.versionFromTag())) {
+                return packageVersions.reserveTag(run,
+                    source.candidate().commitSha(),
+                    step.value(),
+                    versionFromTag(source.candidate().ref()));
+            }
+            return packageVersions.reserve(run,
+                source.candidate().commitSha(),
+                step.value());
+        }
+        if (Boolean.TRUE.equals(step.versionFromTag())) {
+            return versionFromTag(source.candidate().ref());
+        }
+        if (step.kind() == Kind.PACKAGE_SPK && source.parameters() != null) {
+            JsonNode version = source.parameters().get("localPackageVersion");
+            return version == null ? null : version.asText();
+        }
+        return null;
+    }
+
+    private Map<String, String> archiveDigests(Step step,
+        Map<String, Slot> nodes) {
+        BuildScriptValuesDto values = resolveValues(step, nodes, null);
+        if (values == null) return Map.of();
+        return values
+            .inputs()
+            .entrySet()
+            .stream()
+            .collect(Collectors.toMap(Map.Entry::getKey, entry ->
+                    entry.getValue().get("sha256").asText()));
+    }
+
+    BuildScriptValuesDto resolveValues(Step step,
+        Map<String, Slot> nodes,
+        Map<String, JsonNode> parameters) {
+        if (step.values() == null) {
+            return parameters == null || parameters.isEmpty()
+                ? null
+                : new BuildScriptValuesDto(parameters, List.of());
+        }
+        Map<String, JsonNode> inputs = new LinkedHashMap<>();
+        if (parameters != null) inputs.putAll(parameters);
+        Map<String, Map<String, JsonNode>> upstreamOutputs =
+            new LinkedHashMap<>();
+        for (ValueInput input : step.values().inputs()) {
+            ValueBinding binding = input.binding();
+            JsonNode value = input.literal();
+            if (binding != null) {
+                value = upstreamOutputs
+                    .computeIfAbsent(binding.stepId(), id ->
+                        flowSnapshots.outputs(nodes.get(id)))
+                    .get(binding.output());
+            }
+            if (!input.type().accepts(value)) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SCRIPT_VALUES_INVALID);
+            }
+            inputs.put(input.name(), value);
+        }
+        return new BuildScriptValuesDto(inputs, step.values().outputs());
+    }
+
+    String versionFromTag(String tag) {
+        Matcher matcher = TAG_VERSION.matcher(tag);
+        if (!matcher.find() || matcher.group(1).length() > 64) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_TAG_VERSION);
+        }
+        return matcher.group(1);
+    }
+}

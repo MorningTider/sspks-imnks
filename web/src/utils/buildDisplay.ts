@@ -12,6 +12,8 @@ export const buildStates: Record<BuildState, string> = {
 };
 const failureStages: Record<string, string> = {
     claimed: "领取任务",
+    "source-transient": "源码传输中断或超时",
+    "source-auth": "源码访问授权失败",
     "fetch-source": "拉取源码",
     "prepare-workspace": "准备独立工作区",
     "check-image": "检查构建镜像",

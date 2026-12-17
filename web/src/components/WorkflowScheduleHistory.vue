@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref } from "vue";
 import AdminPagination from "./AdminPagination.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import {
+    listMonitoredChecks,
     listWorkflowScheduleChecks,
     retryWorkflowScheduleCheck,
     type WorkflowRun,
@@ -11,24 +12,37 @@ import {
 import { useAdminPage } from "../utils/adminPage";
 
 const props = defineProps<{
-    projectId: string;
+    projectId?: string;
     entry?: string;
     labels: Record<WorkflowRun["state"], string>;
 }>();
-const emit = defineEmits<{ track: [runId: string] }>();
+const emit = defineEmits<{
+    track: [runId: string];
+    monitor: [projectId: string, runId: string];
+}>();
 const keyword = ref("");
 const outcome = ref("");
 const outcomes: Record<WorkflowScheduleCheck["outcome"], string> = {
     CHECKING: "检查中",
     STARTED: "已入队",
     SKIPPED: "跳过",
-    FAILED: "检查或入队失败",
+    FAILED: "检查或入队失败（无后续补查）",
     LEGACY: "历史运行",
+};
+const retryLabels = {
+    ...outcomes,
+    CHECKING: "补查中",
+    STARTED: "补查已入队",
+    SKIPPED: "补查后跳过",
+    FAILED: "本次补查失败",
+    RETRYING: "补查后等待再次检查",
 };
 const { data, busy, error, page, pageSize, pageCount, total, load, search } =
     useAdminPage(
         (next, filters) =>
-            listWorkflowScheduleChecks(props.projectId, next, filters),
+            props.projectId
+                ? listWorkflowScheduleChecks(props.projectId, next, filters)
+                : listMonitoredChecks(next, filters),
         () => ({
             entry: props.entry ?? "",
             keyword: keyword.value,
@@ -66,8 +80,10 @@ onUnmounted(() => {
     clearTimeout(timer);
 });
 
-function viewRun(id: string) {
-    emit("track", id);
+function viewRun(item: WorkflowScheduleCheck) {
+    if (!item.runId) return;
+    if (props.projectId) emit("track", item.runId);
+    else emit("monitor", item.projectId, item.runId);
 }
 
 async function retry(item: WorkflowScheduleCheck) {
@@ -76,7 +92,7 @@ async function retry(item: WorkflowScheduleCheck) {
     retryError.value = "";
     notice.value = "";
     try {
-        await retryWorkflowScheduleCheck(props.projectId, item.id);
+        await retryWorkflowScheduleCheck(item.projectId, item.id);
         notice.value = "已完成补查，请查看最新记录。";
     } catch (failure) {
         retryError.value =
@@ -95,13 +111,15 @@ async function retry(item: WorkflowScheduleCheck) {
             <input
                 v-model.trim="keyword"
                 type="search"
-                placeholder="入口、上游版本或结果"
+                placeholder="项目、入口、版本或结果"
             />
         </label>
         <label
             >触发结果
             <select v-model="outcome">
                 <option value="">全部结果</option>
+                <option value="RETRYING">待自动补查</option>
+                <option value="RETRIED">已有补查记录</option>
                 <option
                     v-for="(label, value) in outcomes"
                     :key="value"
@@ -122,7 +140,9 @@ async function retry(item: WorkflowScheduleCheck) {
         <table>
             <thead>
                 <tr>
-                    <th scope="col">入口 / 版本</th>
+                    <th scope="col">
+                        {{ projectId ? "入口 / 版本" : "项目 / 入口 / 版本" }}
+                    </th>
                     <th scope="col">计划时间</th>
                     <th scope="col">检查时间</th>
                     <th scope="col">触发结果</th>
@@ -133,6 +153,7 @@ async function retry(item: WorkflowScheduleCheck) {
             <tbody>
                 <tr v-for="item in data.items" :key="item.id">
                     <th scope="row">
+                        <div v-if="!projectId">{{ item.projectName }}</div>
                         {{ item.entryName || "默认触发"
                         }}<small v-if="item.ref">{{ item.ref }}</small>
                     </th>
@@ -142,9 +163,26 @@ async function retry(item: WorkflowScheduleCheck) {
                     <td class="schedule-date">
                         <PlatformDateTime :value="item.checkedAt" />
                     </td>
-                    <td :class="{ error: item.outcome === 'FAILED' }">
-                        {{ outcomes[item.outcome]
-                        }}<small v-if="item.detail">{{ item.detail }}</small>
+                    <td
+                        :class="{
+                            error:
+                                item.outcome === 'FAILED' &&
+                                !item.retryAt &&
+                                !item.retryOutcome,
+                        }"
+                    >
+                        <strong v-if="item.retryAt"
+                            >等待第 {{ item.retryAttempt }} 次补查 ·
+                            <PlatformDateTime :value="item.retryAt"
+                        /></strong>
+                        <strong v-else-if="item.retryOutcome">{{
+                            retryLabels[item.retryOutcome]
+                        }}</strong>
+                        <template v-else>{{ outcomes[item.outcome] }}</template>
+                        <small v-if="item.detail"
+                            >{{ item.retryOutcome ? "原记录 · " : ""
+                            }}{{ item.detail }}</small
+                        >
                     </td>
                     <td>{{ item.runState ? labels[item.runState] : "—" }}</td>
                     <td>
@@ -152,12 +190,12 @@ async function retry(item: WorkflowScheduleCheck) {
                             v-if="item.runId"
                             type="button"
                             class="secondary"
-                            @click="viewRun(item.runId)"
+                            @click="viewRun(item)"
                         >
                             流程跟踪
                         </button>
                         <button
-                            v-else-if="item.retryable"
+                            v-else-if="item.retryable && !item.retryAt"
                             type="button"
                             class="secondary"
                             :disabled="!!retrying"

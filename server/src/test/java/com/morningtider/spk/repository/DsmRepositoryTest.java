@@ -1,5 +1,6 @@
 package com.morningtider.spk.repository;
 
+import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -10,6 +11,7 @@ import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.impl.PackageStoreImpl;
 import com.morningtider.spk.repository.component.DsmArtifactIndex;
 import com.morningtider.spk.repository.controller.DsmRepositoryController;
+import com.morningtider.spk.repository.mapper.SpkCatalogCreditMapper;
 import com.morningtider.spk.repository.service.impl.DsmRepositoryServiceImpl;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -170,6 +172,9 @@ class DsmRepositoryTest {
         ReflectionTestUtils.setField(service, "packages", store);
         DsmArtifactIndex index = new DsmArtifactIndex();
         ReflectionTestUtils.setField(index, "objectMapper", new ObjectMapper());
+        ReflectionTestUtils.setField(service,
+            "credits",
+            mock(SpkCatalogCreditMapper.class));
         ReflectionTestUtils.setField(service, "artifactIndex", index);
         DsmRepositoryController controller = new DsmRepositoryController();
         ReflectionTestUtils.setField(controller, "repositoryService", service);

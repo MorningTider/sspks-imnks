@@ -1,0 +1,321 @@
+"""Template, script and isolated BuildKit step executors."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+import tarfile
+import time
+from dataclasses import dataclass
+from typing import Protocol
+
+from sspks_core import (
+    DependencyArchiveError,
+    INSTALL_DIR,
+    MAX_SCRIPT_FILE_BYTES,
+    MAX_STEPS,
+    NODE_SCRIPT,
+    NODE_TEMPLATES,
+    STEP_KEY,
+    TEST_STEP_EXECUTOR,
+    record_build_output,
+    require_active_attempt,
+    run_build_command,
+)
+from sspks_dependencies import (
+    dependency_log,
+    stage_dependency_directory,
+)
+from sspks_images import (
+    inspect_cached_image,
+)
+
+
+def set_build_timeout(environment, deadline):
+    remaining = int(deadline - time.monotonic())
+    if remaining < 1:
+        raise ValueError("The pipeline exceeded its container build time budget")
+    environment["SPK_WORKER_BUILD_SECONDS"] = str(remaining)
+
+
+def check_pipeline_images(images, environment, workspace, log_stage):
+    """Reject a missing stage image before any pipeline command runs."""
+    for image in dict.fromkeys(images):
+        try:
+            inspected = inspect_cached_image(image, environment=environment, timeout=10)
+        except subprocess.TimeoutExpired:
+            reason = "Docker image inspection timed out"
+        else:
+            if inspected and inspected[2] == "linux/amd64" and (
+                    not image.startswith("sha256:") or inspected[1] == image):
+                continue
+            reason = "the pinned linux/amd64 image configuration could not be verified locally"
+        log_stage("check-image")
+        diagnostic = f"Pinned image {image}: {reason}.\n"
+        (workspace / "check-image.log").write_text(diagnostic, encoding="utf-8")
+        record_build_output(diagnostic.encode())
+        raise subprocess.CalledProcessError(43, ["docker", "image", "inspect", image])
+
+
+class StepExecutor(Protocol):
+    """Translate a step into the template and environment for its container."""
+
+    def prepare(self, step, workspace, index):
+        ...
+
+
+@dataclass(frozen=True)
+class TemplateStepExecutor:
+    template: str
+
+    def prepare(self, step, workspace, index):
+        if self.template in NODE_TEMPLATES and (name := step.get("command")):
+            if not NODE_SCRIPT.fullmatch(name):
+                raise ValueError("Invalid package.json script name")
+            return self.template, {"SPK_WORKER_NODE_SCRIPT": name}
+        return self.template, {}
+
+
+@dataclass(frozen=True)
+class ScriptStepExecutor:
+    interpreter: str
+
+    def prepare(self, step, workspace, index):
+        script = workspace / f"stage-{index}.script"
+        script.write_text(step["command"], encoding="utf-8")
+        return "custom", {
+            "SPK_WORKER_STAGE_COMMAND": str(script),
+            "SPK_WORKER_STAGE_EXECUTOR": self.interpreter,
+        }
+
+
+STEP_EXECUTORS: dict[str, StepExecutor] = {
+    "shell": ScriptStepExecutor("shell"),
+    "buildkit-shell": ScriptStepExecutor("buildkit-shell"),
+    TEST_STEP_EXECUTOR: ScriptStepExecutor("shell"),
+    "python-script": ScriptStepExecutor("python"),
+    **{template: TemplateStepExecutor(template) for template in ("maven", "npm", "pnpm", "python", "compose")},
+}
+
+
+def step_limits(step, environment, deadline):
+    """Resolve lower per-step ceilings without granting additional host permissions."""
+    limits = {
+        "timeoutSeconds": (1, 3600, None),
+        "cpuPercent": (10, 100, "SPK_STEP_CPU_PERCENT"),
+        "memoryMiB": (64, 1024, "SPK_STEP_MEMORY_MIB"),
+        "pids": (16, int(environment.get("SPK_CONTAINER_PIDS", "128")), "SPK_CONTAINER_PIDS"),
+        "tmpMiB": (8, 256, "SPK_STEP_TMP_MIB"),
+        "fileMiB": (1, 512, "SPK_STEP_FILE_MIB"),
+    }
+    for name, (minimum, maximum, key) in limits.items():
+        value = step.get(name)
+        if value is None:
+            continue
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise ValueError(f"Invalid step budget: {name}")
+        if key is None:
+            deadline = min(deadline, time.monotonic() + value)
+        else:
+            environment[key] = str(value)
+    return deadline
+
+
+def cache_size(directory):
+    """Count regular files only, never follow a build-controlled link."""
+    size = 0
+    for entry in directory.rglob("*"):
+        metadata = entry.lstat()
+        if stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
+            size += metadata.st_size
+        elif not stat.S_ISDIR(metadata.st_mode):
+            raise ValueError("Nonregular cache entry")
+    return size
+
+
+def prepare_layer_cache(step, workspace, environment, index):
+    """The existing Worker lock serializes all readers, promotions and evictions."""
+    if (step.get("executor") != "buildkit-shell" or not environment.get("SPK_WORKER_CACHE_SCOPE")
+            or not step.get("command", "").startswith("# sspks-cache=project\n")):
+        return None
+    key = hashlib.sha256(json.dumps([environment["SPK_WORKER_CACHE_SCOPE"], step,
+                                    environment.get("SPK_BUILDKIT_IMAGE")], sort_keys=True).encode()).hexdigest()
+    root = workspace.parent / "layers"
+    current = root / key
+    staged = workspace / f"cache-export-{index}"
+    try:
+        root.mkdir(mode=0o700, exist_ok=True)
+        if root.is_symlink() or current.is_symlink() or "," in str(workspace):
+            raise ValueError("Invalid cache mount")
+        limit = int(os.environ.get("SPK_WORKER_LAYER_CACHE_MIB", "4096")) * 1024**2
+        if limit <= 0:
+            return None
+        staged.mkdir()
+        if current.is_dir() and time.time()-current.stat().st_mtime <= 7*86400:
+            environment["SPK_LAYER_IMPORT"] = str(current)
+        environment["SPK_LAYER_EXPORT"] = str(staged)
+        return staged, current, limit
+    except (OSError, ValueError):
+        record_build_output(b"Layer cache unavailable. Building without cache.\n")
+        return None
+
+
+def promote_layer_cache(cache):
+    """Keep a complete OCI cache per build invocation, bounded across this Worker."""
+    if not cache:
+        return
+    staged, current, limit = cache
+    try:
+        size = cache_size(staged)
+        if size > limit or not size:
+            record_build_output(b"Layer cache skipped (empty or over budget).\n")
+            return
+        for build in staged.iterdir():
+            index = build / "index.json"
+            if not build.name.isdecimal() or not index.is_file() or index.stat().st_size > 1048576:
+                return
+            document = json.loads(index.read_bytes())
+            if not isinstance(document, dict) or document.get("schemaVersion") != 2 or not document.get("manifests"):
+                return
+        prior = staged.with_name(staged.name + "-old")
+        if current.exists():
+            current.rename(prior)
+        try:
+            staged.rename(current)
+        except OSError:
+            if prior.exists():
+                prior.rename(current)
+            raise
+        os.utime(current)
+        record_build_output(f"Saved project layer cache ({size} bytes).\n".encode())
+        prune_layer_cache(current.parent, limit)
+    except (OSError, ValueError, RecursionError):
+        record_build_output(b"Layer cache export skipped.\n")
+
+
+def prune_layer_cache(root, limit):
+    if not root.is_dir() or root.is_symlink():
+        return
+    total = 0
+    entries = [path for path in root.iterdir() if len(path.name) == 64
+               and all(c in "0123456789abcdef" for c in path.name) and not path.is_symlink() and path.is_dir()]
+    for path in sorted(entries, key=lambda folder: folder.stat().st_mtime, reverse=True):
+        size = cache_size(path)
+        if total + size > limit or time.time() - path.stat().st_mtime > 7 * 86400:
+            shutil.rmtree(path)
+        else:
+            total += size
+
+
+def execute_step(executor, step, workspace, commit, metadata, environment,
+                 lock_fd, log_stage, deadline, index, inputs):
+    log_stage(f"custom-stage-{index}")
+    log_path = workspace / f"custom-stage-{index}.log"
+    template, options = executor.prepare(step, workspace, index)
+    stage_environment = {**environment, **options}
+    deadline = step_limits(step, stage_environment, deadline)
+    if dependency := step.get("dependencyArchiveSha256"):
+        try:
+            directory = stage_dependency_directory(workspace, index, dependency, environment, deadline)
+        except DependencyArchiveError as error:
+            dependency_log(log_path, str(error))
+            raise
+        stage_environment["SPK_WORKER_STAGE_DEPENDENCIES"] = str(directory)
+        dependency_log(log_path, f"Verified dependency archive SHA-256 {dependency}.")
+    test_only = step.get("executor") == TEST_STEP_EXECUTOR
+    stage_environment["SPK_WORKER_PAYLOAD_ONLY"] = "1"
+    if test_only:
+        stage_environment["SPK_WORKER_TEST_ONLY"] = "1"
+    stage_environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / f"stage-{index}-image-evidence")
+    if len(inputs) == 1:
+        stage_environment["SPK_WORKER_STAGE_INPUT"] = str(next(iter(inputs.values())))
+    archive_path = workspace / f"stage-{index}.tar"
+    mounts = [argument for key, path in inputs.items() for argument in (key, str(path))]
+    cache = prepare_layer_cache(step, workspace, stage_environment, index)
+    set_build_timeout(stage_environment, deadline)
+    run_build_command(
+        [str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, step["image"], str(archive_path),
+         "", template, step["workDirectory"], step["artifactPath"], str(metadata), *mounts],
+        stage_environment, lock_fd, log_path,
+    )
+    if test_only:
+        return None
+    output = workspace / f"stage-{index}-output"
+    output.mkdir()
+    with tarfile.open(archive_path, "r:") as archive:
+        archive.extractall(output, filter="data")
+    archive_path.unlink()
+    require_active_attempt()
+    promote_layer_cache(cache)
+    return output
+
+
+def run_pipeline_steps(stages, package_step, workspace, commit, metadata, environment,
+                       lock_fd, log_stage, deadline):
+    if not 1 <= len(stages) <= MAX_STEPS:
+        raise ValueError("Invalid pipeline step count")
+    exports = {}
+    positions = {}
+    for index, stage in enumerate(stages, start=1):
+        key = stage["stepKey"]
+        if not STEP_KEY.fullmatch(key) or key in positions:
+            raise ValueError("Invalid or duplicate pipeline step key")
+        positions[key] = index
+        input_keys = stage["inputSteps"]
+        if len(set(input_keys)) != len(input_keys) or not exports.keys() >= set(input_keys):
+            raise ValueError("Pipeline step references an unavailable input")
+        inputs = {source: exports[source] for source in input_keys}
+        executor = STEP_EXECUTORS.get(stage["executor"])
+        if executor is None:
+            raise ValueError("Unsupported pipeline step executor")
+        output = execute_step(
+            executor, stage, workspace, commit, metadata, environment, lock_fd, log_stage, deadline, index, inputs,
+        )
+        if output is not None:
+            exports[key] = output
+    return exports[package_step], workspace / f"stage-{positions[package_step]}-image-evidence"
+
+
+def run_custom_stages(stages, workspace, commit, metadata, environment, lock_fd, log_stage, deadline):
+    for index, stage in enumerate(stages, start=1):
+        script_type = "python-script" if stage.get("executor") == "python" else "shell"
+        output = execute_step(
+            STEP_EXECUTORS[script_type], stage, workspace, commit, metadata, environment, lock_fd, log_stage, deadline, index, {},
+        )
+        environment["SPK_WORKER_STAGE_INPUT"] = str(output)
+
+
+def stage_script_inputs(workspace, names, read_input):
+    inputs = {}
+    if len(names) > 4:
+        raise ValueError("Too many script inputs")
+    for name in names:
+        if not STEP_KEY.fullmatch(name) or name in inputs:
+            raise ValueError("Invalid or duplicate script input name")
+        require_active_attempt()
+        payload = read_input(name)
+        if len(payload) > MAX_SCRIPT_FILE_BYTES:
+            raise ValueError("Script input exceeds 8 MiB")
+        directory = workspace / "script-inputs" / name
+        directory.mkdir(parents=True)
+        (directory / "file").write_bytes(payload)
+        inputs[name] = directory
+    return inputs
+
+
+def copy_script_output(source, destination, limit=MAX_SCRIPT_FILE_BYTES):
+    descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as output:
+        info = os.fstat(output.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
+            raise ValueError("Script output must be a regular file within the size limit")
+        payload = output.read(limit + 1)
+        if len(payload) > limit:
+            raise ValueError("Script output exceeds its size limit")
+    require_active_attempt()
+    destination.write_bytes(payload)
+    return destination

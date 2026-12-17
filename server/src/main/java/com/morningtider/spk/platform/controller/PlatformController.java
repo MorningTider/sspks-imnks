@@ -1,16 +1,37 @@
 package com.morningtider.spk.platform.controller;
 
+import com.morningtider.spk.ai.component.AiRecipePricing;
+import com.morningtider.spk.build.component.BuildDependencyMirrorClient;
+import com.morningtider.spk.build.dto.BuildDependencyArchiveDto.Mirror;
+import com.morningtider.spk.build.exception.BuildErrorCode;
+import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.platform.component.DeploymentProxies;
+import com.morningtider.spk.platform.component.PlatformSchedules;
+import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
+import com.morningtider.spk.platform.dto.OperationalWarning;
 import com.morningtider.spk.platform.dto.PlatformSettingsDto;
+import com.morningtider.spk.platform.dto.PolicyRevision;
+import com.morningtider.spk.platform.dto.RuntimePolicy;
+import com.morningtider.spk.platform.dto.ServicePolicy;
+import com.morningtider.spk.platform.service.DependencyMirrorService;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
+import com.morningtider.spk.platform.vo.MirrorRequest;
 import com.morningtider.spk.platform.vo.PlatformHealthVo;
 import com.morningtider.spk.platform.vo.PlatformSettingsVo;
+import com.morningtider.spk.upstream.component.UpstreamWorkflowHttp;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
+import java.security.Principal;
+import java.util.List;
+import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -25,6 +46,167 @@ public class PlatformController {
 
     @Resource
     private PlatformSettingsService platformSettingsService;
+
+    @Resource
+    private BuildDependencyMirrorClient mirrors;
+
+    @Resource
+    private DependencyMirrorService registered;
+
+    @Resource
+    private DeploymentProxies proxies;
+
+    @Resource
+    private AiRecipePricing pricing;
+
+    @Resource
+    private PlatformSchedules timers;
+
+    @Resource
+    private UpstreamWorkflowHttp http;
+
+    /** 仅返回授权标识、非敏感计费基线和实际触发状态。 */
+    public record ServiceInfo(List<ServicePolicy.Rate> rates,
+        List<AiRecipePricing.DailyBudget> budgets,
+        Set<String> proxies,
+        List<UpstreamWorkflowHttp.Connection> connections,
+        List<PlatformSchedules.TriggerStatus> schedules) {}
+
+    /** 查询可选服务配置。 */
+    @GetMapping("/admin/platform/settings/services")
+    public Result<ServiceInfo> services() {
+        return ResultUtils.success(new ServiceInfo(pricing.baselineRates(),
+                pricing.baselineBudgets(),
+                proxies.names(),
+                http.declared(),
+                timers.status()));
+    }
+
+    /** 测试部署授权的流水线连接。 */
+    @PostMapping("/admin/platform/settings/http/{id}/probe")
+    public Result<Integer> probe(@PathVariable String id) {
+        return ResultUtils.success(http.probe(id));
+    }
+
+    /** 管理员登记锁文件镜像，令牌永远不回显。 */
+    @PutMapping("/admin/platform/settings/mirrors")
+    public Result<Void> saveMirror(@Valid @RequestBody MirrorRequest request,
+        Principal principal) {
+        if (platformSettingsService.automation().services().dependencyProxy() !=
+            null) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
+        mirrors.validateMirror(request.origin());
+        registered.write(request, principal.getName());
+        return ResultUtils.success();
+    }
+
+    /** 已经被使用的目标需要先移除策略引用。 */
+    @PostMapping("/admin/platform/settings/mirrors/remove")
+    public Result<Void> removeMirror(@Valid @RequestBody MirrorRequest request) {
+        registered.remove(request);
+        return ResultUtils.success();
+    }
+
+    /** 探测已登记目标，返回根路径的实际响应状态。 */
+    @PostMapping("/admin/platform/settings/mirrors/probe")
+    public Result<Integer> probeMirror(@Valid @RequestBody MirrorRequest request) {
+        return ResultUtils.success(mirrors.snapshot().probe(request.origin()));
+    }
+
+    /** 脱敏的管理员登记记录。 */
+    public record Registration(String origin,
+        String version,
+        boolean authenticated) {}
+
+    @Value("${SPK_BUILD_TIMEOUT_SECONDS:900}")
+    private int buildLimit;
+
+    /** 回看提交人和修订保存时间。 */
+    @GetMapping("/admin/platform/settings/automation/revisions")
+    public Result<List<PolicyRevision>> revisions() {
+        return ResultUtils.success(platformSettingsService.revisions());
+    }
+
+    /** 用于回看并恢复旧策略。 */
+    @GetMapping("/admin/platform/settings/automation/{revision}")
+    public Result<AutomationSettings> history(@PathVariable long revision) {
+        return ResultUtils.success(platformSettingsService.history(revision));
+    }
+
+    /** 展示生效的部署边界。 */
+    @GetMapping("/admin/platform/settings/limits")
+    public Result<Limits> limits() {
+        boolean selectedProxy =
+            platformSettingsService.automation().services().dependencyProxy() !=
+            null;
+        return ResultUtils.success(new Limits(buildLimit,
+                RuntimePolicy.PUBLIC_ORIGINS,
+                mirrors.mirrors(),
+                selectedProxy || mirrors.usesProxy(),
+                !selectedProxy && mirrors.acceptsPublicMirrors(),
+                registered.canEncrypt(),
+                registered
+                    .bindings()
+                    .stream()
+                    .map(item ->
+                        new Registration(item.origin(),
+                            item.version(),
+                            item.ciphertext() != null))
+                    .toList()));
+    }
+
+    /** 只提供脱敏的镜像绑定。 */
+    public record Limits(int buildSeconds,
+        Set<String> registries,
+        List<Mirror> mirrors,
+        boolean proxy,
+        boolean allowManaged,
+        boolean canEncrypt,
+        List<Registration> managed) {}
+
+    /** 新建静态校验节点及供源预览采用的固件。 */
+    @GetMapping("/admin/platform/settings/target")
+    public Result<Target> target() {
+        return ResultUtils.success(new Target("DS920+", platformSettingsService.acceptanceFirmware()));
+    }
+
+    /** 当前支持的首期目标档案。 */
+    public record Target(String model, String firmware) {}
+
+    /** 当前仍需处理的异常。 */
+    @GetMapping("/admin/platform/settings/warnings")
+    public Result<List<OperationalWarning>> warnings() {
+        return ResultUtils.success(platformSettingsService.warnings());
+    }
+
+    /** 查看队列、重试、发布保护和环境配置。 */
+    @GetMapping("/admin/platform/settings/automation")
+    public Result<AutomationSettings> automation() {
+        return ResultUtils.success(platformSettingsService.automation());
+    }
+
+    /** 读取部署锁定的套件标识。 */
+    @GetMapping("/admin/platform/settings/locked-packages")
+    public Result<Set<String>> lockedPackages() {
+        return ResultUtils.success(platformSettingsService.lockedPackages());
+    }
+
+    /** 保存自动化策略，保留部署层保护。 */
+    @Transactional
+    @PutMapping("/admin/platform/settings/automation")
+    public Result<Void> saveAutomation(@Valid @RequestBody AutomationSettings settings,
+        Principal principal) {
+        if (settings.runtime().buildSeconds() != null &&
+            settings.runtime().buildSeconds() > buildLimit) {
+            throw new BuildException(BuildErrorCode.BUILD_POLICY_LIMIT);
+        }
+        proxies.resolve(settings.services().dependencyProxy(), null);
+        proxies.resolve(settings.services().externalProxy(), null);
+        if (settings.services().dependencyProxy() != null &&
+            !registered.bindings().isEmpty()) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
+        mirrors.validateRoutes(settings.runtime());
+        platformSettingsService.saveAutomation(settings, principal.getName());
+        return ResultUtils.success();
+    }
 
     /** 读取源码拉取策略。 */
     @GetMapping("/admin/platform/settings/git-fetch")

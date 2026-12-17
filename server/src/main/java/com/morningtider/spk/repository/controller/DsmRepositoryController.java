@@ -10,6 +10,7 @@ import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.common.component.FileDownloadResponse;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.repository.service.DsmAcceptanceSourceService;
 import com.morningtider.spk.repository.service.DsmAcceptanceSourceService.Download;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
@@ -44,6 +45,9 @@ public class DsmRepositoryController {
     private static final String ACCEPTANCE = "/api/public/acceptance/{token}";
     private static final String ADMIN_ACCEPTANCE =
         "/api/admin/repository/ds920-plus/{packageId}/acceptance";
+
+    @Resource
+    private PlatformSettingsService targetPolicy;
 
     @Resource
     private DsmRepositoryService repositoryService;
@@ -202,7 +206,7 @@ public class DsmRepositoryController {
         boolean configured = !baseUrl.isBlank();
         return ResultUtils.success(new OfferedVersion(configured,
                 configured
-                    ? repositoryService.offeredVersion(Ds920Compatibility.ACCEPTANCE_FIRMWARE,
+                    ? repositoryService.offeredVersion(targetPolicy.acceptanceFirmware(),
                           packageId)
                     : null,
                 packages.automaticPublicationPaused(packageId)));
@@ -226,7 +230,7 @@ public class DsmRepositoryController {
             throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
         }
         return ResultUtils.success(new OfferedVersion(true,
-                repositoryService.rollback(Ds920Compatibility.ACCEPTANCE_FIRMWARE,
+                repositoryService.rollback(targetPolicy.acceptanceFirmware(),
                     packageId,
                     artifactId,
                     expectedVersion,

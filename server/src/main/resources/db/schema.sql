@@ -126,6 +126,11 @@ CREATE TABLE IF NOT EXISTS upstream_workflows (
     steps_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS upstream_workflow_creators (
+    project_id TEXT PRIMARY KEY REFERENCES upstream_workflows(project_id) ON DELETE CASCADE,
+    username TEXT NOT NULL
+);
+
 -- 流水线节点的日历规则独立于旧版间隔配置。
 CREATE TABLE IF NOT EXISTS upstream_workflow_schedules (
     project_id TEXT PRIMARY KEY REFERENCES upstream_workflows(project_id) ON DELETE CASCADE,
@@ -384,6 +389,14 @@ CREATE TABLE IF NOT EXISTS upstream_schedules (
     project_id VARCHAR(36) PRIMARY KEY,
     interval_minutes INTEGER NOT NULL,
     next_check_at BIGINT NOT NULL
+);
+
+-- 对已经入库的成品包补充公开目录署名，不改变文件或验收声明。
+CREATE TABLE IF NOT EXISTS spk_catalog_credits (
+    artifact_id TEXT PRIMARY KEY REFERENCES spk_artifacts(id) ON DELETE CASCADE,
+    developer TEXT NOT NULL,
+    developer_url TEXT NOT NULL,
+    publisher TEXT NOT NULL
 );
 
 -- 按套件标识保存的分类。
@@ -709,6 +722,19 @@ CREATE INDEX IF NOT EXISTS idx_artifacts_created ON spk_artifacts(created_at DES
 CREATE INDEX IF NOT EXISTS idx_artifacts_state_created ON spk_artifacts(state, created_at DESC, id DESC);
 
 -- SQLite 中可查询的表和字段中文说明。
+CREATE TABLE IF NOT EXISTS spk_build_step_limits (
+    revision_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    timeout_seconds INTEGER CHECK (timeout_seconds BETWEEN 1 AND 3600),
+    cpu_percent INTEGER CHECK (cpu_percent BETWEEN 10 AND 100),
+    memory_mib INTEGER CHECK (memory_mib BETWEEN 64 AND 1024),
+    pids INTEGER CHECK (pids BETWEEN 16 AND 128),
+    tmp_mib INTEGER CHECK (tmp_mib BETWEEN 8 AND 256),
+    file_mib INTEGER CHECK (file_mib BETWEEN 1 AND 512),
+    PRIMARY KEY (revision_id,position),
+    FOREIGN KEY (revision_id,position) REFERENCES spk_build_pipeline_stages(revision_id,position) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS spk_schema_comments (
     table_name TEXT NOT NULL,
     column_name TEXT NOT NULL DEFAULT '',
@@ -816,6 +842,9 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('upstream_workflows', 'scheduled', '是否由该项目的定时检测触发'),
     ('upstream_workflows', 'revision', '流程修订标识'),
     ('upstream_workflows', 'steps_json', '有序的步骤类型及参数'),
+    ('upstream_workflow_creators', '', '流水线创建人及默认人工审批账号。'),
+    ('upstream_workflow_creators', 'project_id', '所属流水线项目'),
+    ('upstream_workflow_creators', 'username', '创建人账号'),
     ('upstream_workflow_schedules', '', '流水线触发节点的日历调度。'),
     ('upstream_workflow_schedules', 'project_id', '流水线所属项目'),
     ('upstream_workflow_schedules', 'rule_json', '可编辑时间规则和生成的 Cron'),
@@ -996,6 +1025,11 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('upstream_schedules', 'interval_minutes', '项目检测间隔（分钟），0 表示跟随平台'),
     ('upstream_schedules', 'next_check_at', '下次检测时间（Unix 毫秒）'),
 
+    ('spk_catalog_credits', '', '指定安装包版本的公开目录署名，不改写 SPK。'),
+    ('spk_catalog_credits', 'artifact_id', '安装包记录标识'),
+    ('spk_catalog_credits', 'developer', '原始开发者名称'),
+    ('spk_catalog_credits', 'developer_url', '上游仓库链接'),
+    ('spk_catalog_credits', 'publisher', '平台发布者名称'),
     ('spk_package_categories', '', '同一套件各版本共用的分类。'),
     ('spk_package_categories', 'package_id', 'SPK INFO 声明的套件标识'),
     ('spk_package_categories', 'category', '管理员设置的套件分类'),
@@ -1202,6 +1236,15 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_build_task_archives', 'task_id', '构建任务标识'),
     ('spk_build_task_archives', 'input_name', '经审批的归档端口名'),
     ('spk_build_task_archives', 'sha256', '本次任务使用的归档摘要'),
+    ('spk_build_step_limits', '', '配方修订的步骤资源上限'),
+    ('spk_build_step_limits', 'revision_id', '配方修订'),
+    ('spk_build_step_limits', 'position', '步骤位置'),
+    ('spk_build_step_limits', 'timeout_seconds', '时限（秒）'),
+    ('spk_build_step_limits', 'cpu_percent', 'CPU（单核 %）'),
+    ('spk_build_step_limits', 'memory_mib', '内存（MiB）'),
+    ('spk_build_step_limits', 'pids', '进程数'),
+    ('spk_build_step_limits', 'tmp_mib', '临时空间（MiB）'),
+    ('spk_build_step_limits', 'file_mib', '单文件（MiB）'),
     ('spk_build_pipeline_stages', '', '流水线步骤、执行器和归档产物交接配置。'),
     ('spk_build_pipeline_stages', 'revision_id', '所属流水线修订标识'),
     ('spk_build_pipeline_stages', 'position', '步骤在该修订中的执行顺序'),
@@ -1402,6 +1445,21 @@ CREATE TABLE IF NOT EXISTS upstream_workflow_schedule_retries (
     retry_of TEXT NOT NULL UNIQUE REFERENCES upstream_workflow_schedule_checks(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS upstream_schedule_backoff (
+    check_id TEXT PRIMARY KEY REFERENCES upstream_workflow_schedule_checks(id) ON DELETE CASCADE,
+    due_at INTEGER NOT NULL,
+    attempt INTEGER NOT NULL CHECK(attempt BETWEEN 1 AND 5),
+    revision TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_upstream_schedule_backoff_due ON upstream_schedule_backoff(due_at);
+CREATE INDEX IF NOT EXISTS idx_upstream_check_monitor ON upstream_workflow_schedule_checks(checked_at DESC);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('upstream_schedule_backoff', '', '上游查询临时失败后尚未领取的自动补查。'),
+    ('upstream_schedule_backoff', 'check_id', '失败检查标识'),
+    ('upstream_schedule_backoff', 'due_at', '最早补查的 Unix 毫秒时间'),
+    ('upstream_schedule_backoff', 'attempt', '本轮自动补查次数，从 1 开始'),
+    ('upstream_schedule_backoff', 'revision', '失败时的流水线修订');
+
 CREATE TABLE IF NOT EXISTS upstream_workflow_notification_retries (
     delivery_id TEXT PRIMARY KEY REFERENCES upstream_workflow_notification_deliveries(id) ON DELETE CASCADE,
     attempt_limit INTEGER NOT NULL CHECK (attempt_limit > 0)
@@ -1492,3 +1550,95 @@ INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description)
     ('platform_git_fetch_settings', 'max_attempts', '公开直连的最大尝试次数'),
     ('platform_git_fetch_settings', 'archive_fallback', '是否允许回退到官方归档'),
     ('platform_git_fetch_settings', 'archive_timeout_seconds', '归档下载和校验的总秒数');
+
+CREATE TABLE IF NOT EXISTS platform_automation_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    settings TEXT NOT NULL CHECK (json_valid(settings))
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('platform_automation_settings', '', '平台自动化策略与构建环境'),
+    ('platform_automation_settings', 'id', '唯一配置行'),
+    ('platform_automation_settings', 'settings', '队列、重试、发布保护和镜像预设');
+
+CREATE TABLE IF NOT EXISTS platform_policy_revisions (
+    revision INTEGER PRIMARY KEY,
+    settings TEXT NOT NULL CHECK (json_valid(settings)),
+    saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('platform_policy_revisions', '', '不可变的平台策略修订'),
+    ('platform_policy_revisions', 'revision', '递增策略编号'),
+    ('platform_policy_revisions', 'settings', '策略快照，不存储密钥'),
+    ('platform_policy_revisions', 'saved_at', '保存时间');
+
+CREATE TABLE IF NOT EXISTS upstream_workflow_members (
+    workflow_id TEXT PRIMARY KEY REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES upstream_projects(id) ON DELETE RESTRICT,
+    CHECK (workflow_id <> project_id)
+);
+CREATE INDEX IF NOT EXISTS upstream_workflow_project ON upstream_workflow_members(project_id);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('upstream_workflow_members', '', '同一软件下的独立工作区流水线'),
+    ('upstream_workflow_members', 'workflow_id', '保留原工作区标识及独立调度和历史'),
+    ('upstream_workflow_members', 'project_id', '所属软件的默认项目标识');
+
+CREATE TABLE IF NOT EXISTS spk_attempt_policy (
+    attempt_id TEXT PRIMARY KEY REFERENCES spk_build_attempt_claims(attempt_id) ON DELETE CASCADE,
+    worker_name TEXT NOT NULL,
+    policy_revision INTEGER NOT NULL,
+    build_seconds INTEGER NOT NULL,
+    hard_until INTEGER NOT NULL,
+    git_policy TEXT NOT NULL CHECK (json_valid(git_policy))
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_attempt_policy', '', '构建尝试领取时固定的配置'),
+    ('spk_attempt_policy', 'attempt_id', '内部尝试标识'),
+    ('spk_attempt_policy', 'worker_name', '领取节点账号'),
+    ('spk_attempt_policy', 'policy_revision', '自动化策略修订，零表示部署初始值'),
+    ('spk_attempt_policy', 'build_seconds', '实际构建时限秒数'),
+    ('spk_attempt_policy', 'hard_until', '含准备与交付的硬截止时间戳（毫秒）'),
+    ('spk_attempt_policy', 'git_policy', '不含凭证的 Git 拉取策略快照');
+
+-- 管理员登记的锁文件下载镜像。普通归档仍受部署白名单限制。
+CREATE TABLE IF NOT EXISTS platform_dependency_mirrors (
+    origin TEXT PRIMARY KEY NOT NULL, -- 规范化的 HTTPS 源站
+    ciphertext TEXT, -- 按目标独立加密的访问令牌，匿名时为空
+    version TEXT NOT NULL, -- 更新标识，拒绝并发覆盖和旧表单
+    operator TEXT NOT NULL, -- 最近一次操作的管理员
+    updated_at INTEGER NOT NULL -- 更新时间，毫秒时间戳
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('platform_dependency_mirrors', '', '管理员批准的锁文件镜像'),
+    ('platform_dependency_mirrors', 'origin', '镜像来源地址'),
+    ('platform_dependency_mirrors', 'version', '并发控制版本标识'),
+    ('platform_dependency_mirrors', 'ciphertext', '绑定来源的令牌密文'),
+    ('platform_dependency_mirrors', 'operator', '最近更新的管理员'),
+    ('platform_dependency_mirrors', 'updated_at', '更新时间戳（毫秒）');
+
+CREATE TABLE IF NOT EXISTS platform_policy_authors (
+    revision INTEGER PRIMARY KEY REFERENCES platform_policy_revisions(revision) ON DELETE CASCADE,
+    operator TEXT NOT NULL
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('platform_policy_authors', '', '平台运行策略修订的操作人'),
+    ('platform_policy_authors', 'revision', '与对应策略修订一一关联'),
+    ('platform_policy_authors', 'operator', '提交新策略修订的管理员账号');
+
+CREATE TABLE IF NOT EXISTS spk_branch_versions (
+    package_id TEXT NOT NULL,
+    base TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    project_id TEXT NOT NULL REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    workflow_revision TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    PRIMARY KEY (package_id, base, revision),
+    UNIQUE (project_id, workflow_revision, commit_sha, package_id, base)
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_branch_versions', '', '分支或标签流水线按基础版本和提交分配的 SPK 修订号'),
+    ('spk_branch_versions', 'package_id', '套件标识'),
+    ('spk_branch_versions', 'base', '基础版本'),
+    ('spk_branch_versions', 'revision', '已分配的数字修订号'),
+    ('spk_branch_versions', 'project_id', '所属上游项目'),
+    ('spk_branch_versions', 'workflow_revision', '冻结的流水线修订'),
+    ('spk_branch_versions', 'commit_sha', '本次固定的源码提交');

@@ -3,10 +3,18 @@ package com.morningtider.spk.build.component;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto.Mirror;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.platform.component.DeploymentProxies;
+import com.morningtider.spk.platform.dto.AutomationSettings;
+import com.morningtider.spk.platform.dto.RuntimePolicy;
+import com.morningtider.spk.platform.mapper.DependencyMirrorMapper.Binding;
+import com.morningtider.spk.platform.service.DependencyMirrorService;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.Resource;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URI;
@@ -15,7 +23,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.BiFunction;
 import javax.net.ssl.HttpsURLConnection;
 import org.springframework.beans.factory.annotation.Value;
@@ -27,10 +34,36 @@ import org.springframework.stereotype.Component;
 @Component
 public class BuildDependencyMirrorClient {
 
-    private static final Duration DEADLINE = Duration.ofSeconds(90);
-    private static final int CONNECTION_TIMEOUT_MS = 5_000;
-    private static final Set<String> REGISTRIES = Set.of("https://registry.npmjs.org",
-        "https://files.pythonhosted.org");
+    @Resource
+    private PlatformSettingsService settings;
+
+    @Resource
+    private DependencyMirrorService managed;
+
+    private final Map<String, Binding> targets = new LinkedHashMap<>();
+    private final Map<String, String> unlocked = new LinkedHashMap<>();
+
+    /** 有部署白名单或独立代理时，保留原有出口限制。 */
+    public boolean acceptsPublicMirrors() {
+        return tokensByOrigin.isEmpty() && !usesProxy();
+    }
+
+    /** 新增的镜像只能作为锁文件的映射目标，禁止地址字面量和非标准端口。 */
+    public void validateMirror(String address) {
+        URI uri = parse(address);
+        if (!acceptsPublicMirrors() ||
+            !address.equals(origin(uri)) ||
+            uri.getPort() != -1 ||
+            !uri.getHost().matches("[a-z0-9.-]+[.][a-z]{2,63}") ||
+            RuntimePolicy.PUBLIC_ORIGINS.contains(address)) {
+            throw new BuildException(BuildErrorCode.BUILD_MIRROR_ADDRESS);
+        }
+    }
+
+    private RuntimePolicy policy = RuntimePolicy.defaults();
+    private long startedAt;
+    private final Map<String, RuntimePolicy.Route> routes =
+        new LinkedHashMap<>();
 
     @Value("${SPK_BUILD_DEPENDENCY_MIRROR_ORIGINS:}")
     private String allowedOrigins;
@@ -42,6 +75,10 @@ public class BuildDependencyMirrorClient {
     private String proxyAddress;
 
     private final Map<String, String> tokensByOrigin = new LinkedHashMap<>();
+
+    @Resource
+    private DeploymentProxies proxies;
+
     private Proxy proxy = Proxy.NO_PROXY;
 
     /**
@@ -85,6 +122,84 @@ public class BuildDependencyMirrorClient {
         }
     }
 
+    /** 检查规范化后是否有重复源、未授权目标或凭证跨域。 */
+    public void validateRoutes(RuntimePolicy runtime) {
+        snapshot(runtime);
+    }
+
+    /** 同一次批量下载共用固定策略。 */
+    public BuildDependencyMirrorClient snapshot() {
+        if (settings == null) return this;
+        AutomationSettings snapshot = settings.automation();
+        BuildDependencyMirrorClient client = snapshot(snapshot.runtime());
+        if (snapshot.services().dependencyProxy() != null) {
+            if (!client.targets.isEmpty()) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
+            client.proxy = proxies.resolve(snapshot.services().dependencyProxy(),
+                proxy);
+        }
+        return client;
+    }
+
+    BuildDependencyMirrorClient snapshot(RuntimePolicy runtime) {
+        BuildDependencyMirrorClient copy = new BuildDependencyMirrorClient();
+        copy.tokensByOrigin.putAll(tokensByOrigin);
+        copy.managed = managed;
+        if (managed != null && acceptsPublicMirrors()) {
+            for (Binding item : managed.bindings()) {
+                validateMirror(item.origin());
+                copy.targets.put(item.origin(), item);
+            }
+        }
+        copy.proxy = proxy;
+        copy.policy = runtime;
+        copy.startedAt = System.nanoTime();
+        for (RuntimePolicy.Route route : runtime.routes()) {
+            String source = origin(parse(route.source()));
+            String destination = origin(parse(route.destination()));
+            if (source == null ||
+                !source.equals(route.source()) ||
+                destination == null ||
+                !destination.equals(route.destination()) ||
+                !(RuntimePolicy.PUBLIC_ORIGINS.contains(source) ||
+                    tokensByOrigin.containsKey(source)) ||
+                !(source.equals(destination) ||
+                    tokensByOrigin.containsKey(destination) ||
+                    copy.targets.containsKey(destination)) ||
+                copy.routes.putIfAbsent(source, route) != null) {
+                throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
+            }
+        }
+        return copy;
+    }
+
+    /** 返回该批次统一的单调时钟截止时间。 */
+    public long deadline() {
+        return ((startedAt == 0 ? System.nanoTime() : startedAt) +
+            Duration.ofSeconds(policy.batchSeconds()).toNanos());
+    }
+
+    private boolean enabled(String origin) {
+        RuntimePolicy.Route rule = routes.get(origin);
+        return rule == null || rule.enabled();
+    }
+
+    /** 保留原始编码路径，认证仅按最终目的地查找。 */
+    URI destination(String address, boolean registry) {
+        URI uri = parse(address);
+        String source = origin(uri);
+        if (source == null ||
+            uri.getRawPath().length() < 2 ||
+            !enabled(source) ||
+            (!tokensByOrigin.containsKey(source) &&
+                (!registry || !RuntimePolicy.PUBLIC_ORIGINS.contains(source)))) {
+            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
+        }
+        RuntimePolicy.Route route = routes.get(source);
+        if (!registry || route == null) return uri;
+        if (!enabled(route.destination())) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
+        return URI.create(route.destination() + uri.getRawPath());
+    }
+
     /**
      * 展示可用镜像及是否绑定认证。
      *
@@ -116,7 +231,7 @@ public class BuildDependencyMirrorClient {
      * @return 调用方读取的结果
      */
     public <T> T read(String address, BiFunction<InputStream, Long, T> read) {
-        return read(address, read, false);
+        return snapshot().read(address, read, false);
     }
 
     /**
@@ -129,7 +244,7 @@ public class BuildDependencyMirrorClient {
      */
     public <T> T readRegistry(String address,
         BiFunction<InputStream, Long, T> read) {
-        return read(address, read, true);
+        return snapshot().read(address, read, true);
     }
 
     /**
@@ -141,37 +256,78 @@ public class BuildDependencyMirrorClient {
     public boolean isUnauthenticatedRegistry(String address) {
         String registry = origin(parse(address));
         return (registry != null &&
-            REGISTRIES.contains(registry) &&
+            RuntimePolicy.PUBLIC_ORIGINS.contains(registry) &&
+            enabled(registry) &&
+            (!routes.containsKey(registry) ||
+                routes.get(registry).destination().equals(registry)) &&
             tokensByOrigin.get(registry) == null);
+    }
+
+    private HttpsURLConnection open(URI target,
+        long expires) throws IOException {
+        String allowed = origin(target);
+        Binding item = targets.get(allowed);
+        String token = tokensByOrigin.get(allowed);
+        if (item != null) {
+            if (!managed.bindings().contains(item)) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
+            for (InetAddress address : InetAddress.getAllByName(target.getHost())) {
+                PublicMirrorSockets.requirePublic(address);
+            }
+            if (item.ciphertext() != null) token = unlocked.computeIfAbsent(allowed,
+                id -> managed.token(item));
+        }
+        HttpsURLConnection connection = (HttpsURLConnection) target
+            .toURL()
+            .openConnection(proxy);
+        if (item != null) connection.setSSLSocketFactory(PublicMirrorSockets.INSTANCE);
+        connection.setInstanceFollowRedirects(false);
+        connection.setUseCaches(false);
+        connection.setConnectTimeout(timeout(policy.connectSeconds(), expires));
+        connection.setReadTimeout(timeout(policy.readSeconds(), expires));
+        if (token != null) connection.setRequestProperty("Authorization",
+            "Bearer " + token);
+        return connection;
+    }
+
+    /** 仅探测已登记的 HTTPS 根路径，不跟随跳转或读取响应正文。 */
+    public int probe(String address) {
+        if (!address.equals(origin(parse(address))) ||
+            !enabled(address) ||
+            !(targets.containsKey(address) ||
+                tokensByOrigin.containsKey(address) ||
+                RuntimePolicy.PUBLIC_ORIGINS.contains(address))) {
+            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
+        }
+        HttpsURLConnection connection = null;
+        try {
+            connection = open(URI.create(address + "/"),
+                Math.min(deadline(),
+                    System.nanoTime() + Duration.ofSeconds(10).toNanos()));
+            connection.setRequestMethod("HEAD");
+            return connection.getResponseCode();
+        } catch (IOException error) {
+            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_UNAVAILABLE,
+                error);
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
     }
 
     private <T> T read(String address,
         BiFunction<InputStream, Long, T> read,
         boolean registry) {
-        URI uri = parse(address);
-        String allowed = origin(uri);
-        if (allowed == null ||
-            uri.getRawPath().isEmpty() ||
-            "/".equals(uri.getRawPath()) ||
-            (!tokensByOrigin.containsKey(allowed) &&
-                (!registry || !REGISTRIES.contains(allowed)))) {
-            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
-        }
+        URI uri = destination(address, registry);
         HttpsURLConnection connection = null;
         long started = System.nanoTime();
+        long expires = Math.min(deadline(),
+            started + Duration.ofSeconds(policy.fileSeconds()).toNanos());
         try {
-            connection = (HttpsURLConnection) uri.toURL().openConnection(proxy);
-            connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(CONNECTION_TIMEOUT_MS);
-            connection.setReadTimeout(CONNECTION_TIMEOUT_MS);
+            connection = open(uri, expires);
             connection.setRequestProperty("Accept",
                 "application/gzip, application/octet-stream");
             connection.setRequestProperty("Accept-Encoding", "identity");
-            String token = tokensByOrigin.get(allowed);
-            if (token != null) {
-                connection.setRequestProperty("Authorization",
-                    "Bearer " + token);
-            }
+            connection.connect();
+            connection.setReadTimeout(timeout(policy.readSeconds(), expires));
             int status = connection.getResponseCode();
             if (status == 401 || status == 403 || status == 407) {
                 throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_AUTH);
@@ -184,7 +340,7 @@ public class BuildDependencyMirrorClient {
                 throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_UNAVAILABLE);
             }
             try (InputStream response = new MirrorInput(connection.getInputStream(),
-                    started,
+                    expires,
                     size)) {
                 return read.apply(response, size);
             }
@@ -198,14 +354,20 @@ public class BuildDependencyMirrorClient {
         }
     }
 
+    private static int timeout(int seconds, long expires) {
+        long remaining = (expires - System.nanoTime()) / 1_000_000;
+        if (remaining < 1) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_LOCK_TIMEOUT);
+        return (int) Math.min(seconds * 1000L, remaining);
+    }
+
     private static final class MirrorInput extends FilterInputStream {
 
-        private final long started;
+        private final long expires;
         private long remaining;
 
-        private MirrorInput(InputStream input, long started, long size) {
+        private MirrorInput(InputStream input, long expires, long size) {
             super(input);
-            this.started = started;
+            this.expires = expires;
             this.remaining = size;
         }
 
@@ -234,9 +396,8 @@ public class BuildDependencyMirrorClient {
         }
 
         private void count(int read) {
-            if (System.nanoTime() - started > DEADLINE.toNanos() ||
-                read > remaining ||
-                (read == -1 && remaining != 0)) {
+            if (System.nanoTime() - expires >= 0) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_LOCK_TIMEOUT);
+            if (read > remaining || (read == -1 && remaining != 0)) {
                 throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_UNAVAILABLE);
             }
             if (read > 0) {

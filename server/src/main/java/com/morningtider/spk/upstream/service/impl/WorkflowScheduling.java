@@ -1,0 +1,564 @@
+package com.morningtider.spk.upstream.service.impl;
+
+import com.morningtider.spk.build.dto.BuildTaskDto;
+import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.common.vo.ListPage;
+import com.morningtider.spk.platform.dto.AutomationSettings;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
+import com.morningtider.spk.upstream.component.UpstreamWorkflowCalendar;
+import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
+import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
+import com.morningtider.spk.upstream.component.WorkflowRecovery;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScheduleCheck;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowEntryDto;
+import com.morningtider.spk.upstream.entity.UpstreamScheduleDo;
+import com.morningtider.spk.upstream.entity.UpstreamWorkflowDo;
+import com.morningtider.spk.upstream.entity.UpstreamWorkflowEntryDo;
+import com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo;
+import com.morningtider.spk.upstream.entity.UpstreamWorkflowScheduleDo;
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
+import com.morningtider.spk.upstream.exception.UpstreamTransientException;
+import com.morningtider.spk.upstream.mapper.UpstreamScheduleMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowEntryMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleCheckMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleCheckMapper.Pending;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleCheckMapper.RetrySource;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleMapper;
+import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import com.morningtider.spk.upstream.service.impl.WorkflowQueueing.EnqueuedRun;
+import com.morningtider.spk.upstream.service.impl.WorkflowSnapshots.SourceSnapshot;
+import jakarta.annotation.Resource;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * 入口调度、检查去重与补试。事务边界由编排服务统一管理。
+ */
+@Slf4j
+@Component
+class WorkflowScheduling {
+
+    @Resource
+    private UpstreamWorkflowMapper workflows;
+
+    @Resource
+    private PlatformSettingsService settingsService;
+
+    @Resource
+    private UpstreamWorkflowEntryMapper entries;
+
+    @Resource
+    private UpstreamWorkflowScheduleMapper calendars;
+
+    @Resource
+    private UpstreamScheduleMapper intervals;
+
+    @Resource
+    private UpstreamWorkflowRunMapper runs;
+
+    @Resource
+    private UpstreamWorkflowScheduleCheckMapper scheduleChecks;
+
+    @Resource
+    private UpstreamProjectService projects;
+
+    @Resource
+    private BuildTaskService builds;
+
+    @Resource
+    private TransactionTemplate transactions;
+
+    @Resource
+    private WorkflowDefinitions flowDefinitions;
+
+    @Resource
+    private WorkflowControls flowControls;
+
+    @Resource
+    private WorkflowQueueing flowQueueing;
+
+    @Resource
+    private WorkflowStateStore flowStateStore;
+
+    @Resource
+    private WorkflowSnapshots flowSnapshots;
+
+    boolean enqueueScheduled(String projectId, UpstreamCheckDto check) {
+        UpstreamWorkflowDo workflow = workflows.selectById(projectId);
+        if (workflow == null) {
+            return false;
+        }
+        if (workflow.isScheduled() && check.candidate().commitSha() != null) {
+            String scheduledId = UpstreamCandidateDto.WORKSPACE.equals(check.candidate().source())
+                ? flowSnapshots.runId(projectId,
+                      "schedule:" + check.checkedAt())
+                : null;
+            flowQueueing.enqueue(workflow, check, scheduledId, null, "CRON");
+        }
+        return true;
+    }
+
+    boolean checkPlatformSchedule(String projectId, long scheduledAt) {
+        UpstreamWorkflowDo workflow = workflows.selectById(projectId);
+        if (workflow == null || !workflow.isScheduled()) return false;
+        String id = scheduleCheckId(projectId, null, scheduledAt);
+        checkSchedule(transactions.execute(status ->
+                claimCheck(id, projectId, null, scheduledAt)));
+        return true;
+    }
+
+    void dispatchWorkspaceSchedules(long now) {
+        for (String projectId : workflows.dueWorkspaceSchedules(now)) {
+            if (workflows.claimWorkspaceSchedule(projectId, now) == 1) {
+                String id = scheduleCheckId(projectId, null, now);
+                if (beginScheduleCheck(id, projectId, null, now)) {
+                    finishScheduleCheck(id,
+                        projectId,
+                        null,
+                        now,
+                        flowQueueing.workspaceCheck(now),
+                        null);
+                }
+            }
+        }
+    }
+
+    void dispatchCalendarSchedules(long now) {
+        dispatchEntries(now);
+        for (UpstreamWorkflowScheduleDo schedule : calendars.due(now)) {
+            String projectId = schedule.getProjectId();
+            long scheduledAt = schedule.getNextCheckAt();
+            String id = scheduleCheckId(projectId, null, scheduledAt);
+            try {
+                long next = UpstreamWorkflowCalendar.next(flowDefinitions.calendarRule(schedule),
+                    now);
+                checkSchedule(transactions.execute(status ->
+                        calendars.advance(schedule, next) == 1
+                            ? claimCheck(id, projectId, null, scheduledAt)
+                            : null));
+            } catch (RuntimeException failure) {
+                log.warn("项目 {} 日历调度失败（{}）",
+                    projectId,
+                    failure.getClass().getSimpleName());
+            }
+        }
+        for (Pending pending : scheduleChecks.due(now)) {
+            try {
+                retrySchedule(pending.projectId(), pending.checkId(), pending);
+            } catch (RuntimeException failure) {
+                log.warn("项目 {} 自动补查失败（{}）",
+                    pending.projectId(),
+                    failure.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private void dispatchEntries(long now) {
+        for (UpstreamWorkflowEntryDo row : entries.due(now)) {
+            String projectId = row.getProjectId();
+            try {
+                UpstreamWorkflowEntryDto entry = flowDefinitions.entryView(row);
+                long next = UpstreamWorkflowCalendar.next(entry.calendar(),
+                    now);
+                long scheduledAt = row.getNextAt();
+                String id = scheduleCheckId(projectId, entry, scheduledAt);
+                checkSchedule(transactions.execute(status ->
+                        entries.advance(row, next, now) == 1
+                            ? claimCheck(id, projectId, entry, scheduledAt)
+                            : null));
+            } catch (RuntimeException failure) {
+                log.warn("项目 {} 触发节点 {} 调度失败（{}）",
+                    projectId,
+                    row.getId(),
+                    failure.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private String scheduleCheckId(String projectId,
+        UpstreamWorkflowEntryDto entry,
+        long scheduledAt) {
+        return flowSnapshots.runId(projectId,
+            "schedule-check:" +
+                (entry == null ? "" : entry.id()) +
+                ":" +
+                scheduledAt);
+    }
+
+    private boolean beginScheduleCheck(String id,
+        String projectId,
+        UpstreamWorkflowEntryDto entry,
+        long scheduledAt) {
+        boolean started =
+            scheduleChecks.begin(id,
+                projectId,
+                entry == null ? "" : entry.id(),
+                entry == null ? null : entry.name(),
+                scheduledAt,
+                System.currentTimeMillis()) == 1;
+        if (started) {
+            scheduleChecks.supersede(projectId,
+                entry == null ? "" : entry.id(),
+                scheduledAt);
+        }
+        return started;
+    }
+
+    /** 在领取事务中固定检查输入，网络请求完成后只允许相同的配置入队。 */
+    private record CheckPlan(String id,
+        String projectId,
+        UpstreamWorkflowEntryDto entry,
+        long scheduledAt,
+        boolean workspace,
+        String revision,
+        int attempt) {}
+
+    private CheckPlan claimCheck(String id,
+        String projectId,
+        UpstreamWorkflowEntryDto entry,
+        long scheduledAt) {
+        if (!beginScheduleCheck(id, projectId, entry, scheduledAt)) return null;
+        return prepareCheck(id,
+            projectId,
+            entry == null ? "" : entry.id(),
+            scheduledAt,
+            null);
+    }
+
+    private CheckPlan prepareCheck(String id,
+        String projectId,
+        String entryId,
+        long scheduledAt,
+        Pending pending) {
+        UpstreamWorkflowDo workflow = workflows.selectById(projectId);
+        UpstreamWorkflowEntryDo row = entryId.isEmpty()
+            ? null
+            : entries.read(projectId, entryId);
+        UpstreamWorkflowEntryDto entry =
+            row == null ? null : flowDefinitions.entryView(row);
+        if (workflow == null ||
+            (entryId.isEmpty()
+                ? !workflow.isScheduled()
+                : entry == null ||
+                  !entry.enabled() ||
+                  entry.mode() != UpstreamWorkflowEntryDto.Mode.CRON)) {
+            scheduleChecks.finish(id,
+                "SKIPPED",
+                "触发入口已停用或移除。",
+                null,
+                null);
+            return null;
+        }
+        UpstreamProjectDto project = flowSnapshots.project(projectId);
+        String revision = scheduleRevision(workflow, project, row);
+        if (pending != null &&
+            (pending.attempt() >
+                settingsService.automation().scheduleRetries() ||
+                !pending.revision().equals(revision))) {
+            scheduleChecks.finish(id,
+                "SKIPPED",
+                "补查策略或流水线配置已变更，等待下一次定时检查。",
+                null,
+                null);
+            return null;
+        }
+        return new CheckPlan(id,
+            projectId,
+            entry,
+            scheduledAt,
+            UpstreamCandidateDto.WORKSPACE.equals(project.source()),
+            revision,
+            pending == null ? 0 : pending.attempt());
+    }
+
+    private String scheduleRevision(UpstreamWorkflowDo workflow,
+        UpstreamProjectDto project,
+        UpstreamWorkflowEntryDo rule) {
+        String projectId = project.id();
+        UpstreamWorkflowScheduleDo calendar =
+            rule == null ? calendars.selectById(projectId) : null;
+        String period = calendar == null ? "" : calendar.getRuleJson();
+        if (rule == null && calendar == null) {
+            UpstreamScheduleDo interval = intervals.selectById(projectId);
+            if (interval != null) period = Integer.toString(interval.getIntervalMinutes());
+        }
+        return flowSnapshots.runId(projectId,
+            flowSnapshots.write(List.of(workflow.getRevision(),
+                    project,
+                    period,
+                    rule == null ? "" : rule.getRuleJson())));
+    }
+
+    private void checkSchedule(CheckPlan plan) {
+        if (plan == null) return;
+        boolean checking = true;
+        try {
+            UpstreamCheckDto check = plan.workspace()
+                ? flowQueueing.workspaceCheck(plan.scheduledAt())
+                : projects.check(plan.projectId());
+            checking = false;
+            transactions.executeWithoutResult(status -> {
+                if (scheduleChecks.checking(plan.id())) {
+                    finishScheduleCheck(plan.id(),
+                        plan.projectId(),
+                        plan.entry(),
+                        plan.scheduledAt(),
+                        check,
+                        plan.revision());
+                }
+            });
+        } catch (RuntimeException failure) {
+            recordFailure(plan.id(),
+                plan.revision(),
+                checking,
+                plan.scheduledAt(),
+                plan.attempt(),
+                failure);
+            throw failure;
+        }
+    }
+
+    private void recordFailure(String id,
+        String revision,
+        boolean checking,
+        long scheduledAt,
+        int attempt,
+        RuntimeException failure) {
+        String reason =
+            failure instanceof ServiceException expected
+                ? expected.getMessage()
+                : "请查看平台日志。";
+        String detail =
+            (checking ? "版本检查失败 · " : "提交运行失败 · ") + reason;
+        if (!checking ||
+            revision == null ||
+            !(failure instanceof UpstreamTransientException temporary)) {
+            scheduleChecks.finish(id, "FAILED", detail, null, null);
+            return;
+        }
+        AutomationSettings policy = settingsService.automation();
+        if (attempt >= policy.scheduleRetries()) {
+            scheduleChecks.finish(id,
+                "FAILED",
+                detail +
+                    (attempt == 0
+                        ? "（自动补查已关闭）"
+                        : "（已达到补查上限）"),
+                null,
+                null);
+            return;
+        }
+        long delay =
+            Math.max(60,
+                Duration.ofMinutes(policy.retryMinutes()).toSeconds()) << attempt;
+        long due = Math.max(Math.max(System.currentTimeMillis(), scheduledAt) + delay * 1000,
+            temporary.getRetryAfter() == null
+                ? 0
+                : temporary.getRetryAfter().toEpochMilli());
+        transactions.executeWithoutResult(status -> {
+            if (scheduleChecks.finish(id, "FAILED", detail, null, null) == 1) {
+                scheduleChecks.defer(id, due, attempt + 1, revision);
+            }
+        });
+    }
+
+    private void finishScheduleCheck(String id,
+        String projectId,
+        UpstreamWorkflowEntryDto entry,
+        long scheduledAt,
+        UpstreamCheckDto check,
+        String revision) {
+        UpstreamWorkflowDo workflow = workflows.selectById(projectId);
+        String ref = check.candidate().ref();
+        if (workflow == null || (entry == null && !workflow.isScheduled())) {
+            scheduleChecks.finish(id,
+                "SKIPPED",
+                "触发检查期间流水线已停用。",
+                ref,
+                null);
+            return;
+        }
+        UpstreamWorkflowEntryDo current =
+            entry == null ? null : entries.read(projectId, entry.id());
+        if (entry != null && current == null) {
+            scheduleChecks.finish(id,
+                "SKIPPED",
+                "触发检查期间该入口已移除。",
+                ref,
+                null);
+            return;
+        }
+        if (revision != null &&
+            !revision.equals(scheduleRevision(workflow,
+                    flowSnapshots.project(projectId),
+                    current))) {
+            scheduleChecks.finish(id,
+                "SKIPPED",
+                "检查期间项目、流水线或触发配置已变更，等待下一次定时检查。",
+                ref,
+                null);
+            return;
+        }
+        if (check.candidate().commitSha() == null) {
+            scheduleChecks.finish(id,
+                "SKIPPED",
+                "没有找到可构建的上游版本。",
+                ref,
+                null);
+            return;
+        }
+        String execution =
+            entry != null
+                ? entry.newVersionOnly() &&
+                  !UpstreamCandidateDto.WORKSPACE.equals(check.candidate().source())
+                    ? null
+                    : flowSnapshots.runId(projectId,
+                          "cron:" + entry.id() + ":" + scheduledAt)
+                : UpstreamCandidateDto.WORKSPACE.equals(check.candidate().source())
+                  ? flowSnapshots.runId(projectId, "schedule:" + scheduledAt)
+                  : null;
+        EnqueuedRun queued = flowQueueing.enqueueRun(workflow,
+            check,
+            execution,
+            entry,
+            "CRON");
+        boolean started = queued.created();
+        String detail = started ? "已加入运行队列。" : "该版本已存在运行记录。";
+        if (!started &&
+            execution == null &&
+            "FAILED".equals(queued.run().getState())) {
+            String reason = retryFailedSchedule(queued.run(), check);
+            started = reason == null;
+            detail = started ? "已从失败节点补试，沿用固定输入。" : reason;
+        }
+        scheduleChecks.finish(id,
+            started ? "STARTED" : "SKIPPED",
+            detail,
+            ref,
+            queued.run().getId());
+    }
+
+    private String retryFailedSchedule(UpstreamWorkflowRunDo run,
+        UpstreamCheckDto check) {
+        SourceSnapshot source = flowSnapshots.source(run);
+        if (source.entry() == null ||
+            !"CRON".equals(source.entry().trigger()) ||
+            !Objects.equals(source.repository(), check.repository()) ||
+            !Objects.equals(source.credentialId(), check.credentialId()) ||
+            runs.cancellation(run.getId()) != null) {
+            return "触发方式、来源或取消状态不允许自动补试。";
+        }
+        List<Binding> graph = UpstreamWorkflowGraph.resolve(flowSnapshots.readSteps(run.getStepsJson()));
+        Map<String, Slot> nodes = flowStateStore.nodes(run, graph);
+        List<Binding> failed = graph
+            .stream()
+            .filter(b -> "FAILED".equals(nodes.get(b.step().id()).state()))
+            .toList();
+        if (failed.size() != 1) return "多个节点失败或缺少失败快照，请检查运行记录。";
+        Step step = failed.getFirst().step();
+        Slot previous = nodes.get(step.id());
+        if (previous.buildId() == null ||
+            !Set.of(Kind.BUILD_SPK,
+                Kind.BUILD_APPLICATION,
+                Kind.SCRIPT,
+                Kind.PACKAGE_SPK).contains(step.kind()) ||
+            graph
+                .stream()
+                .anyMatch(b ->
+                        b.ancestors().contains(step.id()) &&
+                        nodes.get(b.step().id()).attempts() > 0)) {
+            return "上次失败不适合自动补试，请查看失败节点。";
+        }
+        BuildTaskDto task = builds.progress(previous.buildId()).task();
+        boolean expiredInQueue =
+            "TIMED_OUT".equals(task.state()) &&
+            builds.expiredInQueue(task.id());
+        String reason = WorkflowRecovery.skipReason(task,
+            expiredInQueue,
+            previous.attempts(),
+            previous.completedAt(),
+            System.currentTimeMillis(),
+            settingsService.automation());
+        if (reason != null) return reason;
+        flowControls.retry(run.getProjectId(), run.getId(), step.id());
+        return null;
+    }
+
+    ListPage<ScheduleCheck> scheduleHistory(String projectId,
+        String entry,
+        String keyword,
+        String outcome,
+        int page,
+        int pageSize) {
+        long cutoff = scheduleCutoff();
+        return ListPage.read(page,
+            pageSize,
+            scheduleChecks.count(projectId, entry, keyword, outcome, cutoff),
+            (offset, limit) ->
+                scheduleChecks.page(projectId,
+                    entry,
+                    keyword,
+                    outcome,
+                    cutoff,
+                    offset,
+                    limit));
+    }
+
+    private long scheduleCutoff() {
+        return System.currentTimeMillis() - Duration.ofMinutes(10).toMillis();
+    }
+
+    void retrySchedule(String projectId, String checkId) {
+        retrySchedule(projectId, checkId, null);
+    }
+
+    private void retrySchedule(String projectId,
+        String checkId,
+        Pending pending) {
+        checkSchedule(transactions.execute(status -> {
+                RetrySource source = scheduleChecks.retrySource(projectId,
+                    checkId,
+                    scheduleCutoff());
+                if (source == null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SCHEDULE_RETRY_CONFLICT);
+                int removed = scheduleChecks.removePending(checkId);
+                if (pending != null && removed == 0) return null;
+                // 被人工补查接替的超时查询不能继续告警，也不能在迟到时再次入队。
+                scheduleChecks.finish(checkId,
+                    "FAILED",
+                    "检查中断，未记录结果。",
+                    null,
+                    null);
+                String id = UUID.randomUUID().toString();
+                scheduleChecks.begin(id,
+                    projectId,
+                    source.entryId(),
+                    source.entryName(),
+                    source.scheduledAt(),
+                    System.currentTimeMillis());
+                if (scheduleChecks.attachRetry(id, checkId) != 1) {
+                    throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SCHEDULE_RETRY_CONFLICT);
+                }
+                return prepareCheck(id,
+                    projectId,
+                    source.entryId(),
+                    source.scheduledAt(),
+                    pending);
+            }));
+    }
+}

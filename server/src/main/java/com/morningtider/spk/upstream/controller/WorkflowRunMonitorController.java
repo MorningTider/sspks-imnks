@@ -4,6 +4,7 @@ import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.MonitoredRun;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScheduleCheck;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper.MonitorFilter;
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import jakarta.annotation.Resource;
@@ -19,6 +20,21 @@ public class WorkflowRunMonitorController {
 
     @Resource
     private UpstreamWorkflowService workflow;
+
+    /** 跨项目查询真实的上游检查，包括尚未生成运行的失败与补查。 */
+    @GetMapping("/checks")
+    public Result<ListPage<ScheduleCheck>> checks(@RequestParam(defaultValue = "") String projectId,
+        @RequestParam(defaultValue = "") String keyword,
+        @RequestParam(defaultValue = "") String outcome,
+        @RequestParam(defaultValue = "1") int page,
+        @RequestParam(defaultValue = "20") int pageSize) {
+        return ResultUtils.success(workflow.scheduleHistory(projectId,
+                null,
+                keyword,
+                outcome,
+                page,
+                pageSize));
+    }
 
     /** 按状态、项目、入口类型及入队时间范围查询运行记录。 */
     @GetMapping

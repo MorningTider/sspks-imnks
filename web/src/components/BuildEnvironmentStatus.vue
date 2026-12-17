@@ -1,12 +1,41 @@
 <script setup lang="ts">
+import { request } from "../api/request";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { onMounted, onUnmounted, ref } from "vue";
 import {
+    listWorkers,
+    type WorkerStatus,
     getBuildEnvironment,
     type BuildEnvironment,
     type BuildEnvironmentState,
 } from "../api/buildEnvironment";
 
+interface Warning {
+    kind: string;
+    project: string;
+    count: number;
+}
+const warnings = ref<Warning[]>([]);
+function warningText(item: Warning) {
+    const messages: Record<string, string> = {
+        QUEUE: item.count + " 个构建排队时间过长，请核对节点能力和资源",
+        UPSTREAM_FAILED:
+            item.count +
+            " 个入口的最近一次调度检查失败，请在「上游检查」查看原因",
+        UPSTREAM_RETRY:
+            item.count + " 个入口等待自动补查，请在「上游检查」查看下次时间",
+        SCHEDULE: item.count + " 项定时检查延迟，请查看调度记录",
+        TIMEOUT: "最近一次构建超时，请查看阶段日志",
+        DELIVERY: item.count + " 条通知投递失败，可在运行详情重投",
+        FAILURES: "最近 " + item.count + " 次构建连续失败",
+        CACHE_LOW: "存储卷可用空间不足 " + item.count + " GiB",
+        CACHE_UNAVAILABLE: "无法读取存储目录",
+    };
+    return messages[item.kind] ?? item.kind;
+}
+
+const workers = ref<WorkerStatus[]>([]);
+const now = ref(Date.now());
 const environment = ref<BuildEnvironment>();
 const failed = ref(false);
 let pending = false;
@@ -36,6 +65,12 @@ async function refresh() {
     pending = true;
     try {
         environment.value = (await getBuildEnvironment()) ?? undefined;
+        workers.value = (await listWorkers()) ?? [];
+        warnings.value =
+            (await request<Warning[]>(
+                "/api/admin/platform/settings/warnings",
+            )) ?? [];
+        now.value = Date.now();
         failed.value = false;
     } catch {
         failed.value = true;
@@ -91,9 +126,67 @@ onUnmounted(() => window.clearInterval(timer));
         </template>
         <span v-else class="muted">平台启动后尚未收到预检报告</span>
     </p>
+    <div
+        v-for="worker in workers"
+        :key="worker.name"
+        class="environment-status"
+    >
+        <strong>{{ worker.name }}</strong>
+        <span>{{
+            worker.name !== "local" && now - worker.lastSeen > 90000
+                ? "超过 90 秒未上报"
+                : worker.activity
+        }}</span>
+        <span v-if="worker.taskId">任务 {{ worker.taskId.slice(0, 8) }}</span>
+        <span
+            >流水线 v{{ worker.schema }} · 执行协议 v{{
+                worker.executionVersion
+            }}</span
+        >
+        <span v-if="worker.executionVersion"
+            >上限 {{ worker.buildSeconds }} 秒 · BuildKit 客户端
+            {{ worker.clientGiB }} GiB / 后端 {{ worker.builderGiB }} GiB</span
+        >
+        <span v-if="worker.snapshotter"
+            >BuildKit · {{ worker.snapshotter }} ·
+            {{ worker.controlledNetwork ? "受控网络" : "断网" }}</span
+        >
+        <span v-if="worker.check?.state"
+            >{{ states[worker.check.state] }}
+            <template v-if="worker.check.freeBytes != null">
+                · 可用磁盘 {{ formatSpace(worker.check.freeBytes) }}</template
+            >
+            <template v-if="worker.check.availableMemoryBytes != null">
+                · 可用内存
+                {{ formatSpace(worker.check.availableMemoryBytes) }}</template
+            >
+            <template v-if="worker.checkedAt">
+                · 预检时间 <PlatformDateTime :value="worker.checkedAt"
+            /></template>
+        </span>
+        <span>最后通信 <PlatformDateTime :value="worker.lastSeen" /></span>
+    </div>
+    <ul
+        v-if="warnings.length && !failed"
+        class="notices"
+        aria-label="运行告警"
+        aria-live="polite"
+    >
+        <li v-for="(warning, index) in warnings" :key="index">
+            <strong>{{ warning.project }}</strong> · {{ warningText(warning) }}
+        </li>
+    </ul>
 </template>
 
 <style scoped>
+.notices {
+    background: #fff6e6;
+    border-radius: 8px;
+    color: #774511;
+    padding: 12px 16px 12px 32px;
+    line-height: 1.8;
+    overflow-wrap: anywhere;
+}
 .environment-status {
     display: flex;
     flex-wrap: wrap;

@@ -33,7 +33,9 @@ public interface UpstreamWorkflowService {
     UpstreamWorkflowDto configuration(String projectId);
 
     /** 校验节点参数并保存新修订。 */
-    UpstreamWorkflowDto save(String projectId, UpstreamWorkflowDto workflow);
+    UpstreamWorkflowDto save(String projectId,
+        UpstreamWorkflowDto workflow,
+        String actor);
 
     /** 使用与保存一致的规则预检草稿，省略调度并且不写入数据库。 */
     UpstreamWorkflowDto previewDraft(String projectId,

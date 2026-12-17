@@ -14,6 +14,7 @@ const busy = ref(false);
 const error = ref("");
 const categories: Record<string, string> = {
     EXTERNAL: "第三方套件源",
+    OPERATIONS: "运行告警",
     PACKAGE: "套件发布",
     UPSTREAM: "上游项目",
 };

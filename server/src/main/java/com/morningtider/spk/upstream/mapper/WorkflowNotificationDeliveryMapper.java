@@ -18,7 +18,7 @@ public interface WorkflowNotificationDeliveryMapper {
         @Param("json") String json);
 
     /** 在写入执行状态的事务中注册投递。 */
-    void enqueue(WorkflowNotificationDeliveryDo delivery);
+    int enqueue(WorkflowNotificationDeliveryDo delivery);
 
     /** 读取一次运行的各渠道投递状态。 */
     List<WorkflowNotificationDeliveryDo> history(@Param("run") String run);

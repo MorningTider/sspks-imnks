@@ -1,0 +1,974 @@
+package com.morningtider.spk.upstream.service.impl;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.TextNode;
+import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.auth.entity.AdminAccountDo;
+import com.morningtider.spk.auth.mapper.AdminAccountMapper;
+import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildPipelineDto;
+import com.morningtider.spk.build.dto.BuildPipelineStageDto;
+import com.morningtider.spk.build.dto.BuildScriptValuesDto.ValueType;
+import com.morningtider.spk.build.service.BuildPipelineService;
+import com.morningtider.spk.build.service.BuildScriptSyntaxService;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
+import com.morningtider.spk.upstream.component.UpstreamWorkflowApproval;
+import com.morningtider.spk.upstream.component.UpstreamWorkflowCalendar;
+import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
+import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
+import com.morningtider.spk.upstream.component.UpstreamWorkflowHttp;
+import com.morningtider.spk.upstream.component.WorkflowPackageVersions;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto.Frequency;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Approval;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Checks;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.FlowCall;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Settings;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ValueBinding;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ValueInput;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Variant;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowEntryDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowEntryDto.Mode;
+import com.morningtider.spk.upstream.entity.UpstreamWorkflowDo;
+import com.morningtider.spk.upstream.entity.UpstreamWorkflowEntryDo;
+import com.morningtider.spk.upstream.entity.UpstreamWorkflowScheduleDo;
+import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowEntryMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleMapper;
+import com.morningtider.spk.upstream.service.UpstreamResourceService;
+import com.morningtider.spk.upstream.service.UpstreamScheduleService;
+import com.morningtider.spk.upstream.service.WorkflowNotificationService;
+import jakarta.annotation.Resource;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+import org.springframework.stereotype.Component;
+
+/**
+ * 编排定义、引用冻结与图校验。事务边界由编排服务统一管理。
+ */
+@Component
+class WorkflowDefinitions {
+
+    private static final int MAX_ITERATIONS = 256;
+
+    private static final int MAX_PARALLEL = 16;
+
+    private static final int MAX_CHILD_RUNS = 512;
+
+    @Resource
+    private UpstreamWorkflowMapper workflows;
+
+    @Resource
+    private UpstreamWorkflowHttp http;
+
+    @Resource
+    private PlatformSettingsService settingsService;
+
+    @Resource
+    private UpstreamWorkflowApproval approvalRules;
+
+    @Resource
+    private WorkflowNotificationService notifications;
+
+    @Resource
+    private AdminAccountMapper accounts;
+
+    @Resource
+    private UpstreamWorkflowEntryMapper entries;
+
+    @Resource
+    private UpstreamWorkflowScheduleMapper calendars;
+
+    @Resource
+    private UpstreamScheduleService schedules;
+
+    @Resource
+    private BuildScriptSyntaxService syntax;
+
+    @Resource
+    private WorkflowPackageVersions packageVersions;
+
+    @Resource
+    private BuildPipelineService pipelines;
+
+    @Resource
+    private PackageStore packages;
+
+    @Resource
+    private UpstreamResourceService reusableResources;
+
+    @Resource
+    private WorkflowSnapshots flowSnapshots;
+
+    UpstreamWorkflowDto configuration(String projectId) {
+        UpstreamProjectDto project = flowSnapshots.project(projectId);
+        int interval = schedules.schedule(projectId).intervalMinutes();
+        UpstreamWorkflowDo workflow = workflows.selectById(projectId);
+        if (workflow != null) {
+            return new UpstreamWorkflowDto(workflow.isScheduled(),
+                workflow.getRevision(),
+                flowSnapshots.readSteps(workflow.getStepsJson()),
+                interval,
+                calendarView(calendars.selectById(projectId)),
+                entries.list(projectId).stream().map(this::entryView).toList());
+        }
+        if (UpstreamCandidateDto.WORKSPACE.equals(project.source())) {
+            return new UpstreamWorkflowDto(false, null, List.of(), interval);
+        }
+        boolean releaseAsset =
+            "RELEASE".equals(project.source()) &&
+            project.releaseAssetSuffix() != null &&
+            project
+                .releaseAssetSuffix()
+                .toLowerCase(Locale.ROOT)
+                .endsWith(".spk");
+        List<Step> steps = new ArrayList<>(UpstreamWorkflowGraph.withDependencies(releaseAsset
+                    ? List.of(new Step(Kind.RESOURCE, "PROJECT_RELEASE"),
+                          new Step(Kind.VERIFY_SPK,
+                              settingsService.acceptanceFirmware()),
+                          new Step(Kind.APPROVAL, ""),
+                          new Step(Kind.PUBLISH, ""))
+                    : List.of(new Step(Kind.RESOURCE, "GIT"),
+                          new Step(Kind.BUILD_APPLICATION, ""),
+                          new Step(Kind.PACKAGE_SPK,
+                              "",
+                              taggedSource(project.source())),
+                          new Step(Kind.VERIFY_SPK,
+                              settingsService.acceptanceFirmware()),
+                          new Step(Kind.APPROVAL, ""),
+                          new Step(Kind.PUBLISH, ""))));
+        if (releaseAsset) {
+            Step resource = steps.getFirst();
+            steps.set(0,
+                new Step(resource.kind(),
+                    resource.value(),
+                    null,
+                    resource.id(),
+                    null,
+                    resource.after(),
+                    null,
+                    null,
+                    null,
+                    null,
+                    Map.of(),
+                    null,
+                    new UpstreamWorkflowDto.ScriptValues(List.of(new ValueInput("suffix",
+                                ValueType.STRING,
+                                TextNode.valueOf(project.releaseAssetSuffix()),
+                                null)),
+                        List.of()),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null));
+        } else {
+            Step pack = steps.get(2);
+            steps.set(2,
+                new Step(pack.kind(),
+                    pack.value(),
+                    pack.versionFromTag(),
+                    pack.id(),
+                    pack.name(),
+                    pack.after(),
+                    null,
+                    null,
+                    null,
+                    null,
+                    Map.of(),
+                    null,
+                    new UpstreamWorkflowDto.ScriptValues(List.of(new ValueInput("application",
+                                ValueType.ARCHIVE,
+                                null,
+                                new ValueBinding(steps.get(1).id(), "archive"))),
+                        List.of()),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null));
+        }
+        return new UpstreamWorkflowDto(false, null, steps, interval);
+    }
+
+    void deleteConfiguration(String projectId) {
+        flowSnapshots.project(projectId);
+        if (workflows.deleteIdleConfiguration(projectId) == 0) {
+            if (workflows.selectById(projectId) != null) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CONFIGURATION_IN_USE);
+            }
+            return;
+        }
+        schedules.setInterval(projectId, 0);
+    }
+
+    UpstreamWorkflowDto save(String projectId,
+        UpstreamWorkflowDto draft,
+        String actor) {
+        UpstreamWorkflowDo existing = workflows.selectById(projectId);
+        List<Step> steps = prepareDraft(flowSnapshots.project(projectId),
+            draft,
+            existing);
+        if (draft.scheduled() && steps.stream().anyMatch(this::localApplication)) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_LOCAL_APPLICATION_INPUT);
+        }
+        int interval =
+            draft.calendar() != null &&
+            draft.calendar().frequency() == Frequency.PLATFORM
+                ? schedules.setInterval(projectId, 0)
+                : draft.intervalMinutes() == null
+                  ? schedules.schedule(projectId).intervalMinutes()
+                  : schedules.setInterval(projectId, draft.intervalMinutes());
+        boolean enabling =
+            draft.scheduled() && (existing == null || !existing.isScheduled());
+        if (existing != null) {
+            workflows.recordCreator(projectId, actor);
+            List<Step> previous = flowSnapshots.readSteps(existing.getStepsJson());
+            if (previous
+                    .stream()
+                    .map(Step::withoutPosition)
+                    .toList()
+                    .equals(steps.stream().map(Step::withoutPosition).toList())) {
+                if (existing.isScheduled() != draft.scheduled() ||
+                    !previous.equals(steps)) {
+                    existing.setScheduled(draft.scheduled());
+                    existing.setStepsJson(flowSnapshots.write(steps));
+                    workflows.updateById(existing);
+                }
+                return new UpstreamWorkflowDto(existing.isScheduled(),
+                    existing.getRevision(),
+                    steps,
+                    interval,
+                    saveCalendar(projectId, draft.calendar(), enabling),
+                    saveEntries(projectId, draft.entries(), steps));
+            }
+        }
+        UpstreamWorkflowDo workflow = new UpstreamWorkflowDo();
+        workflow.setProjectId(projectId);
+        workflow.setScheduled(draft.scheduled());
+        workflow.setRevision(UUID.randomUUID().toString());
+        workflow.setStepsJson(flowSnapshots.write(steps));
+        if (existing == null) {
+            workflows.insert(workflow);
+            workflows.recordCreator(projectId, actor);
+        } else {
+            workflows.updateById(workflow);
+        }
+        return new UpstreamWorkflowDto(workflow.isScheduled(),
+            workflow.getRevision(),
+            steps,
+            interval,
+            saveCalendar(projectId, draft.calendar(), enabling),
+            saveEntries(projectId, draft.entries(), steps));
+    }
+
+    private List<UpstreamWorkflowEntryDto> saveEntries(String projectId,
+        List<UpstreamWorkflowEntryDto> drafts,
+        List<Step> steps) {
+        List<UpstreamWorkflowEntryDo> previous = entries.list(projectId);
+        Set<String> rootIds = new HashSet<>();
+        for (Step step : steps) {
+            if (step.after().isEmpty()) rootIds.add(step.id());
+        }
+        if (drafts == null) {
+            List<UpstreamWorkflowEntryDto> current = previous
+                .stream()
+                .map(this::entryView)
+                .toList();
+            if (current
+                    .stream()
+                    .anyMatch(entry -> !rootIds.containsAll(entry.roots()))) throw invalidEntry();
+            return current;
+        }
+        if (drafts.size() > 24) throw invalidEntry();
+        Map<String, UpstreamWorkflowEntryDo> stored = new LinkedHashMap<>();
+        for (UpstreamWorkflowEntryDo entry : previous)
+            stored.put(entry.getId(), entry);
+        Set<String> seen = new HashSet<>();
+        for (UpstreamWorkflowEntryDto draft : drafts) {
+            if (draft == null ||
+                draft.id() == null ||
+                !draft.id().matches("[a-zA-Z0-9_-]{1,64}") ||
+                !seen.add(draft.id()) ||
+                draft.name() == null ||
+                draft.name().isBlank() ||
+                draft.name().length() > 80 ||
+                draft.name().chars().anyMatch(Character::isISOControl) ||
+                draft.mode() == null ||
+                draft.roots() == null ||
+                draft.roots().isEmpty() ||
+                !rootIds.containsAll(draft.roots()) ||
+                (draft.mode() == Mode.CRON && draft.calendar() == null)) {
+                throw invalidEntry();
+            }
+            UpstreamWorkflowCalendarDto calendar =
+                draft.mode() == Mode.CRON
+                    ? UpstreamWorkflowCalendar.compile(draft.calendar())
+                    : null;
+            UpstreamWorkflowEntryDto rule = new UpstreamWorkflowEntryDto(draft.id(),
+                draft.name().strip(),
+                draft.mode(),
+                draft.enabled(),
+                draft.roots().stream().distinct().sorted().toList(),
+                draft.newVersionOnly(),
+                calendar,
+                null,
+                null);
+            UpstreamWorkflowEntryDo old = stored.get(rule.id());
+            UpstreamWorkflowEntryDo row = new UpstreamWorkflowEntryDo();
+            row.setProjectId(projectId);
+            row.setId(rule.id());
+            row.setRuleJson(flowSnapshots.write(rule));
+            if (calendar != null && rule.enabled()) {
+                UpstreamWorkflowEntryDto oldRule =
+                    old == null ? null : entryView(old);
+                row.setNextAt(oldRule != null &&
+                        oldRule.nextAt() != null &&
+                        Objects.equals(oldRule.calendar(), calendar)
+                        ? oldRule.nextAt()
+                        : UpstreamWorkflowCalendar.next(calendar,
+                              System.currentTimeMillis()));
+            }
+            entries.save(row);
+        }
+        for (UpstreamWorkflowEntryDo row : previous) {
+            if (!seen.contains(row.getId())) entries.remove(projectId,
+                row.getId());
+        }
+        return entries.list(projectId).stream().map(this::entryView).toList();
+    }
+
+    UpstreamWorkflowEntryDto entryView(UpstreamWorkflowEntryDo row) {
+        UpstreamWorkflowEntryDto rule = flowSnapshots.read(row.getRuleJson(),
+            new TypeReference<UpstreamWorkflowEntryDto>() {});
+        return new UpstreamWorkflowEntryDto(rule.id(),
+            rule.name(),
+            rule.mode(),
+            rule.enabled(),
+            rule.roots(),
+            rule.newVersionOnly(),
+            rule.calendar(),
+            row.getNextAt(),
+            row.getLastCheckedAt());
+    }
+
+    UpstreamException invalidEntry() {
+        return new UpstreamException(UpstreamErrorCode.WORKFLOW_ENTRY_INVALID);
+    }
+
+    private FlowCall pinCall(String projectId, Step step, Step prior) {
+        FlowCall call = step.call();
+        if (!step.kind().invokesWorkflow() ||
+            call == null ||
+            projectId.equals(call.projectId())) {
+            if (!step.kind().invokesWorkflow() && call == null) return null;
+            throw invalidCall();
+        }
+        FlowCall previous = prior == null ? null : prior.call();
+        String revision;
+        List<Step> children;
+        if (call.projectId() == null) {
+            if (step.kind() == Kind.CALL ||
+                call.steps() == null ||
+                call.steps().isEmpty() ||
+                call
+                    .steps()
+                    .stream()
+                    .anyMatch(child ->
+                            child == null ||
+                            child.kind() == null ||
+                            !child.inlineBodySupported())) {
+                throw invalidCall();
+            }
+            UpstreamProjectDto owner = flowSnapshots.project(projectId);
+            children = prepareDraft(owner,
+                new UpstreamWorkflowDto(false, null, call.steps()),
+                null,
+                true);
+            Set<String> internalSources = children
+                .stream()
+                .flatMap(child -> child.after().stream())
+                .collect(Collectors.toSet());
+            if (children
+                    .stream()
+                    .filter(child -> child.after().isEmpty())
+                    .count() != 1 ||
+                children
+                    .stream()
+                    .filter(child -> !internalSources.contains(child.id()))
+                    .count() != 1) {
+                throw invalidCall();
+            }
+            revision = flowSnapshots.runId(projectId,
+                flowSnapshots.write(children));
+        } else if (previous != null &&
+            call.projectId().equals(previous.projectId()) &&
+            previous.revision().equals(call.revision())) {
+            revision = previous.revision();
+            children = previous.steps();
+        } else {
+            UpstreamWorkflowDo target = workflows.selectById(call.projectId());
+            if (target == null ||
+                !UpstreamCandidateDto.WORKSPACE.equals(flowSnapshots.project(call.projectId()).source()) ||
+                (call.revision() != null &&
+                    !target.getRevision().equals(call.revision()))) {
+                throw invalidCall();
+            }
+            revision = target.getRevision();
+            children = flowSnapshots.readSteps(target.getStepsJson());
+        }
+        if (nestedInvocationCount(children, projectId, 1) > MAX_CHILD_RUNS ||
+            (call.projectId() != null &&
+                children.stream().anyMatch(child -> !child.kind().generic()))) {
+            throw invalidCall();
+        }
+        int times =
+            step.kind() == Kind.REPEAT && call.times() != null
+                ? call.times()
+                : 1;
+        int concurrency =
+            step.kind() == Kind.FOR_EACH && call.concurrency() != null
+                ? call.concurrency()
+                : 1;
+        boolean stop = step.kind() == Kind.REPEAT && call.untilTrue();
+        if (times < 1 ||
+            times > MAX_ITERATIONS ||
+            concurrency < 1 ||
+            concurrency > MAX_PARALLEL ||
+            (step.kind() == Kind.FOR_EACH &&
+                call.input() == null &&
+                (call.argument() == null ||
+                    !call.argument().isArray() ||
+                    call.argument().size() > MAX_ITERATIONS)) ||
+            (call.argument() != null &&
+                flowSnapshots
+                    .write(call.argument())
+                    .getBytes(StandardCharsets.UTF_8)
+                    .length >
+                    64 * 1024)) {
+            throw invalidCall();
+        }
+        if (call.projectId() == null &&
+            children
+                .stream()
+                .anyMatch(child ->
+                    List.of(Kind.BUILD_APPLICATION,
+                        Kind.PACKAGE_SPK,
+                        Kind.VERIFY_SPK).contains(child.kind()))) {
+            List<Step> ends = children
+                .stream()
+                .filter(child ->
+                    children
+                        .stream()
+                        .noneMatch(next -> next.after().contains(child.id())))
+                .toList();
+            if (step.kind() != Kind.FOR_EACH ||
+                call.input() != null ||
+                ends.size() != 1 ||
+                ends.getFirst().kind() != Kind.VERIFY_SPK ||
+                ends.getFirst().targetArchitecture() != null) throw invalidCall();
+            Set<String> architectures = new LinkedHashSet<>();
+            for (JsonNode item : call.argument()) {
+                if (!item.isTextual() ||
+                    !validArchitecture(item.asText()) ||
+                    !architectures.add(item.asText())) throw invalidCall();
+            }
+            if (architectures.isEmpty() ||
+                children
+                    .stream()
+                    .filter(child ->
+                            child.kind() == Kind.BUILD_APPLICATION ||
+                            child.kind() == Kind.PACKAGE_SPK)
+                    .anyMatch(child ->
+                            !variantArchitectures(child).equals(architectures))) throw invalidCall();
+        }
+        ValueBinding output = call.output();
+        if ((stop && output == null) ||
+            (output != null &&
+                children
+                    .stream()
+                    .filter(child -> child.id().equals(output.stepId()))
+                    .flatMap(child ->
+                        UpstreamWorkflowGraph.outputPorts(child).stream())
+                    .noneMatch(port ->
+                            port.name().equals(output.output()) &&
+                            (!stop || port.type() == ValueType.BOOLEAN)))) {
+            throw invalidCall();
+        }
+        FlowCall pinned = new FlowCall(call.projectId(),
+            revision,
+            call.input(),
+            call.input() == null ? call.argument() : null,
+            output,
+            concurrency,
+            times,
+            stop,
+            children);
+        if (maximumChildren(step.kind(), pinned, projectId, 1) > MAX_CHILD_RUNS) throw invalidCall();
+        return pinned;
+    }
+
+    private long nestedInvocationCount(List<Step> steps,
+        String projectId,
+        int depth) {
+        return steps
+            .stream()
+            .filter(step -> step.call() != null)
+            .mapToLong(step ->
+                maximumChildren(step.kind(), step.call(), projectId, depth + 1))
+            .sum();
+    }
+
+    private long maximumChildren(Kind kind,
+        FlowCall call,
+        String projectId,
+        int depth) {
+        if (depth > 4 || projectId.equals(call.projectId())) throw invalidCall();
+        long iterations =
+            kind == Kind.FOR_EACH
+                ? call.input() == null
+                    ? call.argument().size()
+                    : call.projectId() == null
+                      ? MAX_ITERATIONS
+                      : 64
+                : call.times();
+        return (iterations *
+            (1 + nestedInvocationCount(call.steps(), projectId, depth)));
+    }
+
+    UpstreamException invalidCall() {
+        return new UpstreamException(UpstreamErrorCode.WORKFLOW_CALL_INVALID);
+    }
+
+    private UpstreamWorkflowCalendarDto saveCalendar(String id,
+        UpstreamWorkflowCalendarDto draft,
+        boolean enabling) {
+        if (draft != null && draft.frequency() == Frequency.PLATFORM) {
+            calendars.deleteById(id);
+            return null;
+        }
+        UpstreamWorkflowScheduleDo saved = calendars.selectById(id);
+        if (draft == null && saved == null) {
+            return null;
+        }
+        UpstreamWorkflowCalendarDto rule =
+            draft == null
+                ? calendarRule(saved)
+                : UpstreamWorkflowCalendar.compile(draft);
+        String json = flowSnapshots.write(rule);
+        if (saved == null) {
+            saved = new UpstreamWorkflowScheduleDo();
+            saved.setProjectId(id);
+            saved.setRuleJson(json);
+            saved.setNextCheckAt(UpstreamWorkflowCalendar.next(rule, System.currentTimeMillis()));
+            calendars.insert(saved);
+        } else if (enabling || !json.equals(saved.getRuleJson())) {
+            saved.setRuleJson(json);
+            saved.setNextCheckAt(UpstreamWorkflowCalendar.next(rule, System.currentTimeMillis()));
+            calendars.updateById(saved);
+        }
+        return calendarView(saved);
+    }
+
+    UpstreamWorkflowCalendarDto calendarRule(UpstreamWorkflowScheduleDo saved) {
+        return flowSnapshots.read(saved.getRuleJson(),
+            new TypeReference<UpstreamWorkflowCalendarDto>() {});
+    }
+
+    private UpstreamWorkflowCalendarDto calendarView(UpstreamWorkflowScheduleDo saved) {
+        if (saved == null) {
+            return null;
+        }
+        UpstreamWorkflowCalendarDto rule = calendarRule(saved);
+        return new UpstreamWorkflowCalendarDto(rule.frequency(),
+            rule.hour(),
+            rule.minute(),
+            rule.weekdays(),
+            rule.monthDay(),
+            rule.zone(),
+            rule.cron(),
+            saved.getNextCheckAt());
+    }
+
+    private void validate(UpstreamProjectDto project,
+        List<Step> steps,
+        boolean inline,
+        boolean preview) {
+        boolean workspace = UpstreamCandidateDto.WORKSPACE.equals(project.source());
+        if (workspace &&
+            steps
+                .stream()
+                .anyMatch(step ->
+                        !step.kind().supportsWorkspace() ||
+                        (step.kind() == Kind.SCRIPT &&
+                            (step.script() == null ||
+                                !".".equals(step.script().workDirectory()))))) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_WORKSPACE_STEP_INVALID);
+        }
+        String detectionId = steps
+            .stream()
+            .filter(Step::detectsSource)
+            .map(Step::id)
+            .findFirst()
+            .orElse(null);
+        for (Binding node : UpstreamWorkflowGraph.resolve(steps)) {
+            Step step = node.step();
+            String value = step.value();
+            if (step.kind().callsService() && step.action() != null) {
+                http.validate(step.action(), step.kind() == Kind.NOTIFY);
+            }
+            if (step.kind() == Kind.NOTIFY && step.settings() != null) {
+                notifications.validate(step.settings().notifications());
+            }
+            if (step.kind() == Kind.APPROVAL && step.settings() != null) {
+                Approval approval = step.settings().approval();
+                approvalRules.validate(approval, !step.workflowApproval());
+                if (approval != null) {
+                    if (approval.approver() != null &&
+                        !approval.approver().isBlank() &&
+                        !accounts.exists(Wrappers.lambdaQuery(AdminAccountDo.class).eq(AdminAccountDo::getUsername,
+                                approval.approver()))) {
+                        throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_INPUT);
+                    }
+                    if (approval.notification() != null) {
+                        if (approval.approver() == null ||
+                            approval.approver().isBlank()) {
+                            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_INPUT);
+                        }
+                        notifications.validate(List.of(approval.notification()));
+                    }
+                }
+            }
+            if (step.kind() == Kind.SCRIPT && step.script() != null) {
+                step.script().validate();
+                syntax.requireValid(step.script().runtime(),
+                    step.script().command());
+            }
+            if (incrementsRevision(step)) {
+                boolean validSource = Boolean.TRUE.equals(step.versionFromTag())
+                    ? taggedSource(project.source())
+                    : "BRANCH".equals(project.source());
+                if (!validSource ||
+                    inline ||
+                    (step.kind() != Kind.BUILD_SPK &&
+                        step.kind() != Kind.PACKAGE_SPK)) {
+                    throw new UpstreamException(UpstreamErrorCode.WORKFLOW_REVISION_INVALID);
+                }
+            }
+            boolean valid = switch (step.kind()) {
+                case RESOURCE -> validResource(project, step, preview);
+                case ENVIRONMENT -> value.isEmpty();
+                case DOWNLOAD_SPK -> "RELEASE".equals(project.source()) &&
+                    (value.isEmpty() ||
+                        value.matches("[A-Za-z0-9._+-]{1,180}"));
+                case USE_SPK -> value.matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}");
+                case FETCH_SPK, CATALOG_SPK -> "CONFIRMED".equals(value);
+                case
+                    BUILD_SPK,
+                    BUILD_APPLICATION,
+                    PACKAGE_SPK -> (!Boolean.TRUE.equals(step.versionFromTag()) ||
+                    taggedSource(project.source())) &&
+                    recipesMatch(project, step, inline) &&
+                    (step.kind() == Kind.PACKAGE_SPK ||
+                        inline ||
+                        (workspace
+                            ? step.values() == null ||
+                              step
+                                  .values()
+                                  .inputs()
+                                  .stream()
+                                  .noneMatch(input ->
+                                      BuildClaimDto.SOURCE_ARCHIVE_INPUT.equals(input.name()))
+                            : detectionId != null &&
+                              node.ancestors().contains(detectionId)));
+                case VERIFY_SPK -> (value.isEmpty() ||
+                    value.matches("7[.][0-9]{1,3}-[0-9]{1,10}")) &&
+                    (step.targetArchitecture() == null ||
+                        List.of("geminilake", "x86_64", "armv8").contains(step.targetArchitecture()));
+                case SCRIPT -> step.script() != null && value.isEmpty();
+                case GATE -> value.length() <= 500;
+                case APPROVAL -> value.isEmpty() || "WORKFLOW".equals(value);
+                case MERGE -> value.isEmpty() ||
+                    "ALL".equals(value) ||
+                    "ANY".equals(value);
+                case CHECK_PACKAGE -> value.matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}");
+                default -> value.isEmpty();
+            };
+            if (!valid) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
+            }
+            if (step.kind() == Kind.USE_SPK) {
+                packages.find(value, false);
+            }
+        }
+    }
+
+    private boolean recipesMatch(UpstreamProjectDto project,
+        Step step,
+        boolean inline) {
+        List<Variant> variants =
+            step.settings() == null ? List.of() : step.settings().variants();
+        if (!variants.isEmpty() && !inline) return false;
+        Set<String> revisions = variants.isEmpty()
+            ? Set.of(step.value())
+            : variants
+                  .stream()
+                  .map(Variant::revision)
+                  .collect(Collectors.toSet());
+        return (pipelines
+                .list(project.id())
+                .stream()
+                .filter(revision -> {
+                    if (!revisions.contains(revision.id()) ||
+                        revision.approvedBy() == null) return false;
+                    if (incrementsRevision(step) &&
+                        !Boolean.TRUE.equals(step.versionFromTag())) packageVersions.validate(revision.packageInfo());
+                    return true;
+                })
+                .filter(revision ->
+                        switch (step.kind()) {
+                            case PACKAGE_SPK -> !revision
+                                .packageInfo()
+                                .isBlank();
+                            case BUILD_APPLICATION -> !"package".equals(revision.template()) &&
+                                revision.schemaVersion() >=
+                                    BuildPipelineDto.STEP_SCHEMA_VERSION &&
+                                archiveInputsMatch(step, revision.stages());
+                            case BUILD_SPK -> !"package".equals(revision.template()) &&
+                                !revision.packageInfo().isBlank() &&
+                                (!UpstreamCandidateDto.WORKSPACE.equals(project.source()) ||
+                                    revision.schemaVersion() >= 4) &&
+                                archiveInputsMatch(step, revision.stages());
+                            default -> false;
+                        })
+                .count() == revisions.size());
+    }
+
+    boolean validArchitecture(String architecture) {
+        return List.of("geminilake", "x86_64", "armv8").contains(architecture);
+    }
+
+    private Set<String> variantArchitectures(Step step) {
+        return step.settings() == null
+            ? Set.of()
+            : step
+                  .settings()
+                  .variants()
+                  .stream()
+                  .map(Variant::architecture)
+                  .collect(Collectors.toSet());
+    }
+
+    UpstreamWorkflowDto previewDraft(String projectId,
+        UpstreamWorkflowDto draft) {
+        List<Step> steps = prepareDraft(flowSnapshots.project(projectId),
+            draft,
+            null,
+            false,
+            true);
+        return new UpstreamWorkflowDto(false,
+            null,
+            steps,
+            null,
+            null,
+            List.of());
+    }
+
+    private List<Step> prepareDraft(UpstreamProjectDto project,
+        UpstreamWorkflowDto draft,
+        UpstreamWorkflowDo existing) {
+        return prepareDraft(project, draft, existing, false);
+    }
+
+    private List<Step> prepareDraft(UpstreamProjectDto project,
+        UpstreamWorkflowDto draft,
+        UpstreamWorkflowDo existing,
+        boolean inline) {
+        return prepareDraft(project, draft, existing, inline, false);
+    }
+
+    private List<Step> prepareDraft(UpstreamProjectDto project,
+        UpstreamWorkflowDto draft,
+        UpstreamWorkflowDo existing,
+        boolean inline,
+        boolean preview) {
+        String projectId = project.id();
+        if (draft == null ||
+            draft.steps() == null ||
+            draft.steps().isEmpty() ||
+            draft.steps().size() > 24 ||
+            draft
+                .steps()
+                .stream()
+                .anyMatch(step -> step == null || step.kind() == null)) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
+        }
+        Map<String, Step> priorSteps = new LinkedHashMap<>();
+        if (existing != null) {
+            for (Step prior : flowSnapshots.readSteps(existing.getStepsJson())) {
+                priorSteps.put(prior.id(), prior);
+            }
+        }
+        List<Step> steps = draft
+            .steps()
+            .stream()
+            .map(step -> reusableResources.pin(step, priorSteps.get(step.id())))
+            .map(step ->
+                new Step(step.kind(),
+                    step.value() == null ? "" : step.value().trim(),
+                    step.kind() == Kind.BUILD_SPK ||
+                        step.kind() == Kind.PACKAGE_SPK
+                        ? Boolean.TRUE.equals(step.versionFromTag())
+                        : null,
+                    step.id(),
+                    step.name() == null ? null : step.name().strip(),
+                    step.after(),
+                    step.input() == null || step.input().isBlank()
+                        ? null
+                        : step.input(),
+                    step.targetArchitecture() == null ||
+                        step.targetArchitecture().isBlank()
+                        ? null
+                        : step.targetArchitecture(),
+                    step.kind() == Kind.SCRIPT ? step.script() : null,
+                    step.position(),
+                    step.conditions(),
+                    step.files(),
+                    step.values(),
+                    step.decision(),
+                    pinCall(projectId, step, priorSteps.get(step.id())),
+                    step.action(),
+                    step.routing(),
+                    step.settings()))
+            .toList();
+        if (steps.stream().anyMatch(step -> !validSettings(step))) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
+        }
+        steps = UpstreamWorkflowGraph.compile(steps);
+        validate(project, steps, inline, preview);
+        if (nestedInvocationCount(steps, projectId, 0) > MAX_CHILD_RUNS) throw invalidCall();
+        return steps;
+    }
+
+    private boolean validSettings(Step step) {
+        UpstreamWorkflowDto.Settings settings = step.settings();
+        if (settings == null) return step.kind() != Kind.ENVIRONMENT;
+        if ((!settings.dependencies().isEmpty() &&
+                step.kind() != Kind.ENVIRONMENT) ||
+            (settings.confirmed() != null && step.kind() != Kind.RESOURCE) ||
+            (settings.approval() != null && step.kind() != Kind.APPROVAL) ||
+            (settings.checks() != null && step.kind() != Kind.VERIFY_SPK) ||
+            (!settings.notifications().isEmpty() &&
+                step.kind() != Kind.NOTIFY) ||
+            (!settings.variants().isEmpty() &&
+                !List.of(Kind.BUILD_APPLICATION, Kind.PACKAGE_SPK).contains(step.kind()))) return false;
+        if (!settings.variants().isEmpty() &&
+            (settings
+                .variants()
+                .stream()
+                .anyMatch(item ->
+                        item.architecture() == null ||
+                        !validArchitecture(item.architecture()) ||
+                        item.revision() == null ||
+                        item.revision().isBlank()) ||
+                variantArchitectures(step).size() != settings.variants().size())) return false;
+        if (step.kind() == Kind.ENVIRONMENT) {
+            if (settings.dependencies().isEmpty() ||
+                settings.dependencies().size() > 6) return false;
+            Set<String> names = new HashSet<>();
+            return settings
+                .dependencies()
+                .stream()
+                .allMatch(item ->
+                        item.name() != null &&
+                        item.name().matches("[a-zA-Z][a-zA-Z0-9_]{0,14}") &&
+                        item.kind() != null &&
+                        names.add(item.name()));
+        }
+        Checks expected = settings.checks();
+        return (expected == null ||
+            ((expected.packageId() == null ||
+                expected
+                    .packageId()
+                    .matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")) &&
+                (expected.sha256() == null ||
+                    expected.sha256().matches("[A-Fa-f0-9]{64}"))));
+    }
+
+    private boolean validResource(UpstreamProjectDto project,
+        Step step,
+        boolean preview) {
+        return switch (step.value()) {
+            case "GIT" -> !UpstreamCandidateDto.WORKSPACE.equals(project.source());
+            case "LOCAL_APPLICATION" -> UpstreamCandidateDto.WORKSPACE.equals(project.source());
+            case "PROJECT_RELEASE" -> "RELEASE".equals(project.source());
+            case
+                "UPLOAD",
+                "ARCHIVE",
+                "BINARY",
+                "SOURCE_ARCHIVE",
+                "STORED_ARCHIVE" -> true;
+            case
+                "RELEASE",
+                "WEBSITE",
+                "WEBSITE_RELEASE",
+                "DIRECT",
+                "CATALOG" -> preview ||
+                (step.settings() != null &&
+                    Boolean.TRUE.equals(step.settings().confirmed()));
+            default -> false;
+        };
+    }
+
+    private boolean archiveInputsMatch(Step step,
+        List<BuildPipelineStageDto> stages) {
+        Set<String> required = stages
+            .stream()
+            .map(BuildPipelineStageDto::dependencyInput)
+            .filter(Objects::nonNull)
+            .collect(Collectors.toSet());
+        return step.values() == null
+            ? required.isEmpty()
+            : required.equals(step
+                      .values()
+                      .inputs()
+                      .stream()
+                      .map(ValueInput::name)
+                      .filter(name ->
+                              !BuildClaimDto.SOURCE_ARCHIVE_INPUT.equals(name))
+                      .collect(Collectors.toSet()));
+    }
+
+    boolean localApplication(Step step) {
+        return (step.kind() == Kind.RESOURCE &&
+            "LOCAL_APPLICATION".equals(step.value()));
+    }
+
+    private boolean taggedSource(String source) {
+        return List.of("RELEASE", "TAG", "LATEST_TAG").contains(source);
+    }
+
+    boolean incrementsRevision(Step step) {
+        return (step.settings() != null &&
+            Boolean.TRUE.equals(step.settings().incrementRevision()));
+    }
+}

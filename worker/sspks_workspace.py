@@ -1,0 +1,176 @@
+"""Private workspace lifecycle, preflight and container cleanup."""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import os
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+from sspks_core import (
+    CONTAINER_SCOPE_LABEL,
+    INSTALL_DIR,
+)
+
+
+class PreflightFailure(RuntimeError):
+    def __init__(self, state, message, **measurements):
+        super().__init__(message)
+        self.check = {"state": state, **measurements}
+
+
+def check_build_environment():
+    """Keep tasks queued when the worker cannot start a build."""
+    if os.geteuid() == 0:
+        raise PreflightFailure("ROOT_ACCOUNT", "Run the build worker under its dedicated non-root account")
+    if not os.access(INSTALL_DIR / "build-spk.sh", os.X_OK) or not all(
+        (INSTALL_DIR / name).is_file() for name in ("sspks_inputs.sh", "sspks_containers.sh", "sspks_outputs.sh")
+    ):
+        raise PreflightFailure("BUILD_TOOLS_UNAVAILABLE", "The build script is missing or not executable")
+    cache_root = os.environ.get("SPK_WORKER_DEPENDENCY_ROOT")
+    if cache_root and not Path(cache_root).is_dir():
+        raise PreflightFailure("DEPENDENCY_CACHE_UNAVAILABLE", "The configured dependency cache root is missing; no build task was claimed")
+    try:
+        subprocess.run(
+            ["docker", "version", "--format", "{{.Server.Version}}"],
+            stdout=subprocess.DEVNULL,
+            timeout=10,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise PreflightFailure("DOCKER_UNAVAILABLE", "Docker is unavailable; no build task was claimed") from error
+
+
+def worker_state():
+    """Use a private state directory and stable ownership label for this worker."""
+    base = Path(tempfile.gettempdir()).resolve()
+    identity = f"{os.uname().nodename}\n{os.getuid()}\n{INSTALL_DIR}\n{base}"
+    scope = hashlib.sha256(identity.encode()).hexdigest()[:24]
+    state = base / f"sspks-worker-{scope}"
+    state.mkdir(mode=0o700, exist_ok=True)
+    metadata = state.lstat()
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+        raise PreflightFailure("WORKSPACE_UNAVAILABLE", "Worker state must be a private directory owned by the worker")
+    return state, scope
+
+
+def remove_scoped_containers(scope):
+    """Remove containers belonging to this worker workspace."""
+    found = subprocess.run(
+        ["docker", "ps", "--all", "--quiet", "--no-trunc",
+         "--filter", f"label={CONTAINER_SCOPE_LABEL}={scope}"],
+        capture_output=True, text=True, timeout=10, check=True,
+    )
+    containers = found.stdout.split()
+    if any(not re.fullmatch(r"[0-9a-f]{64}", item) for item in containers):
+        raise RuntimeError("Docker returned an invalid container identifier")
+    for container in containers:
+        subprocess.run(["docker", "rm", "-fv", container],
+                       stdout=subprocess.DEVNULL, timeout=15, check=True)
+
+
+def remove_interrupted_work(state, scope):
+    """Remove containers and workspaces left by an earlier process in this scope."""
+    remove_scoped_containers(scope)
+    from sspks_steps import prune_layer_cache
+    root = state / "layers"
+    if root.is_dir() and time.time() - root.stat().st_mtime > 3600:
+        try:
+            prune_layer_cache(root, int(os.environ.get("SPK_WORKER_LAYER_CACHE_MIB", "4096")) * 1024**2)
+            os.utime(root)
+        except (OSError, ValueError):
+            pass
+    for workspace in state.glob("attempt-*"):
+        if workspace.is_dir() and not workspace.is_symlink():
+            shutil.rmtree(workspace)
+
+
+def minimum_workspace_bytes():
+    configured = os.environ.get("SPK_WORKER_MIN_FREE_BYTES", str(2 * 1024**3))
+    if not re.fullmatch(r"[0-9]{1,19}", configured) or not 1 <= int(configured) <= 2**63 - 1:
+        raise ValueError("SPK_WORKER_MIN_FREE_BYTES must be a positive byte count")
+    return int(configured)
+
+
+def check_workspace_capacity(state):
+    """Keep queued work available when the worker disk is too full."""
+    try:
+        minimum = minimum_workspace_bytes()
+    except ValueError as error:
+        raise PreflightFailure("INVALID_CONFIGURATION", str(error)) from error
+    free = shutil.disk_usage(state).free
+    if free < minimum:
+        raise PreflightFailure("DISK_LOW", "Insufficient free space in the worker workspace; no build task was claimed",
+                               freeBytes=free, minimumFreeBytes=minimum)
+    return free, minimum
+
+
+def available_memory_bytes():
+    content = Path("/proc/meminfo").read_text(encoding="ascii")
+    available = re.search(r"(?m)^MemAvailable:[ \t]+([0-9]+)[ \t]+kB$", content)
+    if available is None:
+        raise ValueError("MemAvailable is missing")
+    return int(available.group(1)) * 1024
+
+
+def check_memory_capacity():
+    """Apply the optional Linux host memory reserve before claiming work."""
+    configured = os.environ.get("SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES", "0")
+    if not re.fullmatch(r"[0-9]{1,19}", configured) or int(configured) > 2**63 - 1:
+        raise PreflightFailure("INVALID_CONFIGURATION", "SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES must be a nonnegative byte count")
+    minimum = int(configured)
+    if minimum == 0:
+        return {}
+    try:
+        available = available_memory_bytes()
+    except (OSError, ValueError) as error:
+        raise PreflightFailure("MEMORY_UNAVAILABLE", "Available host memory is unknown; no build task was claimed") from error
+    measurements = {"availableMemoryBytes": available, "minimumAvailableMemoryBytes": minimum}
+    if available < minimum:
+        raise PreflightFailure("MEMORY_LOW", "Insufficient available host memory; no build task was claimed", **measurements)
+    return measurements
+
+
+def in_worker_workspace(run, report):
+    """Prepare and lock a private workspace before accepting a build."""
+    try:
+        state, scope = worker_state()
+        lock = os.open(state / "worker.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except PreflightFailure as error:
+        report(error.check)
+        raise
+    except OSError as error:
+        failure = PreflightFailure("WORKSPACE_UNAVAILABLE", "Worker state or lock is unavailable")
+        report(failure.check)
+        raise failure from error
+    with os.fdopen(lock, "r+b") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        except OSError as error:
+            failure = PreflightFailure("WORKSPACE_UNAVAILABLE", "Worker state lock is unavailable")
+            report(failure.check)
+            raise failure from error
+        try:
+            check_build_environment()
+            remove_interrupted_work(state, scope)
+            free, minimum = check_workspace_capacity(state)
+            memory = check_memory_capacity()
+            workspace = tempfile.TemporaryDirectory(prefix="attempt-", dir=state)
+        except PreflightFailure as error:
+            report(error.check)
+            raise
+        except (OSError, subprocess.SubprocessError) as error:
+            failure = PreflightFailure("WORKSPACE_UNAVAILABLE", "Unable to prepare or clean the worker workspace")
+            report(failure.check)
+            raise failure from error
+        with workspace as directory:
+            report({"state": "READY", "freeBytes": free, "minimumFreeBytes": minimum, **memory})
+            run(Path(directory), handle.fileno())

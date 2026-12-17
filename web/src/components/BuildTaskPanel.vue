@@ -1,4 +1,19 @@
 <script setup lang="ts">
+import ContainerInsights from "./ContainerInsights.vue";
+import {
+    layerCache,
+    withCache,
+    suggestInfo,
+    composeService,
+    type ContainerInsight,
+} from "../utils/containerRecipes";
+import StageLimitsEditor from "./StageLimitsEditor.vue";
+import { useTargetProfile } from "../utils/targetProfile";
+import { readAutomation, type Environment } from "../api/automation";
+import {
+    analyzeCandidate,
+    type RecipeCandidate,
+} from "../utils/recipeCandidates";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { confirmAdmin } from "../utils/adminConfirmation";
 import { formatDateTime } from "../utils/dateTime";
@@ -41,6 +56,7 @@ import {
     type BuildHistory,
     type PipelineDraft,
     type PipelineStage,
+    stageLimits,
     type StepExecutor,
     type PipelineRevision,
     type RecipeSuggestion,
@@ -50,6 +66,7 @@ import {
 } from "../api/buildTasks";
 import { nativeServiceScript } from "../utils/nativeServiceScript";
 
+const defaultTarget = useTargetProfile();
 const props = defineProps<{
     mode: "submit" | "history";
     initialTrace?: BuildTask | null;
@@ -86,11 +103,37 @@ const executorLabels: Record<StepExecutor, string> = {
     compose: "Compose",
 };
 
+const revisionLabels = { ...executorLabels, package: "生成 SPK" };
+
 type StepDraft = PipelineStage & { stepKey: string; inputSteps: string[] };
 type PipelineEditor = Omit<PipelineDraft, "stages" | "packageStep"> & {
     stages: StepDraft[];
     packageStep: string;
 };
+
+const presets = ref<Environment[]>([]);
+const presetError = ref("");
+async function loadPresets() {
+    try {
+        presets.value = (await readAutomation())?.environments ?? [];
+    } catch (e) {
+        presetError.value = e instanceof Error ? e.message : "无法读取环境预设";
+    }
+}
+function applyEnvironment(step: StepDraft, event: Event) {
+    const input = event.target as HTMLSelectElement;
+    const preset = presets.value.find((item) => item.name === input.value);
+    input.value = "";
+    if (!preset) return;
+    if (step.executor !== preset.executor) {
+        step.executor = preset.executor;
+        changeStepExecutor(step);
+    }
+    for (const [key] of stageLimits) step[key] = preset[key] ?? null;
+    step.image = preset.image;
+    step.dependencyArchiveSha256 = preset.dependency || null;
+    if (preset.dependency) step.dependencyInput = null;
+}
 
 function runsScript(executor: StepExecutor) {
     return (
@@ -345,6 +388,9 @@ const packageSource = computed(() =>
         (step) => step.stepKey === draft.value.packageStep,
     ),
 );
+const buildOnly = computed(
+    () => props.applicationOnly && packageSource.value?.executor !== "compose",
+);
 const busy = ref(false);
 const error = ref("");
 const nativeStartCommand = ref("");
@@ -468,7 +514,7 @@ function loadCandidate() {
     return run(async () => {
         const [options, candidate] = await Promise.all([
             listPipelines(id),
-            props.embedded && !props.manual
+            selectedProject.value?.source === "WORKSPACE"
                 ? Promise.resolve(null)
                 : latestBuildCandidate(id),
         ]);
@@ -490,6 +536,139 @@ function loadCandidate() {
         if (props.embedded && revision.value) copyRevision();
         if (pipelineOpen.value) await loadPipelineOptions(id);
     });
+}
+
+const detected = ref<RecipeCandidate[]>([]);
+const insights = ref<ContainerInsight[]>([]);
+function changeCache(step: StepDraft, event: Event) {
+    step.command = withCache(
+        step.command,
+        (event.target as HTMLInputElement).checked,
+    );
+}
+function selectPreset(step: StepDraft) {
+    const matches = presets.value.filter(
+        (item) => item.executor === step.executor && !item.dependency,
+    );
+    if (!step.image && matches.length === 1) {
+        step.image = matches[0].image;
+        for (const [key] of stageLimits) step[key] = matches[0][key] ?? null;
+    }
+}
+function linkCompose(
+    step: StepDraft,
+    item: RecipeCandidate,
+    existing?: StepDraft,
+) {
+    let key = "compose";
+    for (
+        let counter = 1;
+        draft.value.stages.some((entry) => entry.stepKey === key);
+        counter++
+    )
+        key = "compose-" + counter;
+    const bundle = existing ?? newStep(key);
+    bundle.name = "归档 Compose 服务";
+    bundle.executor = "compose";
+    bundle.inputSteps = [step.stepKey];
+    bundle.artifactPath =
+        "input:" + step.stepKey + "/sspks-bundle/compose.yaml";
+    selectPreset(bundle);
+    if (!bundle.image) bundle.image = step.image;
+    if (!existing)
+        draft.value.stages.splice(
+            draft.value.stages.indexOf(step) + 1,
+            0,
+            bundle,
+        );
+    draft.value.packageStep = bundle.stepKey;
+    if (
+        !draft.value.serviceScript &&
+        !/^\s*adminport\s*=/m.test(draft.value.packageInfo)
+    )
+        draft.value.serviceScript = composeService(item.port ?? "");
+    notice.value =
+        "已绑定 Compose 输出。请核对两个步骤的固定镜像、SPK 信息和状态检查，再保存修订。";
+}
+
+const detectionNotes = ref<string[]>([]);
+watch([selected, commit], () => {
+    detected.value = [];
+    insights.value = [];
+    detectionNotes.value = [];
+});
+function analyzeLayout() {
+    const id = selected.value,
+        sha = commit.value;
+    return run(async () => {
+        detected.value = [];
+        insights.value = [];
+        detectionNotes.value = [];
+        const result = await analyzeCandidate(id, sha);
+        if (selected.value !== id || commit.value !== sha) return;
+        detected.value = result.items;
+        insights.value = result.containers;
+        detectionNotes.value = result.notes;
+    });
+}
+async function selectLayout(step: StepDraft, item: RecipeCandidate) {
+    const existing = draft.value.stages.find(
+        (entry) =>
+            entry.executor === "compose" &&
+            entry.artifactPath ===
+                "input:" + step.stepKey + "/sspks-bundle/compose.yaml",
+    );
+    if (item.compose && !existing && draft.value.stages.length >= 12) {
+        error.value = "Compose 需要增加一个归档步骤，当前已达 12 步上限。";
+        return;
+    }
+    if (existing && !item.compose) {
+        error.value = "当前步骤已绑定 Compose 归档，请先移除关联的归档步骤。";
+        return;
+    }
+    if (
+        (item.compose || step.command || step.artifactPath || step.image) &&
+        !(await confirmAdmin({
+            title: "替换步骤配置",
+            message: item.compose
+                ? "将替换当前步骤，绑定 Compose 归档和套件依赖。请确认端口映射、命名卷、清单内的明文配置和外部镜像可以随包分发。"
+                : "将替换执行器、命令、工作目录和产物路径。执行器变化时还会清空旧镜像和依赖绑定。",
+            confirmLabel: "套用候选",
+        }))
+    )
+        return;
+    if (!detected.value.includes(item) || !draft.value.stages.includes(step))
+        return;
+    if (step.executor !== item.executor) {
+        step.image = "";
+        step.dependencyArchiveSha256 = null;
+        step.dependencyInput = null;
+    }
+    Object.assign(step, {
+        executor: item.executor,
+        workDirectory: item.workDirectory,
+        command: item.command,
+        artifactPath: item.artifactPath,
+    });
+    if (!step.name)
+        step.name = item.compose
+            ? "准备 Compose 服务"
+            : "构建 " + item.template.replace(" · ", " ");
+    selectPreset(step);
+    if (item.compose) linkCompose(step, item, existing);
+    if (
+        !buildOnly.value &&
+        (item.compose || step.stepKey === draft.value.packageStep)
+    ) {
+        draft.value.packageInfo = suggestInfo(
+            draft.value.packageInfo,
+            selectedProject.value?.repository ?? "",
+            upstreamVersion.value,
+            defaultTarget.value?.firmware ?? "",
+            item.port ?? "",
+            Boolean(item.compose),
+        );
+    }
 }
 
 function applyCandidate(
@@ -825,7 +1004,7 @@ function saveRevision() {
     return run(async () => {
         const created = await createPipeline(selected.value, {
             ...draft.value,
-            ...(props.applicationOnly
+            ...(buildOnly.value
                 ? {
                       template: "application",
                       packageInfo: "",
@@ -840,10 +1019,8 @@ function saveRevision() {
                         ? step.command
                         : "",
             })),
-            preUpgrade: props.applicationOnly
-                ? null
-                : draft.value.preUpgrade || null,
-            postUpgrade: props.applicationOnly
+            preUpgrade: buildOnly.value ? null : draft.value.preUpgrade || null,
+            postUpgrade: buildOnly.value
                 ? null
                 : draft.value.postUpgrade || null,
         });
@@ -929,6 +1106,7 @@ async function removeBuildTask(task: BuildTask) {
 
 onMounted(() => {
     void initializeProjects();
+    void loadPresets();
     if (props.initialTrace) showPhases(props.initialTrace);
 });
 
@@ -1077,7 +1255,7 @@ watch(
                             :value="item.id"
                             :disabled="requiresWorkflowInputs(item)"
                         >
-                            {{ executorLabels[item.template] }} ·
+                            {{ revisionLabels[item.template] }} ·
                             {{ item.id.slice(0, 8) }}
                             {{
                                 requiresWorkflowInputs(item)
@@ -1574,7 +1752,7 @@ watch(
                                 :value="item.id"
                             >
                                 {{ item.id.slice(0, 8) }} ·
-                                {{ executorLabels[item.template] }}
+                                {{ revisionLabels[item.template] }}
                             </option>
                         </select>
                     </label>
@@ -1666,9 +1844,7 @@ watch(
                         @click="selectPackaging"
                     >
                         <strong>{{
-                            applicationOnly
-                                ? "应用归档输出"
-                                : "交给「生成 SPK」"
+                            buildOnly ? "应用归档输出" : "交给「生成 SPK」"
                         }}</strong>
                         <span v-if="packageSource"
                             >{{ stepName(packageSource.stepKey) }} →
@@ -1723,6 +1899,72 @@ watch(
                                     required
                                 />
                             </label>
+                            <details v-if="selectedProject?.repository">
+                                <summary>从固定提交生成步骤</summary>
+                                <p>
+                                    只分析文件和依赖清单，选择候选后写入当前草稿。
+                                </p>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    @click="detectCandidate"
+                                >
+                                    {{
+                                        commit ? "重新检查上游" : "获取上游提交"
+                                    }}
+                                </button>
+                                <button
+                                    v-if="commit"
+                                    type="button"
+                                    class="secondary"
+                                    @click="analyzeLayout"
+                                >
+                                    分析 {{ commit.slice(0, 8) }}
+                                </button>
+                                <ContainerInsights :items="insights" />
+                                <div
+                                    v-for="item in detected"
+                                    :key="
+                                        item.workDirectory + ':' + item.template
+                                    "
+                                >
+                                    <button
+                                        type="button"
+                                        class="secondary"
+                                        @click="selectLayout(step, item)"
+                                    >
+                                        {{ item.workDirectory }} ·
+                                        {{ item.template }}
+                                    </button>
+                                    <small>{{ item.hint }}</small>
+                                </div>
+                                <p
+                                    v-for="note in detectionNotes"
+                                    :key="note"
+                                    class="muted"
+                                >
+                                    {{ note }}
+                                </p>
+                            </details>
+                            <p v-if="presetError">{{ presetError }}</p>
+                            <StageLimitsEditor :value="step" />
+                            <label v-if="presets.length"
+                                >套用构建环境
+                                <select
+                                    @change="applyEnvironment(step, $event)"
+                                >
+                                    <option value="">
+                                        选择后复制到当前步骤
+                                    </option>
+                                    <option
+                                        v-for="item in presets"
+                                        :key="item.name"
+                                        :value="item.name"
+                                    >
+                                        {{ item.name }} · {{ item.executor }}
+                                    </option>
+                                </select>
+                            </label>
                             <label
                                 >执行器
                                 <select
@@ -1737,6 +1979,20 @@ watch(
                                         {{ label }}
                                     </option>
                                 </select>
+                            </label>
+                            <label v-if="step.executor === 'buildkit-shell'">
+                                <input
+                                    type="checkbox"
+                                    :checked="
+                                        step.command.startsWith(layerCache)
+                                    "
+                                    @change="changeCache(step, $event)"
+                                />
+                                复用当前项目和修订的 BuildKit 层缓存
+                                <small
+                                    >仅适用于 docker buildx
+                                    build。含私密文件的镜像层请关闭缓存。显式缓存参数优先。</small
+                                >
                             </label>
                             <ScriptCodeEditor
                                 v-if="runsScript(step.executor)"
@@ -1934,7 +2190,7 @@ watch(
                     class="build-fields pipeline-step"
                 >
                     <h3 v-if="!compact" class="recipe-inspector-heading">
-                        {{ applicationOnly ? "应用归档输出" : "生成 SPK" }}
+                        {{ buildOnly ? "应用归档输出" : "生成 SPK" }}
                     </h3>
                     <div class="recipe-inspector-fields">
                         <div class="package-output">
@@ -1992,7 +2248,7 @@ watch(
                             >
                         </div>
                     </div>
-                    <template v-if="!applicationOnly">
+                    <template v-if="!buildOnly">
                         <p v-if="packageSource?.executor === 'compose'">
                             项目需允许容器运行。产物路径填写 Compose 文件，INFO
                             声明 ContainerManager&gt;=1432。DSM
@@ -2190,7 +2446,10 @@ watch(
                 </thead>
                 <tbody>
                     <tr>
-                        <th scope="row">DS920+ · DSM 7.4-90080</th>
+                        <th scope="row">
+                            {{ defaultTarget?.model ?? "目标机型" }} · DSM
+                            {{ defaultTarget?.firmware ?? "未读取" }}
+                        </th>
                         <td v-for="(_, state) in states" :key="state">
                             {{ historyStateCounts.get(state) ?? 0 }}
                         </td>

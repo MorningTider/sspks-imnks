@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.repository.mapper.SpkCatalogCreditMapper">
+    <insert id="saveCredit">
+        INSERT INTO spk_catalog_credits (artifact_id, developer, developer_url, publisher)
+        VALUES (#{artifactId}, #{developer}, #{developerUrl}, #{publisher})
+        ON CONFLICT(artifact_id) DO UPDATE SET
+            developer = excluded.developer,
+            developer_url = excluded.developer_url,
+            publisher = excluded.publisher
+    </insert>
+</mapper>

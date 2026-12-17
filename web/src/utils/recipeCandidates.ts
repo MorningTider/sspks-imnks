@@ -1,0 +1,128 @@
+import type { StepExecutor } from "../api/buildTasks";
+import { containerCandidates, type ContainerInsight } from "./containerRecipes";
+import { request } from "../api/request";
+
+export interface RecipeCandidate {
+    template: string;
+    workDirectory: string;
+    executor: StepExecutor;
+    command: string;
+    artifactPath: string;
+    hint: string;
+    compose?: boolean;
+    port?: string;
+}
+interface RepositoryLayout {
+    commitSha: string;
+    buildLocations: {
+        workDirectory: string;
+        templates: string[];
+        dependencies?: string[];
+        entries?: string[];
+        outputs?: string[];
+        checks?: string[];
+    }[];
+    containerBuildFiles: string[];
+    containerAllowed?: boolean;
+    containers?: ContainerInsight[];
+    unknowns: string[];
+}
+
+const choices: Record<string, [StepExecutor, string, string, string]> = {
+    maven: ["maven", "", "target", "确认 target 中需要打包的 JAR 文件。"],
+    npm: ["npm", "", "dist", "确认 package.json 中的 build 脚本和输出目录。"],
+    pnpm: ["pnpm", "", "dist", "确认冻结锁文件和离线依赖。"],
+    python: ["python", "", "dist", "构建 wheel，运行时与服务入口需另行配置。"],
+    pip: [
+        "shell",
+        "python3 -m pip wheel --no-index --find-links=/dependency-cache -r requirements.txt -w wheelhouse",
+        "wheelhouse",
+        "仅生成依赖包。还需要应用载荷和启动入口。",
+    ],
+    gradle: [
+        "shell",
+        "gradle --offline --no-daemon build",
+        "build/libs",
+        "需包含 Gradle、JDK 和已准备的缓存。",
+    ],
+    go: [
+        "shell",
+        "GOPROXY=off go build -mod=readonly -o dist/app .",
+        "dist",
+        "默认当前目录为单个 main 包，使用离线模块缓存。",
+    ],
+    cargo: [
+        "shell",
+        "cargo build --locked --offline --release",
+        "target/release",
+        "需提供 Cargo.lock 和缓存，建议将产物路径改为具体二进制文件。",
+    ],
+    cmake: [
+        "shell",
+        'cmake -S . -B build -DCMAKE_BUILD_TYPE=Release\ncmake --build build\ncmake --install build --prefix "$PWD/dist"',
+        "dist",
+        "需提供可用的 install 规则和本机工具链。",
+    ],
+};
+export function candidates(layout: RepositoryLayout): RecipeCandidate[] {
+    const native = layout.buildLocations.flatMap(
+        ({
+            workDirectory,
+            templates,
+            entries,
+            outputs,
+            checks,
+            dependencies,
+        }) =>
+            templates.flatMap((template) => {
+                if (!Object.hasOwn(choices, template)) return [];
+                const [executor, command, artifactPath, hint] =
+                    choices[template];
+                return [
+                    {
+                        template,
+                        executor,
+                        workDirectory,
+                        artifactPath,
+                        hint: [
+                            hint,
+                            ...(checks ?? []),
+                            entries?.length ? "入口 " + entries.join("、") : "",
+                            outputs?.length
+                                ? "产物候选 " + outputs.join("、")
+                                : "",
+                            dependencies?.length
+                                ? "已识别 " + dependencies.length + " 个依赖"
+                                : "",
+                        ]
+                            .filter(Boolean)
+                            .join(" · "),
+                        command,
+                    },
+                ];
+            }),
+    );
+    return [
+        ...native,
+        ...containerCandidates(
+            layout.containers ?? [],
+            layout.containerAllowed === true,
+        ),
+    ];
+}
+export async function analyzeCandidate(id: string, commit: string) {
+    const layout = await request<RepositoryLayout>(
+        "/api/admin/upstream/projects/" +
+            encodeURIComponent(id) +
+            "/analysis?" +
+            new URLSearchParams({ commitSha: commit }),
+        { method: "POST" },
+    );
+    if (!layout || layout.commitSha !== commit)
+        throw new Error("固定提交已变化，请重新获取候选。");
+    return {
+        items: candidates(layout),
+        notes: layout.unknowns,
+        containers: layout.containers ?? [],
+    };
+}

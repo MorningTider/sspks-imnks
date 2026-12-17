@@ -1,6 +1,7 @@
 package com.morningtider.spk.repository;
 
 import static org.hamcrest.Matchers.contains;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -13,6 +14,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withResourceNotFound;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withTooManyRequests;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -61,23 +63,32 @@ import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.WorkerLease;
 import com.morningtider.spk.build.vo.BuildClaimVo;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.platform.component.PlatformWarningMonitor;
+import com.morningtider.spk.platform.dto.AutomationSettings;
+import com.morningtider.spk.platform.dto.OperationalWarning;
+import com.morningtider.spk.platform.mapper.PlatformEventMapper;
 import com.morningtider.spk.platform.service.PlatformEventService;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
 import com.morningtider.spk.source.service.ExternalCatalogService;
 import com.morningtider.spk.source.service.ExternalImportService;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
+import com.morningtider.spk.upstream.component.WorkflowPackageVersions;
+import com.morningtider.spk.upstream.component.WorkflowPublication;
 import com.morningtider.spk.upstream.dto.GitCredentialDto;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationConnectionDto;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationDeliveryDto;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationResult;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
+import com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamImportMapper;
@@ -134,9 +145,11 @@ import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -201,6 +214,12 @@ class DsmPublishingFlowTest {
 
     @Resource
     private PlatformEventService platformEvents;
+
+    @Resource
+    private WorkflowPackageVersions packageVersions;
+
+    @Resource
+    private WorkflowPublication publication;
 
     @Resource
     private PackageStore packageStore;
@@ -379,11 +398,12 @@ class DsmPublishingFlowTest {
             INSERT INTO spk_build_tasks
                 (id, project_id, repository, source, ref_name, commit_sha, image, state, queued_at, git_credential_id)
             VALUES (?, 'remote-worker-fixture', 'https://github.com/project/source.git', 'BRANCH', 'main',
-                ?, ?, 'QUEUED', '1901-01-01T00:00:00Z', ?)
+                ?, ?, 'QUEUED', ?, ?)
             """,
             id,
             "1".repeat(40),
             image,
+            Instant.now().minusSeconds(120).toString(),
             credential.id());
 
         mvc.perform(post(route + "/claim").with(httpBasic("unknown-worker", east))).andExpect(status().isUnauthorized());
@@ -1030,6 +1050,98 @@ class DsmPublishingFlowTest {
         }
     }
 
+    @Resource
+    private PlatformSettingsService workerPolicies;
+
+    @Test
+    void oneLeaseWinsAndLocalAndHttpReceiveTheSameConfiguredBudget() throws Exception {
+        AutomationSettings previous = workerPolicies.automation();
+        ObjectNode next = objectMapper.valueToTree(previous);
+        ((ObjectNode) next.path("runtime"))
+            .put("buildSeconds", 750)
+            .put("clientGiB", 2)
+            .put("builderGiB", 4);
+        Path root = Files.createTempDirectory(directory, "workers-");
+        Path tools = Files.createDirectory(root.resolve("tools"));
+        Files.writeString(tools.resolve("build-worker.py"),
+            """
+            set -eu
+            exchange="$2"
+            printf '%s' '{"executionVersion":1,"buildLimit":900,"clientLimit":2,"builderLimit":4,"snapshotter":"native","controlledNetwork":false}' > "$exchange/capacity.json"
+            printf '2' > "$exchange/.ready"
+            mv "$exchange/.ready" "$exchange/ready"
+            cat > "$(dirname "$0")/observed"
+            printf '%s' '{"phaseTrace":["claimed:0","fetch-source:1","attempt-end:25"],"failureStage":"fetch-source"}' > "$exchange/result.json"
+            """);
+        LocalBuildScheduler executor = localExecutor(root, tools);
+        String http = "dual-transport-http";
+        String local = "dual-transport-local";
+        workerPolicies.saveAutomation(objectMapper.treeToValue(next, AutomationSettings.class),
+            "test");
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            insertQueuedLocalTask(http);
+            String route = "/api/worker/builds/claim";
+            String pass = "0123456789abcdef".repeat(4);
+            mvc.perform(post(route)
+                    .with(httpBasic("spk-worker", pass))
+                    .param("executionVersion", "1")
+                    .param("buildLimit", "749")
+                    .param("builderLimit", "4")
+                    .param("clientLimit", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").doesNotExist());
+            CountDownLatch ready = new CountDownLatch(2);
+            List<Future<JsonNode>> jobs = new ArrayList<>();
+            for (int n = 0; n < 2; n++) {
+                jobs.add(pool.submit(() -> {
+                        ready.countDown();
+                        assertTrue(ready.await(5, TimeUnit.SECONDS));
+                        return objectMapper
+                            .readTree(mvc
+                                    .perform(post(route)
+                                            .with(httpBasic("spk-worker", pass))
+                                            .param("heartbeat", "true")
+                                            .param("executionVersion", "1")
+                                            .param("buildLimit", "900")
+                                            .param("builderLimit", "4")
+                                            .param("clientLimit", "2"))
+                                    .andExpect(status().isOk())
+                                    .andReturn()
+                                    .getResponse()
+                                    .getContentAsByteArray())
+                            .path("data");
+                    }));
+            }
+            JsonNode first = jobs.getFirst().get(15, TimeUnit.SECONDS);
+            JsonNode second = jobs.getLast().get(15, TimeUnit.SECONDS);
+            assertTrue(first.isObject() ^ second.isObject());
+            JsonNode winner = first.isObject() ? first : second;
+            assertEquals(http, winner.path("task").path("id").asText());
+            assertEquals(750,
+                winner.path("executionBudget").path("buildSeconds").asInt());
+            assertEquals(2,
+                winner.path("executionBudget").path("clientGiB").asInt());
+            // 单机只保留一个有效租约，释放测试任务后再由本机适配器领取。
+            deleteQueuedLocalTask(http);
+            insertQueuedLocalTask(local);
+            ReflectionTestUtils.invokeMethod(executor, "runOnce");
+            JsonNode observed = objectMapper.readTree(Files.readString(tools.resolve("observed")));
+            assertEquals(local, observed.path("task").path("id").asText());
+            assertEquals(winner.path("executionBudget"),
+                observed.path("executionBudget"));
+            assertEquals(winner.path("gitFetchSettings"),
+                observed.path("gitFetchSettings"));
+        } finally {
+            executor.stop();
+            workerPolicies.saveAutomation(previous.atRevision(previous.revision() + 1),
+                "test");
+            jdbcTemplate.update("DELETE FROM spk_build_failures WHERE task_id = ?",
+                local);
+            deleteQueuedLocalTask(local);
+            deleteQueuedLocalTask(http);
+        }
+    }
+
     @Test
     void localExecutorClaimsAndStoresPackageWithoutWorkerHttp() throws Exception {
         String id = "java-executor-fixture";
@@ -1281,6 +1393,11 @@ class DsmPublishingFlowTest {
         ReflectionTestUtils.setField(buildExecutor,
             "environmentMonitor",
             new BuildEnvironmentMonitor());
+        ReflectionTestUtils.setField(executor,
+            "monitor",
+            new BuildEnvironmentMonitor());
+        ReflectionTestUtils.setField(executor, "policies", workerPolicies);
+        ReflectionTestUtils.setField(executor, "buildSeconds", 900);
         ReflectionTestUtils.setField(executor, "tasks", buildTaskService);
         ReflectionTestUtils.setField(executor, "images", buildImages);
         ReflectionTestUtils.setField(executor, "buildExecutor", buildExecutor);
@@ -1296,6 +1413,43 @@ class DsmPublishingFlowTest {
         return executor;
     }
 
+    @Test
+    @Transactional
+    void expiresOnlyOverdueTasksAndDistinguishesUnacknowledgedLeases() {
+        Instant now = Instant.now();
+        String waiting = "queue-expiry-waiting";
+        String fresh = "queue-expiry-fresh";
+        String active = "queue-expiry-active";
+        String lost = "queue-expiry-lost";
+        String cancelled = "queue-expiry-cancelled";
+        insertQueuedLocalTask(waiting);
+        insertQueuedLocalTask(fresh);
+        insertLeasedTask(active);
+        insertLeasedTask(lost);
+        insertLeasedTask(cancelled);
+        jdbcTemplate.update("UPDATE spk_build_tasks SET queued_at=? WHERE id=?",
+            now.minusSeconds(10801).toString(),
+            waiting);
+        jdbcTemplate.update("UPDATE spk_build_tasks SET lease_until=? WHERE id IN (?, ?)",
+            now.toEpochMilli(),
+            lost,
+            cancelled);
+        jdbcTemplate.update("UPDATE spk_build_tasks SET state='CANCELLING' WHERE id=?",
+            cancelled);
+
+        buildTasks.expireTasks(now.toEpochMilli(),
+            now.minusSeconds(10800).toEpochMilli());
+
+        assertTrue(buildTaskService.expiredInQueue(waiting));
+        assertEquals("QUEUED", buildTasks.findSnapshot(fresh).getState());
+        assertEquals("RUNNING", buildTasks.findSnapshot(active).getState());
+        assertEquals("TIMED_OUT", buildTasks.findSnapshot(lost).getState());
+        assertNull(buildTasks.findSnapshot(lost).getHeartbeatAt());
+        assertFalse(buildTaskService.expiredInQueue(lost));
+        assertEquals("CANCELLED",
+            buildTasks.findSnapshot(cancelled).getState());
+    }
+
     private void insertQueuedLocalTask(String id) {
         jdbcTemplate.update("""
             INSERT INTO spk_build_tasks
@@ -1303,7 +1457,7 @@ class DsmPublishingFlowTest {
             VALUES (?, 'local-fixture', 'https://github.com/example/test', 'BRANCH', 'main', 'sha', 'image', 'QUEUED', ?)
             """,
             id,
-            "2000-01-01T00:00:00Z");
+            Instant.now().minusSeconds(120).toString());
     }
 
     private void deleteQueuedLocalTask(String id) {
@@ -1384,10 +1538,14 @@ class DsmPublishingFlowTest {
                         .resolve(replaced.getId() + ".spk")));
             packageStore.state(replaced.getId(), "UNLISTED", "admin");
             String offlinePath = "/api/admin/packages/" + replaced.getId();
-            Path offlineFile = directory.resolve("artifacts").resolve(replaced.getId() + ".spk");
+            Path offlineFile = directory
+                .resolve("artifacts")
+                .resolve(replaced.getId() + ".spk");
             Path offlineIndex = offlineFile.resolveSibling(replaced.getId() + ".spk.dsm-v1.json");
             Files.writeString(offlineIndex, "{}");
-            mvc.perform(delete(offlinePath).session(session).cookie(csrf)
+            mvc.perform(delete(offlinePath)
+                    .session(session)
+                    .cookie(csrf)
                     .header("X-XSRF-TOKEN", csrf.getValue())).andExpect(status().isOk());
             mvc.perform(get(offlinePath).session(session)).andExpect(status().isNotFound());
             assertFalse(Files.exists(offlineFile));
@@ -2169,6 +2327,273 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    void adminCanReadOperationalWarningsWithoutChangingSettings() throws Exception {
+        String path = "/api/admin/platform/settings/warnings";
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).session(login()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").isArray());
+    }
+
+    @Test
+    void scheduleUsesCommittedRevisionAndRejectsInvalidOverrides() throws Exception {
+        String path = "/api/admin/platform/settings/automation";
+        String statusPath = "/api/admin/upstream/projects/schedule-status";
+        MockHttpSession session = login();
+        Cookie csrf = csrfCookie();
+        ObjectNode original = (ObjectNode) objectMapper
+            .readTree(mvc
+                    .perform(get(path).session(session))
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsByteArray())
+            .path("data");
+        ObjectNode edit = original.deepCopy();
+        ObjectNode options = (ObjectNode) edit.path("services");
+        options
+            .put("zone", "Asia/Shanghai")
+            .put("upstreamCron", "0 15 7 1 1 *")
+            .put("maxDeliveries", 4);
+        mvc.perform(put(path)
+                .session(session)
+                .cookie(csrf)
+                .header("X-XSRF-TOKEN", csrf.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(edit.toString())).andExpect(status().isOk());
+        try {
+            mvc.perform(get(statusPath).session(session))
+                .andExpect(jsonPath("$.data.cron").value("0 15 7 1 1 *"))
+                .andExpect(jsonPath("$.data.zone").value("Asia/Shanghai"))
+                .andExpect(jsonPath("$.data.nextCheckAt").isNumber());
+            edit.put("revision", original.path("revision").asLong() + 1);
+            options.put("upstreamCron", "invalid");
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(edit.toString())).andExpect(status().is4xxClientError());
+            mvc.perform(get(path).session(session)).andExpect(jsonPath("$.data.services.maxDeliveries").value(4));
+        } finally {
+            original.put("revision", original.path("revision").asLong() + 1);
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(original.toString())).andExpect(status().isOk());
+        }
+    }
+
+    @Test
+    void recoveredWarningDoesNotReopenUntilAnotherFailure() {
+        PlatformWarningMonitor monitor = new PlatformWarningMonitor();
+        PlatformSettingsService policy = Mockito.mock(PlatformSettingsService.class);
+        ReflectionTestUtils.setField(monitor, "settings", policy);
+        ReflectionTestUtils.setField(monitor, "events", warningEvents);
+        ReflectionTestUtils.setField(monitor, "history", warningHistory);
+        OperationalWarning warning = new OperationalWarning("QUEUE",
+            "warning-test",
+            1);
+        String key = "QUEUE/warning-test";
+        Mockito.when(policy.warnings()).thenReturn(List.of(warning, warning),
+            List.of(warning),
+            List.of(),
+            List.of(),
+            List.of(warning));
+        try {
+            for (int round = 0; round < 5; round++) monitor.check();
+            assertEquals(List.of("ALERT_OPEN", "ALERT_RESOLVED", "ALERT_OPEN"),
+                jdbcTemplate.queryForList("SELECT outcome FROM spk_platform_events WHERE category='OPERATIONS' AND subject_id=? ORDER BY rowid",
+                    String.class,
+                    key));
+        } finally {
+            jdbcTemplate.update("DELETE FROM spk_platform_events WHERE category='OPERATIONS' AND subject_id=?",
+                key);
+        }
+    }
+
+    @Resource
+    private PlatformEventMapper warningHistory;
+
+    @Resource
+    private PlatformEventService warningEvents;
+
+    @Test
+    void storesMirrorTokensSeparatelyAndRejectsStaleOrReferencedRemovals() throws Exception {
+        String base = "/api/admin/platform/settings/";
+        String origin = "https://mirror.example";
+        MockHttpSession session = login();
+        Cookie csrf = csrfCookie();
+        ObjectNode draft = objectMapper
+            .createObjectNode()
+            .put("origin", origin)
+            .put("token", "temporary-test-token");
+        mvc.perform(put(base + "mirrors")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.toString())).andExpect(status().is4xxClientError());
+        mvc.perform(put(base + "mirrors")
+                .session(session)
+                .cookie(csrf)
+                .header("X-XSRF-TOKEN", csrf.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.toString())).andExpect(status().isOk());
+        JsonNode entry = objectMapper
+            .readTree(mvc
+                    .perform(get(base + "limits").session(session))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsByteArray())
+            .path("data")
+            .path("managed")
+            .get(0);
+        org.junit.jupiter.api.Assertions.assertTrue(entry.path("authenticated").asBoolean());
+        org.junit.jupiter.api.Assertions.assertEquals(3, entry.size());
+        mvc.perform(put(base + "mirrors")
+                .session(session)
+                .cookie(csrf)
+                .header("X-XSRF-TOKEN", csrf.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.toString())).andExpect(status().isConflict());
+        draft.remove("token");
+        draft.put("version", entry.get("version").asText());
+        for (boolean clear : List.of(false, true)) {
+            draft.put("clearToken", clear);
+            mvc.perform(put(base + "mirrors")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft.toString())).andExpect(status().isOk());
+            JsonNode updated = objectMapper
+                .readTree(mvc
+                        .perform(get(base + "limits").session(session))
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsByteArray())
+                .path("data")
+                .path("managed")
+                .get(0);
+            assertEquals(!clear, updated.path("authenticated").asBoolean());
+            draft.put("version", updated.path("version").asText());
+        }
+        ObjectNode original = (ObjectNode) objectMapper
+            .readTree(mvc
+                    .perform(get(base + "automation").session(session))
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsByteArray())
+            .path("data");
+        ObjectNode policy = original.deepCopy();
+        ((ObjectNode) policy.get("runtime"))
+            .putArray("routes")
+            .addObject()
+            .put("name", "registry")
+            .put("enabled", true)
+            .put("source", "https://registry.npmjs.org")
+            .put("destination", origin);
+        mvc.perform(put(base + "automation")
+                .session(session)
+                .cookie(csrf)
+                .header("X-XSRF-TOKEN", csrf.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(policy.toString())).andExpect(status().isOk());
+        try {
+            mvc.perform(post(base + "mirrors/remove")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft.toString())).andExpect(status().isConflict());
+        } finally {
+            original.put("revision", policy.get("revision").asLong() + 1);
+            mvc.perform(put(base + "automation")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(original.toString())).andExpect(status().isOk());
+            mvc.perform(post(base + "mirrors/remove")
+                    .session(session)
+                    .cookie(csrf)
+                    .header("X-XSRF-TOKEN", csrf.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft.toString())).andExpect(status().isOk());
+        }
+    }
+
+    @Test
+    void versionsAutomationPolicyAndRejectsStaleOrUnsafeUpdates() throws Exception {
+        String path = "/api/admin/platform/settings/automation";
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        ObjectNode original = (ObjectNode) objectMapper
+            .readTree(mvc
+                    .perform(get(path).session(session))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsByteArray())
+            .get("data");
+        long revision = original.path("revision").asLong();
+        ObjectNode draft = original.deepCopy().put("queueMinutes", 12);
+        ObjectNode runtime = (ObjectNode) draft.get("runtime");
+        runtime.put("buildSeconds", 120);
+        runtime
+            .putArray("routes")
+            .addObject()
+            .put("name", "npm")
+            .put("source", "https://registry.npmjs.org")
+            .put("destination", "https://invalid.example")
+            .put("enabled", true);
+        mvc.perform(put(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.toString())).andExpect(status().isBadRequest());
+        runtime.putArray("routes");
+        runtime.put("batchSeconds", 30);
+        mvc.perform(put(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.toString())).andExpect(status().isBadRequest());
+        runtime.put("batchSeconds", 220).put("acceptanceFirmware", "7.3-86009");
+        mvc.perform(put(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.toString())).andExpect(status().isOk());
+        try {
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft.toString())).andExpect(status().isConflict());
+            mvc.perform(get("/api/admin/platform/settings/target").session(session)).andExpect(jsonPath("$.data.firmware").value("7.3-86009"));
+            mvc.perform(get(path + "/revisions").session(session)).andExpect(jsonPath("$.data[0].operator").value("admin"));
+            mvc.perform(get(path).session(session))
+                .andExpect(jsonPath("$.data.queueMinutes").value(12))
+                .andExpect(jsonPath("$.data.runtime.buildSeconds").value(120));
+        } finally {
+            original.put("revision", revision + 1);
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(original.toString())).andExpect(status().isOk());
+        }
+        mvc.perform(get(path + "/" + (revision + 1)).session(session)).andExpect(jsonPath("$.data.runtime.batchSeconds").value(220));
+    }
+
+    @Test
     void persistsGitFetchPolicyAndRejectsExcessTimeBudgets() throws Exception {
         String path = "/api/admin/platform/settings/git-fetch";
         MockHttpSession session = login();
@@ -2222,6 +2647,206 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.storageDirectory").value(directory.resolve("artifacts").toString()))
             .andExpect(jsonPath("$.data.maxFileBytes").value(1073741824))
             .andExpect(jsonPath("$.data.maxRequestBytes").value(1073741824));
+    }
+
+    @Test
+    @Transactional
+    void githubSettingsRequireTheApiOriginAndNeverReturnTheToken() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String path = "/api/admin/platform/settings/automation";
+        GitCredentialDto credential = gitCredentialService.save(null,
+            new GitCredentialDto(null,
+                "release-api",
+                "https://github.com",
+                "fixture",
+                true),
+            "fixture-token");
+        ObjectNode draft = objectMapper.valueToTree(workerPolicies.automation());
+        ((ObjectNode) draft.path("services")).put("githubCredentialId",
+            credential.id());
+        mvc.perform(put(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.toString())).andExpect(status().isBadRequest());
+        gitCredentialService.save(credential.id(),
+            new GitCredentialDto(null,
+                "release-api",
+                "https://api.github.com",
+                "fixture",
+                true),
+            "fixture-token");
+        mvc.perform(put(path)
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.toString())).andExpect(status().isOk());
+        MvcResult saved = mvc
+            .perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.services.githubCredentialId").value(credential.id()))
+            .andReturn();
+        assertFalse(saved.getResponse().getContentAsString().contains("fixture-token"));
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder).build();
+        upstream
+            .expect(requestTo("https://api.github.com/repos/example/project/git/ref/tags/v1"))
+            .andExpect(request ->
+                assertEquals("Bearer fixture-token",
+                    request.getHeaders().getFirst("Authorization")))
+            .andRespond(withSuccess("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                        "a".repeat(40) +
+                        "\"}}",
+                    MediaType.APPLICATION_JSON));
+        Object client = ReflectionTestUtils.getField(github, "client");
+        try {
+            ReflectionTestUtils.setField(github, "client", builder.build());
+            assertEquals("a".repeat(40),
+                github
+                    .preview("https://github.com/example/project",
+                        "TAG",
+                        "v1",
+                        "")
+                    .commitSha());
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", client);
+        }
+    }
+
+    @Test
+    @Transactional
+    void githubProbeReturnsOnlyQuotaAndLoginMatchAndKeepsPolicy() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        GitCredentialDto credential = gitCredentialService.save(null,
+            new GitCredentialDto(null,
+                "test-api",
+                "https://api.github.com",
+                "fixture",
+                true),
+            "fixture-token");
+        String path =
+            "/api/admin/upstream/git-credentials/" + credential.id() + "/probe";
+        String before = workerPolicies
+            .automation()
+            .services()
+            .githubCredentialId();
+        assertFalse(credential.githubApiBound());
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder).build();
+        upstream
+            .expect(requestTo("https://api.github.com/user"))
+            .andExpect(request ->
+                assertEquals("Bearer fixture-token",
+                    request.getHeaders().getFirst("Authorization")))
+            .andRespond(withSuccess("{\"login\":\"Fixture\",\"email\":\"private@example.test\"}",
+                    MediaType.APPLICATION_JSON)
+                    .header("X-RateLimit-Limit", "5000")
+                    .header("X-RateLimit-Remaining", "4921")
+                    .header("X-RateLimit-Reset", "1800000000"));
+        upstream
+            .expect(requestTo("https://api.github.com/user"))
+            .andRespond(withSuccess("{\"login\":\"another\"}",
+                    MediaType.APPLICATION_JSON).header("X-RateLimit-Reset", "invalid"));
+        upstream
+            .expect(requestTo("https://api.github.com/user"))
+            .andRespond(withStatus(HttpStatus.UNAUTHORIZED).body("secret-upstream-message"));
+        Object client = ReflectionTestUtils.getField(github, "client");
+        try {
+            ReflectionTestUtils.setField(github, "client", builder.build());
+            mvc.perform(post(path).session(session)).andExpect(status().isForbidden());
+            MvcResult result = mvc
+                .perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.usernameMatches").value(true))
+                .andExpect(jsonPath("$.data.limit").value(5000))
+                .andExpect(jsonPath("$.data.remaining").value(4921))
+                .andExpect(jsonPath("$.data.resetAt").value(1800000000000L))
+                .andReturn();
+            String response = result.getResponse().getContentAsString();
+            assertFalse(response.contains("fixture-token"));
+            assertFalse(response.contains("private@example.test"));
+            mvc.perform(authenticatedPost(path, session, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.usernameMatches").value(false))
+                .andExpect(jsonPath("$.data.resetAt").doesNotExist());
+            MvcResult rejected = mvc
+                .perform(authenticatedPost(path, session, token))
+                .andExpect(status().isBadGateway())
+                .andReturn();
+            assertFalse(rejected
+                    .getResponse()
+                    .getContentAsString()
+                    .contains("secret-upstream-message"));
+            assertEquals(before,
+                workerPolicies.automation().services().githubCredentialId());
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", client);
+        }
+    }
+
+    @Test
+    @Transactional
+    void githubBindingCannotChangeOriginOrBeUsedForCheckout() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String path = "/api/admin/upstream/git-credentials/";
+        GitCredentialDto credential = gitCredentialService.save(null,
+            new GitCredentialDto(null,
+                "bound-api",
+                "https://api.github.com",
+                "fixture",
+                true),
+            "fixture-token");
+        ObjectNode draft = objectMapper.valueToTree(workerPolicies.automation());
+        ((ObjectNode) draft.path("services")).put("githubCredentialId",
+            credential.id());
+        mvc.perform(put("/api/admin/platform/settings/automation")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.toString())).andExpect(status().isOk());
+        assertTrue(gitCredentialService
+                .list()
+                .stream()
+                .anyMatch(c -> c.id().equals(credential.id()) && c.githubApiBound()));
+        assertThrows(UpstreamException.class, () ->
+            gitCredentialService.resolve(credential.id(),
+                "https://API.GITHUB.COM:443/example/project"));
+        GitCredentialDto source = gitCredentialService.save(null,
+            new GitCredentialDto(null,
+                "checkout",
+                "https://github.com",
+                "fixture",
+                true),
+            "source-token");
+        mvc.perform(authenticatedPost(path + source.id() + "/probe", session, token)).andExpect(status().isBadRequest());
+        mvc.perform(put(path + credential.id())
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"bound-api\",\"origin\":\"https://github.com\",\"username\":\"fixture\",\"enabled\":true,\"secret\":\"new-token\"}")).andExpect(status().isConflict());
+        GitCredentialDto rotated = gitCredentialService.save(credential.id(),
+            credential,
+            "new-token");
+        assertTrue(rotated.githubApiBound());
+        assertEquals("new-token",
+            gitCredentialService.resolveGithubApi(credential.id()).secret());
+        gitCredentialService.save(credential.id(),
+            new GitCredentialDto(null,
+                "bound-api",
+                "https://api.github.com",
+                "fixture",
+                false),
+            null);
+        mvc.perform(authenticatedPost(path + credential.id() + "/probe", session, token)).andExpect(status().isConflict());
     }
 
     @Test
@@ -2910,6 +3535,44 @@ class DsmPublishingFlowTest {
                 .header("X-XSRF-TOKEN", writeToken.getValue())
                 .param("category", "")).andExpect(status().isOk());
         mvc.perform(get("/api/public/packages")).andExpect(jsonPath("$.data[0].category").isEmpty());
+        String creditPath = adminArtifact + "/catalog-credit";
+        mvc.perform(get(creditPath)).andExpect(status().isUnauthorized());
+        mvc.perform(put(creditPath)
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"developerUrl":"https://account:secret@example.net"}
+                    """)).andExpect(status().isBadRequest());
+        mvc.perform(put(creditPath)
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"developer":"Original","developerUrl":"https://example.org/source","publisher":"Team"}
+                    """)).andExpect(status().isOk());
+        mvc.perform(get(creditPath).session(session)).andExpect(jsonPath("$.data.publisher").value("Team"));
+        for (String catalog : List.of(compatibleCatalog,
+            "/api/public/packages")) {
+            mvc.perform(get(catalog))
+                .andExpect(jsonPath("$.data[0].maintainer").value("Original"))
+                .andExpect(jsonPath("$.data[0].maintainer_url").value("https://example.org/source"))
+                .andExpect(jsonPath("$.data[0].distributor").value("Team"))
+                .andExpect(jsonPath("$.data[0].distributor_url").value("https://spk.example/?package=" + packageId));
+        }
+        mvc.perform(dsmQuery())
+            .andExpect(jsonPath("$.packages[0].maintainer").value("Original"))
+            .andExpect(jsonPath("$.packages[0].distributor").value("Team"));
+        assertArrayEquals(spk, Files.readAllBytes(reviewFile));
+        mvc.perform(put(creditPath)
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{}")).andExpect(status().isOk());
+        mvc.perform(get("/api/public/packages")).andExpect(jsonPath("$.data[0].maintainer_url").value("https://example.org/original"));
         mvc.perform(get(compatibleCatalog).param("firmware", "7.2-72806")).andExpect(jsonPath("$.data[0].id").value(id));
         mvc.perform(get(compatibleCatalog).param("firmware", "7.0-39999")).andExpect(jsonPath("$.data").isEmpty());
         mvc.perform(get(compatibleCatalog).param("firmware", "invalid")).andExpect(status().isBadRequest());
@@ -2932,6 +3595,9 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.packages[0].version").value("1.0-1"));
         mvc.perform(dsmQuery())
             .andExpect(jsonPath("$.packages[0].maintainer").value("SPK Platform"))
+            .andExpect(jsonPath("$.packages[0].maintainer_url").value("https://example.org/original"))
+            .andExpect(jsonPath("$.packages[0].distributor").value("Packager"))
+            .andExpect(jsonPath("$.packages[0].distributor_url").value("https://spk.example/?package=demo"))
             .andExpect(jsonPath("$.packages[0].changelog").value("Updated &lt;metadata&gt;"))
             .andExpect(jsonPath("$.packages[0].qinst").value(true))
             .andExpect(jsonPath("$.packages[0].start").value(false))
@@ -3938,40 +4604,62 @@ class DsmPublishingFlowTest {
                     String.class,
                     revision));
 
-            ObjectNode packaging = objectMapper.createObjectNode()
+            ObjectNode packaging = objectMapper
+                .createObjectNode()
                 .put("template", "package")
                 .put("serviceScript", "#!/bin/sh")
-                .put("packageInfo", sourceInfo +
-                    "maintainer=\"Node developer\"\nmaintainer_url=\"https://example.org/node\"\n" +
-                    "distributor=\"Node publisher\"\n");
+                .put("packageInfo",
+                    sourceInfo +
+                        "maintainer=\"Node developer\"\nmaintainer_url=\"https://example.org/node\"\n" +
+                        "distributor=\"Node publisher\"\n");
             packaging.putObject("packageIcon").put("mode", "ARCHIVE");
-            MvcResult withArchive = mvc.perform(authenticatedPost(pipelinePath, session, token)
+            mvc.perform(authenticatedPost(pipelinePath, session, token)
                     .contentType(MediaType.APPLICATION_JSON)
-                    .content(packaging.toString()))
+                    .content(packaging
+                            .deepCopy()
+                            .put("serviceScript",
+                                "#!/bin/sh\nnohup /bin/sh -c 'exec exec ./release/run' &\n")
+                            .toString())).andExpect(status().isBadRequest());
+            MvcResult withArchive = mvc
+                .perform(authenticatedPost(pipelinePath, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(packaging.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.packageIconSource").isEmpty())
                 .andReturn();
-            String packagingInfo = JsonPath.read(withArchive.getResponse().getContentAsString(), "$.data.packageInfo");
+            String packagingInfo = JsonPath.read(withArchive.getResponse().getContentAsString(),
+                "$.data.packageInfo");
             assertTrue(packagingInfo.contains("maintainer=\"Node developer\""));
             assertTrue(packagingInfo.contains("maintainer_url=\"https://example.org/node\""));
             assertTrue(packagingInfo.contains("distributor=\"Node publisher\""));
 
-            packaging.putObject("packageIcon").put("mode", "UPLOAD").put("upload", "not-a-png");
+            packaging
+                .putObject("packageIcon")
+                .put("mode", "UPLOAD")
+                .put("upload", "not-a-png");
             mvc.perform(authenticatedPost(pipelinePath, session, token)
                     .contentType(MediaType.APPLICATION_JSON)
-                    .content(packaging.toString()))
-                .andExpect(status().isBadRequest());
-            packaging.putObject("packageIcon").put("mode", "UPLOAD").put("upload", upload);
-            MvcResult withUpload = mvc.perform(authenticatedPost(pipelinePath, session, token)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content(packaging.toString()))
+                    .content(packaging.toString())).andExpect(status().isBadRequest());
+            packaging
+                .putObject("packageIcon")
+                .put("mode", "UPLOAD")
+                .put("upload", upload);
+            MvcResult withUpload = mvc
+                .perform(authenticatedPost(pipelinePath, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(packaging.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.packageIconSource").value("UPLOAD"))
                 .andReturn();
-            String uploadedRevision = JsonPath.read(withUpload.getResponse().getContentAsString(), "$.data.id");
-            mvc.perform(authenticatedPost(pipelinePath + "/" + uploadedRevision + "/approve", session, token))
-                .andExpect(status().isOk());
-            packaging.putObject("packageIcon").put("mode", "KEEP").put("revisionId", uploadedRevision);
+            String uploadedRevision = JsonPath.read(withUpload.getResponse().getContentAsString(),
+                "$.data.id");
+            mvc.perform(authenticatedPost(pipelinePath + "/" + uploadedRevision + "/approve",
+                    session,
+                    token)).andExpect(status().isOk());
+            packaging
+                .putObject("packageIcon")
+                .put("mode", "KEEP")
+                .put("revisionId", uploadedRevision);
             mvc.perform(authenticatedPost(pipelinePath, session, token)
                     .contentType(MediaType.APPLICATION_JSON)
                     .content(packaging.toString()))
@@ -4841,6 +5529,22 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.errorCode").value("0040009"));
 
         second.putArray("inputSteps").add("resources");
+        ObjectNode bundled = stepsPipeline.deepCopy();
+        ObjectNode prepare = (ObjectNode) bundled.withArray("stages").get(0);
+        prepare.put("executor", "buildkit-shell");
+        prepare.put("command",
+            "# sspks-cache=project\npython3 -I /sspks-compose.py docker-compose.yml " +
+                "a".repeat(64));
+        prepare.put("artifactPath", "sspks-bundle");
+        ObjectNode bundle = (ObjectNode) bundled.withArray("stages").get(1);
+        bundle.put("artifactPath", "input:resources/sspks-bundle/compose.yaml");
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(bundled.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.template").value("compose"))
+            .andExpect(jsonPath("$.data.schemaVersion").value(14))
+            .andExpect(jsonPath("$.data.artifactPath").value("input:resources/sspks-bundle/compose.yaml"));
         MvcResult createdCompose = mvc
             .perform(authenticatedPost(path, session, token)
                     .contentType(MediaType.APPLICATION_JSON)
@@ -5417,13 +6121,13 @@ class DsmPublishingFlowTest {
             project,
             "a".repeat(40),
             "sha256:" + "b".repeat(64),
-            "2000-01-01T00:00:00Z");
+            Instant.now().minusSeconds(120).toString());
         jdbcTemplate.update(insert,
             next,
             project,
             "c".repeat(40),
             "sha256:" + "b".repeat(64),
-            "2000-01-02T00:00:00Z");
+            Instant.now().minusSeconds(60).toString());
         try {
             MockHttpSession session = login();
             Cookie token = csrfCookie();
@@ -5627,6 +6331,8 @@ class DsmPublishingFlowTest {
             List.of(),
             false,
             List.of(),
+            List.of(),
+            false,
             List.of(),
             false,
             List.of(),
@@ -6841,8 +7547,10 @@ class DsmPublishingFlowTest {
         """
             .formatted(address, integrity)
             .getBytes(StandardCharsets.UTF_8);
-        Object savedGit = ReflectionTestUtils.getField(workflowService, "git");
-        Object locked = ReflectionTestUtils.getField(workflowService,
+        Object resourceSteps = ReflectionTestUtils.getField(workflowService,
+            "flowResources");
+        Object savedGit = ReflectionTestUtils.getField(resourceSteps, "git");
+        Object locked = ReflectionTestUtils.getField(resourceSteps,
             "lockedDependencies");
         assertNotNull(locked);
         Object archives = ReflectionTestUtils.getField(locked, "archives");
@@ -6851,7 +7559,7 @@ class DsmPublishingFlowTest {
             "directory");
         Object savedMirror = ReflectionTestUtils.getField(locked, "mirrors");
         ReflectionTestUtils.setField(archives, "directory", cache.toString());
-        ReflectionTestUtils.setField(workflowService,
+        ReflectionTestUtils.setField(resourceSteps,
             "git",
             new HttpsGitVersionLookup() {
                 @Override
@@ -6900,7 +7608,7 @@ class DsmPublishingFlowTest {
             JsonNode archive = finished.nodes().get(2).outputs().get("archive");
             assertTrue(Files.isRegularFile(cache.resolve(archive.path("sha256").asText() + ".tar.gz")));
         } finally {
-            ReflectionTestUtils.setField(workflowService, "git", savedGit);
+            ReflectionTestUtils.setField(resourceSteps, "git", savedGit);
             ReflectionTestUtils.setField(locked, "mirrors", savedMirror);
             ReflectionTestUtils.setField(archives, "directory", savedDirectory);
         }
@@ -7484,6 +8192,155 @@ class DsmPublishingFlowTest {
             .andExpect(content().bytes(bytes));
     }
 
+    private UpstreamWorkflowDto.Approval automatic(String id, String firmware) {
+        return new UpstreamWorkflowDto.Approval(UpstreamWorkflowDto.Approval.Mode.AUTO,
+            id,
+            firmware,
+            null,
+            null,
+            null,
+            null,
+            null,
+            true);
+    }
+
+    @Test
+    void refusesStaleApprovalAndRechecksEvidenceAtPublication() throws Exception {
+        String id = "policy-runtime-regression";
+        SpkArtifactDto item = packageStore.upload(new MockMultipartFile("file", spk("1.0-12", id)));
+        packageStore.state(item.getId(), "APPROVED", "admin");
+        List<String> inputs = List.of(item.getId());
+        assertTrue(publication
+                .publish("test-rules",
+                    inputs,
+                    List.of(automatic("other", null)))
+                .contains("ID"));
+        MockHttpSession session = login();
+        Cookie cookie = csrfCookie();
+        String path = "/api/admin/packages/" + item.getId() + "/runtime-checks";
+        for (String result : List.of("PASSED", "FAILED")) {
+            mvc.perform(authenticatedPost(path, session, cookie)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"sha256":"%s","firmware":"7.4-90080","result":"%s","notes":"Runtime change"}
+                        """.formatted(item.getSha256(), result))).andExpect(status().isOk());
+        }
+        assertTrue(publication
+                .publish("test-rules",
+                    inputs,
+                    List.of(automatic(id, "7.4-90080")))
+                .contains("验证失败"));
+        assertEquals("APPROVED",
+            packageStore.find(item.getId(), false).getState());
+    }
+
+    @Test
+    void rollsBackFirstArchitectureWhenSecondPublicationConflicts() throws Exception {
+        String id = "policy-architecture-regression";
+        String info = """
+        package="%s"
+        version="1.0-33"
+        arch="%s"
+        os_min_ver="7.0-40000"
+        displayname="Matrix"
+        description="Release fixture"
+        maintainer="Matrix"
+        startable="no"
+        """;
+        List<String> ids = new java.util.ArrayList<>();
+        for (String arch : List.of("armv8", "geminilake", "x86_64")) {
+            SpkArtifactDto item = packageStore.upload(new MockMultipartFile("file",
+                    spkWithInfo(info.formatted(id, arch))));
+            packageStore.state(item.getId(), "APPROVED", "admin");
+            ids.add(item.getId());
+        }
+        String reason = publication.publish("test-rollback",
+            ids,
+            List.of(automatic(id, null)));
+        assertTrue(reason.contains("冲突"));
+        for (String item : ids)
+            assertEquals("APPROVED", packageStore.find(item, false).getState());
+        try {
+            assertEquals(null,
+                publication.publish("test-retry",
+                    ids.subList(0, 2),
+                    List.of(automatic(id, null))));
+            assertEquals(null,
+                publication.publish("test-receipt",
+                    ids.subList(0, 2),
+                    List.of(automatic(id, null))));
+            for (String item : ids.subList(0, 2))
+                assertEquals("PUBLISHED",
+                    packageStore.find(item, false).getState());
+        } finally {
+            for (String item : ids.subList(0, 2))
+                if ("PUBLISHED".equals(packageStore.find(item, false).getState())) packageStore.state(item, "UNLISTED", "admin");
+        }
+    }
+
+    @Test
+    @Transactional
+    void waitingAutomaticApprovalResumesOnlyWithMatchingPassingRuntimeEvidence() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String packageId = "workflow-runtime-approval-fixture";
+        SpkArtifactDto artifact = packageStore.upload(new MockMultipartFile("file", spk("1.0-1", packageId)));
+        String projects = "/api/admin/upstream/projects";
+        String project = JsonPath.read(mvc
+                .perform(authenticatedPost(projects, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"Runtime approval fixture","source":"WORKSPACE","repository":""}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        String graph = """
+        {"scheduled":false,"steps":[
+          {"id":"upload","kind":"RESOURCE","value":"UPLOAD","after":[],
+            "values":{"inputs":[{"name":"artifactId","type":"STRING","literal":"%s"}],"outputs":[]}},
+          {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["upload"]},
+          {"id":"approval","kind":"APPROVAL","after":["verify"],"settings":{
+            "approval":{"mode":"AUTO","packageId":"%s","firmware":"7.4-90080"}}},
+          {"id":"publish","kind":"PUBLISH","after":["approval"],"conditions":{"approval":"TRUE"}}]}
+        """.formatted(artifact.getId(), packageId);
+        mvc.perform(put(projects + "/" + project + "/workflow")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(graph)).andExpect(status().isOk());
+        String run = workflowService.start(project).id();
+        for (int index = 0; index < 3; index++) workflowService.executeNext();
+        assertEquals("WAITING", matrixNode(project, "approval").state());
+
+        String path =
+            "/api/admin/packages/" + artifact.getId() + "/runtime-checks";
+        String evidence = """
+        {"sha256":"%s","firmware":"%s","result":"PASSED","notes":"Runtime fixture"}
+        """;
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(evidence.formatted(artifact.getSha256(), "7.3-86009"))).andExpect(status().isOk());
+        wakeWorkflow(run, "approval");
+        workflowService.executeNext();
+        assertEquals("WAITING", matrixNode(project, "approval").state());
+        assertEquals("DRAFT",
+            packageStore.find(artifact.getId(), false).getState());
+
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(evidence.formatted(artifact.getSha256(), "7.4-90080"))).andExpect(status().isOk());
+        wakeWorkflow(run, "approval");
+        workflowService.executeNext();
+        assertEquals("SUCCEEDED", matrixNode(project, "approval").state());
+        workflowService.executeNext();
+        assertEquals("PUBLISHED",
+            packageStore.find(artifact.getId(), false).getState());
+    }
+
     @Test
     @Transactional
     void independentBuildCanClaimManagedSpkRecipeOnlyOnWorkspaceCapableWorker() throws Exception {
@@ -7568,7 +8425,8 @@ class DsmPublishingFlowTest {
             jdbcTemplate.update("UPDATE spk_build_tasks SET state='QUEUED', lease_id=NULL, lease_until=NULL WHERE id=?",
                 old.task().id());
         }
-        jdbcTemplate.update("UPDATE spk_build_tasks SET queued_at='2000-01-01T00:00:00Z' WHERE id=?",
+        jdbcTemplate.update("UPDATE spk_build_tasks SET queued_at=? WHERE id=?",
+            Instant.now().minusSeconds(120).toString(),
             task);
         BuildClaimDto supported = buildTaskService.claim(true,
             true,
@@ -7746,6 +8604,255 @@ class DsmPublishingFlowTest {
 
     @Test
     @Transactional
+    void allocatesOneRevisionPerBranchCommitAcrossRetriesAndOlderArtifacts() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String id = UUID.randomUUID().toString();
+        createOperationsProject(id);
+        String recipe = approveSplitRecipe("/api/admin/builds/projects/" + id + "/pipelines",
+            objectMapper
+                .createObjectNode()
+                .put("template", "package")
+                .put("packageInfo",
+                    """
+                    package="branch-version-check"
+                    version="1.0-4"
+                    arch="geminilake"
+                    os_min_ver="7.0-40000"
+                    description="Branch numbering"
+                    """)
+                .put("serviceScript", "#!/bin/sh\nexit 0")
+                .toString(),
+            session,
+            token);
+        UpstreamWorkflowRunDo run = new UpstreamWorkflowRunDo();
+        run.setProjectId(id);
+        run.setRevision(UUID.randomUUID().toString());
+        String first = "a".repeat(40);
+        assertEquals("1.0-4", packageVersions.reserve(run, first, recipe));
+        assertEquals("1.0-4", packageVersions.reserve(run, first, recipe));
+        assertEquals("1.0-5",
+            packageVersions.reserve(run, "b".repeat(40), recipe));
+        packageStore.upload(new MockMultipartFile("file", spk("1.0-19", "branch-version-check")));
+        assertEquals("1.0-20",
+            packageVersions.reserve(run, "c".repeat(40), recipe));
+        assertEquals("1.0-4", packageVersions.reserve(run, first, recipe));
+        run.setRevision(UUID.randomUUID().toString());
+        assertEquals("1.0-21", packageVersions.reserve(run, first, recipe));
+        packageStore.upload(new MockMultipartFile("file", spk("5.3.1", "branch-version-check")));
+        assertEquals("5.3.1-1",
+            packageVersions.reserveTag(run, first, recipe, "5.3.1"));
+        assertEquals("5.3.1-1",
+            packageVersions.reserveTag(run, first, recipe, "5.3.1"));
+        run.setRevision(UUID.randomUUID().toString());
+        assertEquals("5.3.1-2",
+            packageVersions.reserveTag(run, first, recipe, "5.3.1"));
+        assertEquals("5.3.2-1",
+            packageVersions.reserveTag(run, first, recipe, "5.3.2"));
+        assertEquals("1.0-22",
+            packageVersions.reserveTag(run, first, recipe, "1.0"));
+        assertThrows(UpstreamException.class, () ->
+            packageVersions.reserveTag(run, first, recipe, "5.3.1-rc"));
+    }
+
+    @Test
+    @Transactional
+    void scheduledReleaseRecoversAndPublishesOnlyOnce() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        String project = JsonPath.read(mvc
+                .perform(authenticatedPost(projects, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"name":"Recovery release","source":"RELEASE","repository":"https://github.com/example/scheduled"}
+                            """))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        String pipelines =
+            "/api/admin/builds/projects/" + project + "/pipelines";
+        String buildRevision = approveSplitRecipe(pipelines,
+            """
+            {"template":"application","packageStep":"app","stages":[
+              {"stepKey":"app","name":"Assemble","executor":"shell","image":"sha256:%s",
+               "workDirectory":".","artifactPath":"dist","command":"mkdir -p dist","inputSteps":[]}
+            ]}
+            """.formatted("a".repeat(64)),
+            session,
+            token);
+        String info = """
+        package="scheduled-release-fixture"
+        version="1.0-1"
+        arch="geminilake"
+        os_min_ver="7.0-40000"
+        description="Split workflow"
+        install_dep_packages="ffmpeg8>=8.1.2-3:Node.js_v22:python314"
+        """;
+        String packageRevision = approveSplitRecipe(pipelines,
+            objectMapper
+                .createObjectNode()
+                .put("template", "package")
+                .put("packageInfo", info)
+                .put("serviceScript", "#!/bin/sh\nexit 0")
+                .toString(),
+            session,
+            token);
+        String workflow = """
+        {"scheduled":true,
+         "calendar":{"frequency":"DAILY","hour":7,"minute":0,"zone":"UTC"},
+         "steps":[
+          {"id":"source","kind":"DETECT","after":[]},
+          {"id":"build","kind":"BUILD_APPLICATION","value":"%s","after":["source"]},
+          {"id":"pack","kind":"PACKAGE_SPK","versionFromTag":true,"settings":{"incrementRevision":true},"value":"%s","after":["build"],"values":{
+            "inputs":[{"name":"application","type":"ARCHIVE","binding":{"stepId":"build","output":"archive"}}],
+            "outputs":[]}},
+          {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["pack"],
+            "settings":{"checks":{"packageId":"scheduled-release-fixture"}}},
+          {"id":"approve","kind":"APPROVAL","after":["verify"],
+            "settings":{"approval":{"mode":"AUTO","packageId":"scheduled-release-fixture"}}},
+          {"id":"publish","kind":"PUBLISH","after":["approve"],"conditions":{"approve":"TRUE"}}
+        ]}
+        """.formatted(buildRevision, packageRevision);
+        mvc.perform(put(projects + "/" + project + "/workflow")
+                .session(session)
+                .cookie(token)
+                .header("X-XSRF-TOKEN", token.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(workflow)).andExpect(status().isOk());
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder).build();
+        String api = "https://api.github.com/repos/example/scheduled";
+        String commit = "b".repeat(40);
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withServerError());
+        for (int n = 0; n < 2; n++) {
+            upstream
+                .expect(requestTo(api + "/releases/latest"))
+                .andRespond(withSuccess("{\"tag_name\":\"v2.3.4\"}",
+                        MediaType.APPLICATION_JSON));
+            upstream
+                .expect(requestTo(api + "/git/ref/tags/v2.3.4"))
+                .andRespond(withSuccess("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                            commit +
+                            "\"}}",
+                        MediaType.APPLICATION_JSON));
+        }
+        Object client = ReflectionTestUtils.getField(github, "client");
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        Path archives = Files.createDirectory(directory.resolve("dependency-archives"));
+        byte[] payload = packagePayload(false);
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload));
+        try {
+            long due = workflowService
+                .configuration(project)
+                .calendar()
+                .nextCheckAt();
+            workflowService.dispatchCalendarSchedules(due);
+            assertTrue(workflowService.recent(project).isEmpty());
+            MvcResult monitor = mvc
+                .perform(get("/api/admin/workflow-runs/checks")
+                        .session(session)
+                        .param("outcome", "RETRYING")
+                        .param("keyword", "Recovery release"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].projectId").value(project))
+                .andExpect(jsonPath("$.data.items[0].retryAttempt").value(1))
+                .andReturn();
+            long retry = objectMapper
+                .readTree(monitor.getResponse().getContentAsString())
+                .at("/data/items/0/retryAt")
+                .asLong();
+            assertTrue(retry >= due + 60000);
+            assertEquals(0,
+                workflowService
+                    .scheduleHistory(project, "", "", "FAILED", 1, 20)
+                    .total());
+            assertTrue(workerPolicies
+                    .warnings()
+                    .stream()
+                    .anyMatch(item ->
+                            "UPSTREAM_RETRY".equals(item.kind()) &&
+                            "Recovery release".equals(item.project())));
+            workflowService.dispatchCalendarSchedules(retry - 1);
+            assertTrue(workflowService.recent(project).isEmpty());
+            workflowService.dispatchCalendarSchedules(retry);
+            workflowService.dispatchCalendarSchedules(retry);
+            assertEquals(1, workflowService.recent(project).size());
+            String run = workflowService.recent(project).getFirst().id();
+            workflowService.executeNext();
+            prioritizeMatrixJobs(project);
+            BuildClaimVo build = claimSplitTask();
+            assertEquals(project, build.task().projectId());
+            assertEquals(commit, build.task().commitSha());
+            finishSplitTask(build.task().id(),
+                build.leaseId(),
+                payload,
+                "upload-archive");
+            wakeWorkflow(run, "build");
+            workflowService.executeNext();
+            workflowService.executeNext();
+            prioritizeMatrixJobs(project);
+            BuildClaimVo pack = claimSplitTask();
+            assertEquals(digest, pack.applicationArchive());
+            assertEquals("2.3.4-1", pack.packageVersion());
+            finishSplitTask(pack.task().id(),
+                pack.leaseId(),
+                spkWithPayload(pack
+                        .pipeline()
+                        .packageInfo()
+                        .replace("1.0-1", pack.packageVersion()),
+                    null,
+                    payload),
+                "upload-spk");
+            wakeWorkflow(run, "pack");
+            for (int n = 0; n < 4; n++) workflowService.executeNext();
+            assertEquals("SUCCEEDED",
+                workflowService.readRun(project, run).state());
+            assertEquals("PUBLISHED",
+                packageStore
+                    .find(matrixNode(project, "pack").artifactId(), false)
+                    .getState());
+            workflowService.dispatchCalendarSchedules(workflowService.configuration(project).calendar().nextCheckAt());
+            assertEquals(1, workflowService.recent(project).size());
+            assertEquals(1,
+                workflowService
+                    .scheduleHistory(project, "", "", "SKIPPED", 1, 20)
+                    .total());
+            assertEquals(0,
+                workflowService
+                    .scheduleHistory(project, "", "", "RETRYING", 1, 20)
+                    .total());
+            assertFalse(workerPolicies
+                    .warnings()
+                    .stream()
+                    .anyMatch(item -> "Recovery release".equals(item.project())));
+            assertEquals(0,
+                workflowService
+                    .scheduleHistory(project, "", "", "FAILED", 1, 20)
+                    .total());
+            mvc.perform(get("/api/admin/workflow-runs/checks")
+                    .session(session)
+                    .param("keyword", "Recovery release")
+                    .param("outcome", "RETRIED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].outcome").value("FAILED"))
+                .andExpect(jsonPath("$.data.items[0].retryOutcome").value("STARTED"));
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", client);
+            Files.deleteIfExists(archives.resolve(digest + ".tar.gz"));
+            Files.delete(archives);
+        }
+    }
+
+    @Test
+    @Transactional
     void splitBuildProducesAnArchiveAndSeparatePackagingTask() throws Exception {
         MockHttpSession session = login();
         Cookie token = csrfCookie();
@@ -7888,9 +8995,11 @@ class DsmPublishingFlowTest {
                 .getContentAsString(),
             "$.data.id");
         String packageRevision = approveSplitRecipe("/api/admin/builds/projects/" + project + "/pipelines",
-            objectMapper.createObjectNode()
+            objectMapper
+                .createObjectNode()
                 .put("template", "package")
-                .put("packageInfo", """
+                .put("packageInfo",
+                    """
                     package="local-application-fixture"
                     version="1.0-1"
                     arch="geminilake"
@@ -7919,19 +9028,22 @@ class DsmPublishingFlowTest {
         byte[] payload = packagePayload(false);
         String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(payload));
         try {
-            mvc.perform(authenticatedPost(workflow + "/runs", session, token))
-                .andExpect(status().isBadRequest());
-            mvc.perform(authenticatedPost(workflow + "/runs/application", session, token)
+            mvc.perform(authenticatedPost(workflow + "/runs", session, token)).andExpect(status().isBadRequest());
+            mvc.perform(authenticatedPost(workflow + "/runs/application",
+                    session,
+                    token)
                     .param("version", "1.2-3")
                     .header("X-Dependency-SHA256", "0".repeat(64))
                     .contentType("application/gzip")
-                    .content(payload))
-                .andExpect(status().is4xxClientError());
-            MvcResult started = mvc.perform(authenticatedPost(workflow + "/runs/application", session, token)
-                    .param("version", "1.2-3")
-                    .header("X-Dependency-SHA256", sha)
-                    .contentType("application/gzip")
-                    .content(payload))
+                    .content(payload)).andExpect(status().is4xxClientError());
+            MvcResult started = mvc
+                .perform(authenticatedPost(workflow + "/runs/application",
+                        session,
+                        token)
+                        .param("version", "1.2-3")
+                        .header("X-Dependency-SHA256", sha)
+                        .contentType("application/gzip")
+                        .content(payload))
                 .andExpect(status().isOk())
                 .andReturn();
             String runId = JsonPath.read(started.getResponse().getContentAsString(),
@@ -8318,6 +9430,212 @@ class DsmPublishingFlowTest {
     }
 
     @Test
+    @Transactional
+    void scheduledCheckMustNotRunAnEditedWorkflowWithAnOldResult() throws Exception {
+        String project = upstreamProjectService
+            .save(null,
+                objectMapper.readValue("""
+                    {"name":"Edited during check","repository":"https://github.com/example/changed",
+                     "source":"BRANCH","refName":"main","fallbackBranch":""}
+                    """,
+                    UpstreamProjectDto.class))
+            .id();
+        String graph = """
+        {"scheduled":true,
+         "calendar":{"frequency":"DAILY","hour":7,"minute":0,"zone":"UTC"},
+         "steps":[{"id":"step","kind":"SCRIPT","after":[],
+            "script":{"image":"sha256:%s","workDirectory":".","command":"%s"}}]}
+        """;
+        String image = "d".repeat(64);
+        UpstreamWorkflowDto initial = workflowService.save(project,
+            objectMapper.readValue(graph.formatted(image, "true"),
+                UpstreamWorkflowDto.class),
+            "admin");
+        UpstreamWorkflowDto edited = objectMapper.readValue(graph.formatted(image, "echo changed"),
+            UpstreamWorkflowDto.class);
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder).build();
+        String ref =
+            "https://api.github.com/repos/example/changed/git/ref/heads/main";
+        String body = """
+        {"object":{"type":"commit","sha":"%s"}}
+        """.formatted("e".repeat(40));
+        upstream.expect(requestTo(ref)).andRespond(request -> {
+            workflowService.save(project, edited, "admin");
+            return withSuccess(body, MediaType.APPLICATION_JSON).createResponse(request);
+        });
+        upstream
+            .expect(requestTo(ref))
+            .andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+        Object original = ReflectionTestUtils.getField(github, "client");
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        try {
+            workflowService.dispatchCalendarSchedules(initial.calendar().nextCheckAt());
+            assertTrue(workflowService.recent(project).isEmpty());
+            assertEquals(1,
+                workflowService
+                    .scheduleHistory(project, "", "配置已变更", "SKIPPED", 1, 5)
+                    .total());
+            workflowService.dispatchCalendarSchedules(workflowService.configuration(project).calendar().nextCheckAt());
+            assertEquals(1, workflowService.recent(project).size());
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", original);
+        }
+    }
+
+    @Test
+    @Transactional
+    void lateResponseCannotEnqueueAfterAnInterruptedCheckWasReplaced() throws Exception {
+        String project = upstreamProjectService
+            .save(null,
+                objectMapper.readValue("""
+                    {"name":"Interrupted fixture","repository":"https://github.com/example/late",
+                     "source":"BRANCH","refName":"main","fallbackBranch":""}
+                    """,
+                    UpstreamProjectDto.class))
+            .id();
+        UpstreamWorkflowDto flow = workflowService.save(project,
+            objectMapper.readValue("""
+                {"scheduled":true,
+                 "calendar":{"frequency":"DAILY","hour":7,"minute":0,"zone":"UTC"},
+                 "steps":[{"id":"step","kind":"SCRIPT","after":[],
+                    "script":{"image":"sha256:%s","workDirectory":".","command":"true"}}]}
+                """.formatted("d".repeat(64)),
+                UpstreamWorkflowDto.class),
+            "admin");
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder).build();
+        String ref =
+            "https://api.github.com/repos/example/late/git/ref/heads/main";
+        upstream.expect(requestTo(ref)).andRespond(request -> {
+            String original = workflowService
+                .scheduleHistory(project, "", "", "CHECKING", 1, 1)
+                .items()
+                .getFirst()
+                .id();
+            jdbcTemplate.update("UPDATE upstream_workflow_schedule_checks SET checked_at = 0 WHERE id = ?",
+                original);
+            assertThrows(UpstreamException.class, () ->
+                workflowService.retrySchedule(project, original));
+            return withSuccess("""
+                {"object":{"type":"commit","sha":"%s"}}
+                """.formatted("a".repeat(40)),
+                MediaType.APPLICATION_JSON).createResponse(request);
+        });
+        upstream.expect(requestTo(ref)).andRespond(withServerError());
+        Object original = ReflectionTestUtils.getField(github, "client");
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        try {
+            workflowService.dispatchCalendarSchedules(flow.calendar().nextCheckAt());
+            assertTrue(workflowService.recent(project).isEmpty());
+            assertEquals(1,
+                workflowService
+                    .scheduleHistory(project, "", "", "RETRYING", 1, 5)
+                    .total());
+            UpstreamWorkflowDto.ScheduleCheck previous = workflowService
+                .scheduleHistory(project, "", "", "RETRIED", 1, 5)
+                .items()
+                .getFirst();
+            assertEquals("RETRYING", previous.retryOutcome());
+            assertFalse(previous.retryable());
+            assertFalse(workerPolicies
+                    .warnings()
+                    .stream()
+                    .anyMatch(item ->
+                            "SCHEDULE".equals(item.kind()) &&
+                            "Interrupted fixture".equals(item.project())));
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", original);
+        }
+    }
+
+    @Test
+    @Transactional
+    void quotaRetriesStopAtPolicyLimitWithoutCreatingFailedBuilds() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String projects = "/api/admin/upstream/projects";
+        MvcResult created = mvc
+            .perform(authenticatedPost(projects, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"name":"Quota fixture","repository":"https://github.com/example/calendar",
+                         "source":"BRANCH","refName":"main","fallbackBranch":""}
+                        """))
+            .andExpect(status().isOk())
+            .andReturn();
+        String id = JsonPath.read(created.getResponse().getContentAsString(),
+            "$.data.id");
+        String path = projects + "/" + id + "/workflow";
+        String graph = """
+        {"scheduled":true,
+         "calendar":{"frequency":"MONTHLY","hour":7,"minute":0,"monthDay":0,"zone":"UTC"},
+         "steps":[{"id":"step","kind":"SCRIPT","after":[],
+            "script":{"image":"sha256:%s","workDirectory":".","command":"true"}}]}
+        """.formatted("d".repeat(64));
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder).build();
+        String ref =
+            "https://api.github.com/repos/example/calendar/git/ref/heads/main";
+        upstream
+            .expect(requestTo(ref))
+            .andRespond(withTooManyRequests().header("Retry-After", "0"));
+        upstream
+            .expect(ExpectedCount.twice(), requestTo(ref))
+            .andRespond(withServerError());
+        Object original = ReflectionTestUtils.getField(github, "client");
+        ReflectionTestUtils.setField(github, "client", builder.build());
+        try {
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph)).andExpect(status().isOk());
+            long due = workflowService
+                .configuration(id)
+                .calendar()
+                .nextCheckAt();
+            workflowService.dispatchCalendarSchedules(due);
+            for (int n = 1; n <= 2; n++) {
+                UpstreamWorkflowDto.ScheduleCheck check = workflowService
+                    .scheduleHistory(id, "", "", "RETRYING", 1, 5)
+                    .items()
+                    .getFirst();
+                assertEquals(n, check.retryAttempt());
+                assertTrue(check.retryAt() > due);
+                workflowService.dispatchCalendarSchedules(check.retryAt());
+            }
+            assertEquals(1,
+                workflowService
+                    .scheduleHistory(id, "", "", "FAILED", 1, 5)
+                    .total());
+            assertEquals(2,
+                workflowService
+                    .scheduleHistory(id, "", "", "RETRIED", 1, 5)
+                    .total());
+            assertEquals(3,
+                workflowService.scheduleHistory(id, "", "", "", 1, 5).total());
+            assertEquals(0,
+                workflowService
+                    .scheduleHistory(id, "", "", "RETRYING", 1, 5)
+                    .total());
+            assertTrue(workerPolicies
+                    .warnings()
+                    .stream()
+                    .anyMatch(item ->
+                            "UPSTREAM_FAILED".equals(item.kind()) &&
+                            "Quota fixture".equals(item.project())));
+            assertTrue(workflowService.recent(id).isEmpty());
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", original);
+        }
+    }
+
+    @Test
     void calendarScheduleChecksGitAndDeduplicatesTheSameVersion() throws Exception {
         MockHttpSession session = login();
         Cookie token = csrfCookie();
@@ -8421,8 +9739,9 @@ class DsmPublishingFlowTest {
             mvc.perform(authenticatedPost(retryPath, session, token)).andExpect(status().isConflict());
             mvc.perform(get(path + "/schedule-history")
                     .session(session)
-                    .param("outcome", "FAILED"))
+                    .param("outcome", "RETRIED"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].retryOutcome").value("STARTED"))
                 .andExpect(jsonPath("$.data.items[0].id").value(checkId))
                 .andExpect(jsonPath("$.data.items[0].retryable").value(false));
             assertEquals(2, workflowService.recent(id).size());
@@ -9000,9 +10319,13 @@ class DsmPublishingFlowTest {
             Instant.now().toString());
         Object original = ReflectionTestUtils.getField(assetImports,
             "downloader");
-        Object normalNotifications = ReflectionTestUtils.getField(workflowService,
+        Object messageSteps = ReflectionTestUtils.getField(ReflectionTestUtils.getField(workflowService, "flowEngine"),
+            "flowMessaging");
+        Object definitionSteps = ReflectionTestUtils.getField(workflowService,
+            "flowDefinitions");
+        Object normalNotifications = ReflectionTestUtils.getField(messageSteps,
             "notifications");
-        Object normalPublicBase = ReflectionTestUtils.getField(workflowService,
+        Object normalPublicBase = ReflectionTestUtils.getField(messageSteps,
             "publicBase");
         List<ObjectNode> delivered = new ArrayList<>();
         WorkflowNotificationService delivery =
@@ -9070,10 +10393,11 @@ class DsmPublishingFlowTest {
                     return true;
                 }
             };
-        ReflectionTestUtils.setField(workflowService,
+        ReflectionTestUtils.setField(definitionSteps,
             "notifications",
             delivery);
-        ReflectionTestUtils.setField(workflowService,
+        ReflectionTestUtils.setField(messageSteps, "notifications", delivery);
+        ReflectionTestUtils.setField(messageSteps,
             "publicBase",
             "https://packages.example");
         int[] downloads = { 0 };
@@ -9250,10 +10574,13 @@ class DsmPublishingFlowTest {
                         .resolve("workflow-staging")
                         .resolve(runId + ".spk")));
         } finally {
-            ReflectionTestUtils.setField(workflowService,
+            ReflectionTestUtils.setField(definitionSteps,
                 "notifications",
                 normalNotifications);
-            ReflectionTestUtils.setField(workflowService,
+            ReflectionTestUtils.setField(messageSteps,
+                "notifications",
+                normalNotifications);
+            ReflectionTestUtils.setField(messageSteps,
                 "publicBase",
                 normalPublicBase);
             ReflectionTestUtils.setField(assetImports, "downloader", original);
@@ -9381,7 +10708,8 @@ class DsmPublishingFlowTest {
                 jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_build_tasks WHERE project_id=? AND state='QUEUED'",
                     Integer.class,
                     projectId));
-            jdbcTemplate.update("UPDATE spk_build_tasks SET queued_at='1899-01-01T00:00:00Z' WHERE pipeline_revision_id=?",
+            jdbcTemplate.update("UPDATE spk_build_tasks SET queued_at=? WHERE pipeline_revision_id=?",
+                Instant.now().minusSeconds(120).toString(),
                 x86);
             BuildClaimDto x86Claim = buildTaskService.claim(true,
                 true,
@@ -9486,7 +10814,8 @@ class DsmPublishingFlowTest {
     }
 
     private void prioritizeMatrixJobs(String projectId) {
-        jdbcTemplate.update("UPDATE spk_build_tasks SET queued_at='1900-01-01T00:00:00Z' WHERE project_id=? AND state='QUEUED'",
+        jdbcTemplate.update("UPDATE spk_build_tasks SET queued_at=? WHERE project_id=? AND state='QUEUED'",
+            Instant.now().minusSeconds(60).toString(),
             projectId);
     }
 
@@ -9840,6 +11169,9 @@ class DsmPublishingFlowTest {
             description="Install verification"
             description_chs="用于群晖验收"
             maintainer="SPK Platform"
+            maintainer_url="https://example.org/original"
+            distributor="Packager"
+            distributor_url="https://spk.example/?package=demo"
             changelog="Updated <metadata>"
             qinst="yes"
             startable="no"

@@ -26,6 +26,14 @@ public interface UpstreamProjectService {
      */
     List<UpstreamProjectDto> list();
 
+    /**
+     * 按标识读取单个项目的完整配置，供流水线固定输入和核对修订。
+     *
+     * @param id 项目标识
+     * @return 当前项目配置
+     */
+    UpstreamProjectDto read(String id);
+
     /** 分页读取项目的定时入口。 */
     ListPage<ScheduleRow> schedules(int page,
         int size,

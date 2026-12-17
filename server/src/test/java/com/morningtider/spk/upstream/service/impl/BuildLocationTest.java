@@ -1,0 +1,125 @@
+package com.morningtider.spk.upstream.service.impl;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.BuildLocation;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.Container;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+
+/** 只暴露固定输入中的路径与依赖名，不执行清单命令。 */
+class BuildLocationTest {
+
+    @Test
+    void describesFinalStageAndIndependentComposeServicesWithoutValues() {
+        String file = "deploy/compose.yml";
+        List<String> issues = new ArrayList<>();
+        List<Container> result = ContainerAnalysis.inspect(Map.of("Containerfile",
+                """
+                FROM node AS builder
+                ENV SECRET=hidden
+                EXPOSE 3123
+                FROM scratch AS export
+                FROM alpine
+                ENV PORT=9000 KEY=hidden
+                VOLUME ["/config", "/media"]
+                EXPOSE 9000 9010/udp
+                ENTRYPOINT ["/app/server", "--password=hidden"]
+                """,
+                file,
+                """
+                services:
+                  app:
+                    build: {context: ./api, dockerfile: Containerfile, target: prod}
+                    ports: ["8080:80", {target: 443, published: 8443}]
+                    environment: {TOKEN: hidden}
+                    depends_on: [db]
+                    volumes: ["data:/config"]
+                  db:
+                    image: postgres:18
+                volumes: {data: {}}
+                """),
+            List.of("Containerfile"),
+            List.of(file),
+            issues);
+        assertTrue(issues.isEmpty());
+        assertEquals(3, result.size());
+        assertEquals("export", result.getFirst().target());
+        assertEquals(List.of("9000", "9010/udp"), result.getFirst().ports());
+        assertEquals(List.of("PORT", "KEY"), result.getFirst().variables());
+        assertEquals("/app/server", result.getFirst().executable());
+        assertEquals("api", result.get(1).context());
+        assertEquals("prod", result.get(1).target());
+        assertEquals(List.of("8080:80", "8443:443"), result.get(1).ports());
+        assertEquals(List.of("TOKEN"), result.get(1).variables());
+        assertEquals(List.of("/config"), result.get(1).volumes());
+        assertEquals(List.of("db"), result.get(1).dependencies());
+        assertEquals("postgres:18", result.getLast().image());
+        assertFalse(result.toString().contains("hidden"));
+    }
+
+    @Test
+    void refusesUnsafeYamlAndReportsExternalBuilds() {
+        for (String yaml : List.of("services: {app: {image: hidden, image: other}}",
+            "services: {app: !!java.lang.String hidden}",
+            "services: {app: &a {image: hidden}, db: *a}")) {
+            List<String> issues = new ArrayList<>();
+            assertTrue(ContainerAnalysis.inspect(Map.of("compose.yaml", yaml),
+                    List.of(),
+                    List.of("compose.yaml"),
+                    issues).isEmpty());
+            assertFalse(issues.isEmpty());
+            assertFalse(issues.toString().contains("hidden"));
+        }
+        Container unsafe = ContainerAnalysis.inspect(Map.of("compose.yml",
+                "services: {app: {build: ../api, privileged: true, volumes: ['/etc:/host']}}"),
+            List.of(),
+            List.of("compose.yml"),
+            new ArrayList<>()).getFirst();
+        assertTrue(unsafe.context().isEmpty());
+        assertFalse(unsafe.checks().isEmpty());
+    }
+
+    @Test
+    void nestedManifestsRemainScopedAndDoNotLeakScriptContents() {
+        UpstreamAnalysisServiceImpl service = new UpstreamAnalysisServiceImpl();
+        ReflectionTestUtils.setField(service,
+            "objectMapper",
+            new ObjectMapper());
+        Map<String, String> files = Map.of("Dockerfile",
+            "FROM scratch AS out",
+            "app/package.json",
+            """
+            {"scripts":{"start":"echo secret"},"main":"../secret","files":["dist"],"dependencies":{"ws":"*"}}
+            """,
+            "cli/Cargo.toml",
+            "[dependencies]\nserde='1'\n[[bin]]\nname='display'",
+            "lib/go.mod",
+            "require example.org/m v1.2.3",
+            "doc/pyproject.toml",
+            "[project.scripts]\nhello='abc.cli:main'");
+        List<BuildLocation> found = service.buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of("Dockerfile"),
+                files,
+                List.of("app/package.json",
+                    "cli/Cargo.toml",
+                    "lib/go.mod",
+                    "doc/pyproject.toml"),
+                false));
+        assertEquals(List.of("stage/out"), found.get(0).entries());
+        assertEquals(List.of("scripts.start"), found.get(1).entries());
+        assertEquals(List.of("ws"), found.get(1).dependencies());
+        assertEquals(List.of("dist"), found.get(1).outputs());
+        assertTrue(found.get(1).checks().size() >= 2);
+        assertEquals(List.of("target/release/display"), found.get(2).outputs());
+        assertEquals(List.of("serde"), found.get(2).dependencies());
+        assertEquals(List.of("example.org/m"), found.get(3).dependencies());
+        assertEquals(List.of("hello"), found.get(4).entries());
+        assertFalse(found.toString().contains("secret"));
+    }
+}

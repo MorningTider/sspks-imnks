@@ -6,8 +6,10 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.platform.dto.ServicePolicy;
 import com.morningtider.spk.platform.exception.PlatformWebhookErrorCode;
 import com.morningtider.spk.platform.exception.PlatformWebhookException;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.platform.service.PlatformWebhookChannelService;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowHttp.BoundedBody;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
@@ -76,10 +78,19 @@ public class WorkflowNotificationServiceImpl
     implements WorkflowNotificationService
 {
 
+    @Resource
+    private PlatformSettingsService platformPolicy;
+
+    private ServicePolicy options() {
+        return platformPolicy == null
+            ? ServicePolicy.defaults()
+            : platformPolicy.automation().services();
+    }
+
     private static final String WECOM = "https://qyapi.weixin.qq.com/cgi-bin/";
     private static final String WXPUSHER =
         "https://wxpusher.zjiecode.com/api/send/message";
-    private static final Duration TIMEOUT = Duration.ofSeconds(8);
+
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{([a-zA-Z]+)}}");
     private static final Set<String> TEMPLATE_FIELDS = Set.of("project",
         "version",
@@ -370,7 +381,7 @@ public class WorkflowNotificationServiceImpl
                                 encode(connection.getCorporation()) +
                                 "&corpsecret=" +
                                 encode(secret)))
-                        .timeout(TIMEOUT)
+                        .timeout(Duration.ofSeconds(options().webhookSeconds()))
                         .GET()
                         .build());
                 if (token.result() != Code.ACCEPTED) yield token.result();
@@ -491,9 +502,13 @@ public class WorkflowNotificationServiceImpl
             properties.setProperty("mail.smtp.starttls.enable", "true");
             properties.setProperty("mail.smtp.starttls.required", "true");
         }
-        properties.setProperty("mail.smtp.connectiontimeout", "3000");
-        properties.setProperty("mail.smtp.timeout", "5000");
-        properties.setProperty("mail.smtp.writetimeout", "5000");
+        ServicePolicy limits = options();
+        properties.setProperty("mail.smtp.connectiontimeout",
+            Integer.toString(limits.smtpConnect() * 1000));
+        properties.setProperty("mail.smtp.timeout",
+            Integer.toString(limits.smtpIo() * 1000));
+        properties.setProperty("mail.smtp.writetimeout",
+            Integer.toString(limits.smtpIo() * 1000));
         try {
             MimeMessageHelper message = new MimeMessageHelper(sender.createMimeMessage(),
                 StandardCharsets.UTF_8.name());
@@ -548,7 +563,8 @@ public class WorkflowNotificationServiceImpl
             row.setConnection(connection == null ? "连接不可用" : connection.getName());
             row.setPayload(encodeJson(new QueuedMessage(delivery, event)));
             row.setAvailableAt(System.currentTimeMillis());
-            deliveries.enqueue(row);
+            if (deliveries.enqueue(row) == 1) deliveries.allowRetry(row.getId(),
+                options().maxDeliveries());
         }
     }
 
@@ -629,7 +645,9 @@ public class WorkflowNotificationServiceImpl
                   : "FAILED";
         long available = "QUEUED".equals(state)
             ? finished +
-              Duration.ofSeconds(next.getAttempts() == 0 ? 30 : 120).toMillis()
+              Duration.ofSeconds(next.getAttempts() == 0
+                      ? options().firstDelay()
+                      : options().laterDelay()).toMillis()
             : finished;
         transactions.executeWithoutResult(transaction -> {
             if (deliveries.finish(next.getId(),
@@ -671,7 +689,7 @@ public class WorkflowNotificationServiceImpl
         String bearer,
         String key) {
         HttpRequest.Builder request = HttpRequest.newBuilder(address)
-            .timeout(TIMEOUT)
+            .timeout(Duration.ofSeconds(options().webhookSeconds()))
             .header("Idempotency-Key", key)
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(body.toString()));
@@ -684,7 +702,7 @@ public class WorkflowNotificationServiceImpl
         CompletableFuture<HttpResponse<byte[]>> pending = client.sendAsync(request,
             response -> new BoundedBody());
         try {
-            HttpResponse<byte[]> response = pending.get(TIMEOUT.toMillis(),
+            HttpResponse<byte[]> response = pending.get(request.timeout().orElseThrow().toMillis(),
                 TimeUnit.MILLISECONDS);
             JsonNode body;
             try {

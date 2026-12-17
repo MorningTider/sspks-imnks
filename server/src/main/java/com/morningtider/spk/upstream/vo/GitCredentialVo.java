@@ -9,7 +9,8 @@ public record GitCredentialVo(String id,
     String name,
     String origin,
     String username,
-    boolean enabled) {
+    boolean enabled,
+    boolean githubApiBound) {
     /**
      * 转换凭证元数据。
      *
@@ -21,6 +22,7 @@ public record GitCredentialVo(String id,
             dto.name(),
             dto.origin(),
             dto.username(),
-            dto.enabled());
+            dto.enabled(),
+            dto.githubApiBound());
     }
 }

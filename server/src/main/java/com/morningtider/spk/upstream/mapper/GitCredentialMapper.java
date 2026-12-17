@@ -8,4 +8,7 @@ import org.apache.ibatis.annotations.Mapper;
  * 读写 Git 仓库的访问凭证及适用来源。
  */
 @Mapper
-public interface GitCredentialMapper extends BaseMapper<GitCredentialDo> {}
+public interface GitCredentialMapper extends BaseMapper<GitCredentialDo> {
+    /** 获取当前策略引用的 GitHub API 凭证标识，匿名模式返回空。 */
+    String githubApiBinding();
+}

@@ -8,6 +8,11 @@ if [[ $# -ne 1 || ! -f "$1" ]]; then
 fi
 
 release_archive=$(realpath "$1")
+platform_port=${SERVER_PORT:-${PORT:-8090}}
+health_attempts=${SPK_RELEASE_HEALTH_ATTEMPTS:-30}
+[[ $health_attempts =~ ^[1-9][0-9]{0,3}$ ]] && (( health_attempts <= 1800 )) || exit 2
+[[ $platform_port =~ ^[1-9][0-9]{0,4}$ ]] && (( platform_port <= 65535 )) || exit 2
+base_url="http://127.0.0.1:$platform_port"
 install_dir=/opt/sspks-platform
 platform_unit=sspks-platform.service
 worker_unit=sspks-build-worker.service
@@ -34,6 +39,15 @@ fi
 if [[ -e "$incoming/default-package-icon-64.png" || -e "$incoming/default-package-icon-256.png" ]]; then
     worker_files=(build-worker.py build-spk.sh build-application.sh package-spk.py "${worker_assets[@]}")
 fi
+if [[ -f "$incoming/build-worker.py" ]] && grep -q '^from sspks_core import' "$incoming/build-worker.py"; then
+    worker_files+=(sspks_core.py sspks_package.py sspks_dependencies.py sspks_steps.py sspks_transport.py sspks_sources.py sspks_workspace.py sspks_images.py)
+fi
+if [[ -f "$incoming/sspks_compose.py" ]]; then
+    worker_files+=(sspks_compose.py)
+fi
+if [[ -f "$incoming/build-spk.sh" ]] && grep -q 'sspks_inputs.sh' "$incoming/build-spk.sh"; then
+    worker_files+=(sspks_inputs.sh sspks_containers.sh sspks_outputs.sh)
+fi
 if [[ -e "$incoming/build-worker.py" || -e "$incoming/build-spk.sh" || ${#worker_files[@]} -gt 2 ]]; then
     required_files+=("${worker_files[@]}")
     worker_update=true
@@ -51,8 +65,11 @@ fi
     test -s new-web/index.html
     chmod -R a+rX new-web
     if [[ "$worker_update" == true ]]; then
-        python3 -c 'import ast, pathlib; ast.parse(pathlib.Path("build-worker.py").read_text())'
+        python3 -B build-worker.py --help >/dev/null
         bash -n build-spk.sh
+        if grep -q 'sspks_inputs.sh' build-spk.sh; then
+            bash build-spk.sh --check-runtime
+        fi
         if [[ -f build-application.sh ]]; then
             bash -n build-application.sh
             python3 -c 'import ast, pathlib; ast.parse(pathlib.Path("package-spk.py").read_text())'
@@ -112,13 +129,26 @@ finish() {
         fi
         systemctl start "$platform_unit" || rollback_ok=false
         if [[ "$rollback_ok" == true ]]; then
-            echo "Release failed. Restored previous application files from $rollback_dir" >&2
+            rollback_ok=false
+            for ((attempt=0; attempt<health_attempts; attempt++)); do
+                if curl --noproxy '*' -fsS --max-time 2 "$base_url/api/health" 2>/dev/null | grep -q '"status":"UP"'; then
+                    rollback_ok=true
+                    break
+                fi
+                sleep 1
+            done
+            if [[ "$rollback_ok" == true ]]; then
+                echo "Release failed. Restored previous application files from $rollback_dir" >&2
+            else
+                echo "Previous files restored but the service did not recover." >&2
+                status=1
+            fi
         else
             echo "Release and rollback failed. Inspect the service and files in $rollback_dir." >&2
             status=1
         fi
     fi
-    if [[ "$timer_was_active" == true && "$timer_restored" == false ]]; then
+    if [[ "$timer_was_active" == true && "$timer_restored" == false && "${rollback_ok:-true}" == true ]]; then
         if ! systemctl start "$timer_unit"; then
             echo "Could not restore $timer_unit. Inspect systemd for its startup error." >&2
             status=1
@@ -168,12 +198,12 @@ if [[ "$worker_update" == true ]]; then
 fi
 systemctl start "$platform_unit"
 
-for ((attempt=0; attempt<30; attempt++)); do
-    if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8090/api/health \
+for ((attempt=0; attempt<health_attempts; attempt++)); do
+    if curl --noproxy '*' -fsS --max-time 2 "$base_url/api/health" \
         | grep -q '"status":"UP"' &&
-        curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8090/ \
+        curl --noproxy '*' -fsS --max-time 2 "$base_url/" \
         | grep -Fq "$expected_asset" &&
-        served_asset_hash=$(curl --noproxy '*' -fsS --max-time 5 "http://127.0.0.1:8090/$expected_asset" | sha256sum) &&
+        served_asset_hash=$(curl --noproxy '*' -fsS --max-time 5 "$base_url/$expected_asset" | sha256sum) &&
         [[ "$served_asset_hash" == "$expected_asset_hash" ]]; then
         mv -f "$rollback_dir/next-revision" revision
         revision_swapped=true

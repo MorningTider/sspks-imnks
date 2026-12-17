@@ -15,6 +15,7 @@ import com.morningtider.spk.build.vo.BuildDependencyArchiveVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.platform.component.PlatformSchedules;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisReportDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper.ScheduleRow;
@@ -32,11 +33,7 @@ import com.morningtider.spk.upstream.vo.UpstreamRecipeRepairRequest;
 import com.morningtider.spk.upstream.vo.UpstreamRecipeSuggestionRequest;
 import com.morningtider.spk.upstream.vo.UpstreamScheduleVo;
 import jakarta.annotation.Resource;
-import java.time.ZoneId;
-import java.time.ZonedDateTime;
 import java.util.List;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.support.CronExpression;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -54,11 +51,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/admin/upstream/projects")
 public class UpstreamProjectController {
 
-    @Value("${platform.upstream.check-cron}")
-    private String checkCron;
-
-    @Value("${platform.upstream.check-zone}")
-    private String checkZone;
+    @Resource
+    private PlatformSchedules schedules;
 
     /** 返回后台实际使用的上游检测周期和时区。 */
     @GetMapping("/schedule-status")
@@ -67,14 +61,12 @@ public class UpstreamProjectController {
     }
 
     private ScheduleStatus platformSchedule() {
-        boolean enabled = !"-".equals(checkCron);
-        ZonedDateTime next = enabled
-            ? CronExpression.parse(checkCron).next(ZonedDateTime.now(ZoneId.of(checkZone)))
-            : null;
+        PlatformSchedules.TriggerStatus timer = schedules.upstreamStatus();
+        boolean enabled = timer.cron() != null && !"-".equals(timer.cron());
         return new ScheduleStatus(enabled,
-            enabled ? checkCron : null,
-            checkZone,
-            next == null ? null : next.toInstant().toEpochMilli());
+            enabled ? timer.cron() : null,
+            timer.zone(),
+            timer.next() == null ? null : timer.next().toEpochMilli());
     }
 
     public record ScheduleStatus(boolean enabled,

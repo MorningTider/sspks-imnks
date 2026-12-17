@@ -1,30 +1,45 @@
 <script setup>
-import { computed, ref, onMounted } from "vue";
+import { computed, ref, onMounted, defineAsyncComponent } from "vue";
 import { request } from "../api/request";
 import { getAdminSetup, logoutAccount } from "../api/adminAccount";
 import AccountAuditPanel from "../components/AccountAuditPanel.vue";
 import AccountRegistrationForm from "../components/AccountRegistrationForm.vue";
 import AdminPasswordForm from "../components/AdminPasswordForm.vue";
-import AiProviderSettings from "../components/AiProviderSettings.vue";
 import AiMcpSettings from "../components/AiMcpSettings.vue";
 import McpAccessSettings from "../components/McpAccessSettings.vue";
-import AiSkillSettings from "../components/AiSkillSettings.vue";
 import GitCredentialSettings from "../components/GitCredentialSettings.vue";
-import BuildTaskPanel from "../components/BuildTaskPanel.vue";
 import PlatformEventsPanel from "../components/PlatformEventsPanel.vue";
 import AssignedWorkflowApproval from "../components/AssignedWorkflowApproval.vue";
 import WorkflowApprovalInbox from "../components/WorkflowApprovalInbox.vue";
 import AdminWorkflowLogsPage from "./AdminWorkflowLogsPage.vue";
 import AdminWorkflowMonitorPage from "./AdminWorkflowMonitorPage.vue";
-import WorkflowNotificationSettings from "../components/WorkflowNotificationSettings.vue";
-import PlatformSettingsPanel from "../components/PlatformSettingsPanel.vue";
-import ExternalCatalogPanel from "../components/ExternalCatalogPanel.vue";
 import UpstreamResourcesPage from "./UpstreamResourcesPage.vue";
 
 import AdminPackagesPage from "./AdminPackagesPage.vue";
 import AdminUploadPage from "./AdminUploadPage.vue";
 import AdminSchedulesPage from "./AdminSchedulesPage.vue";
-import AdminWorkflowPage from "./AdminWorkflowPage.vue";
+
+const AdminWorkflowPage = defineAsyncComponent(
+    () => import("./AdminWorkflowPage.vue"),
+);
+const BuildTaskPanel = defineAsyncComponent(
+    () => import("../components/BuildTaskPanel.vue"),
+);
+const PlatformSettingsPanel = defineAsyncComponent(
+    () => import("../components/PlatformSettingsPanel.vue"),
+);
+const ExternalCatalogPanel = defineAsyncComponent(
+    () => import("../components/ExternalCatalogPanel.vue"),
+);
+const AiProviderSettings = defineAsyncComponent(
+    () => import("../components/AiProviderSettings.vue"),
+);
+const AiSkillSettings = defineAsyncComponent(
+    () => import("../components/AiSkillSettings.vue"),
+);
+const WorkflowNotificationSettings = defineAsyncComponent(
+    () => import("../components/WorkflowNotificationSettings.vue"),
+);
 
 const user = ref(null);
 const username = ref("");

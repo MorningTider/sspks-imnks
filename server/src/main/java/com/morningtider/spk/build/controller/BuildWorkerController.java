@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.controller;
 
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
+import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
@@ -16,14 +17,18 @@ import com.morningtider.spk.build.vo.BuildPipelineVo;
 import com.morningtider.spk.build.vo.BuildTaskVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.platform.dto.RuntimePolicy;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import jakarta.annotation.Resource;
 import java.security.Principal;
 import java.util.ArrayList;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -40,6 +45,12 @@ import org.springframework.web.multipart.MultipartFile;
     matchIfMissing = true)
 @RequestMapping("/api/worker/builds")
 public class BuildWorkerController {
+
+    @Resource
+    private PlatformSettingsService policies;
+
+    @Value("${SPK_BUILD_TIMEOUT_SECONDS:900}")
+    private int buildSeconds;
 
     @Resource
     private BuildTaskService buildTaskService;
@@ -68,8 +79,10 @@ public class BuildWorkerController {
         @RequestParam(required = false) Long freeBytes,
         @RequestParam(required = false) Long minimumFreeBytes,
         @RequestParam(required = false) Long availableMemoryBytes,
-        @RequestParam(required = false) Long minimumAvailableMemoryBytes) {
-        environmentMonitor.report(new Check(state,
+        @RequestParam(required = false) Long minimumAvailableMemoryBytes,
+        Principal principal) {
+        environmentMonitor.report(principal.getName(),
+            new Check(state,
                 freeBytes,
                 minimumFreeBytes,
                 availableMemoryBytes,
@@ -131,20 +144,59 @@ public class BuildWorkerController {
      * @param principal 已认证的节点账号
      * @return 任务与租约，队列为空时返回空数据
      */
+    @Transactional
     // prettier-ignore
     @PostMapping("/claim")
-    public Result<BuildClaimVo> claim(@RequestParam(defaultValue = "false") boolean platformPipeline
-            , @RequestParam(defaultValue = "false") boolean spkVersionOverride
-            , @RequestParam(defaultValue = "1") int pipelineSchemaVersion
-            , @RequestParam(defaultValue = "false") boolean upgradeHooks
-            , @RequestParam(defaultValue = "false") boolean httpsGit
-            , @RequestParam(defaultValue = "false") boolean heartbeat
-            , @RequestParam(defaultValue = "false") boolean composePipeline
-            , @RequestParam(defaultValue = "false") boolean scriptTasks
-            , @RequestParam(defaultValue = "false") boolean scriptFileTransfers
-            , @RequestParam(defaultValue = "false") boolean scriptValueTransfers
-            , Principal principal) {
-        BuildClaimDto claim = buildTaskService.claim(platformPipeline, spkVersionOverride, pipelineSchemaVersion, upgradeHooks, httpsGit, heartbeat, composePipeline, scriptTasks, scriptFileTransfers, scriptValueTransfers, principal.getName());
+    public Result<BuildClaimVo> claim(@RequestParam(defaultValue = "false") boolean platformPipeline,
+        @RequestParam(defaultValue = "false") boolean spkVersionOverride,
+        @RequestParam(defaultValue = "1") int pipelineSchemaVersion,
+        @RequestParam(defaultValue = "false") boolean upgradeHooks,
+        @RequestParam(defaultValue = "false") boolean httpsGit,
+        @RequestParam(defaultValue = "false") boolean heartbeat,
+        @RequestParam(defaultValue = "false") boolean composePipeline,
+        @RequestParam(defaultValue = "false") boolean scriptTasks,
+        @RequestParam(defaultValue = "false") boolean scriptFileTransfers,
+        @RequestParam(defaultValue = "false") boolean scriptValueTransfers,
+        @RequestParam(defaultValue = "0") int executionVersion,
+        @RequestParam(defaultValue = "0") int buildLimit,
+        @RequestParam(defaultValue = "0") int builderLimit,
+        @RequestParam(defaultValue = "0") int clientLimit,
+        @RequestParam(required = false) String snapshotter,
+        @RequestParam(defaultValue = "false") boolean controlledNetwork,
+        Principal principal) {
+        RuntimePolicy runtime = policies.automation().runtime();
+        BuildCapacity capacity = new BuildCapacity(executionVersion,
+            buildLimit,
+            clientLimit,
+            builderLimit,
+            snapshotter,
+            controlledNetwork);
+        if (!capacity.supports(runtime, buildSeconds)) {
+            environmentMonitor.observe(principal.getName(),
+                pipelineSchemaVersion,
+                capacity,
+                executionVersion == 0
+                    ? "旧版 Worker 不支持当前额度"
+                    : "执行协议或资源额度不匹配",
+                null);
+            return ResultUtils.success(null);
+        }
+        BuildClaimDto claim = buildTaskService.claim(platformPipeline,
+            spkVersionOverride,
+            pipelineSchemaVersion,
+            upgradeHooks,
+            httpsGit,
+            heartbeat,
+            composePipeline,
+            scriptTasks,
+            scriptFileTransfers,
+            scriptValueTransfers,
+            principal.getName());
+        environmentMonitor.observe(principal.getName(),
+            pipelineSchemaVersion,
+            capacity,
+            claim == null ? "等待匹配任务" : "已领取",
+            claim == null ? null : claim.task().id());
         return ResultUtils.success(claim == null
                 ? null
                 : new BuildClaimVo(BuildTaskVo.from(claim.task()),
@@ -163,7 +215,8 @@ public class BuildWorkerController {
                       claim.sourceArchive(),
                       claim.applicationOnly(),
                       claim.applicationArchive(),
-                            claim.gitFetchSettings()));
+                      claim.gitFetchSettings(),
+                      claim.executionBudget()));
     }
 
     /**
@@ -185,6 +238,7 @@ public class BuildWorkerController {
             WorkerLease.scope(principal.getName(), leaseId),
             phase,
             logTail);
+        environmentMonitor.active(principal.getName(), id);
         return ResultUtils.success();
     }
 

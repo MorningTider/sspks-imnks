@@ -11,6 +11,13 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface UpstreamWorkflowMapper extends BaseMapper<UpstreamWorkflowDo> {
+    /** 查询流水线创建人的账号。 */
+    public String creator(@Param("projectId") String projectId);
+
+    /** 首次保存时记录创建人，已有记录继续使用原账号。 */
+    public void recordCreator(@Param("projectId") String projectId,
+        @Param("username") String username);
+
     /** 删除没有活动运行或其他流程引用的编排配置。 */
     public int deleteIdleConfiguration(@Param("id") String id);
 

@@ -17,7 +17,9 @@ public record UpstreamProjectVo(String id,
     Boolean includePrereleases,
     String releaseTagPrefix,
     String releaseAssetSuffix,
-    ProjectPackageMetadata packageMetadata) {
+    ProjectPackageMetadata packageMetadata,
+    String parentId,
+    String parentName) {
     /**
      * 转换业务层项目配置。
      *
@@ -36,7 +38,9 @@ public record UpstreamProjectVo(String id,
             project.includePrereleases(),
             project.releaseTagPrefix(),
             project.releaseAssetSuffix(),
-            project.packageMetadata());
+            project.packageMetadata(),
+            project.parentId(),
+            project.parentName());
     }
 
     /**
@@ -56,6 +60,8 @@ public record UpstreamProjectVo(String id,
             includePrereleases,
             releaseTagPrefix,
             releaseAssetSuffix,
-            packageMetadata);
+            packageMetadata,
+            parentId,
+            null);
     }
 }

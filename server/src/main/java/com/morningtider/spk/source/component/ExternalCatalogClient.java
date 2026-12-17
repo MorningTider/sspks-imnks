@@ -1,7 +1,11 @@
 package com.morningtider.spk.source.component;
 
+import com.morningtider.spk.platform.component.DeploymentProxies;
+import com.morningtider.spk.platform.dto.ServicePolicy;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.source.exception.ExternalSourceErrorCode;
 import com.morningtider.spk.source.exception.ExternalSourceException;
+import jakarta.annotation.Resource;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -30,11 +34,21 @@ import org.springframework.stereotype.Component;
 @Component
 public class ExternalCatalogClient {
 
+    @Resource
+    private PlatformSettingsService platformPolicy;
+
+    private ServicePolicy options() {
+        return platformPolicy == null
+            ? ServicePolicy.defaults()
+            : platformPolicy.automation().services();
+    }
+
     private static final int MAX_BYTES = 2 * 1024 * 1024;
     private static final long MAX_PACKAGE_BYTES = 1024L * 1024 * 1024;
     private static final int PACKAGE_ATTEMPTS = 3;
-    private static final Duration PACKAGE_DEADLINE = Duration.ofMinutes(10);
-    private static final Duration DEADLINE = Duration.ofSeconds(15);
+
+    @Resource
+    private DeploymentProxies proxies;
 
     @Value("${SPK_EXTERNAL_CATALOG_HOSTS:}")
     private String configuredHosts;
@@ -145,6 +159,7 @@ public class ExternalCatalogClient {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_MISMATCH);
         }
         long started = System.nanoTime();
+        long packageLimit = Duration.ofSeconds(options().packageSeconds()).toNanos();
         for (int attempt = 1; attempt <= PACKAGE_ATTEMPTS; attempt++) {
             try {
                 long offset = expectedSize == null ? 0 : Files.size(target);
@@ -154,11 +169,12 @@ public class ExternalCatalogClient {
                     limit,
                     expectedSize,
                     started,
+                    packageLimit,
                     token);
                 return;
             } catch (IOException exception) {
                 if (attempt == PACKAGE_ATTEMPTS ||
-                    System.nanoTime() - started > PACKAGE_DEADLINE.toNanos()) {
+                    System.nanoTime() - started > packageLimit) {
                     throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_UNAVAILABLE,
                         exception);
                 }
@@ -192,7 +208,13 @@ public class ExternalCatalogClient {
 
     HttpURLConnection connect(URI uri, String mediaType) throws IOException {
         URL url = uri.toURL();
-        HttpURLConnection connection = (HttpURLConnection) (proxy == null ? url.openConnection() : url.openConnection(proxy));
+        Proxy selected =
+            proxies == null
+                ? proxy
+                : proxies.resolve(options().externalProxy(), proxy);
+        HttpURLConnection connection = (HttpURLConnection) (selected == null
+                ? url.openConnection()
+                : url.openConnection(selected));
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(4000);
         connection.setReadTimeout(4000);
@@ -207,6 +229,7 @@ public class ExternalCatalogClient {
             , long limit
             , Long expectedSize
             , long started
+            , long packageLimit
             , String token) throws IOException {
         HttpURLConnection connection = connect(uri, "application/octet-stream");
         connection.setRequestProperty("Accept-Encoding", "identity");
@@ -240,7 +263,7 @@ public class ExternalCatalogClient {
                 int read;
                 while ((read = body.read(buffer)) != -1) {
                     received += read;
-                    if (received > limit || System.nanoTime() - started > PACKAGE_DEADLINE.toNanos()) {
+                    if (received > limit || System.nanoTime() - started > packageLimit) {
                         throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_UNAVAILABLE);
                     }
                     file.write(buffer, 0, read);
@@ -266,6 +289,7 @@ public class ExternalCatalogClient {
     private byte[] read(URI uri,
         String token,
         String mediaType) throws IOException {
+        long catalogLimit = Duration.ofSeconds(options().catalogSeconds()).toNanos();
         HttpURLConnection connection = connect(uri, mediaType);
         long started = System.nanoTime();
         try {
@@ -288,7 +312,7 @@ public class ExternalCatalogClient {
                 int read;
                 while ((read = body.read(buffer)) != -1) {
                     if (bytes.size() + read > MAX_BYTES ||
-                        System.nanoTime() - started > DEADLINE.toNanos()) {
+                        System.nanoTime() - started > catalogLimit) {
                         throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_UNAVAILABLE);
                     }
                     bytes.write(buffer, 0, read);

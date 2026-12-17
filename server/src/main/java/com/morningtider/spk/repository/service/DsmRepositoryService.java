@@ -1,6 +1,7 @@
 package com.morningtider.spk.repository.service;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.repository.dto.CatalogCreditDto;
 import com.morningtider.spk.repository.vo.DsmRepositoryVo;
 import java.nio.file.Path;
 import java.util.List;
@@ -9,6 +10,15 @@ import java.util.List;
  * 为目标 DSM 版本生成套件目录。
  */
 public interface DsmRepositoryService {
+    /** 查询包含署名的公开网页目录。 */
+    List<SpkArtifactDto> listPublished();
+
+    /** 查询指定版本的补充署名。 */
+    CatalogCreditDto credit(String id);
+
+    /** 修改指定版本的目录署名，全部留空时清除。 */
+    void saveCredit(String id, CatalogCreditDto credit);
+
     /**
      * 查询已发布的兼容套件。
      *

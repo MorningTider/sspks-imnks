@@ -94,17 +94,24 @@ public class BuildDependencyArchiveServiceImpl
     public Optional<BuildDependencyArchiveDto> findMatching(Settings settings,
         List<EntryDigest> entries) {
         Path root = storage();
-        for (BuildDependencyArchiveDto archive : settings.archives()) {
-            if (!SHA256.matcher(archive.sha256()).matches() ||
-                archive.size() > maxUploadBytes) {
-                continue;
-            }
-            Path path = root.resolve(archive.sha256() + SUFFIX);
-            if (matches(path, archive, entries)) {
-                return Optional.of(archive);
-            }
+        // 缓存命中与管理台分页无关。按需遍历，不在内存中收集全部归档。
+        try (Stream<Path> paths = Files.list(root)) {
+            return paths
+                .filter(path ->
+                        validName(path) &&
+                        Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+                .map(this::metadata)
+                .filter(archive ->
+                        SHA256.matcher(archive.sha256()).matches() &&
+                        archive.size() <= settings.maxUploadBytes() &&
+                        matches(root.resolve(archive.sha256() + SUFFIX),
+                            archive,
+                            entries))
+                .findFirst();
+        } catch (IOException | UncheckedIOException failure) {
+            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_STORAGE,
+                failure);
         }
-        return Optional.empty();
     }
 
     private boolean matches(Path path,

@@ -7,11 +7,17 @@ import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.SpkVersion;
+import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.repository.component.DsmArtifactIndex;
+import com.morningtider.spk.repository.dto.CatalogCreditDto;
+import com.morningtider.spk.repository.entity.SpkCatalogCreditDo;
+import com.morningtider.spk.repository.mapper.SpkCatalogCreditMapper;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
 import com.morningtider.spk.repository.vo.DsmPackageVo;
 import com.morningtider.spk.repository.vo.DsmRepositoryVo;
+import com.morningtider.spk.upstream.dto.ProjectPackageMetadata;
+import com.morningtider.spk.upstream.support.ProjectPackageMetadataValidator;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -22,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.util.HtmlUtils;
@@ -39,6 +46,12 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     private DsmArtifactIndex artifactIndex;
 
     @Resource
+    private SpkCatalogCreditMapper credits;
+
+    @Value("${platform.repository-base-url}")
+    private String publicBase;
+
+    @Resource
     private TransactionTemplate transactionTemplate;
 
     /**
@@ -49,8 +62,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         String baseUrl,
         String language) {
         Map<String, Candidate> latest = new LinkedHashMap<>();
-        for (Candidate candidate : findCompatible(firmware,
-            packages.list(true))) {
+        for (Candidate candidate : publishedCandidates(findCompatible(firmware, packages.list(true)))) {
             latest.merge(candidate.artifact().getPackageId(),
                 candidate,
                 this::latestVersion);
@@ -71,6 +83,9 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         String language) {
         try {
             Candidate candidate = compatibleCandidate(artifact, file, firmware);
+            if (candidate != null) {
+                applyCredit(candidate, null);
+            }
             return new DsmRepositoryVo(candidate == null
                     ? List.of()
                     : List.of(toPackage(candidate, baseUrl, language)));
@@ -81,8 +96,50 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     }
 
     @Override
+    public CatalogCreditDto credit(String id) {
+        packages.find(id, false);
+        SpkCatalogCreditDo row = credits.selectById(id);
+        return row == null
+            ? new CatalogCreditDto("", "", "")
+            : new CatalogCreditDto(row.getDeveloper(),
+                  row.getDeveloperUrl(),
+                  row.getPublisher());
+    }
+
+    @Override
+    public void saveCredit(String id, CatalogCreditDto credit) {
+        packages.find(id, false);
+        ProjectPackageMetadata checked =
+            ProjectPackageMetadataValidator.validate(new ProjectPackageMetadata(credit.developer(),
+                    credit.developerUrl(),
+                    credit.publisher(),
+                    null,
+                    null));
+        if (checked.developer().isEmpty() &&
+            checked.developerUrl().isEmpty() &&
+            checked.publisher().isEmpty()) {
+            credits.deleteById(id);
+            return;
+        }
+        SpkCatalogCreditDo row = new SpkCatalogCreditDo();
+        row.setArtifactId(id);
+        row.setDeveloper(checked.developer());
+        row.setDeveloperUrl(checked.developerUrl());
+        row.setPublisher(checked.publisher());
+        credits.saveCredit(row);
+    }
+
+    @Override
+    public List<SpkArtifactDto> listPublished() {
+        return publishedCandidates(readCandidates(packages.list(true), "", false))
+            .stream()
+            .map(Candidate::artifact)
+            .toList();
+    }
+
+    @Override
     public List<SpkArtifactDto> listCompatible(String firmware) {
-        return findCompatible(firmware, packages.list(true))
+        return publishedCandidates(findCompatible(firmware, packages.list(true)))
             .stream()
             .map(Candidate::artifact)
             .toList();
@@ -171,15 +228,60 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         });
     }
 
+    /** 网页全量目录不应用机型筛选。两种公开目录使用同一份已核验的 INFO 与版本署名。 */
+    private List<Candidate> publishedCandidates(List<Candidate> candidates) {
+        if (candidates.isEmpty()) return candidates;
+        Map<String, SpkCatalogCreditDo> overrides = new LinkedHashMap<>();
+        List<String> ids = candidates
+            .stream()
+            .map(item -> item.artifact().getId())
+            .toList();
+        for (int i = 0; i < ids.size(); i += 500) {
+            for (SpkCatalogCreditDo row : credits.selectByIds(ids.subList(i, Math.min(i + 500, ids.size())))) {
+                overrides.put(row.getArtifactId(), row);
+            }
+        }
+        for (Candidate candidate : candidates) {
+            applyCredit(candidate, overrides.get(candidate.artifact().getId()));
+        }
+        return candidates;
+    }
+
+    private void applyCredit(Candidate candidate, SpkCatalogCreditDo row) {
+        SpkArtifactDto artifact = candidate.artifact();
+        Map<String, String> info = candidate.index().info();
+        artifact.setMaintainer(row != null && !row.getDeveloper().isBlank()
+                ? row.getDeveloper()
+                : info.getOrDefault("maintainer", ""));
+        artifact.setMaintainerUrl(row != null && !row.getDeveloperUrl().isBlank()
+                ? row.getDeveloperUrl()
+                : attributionUrl(info, "maintainer_url"));
+        boolean hasPublisher = row != null && !row.getPublisher().isBlank();
+        artifact.setDistributor(hasPublisher
+                ? row.getPublisher()
+                : info.getOrDefault("distributor", ""));
+        artifact.setDistributorUrl(hasPublisher
+                ? BuildPackageInfo.catalogUrl(publicBase,
+                      artifact.getPackageId())
+                : attributionUrl(info, "distributor_url"));
+    }
+
     private List<Candidate> findCompatible(String firmware,
         List<SpkArtifactDto> published) {
+        return readCandidates(published, firmware, true);
+    }
+
+    private List<Candidate> readCandidates(List<SpkArtifactDto> published,
+        String firmware,
+        boolean filterByDsm) {
         List<Candidate> matches = new ArrayList<>();
         for (SpkArtifactDto artifact : published) {
             try {
                 Path file = packages.file(artifact.getId());
-                Candidate candidate = compatibleCandidate(artifact,
-                    file,
-                    firmware);
+                Candidate candidate = !filterByDsm
+                    ? new Candidate(artifact,
+                          artifactIndex.read(file, artifact.getSha256()))
+                    : compatibleCandidate(artifact, file, firmware);
                 if (candidate != null) {
                     matches.add(candidate);
                 }
@@ -254,7 +356,10 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
                 ? List.of(downloadBase + "/icon.png")
                 : List.of(),
             true,
-            info.getOrDefault("maintainer", ""),
+            artifact.getMaintainer(),
+            artifact.getMaintainerUrl(),
+            artifact.getDistributor(),
+            artifact.getDistributorUrl(),
             HtmlUtils.htmlEscape(info.getOrDefault("changelog", "")),
             enabled(info, "qinst"),
             enabled(info, "qstart"),
@@ -265,6 +370,12 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
             enabled(info, "silent_upgrade"),
             info.get("auto_upgrade_from"),
             artifact.getPackageId());
+    }
+
+    /** 仅向套件中心提供不带认证信息的网页链接，兼容直接上传的第三方包。 */
+    private String attributionUrl(Map<String, String> info, String key) {
+        String url = info.getOrDefault(key, "").strip();
+        return ProjectPackageMetadataValidator.isWebUrl(url) ? url : "";
     }
 
     /**

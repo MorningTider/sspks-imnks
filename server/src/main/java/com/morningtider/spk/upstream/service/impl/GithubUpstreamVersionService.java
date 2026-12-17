@@ -1,32 +1,43 @@
 package com.morningtider.spk.upstream.service.impl;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeType;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
+import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
+import com.morningtider.spk.upstream.dto.GithubApiProbeDto;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
+import com.morningtider.spk.upstream.exception.UpstreamTransientException;
+import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamVersionService;
+import jakarta.annotation.Resource;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.SequenceInputStream;
 import java.math.BigInteger;
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
@@ -47,7 +58,96 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     private static final Pattern RELEASE_VERSION = Pattern.compile("v?([0-9]+)[.]([0-9]+)[.]([0-9]+)(?:-([A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*))?(?:[+][A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*)?");
 
     private final RestClient client = githubClient();
-    private final AtomicReference<Instant> retryAt = new AtomicReference<>(Instant.EPOCH);
+    private final ObjectMapper json = new ObjectMapper();
+    private GithubRequests requests = new GithubRequests();
+    private String identity = "";
+
+    @Resource
+    private PlatformSettingsService settings;
+
+    @Resource
+    private GitCredentialService credentials;
+
+    // 身份切换或密钥轮换时丢弃原来的缓存和限流窗口。状态中不存令牌。
+    private synchronized GithubRequests scope(GitRepositoryAccessDto access) {
+        String current = access == null ? "" : fingerprint(access.secret());
+        if (!identity.equals(current)) {
+            requests = new GithubRequests();
+            identity = current;
+        }
+        requests.check();
+        return requests;
+    }
+
+    private String fingerprint(String token) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private GitRepositoryAccessDto access() {
+        String id =
+            settings == null
+                ? null
+                : settings.automation().services().githubCredentialId();
+        return id == null ? null : credentials.resolveGithubApi(id);
+    }
+
+    /** 只向固定的官方用户接口发起请求。测试其他凭证时不切换调度器的缓存或退避状态。 */
+    @Override
+    public GithubApiProbeDto probeGithubApi(String id) {
+        GitRepositoryAccessDto credential = credentials.resolveGithubApi(id);
+        GithubRequests probe = id.equals(settings.automation().services().githubCredentialId())
+            ? scope(credential)
+            : new GithubRequests();
+        try {
+            return client
+                .get()
+                .uri("/user")
+                .headers(headers -> authorize(headers, credential))
+                .exchange((request, response) -> {
+                    if (!githubResponseAvailable(response, probe)) {
+                        throw new UpstreamException(UpstreamErrorCode.GITHUB_AUTH_FAILED);
+                    }
+                    JsonNode user = json.readTree(response.getBody().readNBytes(65536));
+                    if (user == null || user.path("login").asText("").isBlank()) {
+                        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+                    }
+                    HttpHeaders headers = response.getHeaders();
+                    Long reset = quota(headers, "X-RateLimit-Reset");
+                    return new GithubApiProbeDto(credential
+                            .username()
+                            .equalsIgnoreCase(user.path("login").asText()),
+                        quota(headers, "X-RateLimit-Limit"),
+                        quota(headers, "X-RateLimit-Remaining"),
+                        reset == null || reset > Long.MAX_VALUE / 1000
+                            ? null
+                            : reset * 1000);
+                });
+        } catch (ResourceAccessException failure) {
+            throw new UpstreamTransientException(UpstreamErrorCode.GITHUB_TEMPORARY,
+                null);
+        } catch (RestClientException failure) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+        }
+    }
+
+    private Long quota(HttpHeaders headers, String key) {
+        String value = headers.getFirst(key);
+        if (value == null) return null;
+        try {
+            long amount = Long.parseLong(value);
+            return amount < 0 ? null : amount;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private void authorize(HttpHeaders headers, GitRepositoryAccessDto access) {
+        if (access != null) headers.setBearerAuth(access.secret());
+    }
 
     // prettier-ignore
     @Override
@@ -228,7 +328,8 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         } catch (UpstreamException exception) {
             String code = exception.getErrorCode();
             if (UpstreamErrorCode.UPSTREAM_UNAVAILABLE.getCode().equals(code) ||
-                UpstreamErrorCode.UPSTREAM_RATE_LIMITED.getCode().equals(code)) {
+                UpstreamErrorCode.UPSTREAM_RATE_LIMITED.getCode().equals(code) ||
+                UpstreamErrorCode.GITHUB_TEMPORARY.getCode().equals(code)) {
                 return Optional.empty();
             }
             throw exception;
@@ -276,13 +377,16 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         String repo,
         String sha,
         int size) {
+        GitRepositoryAccessDto access = access();
+        GithubRequests scope = scope(access);
         try {
             return client
                 .get()
                 .uri("/repos/{owner}/{repo}/git/blobs/{sha}", owner, repo, sha)
+                .headers(headers -> authorize(headers, access))
                 .header(HttpHeaders.ACCEPT, "application/vnd.github.raw+json")
                 .exchange((request, response) -> {
-                    if (!githubResponseAvailable(response)) {
+                    if (!githubResponseAvailable(response, scope)) {
                         throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
                     }
                     return response.getBody().readNBytes(size + 1);
@@ -671,72 +775,100 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     private JsonNode getPayload(JsonNodeType expectedType,
         String path,
         Object... variables) {
-        if (Instant.now().isBefore(retryAt.get())) {
-            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_RATE_LIMITED);
-        }
+        GitRepositoryAccessDto access = access();
+        GithubRequests scope = scope(access);
         try {
             return client
                 .get()
                 .uri(path, variables)
+                .headers(headers -> authorize(headers, access))
+                .httpRequest(request -> {
+                    GithubRequests.Cached cached = scope.cached(request.getURI());
+                    if (cached != null) request
+                        .getHeaders()
+                        .setIfNoneMatch(cached.etag());
+                })
                 .exchange((request, response) -> {
-                    if (!githubResponseAvailable(response)) {
-                        return null;
+                    URI uri = request.getURI();
+                    byte[] bytes;
+                    InputStream remainder = null;
+                    if (response.getStatusCode().value() == 304) {
+                        GithubRequests.Cached cached = scope.cached(uri);
+                        if (cached == null ||
+                            !cached
+                                .etag()
+                                .equals(request
+                                        .getHeaders()
+                                        .getFirst(HttpHeaders.IF_NONE_MATCH))) {
+                            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+                        }
+                        bytes = cached.json();
+                    } else {
+                        if (!githubResponseAvailable(response, scope)) return null;
+                        InputStream body = response.getBody();
+                        bytes = body.readNBytes(GithubRequests.MAX_BYTES + 1);
+                        if (bytes.length > GithubRequests.MAX_BYTES) remainder =
+                            body;
                     }
-                    JsonNode payload = response.bodyTo(JsonNode.class);
+                    JsonNode payload;
+                    try {
+                        payload =
+                            remainder == null
+                                ? json.readTree(bytes)
+                                : json.readTree(new SequenceInputStream(new ByteArrayInputStream(bytes),
+                                          remainder));
+                    } catch (JsonProcessingException failure) {
+                        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+                    }
                     if (payload == null || payload.getNodeType() != expectedType) {
                         throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
                     }
+                    if (response.getStatusCode().value() != 304) {
+                        scope.save(uri, response.getHeaders().getETag(), bytes);
+                    }
                     return payload;
                 });
+        } catch (ResourceAccessException exception) {
+            throw new UpstreamTransientException(UpstreamErrorCode.GITHUB_TEMPORARY,
+                null);
         } catch (RestClientException exception) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
                 exception);
         }
     }
 
-    private boolean githubResponseAvailable(ClientHttpResponse response) throws IOException {
+    private boolean githubResponseAvailable(ClientHttpResponse response,
+        GithubRequests scope) throws IOException {
         int status = response.getStatusCode().value();
-        if (status == 404) {
-            return false;
-        }
+        if (status == 404) return false;
         HttpHeaders headers = response.getHeaders();
+        boolean exhausted = "0".equals(headers.getFirst("X-RateLimit-Remaining"));
         if (status == 429 ||
             (status == 403 &&
-                ("0".equals(headers.getFirst("X-RateLimit-Remaining")) ||
-                    headers.containsKey(HttpHeaders.RETRY_AFTER)))) {
-            rememberRateLimit(headers);
-            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_RATE_LIMITED);
+                (exhausted ||
+                    headers.containsKey(HttpHeaders.RETRY_AFTER) ||
+                    new String(response.getBody().readNBytes(4096),
+                        StandardCharsets.UTF_8).contains("secondary rate limit")))) {
+            throw new UpstreamTransientException(UpstreamErrorCode.UPSTREAM_RATE_LIMITED,
+                scope.pause(headers));
+        }
+        if (status == 401 || status == 403) {
+            throw new UpstreamException(UpstreamErrorCode.GITHUB_AUTH_FAILED);
+        }
+        if (status == 408 ||
+            status == 500 ||
+            status == 502 ||
+            status == 503 ||
+            status == 504) {
+            throw new UpstreamTransientException(UpstreamErrorCode.GITHUB_TEMPORARY,
+                headers.containsKey(HttpHeaders.RETRY_AFTER)
+                    ? GithubRequests.retryAfter(headers, Instant.now())
+                    : null);
         }
         if (!response.getStatusCode().is2xxSuccessful()) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
         }
+        if (exhausted) scope.pause(headers);
         return true;
-    }
-
-    /**
-     * 共享 GitHub 限流时间，供定时、手动检测和临时预览复用。
-     */
-    private void rememberRateLimit(HttpHeaders headers) {
-        Instant now = Instant.now();
-        Instant next = now.plusSeconds(60);
-        String delay = headers.getFirst(HttpHeaders.RETRY_AFTER);
-        String reset = headers.getFirst("X-RateLimit-Reset");
-        try {
-            if (delay != null) {
-                next = now.plusSeconds(Math.max(0, Long.parseLong(delay)));
-            } else if (reset != null &&
-                "0".equals(headers.getFirst("X-RateLimit-Remaining"))) {
-                Instant window = Instant.ofEpochSecond(Long.parseLong(reset));
-                if (window.isAfter(now)) {
-                    next = window;
-                }
-            }
-        } catch (NumberFormatException
-            | DateTimeException
-            | ArithmeticException exception) {
-            // 非法响应头沿用默认退避时间。
-        }
-        retryAt.accumulateAndGet(next, (previous, candidate) ->
-            previous.isAfter(candidate) ? previous : candidate);
     }
 }

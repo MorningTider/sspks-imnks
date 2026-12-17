@@ -10,6 +10,7 @@ import com.morningtider.spk.upstream.entity.UpstreamAnalysisReportDo;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamAnalysisReportMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamAnalysisService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
@@ -55,6 +56,9 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
 
     @Resource
     private UpstreamProjectService projects;
+
+    @Resource
+    private UpstreamProjectMapper projectMapper;
 
     @Resource
     private GitCredentialService gitCredentials;
@@ -173,16 +177,31 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         List<String> evidence = files.names();
         List<String> templates = templates(evidence);
         List<UpstreamAnalysisDto.BuildLocation> buildLocations = buildLocations(files);
-        List<String> containerBuildFiles = evidence
-            .stream()
-            .filter(HttpsGitVersionLookup.CONTAINER_BUILD_FILES::contains)
+        List<String> containerBuildFiles = Stream.concat(evidence.stream(),
+            files.nestedNames().stream())
+            .filter(name ->
+                    name.equals("Containerfile") ||
+                    name.equals("Dockerfile") ||
+                    name.endsWith("/Dockerfile") ||
+                    name.endsWith("/Containerfile"))
+            .distinct()
             .toList();
-        List<String> composeFiles = evidence
-            .stream()
-            .filter(HttpsGitVersionLookup.COMPOSE_FILES::contains)
+        List<String> composeFiles = Stream.concat(evidence.stream(),
+            files.nestedNames().stream())
+            .filter(name ->
+                HttpsGitVersionLookup.COMPOSE_FILES.contains(name.substring(name.lastIndexOf('/') + 1)))
+            .distinct()
             .toList();
         List<String> unknowns = new ArrayList<>();
-        if (buildLocations.isEmpty()) {
+        boolean containersAllowed = "CONTAINER_ALLOWED".equals(projectMapper.deploymentPolicy(projectId));
+        List<UpstreamAnalysisDto.Container> containers =
+            ContainerAnalysis.inspect(files.manifests(),
+                containerBuildFiles,
+                composeFiles,
+                unknowns);
+        if (!composeFiles.isEmpty() && !containersAllowed) unknowns.add("当前项目要求原生运行，Compose 只提供分析线索。");
+        if (composeFiles.isEmpty() &&
+            buildLocations.stream().noneMatch(l -> !l.templates().isEmpty())) {
             unknowns.add("未识别到可直接匹配的构建模板，请核对项目工作目录和打包方式。");
         }
         if (files.nestedScanTruncated() ||
@@ -194,6 +213,16 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             !templates.contains("pnpm")) {
             unknowns.add("未找到 npm 或 pnpm 锁文件，请确认包管理器和离线依赖。");
         }
+        if (buildLocations.size() > 1 ||
+            buildLocations
+                .stream()
+                .anyMatch(location -> location.templates().size() > 1)) {
+            unknowns.add("发现多个构建入口，请指定工作目录和执行器，避免误选子项目。");
+        }
+        if (templates.contains("pip")) unknowns.add("仅有依赖清单，需要配置应用入口和产物路径，并提供离线依赖。");
+        if (templates.contains("buildkit")) unknowns.add("请确认 Dockerfile 的导出阶段和输出目录，并选择已授权的隔离 BuildKit 环境。");
+        if (templates.contains("cargo") && !evidence.contains("Cargo.lock")) unknowns.add("缺少 Cargo.lock，无法按固定依赖离线构建。");
+        if (templates.contains("go") && !evidence.contains("go.sum")) unknowns.add("未发现 go.sum，请确认是否需要第三方依赖。");
         if (!composeFiles.isEmpty()) {
             unknowns.add("若选择容器部署，请核对 Container Manager 依赖、固定镜像及持久卷。");
         }
@@ -206,6 +235,8 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             !containerBuildFiles.isEmpty() || !composeFiles.isEmpty(),
             containerBuildFiles,
             composeFiles,
+            containersAllowed,
+            containers,
             evidence.contains(".spk/build.sh"),
             nodeDependencies(files.manifests().get("package.json")),
             mavenDependencies(files.manifests().get("pom.xml")),
@@ -214,7 +245,7 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             unknowns);
     }
 
-    private List<UpstreamAnalysisDto.BuildLocation> buildLocations(HttpsGitVersionLookup.BuildFiles files) {
+    List<UpstreamAnalysisDto.BuildLocation> buildLocations(HttpsGitVersionLookup.BuildFiles files) {
         Map<String, List<String>> byDirectory = new LinkedHashMap<>();
         byDirectory.put(".", files.names());
         for (String name : files.nestedNames()) {
@@ -227,9 +258,12 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         List<UpstreamAnalysisDto.BuildLocation> locations = new ArrayList<>();
         for (Map.Entry<String, List<String>> entry : byDirectory.entrySet()) {
             List<String> candidates = templates(entry.getValue());
-            if (!candidates.isEmpty()) {
-                locations.add(new UpstreamAnalysisDto.BuildLocation(entry.getKey(),
-                        candidates));
+            if (!candidates.isEmpty() ||
+                entry.getValue().contains("package.json")) {
+                locations.add(describe(entry.getKey(),
+                        candidates,
+                        entry.getValue(),
+                        files.manifests()));
             }
             if (locations.size() > MAX_BUILD_LOCATIONS) {
                 break;
@@ -238,7 +272,93 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         return locations;
     }
 
-    private List<String> templates(List<String> files) {
+    private UpstreamAnalysisDto.BuildLocation describe(String folder,
+        List<String> templates,
+        List<String> files,
+        Map<String, String> manifests) {
+        String prefix = ".".equals(folder) ? "" : folder + "/";
+        TreeSet<String> dependencies = new TreeSet<>(nodeDependencies(manifests.get(prefix + "package.json")));
+        dependencies.addAll(mavenDependencies(manifests.get(prefix + "pom.xml")));
+        dependencies.addAll(pythonDependencies(manifests.get(prefix + "requirements.txt"),
+                manifests.get(prefix + "pyproject.toml")));
+        TreeSet<String> entries = new TreeSet<>();
+        TreeSet<String> outputs = new TreeSet<>();
+        List<String> checks = new ArrayList<>();
+        if (files.contains("package.json")) {
+            if (!files.contains("pnpm-lock.yaml") &&
+                !files.contains("package-lock.json")) checks.add("缺少当前目录的锁文件，请检查工作区根目录");
+            try {
+                JsonNode node = objectMapper.readTree(manifests.getOrDefault(prefix + "package.json", ""));
+                if (node == null || !node.isObject()) checks.add("无法读取 package.json");
+                else {
+                    if (!node.path("scripts").path("build").isTextual()) checks.add("缺少 build 脚本");
+                    if (node.path("scripts").path("start").isTextual()) entries.add("scripts.start");
+                    addPath(entries, node.path("main").asText(""));
+                    addPath(outputs,
+                        node.path("directories").path("lib").asText(""));
+                    if (node.path("files").isArray()) for (JsonNode file : node.path("files"))
+                        addPath(outputs, file.asText(""));
+                }
+            } catch (JsonProcessingException error) {
+                checks.add("package.json 格式错误");
+            }
+        }
+        if (files.contains("pyproject.toml")) {
+            TomlParseResult parsed = Toml.parse(manifests.getOrDefault(prefix + "pyproject.toml", ""));
+            if (parsed.get("project.scripts") instanceof TomlTable scripts) scripts.keySet().forEach(key -> addPath(entries, key));
+            if (parsed.hasErrors()) checks.add("pyproject.toml 格式错误");
+        }
+        if (files.contains("Cargo.toml")) {
+            TomlParseResult cargo = Toml.parse(manifests.getOrDefault(prefix + "Cargo.toml", ""));
+            if (cargo.get("dependencies") instanceof TomlTable deps) deps.keySet().forEach(key -> addPath(dependencies, key));
+            if (cargo.get("bin") instanceof TomlArray bins) for (int i = 0;
+                i < bins.size();
+                i++) {
+                if (bins.get(i) instanceof TomlTable table &&
+                    table.get("name") instanceof String name &&
+                    name.matches("[A-Za-z0-9_-]{1,80}")) addPath(outputs, "target/release/" + name);
+            }
+            if (!files.contains("Cargo.lock")) checks.add("缺少 Cargo.lock");
+        }
+        if (files.contains("go.mod")) {
+            manifests
+                .getOrDefault(prefix + "go.mod", "")
+                .lines()
+                .map(String::strip)
+                .map(line -> line.replaceFirst("^require\\s+", ""))
+                .filter(line -> line.matches("[A-Za-z0-9._/-]+\\s+v[0-9].*"))
+                .map(line -> line.split("\\s+")[0])
+                .forEach(name -> addPath(dependencies, name));
+            if (!files.contains("go.sum")) checks.add("缺少 go.sum，请核对外部依赖");
+        }
+        for (String name : List.of("Dockerfile", "Containerfile")) {
+            if (!files.contains(name)) continue;
+            if (!manifests.containsKey(prefix + name)) checks.add("未读取 " + name + "，请核对文件大小和扫描上限");
+            manifests
+                .getOrDefault(prefix + name, "")
+                .lines()
+                .map(String::strip)
+                .filter(line ->
+                    line.matches("(?i)FROM\\s+[^ ]+\\s+AS\\s+[A-Za-z0-9_-]{1,64}"))
+                .forEach(line ->
+                    entries.add("stage/" + line.substring(line.lastIndexOf(' ') + 1)));
+        }
+        if (entries.size() > 1 || outputs.size() > 1) checks.add("有多个入口或输出，请核对选择");
+        return new UpstreamAnalysisDto.BuildLocation(folder,
+            templates,
+            dependencies.stream().limit(64).toList(),
+            entries.stream().limit(12).toList(),
+            outputs.stream().limit(12).toList(),
+            checks);
+    }
+
+    private static void addPath(TreeSet<String> values, String path) {
+        if (path.matches("[A-Za-z0-9_@][A-Za-z0-9_@./-]{0,159}") &&
+            !path.contains("..") &&
+            !path.contains("//")) values.add(path);
+    }
+
+    static List<String> templates(List<String> files) {
         List<String> templates = new ArrayList<>();
         if (files.contains("pom.xml")) {
             templates.add("maven");
@@ -252,7 +372,14 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         }
         if (files.contains("pyproject.toml") || files.contains("setup.py")) {
             templates.add("python");
+        } else if (files.contains("requirements.txt")) {
+            templates.add("pip");
         }
+        if (files.contains("Dockerfile") || files.contains("Containerfile")) templates.add("buildkit");
+        if (files.contains("build.gradle") || files.contains("build.gradle.kts")) templates.add("gradle");
+        if (files.contains("go.mod")) templates.add("go");
+        if (files.contains("Cargo.toml")) templates.add("cargo");
+        if (files.contains("CMakeLists.txt")) templates.add("cmake");
         return templates;
     }
 

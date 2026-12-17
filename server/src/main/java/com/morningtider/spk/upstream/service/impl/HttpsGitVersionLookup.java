@@ -57,6 +57,13 @@ public class HttpsGitVersionLookup {
             "pyproject.toml",
             "setup.py",
             "requirements.txt",
+            "go.sum",
+            "uv.lock",
+            "gradlew",
+            "build.gradle",
+            "build.gradle.kts",
+            "CMakeLists.txt",
+            "Cargo.lock",
             "go.mod",
             "Cargo.toml",
             ".spk/build.sh"),
@@ -66,11 +73,26 @@ public class HttpsGitVersionLookup {
         .toList();
 
     private static final List<String> TEMPLATE_FILES = List.of("pom.xml",
+        "uv.lock",
+        "go.sum",
+        "Cargo.lock",
         "package.json",
         "package-lock.json",
         "pnpm-lock.yaml",
         "pyproject.toml",
-        "setup.py");
+        "setup.py",
+        "requirements.txt",
+        "Dockerfile",
+        "Containerfile",
+        "compose.yaml",
+        "compose.yml",
+        "docker-compose.yaml",
+        "docker-compose.yml",
+        "build.gradle",
+        "build.gradle.kts",
+        "go.mod",
+        "Cargo.toml",
+        "CMakeLists.txt");
     private static final Pattern BUILD_PATH = Pattern.compile("(?:[A-Za-z0-9_.@+ -]+/)+[A-Za-z0-9_.-]+");
     private static final int MAX_TREE_BYTES = 2 * 1024 * 1024;
 
@@ -310,7 +332,15 @@ public class HttpsGitVersionLookup {
                     .filter(BUILD_FILES::contains)
                     .toList();
                 Map<String, String> manifests = new HashMap<>();
-                for (String name : List.of("package.json",
+                for (String name : List.of("compose.yaml",
+                    "compose.yml",
+                    "docker-compose.yaml",
+                    "docker-compose.yml",
+                    "package.json",
+                    "Dockerfile",
+                    "Containerfile",
+                    "Cargo.toml",
+                    "go.mod",
                     "pom.xml",
                     "requirements.txt",
                     "pyproject.toml")) {
@@ -325,6 +355,32 @@ public class HttpsGitVersionLookup {
                 }
                 NestedBuildFiles nested = readNestedBuildFiles(directory,
                     commit);
+                // 每个文件都来自同一提交的普通 blob。限制子目录读取次数与总量。
+                for (String path : nested
+                    .names()
+                    .stream()
+                    .filter(path ->
+                        List.of("compose.yaml",
+                            "compose.yml",
+                            "docker-compose.yaml",
+                            "docker-compose.yml",
+                            "package.json",
+                            "pom.xml",
+                            "requirements.txt",
+                            "pyproject.toml",
+                            "Cargo.toml",
+                            "go.mod",
+                            "Dockerfile",
+                            "Containerfile").contains(path.substring(path.lastIndexOf('/') + 1)))
+                    .limit(24)
+                    .toList()) {
+                    String contents = readManifest(directory,
+                        commit,
+                        path,
+                        output,
+                        access);
+                    if (contents != null) manifests.put(path, contents);
+                }
                 return new BuildFiles(names,
                     Map.copyOf(manifests),
                     nested.names(),

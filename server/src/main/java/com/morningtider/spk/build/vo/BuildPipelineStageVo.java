@@ -14,4 +14,10 @@ public record BuildPipelineStageVo(String name,
     String stepKey,
     List<String> inputSteps,
     String dependencyArchiveSha256,
-    String dependencyInput) {}
+    String dependencyInput,
+    Integer timeoutSeconds,
+    Integer cpuPercent,
+    Integer memoryMiB,
+    Integer pids,
+    Integer tmpMiB,
+    Integer fileMiB) {}

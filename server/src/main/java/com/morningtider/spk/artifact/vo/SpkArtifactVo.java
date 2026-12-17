@@ -70,6 +70,9 @@ public class SpkArtifactVo {
     private String createdAt;
 
     private String maintainer;
+    private String maintainerUrl;
+    private String distributor;
+    private String distributorUrl;
     private String description;
     private List<String> sources;
     private boolean publicReleaseBlocked;

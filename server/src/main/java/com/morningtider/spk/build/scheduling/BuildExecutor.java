@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.scheduling;
 
+import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
@@ -30,6 +31,11 @@ public interface BuildExecutor {
          * @return 最高支持版本，0 表示只支持仓库配方
          */
         public int schemaVersion();
+
+        /** 只有显式声明上限的执行器能接收新额度。 */
+        default BuildCapacity capacity() {
+            return BuildCapacity.LEGACY;
+        }
 
         /**
          * 判断执行工具是否已启用离线镜像归档。

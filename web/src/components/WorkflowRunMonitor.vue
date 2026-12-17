@@ -1,7 +1,12 @@
 <script setup lang="ts">
+import WorkflowConclusion from "../components/WorkflowConclusion.vue";
 import { computed, ref } from "vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
-import { formatElapsedTime, splitTimedLog } from "../utils/dateTime";
+import {
+    elapsedBetween,
+    formatElapsedTime,
+    splitTimedLog,
+} from "../utils/dateTime";
 import type { WorkflowRun } from "../api/upstreamWorkflow";
 
 const props = defineProps<{
@@ -11,6 +16,10 @@ const props = defineProps<{
 const emit = defineEmits<{ select: [nodeId: string] }>();
 const keyword = ref("");
 const nodeFilter = ref("");
+const sort = ref("newest");
+const wallTime = computed(() =>
+    elapsedBetween(props.run.timing?.startedAt, props.run.timing?.completedAt),
+);
 const states = {
     QUEUED: "排队中",
     RUNNING: "运行中",
@@ -35,15 +44,16 @@ const logs = computed(() =>
                 (Date.parse(left.at ?? "") || 0),
         ),
 );
-const filtered = computed(() =>
-    logs.value.filter(
+const filtered = computed(() => {
+    const matching = logs.value.filter(
         (line) =>
             (!nodeFilter.value || line.node === nodeFilter.value) &&
             (line.message + " " + props.title(line.node))
                 .toLowerCase()
                 .includes(keyword.value.toLowerCase()),
-    ),
-);
+    );
+    return sort.value === "oldest" ? matching.reverse() : matching;
+});
 const counts = computed(() => {
     const count = (state: string) =>
         props.run.nodes.filter((node) => node.state === state).length;
@@ -62,6 +72,7 @@ const counts = computed(() => {
             <span
                 >本次运行 <strong>{{ states[run.state] }}</strong></span
             >
+            <WorkflowConclusion :outcome="run.outcome" />
             <span>入队 <PlatformDateTime :value="run.createdAt" /></span>
             <span
                 >开始 <PlatformDateTime :value="run.timing?.startedAt"
@@ -70,7 +81,15 @@ const counts = computed(() => {
                 >完成 <PlatformDateTime :value="run.timing?.completedAt"
             /></span>
             <span>排队 {{ formatElapsedTime(run.timing?.queueMs) }}</span>
-            <span>执行 {{ formatElapsedTime(run.timing?.executionMs) }}</span>
+            <span title="各次执行时间累计，含重试，扣除等待审批">
+                累计执行 {{ formatElapsedTime(run.timing?.executionMs) }}
+            </span>
+            <span
+                v-if="wallTime != null"
+                title="首次开始至最终完成的时间，包含中间间隔"
+            >
+                首尾跨度 {{ formatElapsedTime(wallTime) }}
+            </span>
             <span
                 >等待审批 {{ formatElapsedTime(run.timing?.approvalMs) }}</span
             >
@@ -87,7 +106,7 @@ const counts = computed(() => {
             >
         </div>
         <details>
-            <summary>运行日志 · {{ logs.length }} 条</summary>
+            <summary>运行事件 · {{ logs.length }} 条</summary>
             <div class="run-filter">
                 <label
                     >节点
@@ -105,7 +124,17 @@ const counts = computed(() => {
                 <label
                     >搜索日志 <input v-model.trim="keyword" type="search"
                 /></label>
+                <label
+                    >时间顺序
+                    <select v-model="sort">
+                        <option value="newest">最新在前</option>
+                        <option value="oldest">最早在前</option>
+                    </select>
+                </label>
             </div>
+            <p class="event-hint">
+                点击事件的节点名称可查看节点详情和构建日志。
+            </p>
             <p v-if="!filtered.length">暂无匹配的节点日志。</p>
             <ul v-else class="run-timeline">
                 <li v-for="line in filtered" :key="line.key">
@@ -152,6 +181,11 @@ const counts = computed(() => {
 .run-timeline li {
     margin: 6px 0;
     overflow-wrap: anywhere;
+}
+.event-hint {
+    color: #526675;
+    margin: 6px 0;
+    font-size: 0.875rem;
 }
 .run-timeline button {
     margin-inline: 8px;

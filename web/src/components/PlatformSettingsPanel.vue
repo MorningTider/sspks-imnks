@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AutomationSettingsPanel from "./AutomationSettingsPanel.vue";
 import GitFetchSettingsPanel from "./GitFetchSettingsPanel.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { onMounted, ref } from "vue";
@@ -186,6 +187,7 @@ onMounted(load);
             修改部署配置后重启服务生效。
         </p>
     </section>
+    <AutomationSettingsPanel @saved="load" />
     <GitFetchSettingsPanel />
     <BuildImagesPanel />
     <section class="card">

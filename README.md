@@ -1,5 +1,7 @@
 # SSPKS-IMNKS
 
+本轮实施以[通用 SPK 平台重构计划与执行台账](docs/spk-workflow/refactoring-plan.md)为准。P0 的 [Worker 重构设计](docs/spk-workflow/worker-design.md) 记录模块划分、兼容协议与验收步骤。
+
 [English](README.en.md) | 简体中文
 
 面向群晖 DSM 7 的自建 SPK 套件源与管理平台。平台使用 Java、Vue 和 SQLite，当前实机验收目标为 DS920+（DSM 7.4-90080）。

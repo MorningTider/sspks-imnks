@@ -2,6 +2,14 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper">
+    <select id="creator" resultType="string">
+        SELECT username FROM upstream_workflow_creators WHERE project_id = #{projectId}
+    </select>
+    <insert id="recordCreator">
+        INSERT INTO upstream_workflow_creators (project_id, username)
+        VALUES (#{projectId}, #{username})
+        ON CONFLICT (project_id) DO NOTHING
+    </insert>
     <delete id="deleteIdleConfiguration">
         DELETE FROM upstream_workflows
         WHERE project_id = #{id}

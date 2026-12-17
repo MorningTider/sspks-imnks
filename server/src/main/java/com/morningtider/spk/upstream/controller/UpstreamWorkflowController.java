@@ -56,8 +56,11 @@ public class UpstreamWorkflowController {
     /** 校验并保存项目的可视化流程。 */
     @PutMapping
     public Result<UpstreamWorkflowVo> save(@PathVariable String projectId,
-        @RequestBody UpstreamWorkflowVo configuration) {
-        return ResultUtils.success(UpstreamWorkflowVo.from(workflow.save(projectId, configuration.toDraft())));
+        @RequestBody UpstreamWorkflowVo configuration,
+        Principal principal) {
+        return ResultUtils.success(UpstreamWorkflowVo.from(workflow.save(projectId,
+                    configuration.toDraft(),
+                    principal.getName())));
     }
 
     /** 读取运行失败时的通知目标。 */
@@ -131,7 +134,8 @@ public class UpstreamWorkflowController {
     @PostMapping(value = "/runs/application", consumes = "application/gzip")
     public Result<Run> startApplication(@PathVariable String projectId,
         @RequestParam String version,
-        @RequestHeader(name = "X-Dependency-SHA256", required = false) String sha256,
+        @RequestHeader(name = "X-Dependency-SHA256",
+            required = false) String sha256,
         HttpServletRequest request) throws IOException {
         try (InputStream content = request.getInputStream()) {
             return ResultUtils.success(Run.from(workflow.startApplication(projectId,

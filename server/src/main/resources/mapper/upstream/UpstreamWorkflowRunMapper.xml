@@ -2,6 +2,23 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper">
+    <select id="branchRevision" resultType="java.lang.Long">
+        SELECT revision FROM spk_branch_versions
+        WHERE project_id = #{run.projectId} AND workflow_revision = #{run.revision}
+          AND commit_sha = #{commit} AND package_id = #{packageId} AND base = #{base}
+    </select>
+    <insert id="reserveBranchRevision">
+        INSERT INTO spk_branch_versions(package_id, base, revision, project_id, workflow_revision, commit_sha)
+        SELECT #{packageId}, #{base}, max(#{floor},
+            coalesce((SELECT max(revision) + 1 FROM spk_branch_versions
+                      WHERE package_id = #{packageId} AND base = #{base}), 1),
+            coalesce((SELECT max(CAST(substr(version, length(#{base}) + 2) AS INTEGER)) + 1
+                      FROM spk_artifacts
+                      WHERE package_id = #{packageId} AND version GLOB #{base} || '-[0-9]*'
+                        AND substr(version, length(#{base}) + 2) NOT GLOB '*[^0-9]*'), 1)),
+            #{run.projectId}, #{run.revision}, #{commit}
+        ON CONFLICT(project_id, workflow_revision, commit_sha, package_id, base) DO NOTHING
+    </insert>
     <select id="recent" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo">
         SELECT * FROM upstream_workflow_runs WHERE project_id = #{projectId}
             AND json_extract(candidate_json, '$.parentRunId') IS NULL
@@ -41,10 +58,29 @@
         LEFT JOIN upstream_workflow_cancellations c ON c.run_id = r.id
         <include refid="historyFilter"/>
     </select>
+    <!-- 三个视图共用同一投影，只读取结论所需的字段，不加载脚本、参数及日志。 -->
+    <sql id="outcome">
+        (SELECT json_group_array(json_object(
+            'kind', json_extract(step.value, '$.kind'),
+            'node', COALESCE(NULLIF(json_extract(step.value, '$.name'), ''), slot.key),
+            'state', json_extract(slot.value, '$.state'),
+            'decision', json_extract(slot.value, '$.decision'),
+            'reason', COALESCE(NULLIF(json_extract(slot.value, '$.outputs.note'), ''), json_extract(slot.value, '$.message')),
+            'attempts', json_extract(slot.value, '$.attempts')))
+        FROM upstream_workflow_runtime rt
+        CROSS JOIN json_each(rt.nodes_json) slot
+        CROSS JOIN json_each(r.steps_json) step
+        WHERE rt.run_id = r.id AND slot.key = json_extract(step.value, '$.id')
+          AND (json_extract(slot.value, '$.state') IN ('FAILED','WAITING')
+            OR (json_extract(slot.value, '$.state') = 'SUCCEEDED'
+                AND json_extract(step.value, '$.kind') IN ('APPROVAL','PUBLISH','PACKAGE_SPK','BUILD_SPK','IMPORT_SPK','BUILD_APPLICATION'))))
+        AS outcome_json
+    </sql>
     <select id="history" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo">
         SELECT r.id, project_id, revision, candidate_json, state, next_step, artifact_id,
             build_id, message, created_at, available_at, started_at, t.completed_at, active_since,
-            active_ms, approval_since, approval_ms, c.requested_at AS cancel_requested_at, c.completed_at AS cancelled_at
+            active_ms, approval_since, approval_ms, c.requested_at AS cancel_requested_at, c.completed_at AS cancelled_at,
+            <include refid="outcome"/>
         FROM upstream_workflow_runs r LEFT JOIN upstream_workflow_run_timing t ON t.run_id = r.id
         LEFT JOIN upstream_workflow_cancellations c ON c.run_id = r.id
         <include refid="historyFilter"/>
@@ -58,11 +94,21 @@
           AND json_extract(step.value, '$.kind') IN ('APPROVAL', 'GATE')
           AND json_extract(slot.value, '$.state') = 'WAITING'
     </sql>
+    <sql id="approvalAssignee">
+        coalesce(
+            nullif(trim(json_extract(step.value, '$.settings.approval.approver'), char(9,10,11,12,13,32)), ''),
+            json_extract(r.candidate_json, '$.workflowCreator'),
+            CASE WHEN json_extract(r.candidate_json, '$.parentRunId') IS NULL THEN
+                (SELECT username FROM upstream_workflow_creators WHERE project_id = r.project_id)
+            END)
+    </sql>
     <sql id="pendingSelect">
         r.project_id, p.name AS project_name, r.id AS run_id, slot.key AS node_id,
         coalesce(nullif(json_extract(step.value, '$.name'), ''), slot.key) AS node_name,
         coalesce(json_extract(r.candidate_json, '$.candidate.ref'), json_extract(r.candidate_json, '$.ref')) AS ref,
-        json_extract(step.value, '$.settings.approval.approver') AS approver,
+        CASE WHEN json_extract(step.value, '$.kind') = 'APPROVAL' THEN
+            <include refid="approvalAssignee"/>
+        END AS approver,
         coalesce(
             unixepoch(substr(json_extract(slot.value, '$.log[#-1]'), 1,
                 instr(json_extract(slot.value, '$.log[#-1]'), ' ') - 1)) * 1000,
@@ -108,7 +154,8 @@
         SELECT r.id, r.project_id, p.name AS project_name, r.revision, r.candidate_json, r.state,
                r.artifact_id, r.build_id, r.message, r.created_at, r.available_at,
                t.started_at, t.completed_at, t.active_since, t.active_ms, t.approval_since, t.approval_ms,
-               c.requested_at AS cancel_requested_at, c.completed_at AS cancelled_at
+               c.requested_at AS cancel_requested_at, c.completed_at AS cancelled_at,
+            <include refid="outcome"/>
         FROM upstream_workflow_runs r JOIN upstream_projects p ON p.id = r.project_id
         LEFT JOIN upstream_workflow_run_timing t ON t.run_id = r.id
         LEFT JOIN upstream_workflow_cancellations c ON c.run_id = r.id
@@ -129,7 +176,7 @@
         AND r.state IN ('QUEUED', 'RUNNING', 'WAITING')
         AND NOT EXISTS (SELECT 1 FROM upstream_workflow_cancellations c WHERE c.run_id = r.id)
         AND json_extract(step.value, '$.kind') = 'APPROVAL'
-        AND json_extract(step.value, '$.settings.approval.approver') COLLATE BINARY = #{actor}
+        AND <include refid="approvalAssignee"/> COLLATE BINARY = #{actor}
         <if test="keyword != null and keyword != ''">
             AND instr(lower(p.name || ' ' || r.id || ' ' || coalesce(json_extract(step.value, '$.name'), slot.key) || ' ' ||
                 coalesce(json_extract(r.candidate_json, '$.candidate.ref'),
@@ -259,7 +306,8 @@
     </update>
     <select id="withTiming" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo">
         SELECT r.*, t.started_at, t.completed_at, t.active_since, t.active_ms, t.approval_since, t.approval_ms,
-            c.requested_at AS cancel_requested_at, c.completed_at AS cancelled_at
+            c.requested_at AS cancel_requested_at, c.completed_at AS cancelled_at,
+            <include refid="outcome"/>
         FROM upstream_workflow_runs r LEFT JOIN upstream_workflow_run_timing t ON t.run_id = r.id
         LEFT JOIN upstream_workflow_cancellations c ON c.run_id = r.id
         WHERE r.id = #{id}

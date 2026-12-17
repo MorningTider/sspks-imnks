@@ -174,4 +174,8 @@ public interface BuildPipelineMapper {
      */
     BuildPipelineDo findRecipeRevision(@Param("recipeKey") String recipeKey,
         @Param("version") int version);
+    /** 保存版本化步骤的执行上限。 */
+    void insertLimits(@Param("revision") String revision,
+        @Param("position") int position,
+        @Param("stage") BuildPipelineStageDto stage);
 }

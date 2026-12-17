@@ -143,7 +143,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
         List<String> log,
         List<String> children,
         Map<String, JsonNode> outputs,
-        List<String> incoming) {}
+        List<String> incoming,
+        String approver) {}
 
     /**
      * 运行快照以及当次执行的节点和状态。
@@ -161,7 +162,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
         List<NodeRun> nodes,
         String entryName,
         String parentRunId,
-        UpstreamWorkflowDto.RunTiming timing) {
+        UpstreamWorkflowDto.RunTiming timing,
+        UpstreamWorkflowDto.RunOutcome outcome) {
         /**
          * 转换业务层运行快照。
          *
@@ -193,11 +195,13 @@ public record UpstreamWorkflowVo(boolean scheduled,
                             node.log(),
                             node.children(),
                             node.outputs(),
-                            node.incoming()))
+                            node.incoming(),
+                            node.approver()))
                     .toList(),
                 run.entryName(),
                 run.parentRunId(),
-                run.timing());
+                run.timing(),
+                run.outcome());
         }
     }
 }

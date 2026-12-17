@@ -105,6 +105,7 @@ const displayName = field("displayname");
 const developer = field("maintainer");
 const developerUrl = field("maintainer_url");
 const publisher = field("distributor");
+const publisherUrl = field("distributor_url");
 const version = field("version");
 const arch = field("arch");
 const minimumDsm = field("os_min_ver");
@@ -311,6 +312,14 @@ function removeDependency(key: number) {
                             v-model.trim="publisher"
                             maxlength="120"
                             placeholder="留空时沿用项目或平台设置"
+                        />
+                    </label>
+                    <label>
+                        发布者主页（保存时自动生成）
+                        <input
+                            readonly
+                            :value="publisherUrl"
+                            placeholder="平台内对应套件的下载页面"
                         />
                     </label>
                 </template>

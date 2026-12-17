@@ -158,6 +158,7 @@ export interface WorkflowDependency {
     kind: "NPM" | "PYTHON" | "RELEASE" | "ARCHIVE";
 }
 export interface WorkflowApproval {
+    rejectMissingEvidence?: boolean | null;
     mode: "MANUAL" | "AUTO" | "AI";
     packageId?: string | null;
     firmware?: string | null;
@@ -369,6 +370,7 @@ export interface WorkflowStep {
         approval?: WorkflowApproval;
         checks?: { packageId?: string | null; sha256?: string | null };
         notifications?: WorkflowNotification[];
+        incrementRevision?: boolean | null;
         variants?: { architecture: string; revision: string }[];
     } | null;
     outputPorts?: WorkflowValuePort[];
@@ -425,6 +427,7 @@ export interface WorkflowNodeRun {
     children?: string[] | null;
     incoming?: string[] | null;
     outputs?: Record<string, WorkflowValue> | null;
+    approver?: string | null;
 }
 
 export interface WorkflowRunTiming {
@@ -436,6 +439,13 @@ export interface WorkflowRunTiming {
 }
 
 export interface WorkflowRun {
+    outcome?: {
+        label: string;
+        node: string;
+        attempts: number;
+        reason: string | null;
+        notificationError: string | null;
+    } | null;
     id: string;
     revision: string;
     steps: WorkflowStep[];
@@ -527,6 +537,11 @@ export function saveWorkflow(
 }
 
 export interface WorkflowScheduleCheck {
+    projectId: string;
+    projectName: string;
+    retryAt?: number | null;
+    retryAttempt?: number | null;
+    retryOutcome?: WorkflowScheduleCheck["outcome"] | "RETRYING" | null;
     id: string;
     entryName?: string | null;
     scheduledAt?: number | null;
@@ -537,6 +552,17 @@ export interface WorkflowScheduleCheck {
     runId?: string | null;
     runState?: WorkflowRun["state"] | null;
     retryable?: boolean;
+}
+
+export function listMonitoredChecks(
+    page: number,
+    filters: Record<string, string>,
+) {
+    return requestPage<WorkflowScheduleCheck>(
+        "/api/admin/workflow-runs/checks",
+        page,
+        filters,
+    );
 }
 
 export function listWorkflowScheduleChecks(
@@ -817,12 +843,13 @@ export function changeWorkflowWebhook(projectId: string, enabled: boolean) {
     });
 }
 
-export function createIndependentWorkflow(name: string) {
+export function createIndependentWorkflow(name: string, parentId?: string) {
     return request<BuildProject>("/api/admin/upstream/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
             name,
+            parentId,
             source: "WORKSPACE",
             repository: "",
             refName: "",

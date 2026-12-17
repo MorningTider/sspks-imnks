@@ -192,6 +192,14 @@ public interface BuildTaskService {
     BuildProgressDto progress(String id);
 
     /**
+     * 判断本轮尝试是否在领取前就因排队超时结束。
+     *
+     * @param id 构建任务标识
+     * @return 已超时且没有分配过租约
+     */
+    boolean expiredInQueue(String id);
+
+    /**
      * 读取有效租约允许用于拉取源码的凭证。
      *
      * @param id 任务标识

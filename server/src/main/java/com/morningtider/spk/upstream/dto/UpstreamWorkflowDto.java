@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.Port;
@@ -287,20 +288,51 @@ public record UpstreamWorkflowDto(boolean scheduled,
 
         public boolean resourceProvidesDraft() {
             return (kind == Kind.RESOURCE &&
-                !List.of("GIT", "ARCHIVE", "BINARY", "SOURCE_ARCHIVE", "LOCAL_APPLICATION", "STORED_ARCHIVE").contains(value));
+                !List.of("GIT",
+                    "ARCHIVE",
+                    "BINARY",
+                    "SOURCE_ARCHIVE",
+                    "LOCAL_APPLICATION",
+                    "STORED_ARCHIVE").contains(value));
         }
 
         /** 将资源修订的有效值写入节点定义，随运行快照一起保存。 */
         public Step withResource(ResourcePin pin, ScriptValues pinnedInputs) {
-            return new Step(kind, value, versionFromTag, id, name, after, input, targetArchitecture,
-                script, position, conditions, files, pinnedInputs, decision, call, action, routing,
-                new Settings(settings.dependencies(), settings.confirmed(), settings.approval(), settings.checks(),
-                    settings.notifications(), settings.variants(), settings.useCatalogDownloadToken(), pin));
+            return new Step(kind,
+                value,
+                versionFromTag,
+                id,
+                name,
+                after,
+                input,
+                targetArchitecture,
+                script,
+                position,
+                conditions,
+                files,
+                pinnedInputs,
+                decision,
+                call,
+                action,
+                routing,
+                new Settings(settings.dependencies(),
+                    settings.confirmed(),
+                    settings.approval(),
+                    settings.checks(),
+                    settings.notifications(),
+                    settings.variants(),
+                    settings.useCatalogDownloadToken(),
+                    pin,
+                    settings.incrementRevision()));
         }
     }
 
     /** 流水线保存时选择的资源修订及其历史展示数据。 */
-    public record ResourcePin(String id, String revisionId, Integer revision, String name, String sha256) {}
+    public record ResourcePin(String id,
+        String revisionId,
+        Integer revision,
+        String name,
+        String sha256) {}
 
     /** 节点表单所声明的附加配置。 */
     public record Settings(List<Dependency> dependencies,
@@ -310,7 +342,8 @@ public record UpstreamWorkflowDto(boolean scheduled,
         List<Notification> notifications,
         List<Variant> variants,
         Boolean useCatalogDownloadToken,
-        ResourcePin resource) {
+        ResourcePin resource,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Boolean incrementRevision) {
         public Settings {
             dependencies =
                 dependencies == null ? List.of() : List.copyOf(dependencies);
@@ -319,9 +352,22 @@ public record UpstreamWorkflowDto(boolean scheduled,
             variants = variants == null ? List.of() : List.copyOf(variants);
         }
 
-        public Settings(List<Dependency> dependencies, Boolean confirmed, Approval approval, Checks checks,
-            List<Notification> notifications, List<Variant> variants, Boolean useCatalogDownloadToken) {
-            this(dependencies, confirmed, approval, checks, notifications, variants, useCatalogDownloadToken, null);
+        public Settings(List<Dependency> dependencies,
+            Boolean confirmed,
+            Approval approval,
+            Checks checks,
+            List<Notification> notifications,
+            List<Variant> variants,
+            Boolean useCatalogDownloadToken) {
+            this(dependencies,
+                confirmed,
+                approval,
+                checks,
+                notifications,
+                variants,
+                useCatalogDownloadToken,
+                null,
+                null);
         }
     }
 
@@ -336,7 +382,8 @@ public record UpstreamWorkflowDto(boolean scheduled,
         String model,
         String instructions,
         String approver,
-        Notification notification) {
+        Notification notification,
+        Boolean rejectMissingEvidence) {
         public enum Mode {
             MANUAL,
             AUTO,
@@ -472,7 +519,15 @@ public record UpstreamWorkflowDto(boolean scheduled,
         List<NodeRun> nodes,
         String entryName,
         String parentRunId,
-        RunTiming timing) {}
+        RunTiming timing,
+        RunOutcome outcome) {}
+
+    /** 业务结论与独立的通知错误。 */
+    public record RunOutcome(String label,
+        String node,
+        int attempts,
+        String reason,
+        String notificationError) {}
 
     /** 执行记录列表摘要，不携带节点日志或流程快照。 */
     public record RunSummary(String id,
@@ -486,7 +541,8 @@ public record UpstreamWorkflowDto(boolean scheduled,
         Long completedAt,
         String entryName,
         String trigger,
-        RunTiming timing) {}
+        RunTiming timing,
+        RunOutcome outcome) {}
 
     /** 可展示的运行起止、排队与审批等待数据，历史记录可能缺少起点。 */
     public record RunTiming(Long startedAt,
@@ -505,7 +561,12 @@ public record UpstreamWorkflowDto(boolean scheduled,
         String ref,
         String runId,
         String runState,
-        boolean retryable) {}
+        boolean retryable,
+        Long retryAt,
+        Integer retryAttempt,
+        String projectId,
+        String projectName,
+        String retryOutcome) {}
 
     /** 管理台跨项目监控行。 */
     public record MonitoredRun(String projectId,
@@ -576,5 +637,6 @@ public record UpstreamWorkflowDto(boolean scheduled,
         List<String> log,
         List<String> children,
         Map<String, JsonNode> outputs,
-        List<String> incoming) {}
+        List<String> incoming,
+        String approver) {}
 }
