@@ -1,5 +1,28 @@
 import type { RecipeCandidate } from "./recipeCandidates";
 
+/** 首次授权时生成备用步骤。缓存标记只影响层导入和导出，保留所有固定输入。 */
+export function recoveryPlan(
+    command: string,
+    primary: string,
+    alternate?: string,
+) {
+    const marker = "# sspks-cache=project\n";
+    if (
+        command.startsWith(marker) &&
+        /^python3 -I \/sspks-(?:native|compose)\.py /.test(
+            command.slice(marker.length),
+        )
+    ) {
+        return {
+            environment: alternate || primary,
+            command: command.slice(marker.length),
+            cold: true,
+        };
+    }
+    if (alternate && alternate !== primary)
+        return { environment: alternate, command, cold: false };
+}
+
 interface Selection {
     item?: RecipeCandidate;
     reason: string;
@@ -29,6 +52,30 @@ export function chooseRecipe(
         };
     }
     const folders = new Set(items.map((item) => item.workDirectory));
+    // 根清单已声明唯一完整原生服务时，子目录中的构建文件可属于该服务。
+    const rootServices = available.filter(
+        (item) =>
+            item.launch &&
+            item.workDirectory === "." &&
+            item.runtime &&
+            !item.compose,
+    );
+    if (
+        folders.size > 1 &&
+        rootServices.length === 1 &&
+        items.every(
+            (item) =>
+                item.workDirectory === "." ||
+                (!item.launch &&
+                    item.executor !== "buildkit-shell" &&
+                    !item.compose),
+        )
+    ) {
+        return {
+            item: rootServices[0],
+            reason: "仓库根目录声明了唯一原生服务，子目录未声明独立服务。",
+        };
+    }
     if (folders.size > 1)
         return {
             reason: "存在多个项目目录，无法判断要打包的应用。请选择对应目录。",

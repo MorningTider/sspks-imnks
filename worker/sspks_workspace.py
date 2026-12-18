@@ -51,6 +51,10 @@ def worker_state():
     """Use a private state directory and stable ownership label for this worker."""
     base = Path(tempfile.gettempdir()).resolve()
     identity = f"{os.uname().nodename}\n{os.getuid()}\n{INSTALL_DIR}\n{base}"
+    # Keep the original scope for the default worker so upgrades can recover its attempts.
+    account = os.environ.get("SPK_WORKER_NAME", "spk-worker")
+    if account != "spk-worker":
+        identity += "\n" + account
     scope = hashlib.sha256(identity.encode()).hexdigest()[:24]
     state = base / f"sspks-worker-{scope}"
     state.mkdir(mode=0o700, exist_ok=True)

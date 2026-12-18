@@ -128,7 +128,9 @@ def build_bundle(file, digest, publish=None, *, map_data=False, preload=False, c
         spec = {"services": {"app": service}}
     else:
         spec = compose_config(file, parameters)
-    package_services(spec, map_data=map_data, preload=preload, include_data=include_data, persist_data=persist_data)
+    # The approved legacy name is used only by the packaging step, never read from the build tree.
+    package_services(spec, map_data=map_data, preload=preload, include_data=include_data,
+                     persist_data=[item.split("=", 1)[0] for item in persist_data])
 
 
 SENSITIVE = re.compile(r"PASS|TOKEN|SECRET|KEY|CREDENTIAL|AUTH|PROXY|BUILDKIT|SSH|COOKIE", re.I)

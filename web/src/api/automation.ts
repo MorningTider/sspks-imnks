@@ -101,6 +101,7 @@ export interface ServicePolicy {
 }
 export interface Automation {
     revision: number;
+    maxConcurrentBuilds: number;
     queueMinutes: number;
     scheduleRetries: number;
     retryMinutes: number;

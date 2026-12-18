@@ -48,6 +48,7 @@ import com.morningtider.spk.auth.entity.AdminAccountDo;
 import com.morningtider.spk.auth.mapper.AdminAccountMapper;
 import com.morningtider.spk.build.component.BuildDependencyMirrorClient;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
+import com.morningtider.spk.build.component.BuildLogStream;
 import com.morningtider.spk.build.dto.BuildAutomationDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
@@ -262,6 +263,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private BuildTaskMapper buildTasks;
+
+    @Resource
+    private BuildLogStream logStream;
 
     @Resource
     private BuildLogRetention buildLogRetention;
@@ -1052,6 +1056,92 @@ class DsmPublishingFlowTest {
 
     @Resource
     private PlatformSettingsService workerPolicies;
+
+    @Test
+    @Transactional
+    void limitsConcurrentLeasesByWorkerAndSharedCapacity() throws Exception {
+        for (String task : List.of("slot-a", "slot-b", "slot-c"))
+            insertQueuedLocalTask(task);
+        long now = System.currentTimeMillis();
+        assertEquals(1,
+            buildTasks.claimQueued("slot-a",
+                WorkerLease.issue("worker-east"),
+                now + 90000,
+                now,
+                1));
+        assertEquals(0,
+            buildTasks.claimQueued("slot-b",
+                WorkerLease.issue("worker-west"),
+                now + 90000,
+                now,
+                1));
+        assertEquals(0,
+            buildTasks.claimQueued("slot-b",
+                WorkerLease.issue("worker-east"),
+                now + 90000,
+                now,
+                2));
+        assertEquals(1,
+            buildTasks.claimQueued("slot-b",
+                WorkerLease.issue("worker-west"),
+                now + 90000,
+                now,
+                2));
+        assertEquals(0,
+            buildTasks.claimQueued("slot-c",
+                WorkerLease.issue(WorkerLease.LOCAL_ACCOUNT),
+                now + 90000,
+                now,
+                2));
+        assertEquals(1,
+            buildTasks.claimQueued("slot-c",
+                WorkerLease.issue("worker-east"),
+                now + 150000,
+                now + 90001,
+                2));
+        ObjectNode before = objectMapper.valueToTree(workerPolicies.automation());
+        before.remove("maxConcurrentBuilds");
+        assertEquals(1,
+            objectMapper
+                .treeToValue(before, AutomationSettings.class)
+                .maxConcurrentBuilds());
+    }
+
+    @Test
+    @Transactional
+    void authenticatedLogStreamSendsOnlyItsOwnIncrementalTail() throws Exception {
+        String id = "stream-test";
+        insertQueuedLocalTask(id);
+        String endpoint = "/api/admin/builds/" + id + "/events";
+        mvc.perform(get(endpoint)).andExpect(status().isUnauthorized());
+        MvcResult stream = mvc
+            .perform(get(endpoint).session(login()))
+            .andExpect(status().isOk())
+            .andReturn();
+        assertTrue(stream.getRequest().isAsyncStarted());
+        logStream.publish("other", "claimed", "unrelated", false);
+        logStream.publish(id, "fetch-source", "first", false);
+        awaitLogText(stream, "first");
+        logStream.publish(id, "fetch-source", "first line", false);
+        awaitLogText(stream, "\"text\":\" line\"");
+        logStream.publish(id, "build", "rotated", false);
+        awaitLogText(stream, "rotated");
+        logStream.publish(id, null, null, true);
+        stream.getAsyncResult(3000);
+        String output = stream.getResponse().getContentAsString();
+        assertTrue(output.contains("\"append\":true"));
+        assertTrue(output.contains("\"done\":true"));
+        assertFalse(output.contains("unrelated"));
+        assertFalse(output.contains("first line"));
+    }
+
+    private void awaitLogText(MvcResult stream, String value) throws Exception {
+        for (int i = 0; i < 150; i++) {
+            if (stream.getResponse().getContentAsString().contains(value)) return;
+            Thread.sleep(20);
+        }
+        assertTrue(stream.getResponse().getContentAsString().contains(value));
+    }
 
     @Test
     void oneLeaseWinsAndLocalAndHttpReceiveTheSameConfiguredBudget() throws Exception {

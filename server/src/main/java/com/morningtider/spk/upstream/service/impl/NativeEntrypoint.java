@@ -57,12 +57,31 @@ final class NativeEntrypoint {
         List<String> words = new ArrayList<>();
         if (!append(entry, words) || !append(command, words) || words.isEmpty()) return null;
         String program = words.removeFirst();
+        if (program.equals("/usr/bin/env") && !words.isEmpty()) program =
+            words.removeFirst();
+        if (program.equals("sh") || program.equals("/bin/sh")) {
+            if (words.size() != 2 ||
+                !words.getFirst().equals("-c") ||
+                !words.getLast().matches("exec [a-zA-Z0-9_./= -]+")) return null;
+            // 仅识别无引号、无展开、无重定向的单条 exec，不执行 shell。
+            words = new ArrayList<>(List.of(words.getLast().substring(5).trim().split(" +")));
+            program = words.removeFirst();
+        }
         String runtime = switch (program) {
             case "node" -> "node";
             case "python", "python3" -> "python";
             case "java" -> "java";
             default -> "elf";
         };
+        List<String> env = new ArrayList<>();
+        if (runtime.equals("python")) {
+            while (!words.isEmpty() &&
+                Set.of("-u", "-B").contains(words.getFirst())) {
+                env.add(words.removeFirst().equals("-u")
+                        ? "PYTHONUNBUFFERED=1"
+                        : "PYTHONDONTWRITEBYTECODE=1");
+            }
+        }
         if (!runtime.equals("elf")) {
             if (runtime.equals("java") &&
                 (words.isEmpty() || !words.removeFirst().equals("-jar"))) return null;
@@ -84,7 +103,6 @@ final class NativeEntrypoint {
                 program.matches("(?i).*\\.(?:sh|js|py|jar|rb|pl|php|exe)"))) return null;
         String volume = volumes.isEmpty() ? "" : volumes.iterator().next();
         if (!volume.isEmpty() && !safe(volume.substring(1))) return null;
-        List<String> env = new ArrayList<>();
         for (String assignment : environment) {
             if (assignment.startsWith("PORT=") &&
                 ports.contains(assignment.substring(5)) &&
@@ -117,6 +135,9 @@ final class NativeEntrypoint {
                 value.matches("[0-9]{1,5}") &&
                 ports.contains(value)) {
                 args.add(key + (pair.length == 2 ? "=" : " ") + value);
+            } else if (key.equals("--host") &&
+                (value.equals("0.0.0.0") || value.equals("127.0.0.1"))) {
+                args.add(key + (pair.length == 2 ? "=" : " ") + value);
             } else if ((key.equals("--data-dir") || key.equals("--data")) &&
                 !volume.isEmpty() &&
                 value.equals(volume)) {
@@ -139,7 +160,12 @@ final class NativeEntrypoint {
 
     private static boolean append(String text, List<String> words) {
         if (text == null) return true;
-        if (text.length() > 2048 || !text.startsWith("[")) return false;
+        if (text.length() > 2048) return false;
+        if (!text.startsWith("[")) {
+            if (!text.matches("exec [a-zA-Z0-9_./= -]+")) return false;
+            words.addAll(List.of(text.substring(5).trim().split(" +")));
+            return words.size() <= 16;
+        }
         try {
             JsonNode list = JSON.readTree(text);
             if (!list.isArray() || list.size() > 16 || list.isEmpty()) return false;

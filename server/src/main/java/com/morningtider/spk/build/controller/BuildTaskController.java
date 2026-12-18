@@ -2,6 +2,7 @@ package com.morningtider.spk.build.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
+import com.morningtider.spk.build.component.BuildLogStream;
 import com.morningtider.spk.build.dto.BuildProgressDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Content;
 import com.morningtider.spk.build.service.BuildScriptFileService;
@@ -31,6 +32,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
  * 管理端构建队列接口。
@@ -50,6 +52,25 @@ public class BuildTaskController {
 
     @Resource
     private BuildEnvironmentMonitor environmentMonitor;
+
+    @Resource
+    private BuildLogStream logStream;
+
+    /**
+     * 订阅指定构建的实时输出，与进度接口使用相同的管理权限。
+     *
+     * @param id 任务编号
+     * @return 当前连接内的阶段和日志增量
+     */
+    @GetMapping(value = "/{id}/events",
+        produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public ResponseEntity<SseEmitter> events(@PathVariable String id) {
+        buildTaskService.progress(id);
+        return ResponseEntity.ok()
+            .cacheControl(CacheControl.noStore())
+            .header("X-Accel-Buffering", "no")
+            .body(logStream.subscribe(id));
+    }
 
     /**
      * 读取成功脚本任务的结构化输出。

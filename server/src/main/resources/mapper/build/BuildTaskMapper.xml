@@ -123,9 +123,13 @@
         UPDATE spk_build_tasks
         SET state = 'RUNNING', lease_id = #{leaseId}, lease_until = #{until}
         WHERE id = #{id} AND state = 'QUEUED'
+          AND (SELECT count(*) FROM spk_build_tasks
+               WHERE state IN ('RUNNING', 'CANCELLING') AND lease_until &gt; #{now}) &lt; #{capacity}
           AND NOT EXISTS (
               SELECT 1 FROM spk_build_tasks
               WHERE state IN ('RUNNING', 'CANCELLING') AND lease_until &gt; #{now}
+                AND substr(lease_id, 1, instr(lease_id, '~')) =
+                    substr(#{leaseId}, 1, instr(#{leaseId}, '~'))
           )
     </update>
     <sql id="visibleTaskState">

@@ -33,7 +33,8 @@ const files = defineModel<string>("files", { required: true });
         <small
             >每行一个公开路径。./config 为只读，rw:./data
             会把项目目录作为初始数据，优先迁移套件 var
-            下的同名目录并保留原件。不要选择含私密信息的目录。</small
+            下的同名目录并保留原件。目录改名可填
+            rw:./new=./old，优先读取同套件旧持久目录。不要选择含私密信息的目录。</small
         >
     </details>
 </template>

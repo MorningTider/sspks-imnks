@@ -165,6 +165,9 @@ final class ContainerAnalysis {
         List<String> result = new ArrayList<>();
         for (String line : text.replace("\r\n", "\n").split("\n")) {
             if (docker) {
+                // 仅接受同一基础镜像、同一主次版本及变体的数字补丁更新。
+                line = line.replaceFirst("^(FROM [a-zA-Z0-9_./-]+:v?[0-9]+[.][0-9]+[.])[0-9]+((?:-[a-zA-Z0-9_.-]+)?(?: AS [a-zA-Z0-9_-]+)?)$",
+                    "$1@patch$2");
                 if (line.matches("(?i)(CMD|ENTRYPOINT|EXPOSE|WORKDIR|VOLUME)\\s+.*")) {
                     line = line.split("\\s+", 2)[0].toUpperCase(Locale.ROOT);
                 } else if (line.matches("ENV (PORT=[0-9]+|DATA_DIR=/[a-zA-Z0-9_./-]+)")) {

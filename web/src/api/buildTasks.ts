@@ -462,3 +462,31 @@ export async function readBuildLogArchive(
         response.body.pipeThrough(new DecompressionStream("gzip")),
     ).text();
 }
+
+export function watchBuildOutput(
+    id: string,
+    receive: (update: {
+        phase: string | null;
+        text: string;
+        append: boolean;
+        done: boolean;
+    }) => void,
+    disconnected: () => void,
+) {
+    const source = new EventSource(
+        buildsPath + "/" + encodeURIComponent(id) + "/events",
+    );
+    source.onmessage = ({ data }) => {
+        try {
+            receive(JSON.parse(data));
+        } catch {
+            source.close();
+            disconnected();
+        }
+    };
+    source.onerror = () => {
+        source.close();
+        disconnected();
+    };
+    return () => source.close();
+}

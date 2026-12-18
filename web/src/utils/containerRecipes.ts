@@ -89,7 +89,7 @@ function nativeCandidate(
         if (/^--data(?:-dir)?[= ]@data$/.test(arg))
             args.push(arg.replace("@data", '"$SPK_DATA_DIR"'));
         else if (
-            /^(?:serve|server|--foreground|--no-daemon|--port[= ][0-9]{1,5})$/.test(
+            /^(?:serve|server|--foreground|--no-daemon|--host[= ](?:127\.0\.0\.1|0\.0\.0\.0)|--port[= ][0-9]{1,5})$/.test(
                 arg,
             )
         )
@@ -153,16 +153,25 @@ export function parseInputs(
     )
         throw new Error("只允许公开的 NAME=value 参数，不能填入密码或令牌。");
     const mounts = lines(files);
-    if (
-        mounts.length > 16 ||
-        mounts.some(
-            (path) =>
-                !/^(?:rw:)?\.\/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(
-                    path,
-                ),
+    const valid = (path: string) =>
+        /^\.\/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(
+            path,
+        ) && path.split("/")[1] !== "sspks-data";
+    const targets = new Set<string>();
+    for (const path of mounts) {
+        const writable = path.startsWith("rw:");
+        const names = (writable ? path.slice(3) : path).split("=");
+        if (
+            mounts.length > 16 ||
+            names.length > (writable ? 2 : 1) ||
+            !names.every(valid) ||
+            targets.has(names[0])
         )
-    )
-        throw new Error("请输入 ./ 开头的只读路径或 rw:./ 开头的持久目录。");
+            throw new Error(
+                "每个挂载只填一次。支持 ./config、rw:./data 或 rw:./new=./old，最多 16 个。",
+            );
+        targets.add(names[0]);
+    }
     return { executable: executable.trim(), parameters: pairs, files: mounts };
 }
 

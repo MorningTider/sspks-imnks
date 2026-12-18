@@ -4,11 +4,16 @@ import WorkflowRunSource from "../components/WorkflowRunSource.vue";
 import WorkflowRunBadge from "../components/WorkflowRunBadge.vue";
 import WorkflowConclusion from "../components/WorkflowConclusion.vue";
 import BuildEnvironmentStatus from "../components/BuildEnvironmentStatus.vue";
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import AdminPagination from "../components/AdminPagination.vue";
 import PlatformDateTime from "../components/PlatformDateTime.vue";
 import { listBuildProjects, type BuildProject } from "../api/buildTasks";
-import { listMonitoredWorkflowRuns } from "../api/upstreamWorkflow";
+import WorkflowComparison from "../components/WorkflowComparison.vue";
+import { runSummary } from "../utils/traceMetrics";
+import {
+    listMonitoredWorkflowRuns,
+    type WorkflowRunSummary,
+} from "../api/upstreamWorkflow";
 import { useAdminPage } from "../utils/adminPage";
 import { formatElapsedTime } from "../utils/dateTime";
 
@@ -60,6 +65,28 @@ const { data, busy, error, page, pageSize, pageCount, total, load, search } =
         ...(to.value ? { to: String(dayStart(to.value) + 86400000) } : {}),
     }));
 
+const stats = computed(() =>
+    runSummary((data.value?.items ?? []).map((row) => row.run)),
+);
+const selection = ref<{ project: string; run: WorkflowRunSummary }[]>([]);
+const comparing = ref(false);
+function toggleComparison(project: string, run: WorkflowRunSummary) {
+    if (selection.value.some((row) => row.run.id === run.id))
+        selection.value = selection.value.filter(
+            (row) => row.run.id !== run.id,
+        );
+    else if (
+        selection.value.length < 2 &&
+        (!selection.value.length || project === selection.value[0].project)
+    )
+        selection.value.push({ project, run });
+}
+function clearSelection() {
+    selection.value = [];
+}
+function compare() {
+    comparing.value = true;
+}
 function showAllStates() {
     state.value = "ALL";
     query();
@@ -198,6 +225,52 @@ onUnmounted(() => clearInterval(timer));
                     </button>
                 </template>
             </p>
+            <div v-if="data?.items.length" class="overview">
+                <strong>本页 {{ data.items.length }} 次运行</strong>
+                <span
+                    title="完成且未被拒绝的运行占完成与失败总数的比例，未计取消和进行中"
+                    >成功率
+                    <b>{{
+                        stats.count
+                            ? Math.round((100 * stats.success) / stats.count) +
+                              "%"
+                            : "—"
+                    }}</b>
+                    · {{ stats.success }} / {{ stats.count }}</span
+                >
+                <span
+                    >平均执行
+                    <b>{{ formatElapsedTime(stats.average) }}</b></span
+                >
+                <span v-if="stats.rejected">审批拒绝 {{ stats.rejected }}</span>
+                <span
+                    class="fault"
+                    v-for="[label, n] in stats.reasons"
+                    :key="label"
+                    >{{ label }} {{ n }}</span
+                >
+            </div>
+            <div v-if="selection.length" class="compare-bar">
+                <strong>同一项目对比 · {{ selection.length }} / 2</strong>
+                <code v-for="item in selection" :key="item.run.id"
+                    >{{ item.run.ref }} · {{ item.run.id.slice(0, 8) }}</code
+                >
+                <button class="secondary" type="button" @click="clearSelection">
+                    清除
+                </button>
+                <button
+                    type="button"
+                    @click="compare"
+                    :disabled="selection.length !== 2"
+                >
+                    对比运行
+                </button>
+            </div>
+            <WorkflowComparison
+                v-if="selection.length === 2"
+                v-model="comparing"
+                :selected="selection"
+            />
             <p v-if="projectError" role="status">{{ projectError }}</p>
             <p v-if="filterError || error" role="alert" class="error">
                 {{ filterError || error }}
@@ -229,7 +302,7 @@ onUnmounted(() => clearInterval(timer));
                             <th scope="row">
                                 {{ projectName }}
                                 <small
-                                    >{{ run.ref || "—" }} · 运行 运行
+                                    >{{ run.ref || "—" }} · 运行
                                     <code :title="run.id">{{
                                         run.id.slice(0, 8)
                                     }}</code></small
@@ -311,6 +384,29 @@ onUnmounted(() => clearInterval(timer));
                                 >
                                     流程跟踪
                                 </button>
+                                <label class="compare-toggle">
+                                    <input
+                                        type="checkbox"
+                                        :checked="
+                                            selection.some(
+                                                (item) =>
+                                                    item.run.id === run.id,
+                                            )
+                                        "
+                                        :disabled="
+                                            !!selection.length &&
+                                            (selection[0].project !== id ||
+                                                (selection.length === 2 &&
+                                                    !selection.some(
+                                                        (item) =>
+                                                            item.run.id ===
+                                                            run.id,
+                                                    )))
+                                        "
+                                        @change="toggleComparison(id, run)"
+                                    />
+                                    对比
+                                </label>
                             </td>
                         </tr>
                     </tbody>
@@ -330,6 +426,43 @@ onUnmounted(() => clearInterval(timer));
 </template>
 
 <style scoped>
+.overview,
+.compare-bar {
+    display: flex;
+    gap: 8px 22px;
+    flex-wrap: wrap;
+    align-items: center;
+    background: #eff7f6;
+    padding: 12px 16px;
+    border-radius: 8px;
+    color: #305264;
+    margin: 10px 0;
+    font-size: 0.88rem;
+}
+.overview b {
+    color: #08685e;
+}
+.overview .fault {
+    color: #a73540;
+}
+.compare-bar {
+    background: #eef4fe;
+}
+.compare-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    margin: 4px;
+    color: #255462;
+}
+.compare-toggle input {
+    min-height: auto;
+    width: 16px;
+    height: 16px;
+    accent-color: #0e736c;
+}
+
 .monitor-views {
     display: flex;
     gap: 8px;

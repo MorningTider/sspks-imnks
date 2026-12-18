@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { indexBuildLog, nextLogError, stageRange } from "../utils/buildLog";
+import {
+    cacheReport,
+    diagnoseLog,
+    indexBuildLog,
+    nextLogError,
+    stageRange,
+} from "../utils/buildLog";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import BuildTraceDetails from "./BuildTraceDetails.vue";
@@ -10,6 +16,7 @@ import { formatElapsedTime } from "../utils/dateTime";
 import {
     buildLogArchiveUrl,
     getBuildProgress,
+    watchBuildOutput,
     listBuildLogs,
     listBuildPhases,
     listRecipeRepairs,
@@ -165,6 +172,25 @@ const failureRange = computed(() => {
     const [start, end] = stageRange(logIndex.value.lines, failureStage.value);
     if (start < end) return { start, end };
 });
+const diagnostic = computed(() => {
+    if (query.value || selectedStatus.value !== "FAILED") return;
+    const range = failureRange.value;
+    if (
+        !range &&
+        (phase.value || logIndex.value.lines.some((line) => /^--- /.test(line)))
+    )
+        return;
+    return diagnoseLog(
+        logIndex.value.lines,
+        range?.start ?? 0,
+        range?.end ?? logIndex.value.lines.length,
+    );
+});
+const cache = computed(() => cacheReport(logIndex.value.lines));
+function locateDiagnosis() {
+    const position = logLines.value.indexOf(diagnostic.value?.line ?? -1);
+    if (position >= 0) focusLine(position);
+}
 const firstProblem = computed(() => {
     const range = failureRange.value;
     if (range)
@@ -374,6 +400,57 @@ async function openArchive() {
 }
 let timer: ReturnType<typeof setInterval>;
 let disposed = false;
+const connected = ref(false);
+let stopStream: (() => void) | undefined;
+let refreshPending = false;
+let lastStream = 0;
+function disconnect() {
+    stopStream?.();
+    connected.value = false;
+    stopStream = undefined;
+}
+function reconcileStream() {
+    if (
+        disposed ||
+        task.value?.state !== "RUNNING" ||
+        document.visibilityState !== "visible" ||
+        attempt.value
+    ) {
+        disconnect();
+        return;
+    }
+    if (stopStream || typeof EventSource === "undefined") return;
+    stopStream = watchBuildOutput(
+        props.buildId,
+        (update) => {
+            if (disposed || !progress.value) return;
+            if (update.done) {
+                disconnect();
+                if (busy.value) refreshPending = true;
+                else void refresh(true);
+                return;
+            }
+            connected.value = true;
+            lastStream = Date.now();
+            const current = progress.value;
+            progress.value = {
+                ...current,
+                phase: update.phase,
+                phaseName:
+                    current.phase === update.phase ? current.phaseName : null,
+                logTail:
+                    (update.append ? (current.logTail ?? "") : "") +
+                    update.text,
+            };
+        },
+        disconnect,
+    );
+}
+watch(attempt, reconcileStream);
+function visibilityChanged() {
+    if (document.visibilityState !== "visible") disconnect();
+    else if (active.value) void refresh();
+}
 
 async function refresh(includeHistory = false) {
     if (busy.value) return;
@@ -383,7 +460,24 @@ async function refresh(includeHistory = false) {
     const wasActive = active.value;
     try {
         const current = await getBuildProgress(props.buildId);
-        if (!disposed && current) progress.value = current;
+        if (!disposed && current) {
+            if (
+                connected.value &&
+                current.task.state === "RUNNING" &&
+                progress.value
+            ) {
+                progress.value = {
+                    ...current,
+                    phase: progress.value.phase,
+                    phaseName:
+                        current.phase === progress.value.phase
+                            ? current.phaseName
+                            : progress.value.phaseName,
+                    logTail: progress.value.logTail,
+                };
+            } else progress.value = current;
+            reconcileStream();
+        }
     } catch (failure) {
         if (!disposed) {
             error.value =
@@ -444,6 +538,10 @@ async function refresh(includeHistory = false) {
         busy.value = false;
         if (!disposed && previous && wasActive && !active.value)
             emit("settled");
+        if (!disposed && refreshPending) {
+            refreshPending = false;
+            if (active.value) void refresh(true);
+        }
     }
 }
 
@@ -457,13 +555,21 @@ function openDetails() {
 
 onMounted(() => {
     refreshLogs();
+    document.addEventListener("visibilitychange", visibilityChanged);
     timer = setInterval(() => {
-        if (active.value && document.visibilityState === "visible")
+        if (connected.value && Date.now() - lastStream > 16000) disconnect();
+        if (
+            active.value &&
+            document.visibilityState === "visible" &&
+            (!connected.value || Date.now() - lastStream > 12000)
+        )
             void refresh();
     }, 5000);
 });
 onUnmounted(() => {
     disposed = true;
+    document.removeEventListener("visibilitychange", visibilityChanged);
+    disconnect();
     archiveRequest?.abort();
     clearInterval(timer);
 });
@@ -483,6 +589,20 @@ onUnmounted(() => {
                 <header class="monitor-heading">
                     <div class="log-title">
                         <h4>构建日志</h4>
+                        <small
+                            v-if="live && task?.state === 'RUNNING'"
+                            class="log-caption"
+                            >{{ connected ? "实时推送" : "定时刷新" }}</small
+                        >
+                        <small
+                            v-if="cache.total"
+                            class="log-caption"
+                            title="当前日志中 BuildKit 标记为 CACHED 的步骤占 CACHED 与 DONE 总数的比例"
+                            >缓存命中 {{ cache.hits }}/{{ cache.total }} ·
+                            {{
+                                Math.round((cache.hits * 100) / cache.total)
+                            }}%</small
+                        >
                         <code :title="buildId">{{ buildId.slice(0, 8) }}</code>
                         <span
                             v-if="selectedStatus"
@@ -611,6 +731,19 @@ onUnmounted(() => {
                         </label>
                     </div>
                 </div>
+                <button
+                    v-if="diagnostic"
+                    type="button"
+                    class="secondary diagnosis"
+                    @click="locateDiagnosis"
+                >
+                    <strong
+                        >疑似{{ diagnostic.category }} · 第
+                        {{ diagnostic.line + 1 }} 行</strong
+                    >
+                    <span>{{ diagnostic.suggestion }}</span>
+                    <b>定位原文 ↘</b>
+                </button>
                 <div class="log-viewer">
                     <p v-if="archiveError" class="error" role="alert">
                         {{ archiveError }}
@@ -970,6 +1103,29 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.log-panel button.diagnosis {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 14px;
+    background: #fff5ec;
+    color: #7a3914;
+    text-align: left;
+    border: 1px solid #f0cfb4;
+    border-radius: 7px;
+    font-size: 0.83rem;
+    padding: 9px 12px;
+    margin: 2px 0 8px;
+    width: 100%;
+}
+.log-panel button.diagnosis:hover {
+    background: #ffebd5;
+    color: #622f14;
+}
+.diagnosis b {
+    margin-left: auto;
+}
+
 .log-reader {
     width: calc(100vw - 32px);
     height: calc(100dvh - 32px);

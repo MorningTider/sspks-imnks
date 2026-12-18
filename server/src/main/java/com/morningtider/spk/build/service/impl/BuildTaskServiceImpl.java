@@ -640,7 +640,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         int claimed = buildTaskMapper.claimQueued(task.getId(),
             lease,
             until,
-            now);
+            now,
+            settings.maxConcurrentBuilds());
         if (claimed == 0) {
             return null;
         }

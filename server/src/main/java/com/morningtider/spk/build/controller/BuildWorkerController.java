@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.controller;
 
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
+import com.morningtider.spk.build.component.BuildLogStream;
 import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
@@ -63,6 +64,9 @@ public class BuildWorkerController {
 
     @Resource
     private BuildEnvironmentMonitor environmentMonitor;
+
+    @Resource
+    private BuildLogStream logStream;
 
     /**
      * 回报告知是否可领取任务及构建节点的剩余资源。
@@ -238,6 +242,7 @@ public class BuildWorkerController {
             WorkerLease.scope(principal.getName(), leaseId),
             phase,
             logTail);
+        if (phase != null) logStream.publish(id, phase, logTail, false);
         environmentMonitor.active(principal.getName(), id);
         return ResultUtils.success();
     }
@@ -318,6 +323,8 @@ public class BuildWorkerController {
             phaseTrace = new ArrayList<>(phaseTrace == null ? List.of() : phaseTrace);
             phaseTrace.add("attempt-end:" + phaseEndMillis);
         }
-        return ResultUtils.success(BuildTaskVo.from(buildTaskService.finish(id, WorkerLease.scope(principal.getName(), leaseId), recipeSha256, failureStage, phaseTrace, actualImageId, actualImagePlatform, buildLog, archiveLog, file, scriptSucceeded, valuesOutput)));
+        BuildTaskVo task = BuildTaskVo.from(buildTaskService.finish(id, WorkerLease.scope(principal.getName(), leaseId), recipeSha256, failureStage, phaseTrace, actualImageId, actualImagePlatform, buildLog, archiveLog, file, scriptSucceeded, valuesOutput));
+        logStream.publish(id, null, null, true);
+        return ResultUtils.success(task);
     }
 }

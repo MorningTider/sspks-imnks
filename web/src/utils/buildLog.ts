@@ -104,3 +104,69 @@ export function nextLogError(
     const index = errors.indexOf(current);
     return errors[(index + direction + errors.length) % errors.length];
 }
+
+const diagnostics: [RegExp, string, string][] = [
+    [
+        /ENOSPC|no space left|disk quota exceeded|磁盘空间不足/i,
+        "磁盘空间",
+        "检查 Worker 临时目录和 BuildKit 缓存可用空间。",
+    ],
+    [
+        /out of memory|oomkilled|cannot allocate memory|内存不足/i,
+        "内存不足",
+        "核对容器内存上限、构建并发和主机可用内存。",
+    ],
+    [
+        /EACCES|EPERM|permission denied|read-only file system|权限不足/i,
+        "文件权限",
+        "检查工作目录的属主、挂载读写权限和执行权限。",
+    ],
+    [
+        /unauthorized|authentication failed|invalid credentials|HTTP(?:\/[\d.]+)? (?:401|403)|认证失败/i,
+        "身份验证",
+        "核对仓库或镜像凭证的有效期、主机和访问范围。",
+    ],
+    [
+        /rate limit exceeded|too many requests|HTTP(?:\/[\d.]+)? 429|触发限流/i,
+        "上游限流",
+        "查看上游配额和下次自动补查时间。",
+    ],
+    [
+        /could not resolve host|ENOTFOUND|ECONN(?:RESET|REFUSED)|ETIMEDOUT|EAI_AGAIN|timed out|network is unreachable|TLS handshake|连接超时/i,
+        "网络连接",
+        "检查 Worker 的域名解析、代理、出口规则和上游可用性。",
+    ],
+    [
+        /could not resolve dependencies|ERESOLVE|module not found|cannot find module|no matching distribution|unable to locate package|ModuleNotFoundError|missing dependency|依赖缺失/i,
+        "依赖解析",
+        "核对锁文件、依赖源、离线归档和运行时版本。",
+    ],
+    [
+        /compilation (?:failed|error)|syntaxerror|undefined reference|cannot find symbol|error TS\d+|:\d+:\d+: (?:fatal )?error|编译错误/i,
+        "编译错误",
+        "查看该行指向的源文件、编译参数和工具链版本。",
+    ],
+];
+
+export function diagnoseLog(lines: string[], start: number, end: number) {
+    for (let i = start; i < end; i++) {
+        const line = lines[i];
+        if (!line || isBuildInstruction(line) || logLevel(line) === "success")
+            continue;
+        const match = diagnostics.find(([rule]) => rule.test(line));
+        if (match) return { line: i, category: match[1], suggestion: match[2] };
+    }
+}
+
+export function cacheReport(lines: string[]) {
+    let hits = 0,
+        total = 0;
+    for (const line of lines) {
+        const match = /^#\d+\s+(CACHED|DONE)(?:\s|$)/.exec(line.trimStart());
+        if (match) {
+            total++;
+            if (match[1] === "CACHED") hits++;
+        }
+    }
+    return { hits, total };
+}

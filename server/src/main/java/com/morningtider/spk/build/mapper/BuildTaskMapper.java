@@ -104,7 +104,9 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
     void clearAutomaticTask(@Param("id") String id);
 
     /**
-     * 仅在没有有效运行租约时领取排队任务。
+     * 以同一条更新语句限制全局并发，并保证每个账号仅持有一份活动租约。
+     *
+     * @param capacity 配置的全局并发上限
      *
      * @param id 任务标识
      * @param leaseId 新租约标识
@@ -116,7 +118,8 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
     int claimQueued(@Param("id") String id
             , @Param("leaseId") String leaseId
             , @Param("until") long until
-            , @Param("now") long now);
+            , @Param("now") long now
+            , @Param("capacity") int capacity);
 
     /** 记录本次领取的精确时间和实际工作端排队耗时。 */
     void saveClaimTiming(@Param("id") String id,

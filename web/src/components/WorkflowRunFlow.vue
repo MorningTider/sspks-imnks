@@ -29,6 +29,57 @@ const legend = computed(() =>
     ),
 );
 const showFlow = ref(true);
+const zoom = ref<number | null>();
+const scale = computed(() => {
+    const fit = Math.min(
+        1,
+        (width.value || diagram.value.extent) / diagram.value.extent,
+        226 / diagram.value.totalHeight,
+    );
+    return zoom.value === null ? fit : (zoom.value ?? Math.max(0.85, fit));
+});
+const isDragging = ref(false);
+let drag:
+    { id: number; x: number; y: number; left: number; top: number } | undefined;
+function setZoom(delta: number) {
+    zoom.value = delta
+        ? Math.max(
+              0.25,
+              Math.min(2, Math.round((scale.value + delta) * 100) / 100),
+          )
+        : null;
+}
+function startDrag(e: PointerEvent) {
+    const area = viewport.value;
+    if (
+        !area ||
+        e.button !== 0 ||
+        e.pointerType === "touch" ||
+        (e.target as HTMLElement).closest("button")
+    )
+        return;
+    drag = {
+        id: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        left: area.scrollLeft,
+        top: area.scrollTop,
+    };
+    area.setPointerCapture(e.pointerId);
+    isDragging.value = true;
+}
+function pan(e: PointerEvent) {
+    if (!drag || drag.id !== e.pointerId || !viewport.value) return;
+    viewport.value.scrollTo(
+        drag.left + drag.x - e.clientX,
+        drag.top + drag.y - e.clientY,
+    );
+}
+function endDrag() {
+    drag = undefined;
+    isDragging.value = false;
+}
+
 let observer: ResizeObserver;
 onMounted(() => {
     observer = new ResizeObserver(([entry]) => {
@@ -41,8 +92,10 @@ function reveal() {
     const area = viewport.value;
     const selected = diagram.value.nodes.find((n) => n.id === props.active);
     if (!area || !selected || !showFlow.value) return;
-    const { x, y } = selected;
-    const { width: nodeWidth, height } = diagram.value;
+    const x = selected.x * scale.value,
+        y = selected.y * scale.value;
+    const nodeWidth = diagram.value.width * scale.value,
+        height = diagram.value.height * scale.value;
     if (
         x < area.scrollLeft ||
         x + nodeWidth > area.scrollLeft + area.clientWidth
@@ -51,7 +104,7 @@ function reveal() {
     if (y < area.scrollTop || y + height > area.scrollTop + area.clientHeight)
         area.scrollTop = y - (area.clientHeight - height) / 2;
 }
-watch([width, () => props.active, showFlow], reveal, { flush: "post" });
+watch([width, scale, () => props.active, showFlow], reveal, { flush: "post" });
 function toggleFlow() {
     showFlow.value = !showFlow.value;
 }
@@ -86,8 +139,48 @@ function edgeTitle(edge: ReturnType<typeof traceDiagram>["edges"][number]) {
                 <i :style="{ color: styles[key].color }"></i
                 >{{ styles[key].label }}
             </span>
+            <div
+                class="zoom"
+                v-if="showFlow"
+                role="group"
+                aria-label="流转图缩放"
+            >
+                <button
+                    type="button"
+                    class="secondary"
+                    aria-label="缩小流程图"
+                    @click="setZoom(-0.15)"
+                    :disabled="scale <= 0.25"
+                >
+                    −
+                </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    title="恢复原始大小"
+                    @click="zoom = 1"
+                >
+                    {{ Math.round(scale * 100) }}%
+                </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    aria-label="放大流程图"
+                    @click="setZoom(0.15)"
+                    :disabled="scale >= 2"
+                >
+                    ＋
+                </button>
+                <button type="button" class="secondary" @click="setZoom(0)">
+                    适应画布
+                </button>
+            </div>
             <button
-                v-if="showFlow && diagram.extent > width"
+                v-if="
+                    showFlow &&
+                    (diagram.extent * scale > width ||
+                        diagram.totalHeight * scale > 226)
+                "
                 type="button"
                 class="secondary locate"
                 @click="reveal"
@@ -98,75 +191,90 @@ function edgeTitle(edge: ReturnType<typeof traceDiagram>["edges"][number]) {
         <div
             ref="viewport"
             class="viewport"
+            :class="{ dragging: isDragging }"
+            @pointerdown="startDrag"
+            @pointermove="pan"
+            @lostpointercapture="endDrag"
             v-show="showFlow"
             tabindex="0"
             aria-label="流程图，选择节点查看日志"
         >
             <div
-                class="flow-map"
+                class="scaled-frame"
                 :style="{
-                    width: diagram.extent + 'px',
-                    height: diagram.totalHeight + 'px',
+                    width: diagram.extent * scale + 'px',
+                    height: diagram.totalHeight * scale + 'px',
                 }"
             >
-                <svg
-                    :width="diagram.extent"
-                    :height="diagram.totalHeight"
-                    aria-label="节点流转方向"
-                >
-                    <defs>
-                        <marker
-                            v-for="key in legend"
-                            :id="marker + key"
-                            :key="key"
-                            viewBox="0 0 10 10"
-                            markerUnits="userSpaceOnUse"
-                            markerWidth="10"
-                            markerHeight="10"
-                            refX="9"
-                            refY="5"
-                            orient="auto"
-                        >
-                            <path
-                                d="M 0 0 L 10 5 L 0 10 L 2 5 Z"
-                                :fill="styles[key].color"
-                            />
-                        </marker>
-                    </defs>
-                    <path
-                        v-for="edge in diagram.edges"
-                        :key="edge.from + '/' + edge.to"
-                        class="route"
-                        :data-state="edge.state"
-                        :d="edge.d"
-                        :stroke="styles[edge.state].color"
-                        :marker-end="'url(#' + marker + edge.state + ')'"
-                    >
-                        <title>{{ edgeTitle(edge) }}</title>
-                    </path>
-                </svg>
-                <button
-                    v-for="node in diagram.nodes"
-                    :key="node.id"
-                    class="secondary flow-node"
-                    type="button"
-                    :data-state="node.state"
+                <div
+                    class="flow-map"
                     :style="{
-                        left: node.x + 'px',
-                        top: node.y + 'px',
-                        width: diagram.width + 'px',
-                        height: diagram.height + 'px',
+                        transform: 'scale(' + scale + ')',
+                        width: diagram.extent + 'px',
+                        height: diagram.totalHeight + 'px',
                     }"
-                    :aria-pressed="node.id === active"
-                    :title="title(node.id) + ' · ' + status(node.index)"
-                    @click="emit('select', node.id)"
                 >
-                    <span class="flow-name">{{ title(node.id) }}</span>
-                    <span class="flow-state"
-                        ><i />{{ status(node.index) || "待执行"
-                        }}<em v-if="node.branch"> · {{ node.branch }}</em></span
+                    <svg
+                        :width="diagram.extent"
+                        :height="diagram.totalHeight"
+                        aria-label="节点流转方向"
                     >
-                </button>
+                        <defs>
+                            <marker
+                                v-for="key in legend"
+                                :id="marker + key"
+                                :key="key"
+                                viewBox="0 0 10 10"
+                                markerUnits="userSpaceOnUse"
+                                markerWidth="10"
+                                markerHeight="10"
+                                refX="9"
+                                refY="5"
+                                orient="auto"
+                            >
+                                <path
+                                    d="M 0 0 L 10 5 L 0 10 L 2 5 Z"
+                                    :fill="styles[key].color"
+                                />
+                            </marker>
+                        </defs>
+                        <path
+                            v-for="edge in diagram.edges"
+                            :key="edge.from + '/' + edge.to"
+                            class="route"
+                            :data-state="edge.state"
+                            :d="edge.d"
+                            :stroke="styles[edge.state].color"
+                            :marker-end="'url(#' + marker + edge.state + ')'"
+                        >
+                            <title>{{ edgeTitle(edge) }}</title>
+                        </path>
+                    </svg>
+                    <button
+                        v-for="node in diagram.nodes"
+                        :key="node.id"
+                        class="secondary flow-node"
+                        type="button"
+                        :data-state="node.state"
+                        :style="{
+                            left: node.x + 'px',
+                            top: node.y + 'px',
+                            width: diagram.width + 'px',
+                            height: diagram.height + 'px',
+                        }"
+                        :aria-pressed="node.id === active"
+                        :title="title(node.id) + ' · ' + status(node.index)"
+                        @click="emit('select', node.id)"
+                    >
+                        <span class="flow-name">{{ title(node.id) }}</span>
+                        <span class="flow-state"
+                            ><i />{{ status(node.index) || "待执行"
+                            }}<em v-if="node.branch">
+                                · {{ node.branch }}</em
+                            ></span
+                        >
+                    </button>
+                </div>
             </div>
         </div>
     </section>
@@ -224,13 +332,45 @@ function edgeTitle(edge: ReturnType<typeof traceDiagram>["edges"][number]) {
 .flow-tools button:hover {
     text-decoration: underline;
 }
+.zoom {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid #d2dfe6;
+    border-radius: 6px;
+    padding: 2px;
+}
+.flow-tools .zoom button.secondary {
+    color: #18526a;
+    min-width: 28px;
+    font-weight: 600;
+    font-size: 0.79rem;
+}
+.flow-tools .zoom button.secondary:hover {
+    background: #e6f3f2;
+    text-decoration: none;
+}
+.flow-tools .zoom + button.locate {
+    margin-left: 0;
+}
+.scaled-frame {
+    overflow: clip;
+    margin-inline: auto;
+}
+.viewport.dragging {
+    cursor: grabbing;
+}
 .viewport {
+    cursor: grab;
+    user-select: none;
     overflow: auto;
     max-height: 230px;
     padding-block: 2px;
     scrollbar-width: thin;
 }
 .flow-map {
+    transform-origin: top left;
     position: relative;
     margin-inline: auto;
 }

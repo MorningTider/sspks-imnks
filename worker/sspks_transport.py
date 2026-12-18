@@ -108,17 +108,22 @@ def send_heartbeats(password, task_id, lease, shutdown, cancelled, progress):
     """Keep the active attempt alive during subprocess and upload work."""
     # Leave time for the final request and process-group teardown within the 90s lease.
     renewed = time.monotonic()
-    while not shutdown.wait(10):
+    previous = None
+    while not shutdown.wait(2):
         sent = time.monotonic()
         if sent - renewed >= 70:
             cancelled.set()
             return
+        current = tuple(progress)
+        if current == previous and sent - renewed < 10:
+            continue
         try:
             with tempfile.NamedTemporaryFile() as tail:
-                tail.write(progress[1].decode("utf-8", errors="replace").replace("\x00", "").encode())
+                tail.write(current[1].decode("utf-8", errors="replace").replace("\x00", "").encode())
                 tail.flush()
                 request(password, f"/{task_id}/heartbeat",
-                        [f"leaseId={lease}", f"phase={progress[0]}", f"logTail=<{tail.name}"], timeout=8)
+                        [f"leaseId={lease}", f"phase={current[0]}", f"logTail=<{tail.name}"], timeout=8)
+            previous = current
             renewed = sent
         except WorkerApiError as error:
             if (error.status, error.error_code) == (409, "0040003"):

@@ -171,6 +171,15 @@ class ExecutionContractTest(unittest.TestCase):
                 sspks_transport.send_heartbeats("", "fixture", "lease", shutdown, cancelled, ["claimed", b""])
             self.assertEqual(cancelled.is_set(), expected)
 
+    def test_only_changed_logs_send_fast_heartbeats(self):
+        shutdown = Mock()
+        shutdown.wait.side_effect = [False] * 6 + [True]
+        progress = ["claimed", b"initial"]
+        with patch.object(time, "monotonic", side_effect=[0, 2, 4, 6, 8, 10, 12]), \
+                patch.object(sspks_transport, "request") as post:
+            sspks_transport.send_heartbeats("", "fixture", "lease", shutdown, threading.Event(), progress)
+            self.assertEqual(post.call_count, 2)
+
     def test_attempt_budget_cancels_only_the_current_attempt(self):
         token = sspks_core.ATTEMPT_DEADLINE.set(time.monotonic()-1)
         try:
@@ -652,6 +661,24 @@ with (base / 'worker.lock').open('w') as lock:
                 clean.assert_called_once_with("test-node")
                 self.assertEqual(list(state.glob("attempt-*")), [])
                 self.assertEqual(shared.read_bytes(), b"preserved")
+
+    def test_two_worker_accounts_can_hold_distinct_workspaces(self):
+        with tempfile.TemporaryDirectory() as base, \
+                patch.object(tempfile, "gettempdir", return_value=base), \
+                patch.object(sspks_workspace, "check_build_environment"), \
+                patch.object(sspks_workspace, "remove_scoped_containers") as remove, \
+                patch.object(sspks_workspace, "check_workspace_capacity", return_value=(1000, 10)), \
+                patch.object(sspks_workspace, "check_memory_capacity", return_value={}):
+            def first(path, lock):
+                def second(other, other_lock):
+                    self.assertNotEqual(path.parent, other.parent)
+                    self.assertTrue(path.exists())
+                    self.assertTrue(other.exists())
+                with patch.dict(os.environ, SPK_WORKER_NAME="worker-two"):
+                    sspks_workspace.in_worker_workspace(second, Mock())
+            with patch.dict(os.environ, SPK_WORKER_NAME="spk-worker"):
+                sspks_workspace.in_worker_workspace(first, Mock())
+            self.assertEqual(len({call.args[0] for call in remove.call_args_list}), 2)
 
     def test_workspace_lock_and_scoped_recovery(self):
         with tempfile.TemporaryDirectory() as directory, \

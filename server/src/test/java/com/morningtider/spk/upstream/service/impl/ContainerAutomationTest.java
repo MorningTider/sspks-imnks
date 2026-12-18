@@ -211,6 +211,31 @@ class ContainerAutomationTest {
     }
 
     @Test
+    void adaptsCompatiblePatchAndRecognizesSimpleForegroundLaunchers() {
+        String text =
+            "FROM python:3.12.4-slim\nWORKDIR /srv\nEXPOSE 8080\nCMD [\"sh\",\"-c\",\"exec python3 -u main.py --host 0.0.0.0 --port 8080\"]";
+        Container before = inspect(text, false);
+        assertEquals(List.of("PYTHONUNBUFFERED=1"),
+            before.nativeLaunch().environment());
+        assertEquals(List.of("--host 0.0.0.0", "--port 8080"),
+            before.nativeLaunch().arguments());
+        BuildPipelineDto pipeline = base(before, false);
+        Container patch = inspect(text.replace("3.12.4", "3.12.5"), false);
+        assertTrue(WorkflowAdaptation.derive(pipeline, report(patch, false))
+                .stages()
+                .getFirst()
+                .command()
+                .contains(patch.digest()));
+        assertThrows(UpstreamException.class, () ->
+            WorkflowAdaptation.derive(pipeline,
+                report(inspect(text.replace("3.12.4", "3.13.0"), false), false)));
+        assertNull(inspect(text.replace("exec python3", "exec $RUNTIME"),
+                false).nativeLaunch());
+        assertNull(inspect(text.replace("main.py", "main.py; id"),
+                false).nativeLaunch());
+    }
+
+    @Test
     void composeKeepsDataSourceWhileRebindingTargets() {
         String yaml =
             "services:\n  web:\n    image: example/web:1.2.3\n    ports:\n      - \"8080:80\"\n    volumes:\n      - ./data:/old";

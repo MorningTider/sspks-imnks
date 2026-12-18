@@ -13,7 +13,7 @@ import {
     analyzeCandidate,
     type RecipeCandidate,
 } from "../utils/recipeCandidates";
-import { chooseRecipe } from "../utils/recipeSelection";
+import { chooseRecipe, recoveryPlan } from "../utils/recipeSelection";
 import {
     composeService,
     parseInputs,
@@ -43,6 +43,19 @@ const reason = ref("");
 const presets = ref<Environment[]>([]);
 const preset = ref("");
 const fallback = ref("");
+const recoverCold = ref(true);
+const recovery = computed(() => {
+    if (!item.value || !preset.value) return;
+    if (!recoverCold.value)
+        return fallback.value
+            ? {
+                  environment: fallback.value,
+                  command: item.value.command,
+                  cold: false,
+              }
+            : undefined;
+    return recoveryPlan(item.value.command, preset.value, fallback.value);
+});
 const start = ref("");
 const info = ref("");
 const options = computed(() =>
@@ -169,7 +182,7 @@ async function analyze(quick = false) {
         busy.value = false;
     }
 }
-function draft(name: string): PipelineDraft {
+function draft(name: string, override?: string): PipelineDraft {
     const selected = item.value!;
     const env = options.value.find((option) => option.name === name);
     if (!env) throw new Error("请先在系统设置中配置匹配的固定镜像环境。");
@@ -178,7 +191,7 @@ function draft(name: string): PipelineDraft {
         name: "构建应用",
         executor: selected.executor,
         command:
-            selected.command +
+            (override ?? selected.command) +
             (adapt.value &&
             (selected.compose || start.value === selected.launch)
                 ? "\n" + adapt.value
@@ -230,7 +243,9 @@ async function initialize() {
             commitSha: commit.value,
             startNow: props.quick,
             recipe: draft(preset.value),
-            fallback: fallback.value ? draft(fallback.value) : null,
+            fallback: recovery.value
+                ? draft(recovery.value.environment, recovery.value.command)
+                : null,
         };
         const result = await initializeWorkflow(props.project.id, setup);
         if (!result?.scheduled || !result.revision)
@@ -306,7 +321,7 @@ onMounted(() => analyze(props.quick));
                     <label v-if="options.length > 1"
                         >备用构建环境
                         <select v-model="fallback">
-                            <option value="">不切换</option>
+                            <option value="">沿用主环境</option>
                             <option
                                 v-for="option in options.filter(
                                     (o) => o.name !== preset,
@@ -318,6 +333,16 @@ onMounted(() => analyze(props.quick));
                             </option>
                         </select>
                     </label>
+                    <label
+                        v-if="item.command.startsWith('# sspks-cache=project')"
+                    >
+                        <input type="checkbox" v-model="recoverCold" />
+                        构建失败时跳过层缓存重建一次
+                    </label>
+                    <small v-if="recovery?.cold"
+                        >备用环境 {{ recovery.environment }} ·
+                        使用相同提交和打包配置，不读写项目层缓存。</small
+                    >
                     <label v-if="!item.compose"
                         >前台启动命令<input
                             v-model.trim="start"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WorkflowTimeline from "./WorkflowTimeline.vue";
 import WorkflowRunFlow from "./WorkflowRunFlow.vue";
 import WorkflowRunBadge from "./WorkflowRunBadge.vue";
 import WorkflowConclusion from "./WorkflowConclusion.vue";
@@ -136,6 +137,13 @@ function locate(id: string) {
                     <code>运行 ID {{ run.id }}</code>
                 </div>
             </details>
+            <WorkflowTimeline
+                :run="run"
+                :active="active"
+                :status="status"
+                :title="title"
+                @select="locate"
+            />
             <details ref="events" @toggle="openEvents">
                 <summary>运行事件 · {{ counts.events }} 条</summary>
                 <WorkflowEvents

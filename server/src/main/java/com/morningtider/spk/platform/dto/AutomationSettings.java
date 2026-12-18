@@ -23,9 +23,11 @@ public record AutomationSettings(@Min(1) @Max(10080) int queueMinutes,
     @NotNull @Size(max = 50) List<@NotNull @Valid Environment> environments,
     @Min(0) long revision,
     @Valid RuntimePolicy runtime,
-    @Valid ServicePolicy services) {
+    @Valid ServicePolicy services,
+    @Min(1) @Max(16) Integer maxConcurrentBuilds) {
     /** 兼容升级前尚未配置运行参数的策略。 */
     public AutomationSettings {
+        if (maxConcurrentBuilds == null) maxConcurrentBuilds = 1;
         if (services == null) services = ServicePolicy.defaults();
         if (runtime == null) runtime = RuntimePolicy.defaults();
     }
@@ -41,7 +43,8 @@ public record AutomationSettings(@Min(1) @Max(10080) int queueMinutes,
             environments,
             value,
             runtime,
-            services);
+            services,
+            maxConcurrentBuilds);
     }
 
     /** 默认单机队列允许等待多个长构建。 */
@@ -55,7 +58,8 @@ public record AutomationSettings(@Min(1) @Max(10080) int queueMinutes,
             List.of(),
             0,
             RuntimePolicy.defaults(),
-            ServicePolicy.defaults());
+            ServicePolicy.defaults(),
+            1);
     }
 
     /** 环境名称在选择器中唯一。 */

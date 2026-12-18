@@ -76,6 +76,11 @@ record Slot(String state,
     }
 
     Slot begin() {
+        List<String> events = log;
+        if ("PENDING".equals(state)) {
+            events = new ArrayList<>(log.subList(Math.max(0, log.size() - 49), log.size()));
+            events.add(Instant.now() + " 节点开始执行 · 第 " + (attempts + 1) + " 次");
+        }
         return new Slot(state,
             artifactId,
             buildId,
@@ -83,7 +88,7 @@ record Slot(String state,
             "PENDING".equals(state) ? attempts + 1 : attempts,
             readyAt,
             completedAt,
-            log,
+            events,
             decision,
             outputs,
             children);

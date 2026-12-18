@@ -66,7 +66,8 @@ class WorkflowAdaptation {
         if (fallback != null) {
             BuildPipelineDto backup = revision(project, fallback);
             if (backup == null ||
-                !backup.stages().getFirst().command().equals(command)) throw changed();
+                backup.stages().isEmpty() ||
+                !withoutCache(backup.stages().getFirst().command()).equals(withoutCache(command))) throw changed();
             fallback = save(project, derive(backup, current), fallback);
             settings = new Settings(settings.dependencies(),
                 settings.confirmed(),
@@ -84,6 +85,13 @@ class WorkflowAdaptation {
         result.set(1, rebind(build, id, settings));
         result.set(2, rebind(steps.get(2), id, steps.get(2).settings()));
         return snapshots.write(result);
+    }
+
+    private static String withoutCache(String command) {
+        String marker = "# sspks-cache=project\n";
+        return command.startsWith(marker)
+            ? command.substring(marker.length())
+            : command;
     }
 
     private BuildPipelineDto revision(String project, String id) {

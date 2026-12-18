@@ -171,6 +171,31 @@ class ComposeRecipes(unittest.TestCase):
 
 
 class RecipeUpdates(unittest.TestCase):
+    def test_preserves_managed_data_after_mount_rename(self):
+        from sspks_package import migration_sources, persist_hook
+        import os
+        import subprocess
+        import hashlib
+        for invalid in ["./new=../old", "./new=./sspks-data/old", "./new=./old;id", "./new=/tmp"]:
+            with self.assertRaises(ValueError):
+                migration_sources([invalid])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            previous = root / "sspks-data" / hashlib.sha256(b"./old").hexdigest()[:16]
+            previous.mkdir(parents=True)
+            (previous / "db").write_text("live")
+            persist_hook(root, {"new": "1234"}, migration_sources(["./new=./old"]))
+            script = ["/bin/sh", str(root / "scripts/postinst")]
+            env = dict(os.environ, SYNOPKG_PKGVAR=tmp, SYNOPKG_PKGDEST=tmp)
+            subprocess.run(script, env=env, check=True)
+            after = root / "sspks-data/1234/db"
+            self.assertEqual(after.read_text(), "live")
+            after.write_text("updated")
+            subprocess.run(script, env=env, check=True)
+            self.assertEqual(after.read_text(), "updated")
+            self.assertEqual((previous / "db").read_text(), "live")
+
     def test_runtime_contract_matches_server_and_rejects_changed_commands(self):
         import sspks_recipe as recipe
 

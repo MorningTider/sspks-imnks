@@ -187,7 +187,21 @@ def validate_managed_metadata(package, entries, metadata):
             raise ValueError(f"SPK script differs from the approved executable: {name}")
 
 
-def persist_hook(metadata, mappings):
+def migration_sources(approved):
+    sources = {}
+    for item in approved:
+        name, sep, old = item.partition("=")
+        if name in sources:
+            raise ValueError("Duplicate persistent mount")
+        for path in [name, old if sep else name]:
+            if (not re.fullmatch(r"\./[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*", path)
+                    or path.split("/")[1] == "sspks-data"):
+                raise ValueError("Unsafe migration path")
+        sources[name] = old if sep else name
+    return sources
+
+
+def persist_hook(metadata, mappings, sources):
     """Initialize package-owned data on installation. Never update a populated target."""
     hook = metadata / "scripts" / "postinst"
     if hook.exists() or hook.is_symlink():
@@ -203,12 +217,16 @@ mkdir -p sspks-data
 initialize() {
     key=$1
     legacy=$2
+    previous="sspks-data/$3"
     target="sspks-data/$key"
     [ ! -L "$target" ] || exit 1
     if [ -d "$target" ]; then return; fi
     [ ! -e "$target" ] && [ ! -L "$legacy" ] || exit 1
     source="$SYNOPKG_PKGDEST/compose/inputs/$key"
-    if [ -e "$legacy" ]; then
+    if [ "$previous" != "$target" ] && { [ -e "$previous" ] || [ -L "$previous" ]; }; then
+        [ ! -L "$previous" ] && [ -d "$previous" ] || exit 1
+        source="$previous"
+    elif [ -e "$legacy" ]; then
         [ -d "$legacy" ] && [ "$(cd -P "$legacy" && pwd -P)" = "$base/$legacy" ] || exit 1
         source="$legacy"
     fi
@@ -224,7 +242,9 @@ initialize() {
 }
 """
     for name, key in sorted(mappings.items()):
-        script += f"initialize {key} {name}\n"
+        old = sources["./" + name]
+        prior_key = hashlib.sha256(old.encode()).hexdigest()[:16]
+        script += f"initialize {key} {old[2:]} {prior_key}\n"
     hook.write_text(script)
     hook.chmod(0o755)
 
@@ -258,6 +278,7 @@ def configure_compose_project(payload, metadata, artifact_path, environment, app
         inputs = payload / "inputs"
         expected = set()
         persistent = {}
+        approved_data = migration_sources(approved_data)
         for service in services.values():
             for mount in service.get("volumes", []):
                 if mount.get("type") == "volume":
@@ -284,7 +305,7 @@ def configure_compose_project(payload, metadata, artifact_path, environment, app
         if set(approved_data) != {"./" + name for name in persistent}:
             raise ValueError("Persistent data settings do not match the application archive")
         if persistent:
-            persist_hook(metadata, persistent)
+            persist_hook(metadata, persistent, approved_data)
             compose.write_text(json.dumps(spec) + "\n")
         if inputs.is_symlink() or expected != ({p.name for p in inputs.iterdir()} if inputs.exists() else set()):
             raise ValueError("Compose files do not match the approved mounts")
@@ -394,7 +415,7 @@ def local_application_payload(archive, metadata, *, built=False):
 def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd):
     if pipeline["template"] == "compose":
         paths = [name for stage in pipeline.get("stages", [])
-                 for name in re.findall(r" --persist-data (\./[A-Za-z0-9_./-]+)(?=\s|$)", stage.get("command") or "")]
+                 for name in re.findall(r" --persist-data ([^\s]+)(?=\s|$)", stage.get("command") or "")]
         configure_compose_project(payload, metadata, pipeline["artifactPath"], environment, paths)
     run_build_command(
         [sys.executable, str(INSTALL_DIR / "package-spk.py"), str(payload), str(metadata), str(artifact)],
