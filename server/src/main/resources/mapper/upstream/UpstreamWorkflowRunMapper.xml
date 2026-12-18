@@ -171,10 +171,48 @@
             <when test="filter.state != null and filter.state != '' and filter.state != 'ALL'">AND r.state = #{filter.state} AND c.run_id IS NULL</when>
         </choose>
     </sql>
-    <select id="countMonitored" resultType="long">
-        SELECT count(*) FROM upstream_workflow_runs r JOIN upstream_projects p ON p.id = r.project_id
+    <select id="monitorGroups" resultType="com.morningtider.spk.upstream.dto.UpstreamWorkflowDto$MonitorGroup">
+        SELECT date(r.created_at / 1000, 'unixepoch', '+8 hours') AS day,
+            CASE WHEN c.completed_at IS NOT NULL THEN 'CANCELLED'
+                 WHEN c.run_id IS NOT NULL THEN 'CANCELLING'
+                 WHEN r.state='SUCCEEDED' AND EXISTS (
+                    SELECT 1 FROM json_each(rt.nodes_json) slot
+                    CROSS JOIN json_each(r.steps_json) step
+                    WHERE json_extract(slot.value, '$.decision')=0
+                      AND json_extract(slot.value, '$.state')='SUCCEEDED'
+                      AND slot.key=json_extract(step.value, '$.id')
+                      AND json_extract(step.value, '$.kind')='APPROVAL'
+                 ) THEN 'REJECTED' ELSE r.state END AS result,
+            CASE WHEN c.run_id IS NULL AND r.state='FAILED' THEN (
+                SELECT coalesce(m.category, json_extract(step.value, '$.kind'))
+                FROM json_each(rt.nodes_json) slot
+                CROSS JOIN json_each(r.steps_json) step
+                LEFT JOIN spk_build_log_metrics m ON m.task_id=json_extract(slot.value, '$.buildId')
+                WHERE json_extract(slot.value, '$.state')='FAILED' AND slot.key=json_extract(step.value, '$.id')
+                ORDER BY json_extract(step.value, '$.kind')='NOTIFY', m.category IS NULL, step.key LIMIT 1
+            ) END AS reason,
+            count(*) AS amount,
+            count(CASE WHEN c.run_id IS NULL AND r.state IN ('SUCCEEDED','FAILED') THEN t.started_at END) AS timed,
+            sum(CASE WHEN c.run_id IS NULL AND r.state IN ('SUCCEEDED','FAILED') AND t.started_at IS NOT NULL
+                THEN max(0, t.active_ms - t.approval_ms) ELSE 0 END) AS execution_ms
+        FROM upstream_workflow_runs r JOIN upstream_projects p ON p.id = r.project_id
         LEFT JOIN upstream_workflow_cancellations c ON c.run_id = r.id
+        LEFT JOIN upstream_workflow_run_timing t ON t.run_id = r.id
+        LEFT JOIN upstream_workflow_runtime rt ON rt.run_id = r.id
         <include refid="monitorWhere"/>
+        GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+    </select>
+    <select id="monitorCache" resultType="com.morningtider.spk.upstream.dto.UpstreamWorkflowDto$CacheSummary">
+        WITH associated AS (
+            SELECT DISTINCT json_extract(slot.value, '$.buildId') AS task
+            FROM upstream_workflow_runs r JOIN upstream_projects p ON p.id = r.project_id
+            LEFT JOIN upstream_workflow_cancellations c ON c.run_id = r.id
+            JOIN upstream_workflow_runtime rt ON rt.run_id = r.id
+            CROSS JOIN json_each(rt.nodes_json) slot
+            <include refid="monitorWhere"/>
+        )
+        SELECT coalesce(sum(m.hits), 0) AS hits, coalesce(sum(m.total), 0) AS total, count(*) AS builds
+        FROM associated JOIN spk_build_log_metrics m ON m.task_id=associated.task WHERE m.total > 0
     </select>
     <select id="monitored" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo">
         SELECT r.id, r.project_id, p.name AS project_name, r.revision, r.candidate_json, r.state,

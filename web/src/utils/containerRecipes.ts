@@ -377,6 +377,7 @@ export function containerCandidates(
             command: (count ? layerCache : "") + inputs,
             convert,
             manifest: isCompose,
+            manifestPath: isCompose ? file : undefined,
             compose: true,
             artifactPath: "sspks-bundle",
             port,

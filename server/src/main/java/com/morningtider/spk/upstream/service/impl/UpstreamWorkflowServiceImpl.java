@@ -7,7 +7,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalTask;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
-import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.MonitoredRun;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.MonitorPage;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.PendingApproval;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ResourcePreview;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Run;
@@ -201,9 +201,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
 
     @Override
     @Transactional(readOnly = true)
-    public ListPage<MonitoredRun> monitored(MonitorFilter filter,
-        int page,
-        int size) {
+    public MonitorPage monitored(MonitorFilter filter, int page, int size) {
         return flowQueries.monitored(filter, page, size);
     }
 

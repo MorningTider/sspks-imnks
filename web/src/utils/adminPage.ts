@@ -8,23 +8,23 @@ export interface ListPage<T> {
     pageSize: number;
 }
 
-export function requestPage<T>(
+export function requestPage<T, Extra = unknown>(
     path: string,
     page: number,
     filters: Record<string, string> = {},
 ) {
     const query = new URLSearchParams({ page: String(page), ...filters });
-    return request<ListPage<T>>(path + "?" + query);
+    return request<ListPage<T> & Extra>(path + "?" + query);
 }
 
-export function useAdminPage<T>(
+export function useAdminPage<Page extends ListPage<unknown>>(
     fetchPage: (
         page: number,
         filters: Record<string, string>,
-    ) => Promise<ListPage<T> | null>,
+    ) => Promise<Page | null>,
     readFilters: () => Record<string, string> = () => ({}),
 ) {
-    const data = shallowRef<ListPage<T> | null>(null);
+    const data = shallowRef<Page | null>(null);
     const busy = ref(false);
     const error = ref("");
     const page = computed(() => data.value?.page ?? 1);

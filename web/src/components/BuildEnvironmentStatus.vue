@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { request } from "../api/request";
 import PlatformDateTime from "./PlatformDateTime.vue";
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import {
     listWorkers,
     type WorkerStatus,
@@ -34,7 +34,23 @@ function warningText(item: Warning) {
     return messages[item.kind] ?? item.kind;
 }
 
+const props = withDefaults(defineProps<{ active?: boolean }>(), {
+    active: true,
+});
 const workers = ref<WorkerStatus[]>([]);
+function stale(worker: WorkerStatus) {
+    return worker.name !== "local" && now.value - worker.lastSeen > 90000;
+}
+const online = computed(() => workers.value.filter((worker) => !stale(worker)));
+const working = computed(
+    () => online.value.filter((worker) => worker.taskId).length,
+);
+watch(
+    () => props.active,
+    (visible) => {
+        if (visible) void refresh();
+    },
+);
 const now = ref(Date.now());
 const environment = ref<BuildEnvironment>();
 const failed = ref(false);
@@ -61,7 +77,7 @@ function formatSpace(bytes: number) {
 }
 
 async function refresh() {
-    if (pending) return;
+    if (pending || !props.active) return;
     pending = true;
     try {
         environment.value = (await getBuildEnvironment()) ?? undefined;
@@ -126,46 +142,71 @@ onUnmounted(() => window.clearInterval(timer));
         </template>
         <span v-else class="muted">平台启动后尚未收到预检报告</span>
     </p>
-    <div
-        v-for="worker in workers"
-        :key="worker.name"
-        class="environment-status"
+    <section
+        v-if="workers.length && !failed"
+        class="workers"
+        aria-label="Worker 资源"
     >
-        <strong>{{ worker.name }}</strong>
-        <span>{{
-            worker.name !== "local" && now - worker.lastSeen > 90000
-                ? "超过 90 秒未上报"
-                : worker.activity
-        }}</span>
-        <span v-if="worker.taskId">任务 {{ worker.taskId.slice(0, 8) }}</span>
-        <span
-            >流水线 v{{ worker.schema }} · 执行协议 v{{
-                worker.executionVersion
-            }}</span
+        <strong
+            >Worker 在线 {{ online.length }} / {{ workers.length }} · 执行中
+            {{ working }}</strong
         >
-        <span v-if="worker.executionVersion"
-            >上限 {{ worker.buildSeconds }} 秒 · BuildKit 客户端
-            {{ worker.clientGiB }} GiB / 后端 {{ worker.builderGiB }} GiB</span
-        >
-        <span v-if="worker.snapshotter"
-            >BuildKit · {{ worker.snapshotter }} ·
-            {{ worker.controlledNetwork ? "受控网络" : "断网" }}</span
-        >
-        <span v-if="worker.check?.state"
-            >{{ states[worker.check.state] }}
-            <template v-if="worker.check.freeBytes != null">
-                · 可用磁盘 {{ formatSpace(worker.check.freeBytes) }}</template
-            >
-            <template v-if="worker.check.availableMemoryBytes != null">
-                · 可用内存
-                {{ formatSpace(worker.check.availableMemoryBytes) }}</template
-            >
-            <template v-if="worker.checkedAt">
-                · 预检时间 <PlatformDateTime :value="worker.checkedAt"
-            /></template>
-        </span>
-        <span>最后通信 <PlatformDateTime :value="worker.lastSeen" /></span>
-    </div>
+        <div v-for="worker in workers" :key="worker.name" class="worker">
+            <div class="environment-status">
+                <strong>{{ worker.name }}</strong>
+                <span :class="{ late: stale(worker) }">{{
+                    stale(worker) ? "超过 90 秒未上报" : worker.activity
+                }}</span>
+                <span v-if="worker.taskId" :title="worker.taskId"
+                    >{{ stale(worker) ? "上次任务" : "任务" }}
+                    {{ worker.taskId.slice(0, 8) }}</span
+                >
+                <span
+                    >最后通信 <PlatformDateTime :value="worker.lastSeen"
+                /></span>
+            </div>
+            <div class="environment-status">
+                <span v-if="stale(worker)">上次上报</span>
+                <span v-if="worker.check?.state"
+                    >{{ states[worker.check.state] }}
+                    <template v-if="worker.check.freeBytes != null">
+                        · 可用磁盘
+                        {{ formatSpace(worker.check.freeBytes) }}</template
+                    >
+                    <template v-if="worker.check.availableMemoryBytes != null">
+                        · 可用内存
+                        {{
+                            formatSpace(worker.check.availableMemoryBytes)
+                        }}</template
+                    >
+                    <template v-if="worker.checkedAt">
+                        · 预检时间 <PlatformDateTime :value="worker.checkedAt"
+                    /></template>
+                </span>
+                <details>
+                    <summary>构建配置</summary>
+                    <div class="environment-status">
+                        <span
+                            >流水线 v{{ worker.schema }} · 执行协议 v{{
+                                worker.executionVersion
+                            }}</span
+                        >
+                        <span v-if="worker.executionVersion"
+                            >上限 {{ worker.buildSeconds }} 秒 · BuildKit 客户端
+                            {{ worker.clientGiB }} GiB / 后端
+                            {{ worker.builderGiB }} GiB</span
+                        >
+                        <span v-if="worker.snapshotter"
+                            >BuildKit · {{ worker.snapshotter }} ·
+                            {{
+                                worker.controlledNetwork ? "受控网络" : "断网"
+                            }}</span
+                        >
+                    </div>
+                </details>
+            </div>
+        </div>
+    </section>
     <ul
         v-if="warnings.length && !failed"
         class="notices"
@@ -179,6 +220,30 @@ onUnmounted(() => window.clearInterval(timer));
 </template>
 
 <style scoped>
+.workers {
+    display: grid;
+    gap: 8px;
+    margin: 12px 0 18px;
+    font-size: 0.88rem;
+}
+.worker {
+    border: 1px solid #d6e4ea;
+    background: #f8fbfc;
+    border-radius: 9px;
+    padding: 11px 14px;
+    color: #355262;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+}
+.worker summary {
+    cursor: pointer;
+    color: #006b64;
+    font-weight: 600;
+}
+.late {
+    color: #9c3b19;
+    font-weight: 600;
+}
 .notices {
     background: #fff6e6;
     border-radius: 8px;

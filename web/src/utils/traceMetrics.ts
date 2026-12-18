@@ -1,4 +1,8 @@
-import type { WorkflowRun, WorkflowRunSummary } from "../api/upstreamWorkflow";
+import type {
+    MonitorGroup,
+    WorkflowRun,
+    WorkflowRunSummary,
+} from "../api/upstreamWorkflow";
 
 export function nodeDurations(run: WorkflowRun, now: number) {
     const rows = run.nodes.map((node) => {
@@ -74,6 +78,93 @@ export function runSummary(runs: WorkflowRunSummary[]) {
             ? Math.round(times.reduce((a, b) => a + b, 0) / times.length)
             : undefined,
         reasons: [...reasons].sort((a, b) => b[1] - a[1]),
+    };
+}
+
+const stepFailures: Record<string, string> = {
+    BUILD_APPLICATION: "构建失败",
+    BUILD_SPK: "构建失败",
+    PACKAGE_SPK: "组包失败",
+    VERIFY_SPK: "校验失败",
+    CHECK_PACKAGE: "校验失败",
+    PUBLISH: "发布失败",
+    SCRIPT: "脚本失败",
+    NOTIFY: "通知失败",
+    DETECT: "版本检查失败",
+    RESOLVE_RELEASE: "版本检查失败",
+    PREPARE_NPM: "依赖准备失败",
+    PREPARE_UV: "依赖准备失败",
+    ENVIRONMENT: "环境准备失败",
+    APPROVAL: "审批失败",
+    FETCH_ARCHIVE: "获取资源失败",
+    RELEASE_ARCHIVE: "获取资源失败",
+};
+
+/** 以完整筛选结果为准。按运行次数加权，单独计算有计时记录的样本。 */
+export function summarizeGroups(groups: MonitorGroup[]) {
+    const reasons = new Map<string, number>();
+    const daily = new Map<
+        string,
+        {
+            day: string;
+            success: number;
+            failed: number;
+            rejected: number;
+            count: number;
+            timed: number;
+            ms: number;
+        }
+    >();
+    let success = 0,
+        failed = 0,
+        rejected = 0,
+        timed = 0,
+        ms = 0;
+    for (const group of groups) {
+        const { day, result, amount, reason } = group;
+        if (!["FAILED", "SUCCEEDED", "REJECTED"].includes(result)) continue;
+        const row = daily.get(day) ?? {
+            day,
+            success: 0,
+            failed: 0,
+            rejected: 0,
+            count: 0,
+            timed: 0,
+            ms: 0,
+        };
+        row.count += amount;
+        row.timed += group.timed;
+        row.ms += group.executionMs;
+        timed += group.timed;
+        ms += group.executionMs;
+        if (result === "FAILED") {
+            failed += amount;
+            row.failed += amount;
+            const label = reason
+                ? (stepFailures[reason] ??
+                  (/^[A-Z_]+$/.test(reason) ? "节点失败" : reason))
+                : "未分类失败";
+            reasons.set(label, (reasons.get(label) ?? 0) + amount);
+        } else if (result === "REJECTED") {
+            rejected += amount;
+            row.rejected += amount;
+        } else {
+            success += amount;
+            row.success += amount;
+        }
+        daily.set(day, row);
+    }
+    return {
+        success,
+        failed,
+        rejected,
+        count: success + failed + rejected,
+        timed,
+        average: timed ? Math.round(ms / timed) : undefined,
+        reasons: [...reasons].sort((a, b) => b[1] - a[1]),
+        days: [...daily.values()]
+            .sort((a, b) => a.day.localeCompare(b.day))
+            .slice(-14),
     };
 }
 

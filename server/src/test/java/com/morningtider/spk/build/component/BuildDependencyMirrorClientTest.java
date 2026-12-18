@@ -20,6 +20,7 @@ import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.KeyManagerFactory;
@@ -175,12 +176,26 @@ class BuildDependencyMirrorClientTest {
             HttpsURLConnection.getDefaultSSLSocketFactory();
         HttpsServer server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0),
             0);
+        AtomicInteger requests = new AtomicInteger();
         AtomicReference<String> observed = new AtomicReference<>();
         byte[] bytes = "dependency".getBytes(StandardCharsets.UTF_8);
         try {
             server.setHttpsConfigurator(new HttpsConfigurator(context));
             server.createContext("/", exchange -> {
                 try (exchange) {
+                    int request = requests.incrementAndGet();
+                    String path = exchange.getRequestURI().getPath();
+                    if (request == 1 || path.equals("/busy")) {
+                        if (path.equals("/busy")) exchange
+                            .getResponseHeaders()
+                            .add("Retry-After", "120");
+                        exchange.sendResponseHeaders(503, -1);
+                        return;
+                    }
+                    if (path.equals("/private")) {
+                        exchange.sendResponseHeaders(403, -1);
+                        return;
+                    }
                     observed.set(exchange.getRequestURI().getRawPath() +
                             " " +
                             exchange
@@ -214,6 +229,16 @@ class BuildDependencyMirrorClientTest {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             assertTrue(MessageDigest.isEqual(digest.digest(bytes),
                     digest.digest(received)));
+            assertEquals(2, requests.get());
+            assertThrows(BuildException.class, () ->
+                batch.readRegistry(source + "/busy", (input, size) -> fail()));
+            assertThrows(BuildException.class, () ->
+                batch.readRegistry(source + "/private", (input, size) -> fail()));
+            assertThrows(IllegalStateException.class, () ->
+                batch.readRegistry(source + "/invalid", (input, size) -> {
+                    throw new IllegalStateException("checksum");
+                }));
+            assertEquals(5, requests.get());
         } finally {
             HttpsURLConnection.setDefaultSSLSocketFactory(previous);
             server.stop(0);

@@ -7,7 +7,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalTask;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
-import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.MonitoredRun;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.MonitorPage;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.PendingApproval;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Run;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunSummary;
@@ -131,7 +131,7 @@ public interface UpstreamWorkflowService {
         int pageSize);
 
     /** 查询满足管理端条件的跨项目运行页。 */
-    ListPage<MonitoredRun> monitored(MonitorFilter filter, int page, int size);
+    MonitorPage monitored(MonitorFilter filter, int page, int size);
 
     /** 查询当前登录账号的待审批节点。 */
     ListPage<PendingApproval> assigned(String actor,

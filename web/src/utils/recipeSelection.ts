@@ -39,8 +39,49 @@ export function chooseRecipe(
     const available = items.filter(
         (item) => !item.optional && !item.incomplete,
     );
+    const example = /^(?:examples?|samples?|docs?|tests?)\//i;
+    const primary = composeFiles.filter((path) => !example.test(path));
+    if (
+        primary.length === 1 &&
+        composeFiles.length > 1 &&
+        !primary[0].includes("/")
+    ) {
+        const roots = available.filter(
+            (item) => item.manifest && item.manifestPath === primary[0],
+        );
+        if (roots.length === 1)
+            return {
+                item: roots[0],
+                reason: "采用根目录唯一的 Compose 清单，略过示例、测试和文档目录中的清单。",
+            };
+    }
+    const rootOnly = items.filter(
+        (item) => !example.test(item.workDirectory + "/"),
+    );
+    if (
+        !primary.length &&
+        (composeFiles.length > 0 || rootOnly.length !== items.length) &&
+        rootOnly.every((item) => item.workDirectory === ".")
+    ) {
+        const launch = rootOnly.filter(
+            (item) =>
+                !item.incomplete &&
+                !item.optional &&
+                item.launch &&
+                !item.compose,
+        );
+        if (launch.length === 1)
+            return {
+                item: launch[0],
+                reason: "根目录只有一个完整的原生入口，已排除示例、测试和文档目录。",
+            };
+    }
+    if (composeFiles.length && !primary.length)
+        return { reason: "只发现示例、测试或文档清单，请指定实际部署入口。" };
     if (composeFiles.length) {
-        const manifests = available.filter((item) => item.manifest);
+        const manifests = available.filter(
+            (item) => item.manifest && item.manifestPath === composeFiles[0],
+        );
         if (composeFiles.length !== 1 || manifests.length !== 1)
             return {
                 reason: "存在多个清单、原生运行限制或未解决的服务配置，请核对后手动选择。",

@@ -10,6 +10,8 @@ import com.morningtider.spk.upstream.component.WorkflowStagedFiles;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.MonitorGroup;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.MonitorPage;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.MonitoredRun;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.NodeRun;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.PendingApproval;
@@ -93,10 +95,11 @@ class WorkflowQueries {
                     .toList());
     }
 
-    ListPage<MonitoredRun> monitored(MonitorFilter filter, int page, int size) {
-        return ListPage.read(page,
+    MonitorPage monitored(MonitorFilter filter, int page, int size) {
+        List<MonitorGroup> metrics = runs.monitorGroups(filter);
+        ListPage<MonitoredRun> list = ListPage.read(page,
             size,
-            runs.countMonitored(filter),
+            metrics.stream().mapToLong(MonitorGroup::amount).sum(),
             (offset, limit) -> {
                 List<UpstreamWorkflowRunDo> rows = runs.monitored(filter,
                     offset,
@@ -119,6 +122,12 @@ class WorkflowQueries {
                             approvals.getOrDefault(run.getId(), List.of())))
                     .toList();
             });
+        return new MonitorPage(list.items(),
+            list.total(),
+            list.page(),
+            list.pageSize(),
+            metrics,
+            runs.monitorCache(filter));
     }
 
     ListPage<PendingApproval> assigned(String actor,

@@ -107,7 +107,7 @@ const props = defineProps<{
     initialProjectId?: string;
     initialEntryId?: string;
     initialRunId?: string;
-    fromSchedule?: boolean;
+    returnLabel?: string;
     initialNodeId?: string;
     initialKeyword?: string;
     actor?: string;
@@ -117,7 +117,7 @@ const emit = defineEmits<{
     openArtifact: [artifactId: string];
     openBuild: [task: BuildTask];
     editorState: [active: boolean];
-    returnToSchedule: [];
+    returnToHistory: [];
 }>();
 
 const nodeTypes: Record<
@@ -2156,8 +2156,8 @@ async function removeWorkspace(project: BuildProject) {
 }
 
 function backToProjects() {
-    if (props.fromSchedule) {
-        emit("returnToSchedule");
+    if (props.returnLabel) {
+        emit("returnToHistory");
         return;
     }
     selectLink(null);
@@ -2776,7 +2776,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     :disabled="busy"
                     @click="backToProjects"
                 >
-                    {{ fromSchedule ? "返回执行记录" : "返回项目列表" }}
+                    {{ returnLabel || "返回项目列表" }}
                 </button>
                 <h2>{{ selectedProject?.name }}</h2>
             </div>
@@ -2801,7 +2801,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     class="secondary"
                     @click="backToEditor"
                 >
-                    {{ fromSchedule ? "编辑流水线" : "返回编辑" }}
+                    {{ returnLabel ? "编辑流水线" : "返回编辑" }}
                 </button>
                 <template v-else>
                     <details

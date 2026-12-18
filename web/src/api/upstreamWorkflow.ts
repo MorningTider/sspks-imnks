@@ -626,11 +626,25 @@ export interface MonitoredWorkflowRun {
     approvals: PendingApproval[];
 }
 
+export interface MonitorGroup {
+    day: string;
+    result: string;
+    reason?: string | null;
+    amount: number;
+    timed: number;
+    executionMs: number;
+}
+
+interface MonitorSummary {
+    metrics?: MonitorGroup[];
+    cache?: { builds: number; total: number; hits: number };
+}
+
 export function listMonitoredWorkflowRuns(
     page: number,
     filters: Record<string, string>,
 ) {
-    return requestPage<MonitoredWorkflowRun>(
+    return requestPage<MonitoredWorkflowRun, MonitorSummary>(
         "/api/admin/workflow-runs",
         page,
         filters,

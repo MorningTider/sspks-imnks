@@ -338,6 +338,11 @@
                       json_object('preview', COALESCE(#{output,jdbcType=VARCHAR}, ''), 'archive', #{archive,jdbcType=VARCHAR})
             END)
     </insert>
+    <insert id="saveLogMetrics">
+        INSERT INTO spk_build_log_metrics (task_id, hits, total, category)
+        VALUES (#{id}, #{metrics.hits}, #{metrics.total}, #{metrics.category})
+        ON CONFLICT(task_id) DO UPDATE SET hits=excluded.hits, total=excluded.total, category=excluded.category
+    </insert>
     <delete id="pruneLogs">
         DELETE FROM spk_build_attempt_logs
         WHERE task_id = #{id} AND rowid NOT IN (

@@ -17,6 +17,7 @@ export interface RecipeCandidate {
     hint: string;
     compose?: boolean;
     manifest?: boolean;
+    manifestPath?: string;
     optional?: boolean;
     convert?: boolean;
     launch?: string;

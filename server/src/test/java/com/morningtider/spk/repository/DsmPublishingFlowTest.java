@@ -51,6 +51,7 @@ import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.component.BuildLogStream;
 import com.morningtider.spk.build.dto.BuildAutomationDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildLogMetrics;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.build.exception.BuildException;
@@ -1937,6 +1938,75 @@ class DsmPublishingFlowTest {
 
     @Test
     @Transactional
+    void monitorGroupsAcrossPagesExcludeChildrenAndCountEachBuildOnce() throws Exception {
+        String project = UUID.randomUUID().toString();
+        createOperationsProject(project);
+        seedOperationsBuild("sample-build", project, "FAILED");
+        buildTasks.saveLogMetrics("sample-build",
+            new BuildLogMetrics(0, 5, null));
+        buildTasks.saveLogMetrics("sample-build",
+            new BuildLogMetrics(2, 3, "依赖冲突"));
+        String steps = """
+        [{"id":"build","kind":"BUILD_SPK"},{"id":"review","kind":"APPROVAL"}]
+        """;
+        seedOperationsRun("monitor-fail",
+            project,
+            steps,
+            "{\"ref\":\"v1\"}",
+            "FAILED",
+            "sample-build");
+        seedOperationsRun("monitor-denied",
+            project,
+            steps,
+            "{\"ref\":\"v1\"}",
+            "SUCCEEDED",
+            null);
+        seedOperationsRun("monitor-child",
+            project,
+            steps,
+            "{\"parentRunId\":\"monitor-fail\"}",
+            "FAILED",
+            null);
+        jdbcTemplate.update("""
+            INSERT INTO upstream_workflow_runtime (run_id,nodes_json) VALUES
+            ('monitor-fail','{"build":{"state":"FAILED","buildId":"sample-build"},"other":{"buildId":"sample-build"}}'),
+            ('monitor-denied','{"review":{"state":"SUCCEEDED","decision":false}}')
+            """);
+        jdbcTemplate.update("""
+            INSERT INTO upstream_workflow_run_timing (run_id,started_at,active_ms,approval_ms)
+            VALUES ('monitor-fail',1,3000,400)
+            """);
+        jdbcTemplate.update("UPDATE upstream_workflow_runs SET created_at=57600000 WHERE id='monitor-denied'");
+        MockHttpSession administrator = login();
+        mvc.perform(get("/api/admin/workflow-runs")
+                .session(administrator)
+                .param("state", "ALL")
+                .param("projectId", project)
+                .param("pageSize", "1")
+                .param("page", "2"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(2))
+            .andExpect(jsonPath("$.data.items.length()").value(1))
+            .andExpect(jsonPath("$.data.items[0].run.id").value("monitor-fail"))
+            .andExpect(jsonPath("$.data.metrics[0].reason").value("依赖冲突"))
+            .andExpect(jsonPath("$.data.metrics[0].executionMs").value(2600))
+            .andExpect(jsonPath("$.data.metrics[1].day").value("1970-01-02"))
+            .andExpect(jsonPath("$.data.metrics[1].result").value("REJECTED"))
+            .andExpect(jsonPath("$.data.cache.hits").value(2))
+            .andExpect(jsonPath("$.data.cache.total").value(3))
+            .andExpect(jsonPath("$.data.cache.builds").value(1));
+        mvc.perform(get("/api/admin/workflow-runs")
+                .session(administrator)
+                .param("state", "ALL")
+                .param("projectId", project)
+                .param("from", "57600000"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.total").value(1))
+            .andExpect(jsonPath("$.data.cache.total").value(0));
+    }
+
+    @Test
+    @Transactional
     void assignedWorkflowReviewRestrictsIdentityAndRecordsDecision() throws Exception {
         MockHttpSession administrator = login();
         Cookie token = csrfCookie();
@@ -2041,7 +2111,11 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.total").value(1))
             .andExpect(jsonPath("$.data.items[0].run.id").value(run))
-            .andExpect(jsonPath("$.data.items[0].approvals[0].nodeName").value("人工确认"));
+            .andExpect(jsonPath("$.data.items[0].approvals[0].nodeName").value("人工确认"))
+            .andExpect(jsonPath("$.data.metrics[0].day").value("1970-01-01"))
+            .andExpect(jsonPath("$.data.metrics[0].amount").value(1))
+            .andExpect(jsonPath("$.data.metrics[0].timed").value(0))
+            .andExpect(jsonPath("$.data.cache.total").value(0));
         mvc.perform(get(monitor)
                 .session(administrator)
                 .param("projectId", project)

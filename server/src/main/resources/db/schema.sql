@@ -1649,3 +1649,16 @@ INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description)
     ('spk_branch_versions', 'project_id', '所属上游项目'),
     ('spk_branch_versions', 'workflow_revision', '冻结的流水线修订'),
     ('spk_branch_versions', 'commit_sha', '本次固定的源码提交');
+
+CREATE TABLE IF NOT EXISTS spk_build_log_metrics (
+    task_id TEXT PRIMARY KEY REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
+    hits INTEGER NOT NULL,
+    total INTEGER NOT NULL,
+    category TEXT
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_build_log_metrics', '', '构建任务最后一次上报的 BuildKit 预览计数和失败线索'),
+    ('spk_build_log_metrics', 'task_id', '构建任务标识'),
+    ('spk_build_log_metrics', 'hits', '预览中缓存命中的步骤数'),
+    ('spk_build_log_metrics', 'total', '预览中已完成和命中缓存的步骤总数'),
+    ('spk_build_log_metrics', 'category', '失败预览中识别的固定诊断类别');

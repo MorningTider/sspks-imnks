@@ -10,7 +10,7 @@ import AdminPagination from "../components/AdminPagination.vue";
 import PlatformDateTime from "../components/PlatformDateTime.vue";
 import { listBuildProjects, type BuildProject } from "../api/buildTasks";
 import WorkflowComparison from "../components/WorkflowComparison.vue";
-import { runSummary } from "../utils/traceMetrics";
+import { runSummary, summarizeGroups } from "../utils/traceMetrics";
 import {
     listMonitoredWorkflowRuns,
     type WorkflowRunSummary,
@@ -18,6 +18,9 @@ import {
 import { useAdminPage } from "../utils/adminPage";
 import { formatElapsedTime } from "../utils/dateTime";
 
+const props = withDefaults(defineProps<{ active?: boolean }>(), {
+    active: true,
+});
 const emit = defineEmits<{
     track: [projectId: string, runId: string, nodeId?: string];
 }>();
@@ -57,8 +60,14 @@ const { data, busy, error, page, pageSize, pageCount, total, load, search } =
         ...(to.value ? { to: String(dayStart(to.value) + 86400000) } : {}),
     }));
 
-const stats = computed(() =>
-    runSummary((data.value?.items ?? []).map((row) => row.run)),
+const summary = computed(() =>
+    data.value?.metrics ? summarizeGroups(data.value.metrics) : null,
+);
+const cache = computed(() => data.value?.cache);
+const stats = computed(
+    () =>
+        summary.value ??
+        runSummary((data.value?.items ?? []).map((row) => row.run)),
 );
 const selection = ref<{ project: string; run: WorkflowRunSummary }[]>([]);
 const comparing = ref(false);
@@ -79,6 +88,18 @@ function clearSelection() {
 function compare() {
     comparing.value = true;
 }
+const previousDates = ref<{ from: string; to: string } | null>(null);
+function inspectDay(day: string) {
+    previousDates.value = { from: from.value, to: to.value };
+    from.value = to.value = day;
+    void search();
+}
+function restoreDates() {
+    if (!previousDates.value) return;
+    from.value = previousDates.value.from;
+    to.value = previousDates.value.to;
+    query();
+}
 function showAllStates() {
     state.value = "ALL";
     query();
@@ -90,12 +111,14 @@ function query() {
         filterError.value = "结束日期不能早于开始日期。";
         return;
     }
+    previousDates.value = null;
     void search();
 }
 
 let timer: ReturnType<typeof setInterval>;
 function refreshVisible() {
     if (
+        !props.active ||
         view.value !== "runs" ||
         document.visibilityState !== "visible" ||
         busy.value
@@ -126,7 +149,7 @@ onUnmounted(() => clearInterval(timer));
 
 <template>
     <section class="card" aria-label="全局运行监控">
-        <BuildEnvironmentStatus />
+        <BuildEnvironmentStatus :active="props.active" />
         <div role="group" aria-label="监控内容" class="monitor-views">
             <button
                 type="button"
@@ -149,7 +172,10 @@ onUnmounted(() => clearInterval(timer));
             <p class="muted">
                 时间均为北京时间（UTC+8）。版本检查失败时还没有启动构建。已处理过的版本会关联原运行，跳过重复构建。
             </p>
-            <WorkflowScheduleHistory @track="trackCheck" />
+            <WorkflowScheduleHistory
+                :active="props.active"
+                @track="trackCheck"
+            />
         </template>
         <template v-else>
             <form class="admin-list-filters" @submit.prevent="query">
@@ -202,6 +228,15 @@ onUnmounted(() => clearInterval(timer));
                 <button type="submit" class="secondary" :disabled="busy">
                     查询
                 </button>
+                <button
+                    v-if="previousDates"
+                    type="button"
+                    class="secondary"
+                    :disabled="busy"
+                    @click="restoreDates"
+                >
+                    恢复日期范围
+                </button>
             </form>
             <p class="muted">
                 时间均为北京时间（UTC+8）。
@@ -218,7 +253,11 @@ onUnmounted(() => clearInterval(timer));
                 </template>
             </p>
             <div v-if="data?.items.length" class="overview">
-                <strong>本页 {{ data.items.length }} 次运行</strong>
+                <strong
+                    >{{ summary ? "筛选结果" : "本页" }}
+                    {{ summary ? data.total : data.items.length }}
+                    次运行</strong
+                >
                 <span
                     title="完成且未被拒绝的运行占完成与失败总数的比例，未计取消和进行中"
                     >成功率
@@ -234,7 +273,29 @@ onUnmounted(() => clearInterval(timer));
                     >平均执行
                     <b>{{ formatElapsedTime(stats.average) }}</b></span
                 >
+                <span v-if="stats.failed" class="fault"
+                    >失败 {{ stats.failed }}</span
+                >
                 <span v-if="stats.rejected">审批拒绝 {{ stats.rejected }}</span>
+                <span
+                    v-if="cache"
+                    title="按任务去重，仅统计最近一次日志预览中 BuildKit 报告的 CACHED 与 DONE 步骤"
+                >
+                    BuildKit 缓存命中
+                    <template v-if="cache.total">
+                        <b
+                            >{{
+                                Math.round((100 * cache.hits) / cache.total)
+                            }}%</b
+                        >
+                        · {{ cache.hits }} / {{ cache.total }} 步 ·
+                        {{ cache.builds }} 个任务有样本
+                    </template>
+                    <template v-else>暂无样本</template>
+                </span>
+            </div>
+            <div v-if="stats.reasons.length" class="failure-reasons">
+                <strong>失败线索</strong>
                 <span
                     class="fault"
                     v-for="[label, n] in stats.reasons"
@@ -242,6 +303,61 @@ onUnmounted(() => clearInterval(timer));
                     >{{ label }} {{ n }}</span
                 >
             </div>
+            <section
+                v-if="summary && summary.days.length > 1"
+                class="trends"
+                aria-label="运行趋势"
+            >
+                <header>
+                    <strong
+                        >按入队日统计 · 最近
+                        {{ summary.days.length }} 个有结果的日期</strong
+                    >
+                    <span>成功 / 失败 / 拒绝 · 平均执行时间</span>
+                </header>
+                <div class="trend-days">
+                    <button
+                        type="button"
+                        class="secondary day"
+                        v-for="day of summary.days"
+                        :key="day.day"
+                        :disabled="busy"
+                        @click="inspectDay(day.day)"
+                        :title="day.day + ' · 查看当天运行'"
+                        :aria-label="
+                            day.day +
+                            ' 成功 ' +
+                            day.success +
+                            ' 失败 ' +
+                            day.failed +
+                            ' 拒绝 ' +
+                            day.rejected +
+                            '，查看当天运行'
+                        "
+                    >
+                        <span>{{ day.day.slice(5) }}</span>
+                        <span class="bar" aria-hidden="true">
+                            <i :style="{ flex: day.success }" />
+                            <i :style="{ flex: day.failed }" />
+                            <i :style="{ flex: day.rejected }" />
+                        </span>
+                        <span
+                            >{{ day.success }} /
+                            <b :class="{ fault: day.failed }">{{
+                                day.failed
+                            }}</b>
+                            / {{ day.rejected }}</span
+                        >
+                        <small>{{
+                            day.timed
+                                ? formatElapsedTime(
+                                      Math.round(day.ms / day.timed),
+                                  )
+                                : "—"
+                        }}</small>
+                    </button>
+                </div>
+            </section>
             <div v-if="selection.length" class="compare-bar">
                 <strong>同一项目对比 · {{ selection.length }} / 2</strong>
                 <code v-for="item in selection" :key="item.run.id"
@@ -418,6 +534,90 @@ onUnmounted(() => clearInterval(timer));
 </template>
 
 <style scoped>
+.card {
+    container-type: inline-size;
+}
+.admin-list-filters label {
+    flex: 1 1 145px;
+    min-width: 0;
+}
+.admin-list-filters input,
+.admin-list-filters select {
+    min-width: 0;
+    width: 100%;
+}
+.admin-list-filters label:first-child {
+    flex: 2 1 190px;
+}
+@container (min-width: 1010px) {
+    .admin-list-filters {
+        display: grid;
+        grid-template-columns:
+            minmax(185px, 1.5fr) minmax(140px, 1fr)
+            140px 120px 148px 148px auto;
+        gap: 10px;
+    }
+    .admin-list-filters button:last-child:not([type="submit"]) {
+        grid-column: 1/-1;
+        justify-self: start;
+    }
+}
+.trends header {
+    margin-bottom: 2px;
+}
+.trends,
+.failure-reasons {
+    margin: 12px 0;
+    font-size: 0.85rem;
+    color: #385565;
+}
+.trends header,
+.failure-reasons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    align-items: center;
+}
+.trend-days {
+    display: flex;
+    gap: 6px;
+    overflow: auto;
+    padding: 6px 1px;
+}
+.trend-days .day {
+    display: grid;
+    gap: 4px;
+    min-width: 105px;
+    padding: 7px 10px;
+    white-space: nowrap;
+    font-size: 0.8rem;
+    color: #284d5b;
+    font-variant-numeric: tabular-nums;
+}
+.trend-days .day:hover {
+    background: #e6f6f4;
+    border-color: #08756e;
+}
+.day small {
+    color: #4b6978;
+    font-weight: 400;
+}
+.bar {
+    display: flex;
+    height: 6px;
+    overflow: hidden;
+    border-radius: 3px;
+}
+.bar i {
+    background: #118376;
+}
+.bar i:nth-child(2) {
+    background: #cf4048;
+}
+.bar i:nth-child(3) {
+    background: #bb7413;
+}
+
 .overview,
 .compare-bar {
     display: flex;
@@ -434,7 +634,7 @@ onUnmounted(() => clearInterval(timer));
 .overview b {
     color: #08685e;
 }
-.overview .fault {
+.fault {
     color: #a73540;
 }
 .compare-bar {

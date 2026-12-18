@@ -7,6 +7,7 @@ import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.dto.BuildClaimTimingDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.dto.BuildLiveOutput;
+import com.morningtider.spk.build.dto.BuildLogMetrics;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
@@ -297,6 +298,15 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
         @Param("attempt") String attempt,
         @Param("output") String output,
         @Param("archive") String archive);
+
+    /**
+     * 按任务覆盖最后一次上报的预览统计。
+     *
+     * @param id 构建任务标识
+     * @param metrics 本次预览统计
+     */
+    void saveLogMetrics(@Param("id") String id,
+        @Param("metrics") BuildLogMetrics metrics);
 
     /**
      * 仅保留该任务最近十份输出。

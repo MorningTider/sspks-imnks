@@ -17,7 +17,10 @@ import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -317,41 +320,90 @@ public class BuildDependencyMirrorClient {
         BiFunction<InputStream, Long, T> read,
         boolean registry) {
         URI uri = destination(address, registry);
-        HttpsURLConnection connection = null;
-        long started = System.nanoTime();
         long expires = Math.min(deadline(),
-            started + Duration.ofSeconds(policy.fileSeconds()).toNanos());
-        try {
-            connection = open(uri, expires);
-            connection.setRequestProperty("Accept",
-                "application/gzip, application/octet-stream");
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            connection.connect();
-            connection.setReadTimeout(timeout(policy.readSeconds(), expires));
-            int status = connection.getResponseCode();
-            if (status == 401 || status == 403 || status == 407) {
-                throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_AUTH);
+            System.nanoTime() +
+                Duration.ofSeconds(policy.fileSeconds()).toNanos());
+        for (int attempt = 1; ; attempt++) {
+            HttpsURLConnection connection = null;
+            boolean consuming = false;
+            long delay = 250L * attempt;
+            try {
+                connection = open(uri, expires);
+                connection.setRequestProperty("Accept",
+                    "application/gzip, application/octet-stream");
+                connection.setRequestProperty("Accept-Encoding", "identity");
+                connection.connect();
+                connection.setReadTimeout(timeout(policy.readSeconds(), expires));
+                int status = connection.getResponseCode();
+                if (status == 401 || status == 403 || status == 407) {
+                    throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_AUTH);
+                }
+                if (status == 200) {
+                    String encoding = connection.getContentEncoding();
+                    long size = connection.getContentLengthLong();
+                    if (size <= 0 ||
+                        (encoding != null &&
+                            !"identity".equalsIgnoreCase(encoding))) {
+                        throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_UNAVAILABLE);
+                    }
+                    try (InputStream response = new MirrorInput(connection.getInputStream(),
+                            expires,
+                            size)) {
+                        // 回调可能已写入归档，后续任何异常均不得重放。
+                        consuming = true;
+                        return read.apply(response, size);
+                    }
+                }
+                if (attempt >= 3 || !transientStatus(status)) {
+                    throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_UNAVAILABLE);
+                }
+                delay = retryDelay(connection, delay);
+            } catch (IOException error) {
+                if (consuming ||
+                    attempt >= 3 ||
+                    !(error instanceof SocketException ||
+                        error instanceof SocketTimeoutException ||
+                        error instanceof UnknownHostException)) {
+                    throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_UNAVAILABLE,
+                        error);
+                }
+            } finally {
+                if (connection != null) connection.disconnect();
             }
-            String encoding = connection.getContentEncoding();
-            long size = connection.getContentLengthLong();
-            if (status != 200 ||
-                size <= 0 ||
-                (encoding != null && !"identity".equalsIgnoreCase(encoding))) {
-                throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_UNAVAILABLE);
+            if (delay >= (expires - System.nanoTime()) / 1_000_000) {
+                throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_LOCK_TIMEOUT);
             }
-            try (InputStream response = new MirrorInput(connection.getInputStream(),
-                    expires,
-                    size)) {
-                return read.apply(response, size);
-            }
-        } catch (IOException error) {
-            throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_UNAVAILABLE,
-                error);
-        } finally {
-            if (connection != null) {
-                connection.disconnect();
+            try {
+                Thread.sleep(delay);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_UNAVAILABLE,
+                    error);
             }
         }
+    }
+
+    private static boolean transientStatus(int status) {
+        return switch (status) {
+            case 408, 429, 500, 502, 503, 504 -> true;
+            default -> false;
+        };
+    }
+
+    private static long retryDelay(HttpsURLConnection connection,
+        long minimum) {
+        String header = connection.getHeaderField("Retry-After");
+        if (header == null) return minimum;
+        try {
+            long seconds = Long.parseLong(header.trim());
+            if (seconds >= 0) return Math.max(minimum,
+                Math.multiplyExact(seconds, 1000));
+        } catch (ArithmeticException | NumberFormatException ignored) {
+            long date = connection.getHeaderFieldDate("Retry-After", -1);
+            if (date >= 0) return Math.max(minimum,
+                date - System.currentTimeMillis());
+        }
+        throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_UNAVAILABLE);
     }
 
     private static int timeout(int seconds, long expires) {

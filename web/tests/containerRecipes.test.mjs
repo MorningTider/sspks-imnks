@@ -297,3 +297,20 @@ test("Node 生产环境随运行时打包，仅接受明确支持的环境值", 
     assert.match(item.command, /--runtime node --bundle-runtime/);
     assert.ok(!make("NODE_ENV=production; id").some((x) => x.launch));
 });
+
+test("根目录可排除示例清单，但不能跳过其他部署目录或有待核对项的根清单", () => {
+    const root = { ...app, file:"compose.yaml" };
+    const demo = { ...app, file:"examples/web/compose.yml" };
+    const manifests = [demo.file,root.file];
+    const list = containerCandidates([demo,root],true);
+    assert.equal(chooseRecipe(list,manifests,false).item.manifestPath,root.file);
+    assert.equal(chooseRecipe(list,[...manifests,"ops/compose.yml"],false).item,undefined);
+    const blocked = containerCandidates([demo,{...root,checks:["待确认"]}],true);
+    assert.equal(chooseRecipe(blocked,manifests,false).item,undefined);
+    const entry = { ...native, file:"Dockerfile", nativeLaunch:{...native.nativeLaunch, runtime:"elf"} };
+    const mixed = containerCandidates([demo,entry],true);
+    assert.equal(chooseRecipe(containerCandidates([demo],true),[demo.file],false).item,undefined);
+    assert.equal(chooseRecipe(containerCandidates([demo,entry],false),[demo.file],false).item.runtime,"elf");
+    assert.equal(chooseRecipe(mixed,[demo.file],false).item.launch.includes("sspks-run"),true);
+    assert.equal(chooseRecipe(mixed,["ops/compose.yml"],false).item,undefined);
+});

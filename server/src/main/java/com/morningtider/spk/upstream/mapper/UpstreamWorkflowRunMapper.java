@@ -1,6 +1,8 @@
 package com.morningtider.spk.upstream.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.CacheSummary;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.MonitorGroup;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.PendingApproval;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo;
 import java.util.List;
@@ -53,7 +55,10 @@ public interface UpstreamWorkflowRunMapper
         @Param("limit") int limit);
 
     /** 统计全局运行监控中匹配筛选条件的顶层运行。 */
-    long countMonitored(@Param("filter") MonitorFilter filter);
+    List<MonitorGroup> monitorGroups(@Param("filter") MonitorFilter filter);
+
+    /** 按任务去重，统计有可识别缓存记录的构建。 */
+    CacheSummary monitorCache(@Param("filter") MonitorFilter filter);
 
     /** 对全局运行监控使用数据库排序和分页。 */
     List<UpstreamWorkflowRunDo> monitored(@Param("filter") MonitorFilter filter,

@@ -34,7 +34,7 @@ final class NativeEntrypoint {
             }
             case "ENTRYPOINT" -> entry = value;
             case "CMD" -> command = value;
-            case "ENV" -> environment.add(value);
+            case "ENV" -> environment.addAll(List.of(value.split("[ \\t]+")));
             case "FROM" -> unsupported = true;
             case "VOLUME" -> {
                 if (!value.matches("/[a-zA-Z0-9_./-]+|\\[\\s*\"/[a-zA-Z0-9_./-]+\"\\s*]")) unsupported = true;
@@ -54,6 +54,11 @@ final class NativeEntrypoint {
             image.isEmpty() ||
             volumes.size() > 1 ||
             (directory.equals(".") && !"scratch".equalsIgnoreCase(image))) return null;
+        // shell 形式的 ENTRYPOINT 会忽略 CMD，不能按 argv 拼接。
+        if (entry != null &&
+            ((!entry.startsWith("[") &&
+                (command != null || !entry.startsWith("exec "))) ||
+                (command != null && !command.startsWith("[")))) return null;
         List<String> words = new ArrayList<>();
         if (!append(entry, words) || !append(command, words) || words.isEmpty()) return null;
         String program = words.removeFirst();
@@ -76,10 +81,10 @@ final class NativeEntrypoint {
         List<String> env = new ArrayList<>();
         if (runtime.equals("python")) {
             while (!words.isEmpty() &&
-                Set.of("-u", "-B").contains(words.getFirst())) {
-                env.add(words.removeFirst().equals("-u")
-                        ? "PYTHONUNBUFFERED=1"
-                        : "PYTHONDONTWRITEBYTECODE=1");
+                Set.of("-u", "-B", "-uB", "-Bu").contains(words.getFirst())) {
+                String flags = words.removeFirst();
+                if (flags.contains("u")) env.add("PYTHONUNBUFFERED=1");
+                if (flags.contains("B")) env.add("PYTHONDONTWRITEBYTECODE=1");
             }
         }
         if (!runtime.equals("elf")) {
@@ -151,7 +156,7 @@ final class NativeEntrypoint {
             program,
             runtime,
             List.copyOf(args),
-            List.copyOf(env));
+            env.stream().distinct().toList());
     }
 
     private static boolean safe(String value) {
@@ -162,8 +167,11 @@ final class NativeEntrypoint {
         if (text == null) return true;
         if (text.length() > 2048) return false;
         if (!text.startsWith("[")) {
-            if (!text.matches("exec [a-zA-Z0-9_./= -]+")) return false;
-            words.addAll(List.of(text.substring(5).trim().split(" +")));
+            if (!text.matches("[a-zA-Z0-9_./= -]+")) return false;
+            String command = text.startsWith("exec ")
+                ? text.substring(5).trim()
+                : text;
+            words.addAll(List.of(command.split(" +")));
             return words.size() <= 16;
         }
         try {

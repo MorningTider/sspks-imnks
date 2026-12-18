@@ -144,7 +144,13 @@ class WorkflowAdaptation {
             .toList();
         if (matches.isEmpty() ||
             (compose && !report.containerAllowed()) ||
-            (!compose && !report.composeFiles().isEmpty())) throw changed();
+            (!compose &&
+                report
+                    .composeFiles()
+                    .stream()
+                    .anyMatch(path ->
+                            !".".equals(first.workDirectory()) ||
+                            !path.matches("(?i)(?:examples?|samples?|docs?|tests?)/.+")))) throw changed();
         Container item = matches.getFirst();
         if (plan.group(3).equals(item.digest())) return base;
         if (matches
@@ -210,8 +216,27 @@ class WorkflowAdaptation {
             String old = previous.group(1);
             if (!old.equals(port) && Integer.parseInt(port) < 1024) throw changed();
             info = previous.replaceFirst("adminport=\"" + port + "\"");
-            script = script.replaceAll("(PORT=|--port[= ]|127[.]0[.]0[.]1:)" + old + "(?![0-9])",
+            script = script.replaceAll("(PORT=|127[.]0[.]0[.]1:)" + old + "(?![0-9])",
                 "$1" + port);
+            if (!compose) {
+                // 结构摘要已固定其余参数，只同步显式端口及其分隔符，保留启动脚本的其他内容。
+                List<String> flags = item
+                    .nativeLaunch()
+                    .arguments()
+                    .stream()
+                    .filter(arg -> arg.startsWith("--port"))
+                    .toList();
+                if (flags.size() > 1) throw changed();
+                if (!flags.isEmpty()) {
+                    String flag = flags.getFirst();
+                    if (!flag.matches("--port[= ]" + port)) throw changed();
+                    Pattern original = Pattern.compile("(?<!\\S)--port[= ]" + old + "(?=\\s|'|$)");
+                    if (!original.matcher(script).find()) throw changed();
+                    script = original
+                        .matcher(script)
+                        .replaceFirst(Matcher.quoteReplacement(flag));
+                }
+            }
         } else if (!ports.isEmpty()) throw changed();
         return new BuildPipelineDto(null,
             base.projectId(),

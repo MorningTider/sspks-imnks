@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, onMounted, defineAsyncComponent } from "vue";
+import { computed, nextTick, ref, onMounted, defineAsyncComponent } from "vue";
 import { request } from "../api/request";
 import { getAdminSetup, logoutAccount } from "../api/adminAccount";
 import AccountAuditPanel from "../components/AccountAuditPanel.vue";
@@ -71,7 +71,7 @@ const assignedSelection = ref(
         : null,
 );
 const initialEntryId = ref("");
-const scheduleTrace = ref(null);
+const listTrace = ref(null);
 const loginNotice = ref("");
 const registrationAvailable = ref(false);
 const showRegistration = ref(false);
@@ -81,7 +81,7 @@ const section = ref(
 const workflowEditor = ref(false);
 const workflowWorkspace = computed(
     () =>
-        (section.value === "workflow" || !!scheduleTrace.value) &&
+        (section.value === "workflow" || !!listTrace.value) &&
         workflowEditor.value,
 );
 const menuGroups = [
@@ -148,7 +148,7 @@ function showSection(id) {
     initialAttemptId.value = "";
     assignedSelection.value = null;
     initialEntryId.value = "";
-    scheduleTrace.value = null;
+    listTrace.value = null;
     workflowEditor.value = false;
     section.value = id;
     error.value = "";
@@ -183,7 +183,7 @@ function resetSessionView(notice) {
     assignedSelection.value = null;
     workflowEditor.value = false;
     initialEntryId.value = "";
-    scheduleTrace.value = null;
+    listTrace.value = null;
     error.value = "";
     loginNotice.value = notice;
 }
@@ -221,21 +221,32 @@ function openScheduleTrigger(projectId, entryId) {
     initialEntryId.value = entryId;
 }
 
-function trackScheduledRun(projectId, runId) {
-    scheduleTrace.value = { projectId, runId };
+function openMonitoredRun(projectId, runId, nodeId = "", keyword = "") {
+    listTrace.value = {
+        projectId,
+        runId,
+        nodeId,
+        keyword,
+        scroll: window.scrollY,
+        source: document.activeElement,
+        label:
+            section.value === "schedules"
+                ? "返回执行记录"
+                : section.value === "workflow-logs"
+                  ? "返回日志检索"
+                  : "返回运行监控",
+    };
     window.scrollTo(0, 0);
 }
 
-function returnToScheduleHistory() {
-    scheduleTrace.value = null;
+async function returnToHistory() {
+    const origin = listTrace.value;
+    listTrace.value = null;
     workflowEditor.value = false;
-}
-
-function openMonitoredRun(projectId, runId, nodeId = "", keyword = "") {
-    openProjectSection("workflow", projectId);
-    initialRunId.value = runId;
-    initialNodeId.value = nodeId;
-    initialKeyword.value = keyword;
+    await nextTick();
+    if (origin?.source?.isConnected)
+        origin.source.focus({ preventScroll: true });
+    window.scrollTo(0, origin?.scroll ?? 0);
 }
 
 function openAssignedApproval(item) {
@@ -476,39 +487,49 @@ onMounted(() =>
                 :initial-project-id="initialProjectId"
                 @open-project-section="openProjectSection"
             />
-            <AdminWorkflowMonitorPage
-                v-else-if="section === 'run-monitor'"
-                @track="openMonitoredRun"
-            />
-            <AdminWorkflowLogsPage
-                v-else-if="section === 'workflow-logs'"
-                @track="openMonitoredRun"
-                @open-build="openBuildTrace"
-            />
             <template
-                v-else-if="section === 'workflow' || section === 'schedules'"
+                v-else-if="
+                    [
+                        'workflow',
+                        'schedules',
+                        'run-monitor',
+                        'workflow-logs',
+                    ].includes(section)
+                "
             >
+                <div v-if="section === 'run-monitor'" v-show="!listTrace">
+                    <AdminWorkflowMonitorPage
+                        :active="!listTrace"
+                        @track="openMonitoredRun"
+                    />
+                </div>
+                <div v-if="section === 'workflow-logs'" v-show="!listTrace">
+                    <AdminWorkflowLogsPage
+                        @track="openMonitoredRun"
+                        @open-build="openBuildTrace"
+                    />
+                </div>
                 <AdminSchedulesPage
                     v-if="section === 'schedules'"
                     :initial-project-id="initialProjectId"
-                    :tracking="!!scheduleTrace"
+                    :tracking="!!listTrace"
                     @open-sources="showSection('sources')"
                     @open-workflow="openScheduleTrigger"
-                    @track="trackScheduledRun"
+                    @track="openMonitoredRun"
                 />
                 <AdminWorkflowPage
-                    v-if="section === 'workflow' || scheduleTrace"
+                    v-if="section === 'workflow' || listTrace"
                     :key="section"
                     :initial-project-id="
-                        scheduleTrace?.projectId ?? initialProjectId
+                        listTrace?.projectId ?? initialProjectId
                     "
                     :initial-entry-id="initialEntryId"
-                    :initial-run-id="scheduleTrace?.runId ?? initialRunId"
-                    :initial-node-id="initialNodeId"
-                    :initial-keyword="initialKeyword"
-                    :from-schedule="!!scheduleTrace"
+                    :initial-run-id="listTrace?.runId ?? initialRunId"
+                    :initial-node-id="listTrace?.nodeId ?? initialNodeId"
+                    :initial-keyword="listTrace?.keyword ?? initialKeyword"
+                    :return-label="listTrace?.label"
                     :actor="user.username"
-                    @return-to-schedule="returnToScheduleHistory"
+                    @return-to-history="returnToHistory"
                     @editor-state="workflowEditor = $event"
                     @open-project="openProjectSection('upstream', $event)"
                     @open-build="openBuildTrace"

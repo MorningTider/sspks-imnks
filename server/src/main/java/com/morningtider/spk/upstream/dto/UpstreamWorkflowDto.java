@@ -611,6 +611,25 @@ public record UpstreamWorkflowDto(boolean scheduled,
         String projectName,
         String retryOutcome) {}
 
+    /** 运行列表和同一筛选范围内的统计。 */
+    public record MonitorPage(List<MonitoredRun> items,
+        long total,
+        int page,
+        int pageSize,
+        List<MonitorGroup> metrics,
+        CacheSummary cache) {}
+
+    /** 按北京时间入队日期、结果和失败线索分组，耗时仅累计有时间记录的终态运行。 */
+    public record MonitorGroup(String day,
+        String result,
+        String reason,
+        long amount,
+        long timed,
+        long executionMs) {}
+
+    /** 只统计直接关联且有 BuildKit 步骤样本的构建任务。 */
+    public record CacheSummary(long hits, long total, long builds) {}
+
     /** 管理台跨项目监控行。 */
     public record MonitoredRun(String projectId,
         String projectName,

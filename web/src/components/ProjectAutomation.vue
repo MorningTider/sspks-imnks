@@ -21,6 +21,7 @@ import {
     withRuntimeDependency,
 } from "../utils/containerRecipes";
 import { nativeServiceScript } from "../utils/nativeServiceScript";
+import StageLimitsEditor from "./StageLimitsEditor.vue";
 import RecipeInputFields from "./RecipeInputFields.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 
@@ -41,6 +42,8 @@ const version = ref("");
 const item = ref<RecipeCandidate>();
 const reason = ref("");
 const presets = ref<Environment[]>([]);
+const localEnvironment = ref<Environment>();
+const fixedImage = /^(?:[a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}$/;
 const preset = ref("");
 const fallback = ref("");
 const recoverCold = ref(true);
@@ -79,6 +82,7 @@ async function analyze(quick = false) {
     error.value = "";
     item.value = undefined;
     fallback.value = "";
+    localEnvironment.value = undefined;
     try {
         const input = parseInputs(
             executable.value,
@@ -174,7 +178,15 @@ async function analyze(quick = false) {
             throw new Error(
                 "此套件已启用发布保护，请在编排中配置对应的审批策略。",
             );
-        if (quick) await initialize();
+        if (!options.value.length) {
+            localEnvironment.value = {
+                name: "项目构建环境",
+                executor: recipe.executor,
+                image: "",
+                dependency: null,
+            };
+            preset.value = localEnvironment.value.name;
+        } else if (quick) await initialize();
     } catch (e) {
         item.value = undefined;
         error.value = e instanceof Error ? e.message : "分析失败。";
@@ -184,8 +196,11 @@ async function analyze(quick = false) {
 }
 function draft(name: string, override?: string): PipelineDraft {
     const selected = item.value!;
-    const env = options.value.find((option) => option.name === name);
-    if (!env) throw new Error("请先在系统设置中配置匹配的固定镜像环境。");
+    const env =
+        options.value.find((option) => option.name === name) ??
+        localEnvironment.value;
+    if (!env || !fixedImage.test(env.image))
+        throw new Error("请填写固定镜像摘要或包含摘要的镜像地址。");
     const main: PipelineStage = {
         stepKey: "app",
         name: "构建应用",
@@ -300,7 +315,38 @@ onMounted(() => analyze(props.quick));
                     <p v-if="item.convert">
                         指定的只读文件和持久目录初始内容会随包分发。未指定的相对目录须为空，将转成命名卷。
                     </p>
-                    <label
+                    <template v-if="localEnvironment">
+                        <p>
+                            没有匹配的
+                            {{ item.executor }}
+                            环境。填写的镜像和额度仅保存在本项目配方中，不修改全局预设。
+                        </p>
+                        <label
+                            >项目构建镜像 · {{ item.executor }}
+                            <input
+                                v-model.trim="localEnvironment.image"
+                                required
+                                placeholder="镜像地址@sha256:… 或已导入的 sha256:…"
+                                :aria-invalid="
+                                    !!localEnvironment.image &&
+                                    !fixedImage.test(localEnvironment.image)
+                                "
+                                title="请填写镜像 SHA-256 摘要，共 64 位小写十六进制字符"
+                            />
+                        </label>
+                        <small
+                            v-if="
+                                localEnvironment.image &&
+                                !fixedImage.test(localEnvironment.image)
+                            "
+                            class="error"
+                        >
+                            请使用 sha256: 加 64
+                            位小写十六进制摘要，不能只填标签。
+                        </small>
+                        <StageLimitsEditor :value="localEnvironment" />
+                    </template>
+                    <label v-else
                         >主构建环境 · {{ item.executor }}
                         <select v-model="preset" required>
                             <option value="">选择固定镜像环境</option>
@@ -313,11 +359,6 @@ onMounted(() => analyze(props.quick));
                             </option>
                         </select>
                     </label>
-                    <p v-if="!options.length" class="error">
-                        请在系统设置中新增
-                        {{ item.executor }}
-                        环境并固定镜像摘要，自动接入仅使用无外部依赖绑定的环境。
-                    </p>
                     <label v-if="options.length > 1"
                         >备用构建环境
                         <select v-model="fallback">
@@ -357,7 +398,14 @@ onMounted(() => analyze(props.quick));
                     <p>
                         每小时整点按北京时间检查上游。新版本依次执行构建、组包、静态校验、自动审批和发布。发布保护仍生效。
                     </p>
-                    <button type="submit" :disabled="!preset">
+                    <button
+                        type="submit"
+                        :disabled="
+                            !preset ||
+                            (!!localEnvironment &&
+                                !fixedImage.test(localEnvironment.image))
+                        "
+                    >
                         {{
                             quick ? "启用并立即构建" : "批准配方并启用自动发布"
                         }}

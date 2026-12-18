@@ -236,6 +236,43 @@ class ContainerAutomationTest {
     }
 
     @Test
+    void parsesSimpleShellCommandsAndRefreshesGeneratedLaunchArguments() {
+        String source =
+            "FROM python:3.12\nWORKDIR /srv\nEXPOSE 8080\nCMD python3 -Bu main.py --port 8080";
+        Container before = inspect(source, false);
+        assertEquals("python", before.nativeLaunch().runtime());
+        assertEquals(List.of("PYTHONUNBUFFERED=1", "PYTHONDONTWRITEBYTECODE=1"),
+            before.nativeLaunch().environment());
+        String next = source
+            .replace("--port 8080", "--port=8080")
+            .replace("8080", "9191");
+        assertThrows(UpstreamException.class, () ->
+            WorkflowAdaptation.derive(base(before, false),
+                report(inspect(source + " --host 0.0.0.0", false), false)));
+        BuildPipelineDto derived = WorkflowAdaptation.derive(base(before, false),
+            report(inspect(next, false), false));
+        assertTrue(derived
+                .serviceScript()
+                .contains("'exec env PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 ./sspks-run --port=9191'"));
+        Container node = inspect("FROM node\nWORKDIR /app\nEXPOSE 8080\nENV NODE_ENV=production PORT=8080\nCMD node main.js",
+            false);
+        assertEquals(List.of("NODE_ENV=production", "PORT"),
+            node.nativeLaunch().environment());
+        assertEquals("java",
+            inspect("FROM java\nWORKDIR /app\nCMD java -jar app.jar", false)
+                .nativeLaunch()
+                .runtime());
+        for (String invalid : List.of("CMD node main.js && exit 1",
+            "CMD python3 $FILE",
+            "ENTRYPOINT exec ./server\nCMD [\"serve\"]",
+            "ENTRYPOINT [\"node\"]\nCMD main.js",
+            "ENV NODE_ENV=production SECRET=foo\nCMD node main.js")) {
+            assertNull(inspect("FROM base\nWORKDIR /app\n" + invalid,
+                    false).nativeLaunch());
+        }
+    }
+
+    @Test
     void composeKeepsDataSourceWhileRebindingTargets() {
         String yaml =
             "services:\n  web:\n    image: example/web:1.2.3\n    ports:\n      - \"8080:80\"\n    volumes:\n      - ./data:/old";
@@ -307,7 +344,17 @@ class ContainerAutomationTest {
             info,
             compose
                 ? "curl http://127.0.0.1:8080/"
-                : "env PORT=8080 ./sspks-run",
+                : "nohup /bin/sh -c 'exec env " +
+                      (item.nativeLaunch().environment().contains("PORT")
+                          ? "PORT=8080"
+                          : String.join(" ",
+                                item.nativeLaunch().environment())) +
+                      " ./sspks-run" +
+                      (item.nativeLaunch().arguments().isEmpty()
+                          ? ""
+                          : " " +
+                            String.join(" ", item.nativeLaunch().arguments())) +
+                      "' >> \"$SYNOPKG_PKGVAR/service.log\" 2>&1 </dev/null &",
             "admin",
             null,
             null,

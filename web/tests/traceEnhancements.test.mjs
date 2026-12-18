@@ -4,6 +4,7 @@ import { cacheReport, diagnoseLog } from "../src/utils/buildLog.ts";
 import {
     nodeDurations,
     runSummary,
+    summarizeGroups,
     compareSteps,
     changedLog,
 } from "../src/utils/traceMetrics.ts";
@@ -134,4 +135,27 @@ test("运行对比按节点 ID 匹配，不返回原脚本，日志片段有上�
     assert.equal(log.line, 2);
     assert.deepEqual(log.left, ["old"]);
     assert.equal(log.right.length, 12);
+});
+
+test("监控跨页加权，排除取消和活动运行，拒绝单列且缺少耗时不补零", () => {
+    const group = (day, result, amount, timed = 0, executionMs = 0, reason = null) =>
+        ({ day, result, amount, timed, executionMs, reason });
+    const summary = summarizeGroups([
+        group("2026-12-18", "CANCELLED", 3),
+        group("2026-12-17", "RUNNING", 1),
+        group("2026-12-17", "SUCCEEDED", 25, 20, 20000),
+        group("2026-12-17", "REJECTED", 1),
+        group("2026-12-18", "FAILED", 2, 2, 2000, "BUILD_APPLICATION"),
+        group("2026-12-18", "FAILED", 3, 1, 3300, "BUILD_SPK"),
+    ]);
+    assert.deepEqual([summary.success, summary.count, summary.rejected, summary.average],
+        [25, 31, 1, 1100]);
+    assert.deepEqual(summary.reasons, [["构建失败", 5]]);
+    assert.deepEqual(summary.days.map(day => day.count), [26, 5]);
+    assert.equal(summarizeGroups([]).average, undefined);
+});
+
+test("依赖校验和版本冲突分别定位", () => {
+    assert.equal(diagnoseLog(["npm error code EINTEGRITY"], 0, 1).category, "依赖校验失败");
+    assert.equal(diagnoseLog(["ERROR: ResolutionImpossible"], 0, 1).category, "依赖冲突");
 });

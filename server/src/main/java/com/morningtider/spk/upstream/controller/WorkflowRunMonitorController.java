@@ -3,7 +3,7 @@ package com.morningtider.spk.upstream.controller;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.common.vo.Result;
-import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.MonitoredRun;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.MonitorPage;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScheduleCheck;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper.MonitorFilter;
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
@@ -38,7 +38,7 @@ public class WorkflowRunMonitorController {
 
     /** 按状态、项目、入口类型及入队时间范围查询运行记录。 */
     @GetMapping
-    public Result<ListPage<MonitoredRun>> page(@RequestParam(defaultValue = "") String projectId,
+    public Result<MonitorPage> page(@RequestParam(defaultValue = "") String projectId,
         @RequestParam(defaultValue = "") String keyword,
         @RequestParam(defaultValue = "ATTENTION") String state,
         @RequestParam(defaultValue = "") String trigger,

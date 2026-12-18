@@ -11,12 +11,14 @@ import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.component.BuildTaskDeletion;
 import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
+import com.morningtider.spk.build.dto.BuildAttemptLogDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.dto.BuildLiveOutput;
+import com.morningtider.spk.build.dto.BuildLogMetrics;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildProgressDto;
@@ -936,6 +938,16 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             throw invalidTrace();
         }
         String output = logCodec.encode(buildLog, phases);
+        String preview =
+            output == null
+                ? ""
+                : logCodec
+                      .decode(new BuildAttemptLogDto(phases.getFirst().attemptId(),
+                              output,
+                              false))
+                      .output();
+        BuildLogMetrics metrics = BuildLogMetrics.summarize(preview,
+            file == null && !scriptSucceeded);
         String archive = logCodec.encodeArchive(archiveLog);
         if (archive != null && phases.isEmpty()) {
             throw new BuildException(BuildErrorCode.BUILD_PHASE_TRACE_INVALID);
@@ -1023,6 +1035,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                         archive);
                     buildTaskMapper.pruneLogs(id);
                 }
+                buildTaskMapper.saveLogMetrics(id, metrics);
                 if (actualImageId != null) {
                     buildTaskMapper.saveImageEvidence(id,
                         leaseId,

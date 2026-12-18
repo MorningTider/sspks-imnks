@@ -137,7 +137,17 @@ const diagnostics: [RegExp, string, string][] = [
         "检查 Worker 的域名解析、代理、出口规则和上游可用性。",
     ],
     [
-        /could not resolve dependencies|ERESOLVE|module not found|cannot find module|no matching distribution|unable to locate package|ModuleNotFoundError|missing dependency|依赖缺失/i,
+        /EINTEGRITY|checksum mismatch|hash mismatch|integrity check failed|校验和不匹配/i,
+        "依赖校验失败",
+        "比较锁文件摘要和镜像源原始文件，确认来源后再刷新缓存。保留完整性校验。",
+    ],
+    [
+        /ERESOLVE|ResolutionImpossible|incompatible dependencies|frozen-lockfile is out of date/i,
+        "依赖冲突",
+        "核对不兼容的依赖版本和锁文件，使用项目指定的包管理器重新解析。",
+    ],
+    [
+        /could not resolve dependencies|module not found|cannot find module|no matching distribution|unable to locate package|ModuleNotFoundError|missing dependency|依赖缺失/i,
         "依赖解析",
         "核对锁文件、依赖源、离线归档和运行时版本。",
     ],
