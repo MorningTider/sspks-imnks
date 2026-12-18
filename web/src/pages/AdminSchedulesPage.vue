@@ -3,10 +3,11 @@ import { ref } from "vue";
 import ExternalSourceSchedulePanel from "../components/ExternalSourceSchedulePanel.vue";
 import UpstreamSchedulePanel from "../components/UpstreamSchedulePanel.vue";
 
-defineProps<{ initialProjectId?: string }>();
+defineProps<{ initialProjectId?: string; tracking: boolean }>();
 const emit = defineEmits<{
     openSources: [];
-    openWorkflow: [projectId: string, entryId: string, history?: boolean];
+    openWorkflow: [projectId: string, entryId: string];
+    track: [projectId: string, runId: string];
 }>();
 const view = ref<"projects" | "sources">("projects");
 
@@ -18,8 +19,12 @@ function showSources() {
     view.value = "sources";
 }
 
-function openWorkflow(projectId: string, entryId: string, history?: boolean) {
-    emit("openWorkflow", projectId, entryId, history);
+function openWorkflow(projectId: string, entryId: string) {
+    emit("openWorkflow", projectId, entryId);
+}
+
+function track(projectId: string, runId: string) {
+    emit("track", projectId, runId);
 }
 
 function openSources() {
@@ -28,7 +33,11 @@ function openSources() {
 </script>
 
 <template>
-    <nav class="row-actions schedule-navigation" aria-label="调度任务类型">
+    <nav
+        v-show="!tracking"
+        class="row-actions schedule-navigation"
+        aria-label="调度任务类型"
+    >
         <button
             type="button"
             :class="{ secondary: view !== 'projects' }"
@@ -46,10 +55,12 @@ function openSources() {
             第三方套件源
         </button>
     </nav>
-    <div v-show="view === 'projects'">
+    <div v-show="view === 'projects' && !tracking">
         <UpstreamSchedulePanel
             :initial-project-id="initialProjectId"
+            :active="view === 'projects' && !tracking"
             @open-workflow="openWorkflow"
+            @track="track"
         />
     </div>
     <div v-show="view === 'sources'">

@@ -10207,6 +10207,14 @@ class DsmPublishingFlowTest {
                 .andExpect(jsonPath("$.data.items[0].runId").isEmpty())
                 .andExpect(jsonPath("$.data.items[0].retryable").value(true))
                 .andReturn();
+            long checkedAt = JsonPath.read(failed.getResponse().getContentAsString(),
+                "$.data.items[0].checkedAt");
+            mvc.perform(get("/api/admin/upstream/projects/schedules/page")
+                    .session(session)
+                    .param("projectId", id))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].entryId").value(""))
+                .andExpect(jsonPath("$.data.items[0].lastAt").value(checkedAt));
             mvc.perform(get(path + "/schedule-history")
                     .session(session)
                     .param("outcome", "SKIPPED")

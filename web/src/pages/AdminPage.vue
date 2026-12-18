@@ -71,7 +71,7 @@ const assignedSelection = ref(
         : null,
 );
 const initialEntryId = ref("");
-const initialHistory = ref(false);
+const scheduleTrace = ref(null);
 const loginNotice = ref("");
 const registrationAvailable = ref(false);
 const showRegistration = ref(false);
@@ -80,7 +80,9 @@ const section = ref(
 );
 const workflowEditor = ref(false);
 const workflowWorkspace = computed(
-    () => section.value === "workflow" && workflowEditor.value,
+    () =>
+        (section.value === "workflow" || !!scheduleTrace.value) &&
+        workflowEditor.value,
 );
 const menuGroups = [
     {
@@ -146,7 +148,7 @@ function showSection(id) {
     initialAttemptId.value = "";
     assignedSelection.value = null;
     initialEntryId.value = "";
-    initialHistory.value = false;
+    scheduleTrace.value = null;
     workflowEditor.value = false;
     section.value = id;
     error.value = "";
@@ -181,7 +183,7 @@ function resetSessionView(notice) {
     assignedSelection.value = null;
     workflowEditor.value = false;
     initialEntryId.value = "";
-    initialHistory.value = false;
+    scheduleTrace.value = null;
     error.value = "";
     loginNotice.value = notice;
 }
@@ -214,10 +216,19 @@ function openProjectSection(id, projectId) {
     initialProjectId.value = projectId;
 }
 
-function openScheduleTrigger(projectId, entryId, history = false) {
+function openScheduleTrigger(projectId, entryId) {
     openProjectSection("workflow", projectId);
     initialEntryId.value = entryId;
-    initialHistory.value = history;
+}
+
+function trackScheduledRun(projectId, runId) {
+    scheduleTrace.value = { projectId, runId };
+    window.scrollTo(0, 0);
+}
+
+function returnToScheduleHistory() {
+    scheduleTrace.value = null;
+    workflowEditor.value = false;
 }
 
 function openMonitoredRun(projectId, runId, nodeId = "", keyword = "") {
@@ -281,6 +292,7 @@ onMounted(() =>
                 compact:
                     user &&
                     (workflowWorkspace ||
+                        section === 'schedules' ||
                         section === 'workflow-logs' ||
                         section === 'build-history'),
                 expanded: menuVisible,
@@ -473,26 +485,36 @@ onMounted(() =>
                 @track="openMonitoredRun"
                 @open-build="openBuildTrace"
             />
-            <AdminWorkflowPage
-                v-else-if="section === 'workflow'"
-                :initial-project-id="initialProjectId"
-                :initial-entry-id="initialEntryId"
-                :initial-run-id="initialRunId"
-                :initial-node-id="initialNodeId"
-                :initial-keyword="initialKeyword"
-                :initial-history="initialHistory"
-                :actor="user.username"
-                @editor-state="workflowEditor = $event"
-                @open-project="openProjectSection('upstream', $event)"
-                @open-build="openBuildTrace"
-                @open-artifact="openBuildArtifact"
-            />
-            <AdminSchedulesPage
-                v-else-if="section === 'schedules'"
-                :initial-project-id="initialProjectId"
-                @open-sources="showSection('sources')"
-                @open-workflow="openScheduleTrigger"
-            />
+            <template
+                v-else-if="section === 'workflow' || section === 'schedules'"
+            >
+                <AdminSchedulesPage
+                    v-if="section === 'schedules'"
+                    :initial-project-id="initialProjectId"
+                    :tracking="!!scheduleTrace"
+                    @open-sources="showSection('sources')"
+                    @open-workflow="openScheduleTrigger"
+                    @track="trackScheduledRun"
+                />
+                <AdminWorkflowPage
+                    v-if="section === 'workflow' || scheduleTrace"
+                    :key="section"
+                    :initial-project-id="
+                        scheduleTrace?.projectId ?? initialProjectId
+                    "
+                    :initial-entry-id="initialEntryId"
+                    :initial-run-id="scheduleTrace?.runId ?? initialRunId"
+                    :initial-node-id="initialNodeId"
+                    :initial-keyword="initialKeyword"
+                    :from-schedule="!!scheduleTrace"
+                    :actor="user.username"
+                    @return-to-schedule="returnToScheduleHistory"
+                    @editor-state="workflowEditor = $event"
+                    @open-project="openProjectSection('upstream', $event)"
+                    @open-build="openBuildTrace"
+                    @open-artifact="openBuildArtifact"
+                />
+            </template>
             <BuildTaskPanel
                 v-else-if="section === 'build-history'"
                 mode="history"

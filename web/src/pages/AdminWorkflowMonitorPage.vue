@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { workflowRunLabels as states } from "../utils/workflowTrace";
 import WorkflowScheduleHistory from "../components/WorkflowScheduleHistory.vue";
 import WorkflowRunSource from "../components/WorkflowRunSource.vue";
 import WorkflowRunBadge from "../components/WorkflowRunBadge.vue";
@@ -40,15 +41,6 @@ const trigger = ref("");
 const from = ref("");
 const to = ref("");
 const filterError = ref("");
-const states = {
-    QUEUED: "排队中",
-    RUNNING: "运行中",
-    WAITING: "等待中",
-    FAILED: "失败",
-    CANCELLING: "取消中",
-    CANCELLED: "已取消",
-    SUCCEEDED: "完成",
-};
 const triggers = { CRON: "调度", MANUAL: "手动", WEBHOOK: "Webhook" };
 
 function dayStart(day: string) {
@@ -157,7 +149,7 @@ onUnmounted(() => clearInterval(timer));
             <p class="muted">
                 时间均为北京时间（UTC+8）。版本检查失败时还没有启动构建。已处理过的版本会关联原运行，跳过重复构建。
             </p>
-            <WorkflowScheduleHistory :labels="states" @monitor="trackCheck" />
+            <WorkflowScheduleHistory @track="trackCheck" />
         </template>
         <template v-else>
             <form class="admin-list-filters" @submit.prevent="query">

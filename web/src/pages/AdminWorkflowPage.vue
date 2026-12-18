@@ -19,7 +19,6 @@ import { calendarLabel, defaultCalendar } from "../utils/workflowCalendar";
 import WorkflowDecisionFields from "../components/WorkflowDecisionFields.vue";
 import WorkflowGraph from "../components/WorkflowGraph.vue";
 import WorkflowRunHistory from "../components/WorkflowRunHistory.vue";
-import WorkflowScheduleHistory from "../components/WorkflowScheduleHistory.vue";
 import WorkflowRunMonitor from "../components/WorkflowRunMonitor.vue";
 import WorkflowBuildMonitor from "../components/WorkflowBuildMonitor.vue";
 import TraceCode from "../components/TraceCode.vue";
@@ -108,7 +107,7 @@ const props = defineProps<{
     initialProjectId?: string;
     initialEntryId?: string;
     initialRunId?: string;
-    initialHistory?: boolean;
+    fromSchedule?: boolean;
     initialNodeId?: string;
     initialKeyword?: string;
     actor?: string;
@@ -118,6 +117,7 @@ const emit = defineEmits<{
     openArtifact: [artifactId: string];
     openBuild: [task: BuildTask];
     editorState: [active: boolean];
+    returnToSchedule: [];
 }>();
 
 const nodeTypes: Record<
@@ -568,7 +568,6 @@ const applicationFile = ref<File>();
 const applicationVersion = ref("");
 const applicationSha256 = ref("");
 const historyProject = ref<BuildProject>();
-const scheduleHistory = ref(false);
 const runId = ref("");
 const selectedRun = computed(() =>
     childRun.value?.id === runId.value ? childRun.value : undefined,
@@ -2115,20 +2114,15 @@ function openProject(id: string) {
 
 function openListHistory(project: BuildProject) {
     historyProject.value = project;
-    scheduleHistory.value = false;
     listHistoryOpen.value = true;
 }
 
 async function trackListRun(run: WorkflowRunSummary) {
-    await trackHistoryRun(run.id);
-}
-
-async function trackHistoryRun(run: string) {
     const project = historyProject.value;
     if (!project) return;
     listHistoryOpen.value = false;
     if (projectId.value !== project.id) await openProject(project.id);
-    if (configuration.value) await openRelatedRun(run);
+    if (configuration.value) await openRelatedRun(run.id);
 }
 
 async function removeConfiguration(project: BuildProject) {
@@ -2162,6 +2156,10 @@ async function removeWorkspace(project: BuildProject) {
 }
 
 function backToProjects() {
+    if (props.fromSchedule) {
+        emit("returnToSchedule");
+        return;
+    }
     selectLink(null);
     recipeOpen.value = false;
     packageInspector.value = false;
@@ -2496,11 +2494,6 @@ onMounted(async () => {
         return;
     }
     await openProject(props.initialProjectId);
-    if (props.initialHistory && configuration.value && selectedProject.value) {
-        historyProject.value = selectedProject.value;
-        scheduleHistory.value = true;
-        listHistoryOpen.value = true;
-    }
     if (props.initialRunId && configuration.value) {
         await openRelatedRun(props.initialRunId);
         if (
@@ -2618,15 +2611,8 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
         :title="(historyProject?.name ?? '') + ' · 执行记录'"
         wide
     >
-        <WorkflowScheduleHistory
-            v-if="listHistoryOpen && historyProject && scheduleHistory"
-            :project-id="historyProject.id"
-            :entry="initialEntryId"
-            :labels="labels"
-            @track="trackHistoryRun"
-        />
         <WorkflowRunHistory
-            v-else-if="listHistoryOpen && historyProject"
+            v-if="listHistoryOpen && historyProject"
             :project-id="historyProject.id"
             :labels="labels"
             @track="trackListRun"
@@ -2790,7 +2776,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     :disabled="busy"
                     @click="backToProjects"
                 >
-                    返回项目列表
+                    {{ fromSchedule ? "返回执行记录" : "返回项目列表" }}
                 </button>
                 <h2>{{ selectedProject?.name }}</h2>
             </div>
@@ -2815,7 +2801,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     class="secondary"
                     @click="backToEditor"
                 >
-                    返回编辑
+                    {{ fromSchedule ? "编辑流水线" : "返回编辑" }}
                 </button>
                 <template v-else>
                     <details

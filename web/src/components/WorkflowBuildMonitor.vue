@@ -268,13 +268,15 @@ function resume() {
     void nextTick(() => code.value?.moveTo("bottom"));
 }
 
+function returnToLine() {
+    if (currentLine.value != null) code.value?.moveTo(currentLine.value);
+}
+
 function focusLine(index: number) {
     pause();
     focusedIndex.value = index;
     logPage.value = Math.floor(index / linesPerPage);
-    void nextTick(() => {
-        if (currentLine.value != null) code.value?.moveTo(currentLine.value);
-    });
+    void nextTick(returnToLine);
 }
 function jump(indexes: number[], direction: -1 | 1) {
     const current = focusedIndex.value;
@@ -841,9 +843,15 @@ onUnmounted(() => {
                                 <span v-if="text"
                                     >{{ logLines.length }} 行</span
                                 >
-                                <span v-if="currentLine"
-                                    >第 {{ currentLine }} 行</span
+                                <button
+                                    v-if="currentLine"
+                                    type="button"
+                                    class="secondary line-anchor"
+                                    :title="'返回第 ' + currentLine + ' 行'"
+                                    @click="returnToLine"
                                 >
+                                    已定位第 {{ currentLine }} 行
+                                </button>
                             </div>
                             <div class="console-actions">
                                 <button
@@ -1215,48 +1223,58 @@ onUnmounted(() => {
     border-color: #12867b;
 }
 .markers {
-    padding: 6px 10px;
-    gap: 6px 18px;
-    background: #1c3546;
-    color: #ffdf89;
+    padding: 8px 10px;
+    column-gap: 18px;
+    background: #fff;
+    color: #185b59;
     font-size: 0.8rem;
-    border-bottom: 1px solid #405667;
+    border-bottom: 1px solid var(--admin-border, #dce7e8);
 }
-.markers button {
+.markers .errors {
+    color: #a42132;
+    --line: #ecc3ca;
+    --tint: #fff1f2;
+}
+.markers .warnings {
+    color: #804300;
+    --line: #e8ce96;
+    --tint: #fff7e4;
+}
+.log-console .markers button {
     color: inherit;
-    padding: 3px 7px;
-    min-height: 24px;
-    background: #ffffff0d;
-    border: 1px solid #ffffff50;
+    padding: 3px 8px;
+    min-height: 26px;
+    background: var(--tint, #eff8f7);
+    border: 1px solid var(--line, #bedad7);
     font-size: 0.8rem;
     border-radius: 5px;
 }
-.markers .errors {
-    color: #ffb7bb;
-}
-.markers button:hover {
-    background: #ffffff26;
+.log-console .markers button:hover {
+    background: #fff;
+    border-color: currentColor;
 }
 .error-nav {
     display: flex;
     flex-wrap: wrap;
     gap: 6px 10px;
     align-items: center;
-    background: #482e38;
-    color: #ffd6d7;
-    padding: 6px 10px;
+    background: #fff1f2;
+    color: #962234;
+    border-bottom: 1px solid #efd1d6;
+    padding: 7px 10px;
     font-size: 0.82rem;
 }
-.error-nav button {
+.log-console .error-nav button {
     min-height: 26px;
     padding: 2px 6px;
-    color: #fff;
-    background: transparent;
-    border: 1px solid #bd858d;
+    color: inherit;
+    background: #fff;
+    border: 1px solid #e1aeb7;
     font: inherit;
     border-radius: 4px;
 }
-.error-nav button.problem-line {
+.log-console .error-nav button.problem-line {
+    background: transparent;
     flex: 1 1 14rem;
     min-width: 0;
     display: block;
@@ -1267,8 +1285,8 @@ onUnmounted(() => {
     border: none;
     font-family: ui-monospace, monospace;
 }
-.error-nav button:hover {
-    background: #ffffff1f;
+.log-console .error-nav button:hover {
+    background: #ffe0e3;
 }
 .error-nav strong {
     overflow-wrap: anywhere;
@@ -1367,32 +1385,35 @@ onUnmounted(() => {
 .log-console {
     min-width: 0;
     overflow: hidden;
-    border: 1px solid #385266;
+    border: 1px solid #cddfe1;
     border-radius: 8px;
-    background: #16303e;
-    color: #edf5fa;
+    background: white;
+    color: var(--admin-ink, #17323b);
 }
 .console-bar {
-    background: #233e4c;
+    background: #f2f7f7;
     padding: 6px 9px;
-    border-bottom: 1px solid #3f5968;
+    border-bottom: 1px solid var(--admin-border, #dce7e8);
     font-size: 0.79rem;
 }
 .console-status span {
-    color: #bed3dc;
+    color: #526675;
     font-variant-numeric: tabular-nums;
 }
+.console-status button.line-anchor,
 .console-actions :is(button, a) {
     min-height: 0;
     background: transparent;
     border: 0;
     padding: 3px 0;
-    color: #b2e9e4;
+    color: #086761;
     font: inherit;
     font-weight: 600;
 }
+.console-status button.line-anchor:is(:hover, :focus-visible),
 .console-actions :is(button, a):is(:hover, :focus-visible) {
-    color: #fff;
+    background: transparent;
+    color: #064b47;
     text-decoration: underline;
 }
 .console-actions button:disabled {
@@ -1406,7 +1427,7 @@ onUnmounted(() => {
 .log-empty {
     min-height: 4rem;
     padding: 10px;
-    color: #bed3dc;
+    color: #526675;
     font-size: 0.84rem;
 }
 .log-pagination {

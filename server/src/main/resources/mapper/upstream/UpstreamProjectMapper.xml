@@ -57,7 +57,8 @@
                          CASE WHEN calendar.project_id IS NOT NULL THEN calendar.next_check_at
                               WHEN i.interval_minutes &gt; 0 THEN i.next_check_at ELSE #{platformNext} END
                      WHEN w.project_id IS NULL AND p.source != 'WORKSPACE' THEN #{platformNext} END,
-                NULL
+                (SELECT MAX(c.checked_at) FROM upstream_workflow_schedule_checks c
+                 WHERE c.project_id = p.id AND c.entry_id = '')
             FROM upstream_projects p
             LEFT JOIN upstream_workflows w ON w.project_id = p.id
             LEFT JOIN upstream_workflow_schedules calendar ON calendar.project_id = p.id

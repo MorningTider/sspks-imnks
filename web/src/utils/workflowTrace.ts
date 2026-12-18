@@ -4,6 +4,16 @@ import type {
     WorkflowStep,
 } from "../api/upstreamWorkflow";
 
+export const workflowRunLabels: Record<WorkflowRun["state"], string> = {
+    QUEUED: "排队中",
+    RUNNING: "运行中",
+    WAITING: "等待中",
+    FAILED: "失败",
+    CANCELLING: "取消中",
+    CANCELLED: "已取消",
+    SUCCEEDED: "完成",
+};
+
 export function rejectedNode(run: WorkflowRun, node: WorkflowNodeRun) {
     return (
         node.state === "SUCCEEDED" &&

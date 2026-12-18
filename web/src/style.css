@@ -153,6 +153,63 @@ a {
 .config-table td {
     overflow-wrap: anywhere;
 }
+/* 窄面板按行排布调度信息，保留表头供辅助技术读取。 */
+.schedule-table {
+    container-type: inline-size;
+}
+.schedule-table th[scope="row"] {
+    overflow-wrap: anywhere;
+}
+@container (max-width: 48rem) {
+    .schedule-table table,
+    .schedule-table tbody,
+    .schedule-table tr,
+    .schedule-table td,
+    .schedule-table th[scope="row"] {
+        display: block;
+        box-sizing: border-box;
+        width: 100%;
+    }
+    .schedule-table thead {
+        position: absolute;
+        height: 1px;
+        width: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+    .schedule-table tr {
+        margin-bottom: 12px;
+        border: 1px solid var(--admin-border);
+        border-radius: 8px;
+        overflow: hidden;
+    }
+    .schedule-table th[scope="row"] {
+        padding: 10px 12px;
+    }
+    .schedule-table td {
+        min-width: 0;
+        max-width: none;
+        border: 0;
+        padding: 8px 12px;
+        white-space: normal;
+    }
+    .schedule-table td[data-label] {
+        position: relative;
+        padding-left: 5.25rem;
+    }
+    .schedule-table td[data-label]::before {
+        content: attr(data-label);
+        color: #526a75;
+        position: absolute;
+        left: 12px;
+    }
+    .schedule-table td:has(.empty-action) {
+        display: none;
+    }
+    .schedule-table .config-row-actions {
+        min-width: 0;
+    }
+}
 .config-row-actions,
 .table-actions {
     display: flex;

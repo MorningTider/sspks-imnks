@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { nextTick, onMounted, ref } from "vue";
+import WorkflowScheduleHistory from "./WorkflowScheduleHistory.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import AdminPagination from "./AdminPagination.vue";
 import { requestPage, useAdminPage } from "../utils/adminPage";
 import { calendarLabel } from "../utils/workflowCalendar";
 import type { WorkflowCalendar } from "../api/upstreamWorkflow";
 
-const props = defineProps<{ initialProjectId?: string }>();
+const props = defineProps<{ initialProjectId?: string; active: boolean }>();
 const emit = defineEmits<{
-    openWorkflow: [projectId: string, entryId: string, history?: boolean];
+    openWorkflow: [projectId: string, entryId: string];
+    track: [projectId: string, runId: string];
 }>();
 
 type Row = {
@@ -23,6 +25,35 @@ type Row = {
     nextAt?: number | null;
     lastAt?: number | null;
 };
+const history = ref<Row>();
+const back = ref<HTMLButtonElement>();
+let origin: HTMLButtonElement | undefined;
+let listOffset = 0;
+
+async function showHistory(row: Row, event: Event) {
+    origin = event.currentTarget as HTMLButtonElement;
+    listOffset = window.scrollY;
+    history.value = row;
+    await nextTick();
+    window.scrollTo(0, 0);
+    back.value?.focus({ preventScroll: true });
+}
+
+async function closeHistory() {
+    history.value = undefined;
+    await nextTick();
+    window.scrollTo(0, listOffset);
+    origin?.focus({ preventScroll: true });
+}
+
+function configure(row: Row) {
+    emit("openWorkflow", row.projectId, row.entryId);
+}
+
+function track(projectId: string, runId: string) {
+    emit("track", projectId, runId);
+}
+
 const keyword = ref("");
 const status = ref("");
 const projectScope = ref(props.initialProjectId ?? "");
@@ -80,7 +111,29 @@ onMounted(() => load(1));
 </script>
 
 <template>
-    <section class="card" aria-label="流水线调度">
+    <section v-if="history" class="card" aria-label="调度执行记录">
+        <div class="section-head config-list-header history-header">
+            <div>
+                <h2>{{ history.projectName }} · 执行记录</h2>
+                <p>{{ history.name || "默认触发" }} · 北京时间（UTC+8）</p>
+            </div>
+            <button
+                type="button"
+                class="secondary"
+                ref="back"
+                @click="closeHistory"
+            >
+                返回调度任务
+            </button>
+        </div>
+        <WorkflowScheduleHistory
+            :project-id="history.projectId"
+            :entry="history.entryId"
+            :active="active"
+            @track="track"
+        />
+    </section>
+    <section v-show="!history" class="card" aria-label="流水线调度">
         <div class="section-head config-list-header">
             <h2>流水线调度</h2>
             <button
@@ -132,7 +185,7 @@ onMounted(() => load(1));
         <p v-if="loading" role="status">正在读取调度任务…</p>
         <p v-else-if="error" role="alert">{{ error }}</p>
         <p v-else-if="!total" class="empty">没有符合条件的流水线调度。</p>
-        <div v-else class="config-table">
+        <div v-else class="config-table schedule-table">
             <table>
                 <thead>
                     <tr>
@@ -159,7 +212,7 @@ onMounted(() => load(1));
                                 row.name
                             }}</small>
                         </th>
-                        <td>
+                        <td data-label="调度规则">
                             {{ row.rule
                             }}<small
                                 v-if="row.zone && row.rule !== '—'"
@@ -167,41 +220,30 @@ onMounted(() => load(1));
                                 >{{ row.zone }}</small
                             >
                         </td>
-                        <td>{{ row.status }}</td>
-                        <td>
+                        <td data-label="状态">{{ row.status }}</td>
+                        <td data-label="上次检查">
                             <PlatformDateTime :value="row.lastAt" />
                         </td>
-                        <td>
+                        <td data-label="下次触发">
                             <PlatformDateTime :value="row.nextAt" />
                         </td>
                         <td>
-                            <button
-                                type="button"
-                                class="secondary"
-                                @click="
-                                    emit(
-                                        'openWorkflow',
-                                        row.projectId,
-                                        row.entryId,
-                                    )
-                                "
-                            >
-                                配置触发节点
-                            </button>
-                            <button
-                                type="button"
-                                class="secondary"
-                                @click="
-                                    emit(
-                                        'openWorkflow',
-                                        row.projectId,
-                                        row.entryId,
-                                        true,
-                                    )
-                                "
-                            >
-                                执行记录
-                            </button>
+                            <div class="config-row-actions">
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    @click="showHistory(row, $event)"
+                                >
+                                    执行记录
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    @click="configure(row)"
+                                >
+                                    配置触发节点
+                                </button>
+                            </div>
                         </td>
                     </tr>
                 </tbody>
@@ -220,6 +262,20 @@ onMounted(() => load(1));
 </template>
 
 <style scoped>
+.history-header {
+    flex-wrap: wrap;
+    margin-bottom: 18px;
+}
+.history-header h2 {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+.history-header p {
+    margin: 6px 0 0;
+    font-size: 0.86rem;
+    color: #526a75;
+}
+
 .schedule-details {
     display: block;
     color: #526a75;

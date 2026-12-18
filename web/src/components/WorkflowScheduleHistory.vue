@@ -1,24 +1,27 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { workflowRunLabels } from "../utils/workflowTrace";
+import WorkflowRunBadge from "./WorkflowRunBadge.vue";
 import AdminPagination from "./AdminPagination.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import {
     listMonitoredChecks,
     listWorkflowScheduleChecks,
     retryWorkflowScheduleCheck,
-    type WorkflowRun,
     type WorkflowScheduleCheck,
 } from "../api/upstreamWorkflow";
 import { useAdminPage } from "../utils/adminPage";
 
-const props = defineProps<{
-    projectId?: string;
-    entry?: string;
-    labels: Record<WorkflowRun["state"], string>;
-}>();
+const props = withDefaults(
+    defineProps<{
+        projectId?: string;
+        entry?: string;
+        active?: boolean;
+    }>(),
+    { active: true },
+);
 const emit = defineEmits<{
-    track: [runId: string];
-    monitor: [projectId: string, runId: string];
+    track: [projectId: string, runId: string];
 }>();
 const keyword = ref("");
 const outcome = ref("");
@@ -26,7 +29,7 @@ const outcomes: Record<WorkflowScheduleCheck["outcome"], string> = {
     CHECKING: "检查中",
     STARTED: "已入队",
     SKIPPED: "跳过",
-    FAILED: "检查或入队失败（无后续补查）",
+    FAILED: "检查或入队失败",
     LEGACY: "历史运行",
 };
 const retryLabels = {
@@ -57,6 +60,7 @@ let mounted = false;
 
 async function poll() {
     if (
+        props.active &&
         document.visibilityState === "visible" &&
         !busy.value &&
         !retrying.value
@@ -80,11 +84,27 @@ onUnmounted(() => {
     clearTimeout(timer);
 });
 
-function viewRun(item: WorkflowScheduleCheck) {
+let origin: HTMLButtonElement | undefined;
+let historyOffset = 0;
+
+function viewRun(item: WorkflowScheduleCheck, event: Event) {
     if (!item.runId) return;
-    if (props.projectId) emit("track", item.runId);
-    else emit("monitor", item.projectId, item.runId);
+    origin = event.currentTarget as HTMLButtonElement;
+    historyOffset = window.scrollY;
+    emit("track", item.projectId, item.runId);
 }
+
+watch(
+    () => props.active,
+    async (active) => {
+        if (!active || !origin) return;
+        await nextTick();
+        window.scrollTo(0, historyOffset);
+        origin.focus({ preventScroll: true });
+        origin = undefined;
+        void load();
+    },
+);
 
 async function retry(item: WorkflowScheduleCheck) {
     if (retrying.value) return;
@@ -106,7 +126,7 @@ async function retry(item: WorkflowScheduleCheck) {
 
 <template>
     <form class="admin-list-filters" @submit.prevent="search">
-        <label
+        <label class="list-keyword"
             >搜索调度记录
             <input
                 v-model.trim="keyword"
@@ -115,7 +135,7 @@ async function retry(item: WorkflowScheduleCheck) {
             />
         </label>
         <label
-            >触发结果
+            >检查结果
             <select v-model="outcome">
                 <option value="">全部结果</option>
                 <option value="RETRYING">待自动补查</option>
@@ -129,14 +149,22 @@ async function retry(item: WorkflowScheduleCheck) {
                 </option>
             </select>
         </label>
-        <button type="submit" class="secondary" :disabled="busy">查询</button>
+        <button type="submit" :disabled="busy || !!retrying">查询</button>
+        <button
+            type="button"
+            class="secondary"
+            :disabled="busy || !!retrying"
+            @click="load()"
+        >
+            刷新
+        </button>
     </form>
     <p v-if="retryError" role="alert" class="error">{{ retryError }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-else-if="busy && !data" role="status">正在读取调度记录…</p>
     <p v-else-if="!data?.items.length">暂无匹配的调度记录。</p>
-    <div v-else class="config-table">
+    <div v-else class="config-table schedule-table">
         <table>
             <thead>
                 <tr>
@@ -145,8 +173,8 @@ async function retry(item: WorkflowScheduleCheck) {
                     </th>
                     <th scope="col">计划时间</th>
                     <th scope="col">检查时间</th>
-                    <th scope="col">触发结果</th>
-                    <th scope="col">流程状态</th>
+                    <th scope="col">检查结果</th>
+                    <th scope="col">关联运行</th>
                     <th scope="col">操作</th>
                 </tr>
             </thead>
@@ -157,42 +185,62 @@ async function retry(item: WorkflowScheduleCheck) {
                         {{ item.entryName || "默认触发"
                         }}<small v-if="item.ref">{{ item.ref }}</small>
                     </th>
-                    <td class="schedule-date">
+                    <td class="schedule-date" data-label="计划时间">
                         <PlatformDateTime :value="item.scheduledAt" />
                     </td>
-                    <td class="schedule-date">
+                    <td class="schedule-date" data-label="检查时间">
                         <PlatformDateTime :value="item.checkedAt" />
                     </td>
-                    <td
-                        :class="{
-                            error:
-                                item.outcome === 'FAILED' &&
-                                !item.retryAt &&
-                                !item.retryOutcome,
-                        }"
-                    >
-                        <strong v-if="item.retryAt"
+                    <td class="check-result" data-label="检查结果">
+                        <strong v-if="item.retryAt" class="pending"
                             >等待第 {{ item.retryAttempt }} 次补查 ·
                             <PlatformDateTime :value="item.retryAt"
                         /></strong>
-                        <strong v-else-if="item.retryOutcome">{{
-                            retryLabels[item.retryOutcome]
+                        <strong
+                            v-else-if="item.retryOutcome"
+                            :data-result="item.retryOutcome"
+                            >{{ retryLabels[item.retryOutcome] }}</strong
+                        >
+                        <strong v-else :data-result="item.outcome">{{
+                            outcomes[item.outcome]
                         }}</strong>
-                        <template v-else>{{ outcomes[item.outcome] }}</template>
                         <small v-if="item.detail"
                             >{{ item.retryOutcome ? "原记录 · " : ""
                             }}{{ item.detail }}</small
                         >
                     </td>
-                    <td>{{ item.runState ? labels[item.runState] : "—" }}</td>
+                    <td data-label="关联运行">
+                        <template v-if="item.runId && item.runState">
+                            <WorkflowRunBadge
+                                :run="{ state: item.runState }"
+                                :label="workflowRunLabels[item.runState]"
+                            />
+                            <small :title="item.runId"
+                                >{{
+                                    item.outcome === "SKIPPED" ? "沿用 " : ""
+                                }}#{{ item.runId.slice(0, 8) }}</small
+                            >
+                        </template>
+                        <span v-else class="muted">{{
+                            item.runId
+                                ? "记录不可用"
+                                : item.outcome === "SKIPPED"
+                                  ? "未新建运行"
+                                  : "—"
+                        }}</span>
+                    </td>
                     <td>
                         <button
-                            v-if="item.runId"
+                            v-if="item.runId && item.runState"
                             type="button"
                             class="secondary"
-                            @click="viewRun(item)"
+                            @click="viewRun(item, $event)"
                         >
-                            流程跟踪
+                            {{
+                                item.outcome === "SKIPPED"
+                                    ? "查看原运行"
+                                    : "流程跟踪"
+                            }}
                         </button>
                         <button
                             v-else-if="item.retryable && !item.retryAt"
@@ -203,7 +251,7 @@ async function retry(item: WorkflowScheduleCheck) {
                         >
                             {{ retrying === item.id ? "补查中…" : "重新检查" }}
                         </button>
-                        <span v-else>—</span>
+                        <span v-else class="empty-action">—</span>
                     </td>
                 </tr>
             </tbody>
@@ -221,6 +269,25 @@ async function retry(item: WorkflowScheduleCheck) {
 </template>
 
 <style scoped>
+.check-result {
+    min-width: 12rem;
+    max-width: 25rem;
+}
+[data-result="FAILED"] {
+    color: #a42132;
+}
+[data-result="STARTED"] {
+    color: #096846;
+}
+.pending,
+[data-result="RETRYING"] {
+    color: #8b4b06;
+}
+[data-result="SKIPPED"],
+.muted {
+    color: #526675;
+}
+
 .schedule-date {
     white-space: nowrap;
 }
