@@ -9,6 +9,7 @@ import { formatDateTime } from "../utils/dateTime";
 import PlatformDateTime from "../components/PlatformDateTime.vue";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import WorkflowPackageVersionFields from "../components/WorkflowPackageVersionFields.vue";
+import WorkflowChangelogFields from "../components/WorkflowChangelogFields.vue";
 import WorkflowChildRuns from "../components/WorkflowChildRuns.vue";
 import WorkflowHttpFields from "../components/WorkflowHttpFields.vue";
 import WorkflowCallFields from "../components/WorkflowCallFields.vue";
@@ -66,12 +67,14 @@ import {
 } from "../api/buildTasks";
 import {
     createIndependentWorkflow,
+    defaultChangelogMode,
     deleteWorkflowConfiguration,
     cancelWorkflowRun,
     deleteWorkflowRun,
     deleteWorkflowNodeTemplate,
     listWorkflowNodeTemplates,
     readWorkflow,
+    readWorkflowTemplate,
     readWorkflowRun,
     decideWorkflowNode,
     workflowOutputs,
@@ -633,6 +636,20 @@ const taggedSource = computed(() =>
 const dirty = computed(
     () => JSON.stringify(configuration.value) !== stored.value,
 );
+const completionLabel = computed(() => {
+    if (
+        !configuration.value?.monitorOnly ||
+        !configuration.value.revision ||
+        !selectedProject.value ||
+        independent.value ||
+        selectedRun.value ||
+        recipeOpen.value
+    )
+        return "";
+    return selectedProject.value.releaseAssetSuffix
+        ? "补全成品 SPK 流程"
+        : "补全源码构建流程";
+});
 const visibleSteps = computed(
     () => selectedRun.value?.steps ?? configuration.value?.steps ?? [],
 );
@@ -1206,6 +1223,10 @@ function newNode(kind: WorkflowKind, after: WorkflowStep[]): WorkflowStep {
         versionFromTag: ["BUILD_SPK", "PACKAGE_SPK"].includes(kind)
             ? taggedSource.value
             : null,
+        settings:
+            kind === "PACKAGE_SPK"
+                ? { changelogMode: defaultChangelogMode }
+                : undefined,
         script:
             kind === "SCRIPT"
                 ? { image: "", workDirectory: ".", command: "" }
@@ -1908,6 +1929,38 @@ async function changeNodeLibrary(remove: boolean) {
     } finally {
         libraryBusy.value = false;
     }
+}
+
+function completeWorkflow() {
+    const current = configuration.value;
+    if (!completionLabel.value || !current?.revision || dirty.value) return;
+    const id = projectId.value;
+    const revision = current.revision;
+    return operation(async () => {
+        const draft = await readWorkflowTemplate(id);
+        if (projectId.value !== id || configuration.value !== current) return;
+        if (dirty.value)
+            throw new Error("加载期间有未保存的更改，已保留当前画布。");
+        if (!draft || draft.monitorOnly || draft.steps.length < 2)
+            throw new Error("未取得完整流程草稿，请重新打开项目。");
+        if (draft.revision !== revision)
+            throw new Error("流水线修订已变化，请重新打开项目后再补全。");
+
+        // 保留已保存的单节点快照，手动保存前仍按原流程调度。
+        draft.tagOnly ??= false;
+        configuration.value = draft;
+        const build = draft.steps.find(
+            (step) => step.kind === "BUILD_APPLICATION",
+        );
+        triggerSelected.value = false;
+        propertyTab.value = "details";
+        selectNode(build?.id ?? draft.steps[0].id);
+        notice.value =
+            "已加载草稿，保留原定时设置和版本筛选。" +
+            (build
+                ? "请配置构建和组包配方，检查人工审批后手动保存。"
+                : "请核对附件规则、套件校验和人工审批后手动保存。");
+    });
 }
 
 function applyTemplate() {
@@ -2913,6 +2966,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                             </button>
                         </div>
                     </details>
+                    <span v-if="dirty" class="muted">有未保存的更改</span>
                     <button
                         type="button"
                         class="secondary"
@@ -2931,6 +2985,19 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                 </template>
             </div>
         </header>
+        <div v-if="completionLabel" class="workflow-actions completion">
+            <button
+                type="button"
+                :disabled="busy || dirty"
+                @click="completeWorkflow"
+            >
+                {{ completionLabel }}
+            </button>
+            <span v-if="dirty">请先保存当前更改再补全流程。</span>
+            <span v-else
+                >当前流程只检查版本。补全将保留定时设置和版本筛选，只加载草稿，不保存或运行。</span
+            >
+        </div>
         <p v-if="notice" role="status">{{ notice }}</p>
         <p v-if="busy && !configuration" role="status">正在读取流程…</p>
         <WorkflowRunMonitor
@@ -3746,7 +3813,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                                     }}</span
                                 >
                                 <small
-                                    >手动和定时运行都会复用保存的配置。修改打包规则时才需要审批新修订并保存流水线。</small
+                                    >修改打包内容后，请审批新修订并保存流水线。仅切换更新日志生成方式时，保存流水线即可。手动和定时运行共用此配置。</small
                                 >
                             </div>
                             <details
@@ -3788,6 +3855,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                                 :step="selectedStep"
                                 :source="selectedProject?.source"
                             />
+                            <WorkflowChangelogFields :step="selectedStep" />
                             <p
                                 v-if="
                                     activePackageProfile?.template === 'compose'
@@ -3801,6 +3869,9 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                                 :key="selectedStep.id"
                                 :project-id="projectId"
                                 :revision="activePackageProfile"
+                                :changelog-mode="
+                                    selectedStep.settings?.changelogMode
+                                "
                                 :version-from-tag="
                                     Boolean(
                                         taggedSource &&
@@ -4403,6 +4474,11 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
     justify-content: space-between;
     margin: 0 0 20px;
 }
+.completion {
+    margin-bottom: 16px;
+    color: #526675;
+    font-size: 14px;
+}
 .workflow-title {
     display: grid;
     gap: 6px;
@@ -4682,16 +4758,28 @@ details.node-run-information > summary {
     color: #8d3636;
 }
 .package-profile-status {
-    display: grid;
-    gap: 4px;
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 5px 12px;
     padding: 10px 12px;
     border: 1px solid #d4e5e5;
     border-radius: 8px;
     background: #f5faf9;
+    font-size: 14px;
+    color: #155f5d;
 }
 .package-profile-status span,
 .package-profile-status small {
+    font-size: 13px;
+    line-height: 1.5;
     color: #526675;
+}
+.package-profile-status span {
+    margin-left: auto;
+}
+.package-profile-status small {
+    flex-basis: 100%;
 }
 .workflow-history {
     margin: 18px 0 0;

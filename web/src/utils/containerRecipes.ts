@@ -401,6 +401,13 @@ export function containerCandidates(
     return result.sort((a, b) => Number(a.compose) - Number(b.compose));
 }
 
+// 保留上游的应用版本，将标签中的修订号转成 INFO 使用的数字后缀。
+export function revisionTagVersion(tag: string) {
+    const match = tag.match(/(\d+(?:\.\d+)+)-r(\d{1,9})$/);
+    if (!match || Number(match[2]) === 0) return "";
+    return match[1] + "-" + Number(match[2]);
+}
+
 export function suggestInfo(
     info: string,
     repository: string,
@@ -423,7 +430,9 @@ export function suggestInfo(
         fields.arch = "x86_64";
         if (/^\d+\.\d+(?:\.\d+)?-\d+$/.test(firmware))
             fields.os_min_ver = firmware;
-        const release = version.replace(/^(?:v|release-)/, "");
+        const release =
+            revisionTagVersion(version) ||
+            version.replace(/^(?:v|release-)/, "");
         if (/^\d+(?:[._-]\d+)+$/.test(release)) fields.version = release;
     }
     if (compose) {

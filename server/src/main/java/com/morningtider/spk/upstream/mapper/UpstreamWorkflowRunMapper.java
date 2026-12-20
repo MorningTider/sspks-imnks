@@ -16,18 +16,40 @@ import org.apache.ibatis.annotations.Param;
 public interface UpstreamWorkflowRunMapper
     extends BaseMapper<UpstreamWorkflowRunDo>
 {
-    /** 同一项目、流程修订及提交复用已分配的版本。 */
-    Long branchRevision(@Param("run") UpstreamWorkflowRunDo run,
-        @Param("commit") String commit,
-        @Param("packageId") String packageId,
-        @Param("base") String base);
+    /**
+     * 查询同一项目、流程修订、提交和上游修订对应的套件修订号。
+     *
+     * @param run 当前流程运行
+     * @param commit 固定的源码提交
+     * @param packageId 套件标识
+     * @param base 基础版本
+     * @param tagRevision 上游标签的修订号，分支和普通标签取零
+     * @return 已预约的套件修订号
+     */
+    // prettier-ignore
+    Long reservedRevision(@Param("run") UpstreamWorkflowRunDo run
+            , @Param("commit") String commit
+            , @Param("packageId") String packageId
+            , @Param("base") String base
+            , @Param("tagRevision") long tagRevision);
 
-    /** 在构建入队事务内按套件已有版本和预约记录分配下一个修订号。 */
-    void reserveBranchRevision(@Param("run") UpstreamWorkflowRunDo run,
-        @Param("commit") String commit,
-        @Param("packageId") String packageId,
-        @Param("base") String base,
-        @Param("floor") long floor);
+    /**
+     * 在构建入队事务内按套件已有版本和预约记录分配下一个修订号。
+     *
+     * @param run 当前流程运行
+     * @param commit 固定的源码提交
+     * @param packageId 套件标识
+     * @param base 基础版本
+     * @param tagRevision 上游标签的修订号，分支和普通标签取零
+     * @param floor 本次允许分配的最低套件修订号
+     */
+    // prettier-ignore
+    void reserveRevision(@Param("run") UpstreamWorkflowRunDo run
+            , @Param("commit") String commit
+            , @Param("packageId") String packageId
+            , @Param("base") String base
+            , @Param("tagRevision") long tagRevision
+            , @Param("floor") long floor);
 
     /** 查询同一入口同一仓库中已成功或正在执行的标签，排除已取消和失败的记录。 */
     String existingTagRun(@Param("projectId") String projectId,

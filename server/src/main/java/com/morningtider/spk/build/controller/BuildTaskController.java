@@ -5,6 +5,7 @@ import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.component.BuildLogStream;
 import com.morningtider.spk.build.dto.BuildProgressDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Content;
+import com.morningtider.spk.build.service.BuildInfoParameterService;
 import com.morningtider.spk.build.service.BuildScriptFileService;
 import com.morningtider.spk.build.service.BuildScriptValuesService;
 import com.morningtider.spk.build.service.BuildTaskService;
@@ -12,6 +13,7 @@ import com.morningtider.spk.build.vo.BuildAttemptLogVo;
 import com.morningtider.spk.build.vo.BuildAttemptPhaseVo;
 import com.morningtider.spk.build.vo.BuildEnvironmentVo;
 import com.morningtider.spk.build.vo.BuildHistoryVo;
+import com.morningtider.spk.build.vo.BuildInfoParameterVo;
 import com.morningtider.spk.build.vo.BuildProgressVo;
 import com.morningtider.spk.build.vo.BuildTaskRequest;
 import com.morningtider.spk.build.vo.BuildTaskVo;
@@ -43,6 +45,9 @@ public class BuildTaskController {
 
     @Resource
     private BuildTaskService buildTaskService;
+
+    @Resource
+    private BuildInfoParameterService infoParameters;
 
     @Resource
     private BuildScriptFileService scriptFiles;
@@ -117,6 +122,20 @@ public class BuildTaskController {
     @GetMapping("/environment")
     public Result<BuildEnvironmentVo> environment() {
         return ResultUtils.success(BuildEnvironmentVo.from(environmentMonitor.status()));
+    }
+
+    /**
+     * 查询打包编辑器的 INFO 参数字典。
+     *
+     * @return 按展示顺序排列的字段名称、含义、示例和分组
+     */
+    @GetMapping("/info-parameters")
+    public Result<List<BuildInfoParameterVo>> infoParameters() {
+        return ResultUtils.success(infoParameters
+                .listParameters()
+                .stream()
+                .map(BuildInfoParameterVo::from)
+                .toList());
     }
 
     /**

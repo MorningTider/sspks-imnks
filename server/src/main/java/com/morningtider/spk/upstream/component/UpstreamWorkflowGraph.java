@@ -3,6 +3,7 @@ package com.morningtider.spk.upstream.component;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.Port;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.ValueType;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Decision;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.FileInput;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Join;
@@ -31,6 +32,33 @@ public final class UpstreamWorkflowGraph {
     private static final int MAX_NODES = 24;
 
     private UpstreamWorkflowGraph() {}
+
+    /**
+     * 旧版仅检测预设保存的资源节点。
+     *
+     * @return 带固定节点标识的检测步骤
+     */
+    public static List<Step> monitorSteps() {
+        return withDependencies(List.of(new Step(Kind.RESOURCE, "GIT")));
+    }
+
+    /**
+     * 只允许转换尚未编排的定时检测预设，布局变化不影响判断。
+     *
+     * @param workflow 已读取的项目流程
+     * @return 是否可在核对修订后转换
+     */
+    public static boolean isMonitorOnly(UpstreamWorkflowDto workflow) {
+        return (workflow.revision() != null &&
+            workflow.calendar() != null &&
+            (workflow.entries() == null || workflow.entries().isEmpty()) &&
+            workflow.steps().size() == 1 &&
+            workflow
+                .steps()
+                .getFirst()
+                .withoutPosition()
+                .equals(monitorSteps().getFirst()));
+    }
 
     /**
      * 为旧版顺序配置补齐节点标识和前置任务。

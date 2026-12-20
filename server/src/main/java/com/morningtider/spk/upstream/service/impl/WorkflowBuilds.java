@@ -37,6 +37,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Component
 class WorkflowBuilds {
 
+    private static final Pattern REVISION_TAG = Pattern.compile("([0-9]+(?:[.][0-9]+)+)-r([0-9]{1,9})$");
     private static final Pattern TAG_VERSION = Pattern.compile("([0-9]+(?:[._-][0-9]+)+)$");
 
     @Resource
@@ -56,6 +57,9 @@ class WorkflowBuilds {
 
     @Resource
     private TransactionTemplate transactions;
+
+    @Resource
+    private WorkflowChangelogs changelogs;
 
     @Resource
     private WorkflowDefinitions flowDefinitions;
@@ -119,6 +123,11 @@ class WorkflowBuilds {
                     .equals(checked.candidate().commitSha()))) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_NO_CANDIDATE);
         }
+        // 远程读取和摘要均在入队事务外进行，轮询已有任务时直接使用快照。
+        WorkflowChangelogs.Resolution notes =
+            previous == null
+                ? changelogs.resolve(run.getProjectId(), step, source)
+                : WorkflowChangelogs.Resolution.UNCHANGED;
         String detail = switchRecipe
             ? "主构建 " +
               previous.id() +
@@ -127,7 +136,7 @@ class WorkflowBuilds {
               " 失败，自动切换到备用配方 " +
               fallback +
               "。"
-            : "等待构建任务完成。";
+            : notes.message() + "等待构建任务完成。";
         BuildTaskDto task =
             previous == null || switchRecipe
                 ? transactions.execute(status -> {
@@ -142,6 +151,7 @@ class WorkflowBuilds {
                                 ? fallback
                                 : iterationRecipe(run, step),
                           workflowPackageVersion(run, source, step),
+                          notes.changelog(),
                           step.script(),
                           script ? run.getId() + "/" + step.id() : null,
                           step.files() != null && step.files().output(),
@@ -170,9 +180,6 @@ class WorkflowBuilds {
                       return queued;
                   })
                 : previous;
-        Slot active = switchRecipe
-            ? slot.result("WAITING", null, task.id(), detail)
-            : slot;
         if ((previous == null || switchRecipe) &&
             "CANCELLING".equals(task.state())) {
             return slot.result("WAITING",
@@ -180,6 +187,10 @@ class WorkflowBuilds {
                 slot.buildId(),
                 "等待上次构建退出后重新入队。");
         }
+        Slot active =
+            switchRecipe || !notes.message().isEmpty()
+                ? slot.result("WAITING", null, task.id(), detail)
+                : slot;
         return switch (task.state()) {
             case "SUCCEEDED" -> {
                 if (step.kind() == Kind.BUILD_APPLICATION) {
@@ -240,10 +251,7 @@ class WorkflowBuilds {
                 null,
                 task.id(),
                 "构建产物已删除，可重新构建。");
-            default -> active.result("WAITING",
-                null,
-                task.id(),
-                "等待构建任务完成。");
+            default -> active.result("WAITING", null, task.id(), detail);
         };
     }
 
@@ -346,6 +354,14 @@ class WorkflowBuilds {
     }
 
     String versionFromTag(String tag) {
+        Matcher revision = REVISION_TAG.matcher(tag);
+        if (revision.find()) {
+            long number = Long.parseLong(revision.group(2));
+            if (number < 1 || revision.group(1).length() > 54) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_TAG_VERSION);
+            }
+            return revision.group(1) + "-" + number;
+        }
         Matcher matcher = TAG_VERSION.matcher(tag);
         if (!matcher.find() || matcher.group(1).length() > 64) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_TAG_VERSION);

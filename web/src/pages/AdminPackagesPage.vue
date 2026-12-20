@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { confirmAdmin } from "../utils/adminConfirmation";
 import { formatDateTime } from "../utils/dateTime";
+import { spkFileLabel, versionSummary } from "../utils/packageFile";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { request } from "../api/request";
 import {
@@ -16,6 +17,7 @@ import {
     packageArchitectures,
 } from "../utils/packageArchitecture";
 import PackageVersionDialog from "../components/PackageVersionDialog.vue";
+import RepositoryRetentionPanel from "../components/RepositoryRetentionPanel.vue";
 import AdminPagination from "../components/AdminPagination.vue";
 
 const props = defineProps({
@@ -53,6 +55,10 @@ let appliedKeyword = "";
 let appliedState = "";
 let appliedQueue = "";
 const review = computed(() => props.section === "reviews");
+const retentionPackage = ref<AdminArtifact>();
+const overview = computed(
+    () => props.section === "packages" && !selectedPackage.value,
+);
 const page = computed(() => data.value?.page ?? 1);
 const total = computed(() => data.value?.total ?? 0);
 const lastPage = computed(() =>
@@ -184,6 +190,14 @@ function reloadPage() {
     return run(() => refresh());
 }
 
+function openRetention(item: AdminArtifact) {
+    retentionPackage.value = item;
+}
+
+function closeRetention() {
+    retentionPackage.value = undefined;
+}
+
 function openBuild(build: import("../api/buildTasks").BuildTask) {
     closeHistory();
     emit("open-build", build);
@@ -203,7 +217,7 @@ async function purgeArchived(item: AdminArtifact) {
     if (
         !(await confirmAdmin({
             title: "永久清理安装包",
-            message: `永久清理 ${item.display_name} ${item.version} 的安装包文件？仅超过恢复期的归档可以清理。`,
+            message: `${versionSummary(item)}。确认永久清理安装包文件？归档需超过恢复期才可清理，清理后无法恢复。`,
             confirmLabel: "永久清理",
         }))
     )
@@ -221,7 +235,7 @@ async function deleteVersion(item: AdminArtifact) {
     if (
         !(await confirmAdmin({
             title: "删除安装包版本",
-            message: `永久删除 ${item.display_name} ${item.version}（${item.arch}）及对应的 SPK 文件？引用此版本的验收源和上游资源会失效。`,
+            message: `${versionSummary(item)}。确认永久删除此版本及对应的 SPK 文件？引用此版本的验收源和上游资源会失效。`,
             confirmLabel: "删除版本",
         }))
     )
@@ -230,7 +244,7 @@ async function deleteVersion(item: AdminArtifact) {
         await request("/api/admin/packages/" + encodeURIComponent(item.id), {
             method: "DELETE",
         });
-        if (activeArtifact.value?.id === item.id) closeHistory();
+        if (activeArtifact.value) closeHistory();
         await refresh();
         if (selectedPackage.value && !total.value) {
             selectedPackage.value = undefined;
@@ -283,6 +297,9 @@ function unlist(item: AdminArtifact) {
                         (manual ? "上传记录" : review ? "待处理套件" : "安装包")
                     }}
                 </h2>
+                <small v-if="selectedPackage" class="package-id">
+                    套件 ID {{ selectedPackage.package_id }}
+                </small>
             </div>
             <span v-if="data"
                 >{{ total }} {{ versionRows ? "个安装包" : "个套件" }}</span
@@ -378,6 +395,9 @@ function unlist(item: AdminArtifact) {
                             }}</strong>
                             <template v-else-if="manual">
                                 <strong>{{ item.display_name }}</strong>
+                                <small class="package-id"
+                                    >套件 ID {{ item.package_id }}</small
+                                >
                                 <small>{{ item.version }}</small>
                             </template>
                             <template v-else>
@@ -385,11 +405,24 @@ function unlist(item: AdminArtifact) {
                                     :id="'package-' + item.package_id"
                                     type="button"
                                     class="package-name secondary"
+                                    :aria-label="
+                                        item.display_name +
+                                        '，套件 ID ' +
+                                        item.package_id
+                                    "
                                     :disabled="busy"
                                     @click="openVersions(item, $event)"
                                 >
                                     {{ item.display_name }}
                                 </button>
+                                <small
+                                    v-if="
+                                        item.display_name.toLowerCase() !==
+                                        item.package_id.toLowerCase()
+                                    "
+                                    class="package-id"
+                                    >套件 ID {{ item.package_id }}</small
+                                >
                                 <small v-if="item.maintainer">{{
                                     item.maintainer
                                 }}</small>
@@ -433,6 +466,11 @@ function unlist(item: AdminArtifact) {
                                 :data-state="item.state"
                                 >{{ stateLabel(item.state) }}</span
                             >
+                            <small
+                                v-if="versionRows || item.state === 'UNLISTED'"
+                            >
+                                {{ spkFileLabel(item) }}
+                            </small>
                             <small v-if="item.public_release_blocked"
                                 >仅管理员可用</small
                             >
@@ -453,15 +491,36 @@ function unlist(item: AdminArtifact) {
                             <span v-else>未记录</span>
                         </td>
                         <td data-label="操作">
-                            <button
+                            <div
                                 v-if="!versionRows"
-                                type="button"
-                                class="secondary"
-                                :disabled="busy"
-                                @click="openVersions(item, $event)"
+                                class="row-actions overview-actions"
                             >
-                                查看版本
-                            </button>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="busy"
+                                    @click="openVersions(item, $event)"
+                                >
+                                    查看版本
+                                </button>
+                                <button
+                                    v-if="
+                                        overview &&
+                                        item.state !== 'PURGED' &&
+                                        item.state !== 'DELETING'
+                                    "
+                                    type="button"
+                                    class="secondary"
+                                    aria-haspopup="dialog"
+                                    :aria-label="
+                                        '清理策略 · ' + item.package_id
+                                    "
+                                    :disabled="busy"
+                                    @click="openRetention(item)"
+                                >
+                                    清理策略
+                                </button>
+                            </div>
                             <div v-else class="row-actions version-actions">
                                 <button
                                     type="button"
@@ -576,6 +635,13 @@ function unlist(item: AdminArtifact) {
             @update:page="movePage"
         />
     </section>
+    <RepositoryRetentionPanel
+        v-if="overview && retentionPackage"
+        :key="retentionPackage.package_id"
+        :package-id="retentionPackage.package_id"
+        :display-name="retentionPackage.display_name"
+        @close="closeRetention"
+    />
     <PackageVersionDialog
         v-if="activeArtifact"
         :artifact="activeArtifact"
@@ -589,15 +655,30 @@ function unlist(item: AdminArtifact) {
 <style scoped>
 .package-heading {
     align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 16px;
 }
 .package-heading h2 {
     margin: 0;
 }
+.package-id {
+    display: block;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+    color: #486470;
+}
+@container (min-width: 981px) {
+    .package-overview .package-id {
+        width: max-content;
+        max-width: 20rem;
+    }
+    .package-overview .overview-actions {
+        flex-wrap: nowrap;
+    }
+}
 .back {
     margin-bottom: 10px;
-}
-.package-heading {
-    margin-bottom: 16px;
 }
 .package-overview {
     table-layout: auto;

@@ -40,7 +40,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
@@ -591,20 +590,6 @@ class WorkflowResources {
 
     UpstreamAssetDto selectAsset(UpstreamCandidateDto candidate,
         String suffix) {
-        List<UpstreamAssetDto> choices = candidate
-            .assets()
-            .stream()
-            .filter(asset -> {
-                String name = asset.name().toLowerCase(Locale.ROOT);
-                return (name.endsWith(".spk") &&
-                    name.endsWith(suffix.toLowerCase(Locale.ROOT)));
-            })
-            .toList();
-        if (choices.size() != 1 ||
-            choices.getFirst().digest() == null ||
-            !choices.getFirst().digest().matches("sha256:[a-fA-F0-9]{64}")) {
-            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_ASSET_AMBIGUOUS);
-        }
-        return choices.getFirst();
+        return ReleaseSpkSelector.select(candidate, suffix);
     }
 }

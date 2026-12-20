@@ -12,6 +12,7 @@ export interface AdminArtifact {
     arch: string;
     category: string | null;
     sha256: string;
+    size_bytes: number;
     state: string;
     created_at: string;
     maintainer: string | null;

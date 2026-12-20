@@ -3,6 +3,8 @@ import { useTargetProfile } from "../utils/targetProfile";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { computed, onMounted, ref } from "vue";
 import { formatDateTime } from "../utils/dateTime";
+import { confirmAdmin } from "../utils/adminConfirmation";
+import { spkFileLabel, versionSummary } from "../utils/packageFile";
 import {
     getAdminArtifact,
     getAdminPackageVersions,
@@ -111,6 +113,7 @@ async function loadHistory(item) {
     dsmPresentationError.value = "";
     categoryInput.value = item.category ?? "";
     history.value = {
+        artifact: item,
         id: item.id,
         packageId: item.package_id,
         public_release_blocked: item.public_release_blocked,
@@ -254,6 +257,7 @@ async function rollbackHistory() {
         ]);
         if (history.value !== record) return;
         record.state = current?.state ?? record.state;
+        if (current) record.artifact = current;
         packageVersions.value = versions ?? [];
         offeredVersion.value = result;
         const events = await request(
@@ -292,14 +296,14 @@ function publishHistory() {
 }
 
 function deleteHistory() {
-    emit("delete-version", history.value);
+    emit("delete-version", history.value.artifact);
 }
 
 async function unlistHistory() {
     if (
         !(await confirmAdmin({
             title: "下架安装包版本",
-            message: "下架此版本？套件源将改为提供仍在发布的最高兼容版本。",
+            message: `${versionSummary(history.value.artifact)}。确认下架此版本？下架后文件仍保留，套件源将改为提供仍在发布的最高兼容版本。`,
             confirmLabel: "下架版本",
         }))
     )
@@ -353,6 +357,11 @@ function approveHistory() {
         <p v-if="!history && error" class="error" role="alert">{{ error }}</p>
         <p v-else-if="!history" role="status">正在读取版本详情…</p>
         <div v-if="history" class="version-dialog-body">
+            <p class="source-value">
+                套件 ID <strong>{{ history.packageId }}</strong> ·
+                {{ history.artifact.arch }} ·
+                {{ spkFileLabel(history.artifact) }}
+            </p>
             <div class="version-controls">
                 <section aria-labelledby="versions-heading">
                     <h3 id="versions-heading">历史版本</h3>
@@ -370,7 +379,10 @@ function approveHistory() {
                             >
                                 <strong>{{ version.version }}</strong>
                                 <span>{{ version.arch }}</span>
-                                <span>{{ stateLabel(version.state) }}</span>
+                                <span
+                                    >{{ stateLabel(version.state) }}
+                                    <small>{{ spkFileLabel(version) }}</small>
+                                </span>
                             </button>
                         </li>
                     </ul>
@@ -763,6 +775,10 @@ function approveHistory() {
 <style scoped>
 .source-value {
     overflow-wrap: anywhere;
+}
+.version-option small {
+    display: block;
+    margin-top: 3px;
 }
 .package-dependencies {
     margin-top: 0.75rem;

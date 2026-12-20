@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import type { PipelineRevision } from "../api/buildTasks";
 import type { WorkflowCall, WorkflowValuePort } from "../api/upstreamWorkflow";
+import WorkflowChangelogFields from "./WorkflowChangelogFields.vue";
 
 export type LoopMode = "LIST" | "COUNT" | "UNTIL";
 export type LoopPort = WorkflowValuePort & { stepId: string; label: string };
@@ -30,6 +31,12 @@ const builds = computed(() =>
     ),
 );
 const releaseLoop = computed(() => builds.value.length > 0);
+// 与架构修订一样，只有应用循环属性时才写回节点设置。
+const packages = ref(
+    builds.value
+        .filter((node) => node.kind === "PACKAGE_SPK")
+        .map((node) => ({ ...node, settings: { ...node.settings } })),
+);
 const mode = ref<LoopMode>(releaseLoop.value ? "LIST" : props.mode);
 const count = ref(props.call.times ?? 2);
 const parallelism = ref(props.call.concurrency ?? 1);
@@ -151,10 +158,11 @@ function apply() {
             if (node.kind === "VERIFY_SPK")
                 return { ...node, targetArchitecture: null };
             if (!builds.value.some(({ id }) => id === node.id)) return node;
+            const pack = packages.value.find((item) => item.id === node.id);
             return {
                 ...node,
                 settings: {
-                    ...node.settings,
+                    ...(pack ?? node).settings,
                     variants: architectures.value.map((architecture) => ({
                         architecture,
                         revision: recipes.value[node.id + "/" + architecture],
@@ -239,6 +247,12 @@ function apply() {
                 />
             </label>
             <template v-if="releaseLoop">
+                <WorkflowChangelogFields
+                    v-for="pack in packages"
+                    :key="pack.id"
+                    :step="pack"
+                    in-loop
+                />
                 <fieldset
                     v-for="architecture in architectures"
                     :key="architecture"

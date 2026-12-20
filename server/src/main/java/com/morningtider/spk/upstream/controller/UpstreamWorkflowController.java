@@ -10,6 +10,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ResourcePreview;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunSummary;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScheduleCheck;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowSetupDto;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationDeliveryDto;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
@@ -54,6 +55,17 @@ public class UpstreamWorkflowController {
         return ResultUtils.success(UpstreamWorkflowVo.from(workflow.configuration(projectId)));
     }
 
+    /**
+     * 读取单节点检测流程可补全的手工编排草稿，不保存或触发任务。
+     *
+     * @param projectId 项目标识
+     * @return 保留检测设置的完整节点草稿
+     */
+    @GetMapping("/template")
+    public Result<UpstreamWorkflowVo> template(@PathVariable String projectId) {
+        return ResultUtils.success(UpstreamWorkflowVo.from(workflow.completionTemplate(projectId)));
+    }
+
     /** 校验并保存项目的可视化流程。 */
     @PutMapping
     public Result<UpstreamWorkflowVo> save(@PathVariable String projectId,
@@ -68,13 +80,16 @@ public class UpstreamWorkflowController {
     public record Setup(String commitSha,
         BuildPipelineRequest recipe,
         BuildPipelineRequest fallback,
-        Boolean startNow) {}
+        Boolean startNow,
+        String expectedRevision,
+        UpstreamWorkflowSetupDto.Release release,
+        Integer minute) {}
 
     /**
-     * 原子创建已确认的配方和定时发布流程。
+     * 根据已确认的源码配方或发行附件启用定时发布流程。
      *
      * @param projectId 项目标识
-     * @param setup 当前提交及管理员确认的配方
+     * @param setup 当前提交及管理员确认的接入配置
      * @param principal 操作人
      * @return 已启用的流程
      */
@@ -82,15 +97,16 @@ public class UpstreamWorkflowController {
     public Result<UpstreamWorkflowVo> initialize(@PathVariable String projectId,
         @RequestBody Setup setup,
         Principal principal) {
-        if (setup.recipe() == null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
-        return ResultUtils.success(UpstreamWorkflowVo.from(workflow.initialize(projectId,
-                    setup.commitSha(),
-                    setup.recipe().toDraft(projectId),
-                    setup.fallback() == null
-                        ? null
-                        : setup.fallback().toDraft(projectId),
-                    Boolean.TRUE.equals(setup.startNow()),
-                    principal.getName())));
+        UpstreamWorkflowSetupDto draft = new UpstreamWorkflowSetupDto(setup.commitSha(),
+            setup.recipe() == null ? null : setup.recipe().toDraft(projectId),
+            setup.fallback() == null
+                ? null
+                : setup.fallback().toDraft(projectId),
+            Boolean.TRUE.equals(setup.startNow()),
+            setup.expectedRevision(),
+            setup.release(),
+            setup.minute());
+        return ResultUtils.success(UpstreamWorkflowVo.from(workflow.initialize(projectId, draft, principal.getName())));
     }
 
     /** 读取运行失败时的通知目标。 */

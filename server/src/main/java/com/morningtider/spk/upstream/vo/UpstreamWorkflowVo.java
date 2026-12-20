@@ -3,6 +3,7 @@ package com.morningtider.spk.upstream.vo;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.Port;
+import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowPorts;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowActionDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto;
@@ -29,7 +30,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
     Integer intervalMinutes,
     UpstreamWorkflowCalendarDto calendar,
     List<UpstreamWorkflowEntryDto> entries,
-    Boolean tagOnly) {
+    Boolean tagOnly,
+    Boolean monitorOnly) {
     /**
      * 表示一个可配置的流程节点。
      */
@@ -66,7 +68,8 @@ public record UpstreamWorkflowVo(boolean scheduled,
             workflow.intervalMinutes(),
             workflow.calendar(),
             workflow.entries(),
-            workflow.tagOnly());
+            workflow.tagOnly(),
+            UpstreamWorkflowGraph.isMonitorOnly(workflow));
     }
 
     /**

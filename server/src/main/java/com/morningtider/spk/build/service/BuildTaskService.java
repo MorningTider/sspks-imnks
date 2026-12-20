@@ -2,6 +2,7 @@ package com.morningtider.spk.build.service;
 
 import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
+import com.morningtider.spk.build.dto.BuildChangelogDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
@@ -56,6 +57,7 @@ public interface BuildTaskService {
      * @param checked 流程固定的 Git 候选
      * @param pipelineRevisionId 已审批的构建配方
      * @param version 套件版本覆盖
+     * @param changelog 本次组包的更新说明，空值保留配方原文
      * @param script 独立脚本，构建配方任务留空
      * @param executionKey 脚本节点本次执行的唯一标识
      * @param output 是否要求脚本输出文件
@@ -68,6 +70,7 @@ public interface BuildTaskService {
         UpstreamCheckDto checked,
         String pipelineRevisionId,
         String version,
+        BuildChangelogDto changelog,
         BuildScriptDto script,
         String executionKey,
         boolean output,

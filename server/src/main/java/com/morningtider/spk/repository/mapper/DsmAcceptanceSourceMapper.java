@@ -13,9 +13,12 @@ public interface DsmAcceptanceSourceMapper
     extends BaseMapper<DsmAcceptanceSourceDo>
 {
     /**
-     * 生成新地址，替换此前的地址及产物。
+     * 生成新地址，写入时复查产物仍可验收。
+     *
+     * @param source 新验收地址及产物
+     * @return 替换成功时为一
      */
-    void replaceSource(DsmAcceptanceSourceDo source);
+    int replaceSource(DsmAcceptanceSourceDo source);
 
     /**
      * 在原地址有效期内更新选中的安装包。

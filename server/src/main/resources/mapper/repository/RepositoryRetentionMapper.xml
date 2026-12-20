@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.repository.mapper.RepositoryRetentionMapper">
+    <select id="hasPackage" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM spk_artifacts WHERE package_id = #{packageId}
+            AND state NOT IN ('PURGED', 'DELETING'))
+    </select>
+    <select id="due" resultType="com.morningtider.spk.repository.entity.RetentionPolicyDo">
+        SELECT p.* FROM spk_package_retention p
+        WHERE p.enabled = 1 AND p.next_run_at &lt;= #{now}
+          AND EXISTS (SELECT 1 FROM spk_artifacts a WHERE a.package_id = p.package_id
+              AND a.state NOT IN ('PURGED', 'DELETING'))
+        ORDER BY p.next_run_at, p.package_id
+    </select>
+    <insert id="savePolicy">
+        INSERT INTO spk_package_retention
+            (package_id, enabled, keep_history, minimum_age_days, daily_time, updated_by, next_run_at, revision)
+        VALUES (#{packageId}, #{enabled}, #{keepHistory}, #{minimumAgeDays}, #{dailyTime}, #{updatedBy}, #{nextRunAt}, 1)
+        ON CONFLICT(package_id) DO UPDATE SET
+            enabled = excluded.enabled, keep_history = excluded.keep_history, minimum_age_days = excluded.minimum_age_days,
+            daily_time = excluded.daily_time, updated_by = excluded.updated_by, next_run_at = excluded.next_run_at,
+            revision = spk_package_retention.revision + 1
+    </insert>
+    <sql id="activePolicy">
+        package_id = #{policy.packageId} AND enabled = 1
+        AND revision = #{policy.revision} AND next_run_at = #{policy.nextRunAt}
+    </sql>
+    <update id="claimRun">
+        UPDATE spk_package_retention SET next_run_at = #{next}
+        WHERE <include refid="activePolicy"/>
+    </update>
+    <update id="finishRun">
+        UPDATE spk_package_retention
+        SET last_run_at = #{started}, last_deleted = #{deleted}, last_failed = #{failed}
+        WHERE <include refid="activePolicy"/>
+    </update>
+
+    <!-- 历史下载、已结束的构建与导入记录仅用于追溯，保留原关联。 -->
+    <sql id="referenced">
+        EXISTS (SELECT 1 FROM spk_dsm_acceptance_sources s WHERE s.artifact_id = a.id AND s.expires_at &gt; #{now})
+        OR EXISTS (SELECT 1 FROM spk_external_source_release_rules s WHERE s.artifact_id = a.id)
+        OR EXISTS (SELECT 1 FROM spk_artifacts other WHERE other.sha256 = a.sha256 AND other.id != a.id)
+        OR EXISTS (SELECT 1 FROM spk_build_tasks t WHERE t.artifact_id = a.id
+            AND t.state IN ('QUEUED', 'RUNNING', 'CANCELLING'))
+        OR EXISTS (SELECT 1 FROM spk_upstream_resource_revisions source
+            WHERE source.type = 'UPLOAD' AND source.archived = 0
+              AND NOT EXISTS (SELECT 1 FROM spk_upstream_resource_revisions newer
+                  WHERE newer.resource_id = source.resource_id AND newer.revision &gt; source.revision)
+              AND json_extract(source.location_json, '$.artifactId') = a.id)
+        OR EXISTS (SELECT 1 FROM upstream_workflows w
+            WHERE EXISTS (SELECT 1 FROM json_tree(w.steps_json) WHERE atom = a.id))
+        OR EXISTS (SELECT 1 FROM upstream_workflow_runs r
+            LEFT JOIN upstream_workflow_runtime n ON n.run_id = r.id
+            WHERE r.state IN ('QUEUED', 'RUNNING', 'WAITING')
+              AND (r.artifact_id = a.id
+                OR EXISTS (SELECT 1 FROM json_tree(r.steps_json) WHERE atom = a.id)
+                OR EXISTS (SELECT 1 FROM json_tree(n.nodes_json) WHERE atom = a.id)))
+    </sql>
+    <sql id="publishedAt">
+        (SELECT e.occurred_at FROM spk_publication_events e
+         WHERE e.artifact_id = a.id AND e.new_state = 'PUBLISHED'
+         ORDER BY e.rowid DESC LIMIT 1)
+    </sql>
+    <select id="published" resultType="com.morningtider.spk.repository.entity.RetentionArtifactDo">
+        SELECT a.id, a.package_id, a.display_name, a.version, a.arch, a.size_bytes,
+            <include refid="publishedAt"/> AS published_at,
+            (<include refid="referenced"/>) AS referenced
+        FROM spk_artifacts a
+        WHERE a.package_id = #{packageId} AND a.state = 'PUBLISHED'
+          AND (SELECT COUNT(*) FROM spk_artifacts WHERE package_id = #{packageId}
+               AND state = 'PUBLISHED') &gt; #{retained}
+          AND NOT EXISTS (SELECT 1 FROM spk_automatic_publication_holds h WHERE h.package_id = a.package_id)
+        ORDER BY a.id
+    </select>
+    <sql id="stillEligible">
+        a.package_id = #{policy.packageId}
+        AND EXISTS (SELECT 1 FROM spk_package_retention WHERE <include refid="activePolicy"/>)
+        AND NOT EXISTS (SELECT 1 FROM spk_automatic_publication_holds h WHERE h.package_id = a.package_id)
+        AND NOT (<include refid="referenced"/>)
+    </sql>
+    <update id="claimPurge">
+        UPDATE spk_artifacts AS a SET state = 'PURGING'
+        WHERE a.id = #{artifact.id} AND a.package_id = #{artifact.packageId} AND a.state = 'PUBLISHED'
+          AND <include refid="publishedAt"/> = #{artifact.publishedAt}
+          AND <include refid="stillEligible"/>
+          AND (SELECT COUNT(*) FROM spk_artifacts newer
+               WHERE newer.package_id = a.package_id AND newer.state = 'PUBLISHED'
+                 AND newer.id IN
+                 <foreach collection="retained" item="id" open="(" separator="," close=")">#{id}</foreach>
+              ) = (SELECT keep_history + 1 FROM spk_package_retention WHERE package_id = a.package_id)
+    </update>
+    <select id="pending" resultType="string">
+        SELECT a.id FROM spk_artifacts a
+        WHERE a.state = 'PURGING' AND <include refid="stillEligible"/>
+          <if test="artifactId != null">AND a.id = #{artifactId}</if>
+          AND EXISTS (SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
+                      AND e.previous_state = 'PUBLISHED' AND e.new_state = 'PURGING')
+    </select>
+</mapper>

@@ -1,8 +1,9 @@
 package com.morningtider.spk.upstream.service;
 
-import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamMonitorDto;
+import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalTask;
@@ -12,6 +13,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.PendingApproval;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Run;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunSummary;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScheduleCheck;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowSetupDto;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper.MonitorFilter;
 import java.io.InputStream;
 import java.util.List;
@@ -21,22 +23,33 @@ import java.util.List;
  */
 public interface UpstreamWorkflowService {
     /**
-     * 在创建的同一事务内批准管理员选择的修订并启用定时发布。
+     * 原子创建公开仓库项目与只读取版本的定时流水线。
+     *
+     * @param request 版本来源、附件规则和每小时检查的分钟数
+     * @param actor 操作账号
+     * @return 新建的上游项目
+     */
+    UpstreamProjectDto monitor(UpstreamMonitorDto request, String actor);
+
+    /**
+     * 在同一事务内校验接入配置并启用定时发布。
      *
      * @param projectId 项目标识
-     * @param commitSha 已分析的提交
-     * @param recipe 主配方
-     * @param fallback 可选备用配方
-     * @param startNow 使用刚分析的固定提交立即入队
+     * @param setup 已确认的版本、配方或发行附件和触发设置
      * @param actor 操作人
      * @return 已保存的流水线
      */
     UpstreamWorkflowDto initialize(String projectId,
-        String commitSha,
-        BuildPipelineDto recipe,
-        BuildPipelineDto fallback,
-        boolean startNow,
+        UpstreamWorkflowSetupDto setup,
         String actor);
+
+    /**
+     * 为旧版检测项目生成可编辑的发布流程草稿。
+     *
+     * @param projectId 项目标识
+     * @return 保留检测计划且未绑定构建配方的草稿
+     */
+    UpstreamWorkflowDto completionTemplate(String projectId);
 
     /** 删除已保存的编排配置与触发入口。 */
     public void deleteConfiguration(String projectId);

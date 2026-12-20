@@ -78,7 +78,8 @@ class WorkflowAdaptation {
                 settings.useCatalogDownloadToken(),
                 settings.resource(),
                 settings.incrementRevision(),
-                fallback);
+                fallback,
+                settings.changelogMode());
         }
         String id = save(project, next, base.id());
         List<Step> result = new ArrayList<>(steps);

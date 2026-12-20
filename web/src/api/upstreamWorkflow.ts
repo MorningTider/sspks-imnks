@@ -68,6 +68,8 @@ export type WorkflowOutcome =
     "SUCCEEDED" | "FAILED" | "FINISHED" | "WAITING_APPROVAL" | WorkflowBranch;
 export type WorkflowComparison =
     "EQ" | "NE" | "GT" | "GE" | "LT" | "LE" | "CONTAINS";
+export type WorkflowChangelogMode = "MANUAL" | "UPSTREAM" | "AI" | "AI_CUSTOM";
+export const defaultChangelogMode: WorkflowChangelogMode = "UPSTREAM";
 
 export interface WorkflowDecision {
     source: WorkflowValueBinding;
@@ -371,6 +373,7 @@ export interface WorkflowStep {
         checks?: { packageId?: string | null; sha256?: string | null };
         notifications?: WorkflowNotification[];
         incrementRevision?: boolean | null;
+        changelogMode?: WorkflowChangelogMode | null;
         fallbackRevision?: string | null;
         variants?: { architecture: string; revision: string }[];
     } | null;
@@ -401,6 +404,7 @@ export interface WorkflowEntry {
 }
 
 export interface WorkflowConfiguration {
+    monitorOnly?: boolean;
     scheduled: boolean;
     tagOnly?: boolean | null;
     intervalMinutes?: number | null;
@@ -527,15 +531,31 @@ export function readWorkflow(projectId: string) {
     return request<WorkflowConfiguration>(workflowPath(projectId));
 }
 
-export function initializeWorkflow(
-    projectId: string,
-    setup: {
-        commitSha: string;
-        recipe: PipelineDraft;
-        fallback: PipelineDraft | null;
-        startNow?: boolean;
-    },
-) {
+export function readWorkflowTemplate(projectId: string) {
+    return request<WorkflowConfiguration>(
+        workflowPath(projectId) + "/template",
+    );
+}
+
+export interface ReleaseSetup {
+    packageId: string;
+    ref: string;
+    assetName: string;
+    digest: string;
+    pattern: string;
+}
+
+type WorkflowSetup = {
+    commitSha: string;
+    startNow: boolean;
+    expectedRevision?: string;
+    minute?: number;
+} & (
+    | { recipe: PipelineDraft; fallback: PipelineDraft | null; release?: never }
+    | { release: ReleaseSetup; recipe?: never; fallback?: never }
+);
+
+export function initializeWorkflow(projectId: string, setup: WorkflowSetup) {
     return request<WorkflowConfiguration>(
         workflowPath(projectId) + "/initialize",
         {

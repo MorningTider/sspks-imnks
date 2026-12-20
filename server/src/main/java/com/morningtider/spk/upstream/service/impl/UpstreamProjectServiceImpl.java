@@ -365,12 +365,8 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         if (assetSuffix.isEmpty()) {
             return candidate;
         }
-        List<UpstreamAssetDto> matching = candidate
-            .assets()
-            .stream()
-            .filter(asset ->
-                asset.name().toLowerCase(Locale.ROOT).endsWith(assetSuffix))
-            .toList();
+        List<UpstreamAssetDto> matching = ReleaseSpkSelector.filter(candidate,
+            assetSuffix);
         return new UpstreamCandidateDto(candidate.source(),
             candidate.ref(),
             candidate.commitSha(),
@@ -681,8 +677,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 !("RELEASE".equals(source) || "FALLBACK".equals(source)))) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
         }
-        if (!assetSuffix.isEmpty() &&
-            !assetSuffix.matches("[a-z0-9._-]{0,124}[.]spk")) {
+        if (!assetSuffix.isEmpty() && !ReleaseSpkSelector.valid(assetSuffix)) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
         }
     }

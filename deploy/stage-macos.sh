@@ -2,12 +2,15 @@
 # 在空目录中收集同一工作区已构建的 JAR、前端和执行端文件。
 set -euo pipefail
 umask 077
-if [[ $# != 1 || -e "$1" ]]; then
-    echo "Usage: bash deploy/stage-macos.sh NEW_DIRECTORY" >&2
+if [[ $# -lt 1 || $# -gt 2 || -e "$1" ]]; then
+    echo "Usage: bash deploy/stage-macos.sh NEW_DIRECTORY [MONITORS_JSON]" >&2
     exit 2
 fi
 mkdir -p "$1"/{runtime,web}
 stage=$(cd "$1" && pwd)
+if [[ $# == 2 ]]; then
+    cp "$2" "$stage/runtime/initial-monitors.json"
+fi
 cd "$(dirname "$0")/.."
 jars=(server/target/spk-platform-*.jar)
 [[ ${#jars[@]} == 1 && -s "${jars[0]}" && -s web/dist/index.html ]]

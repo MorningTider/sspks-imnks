@@ -14,6 +14,21 @@ public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
     /** 将未被使用的版本标记为删除中。 */
     int claimDeletion(@Param("id") String id);
 
+    /**
+     * 清除最后一个可用版本移除后的套件清理策略，避免将来同标识的新包继承开关。
+     *
+     * @param packageId 套件标识
+     */
+    void clearUnusedRetention(@Param("packageId") String packageId);
+
+    /**
+     * 读取进入清理状态时的来源，区分归档草稿和已发布版本。
+     *
+     * @param id 安装包标识
+     * @return 清理前的状态，缺少清理记录时为空
+     */
+    String purgeOrigin(@Param("id") String id);
+
     /** 清除已完成构建与已删除安装包的关联。 */
     void unlinkBuilds(@Param("id") String id);
 

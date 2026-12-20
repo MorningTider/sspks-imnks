@@ -5,6 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.headerDoesNotExist;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
@@ -14,15 +17,21 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withTooManyRequests;
 
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
+import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.exception.UpstreamTransientException;
+import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -101,6 +110,99 @@ class GithubUpstreamVersionServiceTest {
     }
 
     @Test
+    void readsMarkdownByExactTagWithoutFollowingLatestOrResolvingTheTagAgain() {
+        upstream
+            .expect(requestTo(API + "/releases/tags/pkg%2Fv1.0-rc.1"))
+            .andRespond(withSuccess("""
+                    {"tag_name":"pkg/v1.0-rc.1","prerelease":true,"body":"## Changed\\n- **升级**"}
+                    """,
+                    MediaType.APPLICATION_JSON));
+
+        assertEquals("## Changed\n- **升级**",
+            service.releaseNotesByTag(REPO + ".git", "pkg/v1.0-rc.1"));
+        upstream.verify();
+    }
+
+    @Test
+    void neverReusesCredentialsOrPrivateReleaseCacheForPublicNotes() {
+        PlatformSettingsService settings = mock(PlatformSettingsService.class,
+            RETURNS_DEEP_STUBS);
+        GitCredentialService credentials = mock(GitCredentialService.class);
+        when(settings.automation().services().githubCredentialId()).thenReturn("api");
+        when(credentials.resolveGithubApi("api")).thenReturn(new GitRepositoryAccessDto("user", "test-token"));
+        ReflectionTestUtils.setField(service, "settings", settings);
+        ReflectionTestUtils.setField(service, "credentials", credentials);
+        String url = API + "/releases/tags/v1";
+        upstream
+            .expect(requestTo(url))
+            .andExpect(header("Authorization", "Bearer test-token"))
+            .andRespond(withSuccess("""
+                    {"tag_name":"v1","body":"private notes"}
+                    """,
+                    MediaType.APPLICATION_JSON).header("ETag", "\"private\""));
+        upstream
+            .expect(requestTo(API + "/git/ref/tags/v1"))
+            .andRespond(withSuccess(gitObject("commit", SHA),
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(url))
+            .andExpect(headerDoesNotExist("Authorization"))
+            .andExpect(headerDoesNotExist("If-None-Match"))
+            .andRespond(withResourceNotFound());
+
+        assertEquals(SHA, service.releaseByTag(REPO, "v1").commitSha());
+        assertEquals("", service.releaseNotesByTag(REPO, "v1"));
+        upstream.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"tag_name\":\"v1\",\"draft\":true,\"body\":\"draft\"}",
+            "{\"tag_name\":\"v2\",\"body\":\"wrong tag\"}",
+            "{\"tag_name\":\"v1\",\"body\":null}",
+            "{\"tag_name\":\"v1\"}",
+        })
+    void ignoresDraftsMismatchedTagsAndAbsentNotes(String release) {
+        upstream
+            .expect(requestTo(API + "/releases/tags/v1"))
+            .andRespond(withSuccess(release, MediaType.APPLICATION_JSON));
+
+        assertEquals("", service.releaseNotesByTag(REPO, "v1"));
+        upstream.verify();
+    }
+
+    @Test
+    void rejectsOversizedReleaseResponsesAndRespectsAnonymousCooldown() {
+        String url = API + "/releases/tags/v1";
+        String release =
+            "{\"tag_name\":\"v1\",\"body\":\"notes\"}" +
+            " ".repeat(8 * 1024 * 1024);
+        upstream
+            .expect(requestTo(url))
+            .andRespond(withSuccess(release, MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(url)).andRespond(withTooManyRequests());
+
+        ServiceException error = assertThrows(ServiceException.class, () ->
+            service.releaseNotesByTag(REPO, "v1"));
+        assertEquals("0030004", error.getErrorCode());
+        assertThrows(UpstreamTransientException.class, () ->
+            service.releaseNotesByTag(REPO, "v1"));
+        assertThrows(UpstreamTransientException.class, () ->
+            service.releaseNotesByTag(REPO, "v2"));
+        upstream.verify();
+    }
+
+    @Test
+    void refusesNonGithubUrlsAndInvalidTagsBeforeFetchingNotes() {
+        assertThrows(ServiceException.class, () ->
+            service.releaseNotesByTag("https://github.com.example.net/org/demo",
+                "v1"));
+        assertThrows(ServiceException.class, () ->
+            service.releaseNotesByTag(REPO, "../latest"));
+        upstream.verify();
+    }
+
+    @Test
     void releasePrefixSelectsHighestMatchingStableVersion() {
         upstream
             .expect(requestTo(API + "/releases?per_page=100&page=1"))
@@ -126,6 +228,106 @@ class GithubUpstreamVersionServiceTest {
         assertEquals("server-v1.10.0", result.ref());
         assertEquals(SHA, result.commitSha());
         upstream.verify();
+    }
+
+    @Test
+    void prefixedReleaseRanksPackageRevisionsNumerically() {
+        upstream
+            .expect(requestTo(API + "/releases?per_page=100&page=1"))
+            .andRespond(withSuccess("""
+                    [
+                      {"tag_name":"synology-v3.12.0-r9999"},
+                      {"tag_name":"synology-v3.12.0-r10096"},
+                      {"tag_name":"synology-v3.12.0-r10097","prerelease":true},
+                      {"tag_name":"synology-v3.12.0-r10098","draft":true},
+                      {"tag_name":"v9.0.0"}
+                    ]
+                    """,
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(API + "/git/ref/tags/synology-v3.12.0-r10096"))
+            .andRespond(withSuccess(gitObject("commit", SHA),
+                    MediaType.APPLICATION_JSON));
+
+        assertEquals(new UpstreamCandidateDto("RELEASE", "synology-v3.12.0-r10096", SHA),
+            service.preview(REPO, "RELEASE", "synology-", ""));
+        upstream.verify();
+    }
+
+    @Test
+    void scansFourPartReleasesWithAndWithoutPrereleases() {
+        String releases = """
+        [
+          {"tag_name":"server-4.9.10.20"},
+          {"tag_name":"server-4.10.3.0"},
+          {"tag_name":"server-4.10.3.9","prerelease":true},
+          {"tag_name":"server-4.10.3.10","prerelease":true},
+          {"tag_name":"server-4.10.3.11","draft":true},
+          {"tag_name":"server-4.10.3.12.1"}
+        ]
+        """;
+        for (String ref : List.of("server-4.10.3.0", "server-4.10.3.10")) {
+            upstream
+                .expect(requestTo(API + "/releases?per_page=100&page=1"))
+                .andRespond(withSuccess(releases, MediaType.APPLICATION_JSON));
+            upstream
+                .expect(requestTo(API + "/git/ref/tags/" + ref))
+                .andRespond(withSuccess(gitObject("commit", SHA),
+                        MediaType.APPLICATION_JSON));
+        }
+
+        assertEquals("server-4.10.3.0",
+            service.preview(REPO, "RELEASE", "server-", "").ref());
+        assertEquals("server-4.10.3.10",
+            service.previewWithPrereleases(REPO, "RELEASE", "server-", "").ref());
+        upstream.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "LATEST_TAG", "RELEASE" })
+    void ranksMixedTagLengthsInTheSameOrderAsThePublishedPackages(String source) {
+        boolean release = "RELEASE".equals(source);
+        String path = release ? "/releases" : "/tags";
+        String field = release ? "tag_name" : "name";
+        upstream
+            .expect(requestTo(API + path + "?per_page=100&page=1"))
+            .andRespond(withSuccess("""
+                    [{"%1$s":"pkg-v1.2.3.1-r1"},{"%1$s":"pkg-v1.2.3-r42"}]
+                    """.formatted(field),
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(API + "/git/ref/tags/pkg-v1.2.3-r42"))
+            .andRespond(withSuccess(gitObject("commit", SHA),
+                    MediaType.APPLICATION_JSON));
+        assertEquals("pkg-v1.2.3-r42",
+            service.preview(REPO, source, "pkg-", "").ref());
+        upstream.verify();
+    }
+
+    // prettier-ignore
+    @ParameterizedTest
+    @CsvSource({
+        "RELEASE, '', 4.10.3.0, 4.9.10.99",
+        "RELEASE, '', v1.2.3-r42, v1.2.3.1-r1",
+        "TAG, '', v1.2.3-r42, v1.2.3.1-r1",
+        "TAG, '', v1.2.3.42-r1, v1.2.3-r42",
+        "RELEASE, '', v4.10.3.10, v4.10.3.9",
+        "RELEASE, '', v4.10.3.10-r9, v4.10.3.9-r100",
+        "RELEASE, synology-, synology-v3.12.0-r10096, synology-v3.12.0-r9999",
+        "RELEASE, '', v1.2.3, v1.2.3-rc.10",
+        "RELEASE, '', v1.2.3-rc.10, v1.2.3-rc.9",
+        "RELEASE, '', v1.2.3+linux, v1.2.3-rc.10+linux",
+        "TAG, '', 4.10.3.10, 4.10.3.9",
+        "TAG, synology-, synology-v3.12.0-r10096, synology-v3.12.0-r9999",
+    })
+    void detectsDowngradesUsingTheSameOrderAsDiscovery(String source
+            , String prefix
+            , String newer
+            , String older) {
+        assertTrue(ReflectionTestUtils.<Boolean>invokeMethod(GithubUpstreamVersionService.class,
+                "isVersionDecrease", source, prefix, newer, older));
+        assertFalse(ReflectionTestUtils.<Boolean>invokeMethod(GithubUpstreamVersionService.class,
+                "isVersionDecrease", source, prefix, older, newer));
     }
 
     @Test
@@ -198,6 +400,25 @@ class GithubUpstreamVersionServiceTest {
 
         assertEquals(new UpstreamCandidateDto("TAG", "pkg-v3.10.0-r10", SHA),
             service.preview(REPO, "LATEST_TAG", "pkg-", ""));
+        upstream.verify();
+    }
+
+    @Test
+    void discoversFourPartStableTagsWithoutMatchingPrereleaseSuffixes() {
+        upstream
+            .expect(requestTo(API + "/tags?per_page=100&page=1"))
+            .andRespond(withSuccess("""
+                    [{"name":"4.10.3.9"},{"name":"4.10.3.10"},
+                     {"name":"4.11.0.0-rc.1"},{"name":"4.11.0.1.0"}]
+                    """,
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(API + "/git/ref/tags/4.10.3.10"))
+            .andRespond(withSuccess(gitObject("commit", SHA),
+                    MediaType.APPLICATION_JSON));
+
+        assertEquals(new UpstreamCandidateDto("TAG", "4.10.3.10", SHA),
+            service.preview(REPO, "LATEST_TAG", "", ""));
         upstream.verify();
     }
 

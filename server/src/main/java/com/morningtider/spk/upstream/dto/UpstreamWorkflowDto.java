@@ -340,7 +340,8 @@ public record UpstreamWorkflowDto(boolean scheduled,
                     settings.useCatalogDownloadToken(),
                     pin,
                     settings.incrementRevision(),
-                    settings.fallbackRevision()));
+                    settings.fallbackRevision(),
+                    settings.changelogMode()));
         }
     }
 
@@ -350,6 +351,14 @@ public record UpstreamWorkflowDto(boolean scheduled,
         Integer revision,
         String name,
         String sha256) {}
+
+    /** 生成 SPK 时使用的更新日志来源。未设置的节点按本次上游版本生成，不调用 AI。 */
+    public enum ChangelogMode {
+        MANUAL,
+        UPSTREAM,
+        AI,
+        AI_CUSTOM,
+    }
 
     /** 节点表单所声明的附加配置。 */
     public record Settings(List<Dependency> dependencies,
@@ -361,7 +370,46 @@ public record UpstreamWorkflowDto(boolean scheduled,
         Boolean useCatalogDownloadToken,
         ResourcePin resource,
         @JsonInclude(JsonInclude.Include.NON_NULL) Boolean incrementRevision,
-        @JsonInclude(JsonInclude.Include.NON_NULL) String fallbackRevision) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) String fallbackRevision,
+        @JsonInclude(JsonInclude.Include.NON_NULL) ChangelogMode changelogMode) {
+        public Settings(List<Dependency> dependencies,
+            Boolean confirmed,
+            Approval approval,
+            Checks checks,
+            List<Notification> notifications,
+            List<Variant> variants,
+            Boolean useCatalogDownloadToken,
+            ResourcePin resource,
+            Boolean incrementRevision,
+            String fallbackRevision) {
+            this(dependencies,
+                confirmed,
+                approval,
+                checks,
+                notifications,
+                variants,
+                useCatalogDownloadToken,
+                resource,
+                incrementRevision,
+                fallbackRevision,
+                null);
+        }
+
+        /** 新建的组包节点默认使用上游发行说明。 */
+        public static Settings packageDefaults() {
+            return new Settings(null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                ChangelogMode.UPSTREAM);
+        }
+
         public Settings(List<Dependency> dependencies,
             Boolean confirmed,
             Approval approval,

@@ -1,0 +1,560 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+import { h } from "vue";
+import { suggestInfo } from "../src/utils/containerRecipes.ts";
+import { renderToString } from "vue/server-renderer";
+
+const vite = await createServer({
+    root: fileURLToPath(new URL("../", import.meta.url)),
+    server: { middlewareMode: true, hmr: false, watch: null, ws: false },
+    optimizeDeps: { noDiscovery: true },
+});
+after(() => vite.close());
+const { default: Automation } = await vite.ssrLoadModule(
+    "/src/components/ProjectAutomation.vue",
+);
+const { default: Spk } = await vite.ssrLoadModule(
+    "/src/components/ReleaseSpkSetup.vue",
+);
+const { default: Projects } = await vite.ssrLoadModule(
+    "/src/components/UpstreamPreview.vue",
+);
+
+const path = "/api/admin/upstream/projects";
+async function form(component, props) {
+    let state;
+    const wrapper = {
+        ...component,
+        setup(props, context) {
+            state ??= component.setup(props, context);
+            return state;
+        },
+    };
+    const render = () => renderToString(h(wrapper, props));
+    await render();
+    return { state, render };
+}
+
+function requests(t, responses) {
+    const calls = [];
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (url === "/api/public/csrf") {
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "test" },
+            });
+        }
+        const body = options.body && JSON.parse(options.body);
+        calls.push([url, options.method ?? "GET", body]);
+        if (options.method === "POST") {
+            assert.equal(options.headers.get("X-CSRF"), "test");
+            if (body)
+                assert.equal(
+                    options.headers.get("Content-Type"),
+                    "application/json",
+                );
+        }
+        const next = responses.shift();
+        return next instanceof Response ? next : Response.json({ data: next });
+    });
+    return calls;
+}
+
+const project = {
+    id: "existing",
+    name: "Example",
+    repository: "https://github.com/owner/example",
+    source: "RELEASE",
+};
+const candidate = {
+    source: "RELEASE",
+    commitSha: "f".repeat(40),
+    ref: "stable-v4.9.1.2",
+    assets: [
+        { name: "source.tar.gz", digest: null },
+        { name: "app_4.9.1.2_x86_64.spk", digest: "sha256:" + "a".repeat(64) },
+        { name: "app_4.9.1.2_arm64.spk", digest: "sha256:" + "b".repeat(64) },
+    ],
+};
+const empty = { revision: null, monitorOnly: false };
+const monitor = {
+    monitorOnly: true,
+    revision: "saved-r1",
+    calendar: { frequency: "HOURLY", minute: 37 },
+};
+const enabled = { scheduled: true, revision: "full-r2" };
+const workflowPath = path + "/existing/workflow";
+const checkPath = path + "/existing/candidate";
+const setupPath = workflowPath + "/initialize";
+
+test("顶栏只保留统一接入，同仓库忽略大小写和 .git/，打开已有项目等待确认", async (t) => {
+    const calls = requests(t, [[project]]);
+    const opened = [];
+    const { state, render } = await form(Projects, {
+        onOpenProjectSection: (...args) => opened.push(args),
+    });
+    const html = await render();
+    assert.doesNotMatch(html, /仅检测新版本|启用检测/);
+    assert.match(html, /接入并自动发布/);
+    state.quickUrl.value = "https://GitHub.com/Owner/EXAMPLE.git/";
+    await Promise.all([state.connectRepository(), state.connectRepository()]);
+    assert.deepEqual(calls, [[path, "GET", undefined]]);
+    assert.deepEqual(state.setupProject.value, project);
+    assert.equal(state.quick.value, false);
+    state.editWorkflow();
+    assert.deepEqual(opened, [["workflow", project.id]]);
+    assert.equal(state.setupProject.value, undefined);
+});
+
+test("同仓库对应多个项目时需明确选中项目，不自动转换首个项目", async (t) => {
+    const calls = requests(t, [[project, { ...project, id: "alternate" }]]);
+    const { state } = await form(Projects, {});
+    state.quickUrl.value = project.repository;
+    await state.connectRepository();
+    assert.equal(calls.length, 1);
+    assert.equal(state.setupProject.value, undefined);
+    assert.match(state.projectNotice.value, /多个项目/);
+});
+
+for (const [mode, source, prefix, refName, minute] of [
+    ["source", "LATEST_TAG", "stable-", "stable-", 10],
+    ["source", "BRANCH", "", "prod", 0],
+    ["source", "RELEASE", "app-", "", 23],
+    ["release", "RELEASE", "build-", "", 40],
+]) {
+    test("接入方式和查新条件独立 · " + mode + " · " + source, async (t) => {
+        const saved = { ...project, source };
+        const calls = requests(t, [
+            [],
+            candidate,
+            saved,
+            { items: [saved], total: 1, page: 1, pageSize: 20 },
+        ]);
+        const { state, render } = await form(Projects, {});
+        state.quickMode.value = mode;
+        state.sourceTrigger.value = source;
+        state.quickUrl.value = project.repository;
+        state.branchFilter.value = "prod";
+        state.checkMinute.value = minute;
+        state.tagFilter.value = prefix;
+        assert.match(await render(), /从源码构建 SPK/);
+        await state.connectRepository();
+        assert.equal(calls.length, 4);
+        const query = new URL(calls[1][0], "https://test.invalid").searchParams;
+        assert.equal(query.get("source"), source);
+        assert.equal(query.get("ref") ?? "", refName);
+        assert.equal(
+            query.get("releaseTagPrefix") ?? "",
+            source === "RELEASE" ? prefix : "",
+        );
+        const [url, method, body] = calls[2];
+        assert.equal(url, path);
+        assert.equal(method, "POST");
+        assert.equal(body.name, "example");
+        assert.equal(body.refName, refName);
+        assert.equal(body.source, source);
+        assert.equal(body.releaseAssetSuffix, "");
+        assert.equal(state.setupMinute.value, minute);
+        assert.equal(state.setupMode.value, mode);
+        assert.equal(state.quick.value, false);
+    });
+}
+
+test("已有自定义流水线只允许进入编排，不检测、不分析、不覆盖", async (t) => {
+    const calls = requests(t, [{ revision: "custom", monitorOnly: false }]);
+    const { state, render } = await form(Automation, { project, quick: true });
+    await state.load(true);
+    const html = await render();
+    assert.match(html, /已有流水线.*不会覆盖/);
+    assert.match(html, /编排流水线/);
+    assert.doesNotMatch(html, /重新分析|启用自动发布/);
+    await state.initialize();
+    assert.deepEqual(calls, [[workflowPath, "GET", undefined]]);
+});
+
+function analysis() {
+    return [
+        {
+            protectedIds: [],
+            environments: [
+                {
+                    name: "go",
+                    image: "sha256:" + "a".repeat(64),
+                    executor: "shell",
+                },
+            ],
+        },
+        { firmware: "7.2.1-69057" },
+        {
+            commitSha: candidate.commitSha,
+            buildLocations: [{ workDirectory: ".", templates: ["go"] }],
+            unknowns: [],
+        },
+    ];
+}
+const tag = { ...project, source: "LATEST_TAG", refName: "synology-" };
+const tagCandidate = {
+    ...candidate,
+    source: "TAG",
+    ref: "synology-1.2.3",
+    assets: [],
+};
+
+test("选择平台源码打包时，即使 Release 有多个 SPK 也只提交源码构建配方", async (t) => {
+    const calls = requests(t, [empty, candidate, ...analysis(), enabled]);
+    const { state, render } = await form(Automation, {
+        project,
+        mode: "source",
+    });
+    await state.load();
+    assert.equal(state.releaseMode.value, false);
+    assert.match(await render(), /构建应用 → 生成 SPK/);
+    await state.initialize();
+    const [url, , body] = calls.at(-1);
+    assert.equal(url, setupPath);
+    assert.ok(body.recipe.stages.length);
+    assert.ok(body.recipe.packageInfo);
+    assert.equal("release" in body, false);
+});
+
+test("选择成品模式时没有附件会停止，不能自行切到源码构建", async (t) => {
+    const calls = requests(t, [empty, { ...candidate, assets: [] }]);
+    const { state, render } = await form(Automation, {
+        project,
+        mode: "release",
+    });
+    await state.load();
+    assert.match(await render(), /未发现成品 SPK/);
+    assert.equal(calls.length, 2);
+});
+
+test("旧项目已绑定成品规则时不静默切换到源码构建", async (t) => {
+    const calls = requests(t, [monitor]);
+    const { state, render } = await form(Automation, {
+        project: { ...project, releaseAssetSuffix: ".spk" },
+        mode: "source",
+    });
+    await state.load();
+    assert.match(await render(), /清除附件规则/);
+    assert.equal(calls.length, 1);
+});
+
+test("旧监控用原前缀和时间，明确确认后才提交当前修订及首次源码构建", async (t) => {
+    const calls = requests(t, [monitor, tagCandidate, ...analysis(), enabled]);
+    let saved = 0;
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+        minute: 10,
+        onSaved: () => saved++,
+    });
+    await state.load(true);
+    const html = await render();
+    assert.match(html, /每小时第 37 分/);
+    assert.match(html, /synology-/);
+    assert.match(html, /首次运行立即加入队列/);
+    assert.match(html, /确认将当前版本检查升级为自动发布流水线/);
+    assert.match(html, /<button type="submit" disabled/);
+    await state.initialize();
+    assert.equal(calls.length, 5);
+    assert.deepEqual(calls[1], [checkPath, "POST", undefined]);
+    state.confirmed.value = true;
+    await Promise.all([state.initialize(), state.initialize()]);
+    assert.equal(saved, 1);
+    assert.equal(calls.length, 6);
+    const [url, method, body] = calls.at(-1);
+    assert.equal(url, setupPath);
+    assert.equal(method, "POST");
+    assert.equal(body.expectedRevision, monitor.revision);
+    assert.equal(body.startNow, true);
+    assert.equal(body.commitSha, tagCandidate.commitSha);
+    assert.match(body.recipe.packageInfo, /version="1\.2\.3"/);
+    assert.equal(body.fallback, null);
+    assert.equal("minute" in body || "release" in body, false);
+});
+
+test("新接入源码项目有明确配方时自动分析、运行并提交预设时间", async (t) => {
+    const calls = requests(t, [empty, tagCandidate, ...analysis(), enabled]);
+    const { state } = await form(Automation, {
+        project: tag,
+        quick: true,
+        minute: 10,
+    });
+    await state.load(true);
+    assert.equal(calls.length, 6);
+    const [url, , body] = calls.at(-1);
+    assert.equal(url, setupPath);
+    assert.equal(body.startNow, true);
+    assert.equal(body.minute, 10);
+    assert.equal("expectedRevision" in body, false);
+});
+
+test("INFO 识别带前缀的数字修订标签，忽略修订号前导零，不接受无效后缀", () => {
+    const info = (tag) =>
+        suggestInfo("", "https://example.org/repo", tag, "", "", false);
+    assert.match(info("platform-v2.3.4.5-r00042"), /version="2\.3\.4\.5-42"/);
+    assert.match(info("v2.3.4-r999999999"), /version="2\.3\.4-999999999"/);
+    assert.match(info("release-2.3.4-15"), /version="2\.3\.4-15"/);
+    for (const tag of [
+        "v2.3.4-r0",
+        "v2.3.4-r1000000000",
+        "v2.3.4-R1",
+        "v2.3.4-rc1",
+    ]) {
+        assert.doesNotMatch(info(tag), /version=/);
+    }
+});
+
+test("带 -r 修订号的上游标签保留原文，INFO 预览和自动接入使用标准套件版本", async (t) => {
+    const tagged = { ...tagCandidate, ref: "synology-v3.11.0-r10095" };
+    const calls = requests(t, [empty, tagged, ...analysis(), enabled]);
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
+    await state.load(true);
+    const html = await render();
+    assert.match(html, /synology-v3\.11\.0-r10095/);
+    assert.match(html, /INFO 建议版本.*3\.11\.0-10095/);
+    assert.match(html, /已占用的修订号会自动跳过/);
+    assert.equal(calls.at(-1)[0], setupPath);
+    assert.match(
+        calls.at(-1)[2].recipe.packageInfo,
+        /version="3\.11\.0-10095"/,
+    );
+});
+
+test("新项目多架构未选择时不提交，生成可复用规则，确认权限后只提交 Release 参数", async (t) => {
+    const calls = requests(t, [empty, candidate, enabled]);
+    const { state, render } = await form(Automation, { project, quick: true });
+    await state.load(true);
+    const html = await render();
+    assert.match(html, /改从源码构建/);
+    assert.match(html, /有权再分发/);
+    assert.doesNotMatch(html, /source.tar.gz|重新分析/);
+    assert.deepEqual(calls, [
+        [workflowPath, "GET", undefined],
+        [checkPath, "POST", undefined],
+    ]);
+    let initialized;
+    const release = await form(Spk, {
+        assets: state.spks.value,
+        tag: state.version.value,
+        busy: false,
+        onEnable: (payload) => {
+            initialized = state.initialize(payload);
+        },
+    });
+    const fields = release.state;
+    assert.equal(fields.assetName.value, "");
+    fields.packageId.value = "App_Server-7.2";
+    fields.confirmed.value = true;
+    fields.enable();
+    assert.equal(initialized, undefined);
+    fields.assetName.value = candidate.assets[1].name;
+    fields.selectAsset();
+    assert.equal(fields.pattern.value, "app_{version}_x86_64.spk");
+    assert.equal(fields.confirmed.value, false);
+    fields.pattern.value = ".spk";
+    assert.match(fields.issue.value, /唯一匹配/);
+    fields.pattern.value = "app_{version}_x86_64.spk";
+    fields.enable();
+    assert.equal(initialized, undefined);
+    fields.confirmed.value = true;
+    fields.enable();
+    await initialized;
+    assert.deepEqual(calls[2], [
+        setupPath,
+        "POST",
+        {
+            startNow: true,
+            commitSha: candidate.commitSha,
+            release: {
+                packageId: "App_Server-7.2",
+                ref: candidate.ref,
+                assetName: candidate.assets[1].name,
+                digest: candidate.assets[1].digest,
+                pattern: "app_{version}_x86_64.spk",
+            },
+        },
+    ]);
+});
+
+test("已有指定规则的 Release 监控沿用规则和修订，完全跳过源码分析", async (t) => {
+    const calls = requests(t, [monitor, candidate, enabled]);
+    const rule = "app_{version}_arm64.spk";
+    const { state, render } = await form(Automation, {
+        project: { ...project, releaseAssetSuffix: rule },
+    });
+    await state.load();
+    const html = await render();
+    assert.match(html, /沿用项目附件规则/);
+    assert.match(html, /app_4\.9\.1\.2_arm64.spk/);
+    assert.doesNotMatch(html, /x86_64|改从源码构建|重新分析/);
+    await state.analyze();
+    assert.equal(calls.length, 2);
+    let initialized;
+    const fields = (
+        await form(Spk, {
+            assets: state.spks.value,
+            tag: state.version.value,
+            busy: false,
+            savedPattern: rule,
+            onEnable: (payload) => {
+                initialized = state.initialize(payload);
+            },
+        })
+    ).state;
+    fields.packageId.value = "MyApp";
+    fields.confirmed.value = true;
+    fields.enable();
+    await initialized;
+    assert.deepEqual(calls[2], [
+        setupPath,
+        "POST",
+        {
+            startNow: true,
+            commitSha: candidate.commitSha,
+            expectedRevision: monitor.revision,
+            release: {
+                packageId: "MyApp",
+                ref: candidate.ref,
+                assetName: candidate.assets[2].name,
+                digest: candidate.assets[2].digest,
+                pattern: rule,
+            },
+        },
+    ]);
+});
+
+test("无摘要、规则有歧义或套件 ID 无效时禁止发布", async () => {
+    const enabled = [];
+    const props = {
+        tag: candidate.ref,
+        busy: false,
+        onEnable: (payload) => enabled.push(payload),
+    };
+    for (const options of [
+        { assets: [{ name: "app.spk", digest: null }] },
+        { assets: [{ name: "app.spk", digest: "sha256:wrong" }] },
+        { assets: candidate.assets.slice(1), savedPattern: ".spk" },
+        { assets: candidate.assets.slice(1), savedPattern: "missing.spk" },
+    ]) {
+        const { state } = await form(Spk, { ...props, ...options });
+        state.packageId.value = "App";
+        state.confirmed.value = true;
+        state.enable();
+        assert.ok(state.issue.value);
+    }
+    const { state } = await form(Spk, {
+        ...props,
+        assets: [candidate.assets[1]],
+    });
+    for (const invalid of ["", "_a", "-app", "a/b", "..", "a".repeat(129)]) {
+        state.packageId.value = invalid;
+        state.confirmed.value = true;
+        state.enable();
+    }
+    assert.equal(enabled.length, 0);
+});
+
+test("已有规则但当前 Release 缺少 SPK 时显示错误，不会降级为源码自动构建", async (t) => {
+    const calls = requests(t, [monitor, { ...candidate, assets: [] }]);
+    const { state, render } = await form(Automation, {
+        project: { ...project, releaseAssetSuffix: "x86_64.spk" },
+    });
+    await state.load(true);
+    assert.match(await render(), /未发现符合项目规则的 SPK/);
+    assert.equal(calls.length, 2);
+});
+
+test("无过滤规则的 Release 也允许主动选择从源码构建，等待提交后才启用", async (t) => {
+    const calls = requests(t, [empty, candidate, ...analysis(), enabled]);
+    const { state, render } = await form(Automation, { project, quick: true });
+    await state.load(true);
+    await state.switchSource();
+    assert.match(await render(), /改用 Release 中的 SPK/);
+    assert.equal(calls.length, 5);
+    await state.initialize();
+    assert.equal(calls.at(-1)[0], setupPath);
+    assert.ok(calls.at(-1)[2].recipe);
+    assert.equal("release" in calls.at(-1)[2], false);
+});
+
+test("已有项目尚未配置流水线，顶栏再次接入只分析，明确提交后才开始构建", async (t) => {
+    const calls = requests(t, [
+        [tag],
+        empty,
+        tagCandidate,
+        ...analysis(),
+        enabled,
+    ]);
+    const page = await form(Projects, {});
+    page.state.quickUrl.value = tag.repository;
+    await page.state.connectRepository();
+    const { state, render } = await form(Automation, {
+        project: page.state.setupProject.value,
+        quick: page.state.quick.value,
+    });
+    await state.load(page.state.quick.value);
+    assert.equal(calls.length, 6);
+    assert.match(await render(), /启用自动发布并立即构建/);
+    await state.initialize();
+    const [url, , body] = calls.at(-1);
+    assert.equal(url, setupPath);
+    assert.equal(body.startNow, true);
+    assert.equal("expectedRevision" in body || "minute" in body, false);
+});
+
+test("确认后修订冲突时显示错误，重新加载后识别自定义流程，不重试覆盖", async (t) => {
+    const calls = requests(t, [
+        monitor,
+        tagCandidate,
+        ...analysis(),
+        Response.json({ msg: "流程已更新，请重新读取" }, { status: 409 }),
+        { revision: "custom", monitorOnly: false },
+    ]);
+    const { state, render } = await form(Automation, { project: tag });
+    await state.load();
+    state.confirmed.value = true;
+    await state.initialize();
+    assert.match(await render(), /流程已更新，请重新读取/);
+    await state.load();
+    const html = await render();
+    assert.match(html, /已有流水线/);
+    assert.doesNotMatch(html, /启用自动发布/);
+    assert.equal(calls.filter(([url]) => url === setupPath).length, 1);
+    assert.equal(calls.length, 7);
+});
+
+test("普通仓库自动探测未命中正式版和标签时保留分支接入路径", async (t) => {
+    const branch = { ...project, source: "BRANCH", refName: "master" };
+    const calls = requests(t, [
+        [],
+        { commitSha: null },
+        { commitSha: null },
+        { commitSha: null },
+        { ...candidate, source: "BRANCH", ref: "master", assets: [] },
+        branch,
+        { items: [branch], total: 1, page: 1, pageSize: 20 },
+    ]);
+    const { state } = await form(Projects, {});
+    state.quickUrl.value = project.repository;
+    await state.connectRepository();
+    assert.deepEqual(
+        calls.slice(1, 5).map(([url]) => {
+            const query = new URL(url, "https://test.invalid").searchParams;
+            return [query.get("source"), query.get("fallbackBranch")];
+        }),
+        [
+            ["RELEASE", ""],
+            ["LATEST_TAG", ""],
+            ["FALLBACK", "main"],
+            ["FALLBACK", "master"],
+        ],
+    );
+    assert.equal(calls[5][2].source, "BRANCH");
+    assert.equal(calls[5][2].refName, "master");
+    assert.equal(state.quick.value, true);
+});

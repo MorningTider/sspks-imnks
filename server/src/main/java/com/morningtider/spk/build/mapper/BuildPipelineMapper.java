@@ -48,6 +48,24 @@ public interface BuildPipelineMapper {
     BuildPipelineDo findTaskRevision(@Param("taskId") String taskId);
 
     /**
+     * 入队时固定已合入本次更新说明的 INFO。
+     *
+     * @param taskId 构建任务标识
+     * @param packageInfo 任务专用套件声明
+     */
+    // prettier-ignore
+    void insertTaskInfo(@Param("taskId") String taskId
+            , @Param("packageInfo") String packageInfo);
+
+    /**
+     * 为 Worker 领取和制品回传校验读取同一份任务快照。
+     *
+     * @param taskId 构建任务标识
+     * @return 任务使用的修订，未生成说明时沿用审批原文
+     */
+    BuildPipelineDo findTaskExecutionRevision(@Param("taskId") String taskId);
+
+    /**
      * 记录首次审批。
      *
      * @param projectId 项目标识

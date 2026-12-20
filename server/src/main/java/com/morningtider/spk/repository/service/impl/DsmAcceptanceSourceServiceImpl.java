@@ -103,7 +103,9 @@ public class DsmAcceptanceSourceServiceImpl
         source.setArtifactId(artifactId);
         source.setTokenHash(hash(token));
         source.setExpiresAt(now.plus(VALIDITY).toEpochMilli());
-        sources.replaceSource(source);
+        if (sources.replaceSource(source) == 0) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_ACCEPTANCE_SOURCE_INVALID);
+        }
         return status(source, artifact, url(token));
     }
 

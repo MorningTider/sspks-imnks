@@ -57,6 +57,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -544,23 +545,28 @@ public class PackageStoreImpl implements PackageStore {
     }
 
     @Override
-    public void purgeArchived(String id, String actor) {
-        boolean cleanupRequired = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
-                String current = find(id, false).getState();
-                if ("PURGED".equals(current)) {
-                    return false;
-                }
-                if (!"PURGING".equals(current)) {
-                    if (artifactMapper.claimPurge(id,
-                            archiveRecoveryCutoff()) != 1) {
-                        throw new ArtifactException(ArtifactErrorCode.SPK_PURGE_INELIGIBLE);
-                    }
-                    recordStateChange(id, "ARCHIVED", "PURGING", actor);
-                }
-                return true;
-            }));
-        if (!cleanupRequired) {
+    public void purge(String id,
+        String actor,
+        Predicate<SpkArtifactDto> publishedPurgeAllowed) {
+        SpkArtifactDto artifact = find(id, false);
+        if ("PURGED".equals(artifact.getState())) {
             return;
+        }
+        if ("PURGING".equals(artifact.getState())) {
+            String origin = artifactMapper.purgeOrigin(id);
+            if (!"ARCHIVED".equals(origin) &&
+                (!"PUBLISHED".equals(origin) ||
+                    artifact.isPublicReleaseBlocked() ||
+                    !publishedPurgeAllowed.test(artifact))) {
+                throw new ArtifactException(ArtifactErrorCode.SPK_PURGE_INELIGIBLE);
+            }
+        } else {
+            transactionTemplate.executeWithoutResult(status -> {
+                if (artifactMapper.claimPurge(id, archiveRecoveryCutoff()) != 1) {
+                    throw new ArtifactException(ArtifactErrorCode.SPK_PURGE_INELIGIBLE);
+                }
+                recordStateChange(id, "ARCHIVED", "PURGING", actor);
+            });
         }
         deleteArtifactFiles(id);
         transactionTemplate.executeWithoutResult(status -> {
@@ -572,6 +578,7 @@ public class PackageStoreImpl implements PackageStore {
                 .update();
             if (updated) {
                 recordStateChange(id, "PURGING", "PURGED", actor);
+                artifactMapper.clearUnusedRetention(artifact.getPackageId());
             }
         });
     }
@@ -603,6 +610,7 @@ public class PackageStoreImpl implements PackageStore {
             artifactMapper.deleteRuntimeChecks(id);
             artifactMapper.deletePublicationEvents(id);
             artifactService.removeById(id);
+            artifactMapper.clearUnusedRetention(record.getPackageId());
             platformEvents.record("PACKAGE", id, "DELETED", null);
         });
     }

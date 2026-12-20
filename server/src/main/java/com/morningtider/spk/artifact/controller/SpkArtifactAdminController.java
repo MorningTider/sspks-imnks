@@ -16,6 +16,7 @@ import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.repository.dto.CatalogCreditDto;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
+import com.morningtider.spk.repository.service.RepositoryRetentionService;
 import com.morningtider.spk.repository.vo.CatalogCreditVo;
 import jakarta.annotation.Resource;
 import java.security.Principal;
@@ -43,6 +44,9 @@ public class SpkArtifactAdminController {
 
     @Resource
     private DsmRepositoryService repository;
+
+    @Resource
+    private RepositoryRetentionService retention;
 
     @Resource
     private SpkDownloadService spkDownloadService;
@@ -118,7 +122,7 @@ public class SpkArtifactAdminController {
     }
 
     /**
-     * 清理已过恢复期的归档安装包文件。
+     * 清理已过恢复期的归档安装包文件，或重试未完成的清理。
      *
      * @param id 安装包标识
      * @param principal 当前管理员
@@ -128,7 +132,7 @@ public class SpkArtifactAdminController {
     @PostMapping("/{id}/purge")
     public Result<Void> purge(@PathVariable String id
             , Principal principal) {
-        packages.purgeArchived(id, principal.getName());
+        retention.purge(id, principal.getName());
         return ResultUtils.success();
     }
 

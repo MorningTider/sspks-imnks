@@ -12,7 +12,12 @@
         WHERE EXISTS (SELECT 1 FROM upstream_projects WHERE id = #{projectId})
     </insert>
     <sql id="revisionColumns">
-        p.id, p.project_id, p.template, p.image, p.work_directory, p.artifact_path, p.package_info,
+        <include refid="revisionBeforeInfo"/>, p.package_info, <include refid="revisionAfterInfo"/>
+    </sql>
+    <sql id="revisionBeforeInfo">
+        p.id, p.project_id, p.template, p.image, p.work_directory, p.artifact_path
+    </sql>
+    <sql id="revisionAfterInfo">
         p.service_script, p.approved_by, p.pre_upgrade, p.post_upgrade, p.package_step, p.schema_version,
         p.package_icon, p.package_info_source
     </sql>
@@ -61,6 +66,18 @@
         WHERE p.id = (
             SELECT pipeline_revision_id FROM spk_build_tasks WHERE id = #{taskId}
         )
+    </select>
+    <insert id="insertTaskInfo">
+        INSERT INTO spk_build_task_info (task_id, package_info) VALUES (#{taskId}, #{packageInfo})
+    </insert>
+    <select id="findTaskExecutionRevision" resultType="com.morningtider.spk.build.entity.BuildPipelineDo">
+        SELECT <include refid="revisionBeforeInfo"/>,
+               COALESCE(i.package_info, p.package_info) AS package_info,
+               <include refid="revisionAfterInfo"/>
+        FROM spk_build_tasks t
+        JOIN spk_build_pipeline_revisions p ON p.id = t.pipeline_revision_id
+        LEFT JOIN spk_build_task_info i ON i.task_id = t.id
+        WHERE t.id = #{taskId}
     </select>
     <update id="approve">
         UPDATE spk_build_pipeline_revisions

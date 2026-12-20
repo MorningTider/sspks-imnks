@@ -59,6 +59,26 @@ export interface BuildProject {
     releaseAssetSuffix?: string | null;
 }
 
+export interface ProjectPackageMetadata {
+    developer: string;
+    developerUrl: string;
+    publisher: string;
+    iconPath: string;
+    iconUpload: string;
+}
+
+export interface UpstreamProject extends BuildProject {
+    repository: string;
+    source: string;
+    refName: string;
+    fallbackBranch: string;
+    credentialId: string | null;
+    deploymentPolicy?: string;
+    includePrereleases?: boolean;
+    releaseTagPrefix?: string;
+    packageMetadata?: ProjectPackageMetadata;
+}
+
 export interface BuildHistory {
     items: BuildTask[];
     stateCounts: { state: BuildState; count: number }[];
@@ -188,10 +208,20 @@ export interface BuildRecipeVersion {
     publishedAt: number;
 }
 
-interface Candidate {
+export interface ReleaseAsset {
+    name: string;
+    size: number;
+    digest: string | null;
+    downloadUrl: string;
+}
+
+export interface BuildCandidate {
     commitSha: string | null;
     source: string;
     ref: string | null;
+    assets: ReleaseAsset[];
+    change: string | null;
+    checkedAt: string | null;
 }
 
 const buildsPath = "/api/admin/builds";
@@ -304,7 +334,7 @@ export function deleteBuildTask(id: string) {
 }
 
 export function latestBuildCandidate(id: string, refresh = false) {
-    return request<Candidate>(
+    return request<BuildCandidate>(
         projectsPath + "/" + encodeURIComponent(id) + "/candidate",
         refresh ? { method: "POST" } : undefined,
     );
@@ -339,6 +369,18 @@ export function updateBuildTask(id: string, operation: "cancel" | "retry") {
             method: "POST",
         },
     );
+}
+
+export interface InfoParameter {
+    key: string;
+    label: string;
+    description: string;
+    example: string;
+    category: string;
+}
+
+export function listInfoParameters() {
+    return request<InfoParameter[]>(buildsPath + "/info-parameters");
 }
 
 function pipelinePath(projectId: string) {

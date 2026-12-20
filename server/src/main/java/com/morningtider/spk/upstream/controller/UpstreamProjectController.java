@@ -18,11 +18,13 @@ import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.platform.component.PlatformSchedules;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisReportDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamMonitorDto;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper.ScheduleRow;
 import com.morningtider.spk.upstream.service.UpstreamAnalysisService;
 import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
+import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import com.morningtider.spk.upstream.vo.UpstreamAnalysisReportVo;
 import com.morningtider.spk.upstream.vo.UpstreamAnalysisVo;
 import com.morningtider.spk.upstream.vo.UpstreamAssetImportRequest;
@@ -33,6 +35,8 @@ import com.morningtider.spk.upstream.vo.UpstreamRecipeRepairRequest;
 import com.morningtider.spk.upstream.vo.UpstreamRecipeSuggestionRequest;
 import com.morningtider.spk.upstream.vo.UpstreamScheduleVo;
 import jakarta.annotation.Resource;
+import jakarta.validation.Valid;
+import java.security.Principal;
 import java.util.List;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -76,6 +80,23 @@ public class UpstreamProjectController {
 
     @Resource
     private UpstreamProjectService projects;
+
+    @Resource
+    private UpstreamWorkflowService workflows;
+
+    /**
+     * 创建仅检查版本的 Git 项目和每小时触发入口。
+     *
+     * @param request 公开仓库的检测配置
+     * @param principal 当前登录的管理员
+     * @return 已接入的项目
+     */
+    // prettier-ignore
+    @PostMapping("/monitor")
+    public Result<UpstreamProjectVo> monitor(@Valid @RequestBody UpstreamMonitorDto request
+            , Principal principal) {
+        return ResultUtils.success(UpstreamProjectVo.from(workflows.monitor(request, principal.getName())));
+    }
 
     @Resource
     private UpstreamAssetImportService imports;

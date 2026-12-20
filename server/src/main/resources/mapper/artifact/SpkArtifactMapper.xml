@@ -48,7 +48,10 @@
                     OR instr(lower(display_name), lower(#{keyword})) &gt; 0
                     OR instr(lower(version), lower(#{keyword})) &gt; 0)
             </if>
-            <if test="state != ''">AND state = #{state}</if>
+            <choose>
+                <when test="state != ''">AND state = #{state}</when>
+                <otherwise>AND state != 'PURGED'</otherwise>
+            </choose>
             <if test="manual">AND manual_upload = 1</if>
         </where>
     </sql>
@@ -133,6 +136,11 @@
           AND <include refid="latestArchiveTime"/> &lt;= julianday(#{cutoff})
           AND <include refid="unreferencedArtifact"/>
     </update>
+    <select id="purgeOrigin" resultType="string">
+        SELECT previous_state FROM spk_publication_events
+        WHERE artifact_id = #{id} AND new_state = 'PURGING'
+        ORDER BY rowid DESC LIMIT 1
+    </select>
     <update id="claimDeletion">
         UPDATE spk_artifacts AS a SET state = 'DELETING'
         WHERE a.id = #{id} AND a.state IN ('DRAFT', 'APPROVED', 'ARCHIVED', 'UNLISTED')
@@ -166,6 +174,10 @@
         UPDATE spk_build_tasks SET artifact_id = NULL, state = 'OUTPUT_DELETED', automatic_task = 0
         WHERE artifact_id = #{id}
     </update>
+    <delete id="clearUnusedRetention">
+        DELETE FROM spk_package_retention WHERE package_id = #{packageId}
+          AND NOT EXISTS (SELECT 1 FROM spk_artifacts WHERE package_id = #{packageId} AND state != 'PURGED')
+    </delete>
     <update id="unlinkRuns">
         UPDATE upstream_workflow_runs SET artifact_id = NULL WHERE artifact_id = #{id}
     </update>

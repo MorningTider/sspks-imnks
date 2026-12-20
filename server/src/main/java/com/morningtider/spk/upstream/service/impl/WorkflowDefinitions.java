@@ -21,8 +21,10 @@ import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowHttp;
 import com.morningtider.spk.upstream.component.WorkflowPackageVersions;
+import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamMonitorDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto.Frequency;
@@ -38,6 +40,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ValueInput;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Variant;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowEntryDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowEntryDto.Mode;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowSetupDto;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowDo;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowEntryDo;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowScheduleDo;
@@ -144,13 +147,39 @@ class WorkflowDefinitions {
         if (UpstreamCandidateDto.WORKSPACE.equals(project.source())) {
             return new UpstreamWorkflowDto(false, null, List.of(), interval);
         }
-        boolean releaseAsset =
-            "RELEASE".equals(project.source()) &&
-            project.releaseAssetSuffix() != null &&
-            project
-                .releaseAssetSuffix()
-                .toLowerCase(Locale.ROOT)
-                .endsWith(".spk");
+        return new UpstreamWorkflowDto(false,
+            null,
+            defaultSteps(project, releasePattern(project)),
+            interval);
+    }
+
+    UpstreamWorkflowDto completionTemplate(String projectId) {
+        UpstreamWorkflowDto current = configuration(projectId);
+        if (!UpstreamWorkflowGraph.isMonitorOnly(current)) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_ALREADY_CONFIGURED);
+        }
+        UpstreamProjectDto project = flowSnapshots.project(projectId);
+        return new UpstreamWorkflowDto(current.scheduled(),
+            current.revision(),
+            defaultSteps(project, releasePattern(project)),
+            current.intervalMinutes(),
+            current.calendar(),
+            current.entries(),
+            current.tagOnly());
+    }
+
+    private String releasePattern(UpstreamProjectDto project) {
+        String suffix = project.releaseAssetSuffix();
+        return "RELEASE".equals(project.source()) &&
+            suffix != null &&
+            suffix.toLowerCase(Locale.ROOT).endsWith(".spk")
+            ? suffix
+            : null;
+    }
+
+    private List<Step> defaultSteps(UpstreamProjectDto project,
+        String pattern) {
+        boolean releaseAsset = pattern != null;
         List<Step> steps = new ArrayList<>(UpstreamWorkflowGraph.withDependencies(releaseAsset
                     ? List.of(new Step(Kind.RESOURCE, "PROJECT_RELEASE"),
                           new Step(Kind.VERIFY_SPK,
@@ -183,7 +212,7 @@ class WorkflowDefinitions {
                     null,
                     new UpstreamWorkflowDto.ScriptValues(List.of(new ValueInput("suffix",
                                 ValueType.STRING,
-                                TextNode.valueOf(project.releaseAssetSuffix()),
+                                TextNode.valueOf(pattern),
                                 null)),
                         List.of()),
                     null,
@@ -215,41 +244,124 @@ class WorkflowDefinitions {
                     null,
                     null,
                     null,
-                    null));
+                    UpstreamWorkflowDto.Settings.packageDefaults()));
         }
-        return new UpstreamWorkflowDto(false, null, steps, interval);
+        return steps;
+    }
+
+    UpstreamProjectDto monitor(UpstreamMonitorDto request, String actor) {
+        String repository = request
+            .repository()
+            .strip()
+            .replaceFirst("/$", "")
+            .replaceFirst("[.]git$", "");
+        if (!repository.startsWith("https://github.com/")) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+        }
+        if (setupProjects
+                .list()
+                .stream()
+                .anyMatch(existing ->
+                    repository.equalsIgnoreCase(existing
+                            .repository()
+                            .replaceFirst("/$", "")
+                            .replaceFirst("[.]git$", "")))) {
+            throw new UpstreamException(UpstreamErrorCode.MONITOR_EXISTS);
+        }
+        boolean release = "RELEASE".equals(request.source());
+        String prefix = Objects.requireNonNullElse(request.prefix(),
+            "").strip();
+        UpstreamProjectDto draft = new UpstreamProjectDto(null,
+            request.name(),
+            repository,
+            request.source(),
+            release ? "" : prefix,
+            "",
+            null,
+            "NATIVE_ONLY",
+            false,
+            release ? prefix : "",
+            request.assetPattern(),
+            null);
+        UpstreamProjectDto project = setupProjects.save(null, draft);
+        UpstreamWorkflowCalendarDto calendar = new UpstreamWorkflowCalendarDto(Frequency.HOURLY,
+            null,
+            request.minute(),
+            null,
+            null,
+            "Asia/Shanghai",
+            null,
+            null);
+        // GIT 节点只输出本次检测快照（含已筛选的 Release 附件），不下载、不组包。
+        save(project.id(),
+            new UpstreamWorkflowDto(true,
+                null,
+                UpstreamWorkflowGraph.monitorSteps(),
+                null,
+                calendar),
+            actor);
+        return project;
     }
 
     UpstreamWorkflowDto initialize(String projectId,
-        String commitSha,
-        BuildPipelineDto recipe,
-        BuildPipelineDto fallback,
-        boolean startNow,
+        UpstreamWorkflowSetupDto setup,
         String actor) {
-        UpstreamWorkflowDto defaults = configuration(projectId);
-        if (defaults.revision() != null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_ALREADY_CONFIGURED);
+        UpstreamWorkflowDto current = configuration(projectId);
+        if (!Objects.equals(current.revision(), setup.expectedRevision()) ||
+            (current.revision() != null &&
+                !UpstreamWorkflowGraph.isMonitorOnly(current))) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_ALREADY_CONFIGURED);
+        }
+        if (setup.minute() != null &&
+            (setup.minute() < 0 || setup.minute() > 59)) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
+        }
         UpstreamCheckDto candidate = setupProjects.latestCheck(projectId);
         if (candidate == null ||
-            commitSha == null ||
-            !commitSha.equals(candidate.candidate().commitSha())) {
+            setup.commitSha() == null ||
+            !setup.commitSha().equals(candidate.candidate().commitSha())) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
         }
-        if (defaults
-                .steps()
-                .stream()
-                .noneMatch(step -> step.kind() == Kind.BUILD_APPLICATION) ||
-            recipe.stages().isEmpty() ||
-            recipe.packageInfo() == null ||
-            recipe.serviceScript() == null ||
-            recipe.serviceScript().isBlank() ||
-            "application".equals(recipe.template()) ||
-            "package".equals(recipe.template())) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
-        BuildPipelineDto primary = approveSetup(projectId, recipe, actor);
-        String secondary =
-            fallback == null
-                ? null
-                : approveSetup(projectId, fallback, actor).id();
-        String packageId = BuildPackageInfo.inspect(primary.packageInfo()).get("package");
+        UpstreamProjectDto project = flowSnapshots.project(projectId);
+        String primaryId = null;
+        String secondary = null;
+        String pattern = null;
+        String packageId;
+        if (setup.release() != null) {
+            if (setup.recipe() != null || setup.fallback() != null) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
+            }
+            pattern = verifyRelease(project,
+                candidate.candidate(),
+                setup.release());
+            packageId = setup.release().packageId();
+        } else {
+            BuildPipelineDto recipe = setup.recipe();
+            if (releasePattern(project) != null ||
+                UpstreamCandidateDto.WORKSPACE.equals(project.source()) ||
+                recipe == null ||
+                recipe.stages().isEmpty() ||
+                recipe.packageInfo() == null ||
+                recipe.serviceScript() == null ||
+                recipe.serviceScript().isBlank() ||
+                "application".equals(recipe.template()) ||
+                "package".equals(recipe.template())) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
+            }
+            BuildPipelineDto primary = approveSetup(projectId, recipe, actor);
+            primaryId = primary.id();
+            if (setup.fallback() != null) {
+                secondary = approveSetup(projectId,
+                    setup.fallback(),
+                    actor).id();
+            }
+            packageId = BuildPackageInfo.inspect(primary.packageInfo()).get("package");
+        }
+        if (settingsService.lockedPackages().contains(packageId) ||
+            settingsService.automation().protectedIds().contains(packageId) ||
+            packages.automaticPublicationPaused(packageId)) {
+            throw new UpstreamException(UpstreamErrorCode.SETUP_PUBLICATION_BLOCKED);
+        }
         Approval approval = new Approval(Approval.Mode.AUTO,
             packageId,
             null,
@@ -260,11 +372,11 @@ class WorkflowDefinitions {
             null,
             true);
         List<Step> steps = new ArrayList<>();
-        for (Step step : defaults.steps()) {
+        for (Step step : defaultSteps(project, pattern)) {
             Kind kind = step.kind();
             String value =
                 kind == Kind.BUILD_APPLICATION || kind == Kind.PACKAGE_SPK
-                    ? primary.id()
+                    ? primaryId
                     : step.value();
             UpstreamWorkflowDto.Settings options =
                 new UpstreamWorkflowDto.Settings(null,
@@ -278,7 +390,10 @@ class WorkflowDefinitions {
                     null,
                     null,
                     kind == Kind.PACKAGE_SPK ? true : null,
-                    kind == Kind.BUILD_APPLICATION ? secondary : null);
+                    kind == Kind.BUILD_APPLICATION ? secondary : null,
+                    kind == Kind.PACKAGE_SPK
+                        ? UpstreamWorkflowDto.ChangelogMode.UPSTREAM
+                        : null);
             steps.add(new Step(kind,
                     value,
                     step.versionFromTag(),
@@ -301,18 +416,26 @@ class WorkflowDefinitions {
                     null,
                     options));
         }
-        UpstreamWorkflowCalendarDto hourly = new UpstreamWorkflowCalendarDto(Frequency.HOURLY,
-            null,
-            0,
-            null,
-            null,
-            "Asia/Shanghai",
-            null,
-            null);
+        // 传入空日历时 save 复用已有时区、调度规则和下次执行时间。
+        UpstreamWorkflowCalendarDto calendar =
+            current.revision() == null
+                ? new UpstreamWorkflowCalendarDto(Frequency.HOURLY,
+                      null,
+                      setup.minute() == null ? 0 : setup.minute(),
+                      null,
+                      null,
+                      "Asia/Shanghai",
+                      null,
+                      null)
+                : null;
         UpstreamWorkflowDto result = save(projectId,
-            new UpstreamWorkflowDto(true, null, steps, null, hourly),
+            new UpstreamWorkflowDto(true,
+                current.revision(),
+                steps,
+                null,
+                calendar),
             actor);
-        if (startNow) {
+        if (setup.startNow()) {
             setupQueue.enqueue(workflows.selectById(projectId),
                 candidate,
                 null,
@@ -320,6 +443,32 @@ class WorkflowDefinitions {
                 "MANUAL");
         }
         return result;
+    }
+
+    private String verifyRelease(UpstreamProjectDto project,
+        UpstreamCandidateDto candidate,
+        UpstreamWorkflowSetupDto.Release release) {
+        String pattern = Objects.requireNonNullElse(release.pattern(), "")
+            .strip()
+            .toLowerCase(Locale.ROOT);
+        String existing = project.releaseAssetSuffix();
+        if (!"RELEASE".equals(project.source()) ||
+            !ReleaseSpkSelector.valid(pattern) ||
+            (existing != null &&
+                !existing.isBlank() &&
+                !existing.equalsIgnoreCase(pattern)) ||
+            release.packageId() == null ||
+            !release.packageId().matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SPK_SOURCE_INVALID);
+        }
+        UpstreamAssetDto asset = ReleaseSpkSelector.select(candidate, pattern);
+        if (candidate.ref() == null ||
+            !candidate.ref().equals(release.ref()) ||
+            !asset.name().equals(release.assetName()) ||
+            !asset.digest().equalsIgnoreCase(release.digest())) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
+        }
+        return pattern;
     }
 
     private BuildPipelineDto approveSetup(String projectId,
@@ -344,6 +493,12 @@ class WorkflowDefinitions {
         UpstreamWorkflowDto draft,
         String actor) {
         UpstreamWorkflowDo existing = workflows.selectById(projectId);
+        if (draft != null &&
+            draft.revision() != null &&
+            (existing == null ||
+                !draft.revision().equals(existing.getRevision()))) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
+        }
         List<Step> steps = prepareDraft(flowSnapshots.project(projectId),
             draft,
             existing);
@@ -1020,6 +1175,7 @@ class WorkflowDefinitions {
     private boolean validSettings(Step step) {
         UpstreamWorkflowDto.Settings settings = step.settings();
         if (settings == null) return step.kind() != Kind.ENVIRONMENT;
+        if (settings.changelogMode() != null && step.kind() != Kind.PACKAGE_SPK) return false;
         if (settings.fallbackRevision() != null &&
             (!List.of(Kind.BUILD_APPLICATION, Kind.BUILD_SPK).contains(step.kind()) ||
                 !settings.variants().isEmpty() ||

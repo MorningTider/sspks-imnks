@@ -51,6 +51,7 @@ public class WorkflowPackageVersions {
             commit,
             info.get("package"),
             parsed.group(1),
+            0,
             Long.parseLong(parsed.group(2)));
     }
 
@@ -59,15 +60,19 @@ public class WorkflowPackageVersions {
     public String reserveTag(UpstreamWorkflowRunDo run,
         String commit,
         String recipe,
-        String base) {
-        if (base == null ||
-            base.length() > 54 ||
-            !TAG_BASE.matcher(base).matches()) throw invalid();
+        String tagVersion) {
+        if (tagVersion == null) throw invalid();
+        Matcher parsed = VERSION.matcher(tagVersion);
+        boolean hasRevision = parsed.matches();
+        String base = hasRevision ? parsed.group(1) : tagVersion;
+        long floor = hasRevision ? Long.parseLong(parsed.group(2)) : 1;
+        if (floor < 1 || base.length() > 54 || !TAG_BASE.matcher(base).matches()) throw invalid();
         return reserveNumber(run,
             commit,
             approvedInfo(run, recipe).get("package"),
             base,
-            1);
+            hasRevision ? floor : 0,
+            floor);
     }
 
     private Map<String, String> approvedInfo(UpstreamWorkflowRunDo run,
@@ -77,13 +82,16 @@ public class WorkflowPackageVersions {
         return BuildPackageInfo.inspect(row.packageInfo());
     }
 
-    private String reserveNumber(UpstreamWorkflowRunDo run,
-        String commit,
-        String packageId,
-        String base,
-        long floor) {
-        runs.reserveBranchRevision(run, commit, packageId, base, floor);
-        Long revision = runs.branchRevision(run, commit, packageId, base);
+    // prettier-ignore
+    private String reserveNumber(UpstreamWorkflowRunDo run
+            , String commit
+            , String packageId
+            , String base
+            , long tagRevision
+            , long floor) {
+        // 同一提交可打多个 -r 标签。分支和不带修订号的标签继续使用原来的预约范围。
+        runs.reserveRevision(run, commit, packageId, base, tagRevision, floor);
+        Long revision = runs.reservedRevision(run, commit, packageId, base, tagRevision);
         if (revision == null || revision > 999999999L) throw invalid();
         return base + "-" + revision;
     }

@@ -4,7 +4,8 @@
 <mapper namespace="com.morningtider.spk.repository.mapper.DsmAcceptanceSourceMapper">
     <insert id="replaceSource">
         INSERT INTO spk_dsm_acceptance_sources (package_id, token_hash, artifact_id, expires_at)
-        VALUES (#{packageId}, #{tokenHash}, #{artifactId}, #{expiresAt})
+        SELECT #{packageId}, #{tokenHash}, id, #{expiresAt} FROM spk_artifacts
+        WHERE id = #{artifactId} AND package_id = #{packageId} AND state IN ('DRAFT', 'APPROVED', 'PUBLISHED')
         ON CONFLICT (package_id) DO UPDATE
         SET token_hash = excluded.token_hash, artifact_id = excluded.artifact_id,
             expires_at = excluded.expires_at
@@ -13,6 +14,8 @@
             affectData="true" flushCache="true">
         UPDATE spk_dsm_acceptance_sources SET artifact_id = #{artifactId}
         WHERE package_id = #{packageId} AND expires_at &gt; #{now}
+          AND EXISTS (SELECT 1 FROM spk_artifacts WHERE id = #{artifactId}
+              AND package_id = #{packageId} AND state IN ('DRAFT', 'APPROVED', 'PUBLISHED'))
         RETURNING package_id, token_hash, artifact_id, expires_at
     </select>
 </mapper>

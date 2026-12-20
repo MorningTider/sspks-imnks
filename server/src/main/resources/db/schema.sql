@@ -698,6 +698,12 @@ CREATE TABLE IF NOT EXISTS spk_build_stage_archive_inputs (
         ON DELETE CASCADE
 );
 
+-- 仅记录自动生成了更新说明的任务。历史任务和手动模式沿用已审批修订。
+CREATE TABLE IF NOT EXISTS spk_build_task_info (
+    task_id TEXT PRIMARY KEY NOT NULL REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
+    package_info TEXT NOT NULL
+);
+
 -- 工作流为构建任务固定本次运行选择的归档。
 CREATE TABLE IF NOT EXISTS spk_build_task_archives (
     task_id TEXT NOT NULL REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
@@ -1239,6 +1245,9 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_build_stage_archive_inputs', 'revision_id', '所属构建修订'),
     ('spk_build_stage_archive_inputs', 'position', '构建步骤位置'),
     ('spk_build_stage_archive_inputs', 'input_name', '工作流须提供的归档端口'),
+    ('spk_build_task_info', '', '任务的组包元数据快照'),
+    ('spk_build_task_info', 'task_id', '构建任务标识'),
+    ('spk_build_task_info', 'package_info', '从已审批修订合入本次更新说明的 INFO，版本覆盖单独保存'),
     ('spk_build_task_archives', '', '任务入队时固定的归档输入。'),
     ('spk_build_task_archives', 'task_id', '构建任务标识'),
     ('spk_build_task_archives', 'input_name', '经审批的归档端口名'),
@@ -1650,6 +1659,29 @@ INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description)
     ('spk_branch_versions', 'workflow_revision', '冻结的流水线修订'),
     ('spk_branch_versions', 'commit_sha', '本次固定的源码提交');
 
+-- 仅保存带 -r 的标签预约。旧表未记录标签修订号，保留原有预约并参与后续编号。
+CREATE TABLE IF NOT EXISTS spk_tag_versions (
+    package_id TEXT NOT NULL,
+    base TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    project_id TEXT NOT NULL REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    workflow_revision TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    tag_revision INTEGER NOT NULL CHECK (tag_revision BETWEEN 1 AND 999999999),
+    PRIMARY KEY (package_id, base, revision),
+    UNIQUE (project_id, workflow_revision, commit_sha, package_id, base, tag_revision)
+);
+
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_tag_versions', '', '按提交和上游修订号冻结的套件版本预约'),
+    ('spk_tag_versions', 'package_id', '套件标识'),
+    ('spk_tag_versions', 'base', '套件基础版本'),
+    ('spk_tag_versions', 'revision', '实际分配的套件修订号'),
+    ('spk_tag_versions', 'project_id', '所属上游项目'),
+    ('spk_tag_versions', 'workflow_revision', '冻结的流水线修订'),
+    ('spk_tag_versions', 'commit_sha', '本次固定的源码提交'),
+    ('spk_tag_versions', 'tag_revision', '上游标签中的数字修订号');
+
 CREATE TABLE IF NOT EXISTS spk_build_log_metrics (
     task_id TEXT PRIMARY KEY REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
     hits INTEGER NOT NULL,
@@ -1662,3 +1694,125 @@ INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description)
     ('spk_build_log_metrics', 'hits', '预览中缓存命中的步骤数'),
     ('spk_build_log_metrics', 'total', '预览中已完成和命中缓存的步骤总数'),
     ('spk_build_log_metrics', 'category', '失败预览中识别的固定诊断类别');
+
+-- 打包编辑器的 INFO 参数字典。启动时只补充缺少的字段，保留已维护的说明和顺序。
+CREATE TABLE IF NOT EXISTS spk_build_info_parameters (
+    parameter_key TEXT PRIMARY KEY NOT NULL,
+    label TEXT NOT NULL,
+    description TEXT NOT NULL,
+    example TEXT NOT NULL,
+    category TEXT NOT NULL,
+    sort_order INTEGER NOT NULL
+);
+INSERT INTO spk_build_info_parameters (parameter_key, label, description, example, category, sort_order) VALUES
+    ('package', '套件 ID', 'DSM 用它识别已安装的套件。原位升级请保留原 ID 和大小写。只改展示名称请用 displayname。', 'MoviePilot', '基础信息', 110),
+    ('version', '套件版本', '升级时新版本应高于已安装版本。同一应用版本重新打包时可递增末尾的修订号。', '3.3.7-2', '基础信息', 120),
+    ('arch', '处理器架构', '决定哪些机型能安装。核对包内程序和依赖的架构，多项用空格分隔。', 'x86_64', '基础信息', 130),
+    ('os_min_ver', '最低 DSM 版本', '低于这个版本的设备无法安装。版本号要带构建号，按实测兼容的最低版本填写。', '7.4-90080', '基础信息', 140),
+    ('os_max_ver', '最高 DSM 版本', '限制可安装的 DSM 版本上限。没有确认上限时可省略，以免更新 DSM 后看不到套件。', '7.4-90080', '基础信息', 150),
+    ('changelog', '更新日志', '群晖套件中心展示的本次更新内容。自动模式每次读取本次发行说明，缺少正文时生成版本简述。手动模式固定复用此值，选择「AI 中文摘要 + 自定义说明」时会追加此值。', '升级沿用原配置和端口。', '基础信息', 160),
+    ('displayname', '显示名称', '套件中心向用户展示的名称。修改它不会改变套件 ID。', 'MoviePilot', '署名与展示', 210),
+    ('description', '默认简介', '没有适用的本地化简介时显示。平台在此项留空时会沿用简体中文简介。', 'Personal media library manager.', '署名与展示', 220),
+    ('description_chs', '简体中文简介', '简体中文用户在套件中心看到的介绍。此项和默认简介至少填写一项。', '用于管理个人媒体库。', '署名与展示', 230),
+    ('maintainer', '开发者', '套件中心显示的开发者名称。独立打包节点留空时沿用项目设置。', 'Example Team', '署名与展示', 240),
+    ('maintainer_url', '开发者主页', '开发者名称对应的公开链接。使用完整网址，避免填写带令牌的地址。', 'https://example.org/project', '署名与展示', 250),
+    ('distributor', '发布者', '负责打包和发布的人员或组织。独立打包节点留空时沿用项目或平台设置。', 'Example Packages', '署名与展示', 260),
+    ('distributor_url', '发布者主页', '平台保存修订时按公开地址和套件 ID 自动生成，手动填写的值会被覆盖。', 'https://example.org/?package=MoviePilot', '署名与展示', 270),
+    ('thirdparty', '第三方套件', '第三方开发的套件通常填 yes。此字段不授予签名或信任权限。', 'yes', '署名与展示', 280),
+    ('adminprotocol', '入口协议', '套件中心打开网页时使用的协议。选择 https 前确认服务已经提供 HTTPS。', 'http', '桌面与端口', 310),
+    ('adminport', '入口端口', 'DSM 用它生成打开链接，默认会检查端口占用。修改这里不会改变应用监听端口。若沿用 ui/config 入口，请先核对旧包是否声明了此项。', '8085', '桌面与端口', 320),
+    ('adminurl', '入口页面路径', '填写端口后的相对路径，不含域名或协议。打开首页时可留空。', 'login', '桌面与端口', 330),
+    ('checkport', '端口检查', '默认检查 adminport 是否已被监听或保留。遇到冲突先确认占用进程，关闭检查无法释放端口。', 'yes', '桌面与端口', 340),
+    ('dsmuidir', 'DSM 入口目录', '指向 package.tgz 中的桌面入口目录。填 ui 时应随包提供 ui/config 和图标，仅改此处不会移动文件。', 'ui', '桌面与端口', 350),
+    ('dsmappname', 'DSM 应用标识', '与入口目录下 config 中的应用标识保持一致。升级时沿用原值，避免桌面快捷方式失效。', 'SYNO.SDS.MoviePilot.Application', '桌面与端口', 360),
+    ('reloadui', '界面刷新标志', '部分旧包用它请求刷新 DSM 界面，具体行为取决于系统版本。沿用旧包时可保留原值。', 'yes', '桌面与端口', 370),
+    ('install_dep_packages', '安装依赖', '填写需要预先安装的套件 ID，用冒号分隔，可附版本条件。移除前确认程序仍能启动。', 'Node.js_v22:python314:ffmpeg8>=8.1.2-3', '依赖与启停', 410),
+    ('install_conflict_packages', '冲突套件', '命中列表中的套件及版本时，DSM 可能阻止安装。多项用冒号分隔。', 'ExampleServer:ExampleTools', '依赖与启停', 420),
+    ('startable', '启停标志（旧版）', '旧版 DSM 用它控制能否手动启停。新配方可参考 ctl_stop，实际启停仍依赖 start-stop-status 脚本。', 'yes', '依赖与启停', 430),
+    ('ctl_stop', '允许手动停止', '设为 no 会限制用户在套件中心手动停止服务。更改前确认维护时如何停服。', 'yes', '依赖与启停', 440)
+ON CONFLICT (parameter_key) DO NOTHING;
+
+-- 只更新旧版内置说明，保留管理员自行维护的内容。
+UPDATE spk_build_info_parameters SET description = '群晖套件中心展示的本次更新内容。自动模式每次读取本次发行说明，缺少正文时生成版本简述。手动模式固定复用此值，选择「AI 中文摘要 + 自定义说明」时会追加此值。'
+WHERE parameter_key = 'changelog' AND description = '群晖套件中心展示的本次更新内容。在「生成 SPK」节点可选择手动或自动。自动模式取不到版本说明时保留此值，选择摘要加自定义说明时会将此值追加到摘要后。';
+
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_build_info_parameters', '', '组包时展示的 INFO 参数字典'),
+    ('spk_build_info_parameters', 'parameter_key', 'INFO 字段名，区分大小写'),
+    ('spk_build_info_parameters', 'label', '字段中文名称'),
+    ('spk_build_info_parameters', 'description', '字段含义和填写说明'),
+    ('spk_build_info_parameters', 'example', '字段示例值，不含引号'),
+    ('spk_build_info_parameters', 'category', '编辑器分组名称'),
+    ('spk_build_info_parameters', 'sort_order', '展示顺序，数值小的排在前面');
+
+-- 兼容旧版单例策略。新部署不再生成全局策略。
+CREATE TABLE IF NOT EXISTS spk_repository_retention (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    keep_history INTEGER NOT NULL DEFAULT 2 CHECK (keep_history BETWEEN 0 AND 100),
+    minimum_age_days INTEGER NOT NULL DEFAULT 0 CHECK (minimum_age_days BETWEEN 0 AND 3650),
+    daily_time TEXT NOT NULL DEFAULT '03:00',
+    revision INTEGER NOT NULL DEFAULT 0,
+    updated_by TEXT,
+    next_run_at INTEGER,
+    last_run_at TEXT,
+    last_deleted INTEGER NOT NULL DEFAULT 0,
+    last_failed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_spk_artifacts_sha256 ON spk_artifacts(sha256);
+
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_repository_retention', '', '公开安装包的历史版本保留策略与最近一次自动清理结果。'),
+    ('spk_repository_retention', 'id', '全局唯一策略，固定为 1'),
+    ('spk_repository_retention', 'enabled', '管理员显式启用每日清理，默认关闭'),
+    ('spk_repository_retention', 'keep_history', '每个兼容目标在最新版之外保留的历史版本数'),
+    ('spk_repository_retention', 'minimum_age_days', '从最后一次发布起算的最短保护天数'),
+    ('spk_repository_retention', 'daily_time', '每日执行时间，使用北京时间'),
+    ('spk_repository_retention', 'revision', '策略修订号，用于阻止旧任务继续清理'),
+    ('spk_repository_retention', 'updated_by', '最后修改策略的管理员账号'),
+    ('spk_repository_retention', 'next_run_at', '下一次清理的 Unix 毫秒数，停用时为空'),
+    ('spk_repository_retention', 'last_run_at', '最近一次完成的清理任务的开始时间（UTC）'),
+    ('spk_repository_retention', 'last_deleted', '最近一次成功清理的安装包数'),
+    ('spk_repository_retention', 'last_failed', '最近一次未能完成的清理数');
+
+-- 每个套件独立设置清理规则和调度。尚未保存策略的套件按默认关闭处理。
+CREATE TABLE IF NOT EXISTS spk_package_retention (
+    package_id TEXT PRIMARY KEY NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    keep_history INTEGER NOT NULL DEFAULT 2 CHECK (keep_history BETWEEN 0 AND 100),
+    minimum_age_days INTEGER NOT NULL DEFAULT 0 CHECK (minimum_age_days BETWEEN 0 AND 3650),
+    daily_time TEXT NOT NULL DEFAULT '03:00',
+    revision INTEGER NOT NULL DEFAULT 0,
+    updated_by TEXT,
+    next_run_at INTEGER,
+    last_run_at TEXT,
+    last_deleted INTEGER NOT NULL DEFAULT 0,
+    last_failed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_spk_package_retention_due ON spk_package_retention(enabled, next_run_at);
+
+-- 仅迁移升级当时仍存在的套件。旧全库执行结果留存旧表，不计为各套件的执行结果。
+INSERT INTO spk_package_retention
+    (package_id, enabled, keep_history, minimum_age_days, daily_time, revision, updated_by, next_run_at)
+SELECT DISTINCT a.package_id, r.enabled, r.keep_history, r.minimum_age_days, r.daily_time,
+    r.revision, r.updated_by, r.next_run_at
+FROM spk_repository_retention r JOIN spk_artifacts a ON a.state NOT IN ('PURGED', 'DELETING')
+WHERE r.id = 1 AND r.revision >= 0
+ON CONFLICT(package_id) DO NOTHING;
+-- -1 标记旧策略已迁移，旧版程序也不会继续执行原来的全库计划。
+UPDATE spk_repository_retention SET enabled = 0, next_run_at = NULL, revision = -1
+WHERE id = 1 AND revision >= 0;
+
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_package_retention', '', '套件独立的公开版本保留策略及最近清理结果。'),
+    ('spk_package_retention', 'package_id', '按 SPK INFO 中的套件标识区分策略'),
+    ('spk_package_retention', 'enabled', '该套件是否启用每日清理'),
+    ('spk_package_retention', 'keep_history', '每个兼容目标在最新版之外保留的历史版本数'),
+    ('spk_package_retention', 'minimum_age_days', '从最后一次发布起算的最短保护天数'),
+    ('spk_package_retention', 'daily_time', '每日执行时间，使用北京时间'),
+    ('spk_package_retention', 'revision', '本套件的策略修订号'),
+    ('spk_package_retention', 'updated_by', '最后修改策略的管理员账号'),
+    ('spk_package_retention', 'next_run_at', '下次调度时刻的 Unix 毫秒数，停用时为空'),
+    ('spk_package_retention', 'last_run_at', '上次已完成清理的开始时间（UTC）'),
+    ('spk_package_retention', 'last_deleted', '上次清理成功的安装包数'),
+    ('spk_package_retention', 'last_failed', '上次清理失败的安装包数');

@@ -501,6 +501,8 @@ public class AiProviderServiceImpl implements AiProviderService {
                 : project;
         AiRecipePolicyDto policy = recipePolicy(scope);
         int tokens = policy == null ? 4096 : policy.maxOutputTokens();
+        int requested = payload.path("max_tokens").asInt();
+        if (requested > 0) tokens = Math.min(tokens, requested);
         payload
             .put("model", selected)
             .put("max_tokens", tokens)

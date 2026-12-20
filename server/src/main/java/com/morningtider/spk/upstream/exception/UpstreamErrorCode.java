@@ -250,6 +250,12 @@ public enum UpstreamErrorCode implements ServiceCode {
     COMPOSE_ARGUMENT_INVALID("0030081",
         HttpStatus.BAD_REQUEST,
         "Compose 仅允许最多 32 个不重复的公开参数，值请使用简单字母、数字、点或短横线。"),
+    SETUP_PUBLICATION_BLOCKED("0030084",
+        HttpStatus.CONFLICT,
+        "该套件受保护或已暂停自动发布，请先核对套件发布策略。"),
+    MONITOR_EXISTS("0030083",
+        HttpStatus.CONFLICT,
+        "该仓库已接入，请在已有项目中配置触发节点。"),
     RESOURCE_NOT_FOUND("0030073",
         HttpStatus.NOT_FOUND,
         "未找到该上游资源或指定修订");

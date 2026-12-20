@@ -4,6 +4,7 @@ import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
+import com.morningtider.spk.build.dto.BuildChangelogDto;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.upstream.dto.ProjectPackageMetadata;
@@ -203,6 +204,35 @@ public final class BuildPackageInfo {
         }
         return Arrays.equals(content,
             expected.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * 只替换更新说明。按需合并人工说明，按 INFO 双引号规则转义。
+     *
+     * @param info 已审批的 INFO
+     * @param changelog 本次生成的上游说明
+     * @param versionOverride 本次实际打包版本，未覆盖时使用修订中的版本
+     * @return 本次任务的 INFO 原文
+     */
+    // prettier-ignore
+    public static String withChangelog(String info
+            , BuildChangelogDto changelog
+            , String versionOverride) {
+        String text = changelog.text();
+        Map<String, String> fields =
+            text == null || changelog.appendCustom() ? inspect(info) : Map.of();
+        if (text == null) {
+            String name = first(fields.get("displayname"), fields.get("package"));
+            String version = first(versionOverride, fields.get("version"));
+            text = "本次打包的 " + name + " 版本为 " + version + "。";
+        }
+        String custom = changelog.appendCustom()
+            ? fields.getOrDefault("changelog", "").strip()
+            : "";
+        if (!custom.isEmpty() && !custom.equals(text)) {
+            text += "　" + custom;
+        }
+        return withField(info, "changelog", text);
     }
 
     private static String first(String... values) {

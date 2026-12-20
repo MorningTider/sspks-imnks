@@ -2,6 +2,7 @@ package com.morningtider.spk.upstream.service;
 
 import com.morningtider.spk.upstream.dto.GithubApiProbeDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.exception.UpstreamException;
 
 /**
  * 解析上游仓库版本候选，不触发构建。
@@ -53,6 +54,16 @@ public interface UpstreamVersionService {
      * @return 发行版信息
      */
     UpstreamCandidateDto releaseByTag(String repository, String tag);
+
+    /**
+     * 匿名读取固定标签的公开 GitHub 发行说明，不解析新提交。
+     *
+     * @param repository GitHub 仓库地址
+     * @param tag 运行快照中的完整发行标签
+     * @return 原始 Markdown 正文，未找到对应的公开发行版或正文时返回空字符串
+     * @throws UpstreamException 地址或标签无效、请求失败或响应超过 8 MiB 时抛出
+     */
+    String releaseNotesByTag(String repository, String tag);
 
     /**
      * 本地校验项目配置，不访问 GitHub。

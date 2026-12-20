@@ -2,22 +2,36 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper">
-    <select id="branchRevision" resultType="java.lang.Long">
-        SELECT revision FROM spk_branch_versions
+    <sql id="reservationTable">
+        <choose>
+            <when test="tagRevision > 0">spk_tag_versions</when>
+            <otherwise>spk_branch_versions</otherwise>
+        </choose>
+    </sql>
+    <select id="reservedRevision" resultType="java.lang.Long">
+        SELECT revision FROM <include refid="reservationTable"/>
         WHERE project_id = #{run.projectId} AND workflow_revision = #{run.revision}
           AND commit_sha = #{commit} AND package_id = #{packageId} AND base = #{base}
+          <if test="tagRevision > 0">AND tag_revision = #{tagRevision}</if>
     </select>
-    <insert id="reserveBranchRevision">
-        INSERT INTO spk_branch_versions(package_id, base, revision, project_id, workflow_revision, commit_sha)
-        SELECT #{packageId}, #{base}, max(#{floor},
+    <sql id="reservationKey">
+        project_id, workflow_revision, commit_sha, package_id, base
+        <if test="tagRevision > 0">, tag_revision</if>
+    </sql>
+    <insert id="reserveRevision">
+        INSERT INTO <include refid="reservationTable"/> (<include refid="reservationKey"/>, revision)
+        SELECT #{run.projectId}, #{run.revision}, #{commit}, #{packageId}, #{base},
+            <if test="tagRevision > 0">#{tagRevision},</if>
+            max(#{floor},
             coalesce((SELECT max(revision) + 1 FROM spk_branch_versions
+                      WHERE package_id = #{packageId} AND base = #{base}), 1),
+            coalesce((SELECT max(revision) + 1 FROM spk_tag_versions
                       WHERE package_id = #{packageId} AND base = #{base}), 1),
             coalesce((SELECT max(CAST(substr(version, length(#{base}) + 2) AS INTEGER)) + 1
                       FROM spk_artifacts
                       WHERE package_id = #{packageId} AND version GLOB #{base} || '-[0-9]*'
-                        AND substr(version, length(#{base}) + 2) NOT GLOB '*[^0-9]*'), 1)),
-            #{run.projectId}, #{run.revision}, #{commit}
-        ON CONFLICT(project_id, workflow_revision, commit_sha, package_id, base) DO NOTHING
+                        AND substr(version, length(#{base}) + 2) NOT GLOB '*[^0-9]*'), 1))
+        ON CONFLICT(<include refid="reservationKey"/>) DO NOTHING
     </insert>
     <select id="existingTagRun" resultType="string">
         SELECT r.id FROM upstream_workflow_runs r

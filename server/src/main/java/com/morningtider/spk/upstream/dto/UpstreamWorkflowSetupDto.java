@@ -1,0 +1,21 @@
+package com.morningtider.spk.upstream.dto;
+
+import com.morningtider.spk.build.dto.BuildPipelineDto;
+
+/**
+ * 管理员确认的自动发布配置。已有检测流程必须附带所确认的修订号。
+ */
+public record UpstreamWorkflowSetupDto(String commitSha,
+    BuildPipelineDto recipe,
+    BuildPipelineDto fallback,
+    boolean startNow,
+    String expectedRevision,
+    Release release,
+    Integer minute) {
+    /** 当前选中的发行附件及后续版本使用的文件名规则。 */
+    public record Release(String packageId,
+        String ref,
+        String assetName,
+        String digest,
+        String pattern) {}
+}

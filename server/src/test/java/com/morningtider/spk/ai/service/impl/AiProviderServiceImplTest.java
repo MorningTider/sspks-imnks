@@ -2,15 +2,19 @@ package com.morningtider.spk.ai.service.impl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.ai.component.AiRecipePricing;
 import com.morningtider.spk.ai.component.AnthropicMessages;
 import com.morningtider.spk.ai.dto.AiConnectivityDto;
 import com.morningtider.spk.ai.entity.AiProviderDo;
+import com.morningtider.spk.ai.entity.AiRecipePolicyDo;
 import com.morningtider.spk.ai.mapper.AiProviderMapper;
+import com.morningtider.spk.ai.mapper.AiRecipeCallMapper;
 import com.morningtider.spk.common.component.ServiceException;
 import java.lang.reflect.Proxy;
 import java.net.http.HttpRequest;
@@ -29,6 +33,64 @@ import org.springframework.security.crypto.encrypt.Encryptors;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class AiProviderServiceImplTest {
+
+    // prettier-ignore
+    @ParameterizedTest
+    @CsvSource({ "1024, true, 512", "256, true, 256", "256, false, 0" })
+    void chargesChangelogsToTheProjectBeforeSending(int tokenLimit
+            , boolean reserved
+            , int expectedTokens) throws Exception {
+        String project = "private-project-id";
+        List<HttpRequest> requests = new ArrayList<>();
+        AiProviderServiceImpl service = provider("https://models.example/v1",
+            "fixture-key",
+            null,
+            requests,
+            List.of("""
+                {"choices":[{"finish_reason":"stop","message":{"content":"修复启动失败。"}}]}
+                """));
+        List<String> reservations = new ArrayList<>();
+        AiRecipeCallMapper calls = AiRecipeCallMapper.class.cast(Proxy.newProxyInstance(AiRecipeCallMapper.class.getClassLoader(),
+                new Class<?>[] { AiRecipeCallMapper.class },
+                (proxy, method, arguments) ->
+                    switch (method.getName()) {
+                        case "policy" -> {
+                            assertEquals(project, arguments[0]);
+                            yield new AiRecipePolicyDo("[\"fixture\"]", 3, tokenLimit);
+                        }
+                        case "reserve" -> {
+                            assertTrue(requests.isEmpty());
+                            assertEquals(3, arguments[3]);
+                            reservations.add((String) arguments[0]);
+                            yield reserved ? 1 : 0;
+                        }
+                        case "finish" -> null;
+                        default -> throw new AssertionError(method.getName());
+                    }));
+        ReflectionTestUtils.setField(service, "recipeCallMapper", calls);
+        ReflectionTestUtils.setField(service,
+            "recipePricing",
+            new AiRecipePricing());
+        ObjectMapper mapper = new ObjectMapper();
+        AiChangelogServiceImpl summaries = new AiChangelogServiceImpl();
+        ReflectionTestUtils.setField(summaries, "providers", service);
+        ReflectionTestUtils.setField(summaries, "mapper", mapper);
+        String summary = summaries.summarize(project, "Fix startup");
+        assertEquals(List.of(project), reservations);
+        if (!reserved) {
+            assertNull(summary);
+            assertTrue(requests.isEmpty());
+            return;
+        }
+        assertEquals("修复启动失败。", summary);
+        assertEquals(1, requests.size());
+        HttpRequest request = requests.getFirst();
+        assertEquals(Duration.ofSeconds(3), request.timeout().orElseThrow());
+        JsonNode body = mapper.readTree(requestBody(request));
+        assertFalse(body.toString().contains(project));
+        assertEquals("example/model", body.path("model").asText());
+        assertEquals(expectedTokens, body.path("max_tokens").asInt());
+    }
 
     @Test
     void refreshesAnthropicDraftModelsAcrossPagesWithoutSavingAProvider() {
@@ -228,6 +290,7 @@ class AiProviderServiceImplTest {
         List<HttpRequest> requests,
         List<String> responses) {
         AiProviderDo provider = new AiProviderDo();
+        provider.setName("fixture");
         provider.setBaseUrl(baseUrl);
         provider.setProtocol(protocol);
         provider.setEnabled(true);
@@ -240,6 +303,7 @@ class AiProviderServiceImplTest {
         AiProviderMapper mapper = AiProviderMapper.class.cast(Proxy.newProxyInstance(AiProviderMapper.class.getClassLoader(),
                 new Class<?>[] { AiProviderMapper.class },
                 (proxy, method, arguments) -> {
+                    if ("findProviders".equals(method.getName())) return List.of(provider);
                     assertEquals("findProvider", method.getName());
                     assertEquals("fixture", arguments[0]);
                     return provider;

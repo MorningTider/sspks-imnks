@@ -97,7 +97,15 @@ public interface AiProviderService {
     /** 删除服务及项目对服务的引用，保留历史调用记录。 */
     void delete(String name);
 
-    /** 按已选模型调用生成接口，并记入项目调用记录及预算。 */
+    /**
+     * 按已选模型调用生成接口，并记入项目调用记录及预算。
+     *
+     * @param project 项目标识或平台调用范围
+     * @param provider 服务名称
+     * @param model 所选模型，留空使用服务的默认模型
+     * @param payload 生成请求，可通过正数 max_tokens 进一步降低单次输出上限
+     * @return 首个候选结果
+     */
     JsonNode chatDraft(String project,
         String provider,
         String model,

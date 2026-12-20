@@ -26,6 +26,8 @@ import { defineAsyncComponent } from "vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import WorkflowBuildMonitor from "./WorkflowBuildMonitor.vue";
 import { buildStates as states, phaseLabel } from "../utils/buildDisplay";
+import PackageInfoEditor from "./PackageInfoEditor.vue";
+import { checkPackageInfo } from "../utils/packageInfoValidation";
 import BuildPackageMetadataFields from "./BuildPackageMetadataFields.vue";
 import WorkflowGraph from "./WorkflowGraph.vue";
 import type {
@@ -278,6 +280,19 @@ function emptyDraft(): PipelineEditor {
 }
 
 const draft = ref<PipelineEditor>(emptyDraft());
+const originalInfo = ref("");
+const metadata = ref<InstanceType<typeof BuildPackageMetadataFields>>();
+const attributes = ref<InstanceType<typeof PackageInfoEditor>>();
+const infoIssues = computed(() =>
+    buildOnly.value
+        ? []
+        : checkPackageInfo(draft.value.packageInfo, originalInfo.value),
+);
+const infoInvalid = computed(
+    () =>
+        !!attributes.value?.invalidName ||
+        infoIssues.value.some((issue) => issue.severity === "error"),
+);
 const draftSelection = ref("");
 const packagingSelected = ref(false);
 const stageTab = ref<"settings" | "ports">("settings");
@@ -510,6 +525,7 @@ function loadCandidate() {
     recipeChoice.value = "";
     recipeKey.value = "";
     draft.value = emptyDraft();
+    originalInfo.value = "";
     resetStageCanvas();
     nativeStartCommand.value = "";
     nativeDataDirectory.value = "";
@@ -953,8 +969,9 @@ function copyRevision() {
     const item = revision.value;
     if (!item) return;
     const stages = editableSteps(item);
+    originalInfo.value = item.packageInfoSource ?? item.packageInfo;
     draft.value = {
-        packageInfo: item.packageInfoSource ?? item.packageInfo,
+        packageInfo: originalInfo.value,
         payloadIconPath: item.payloadIconPath,
         serviceScript: item.serviceScript,
         preUpgrade: item.preUpgrade,
@@ -1080,6 +1097,10 @@ function moveStage(index: number, offset: -1 | 1) {
 }
 
 function saveRevision() {
+    if (infoInvalid.value) {
+        selectPackaging();
+        return;
+    }
     return run(async () => {
         const created = await createPipeline(selected.value, {
             ...draft.value,
@@ -2356,29 +2377,10 @@ watch(
                             管理容器启停，套件脚本负责应用准备和状态检查。
                         </p>
                         <BuildPackageMetadataFields
+                            ref="metadata"
                             v-model="draft.packageInfo"
                             compact
                         />
-                        <details
-                            class="recipe-info-preview"
-                            :open="!draft.packageInfo"
-                        >
-                            <summary>预览 INFO</summary>
-                            <label
-                                >套件 INFO
-                                <textarea
-                                    v-model="draft.packageInfo"
-                                    placeholder="填写 package、version、arch 和 os_min_ver。署名读取上游项目配置。"
-                                    required
-                                    maxlength="16384"
-                                    rows="5"
-                                ></textarea>
-                                <small
-                                    >架构由 INFO
-                                    声明。可在流水线的校验节点选择目标。</small
-                                >
-                            </label>
-                        </details>
                         <details class="package-runtime">
                             <summary>运行配置</summary>
                             <label>
@@ -2469,10 +2471,28 @@ watch(
                                 ></textarea>
                             </label>
                         </details>
+                        <PackageInfoEditor
+                            ref="attributes"
+                            @locate-field="metadata?.focusField($event)"
+                            :key="selected + revisionId"
+                            v-model="draft.packageInfo"
+                            :issues="infoIssues"
+                            :disabled="busy"
+                        />
                     </template>
                 </fieldset>
                 <div class="recipe-save">
-                    <button type="submit">保存新草稿</button>
+                    <button
+                        v-if="!packagingSelected && infoInvalid"
+                        type="button"
+                        class="secondary"
+                        @click="selectPackaging"
+                    >
+                        检查套件 INFO
+                    </button>
+                    <button type="submit" :disabled="infoInvalid">
+                        保存新草稿
+                    </button>
                     <button
                         v-if="revision && !revision.approvedBy"
                         type="button"
@@ -2946,17 +2966,25 @@ pre {
 .recipe-package-action strong {
     font-weight: 520;
 }
-.recipe-info-preview,
 .package-runtime,
 .recipe-technical {
     padding: 8px 0;
     color: #37536c;
 }
-.recipe-info-preview {
-    color: #087e73;
-}
 .package-runtime > label {
     margin: 12px 0;
+}
+.package-runtime {
+    padding: 0;
+    border-top: 1px solid #dce8ea;
+    font-size: 14px;
+    min-width: 0;
+}
+.package-runtime > summary {
+    padding: 10px 0;
+    color: #1c3d47;
+    font-weight: 600;
+    cursor: pointer;
 }
 .recipe-technical > .recipe-inspector-fields {
     margin-block-start: 12px;

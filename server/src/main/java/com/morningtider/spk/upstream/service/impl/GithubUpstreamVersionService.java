@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeType;
+import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.GithubApiProbeDto;
@@ -53,12 +54,17 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     private static final int TAG_PAGE_LIMIT = 10;
     private static final int MAX_SOURCE_FILE_BYTES = 4 * 1024 * 1024;
     private static final int MAX_SOURCE_TREE_DEPTH = 16;
-    private static final Pattern STABLE_VERSION = Pattern.compile("v?([0-9]+)[.]([0-9]+)[.]([0-9]+)(?:-r([0-9]+))?");
-
-    private static final Pattern RELEASE_VERSION = Pattern.compile("v?([0-9]+)[.]([0-9]+)[.]([0-9]+)(?:-([A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*))?(?:[+][A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*)?");
+    private static final String VERSION_CORE =
+        "v?([0-9]+)[.]([0-9]+)[.]([0-9]+)(?:[.]([0-9]+))?";
+    private static final Pattern STABLE_VERSION = Pattern.compile(VERSION_CORE + "(?:-r([0-9]+))?");
+    private static final Pattern RELEASE_VERSION = Pattern.compile(VERSION_CORE +
+            "(?:-r([0-9]+)|-([A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*))?" +
+            "(?:[+][A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*)?");
 
     private final RestClient client = githubClient();
     private final ObjectMapper json = new ObjectMapper();
+    // 发行说明可能传给外部翻译服务，匿名读取时不能复用认证响应。
+    private final GithubRequests publicNotesRequests = new GithubRequests();
     private GithubRequests requests = new GithubRequests();
     private String identity = "";
 
@@ -448,13 +454,17 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         if (!matcher.matches()) {
             return null;
         }
-        return new VersionTag(name,
-            List.of(new BigInteger(matcher.group(1)),
-                new BigInteger(matcher.group(2)),
-                new BigInteger(matcher.group(3)),
-                matcher.group(4) == null
-                    ? BigInteger.ZERO
-                    : new BigInteger(matcher.group(4))));
+        return new VersionTag(name, versionNumbers(matcher));
+    }
+
+    // 按生成的 SPK 版本保留数字段顺序。三段标签的 -r 修订号紧跟第三段。
+    private static List<BigInteger> versionNumbers(Matcher match) {
+        List<BigInteger> numbers = new ArrayList<>(5);
+        for (int index = 1; index <= 5; index++) {
+            String part = match.group(index);
+            if (part != null) numbers.add(new BigInteger(part));
+        }
+        return numbers;
     }
 
     private record VersionTag(String name,
@@ -466,15 +476,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         }
 
         private int compareNumbers(VersionTag other) {
-            for (int index = 0; index < version.size(); index++) {
-                int order = version
-                    .get(index)
-                    .compareTo(other.version.get(index));
-                if (order != 0) {
-                    return order;
-                }
-            }
-            return 0;
+            return SpkVersion.compareParts(version, other.version);
         }
     }
 
@@ -528,10 +530,8 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         if (!match.matches()) {
             return null;
         }
-        String suffix = match.group(4);
-        return new ReleaseVersion(List.of(new BigInteger(match.group(1)),
-                new BigInteger(match.group(2)),
-                new BigInteger(match.group(3))),
+        String suffix = match.group(6);
+        return new ReleaseVersion(versionNumbers(match),
             suffix == null ? List.of() : List.of(suffix.split("[.]")),
             prerelease);
     }
@@ -565,12 +565,8 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         boolean prerelease) implements Comparable<ReleaseVersion> {
         @Override
         public int compareTo(ReleaseVersion other) {
-            for (int index = 0; index < numbers.size(); index++) {
-                int result = numbers
-                    .get(index)
-                    .compareTo(other.numbers.get(index));
-                if (result != 0) return result;
-            }
+            int order = SpkVersion.compareParts(numbers, other.numbers);
+            if (order != 0) return order;
             boolean stable = suffix.isEmpty() && !prerelease;
             boolean otherStable = other.suffix.isEmpty() && !other.prerelease;
             if (stable != otherStable) return Boolean.compare(stable,
@@ -617,21 +613,46 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
 
     @Override
     public UpstreamCandidateDto releaseByTag(String repository, String tag) {
+        TaggedRelease release = taggedRelease(repository, tag, false);
+        if (release == null) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_NOT_FOUND);
+        }
+        return releaseCandidate(release.owner(),
+            release.repo(),
+            release.data());
+    }
+
+    @Override
+    public String releaseNotesByTag(String repository, String tag) {
+        TaggedRelease release = taggedRelease(repository, tag, true);
+        if (release == null) return "";
+        JsonNode body = release.data().path("body");
+        return body.isTextual() ? body.textValue() : "";
+    }
+
+    private record TaggedRelease(String owner, String repo, JsonNode data) {}
+
+    // prettier-ignore
+    private TaggedRelease taggedRelease(String repository
+            , String tag
+            , boolean publicNotes) {
         validate(repository, "TAG", tag, "");
         Matcher address = REPOSITORY.matcher(repository.strip());
         address.matches();
         String owner = address.group(1);
         String repo = address.group(2).replaceFirst("[.]git$", "");
-        JsonNode release = get("/repos/{owner}/{repo}/releases/tags/{tag}",
+        JsonNode release = fetchPayload(JsonNodeType.OBJECT,
+            publicNotes,
+            "/repos/{owner}/{repo}/releases/tags/{tag}",
             owner,
             repo,
             tag);
         if (release == null ||
             release.path("draft").asBoolean() ||
             !tag.equals(release.path("tag_name").asText())) {
-            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_NOT_FOUND);
+            return null;
         }
-        return releaseCandidate(owner, repo, release);
+        return new TaggedRelease(owner, repo, release);
     }
 
     private UpstreamCandidateDto releaseCandidate(String owner,
@@ -775,8 +796,17 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     private JsonNode getPayload(JsonNodeType expectedType,
         String path,
         Object... variables) {
-        GitRepositoryAccessDto access = access();
-        GithubRequests scope = scope(access);
+        return fetchPayload(expectedType, false, path, variables);
+    }
+
+    // prettier-ignore
+    private JsonNode fetchPayload(JsonNodeType expectedType
+            , boolean publicNotes
+            , String path
+            , Object... variables) {
+        GitRepositoryAccessDto access = publicNotes ? null : access();
+        GithubRequests scope = publicNotes ? publicNotesRequests : scope(access);
+        if (publicNotes) scope.check();
         try {
             return client
                 .get()
@@ -807,8 +837,12 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                         if (!githubResponseAvailable(response, scope)) return null;
                         InputStream body = response.getBody();
                         bytes = body.readNBytes(GithubRequests.MAX_BYTES + 1);
-                        if (bytes.length > GithubRequests.MAX_BYTES) remainder =
-                            body;
+                        if (bytes.length > GithubRequests.MAX_BYTES) {
+                            if (publicNotes) {
+                                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+                            }
+                            remainder = body;
+                        }
                     }
                     JsonNode payload;
                     try {

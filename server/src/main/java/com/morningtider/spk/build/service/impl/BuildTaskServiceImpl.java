@@ -14,6 +14,7 @@ import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptLogDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
+import com.morningtider.spk.build.dto.BuildChangelogDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
@@ -174,6 +175,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             pipelineRevisionId,
             packageVersion,
             version,
+            null,
             false,
             null,
             null,
@@ -196,6 +198,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             pipelineRevisionId,
             packageVersion,
             null,
+            null,
             true,
             null,
             null,
@@ -212,6 +215,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         UpstreamCheckDto checked,
         String pipelineRevisionId,
         String version,
+        BuildChangelogDto changelog,
         BuildScriptDto script,
         String executionKey,
         boolean output,
@@ -227,6 +231,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             pipelineRevisionId,
             version,
             null,
+            changelog,
             false,
             checked,
             script == null ? null : script.forWorker(),
@@ -244,6 +249,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String pipelineRevisionId,
         String packageVersion,
         String applicationVersion,
+        BuildChangelogDto changelog,
         boolean automatic,
         UpstreamCheckDto checked,
         BuildScriptDto script,
@@ -333,6 +339,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 !UpstreamCandidateDto.EMPTY_WORKSPACE.equals(commitSha))) {
             throw new BuildException(BuildErrorCode.BUILD_INPUT);
         }
+        String taskInfo =
+            changelog != null && packageOnly
+                ? BuildPackageInfo.withChangelog(revision.packageInfo(),
+                      changelog,
+                      packageVersion)
+                : null;
         String identity = String.join("\n",
             projectId,
             check.repository(),
@@ -348,6 +360,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 pipelineRevisionId == null
                     ? "\nexpected-version:" + packageVersion
                     : "\n" + packageVersion;
+        }
+        if (taskInfo != null) {
+            identity += "\npackage-info:" + taskInfo;
         }
         if (check.credentialId() != null) {
             identity += "\ncredential:" + check.credentialId();
@@ -406,6 +421,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 throw exception;
             }
             return existingTask(existing, applicationVersion);
+        }
+        if (taskInfo != null) {
+            pipelineMapper.insertTaskInfo(task.getId(), taskInfo);
         }
         if (script != null) {
             buildTaskMapper.saveScript(task.getId(), script);
@@ -626,7 +644,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
 
         BuildPipelineDo pipeline = platformPipeline
-            ? pipelineMapper.findTaskRevision(task.getId())
+            ? pipelineMapper.findTaskExecutionRevision(task.getId())
             : null;
         String lease = WorkerLease.issue(worker);
         AutomationSettings settings = platformSettings.automation();
@@ -961,7 +979,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 BuildPipelineDo revision =
                     task.getPipelineRevisionId() == null
                         ? null
-                        : pipelineMapper.findTaskRevision(id);
+                        : pipelineMapper.findTaskExecutionRevision(id);
                 if (task.getPipelineRevisionId() != null && revision == null) {
                     throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
                 }

@@ -1,8 +1,9 @@
 package com.morningtider.spk.upstream.service.impl;
 
-import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamMonitorDto;
+import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalTask;
@@ -14,6 +15,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Run;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunSummary;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScheduleCheck;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowSetupDto;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper.MonitorFilter;
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import jakarta.annotation.Resource;
@@ -54,23 +56,28 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
 
     @Override
     @Transactional
-    public UpstreamWorkflowDto initialize(String projectId,
-        String commitSha,
-        BuildPipelineDto recipe,
-        BuildPipelineDto fallback,
-        boolean startNow,
+    public UpstreamProjectDto monitor(UpstreamMonitorDto request,
         String actor) {
-        return flowDefinitions.initialize(projectId,
-            commitSha,
-            recipe,
-            fallback,
-            startNow,
-            actor);
+        return flowDefinitions.monitor(request, actor);
+    }
+
+    @Override
+    @Transactional
+    public UpstreamWorkflowDto initialize(String projectId,
+        UpstreamWorkflowSetupDto setup,
+        String actor) {
+        return flowDefinitions.initialize(projectId, setup, actor);
     }
 
     @Override
     public UpstreamWorkflowDto configuration(String projectId) {
         return flowDefinitions.configuration(projectId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public UpstreamWorkflowDto completionTemplate(String projectId) {
+        return flowDefinitions.completionTemplate(projectId);
     }
 
     @Override

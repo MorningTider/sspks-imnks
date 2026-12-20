@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ProjectAutomation from "./ProjectAutomation.vue";
+import UpstreamSpkPattern from "./UpstreamSpkPattern.vue";
 import ContainerInsights from "./ContainerInsights.vue";
 import type { ContainerInsight } from "../utils/containerRecipes";
 import PlatformDateTime from "./PlatformDateTime.vue";
@@ -12,7 +13,13 @@ import {
     listGitCredentials,
     type GitCredential,
 } from "../api/gitCredentials";
-import { deleteBuildProject } from "../api/buildTasks";
+import {
+    deleteBuildProject,
+    type BuildCandidate as Candidate,
+    type ReleaseAsset as Asset,
+    type ProjectPackageMetadata as PackageMetadata,
+    type UpstreamProject as Project,
+} from "../api/buildTasks";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import AdminPagination from "./AdminPagination.vue";
 import { requestPage, useAdminPage } from "../utils/adminPage";
@@ -22,45 +29,6 @@ const emit = defineEmits<{
     imported: [];
     openProjectSection: [section: "schedules" | "workflow", projectId: string];
 }>();
-
-interface Asset {
-    name: string;
-    size: number;
-    digest: string | null;
-    downloadUrl: string;
-}
-
-interface Candidate {
-    source: string;
-    ref: string | null;
-    commitSha: string | null;
-    change: string | null;
-    checkedAt: string | null;
-    assets: Asset[];
-}
-
-interface Project {
-    id: string;
-    name: string;
-    repository: string;
-    source: string;
-    refName: string;
-    fallbackBranch: string;
-    credentialId: string | null;
-    deploymentPolicy?: string;
-    includePrereleases?: boolean;
-    releaseTagPrefix?: string;
-    releaseAssetSuffix?: string;
-    packageMetadata?: PackageMetadata;
-}
-
-interface PackageMetadata {
-    developer: string;
-    developerUrl: string;
-    publisher: string;
-    iconPath: string;
-    iconUpload: string;
-}
 
 interface RepositoryAnalysis {
     commitSha: string;
@@ -103,15 +71,45 @@ const setupProject = ref<Project>();
 const quickUrl = ref("");
 const quickBusy = ref(false);
 const quick = ref(false);
+const setupMinute = ref<number>();
+type SetupMode = "auto" | "source" | "release";
+const quickMode = ref<SetupMode>("auto");
+const setupMode = ref<SetupMode>("auto");
+const sourceTrigger = ref<"LATEST_TAG" | "BRANCH" | "RELEASE">("LATEST_TAG");
+const tagFilter = ref("");
+const branchFilter = ref("main");
+const checkMinute = ref(0);
+
+function repositoryUrl(url: string) {
+    return url
+        .trim()
+        .replace(/^https:\/\/github\.com\//i, "https://github.com/")
+        .replace(/\/+$/, "")
+        .replace(/\.git$/i, "");
+}
+
+function openAutomation(project: Project, mode: SetupMode = "auto") {
+    setupMode.value = mode;
+    quick.value = false;
+    setupMinute.value = undefined;
+    projectNotice.value = "";
+    setupProject.value = project;
+}
+
+function editWorkflow() {
+    if (!setupProject.value) return;
+    const id = setupProject.value.id;
+    closeAutomation();
+    openProjectSection("workflow", id);
+}
+
 async function connectRepository() {
     if (quickBusy.value || setupProject.value) return;
     quickBusy.value = true;
     projectNotice.value = "";
     try {
-        const repo = quickUrl.value
-            .trim()
-            .replace(/\/$/, "")
-            .replace(/\.git$/, "");
+        const repo = repositoryUrl(quickUrl.value);
+        const mode = quickMode.value;
         const match =
             /^https:\/\/github\.com\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,109})$/.exec(
                 repo,
@@ -121,33 +119,52 @@ async function connectRepository() {
         const path = "/api/admin/upstream/projects";
         const saved = await request<Project[]>(path);
         if (!saved) throw new Error("读取已保存的项目失败。");
-        const existing = saved.find(
+        const existing = saved.filter(
             (p) =>
-                p.repository
-                    .replace(/\/$/, "")
-                    .replace(/\.git$/, "")
-                    .toLowerCase() === repo.toLowerCase(),
+                repositoryUrl(p.repository).toLowerCase() ===
+                repo.toLowerCase(),
         );
-        if (existing)
+        if (existing.length > 1)
             throw new Error(
-                "已存在项目「" +
-                    existing.name +
-                    "」，请使用该行的自动接入或流水线编排。",
+                "该仓库已关联多个项目，请在目标项目行点击「自动接入」。",
             );
-        let source = "RELEASE",
-            refName = "";
+        if (existing.length) return openAutomation(existing[0], mode);
+        if (
+            mode !== "auto" &&
+            (!Number.isInteger(checkMinute.value) ||
+                checkMinute.value < 0 ||
+                checkMinute.value > 59)
+        )
+            throw new Error("请填写 0 到 59 之间的检查分钟数。");
+        let source: string =
+            mode === "source" ? sourceTrigger.value : "RELEASE";
+        const prefix = mode === "auto" ? "" : tagFilter.value.trim();
+        let refName =
+            source === "BRANCH"
+                ? branchFilter.value.trim()
+                : source === "LATEST_TAG"
+                  ? prefix
+                  : "";
+        if (source === "BRANCH" && !refName)
+            throw new Error("请指定要构建的分支。");
+        const releaseTagPrefix = source === "RELEASE" ? prefix : "";
         async function probe(kind: string, branch = "") {
             const params = new URLSearchParams({
                 repository: repo,
                 source: kind,
                 fallbackBranch: branch,
             });
+            if (refName) params.set("ref", refName);
+            if (releaseTagPrefix)
+                params.set("releaseTagPrefix", releaseTagPrefix);
             return request<Candidate>(
                 "/api/admin/upstream/preview?" + params.toString(),
             );
         }
-        const release = await probe("RELEASE");
-        if (!release?.commitSha) {
+        const first = await probe(source);
+        if (!first?.commitSha) {
+            if (mode !== "auto")
+                throw new Error("未发现符合条件的版本，请核对仓库和版本来源。");
             source = "LATEST_TAG";
             const tag = await probe("LATEST_TAG");
             if (!tag?.commitSha) {
@@ -171,7 +188,10 @@ async function connectRepository() {
                 repository: repo,
                 source,
                 refName,
-                deploymentPolicy: "CONTAINER_ALLOWED",
+                releaseTagPrefix,
+                releaseAssetSuffix: "",
+                deploymentPolicy:
+                    mode === "auto" ? "CONTAINER_ALLOWED" : "NATIVE_PREFERRED",
                 packageMetadata: {
                     ...emptyPackageMetadata(),
                     developer: match[1],
@@ -179,10 +199,14 @@ async function connectRepository() {
                 },
             }),
         });
-        if (!project) throw new Error("项目创建失败。");
-        quick.value = true;
+        if (!project?.id) throw new Error("项目创建失败。");
+        quick.value = mode === "auto";
+        setupMode.value = mode;
+        setupMinute.value = mode === "auto" ? undefined : checkMinute.value;
         setupProject.value = project;
         quickUrl.value = "";
+        tagFilter.value = "";
+        branchFilter.value = "main";
         await loadProjectPage();
     } catch (e) {
         projectNotice.value = e instanceof Error ? e.message : "接入失败";
@@ -193,13 +217,12 @@ async function connectRepository() {
 function closeAutomation() {
     setupProject.value = undefined;
     quick.value = false;
+    setupMinute.value = undefined;
 }
 function automationSaved() {
     projectNotice.value =
         setupProject.value?.name +
-        (quick.value
-            ? " 已提交首次构建，已启用每小时检查和自动发布。"
-            : " 已启用每小时检查和自动发布。");
+        " 已启用定时检查和自动发布，首次运行已入队。";
     closeAutomation();
 }
 const failures = ref<CheckFailure[]>([]);
@@ -791,21 +814,81 @@ onMounted(loadCredentials);
             </button>
         </div>
         <form class="admin-list-filters" @submit.prevent="connectRepository">
+            <label>
+                接入方式
+                <select v-model="quickMode" :disabled="quickBusy">
+                    <option value="auto">自动识别</option>
+                    <option value="source">从源码构建 SPK</option>
+                    <option value="release">获取 Release 成品 SPK</option>
+                </select>
+            </label>
             <label class="list-keyword"
-                >从 GitHub 直接接入
+                >GitHub 仓库
                 <input
                     type="url"
                     v-model.trim="quickUrl"
+                    :disabled="quickBusy"
                     required
                     placeholder="https://github.com/owner/project"
-            /></label>
+                />
+            </label>
+            <label v-if="quickMode === 'source'">
+                版本来源
+                <select v-model="sourceTrigger" :disabled="quickBusy">
+                    <option value="LATEST_TAG">最高稳定 Tag</option>
+                    <option value="RELEASE">正式 Release</option>
+                    <option value="BRANCH">指定分支</option>
+                </select>
+            </label>
+            <template v-if="quickMode !== 'auto'">
+                <label
+                    v-if="quickMode === 'source' && sourceTrigger === 'BRANCH'"
+                    >分支
+                    <input
+                        v-model.trim="branchFilter"
+                        required
+                        :disabled="quickBusy"
+                    />
+                </label>
+                <label v-else
+                    >标签前缀（可选）
+                    <input
+                        v-model.trim="tagFilter"
+                        :disabled="quickBusy"
+                        maxlength="80"
+                        placeholder="例如 v"
+                    />
+                </label>
+                <label
+                    >每小时检查（分）
+                    <input
+                        v-model.number="checkMinute"
+                        type="number"
+                        min="0"
+                        max="59"
+                        required
+                        :disabled="quickBusy"
+                    />
+                </label>
+            </template>
             <button type="submit" :disabled="quickBusy || !!setupProject">
                 {{ quickBusy ? "正在接入…" : "接入并自动发布" }}
             </button>
         </form>
         <p class="muted">
-            仅提交可信的公开仓库。按正式 Release、稳定标签、main 或 master
-            分支的顺序选择来源，使用首个匹配的固定镜像环境，优先原生，允许容器。首次立即构建，之后每小时检查。校验与自动审批通过后发布。
+            <template v-if="quickMode === 'source'"
+                >GitHub 提供源码，工作台构建应用并打包成
+                SPK。无需上游提供安装包。</template
+            >
+            <template v-else-if="quickMode === 'release'"
+                >直接使用上游发布的 SPK。下一步核对附件、架构、套件 ID
+                和再分发权限。</template
+            >
+            <template v-else
+                >仅接入可信且有权再分发的公开仓库。新项目匹配源码配方和环境后立即运行，发现成品
+                SPK 时先确认附件。</template
+            >
+            已有项目沿用原版本来源和检查时间。
         </p>
         <form class="admin-list-filters" @submit.prevent="searchProjects">
             <label class="list-keyword">
@@ -854,6 +937,9 @@ onMounted(loadCredentials);
             v-if="setupProject"
             :project="setupProject"
             :quick="quick"
+            :mode="setupMode"
+            :minute="setupMinute"
+            @configure="editWorkflow"
             @close="closeAutomation"
             @saved="automationSaved"
         />
@@ -890,7 +976,8 @@ onMounted(loadCredentials);
                                 <button
                                     type="button"
                                     v-if="project.repository"
-                                    @click="setupProject = project"
+                                    :disabled="quickBusy"
+                                    @click="openAutomation(project)"
                                 >
                                     自动接入
                                 </button>
@@ -923,7 +1010,7 @@ onMounted(loadCredentials);
                                         )
                                     "
                                 >
-                                    配置流水线
+                                    编排流水线
                                 </button>
                                 <button
                                     type="button"
@@ -1069,14 +1156,10 @@ onMounted(loadCredentials);
                     <option :value="true">包含预发布版</option>
                 </select>
             </label>
-            <label v-if="supportsReleaseOptions">
-                SPK 附件后缀（可选）
-                <input
-                    v-model="releaseAssetSuffix"
-                    maxlength="128"
-                    placeholder="例如 -geminilake.spk"
-                />
-            </label>
+            <UpstreamSpkPattern
+                v-if="supportsReleaseOptions"
+                v-model="releaseAssetSuffix"
+            />
             <label>
                 部署策略
                 <select v-model="deploymentPolicy">

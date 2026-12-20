@@ -11,6 +11,7 @@ import com.morningtider.spk.common.component.ServiceException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
@@ -129,12 +130,15 @@ public interface PackageStore {
             , String actor);
 
     /**
-     * 清理过了恢复期且无引用的归档文件，保留记录和审计。
+     * 清理已过恢复期的归档文件，或在复查通过后完成已领取的公开版本清理。
      *
      * @param id 安装包标识
-     * @param actor 当前管理员账号
+     * @param actor 清理操作人
+     * @param publishedPurgeAllowed 删除公开版本前复查文件、引用和策略
      */
-    void purgeArchived(String id, String actor);
+    void purge(String id,
+        String actor,
+        Predicate<SpkArtifactDto> publishedPurgeAllowed);
 
     /**
      * 删除从未发布的安装包版本及其存储文件。
