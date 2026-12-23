@@ -558,3 +558,44 @@ test("普通仓库自动探测未命中正式版和标签时保留分支接入�
     assert.equal(calls[5][2].refName, "master");
     assert.equal(state.quick.value, true);
 });
+
+test("项目选择 API 身份不影响正式发行与标签，也不会当成 Git 拉取凭证", async (t) => {
+    const calls = requests(t, [candidate]);
+    const { state } = await form(Projects, {});
+    state.credentials.value = [
+        {
+            id: "api1",
+            name: "平台默认",
+            origin: "https://api.github.com",
+            enabled: true,
+            githubApiBound: true,
+        },
+        {
+            id: "api2",
+            name: "项目查询",
+            origin: "https://api.github.com",
+            enabled: true,
+        },
+        { id: "git", name: "Git", origin: "https://github.com", enabled: true },
+    ];
+    state.repository.value = project.repository;
+    assert.equal(state.defaultApi.value.id, "api1");
+    assert.equal(state.gitCredentials.value.length, 1);
+    state.credentialChoice.value = "api:api2";
+    assert.equal(state.credentialId.value, "");
+    assert.equal(state.invalidCredential.value, false);
+    assert.equal(state.supportsReleaseOptions.value, true);
+    state.source.value = "LATEST_TAG";
+    state.gitRef.value = "synology-";
+    await state.preview();
+    const preview = new URL(calls[0][0], "https://localhost");
+    assert.equal(preview.searchParams.get("githubCredentialId"), "api2");
+    assert.equal(preview.searchParams.has("credentialId"), false);
+    assert.equal(preview.searchParams.get("source"), "LATEST_TAG");
+    state.repository.value = "https://github.com.example.net/other/demo";
+    assert.equal(state.invalidCredential.value, true);
+    state.repository.value = project.repository;
+    state.credentialChoice.value = "git";
+    assert.equal(state.githubCredentialId.value, "");
+    assert.equal(state.useGitHubRelease.value, false);
+});

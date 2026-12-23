@@ -16,7 +16,8 @@ public record UpstreamProjectDto(String id,
     String releaseAssetSuffix,
     ProjectPackageMetadata packageMetadata,
     String parentId,
-    String parentName) {
+    String parentName,
+    String githubCredentialId) {
     /** 兼容默认项目和预览调用。 */
     public UpstreamProjectDto(String id,
         String name,
@@ -42,6 +43,7 @@ public record UpstreamProjectDto(String id,
             releaseTagPrefix,
             releaseAssetSuffix,
             packageMetadata,
+            null,
             null,
             null);
     }

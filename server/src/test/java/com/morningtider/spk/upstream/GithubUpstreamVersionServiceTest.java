@@ -58,6 +58,45 @@ class GithubUpstreamVersionServiceTest {
     }
 
     @Test
+    void usesProjectIdentityForReleaseAndTagResolutionWithoutChangingDefault() {
+        PlatformSettingsService settings = mock(PlatformSettingsService.class,
+            RETURNS_DEEP_STUBS);
+        GitCredentialService credentials = mock(GitCredentialService.class);
+        when(settings.automation().services().githubCredentialId()).thenReturn("platform");
+        when(credentials.resolveGithubApi("platform")).thenReturn(new GitRepositoryAccessDto("user", "default-token"));
+        when(credentials.resolveGithubApi("project")).thenReturn(new GitRepositoryAccessDto("user", "project-token"));
+        ReflectionTestUtils.setField(service, "settings", settings);
+        ReflectionTestUtils.setField(service, "credentials", credentials);
+        String assetUrl = REPO + "/releases/download/v1/demo.spk";
+        upstream
+            .expect(requestTo(API + "/releases/tags/v1"))
+            .andExpect(header("Authorization", "Bearer project-token"))
+            .andRespond(withSuccess("""
+                    {"tag_name":"v1","prerelease":false,"draft":false,
+                    "assets":[{"name":"demo.spk","size":123,"state":"uploaded","digest":"sha256:%s","browser_download_url":"%s"}]}
+                    """.formatted("a".repeat(64), assetUrl),
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(API + "/git/ref/tags/v1"))
+            .andExpect(header("Authorization", "Bearer project-token"))
+            .andRespond(withSuccess(gitObject("commit", SHA),
+                    MediaType.APPLICATION_JSON).header("ETag", "project"));
+        upstream
+            .expect(requestTo(API + "/git/ref/tags/v1"))
+            .andExpect(header("Authorization", "Bearer default-token"))
+            .andExpect(headerDoesNotExist("If-None-Match"))
+            .andRespond(withSuccess(gitObject("commit", SHA),
+                    MediaType.APPLICATION_JSON));
+        UpstreamCandidateDto release = service.stableRelease(REPO,
+            "v1",
+            SHA,
+            "project");
+        assertEquals("demo.spk", release.assets().getFirst().name());
+        assertEquals(SHA, service.preview(REPO, "TAG", "v1", "").commitSha());
+        upstream.verify();
+    }
+
+    @Test
     void distinguishesFastForwardFromRewrittenAndUnavailableHistory() {
         String next = "a".repeat(40);
         String compare = API + "/compare/" + SHA + "..." + next + "?per_page=1";

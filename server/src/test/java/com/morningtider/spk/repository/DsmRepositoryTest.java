@@ -1,6 +1,9 @@
 package com.morningtider.spk.repository;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -13,6 +16,8 @@ import com.morningtider.spk.repository.component.DsmArtifactIndex;
 import com.morningtider.spk.repository.controller.DsmRepositoryController;
 import com.morningtider.spk.repository.mapper.SpkCatalogCreditMapper;
 import com.morningtider.spk.repository.service.impl.DsmRepositoryServiceImpl;
+import com.morningtider.spk.source.dto.ExternalFeedResultDto;
+import com.morningtider.spk.source.service.ExternalFeedService;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -102,11 +107,31 @@ class DsmRepositoryTest {
     }
 
     @Test
-    void returnsEmptyDirectoryForOtherModels() throws Exception {
-        mvc(store(List.of()))
+    void filtersByRequestedModelAndChipFamily() throws Exception {
+        MockMvc catalog = mvc(store(List.of(artifact("other",
+                        "3.0",
+                        "7.0-40000",
+                        "noarch",
+                        "model=\"synology_geminilake_920+\""),
+                    artifact("arm", "2.0", "7.0-40000", "armv8", ""),
+                    artifact("intel", "1.0", "7.0-40000", "x86_64", ""))));
+        for (String[] target : List.of(new String[] { "synology_geminilake_720+", "geminilake", "1.0" },
+            new String[] { "synology_r1000_923+", "r1000", "1.0" },
+            new String[] { "synology_rtd1619b_223", "rtd1619b", "2.0" })) {
+            catalog
+                .perform(get("/repository")
+                        .param("unique", target[0])
+                        .param("arch", target[1])
+                        .param("major", "7")
+                        .param("minor", "2")
+                        .param("build", "69057"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.packages[0].version").value(target[2]));
+        }
+        catalog
             .perform(get("/repository")
                     .param("unique", "synology_geminilake_720+")
-                    .param("arch", "geminilake")
+                    .param("arch", "rtd1619b")
                     .param("major", "7")
                     .param("minor", "2")
                     .param("build", "69057"))
@@ -170,6 +195,9 @@ class DsmRepositoryTest {
     private MockMvc mvc(PackageStore store) {
         DsmRepositoryServiceImpl service = new DsmRepositoryServiceImpl();
         ReflectionTestUtils.setField(service, "packages", store);
+        ExternalFeedService feeds = mock(ExternalFeedService.class);
+        when(feeds.resolve(anyString(), anyString(), any())).thenReturn(new ExternalFeedResultDto(List.of(), List.of()));
+        ReflectionTestUtils.setField(service, "externalFeeds", feeds);
         DsmArtifactIndex index = new DsmArtifactIndex();
         ReflectionTestUtils.setField(index, "objectMapper", new ObjectMapper());
         ReflectionTestUtils.setField(service,

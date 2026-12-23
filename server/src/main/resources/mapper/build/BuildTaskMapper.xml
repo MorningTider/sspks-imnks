@@ -36,6 +36,13 @@
     <delete id="deleteImageEvidence">DELETE FROM spk_build_image_evidence WHERE task_id = #{id}</delete>
     <delete id="deleteAutomationRun">DELETE FROM spk_build_automation_runs WHERE task_id = #{id}</delete>
     <delete id="deleteRepairs">DELETE FROM spk_ai_recipe_repairs WHERE task_id = #{id}</delete>
+    <insert id="saveReleaseAsset">
+        INSERT INTO spk_build_release_assets(task_id, name, size, digest)
+        VALUES (#{id}, #{asset.name}, #{asset.size}, #{asset.digest})
+    </insert>
+    <select id="releaseAssets" resultType="com.morningtider.spk.build.dto.BuildReleaseAssetDto">
+        SELECT name, size, digest FROM spk_build_release_assets WHERE task_id = #{id} ORDER BY name
+    </select>
     <insert id="saveApplicationVersion">
         INSERT INTO spk_build_application_versions (task_id, application_version)
         VALUES (#{id}, #{version})

@@ -449,6 +449,10 @@ async function revealInvalidDependency(event: Event) {
                         maxlength="2048"
                     />
                 </label>
+                <small v-if="port"
+                    >新修订会为有管理端口的 Web 应用生成 DSM
+                    主菜单入口，默认仅管理员可见。已有入口沿用原配置。</small
+                >
                 <div class="launch-fields">
                     <label>
                         打开入口端口

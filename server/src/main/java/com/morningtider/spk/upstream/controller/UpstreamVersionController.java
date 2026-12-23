@@ -28,7 +28,8 @@ public class UpstreamVersionController {
      * @param source 版本来源，默认为 RELEASE
      * @param ref 指定 Tag 或分支名
      * @param fallbackBranch 顺序回退最后尝试的分支
-     * @param credentialId 可选凭证引用
+     * @param credentialId 源码拉取凭证
+     * @param githubCredentialId GitHub API 凭证，留空继承平台设置
      * @param includePrereleases 是否包含 GitHub 预发布
      * @param releaseTagPrefix 可选的 Release Tag 前缀
      * @param releaseAssetSuffix 可选的 SPK 文件名后缀
@@ -41,9 +42,10 @@ public class UpstreamVersionController {
             , @RequestParam(defaultValue = "") String ref
             , @RequestParam(defaultValue = "") String fallbackBranch
             , @RequestParam(required = false) String credentialId
+            , @RequestParam(required = false) String githubCredentialId
             , @RequestParam(defaultValue = "false") boolean includePrereleases
             , @RequestParam(defaultValue = "") String releaseTagPrefix
             , @RequestParam(defaultValue = "") String releaseAssetSuffix) {
-        return ResultUtils.success(UpstreamCandidateVo.from(projects.preview(new UpstreamProjectDto(null, null, repository, source, ref, fallbackBranch, credentialId, null, includePrereleases, releaseTagPrefix, releaseAssetSuffix, null))));
+        return ResultUtils.success(UpstreamCandidateVo.from(projects.preview(new UpstreamProjectDto(null, null, repository, source, ref, fallbackBranch, credentialId, null, includePrereleases, releaseTagPrefix, releaseAssetSuffix, null, null, null, githubCredentialId))));
     }
 }

@@ -146,7 +146,8 @@ class WorkflowScheduling {
             long scheduledAt = schedule.getNextCheckAt();
             String id = scheduleCheckId(projectId, null, scheduledAt);
             try {
-                long next = UpstreamWorkflowCalendar.next(flowDefinitions.calendarRule(schedule),
+                long next = UpstreamWorkflowCalendar.advance(flowDefinitions.calendarRule(schedule),
+                    scheduledAt,
                     now);
                 checkSchedule(transactions.execute(status ->
                         calendars.advance(schedule, next) == 1
@@ -174,9 +175,10 @@ class WorkflowScheduling {
             String projectId = row.getProjectId();
             try {
                 UpstreamWorkflowEntryDto entry = flowDefinitions.entryView(row);
-                long next = UpstreamWorkflowCalendar.next(entry.calendar(),
-                    now);
                 long scheduledAt = row.getNextAt();
+                long next = UpstreamWorkflowCalendar.advance(entry.calendar(),
+                    scheduledAt,
+                    now);
                 String id = scheduleCheckId(projectId, entry, scheduledAt);
                 checkSchedule(transactions.execute(status ->
                         entries.advance(row, next, now) == 1

@@ -39,6 +39,11 @@ public interface ExternalCatalogService {
      */
     byte[] fetchSnapshot(String sourceUrl, String firmware, String token);
 
+    /** 按请求设备读取公开目录，单条异常由实时适配器隔离。 */
+    byte[] fetchPublicDirectory(String sourceUrl,
+        ExternalCatalogTargetDto device,
+        String language);
+
     /**
      * 查询多个 DSM 目标，合并同架构且内容一致的套件条目。
      *

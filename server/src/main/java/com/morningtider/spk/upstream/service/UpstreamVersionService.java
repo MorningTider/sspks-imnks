@@ -8,6 +8,31 @@ import com.morningtider.spk.upstream.exception.UpstreamException;
  * 解析上游仓库版本候选，不触发构建。
  */
 public interface UpstreamVersionService {
+    /** 获取与固定提交对应的正式 Release，拒绝预发布和标签漂移。 */
+    UpstreamCandidateDto stableRelease(String repository,
+        String tag,
+        String commit,
+        String githubCredentialId);
+
+    /** 为项目查询选择 API 凭证，未指定时沿用平台策略。 */
+    UpstreamCandidateDto preview(String repository,
+        String source,
+        String ref,
+        String fallbackBranch,
+        boolean includePrereleases,
+        String githubCredentialId);
+
+    /** 通过项目的 API 凭证检查分支继承关系。 */
+    boolean isFastForward(String repository,
+        String previous,
+        String current,
+        String githubCredentialId);
+
+    /** 使用项目指定的 API 身份读取固定发行版。 */
+    UpstreamCandidateDto releaseByTag(String repository,
+        String tag,
+        String githubCredentialId);
+
     /**
      * 通过 GitHub 官方接口验证已保存的 API 凭证，不改变当前绑定。
      *

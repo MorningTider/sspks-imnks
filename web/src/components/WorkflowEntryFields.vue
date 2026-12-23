@@ -79,6 +79,7 @@ function changeCalendar(calendar?: WorkflowEntry["calendar"]) {
         <template v-if="entry.mode === 'CRON'">
             <WorkflowCalendarPicker
                 :model-value="entry.calendar"
+                :next-at="entry.enabled ? entry.nextAt : null"
                 :disabled="disabled"
                 fixed
                 @update:model-value="changeCalendar"

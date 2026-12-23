@@ -370,7 +370,11 @@ export interface WorkflowStep {
         dependencies?: WorkflowDependency[];
         confirmed?: boolean;
         approval?: WorkflowApproval;
-        checks?: { packageId?: string | null; sha256?: string | null };
+        checks?: {
+            packageId?: string | null;
+            sha256?: string | null;
+            targetModel?: string | null;
+        };
         notifications?: WorkflowNotification[];
         incrementRevision?: boolean | null;
         changelogMode?: WorkflowChangelogMode | null;
@@ -381,7 +385,15 @@ export interface WorkflowStep {
 }
 
 export interface WorkflowCalendar {
-    frequency: "PLATFORM" | "HOURLY" | "DAILY" | "WEEKLY" | "MONTHLY";
+    frequency:
+        | "PLATFORM"
+        | "HOURLY"
+        | "DAILY"
+        | "WEEKLY"
+        | "MONTHLY"
+        | "INTERVAL"
+        | "CRON";
+    intervalMinutes?: number | null;
     hour?: number | null;
     minute?: number | null;
     weekdays?: number[] | null;
@@ -574,6 +586,32 @@ export function saveWorkflow(
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(workflow),
+    });
+}
+
+export interface PlatformScheduleStatus {
+    enabled: boolean;
+    cron: string | null;
+    zone: string;
+    nextCheckAt: number | null;
+}
+
+export function platformScheduleStatus(signal?: AbortSignal) {
+    return request<PlatformScheduleStatus>(
+        "/api/admin/upstream/projects/schedule-status",
+        { signal },
+    );
+}
+
+export function previewSchedule(
+    calendar: WorkflowCalendar,
+    signal?: AbortSignal,
+) {
+    return request<number[]>("/api/admin/upstream/projects/schedule-preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(calendar),
+        signal,
     });
 }
 

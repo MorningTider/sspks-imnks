@@ -12,6 +12,8 @@ import {
     type WorkflowChangelogMode,
 } from "../api/upstreamWorkflow";
 import PackageInfoEditor from "./PackageInfoEditor.vue";
+import { readInfoField, upgradeBackupScope } from "../utils/packageInfo";
+import UpgradePolicyFields from "./UpgradePolicyFields.vue";
 import { checkPackageInfo } from "../utils/packageInfoValidation";
 import BuildPackageMetadataFields from "./BuildPackageMetadataFields.vue";
 
@@ -33,6 +35,11 @@ const iconFileReading = ref(false);
 const service = ref("");
 const beforeUpgrade = ref("");
 const afterUpgrade = ref("");
+const cleanupAfterUpgrade = ref<boolean | null | undefined>(true);
+const upgradePolicy = ref<PipelineDraft["upgradePolicy"]>(null);
+const backupScope = computed(() =>
+    upgradeBackupScope(readInfoField(info.value, "package")),
+);
 const command = ref("");
 const dataDirectory = ref("");
 const busy = ref(false);
@@ -63,6 +70,8 @@ watch(
         service.value = revision?.serviceScript ?? "";
         beforeUpgrade.value = revision?.preUpgrade ?? "";
         afterUpgrade.value = revision?.postUpgrade ?? "";
+        upgradePolicy.value = revision?.upgradePolicy ?? null;
+        cleanupAfterUpgrade.value = revision?.cleanupAfterUpgrade ?? true;
         draft.value = undefined;
         error.value = "";
     },
@@ -70,7 +79,17 @@ watch(
 );
 
 watch(
-    [info, icon, iconMode, iconUpload, service, beforeUpgrade, afterUpgrade],
+    [
+        info,
+        icon,
+        iconMode,
+        iconUpload,
+        service,
+        beforeUpgrade,
+        afterUpgrade,
+        cleanupAfterUpgrade,
+        upgradePolicy,
+    ],
     () => {
         draft.value = undefined;
     },
@@ -169,6 +188,11 @@ async function saveDraft() {
                 packageIcon: iconSettings(),
                 preUpgrade: beforeUpgrade.value || null,
                 postUpgrade: afterUpgrade.value || null,
+                upgradePolicy: upgradePolicy.value,
+                cleanupAfterUpgrade:
+                    upgradePolicy.value || backupScope.value
+                        ? cleanupAfterUpgrade.value
+                        : null,
             })) ?? undefined;
     } catch (reason) {
         error.value = (reason as Error).message;
@@ -324,6 +348,11 @@ async function approveDraft() {
                             maxlength="16384"
                         />
                     </label>
+                    <UpgradePolicyFields
+                        v-model="upgradePolicy"
+                        v-model:cleanup="cleanupAfterUpgrade"
+                        :info="info"
+                    />
                 </div>
             </details>
             <PackageInfoEditor

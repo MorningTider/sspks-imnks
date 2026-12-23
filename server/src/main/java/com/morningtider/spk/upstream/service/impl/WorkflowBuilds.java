@@ -6,9 +6,12 @@ import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
+import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.upstream.component.WorkflowPackageVersions;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ValueBinding;
@@ -19,6 +22,7 @@ import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import com.morningtider.spk.upstream.service.UpstreamVersionService;
 import com.morningtider.spk.upstream.service.impl.WorkflowSnapshots.SourceSnapshot;
 import jakarta.annotation.Resource;
 import java.util.LinkedHashMap;
@@ -48,6 +52,12 @@ class WorkflowBuilds {
 
     @Resource
     private BuildTaskService builds;
+
+    @Resource
+    private BuildPipelineMapper recipes;
+
+    @Resource
+    private UpstreamVersionService versions;
 
     @Resource
     private WorkflowPackageVersions packageVersions;
@@ -137,56 +147,131 @@ class WorkflowBuilds {
               fallback +
               "。"
             : notes.message() + "等待构建任务完成。";
-        BuildTaskDto task =
-            previous == null || switchRecipe
-                ? transactions.execute(status -> {
-                      if (runs.cancellation(run.getId()) != null) {
-                          throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
-                      }
-                      BuildTaskDto queued = builds.enqueueWorkflow(run.getProjectId(),
-                          checked,
-                          script
-                              ? null
-                              : switchRecipe
-                                ? fallback
-                                : iterationRecipe(run, step),
-                          workflowPackageVersion(run, source, step),
-                          notes.changelog(),
-                          step.script(),
-                          script ? run.getId() + "/" + step.id() : null,
-                          step.files() != null && step.files().output(),
-                          step.files() == null
-                              ? List.of()
-                              : step
-                                    .files()
-                                    .inputs()
-                                    .stream()
-                                    .map(input ->
-                                        new Source(input.name(),
-                                            nodes.get(input.stepId()).buildId()))
-                                    .toList(),
-                          script
-                              ? resolveValues(step, nodes, source.parameters())
-                              : null,
-                          buildArchives(step, nodes));
-                      if ("CANCELLING".equals(queued.state())) return queued;
-                      Map<String, Slot> snapshot = new LinkedHashMap<>(nodes);
-                      snapshot.put(step.id(),
-                          slot
-                              .result("WAITING", null, queued.id(), detail)
-                              .withIncoming(slot.incoming()));
-                      runs.saveRuntime(run.getId(),
-                          flowSnapshots.write(snapshot));
-                      return queued;
-                  })
-                : previous;
-        if ((previous == null || switchRecipe) &&
-            "CANCELLING".equals(task.state())) {
+        if (previous != null && !switchRecipe) return progress(step,
+            slot,
+            previous,
+            false,
+            notes,
+            detail);
+        String recipe = script
+            ? null
+            : switchRecipe
+              ? fallback
+              : iterationRecipe(run, step);
+        List<String> commands =
+            step.kind() == Kind.BUILD_APPLICATION
+                ? recipes
+                      .findStages(recipe)
+                      .stream()
+                      .map(stage -> stage.command())
+                      .filter(Objects::nonNull)
+                      .toList()
+                : List.of();
+        UpstreamCheckDto buildInput = commands
+            .stream()
+            .anyMatch(command -> command.contains("SPK_RELEASE_ASSETS"))
+            ? releaseInput(run, checked)
+            : checked;
+        Step versionStep = commands
+            .stream()
+            .anyMatch(command -> command.contains("SPK_PACKAGE_VERSION"))
+            ? packageConsumer(run, step)
+            : step;
+        BuildTaskDto task = transactions.execute(status -> {
+            if (runs.cancellation(run.getId()) != null) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
+            }
+            BuildTaskDto queued = builds.enqueueWorkflow(run.getProjectId(),
+                buildInput,
+                recipe,
+                workflowPackageVersion(run, source, versionStep),
+                notes.changelog(),
+                step.script(),
+                script ? run.getId() + "/" + step.id() : null,
+                step.files() != null && step.files().output(),
+                step.files() == null
+                    ? List.of()
+                    : step
+                          .files()
+                          .inputs()
+                          .stream()
+                          .map(input ->
+                              new Source(input.name(),
+                                  nodes.get(input.stepId()).buildId()))
+                          .toList(),
+                script ? resolveValues(step, nodes, source.parameters()) : null,
+                buildArchives(step, nodes));
+            if ("CANCELLING".equals(queued.state())) return queued;
+            Map<String, Slot> snapshot = new LinkedHashMap<>(nodes);
+            snapshot.put(step.id(),
+                slot
+                    .result("WAITING", null, queued.id(), detail)
+                    .withIncoming(slot.incoming()));
+            runs.saveRuntime(run.getId(), flowSnapshots.write(snapshot));
+            return queued;
+        });
+        if ("CANCELLING".equals(task.state())) {
             return slot.result("WAITING",
                 null,
                 slot.buildId(),
                 "等待上次构建退出后重新入队。");
         }
+        return progress(step, slot, task, switchRecipe, notes, detail);
+    }
+
+    // 只将正式发行附件的公开校验信息交给配方，GitHub 凭证始终由平台解析。
+    private UpstreamCheckDto releaseInput(UpstreamWorkflowRunDo run,
+        UpstreamCheckDto checked) {
+        UpstreamCandidateDto candidate = checked.candidate();
+        UpstreamProjectDto project = flowSnapshots.project(run.getProjectId());
+        if (checked.credentialId() != null ||
+            !checked.repository().equals(project.repository()) ||
+            !List.of("RELEASE", "TAG", "LATEST_TAG").contains(candidate.source())) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+        }
+        if ("RELEASE".equals(candidate.source()) &&
+            !Boolean.TRUE.equals(project.includePrereleases())) return checked;
+        UpstreamCandidateDto release = versions.stableRelease(checked.repository(),
+            candidate.ref(),
+            candidate.commitSha(),
+            project.githubCredentialId());
+        return new UpstreamCheckDto(new UpstreamCandidateDto(candidate.source(),
+                candidate.ref(),
+                candidate.commitSha(),
+                release.assets()),
+            checked.change(),
+            checked.checkedAt(),
+            checked.repository(),
+            null);
+    }
+
+    // 需要填写应用清单的配方和后续组包节点在同一个预约键上取得版本。
+    private Step packageConsumer(UpstreamWorkflowRunDo run, Step build) {
+        List<Step> consumers = flowSnapshots
+            .readSteps(run.getStepsJson())
+            .stream()
+            .filter(step -> step.kind() == Kind.PACKAGE_SPK && step.values() != null)
+            .filter(step ->
+                step
+                    .values()
+                    .inputs()
+                    .stream()
+                    .anyMatch(input ->
+                            "application".equals(input.name()) &&
+                            input.binding() != null &&
+                            build.id().equals(input.binding().stepId())))
+            .toList();
+        if (consumers.size() != 1) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_REVISION_INVALID);
+        return consumers.getFirst();
+    }
+
+    private Slot progress(Step step,
+        Slot slot,
+        BuildTaskDto task,
+        boolean switchRecipe,
+        WorkflowChangelogs.Resolution notes,
+        String detail) {
+        boolean script = step.kind() == Kind.SCRIPT;
         Slot active =
             switchRecipe || !notes.message().isEmpty()
                 ? slot.result("WAITING", null, task.id(), detail)

@@ -23,6 +23,7 @@ import com.morningtider.spk.build.dto.BuildLogMetrics;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildProgressDto;
+import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Content;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
@@ -276,8 +277,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 if (revision.packageInfo().isBlank()) {
                     throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
                 }
-                BuildPackageInfo.requireConfiguredTarget(BuildPackageInfo.inspect(revision.packageInfo()),
-                    platformSettings.acceptanceFirmware());
+                BuildPackageInfo.requireConfiguredTarget(BuildPackageInfo.inspect(revision.packageInfo()));
             }
             if ((applicationOnly &&
                     (revision.schemaVersion() <
@@ -376,6 +376,26 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 "\n" +
                 script.command();
         }
+        List<BuildReleaseAssetDto> assets =
+            applicationOnly &&
+            !candidate.assets().isEmpty() &&
+            pipelineMapper
+                .findStages(pipelineRevisionId)
+                .stream()
+                .anyMatch(stage ->
+                        stage.command() != null &&
+                        stage.command().contains("SPK_RELEASE_ASSETS"))
+                ? BuildReleaseAssetDto.snapshot(check)
+                : List.of();
+        for (BuildReleaseAssetDto asset : assets) {
+            identity +=
+                "\nrelease:" +
+                asset.name() +
+                ":" +
+                asset.size() +
+                ":" +
+                asset.digest();
+        }
         for (Map.Entry<String, String> archive : new TreeMap<>(archives).entrySet()) {
             identity +=
                 "\narchive:" + archive.getKey() + "=" + archive.getValue();
@@ -422,6 +442,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             }
             return existingTask(existing, applicationVersion);
         }
+        for (BuildReleaseAssetDto asset : assets)
+            buildTaskMapper.saveReleaseAsset(task.getId(), asset);
         if (taskInfo != null) {
             pipelineMapper.insertTaskInfo(task.getId(), taskInfo);
         }
@@ -698,6 +720,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             producesApplication(task.getId()),
             pipelineMapper.findTaskArchive(task.getId(),
                 BuildClaimDto.APPLICATION_INPUT),
+            buildTaskMapper.releaseAssets(task.getId()),
             git,
             budget);
     }

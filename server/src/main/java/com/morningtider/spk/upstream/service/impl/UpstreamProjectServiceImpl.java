@@ -212,6 +212,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
         }
         String credential = clean(draft.credentialId());
+        String api = apiCredential(draft, repository, credential);
         boolean previousPrereleases =
             id != null && Boolean.TRUE.equals(projects.includePrereleases(id));
         boolean includePrereleases =
@@ -255,6 +256,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 gitCredentials.resolve(credential, repository);
             }
         }
+        if (api != null) gitCredentials.resolveGithubApi(api);
         String parentId = clean(draft.parentId());
         if (!parentId.isEmpty()) {
             if (!workspace ||
@@ -302,6 +304,12 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         if (deploymentPolicy != null) {
             projects.saveDeploymentPolicy(project.getId(), deploymentPolicy);
         }
+        String previousApi = projectCredentials.githubCredential(project.getId());
+        if (!Objects.equals(previousApi, api)) {
+            observations.deleteById(project.getId());
+            if (api == null) projectCredentials.unbindGithub(project.getId());
+            else projectCredentials.bindGithub(project.getId(), api);
+        }
         String previousCredential = credentialId(project.getId());
         String nextCredential = credential.isEmpty() ? null : credential;
         if (!Objects.equals(previousCredential, nextCredential)) {
@@ -323,6 +331,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                     .getFallbackBranch()
                     .equals(project.getFallbackBranch()) ||
                 !Objects.equals(previousCredential, nextCredential) ||
+                !Objects.equals(previousApi, api) ||
                 includePrereleases != previousPrereleases ||
                 !assetSuffix.equals(previousSuffix) ||
                 (deploymentPolicy != null &&
@@ -339,6 +348,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         String source = clean(draft.source());
         String ref = clean(draft.refName());
         String credential = clean(draft.credentialId());
+        String api = apiCredential(draft, repository, credential);
         boolean includePrereleases = Boolean.TRUE.equals(draft.includePrereleases());
         if ("RELEASE".equals(source)) {
             ref = clean(draft.releaseTagPrefix());
@@ -359,9 +369,20 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                     : gitCredentials.resolve(credential, repository));
         }
         String branch = clean(draft.fallbackBranch());
-        UpstreamCandidateDto candidate = includePrereleases
-            ? versions.previewWithPrereleases(repository, source, ref, branch)
-            : versions.preview(repository, source, ref, branch);
+        UpstreamCandidateDto candidate =
+            api != null
+                ? versions.preview(repository,
+                      source,
+                      ref,
+                      branch,
+                      includePrereleases,
+                      api)
+                : includePrereleases
+                  ? versions.previewWithPrereleases(repository,
+                        source,
+                        ref,
+                        branch)
+                  : versions.preview(repository, source, ref, branch);
         if (assetSuffix.isEmpty()) {
             return candidate;
         }
@@ -394,6 +415,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 observe(project,
                     candidate,
                     credential,
+                    settings.githubCredentialId(),
                     Boolean.TRUE.equals(settings.includePrereleases()),
                     settings.releaseAssetSuffix()));
         } catch (ServiceException exception) {
@@ -413,9 +435,12 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         if (credential != null) {
             gitCredentials.resolve(credential, project.getRepository());
         }
+        String api = projectCredentials.githubCredential(id);
+        if (api != null) gitCredentials.resolveGithubApi(api);
         if (observation == null ||
             !configurationOf(project,
                 credential,
+                api,
                 Boolean.TRUE.equals(projects.includePrereleases(id)),
                 clean(projects.releaseAssetSuffix(id))).equals(observation.getConfiguration())) {
             return null;
@@ -486,9 +511,12 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     private synchronized UpstreamCheckDto observe(UpstreamProjectDo project,
         UpstreamCandidateDto candidate,
         String credential,
+        String api,
         boolean includePrereleases,
         String assetSuffix) {
-        if (!Objects.equals(credential, credentialId(project.getId())) ||
+        if (!Objects.equals(api,
+                projectCredentials.githubCredential(project.getId())) ||
+            !Objects.equals(credential, credentialId(project.getId())) ||
             !assetSuffix.equals(clean(projects.releaseAssetSuffix(project.getId()))) ||
             includePrereleases !=
                 Boolean.TRUE.equals(projects.includePrereleases(project.getId())) ||
@@ -497,6 +525,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         }
         String configuration = configurationOf(project,
             credential,
+            api,
             includePrereleases,
             assetSuffix);
         UpstreamObservationDo previous = observations.selectById(project.getId());
@@ -513,6 +542,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             "BRANCH".equals(candidate.source()) &&
             !isFastForward(project.getRepository(),
                 credential,
+                api,
                 candidate,
                 previous.getCommitSha())) {
             change = "BRANCH_REWRITTEN";
@@ -615,6 +645,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
 
     private boolean isFastForward(String repository,
         String credential,
+        String api,
         UpstreamCandidateDto candidate,
         String previous) {
         if (usesHttpsGit(repository, credential)) {
@@ -626,6 +657,10 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                     ? null
                     : gitCredentials.resolve(credential, repository));
         }
+        if (api != null) return versions.isFastForward(repository,
+            previous,
+            candidate.commitSha(),
+            api);
         return versions.isFastForward(repository,
             previous,
             candidate.commitSha());
@@ -648,6 +683,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
 
     private String configurationOf(UpstreamProjectDo project,
         String credential,
+        String api,
         boolean includePrereleases,
         String assetSuffix) {
         String configuration = String.join("\n",
@@ -655,6 +691,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             project.getSource(),
             project.getRefName(),
             project.getFallbackBranch());
+        if (api != null) configuration += "\ngithub-api=" + api;
         if (!assetSuffix.isEmpty()) {
             configuration += "\nasset-suffix=" + assetSuffix;
         }
@@ -680,6 +717,17 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         if (!assetSuffix.isEmpty() && !ReleaseSpkSelector.valid(assetSuffix)) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
         }
+    }
+
+    private String apiCredential(UpstreamProjectDto draft,
+        String repository,
+        String git) {
+        String api = clean(draft.githubCredentialId());
+        if (api.isEmpty()) return null;
+        if (!git.isEmpty() || !repository.startsWith("https://github.com/")) {
+            throw new UpstreamException(UpstreamErrorCode.GITHUB_CREDENTIAL_PURPOSE);
+        }
+        return api;
     }
 
     private boolean usesHttpsGit(String repository, String credential) {
@@ -718,6 +766,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 clean(project.getPackageIconPath()),
                 clean(project.getPackageIconUpload())),
             projects.parentId(project.getId()),
-            projects.parentName(project.getId()));
+            projects.parentName(project.getId()),
+            projectCredentials.githubCredential(project.getId()));
     }
 }

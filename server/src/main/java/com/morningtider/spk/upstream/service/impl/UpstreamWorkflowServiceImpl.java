@@ -1,9 +1,11 @@
 package com.morningtider.spk.upstream.service.impl;
 
 import com.morningtider.spk.common.vo.ListPage;
+import com.morningtider.spk.upstream.component.UpstreamWorkflowCalendar;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamMonitorDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalTask;
@@ -67,6 +69,18 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
         UpstreamWorkflowSetupDto setup,
         String actor) {
         return flowDefinitions.initialize(projectId, setup, actor);
+    }
+
+    @Override
+    public List<Long> previewSchedule(UpstreamWorkflowCalendarDto draft) {
+        UpstreamWorkflowCalendarDto rule = UpstreamWorkflowCalendar.compile(draft);
+        long now = System.currentTimeMillis();
+        long anchor = draft.nextCheckAt() == null ? now : draft.nextCheckAt();
+        long first = UpstreamWorkflowCalendar.advance(rule, anchor, now);
+        long second = UpstreamWorkflowCalendar.next(rule, first);
+        return List.of(first,
+            second,
+            UpstreamWorkflowCalendar.next(rule, second));
     }
 
     @Override

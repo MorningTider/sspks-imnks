@@ -17,6 +17,7 @@ import sys
 import tarfile
 from pathlib import Path
 
+from sspks_upgrade import install_hooks
 from sspks_compose import check_files, verify_bundle
 from sspks_core import (
     INSTALL_DIR,
@@ -412,11 +413,73 @@ def local_application_payload(archive, metadata, *, built=False):
     return payload
 
 
+def configure_menu(payload, metadata):
+    """Publish only the declared DSM menu resources, preserving the app's visibility."""
+    info = dict((key, value) for key, _, value in re.findall(
+        r"""(?m)^[ \t]*(\w+)[ \t]*=[ \t]*(["'])(.*?)\2[ \t]*$""", (metadata / "INFO").read_text()))
+    name, app = info.get("dsmuidir"), info.get("dsmappname")
+    if not name or not app:
+        return
+    folder = payload
+    for part in name.split("/"):
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", part):
+            raise ValueError("Invalid DSM UI directory")
+        folder = folder / part
+        if folder.is_symlink():
+            raise ValueError("DSM UI directory cannot be a link")
+    config = folder / "config"
+    path = "/" + info.get("adminurl", "").lstrip("/")
+    if name == "sspks-ui" and app == "com.sspks." + info["package"]:
+        from PIL import Image
+        folder.mkdir()
+        images = folder / "images"
+        images.mkdir()
+        icon = metadata / "PACKAGE_ICON_256.PNG"
+        with Image.open(icon if icon.exists() else INSTALL_DIR / "default-package-icon-256.png") as image:
+            for side in (16, 24, 32, 48, 64, 72, 128, 256):
+                image.convert("RGBA").resize((side, side), Image.Resampling.LANCZOS).save(images / f"{side}.png")
+        entry = {"type": "url", "title": info.get("displayname") or info["package"],
+                 "icon": "images/{0}.png", "protocol": (info.get("adminprotocol") or "http").split()[0],
+                 "port": info["adminport"], "url": path, "allUsers": False}
+        config.write_text(json.dumps({".url": {app: entry}}, ensure_ascii=False))
+    if config.is_symlink() or not config.is_file() or config.stat().st_nlink != 1 or config.stat().st_size > 1048576:
+        raise ValueError("Missing or unsafe DSM menu config")
+    settings = json.loads(config.read_text(encoding="utf-8-sig"))
+    entry = settings.get(".url", {}).get(app)
+    if not entry or entry.get("type") != "url":
+        return
+    if not entry.get("url") and info.get("adminport"):
+        entry["url"] = path
+        config.write_text(json.dumps(settings, ensure_ascii=False))
+    # Extracted build directories can be 0700. Only make public menu assets readable.
+    folder.chmod(0o755)
+    config.chmod(0o644)
+    icon = entry.get("icon", "")
+    if re.fullmatch(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.{}-]+\.png", icon):
+        for side in (16, 24, 32, 48, 64, 72, 128, 256):
+            item = folder / icon.replace("{0}", str(side))
+            for parent in item.parents:
+                if parent == folder:
+                    break
+                if parent.is_symlink():
+                    raise ValueError("DSM menu assets cannot use linked directories")
+            if item.is_symlink() or (item.exists() and item.stat().st_nlink != 1):
+                raise ValueError("DSM menu icons cannot be links")
+            if item.is_file():
+                item.chmod(0o644)
+                for parent in item.parents:
+                    if parent == folder:
+                        break
+                    parent.chmod(0o755)
+
+
 def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd):
     if pipeline["template"] == "compose":
         paths = [name for stage in pipeline.get("stages", [])
                  for name in re.findall(r" --persist-data ([^\s]+)(?=\s|$)", stage.get("command") or "")]
         configure_compose_project(payload, metadata, pipeline["artifactPath"], environment, paths)
+    configure_menu(payload, metadata)
+    install_hooks(metadata, pipeline.get("cleanupAfterUpgrade"), pipeline.get("upgradePolicy"))
     run_build_command(
         [sys.executable, str(INSTALL_DIR / "package-spk.py"), str(payload), str(metadata), str(artifact)],
         environment, lock_fd, artifact.parent / "assemble-spk.log",

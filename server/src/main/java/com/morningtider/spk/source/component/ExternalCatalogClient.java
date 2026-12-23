@@ -22,6 +22,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
@@ -119,7 +120,7 @@ public class ExternalCatalogClient {
     private byte[] fetch(URI uri, String token, String mediaType) {
         validateCatalogUri(uri);
         try {
-            return read(uri, token, mediaType);
+            return read(uri, token, mediaType, null, Map.of(), 4000);
         } catch (IOException exception) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_UNAVAILABLE,
                 exception);
@@ -191,17 +192,40 @@ public class ExternalCatalogClient {
         validateHost(uri, configuredHosts);
     }
 
-    private void validateHost(URI uri, String hosts) {
+    /** 同源下载可直接交给 DSM，跨域下载需显式允许其主机和端口。 */
+    public boolean publicDownload(URI source, URI link) {
+        if (!"https".equalsIgnoreCase(link.getScheme()) ||
+            link.getHost() == null ||
+            link.getRawUserInfo() != null ||
+            link.getRawFragment() != null) return false;
+        return (authority(source).equals(authority(link)) ||
+            allowed(link, packageHosts));
+    }
+
+    private String authority(URI uri) {
+        int port = uri.getPort();
+        return (uri.getHost().toLowerCase(Locale.ROOT) +
+            (port == -1 || port == 443 ? "" : ":" + port));
+    }
+
+    private boolean allowed(URI uri, String hosts) {
         Set<String> allowedHosts = Arrays.stream(hosts.split(","))
             .map(host -> host.strip().toLowerCase(Locale.ROOT))
             .filter(host -> !host.isEmpty())
             .collect(Collectors.toUnmodifiableSet());
+        return (allowedHosts.contains(authority(uri)) ||
+            ((uri.getPort() == -1 || uri.getPort() == 443) &&
+                allowedHosts.contains(authority(uri) + ":443")));
+    }
+
+    private void validateHost(URI uri, String hosts) {
         if (!"https".equalsIgnoreCase(uri.getScheme()) ||
             uri.getHost() == null ||
-            !allowedHosts.contains(uri.getHost().toLowerCase(Locale.ROOT)) ||
             uri.getUserInfo() != null ||
             uri.getFragment() != null ||
-            (uri.getPort() != -1 && uri.getPort() != 443)) {
+            uri.getPort() == 0 ||
+            uri.getPort() > 65535 ||
+            !allowed(uri, hosts)) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_HOST_NOT_ALLOWED);
         }
     }
@@ -286,18 +310,50 @@ public class ExternalCatalogClient {
         return status;
     }
 
+    /** 受限公开目录请求，不附加令牌，不跟随重定向。 */
+    byte[] directory(URI uri,
+        String type,
+        byte[] form,
+        Map<String, String> headers,
+        int timeoutMillis) throws IOException {
+        validateCatalogUri(uri);
+        return read(uri, null, type, form, headers, timeoutMillis);
+    }
+
     private byte[] read(URI uri,
         String token,
-        String mediaType) throws IOException {
+        String mediaType,
+        byte[] form,
+        Map<String, String> headers,
+        int timeoutMillis) throws IOException {
         long catalogLimit = Duration.ofSeconds(options().catalogSeconds()).toNanos();
         HttpURLConnection connection = connect(uri, mediaType);
         long started = System.nanoTime();
         try {
+            connection.setConnectTimeout(timeoutMillis);
+            connection.setReadTimeout(timeoutMillis);
+            headers.forEach(connection::setRequestProperty);
+            if (form != null) {
+                connection.setRequestMethod("POST");
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(form.length);
+                connection.setRequestProperty("Content-Type",
+                    "application/x-www-form-urlencoded; charset=UTF-8");
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(form);
+                }
+            }
             if (token != null) {
                 connection.setRequestProperty("Authorization",
                     "Bearer " + token);
             }
             int status = readStatus(connection);
+            if (status >= 300 && status < 400) {
+                throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_ADAPTER_REDIRECT);
+            }
+            if (status == HttpURLConnection.HTTP_BAD_METHOD) {
+                throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_ADAPTER_METHOD);
+            }
             if (status == HttpURLConnection.HTTP_UNAUTHORIZED ||
                 status == HttpURLConnection.HTTP_FORBIDDEN) {
                 throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_AUTH_REJECTED);

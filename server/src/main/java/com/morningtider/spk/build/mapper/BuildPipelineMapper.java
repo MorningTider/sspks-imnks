@@ -21,6 +21,20 @@ public interface BuildPipelineMapper {
     int insertRevision(BuildPipelineDo revision);
 
     /**
+     * 保存套件升级成功后的备份清理设置。
+     *
+     * @param revision 套件修订
+     */
+    void insertUpgradeCleanup(BuildPipelineDo revision);
+
+    /**
+     * 保存该修订的快照规则。
+     *
+     * @param revision 已创建的组包修订
+     */
+    void insertUpgradePolicy(BuildPipelineDo revision);
+
+    /**
      * 查询项目近期的流水线修订。
      *
      * @param projectId 项目标识

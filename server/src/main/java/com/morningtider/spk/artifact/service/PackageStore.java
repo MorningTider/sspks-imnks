@@ -10,6 +10,7 @@ import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.common.component.ServiceException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import org.springframework.web.multipart.MultipartFile;
@@ -42,6 +43,9 @@ public interface PackageStore {
      * @return 已入库且有可用版本的套件标识
      */
     List<String> packageIds();
+
+    /** 返回本地管理及禁止公开的套件 ID，防止第三方目录覆盖或重新上架。 */
+    Set<String> reservedPackageIds();
 
     /** 分页查询后台列表或审批队列。 */
     SpkArtifactPageDto pageForAdmin(int page,

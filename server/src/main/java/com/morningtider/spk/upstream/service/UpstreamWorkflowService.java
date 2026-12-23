@@ -4,6 +4,7 @@ import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamMonitorDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalTask;
@@ -22,6 +23,14 @@ import java.util.List;
  * 保存项目编排，固定版本输入，并驱动每个更新节点。
  */
 public interface UpstreamWorkflowService {
+    /**
+     * 预览触发节点未来三次计划，不保存或执行任务。
+     *
+     * @param draft 触发时间草稿
+     * @return 按时间升序排列的 Unix 毫秒时间
+     */
+    List<Long> previewSchedule(UpstreamWorkflowCalendarDto draft);
+
     /**
      * 原子创建公开仓库项目与只读取版本的定时流水线。
      *

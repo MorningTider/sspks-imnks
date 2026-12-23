@@ -27,6 +27,7 @@ import AdminFormDialog from "./AdminFormDialog.vue";
 import WorkflowBuildMonitor from "./WorkflowBuildMonitor.vue";
 import { buildStates as states, phaseLabel } from "../utils/buildDisplay";
 import PackageInfoEditor from "./PackageInfoEditor.vue";
+import UpgradePolicyFields from "./UpgradePolicyFields.vue";
 import { checkPackageInfo } from "../utils/packageInfoValidation";
 import BuildPackageMetadataFields from "./BuildPackageMetadataFields.vue";
 import WorkflowGraph from "./WorkflowGraph.vue";
@@ -976,6 +977,8 @@ function copyRevision() {
         serviceScript: item.serviceScript,
         preUpgrade: item.preUpgrade,
         postUpgrade: item.postUpgrade,
+        upgradePolicy: item.upgradePolicy,
+        cleanupAfterUpgrade: item.cleanupAfterUpgrade,
         packageStep: item.packageStep ?? stages[stages.length - 1].stepKey,
         stages,
     };
@@ -1120,6 +1123,10 @@ function saveRevision() {
                         : "",
             })),
             preUpgrade: buildOnly.value ? null : draft.value.preUpgrade || null,
+            upgradePolicy: buildOnly.value ? null : draft.value.upgradePolicy,
+            cleanupAfterUpgrade: buildOnly.value
+                ? null
+                : draft.value.cleanupAfterUpgrade,
             postUpgrade: buildOnly.value
                 ? null
                 : draft.value.postUpgrade || null,
@@ -2470,6 +2477,11 @@ watch(
                                     rows="4"
                                 ></textarea>
                             </label>
+                            <UpgradePolicyFields
+                                v-model="draft.upgradePolicy"
+                                v-model:cleanup="draft.cleanupAfterUpgrade"
+                                :info="draft.packageInfo"
+                            />
                         </details>
                         <PackageInfoEditor
                             ref="attributes"

@@ -17,6 +17,7 @@ import {
     type ExternalPackage,
     type ExternalSourceConfiguration,
 } from "../api/externalSources";
+import ExternalFeedPanel from "./ExternalFeedPanel.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import AdminPagination from "./AdminPagination.vue";
 import { requestPage, useAdminPage } from "../utils/adminPage";
@@ -54,7 +55,7 @@ const {
     pageSize: sourcePageSize,
     load: loadSourcePage,
 } = useAdminPage((page) =>
-    requestPage<ExternalSourceConfiguration>(
+    requestPage<ExternalSourceConfiguration & { feedPriority?: number | null }>(
         "/api/admin/sources/configurations/page",
         page,
         { keyword: appliedSourceKeyword },
@@ -65,6 +66,19 @@ function searchSources() {
     return loadSourcePage(1);
 }
 const configurationNotice = ref("");
+const feedPanel = ref<InstanceType<typeof ExternalFeedPanel>>();
+function configureFeed(source: ExternalSourceConfiguration) {
+    feedPanel.value?.configure(source);
+}
+function showFeeds() {
+    feedPanel.value?.showPreview(
+        sourcePage.value?.items[0]?.firmware ?? "7.4-90080",
+    );
+}
+async function feedSaved(message: string) {
+    configurationNotice.value = message;
+    await loadSourcePage();
+}
 const firmware = ref("");
 const sourceToken = ref("");
 const clearToken = ref(false);
@@ -490,6 +504,9 @@ async function importPackage(remote: boolean) {
         <div class="section-head config-list-header">
             <h2>已配置的套件源</h2>
             <div class="row-actions">
+                <button type="button" class="secondary" @click="showFeeds">
+                    预览聚合
+                </button>
                 <button type="button" class="secondary" @click="openUpload">
                     上传目录 JSON
                 </button>
@@ -510,6 +527,9 @@ async function importPackage(remote: boolean) {
                 </button>
             </div>
         </div>
+        <p>
+            启用实时聚合后，群晖刷新时才查询第三方目录，无需设置定时同步或导入安装包。已有的同步计划请在调度任务中单独管理。
+        </p>
         <form class="admin-list-filters" @submit.prevent="searchSources">
             <label class="list-keyword">
                 搜索套件源
@@ -536,6 +556,7 @@ async function importPackage(remote: boolean) {
                         <th scope="col">名称</th>
                         <th scope="col">HTTPS 地址</th>
                         <th scope="col">DSM 版本</th>
+                        <th scope="col">实时聚合</th>
                         <th scope="col">操作</th>
                     </tr>
                 </thead>
@@ -554,6 +575,13 @@ async function importPackage(remote: boolean) {
                         <td>{{ source.url }}</td>
                         <td>{{ source.firmware }}</td>
                         <td>
+                            {{
+                                source.feedPriority == null
+                                    ? "未启用"
+                                    : "优先级 " + source.feedPriority
+                            }}
+                        </td>
+                        <td>
                             <div class="row-actions config-row-actions">
                                 <button
                                     type="button"
@@ -561,6 +589,15 @@ async function importPackage(remote: boolean) {
                                     @click="openSourceCatalog(source)"
                                 >
                                     查看套件
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="busy || importing"
+                                    @click="configureFeed(source)"
+                                    :aria-label="source.name + ' 实时聚合'"
+                                >
+                                    实时聚合
                                 </button>
                                 <button
                                     type="button"
@@ -634,6 +671,9 @@ async function importPackage(remote: boolean) {
     </section>
     <AdminFormDialog v-model="editorOpen" :title="editorTitle" :busy="saving">
         <form class="source-editor" @submit.prevent="saveConfiguration">
+            <p v-if="editorMode === 'edit'">
+                修改地址、DSM 版本或令牌后，需重新启用实时聚合。
+            </p>
             <p v-if="editorError" class="error" role="alert">
                 {{ editorError }}
             </p>
@@ -1044,6 +1084,7 @@ async function importPackage(remote: boolean) {
             <dd>{{ packageDetail.downloadUrl }}</dd>
         </dl>
     </AdminFormDialog>
+    <ExternalFeedPanel ref="feedPanel" @saved="feedSaved" />
 </template>
 
 <style scoped>

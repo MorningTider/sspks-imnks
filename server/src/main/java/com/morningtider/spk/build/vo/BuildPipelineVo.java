@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.vo;
 
 import com.morningtider.spk.build.dto.BuildPipelineDto;
+import com.morningtider.spk.build.dto.BuildUpgradePolicyDto;
 import java.util.List;
 
 /**
@@ -17,6 +18,8 @@ public record BuildPipelineVo(String id,
     String approvedBy,
     String preUpgrade,
     String postUpgrade,
+    Boolean cleanupAfterUpgrade,
+    BuildUpgradePolicyDto upgradePolicy,
     String packageStep,
     Integer schemaVersion,
     List<BuildPipelineStageVo> stages,
@@ -41,6 +44,8 @@ public record BuildPipelineVo(String id,
             revision.approvedBy(),
             revision.preUpgrade(),
             revision.postUpgrade(),
+            revision.cleanupAfterUpgrade(),
+            revision.upgradePolicy(),
             revision.packageStep(),
             revision.schemaVersion(),
             revision

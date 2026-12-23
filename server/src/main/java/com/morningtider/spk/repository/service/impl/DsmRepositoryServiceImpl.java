@@ -5,7 +5,8 @@ import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
-import com.morningtider.spk.artifact.support.Ds920Compatibility;
+import com.morningtider.spk.artifact.support.DsmCompatibility;
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.common.component.ServiceException;
@@ -16,6 +17,8 @@ import com.morningtider.spk.repository.mapper.SpkCatalogCreditMapper;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
 import com.morningtider.spk.repository.vo.DsmPackageVo;
 import com.morningtider.spk.repository.vo.DsmRepositoryVo;
+import com.morningtider.spk.source.dto.ExternalFeedResultDto.Selection;
+import com.morningtider.spk.source.service.ExternalFeedService;
 import com.morningtider.spk.upstream.dto.ProjectPackageMetadata;
 import com.morningtider.spk.upstream.support.ProjectPackageMetadataValidator;
 import jakarta.annotation.Resource;
@@ -43,6 +46,9 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     private PackageStore packages;
 
     @Resource
+    private ExternalFeedService externalFeeds;
+
+    @Resource
     private DsmArtifactIndex artifactIndex;
 
     @Resource
@@ -60,17 +66,23 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     @Override
     public DsmRepositoryVo catalog(String firmware,
         String baseUrl,
-        String language) {
+        String language,
+        DsmTarget target) {
         Map<String, Candidate> latest = new LinkedHashMap<>();
-        for (Candidate candidate : publishedCandidates(findCompatible(firmware, packages.list(true)))) {
+        for (Candidate candidate : publishedCandidates(readCandidates(packages.list(true), firmware, target))) {
             latest.merge(candidate.artifact().getPackageId(),
                 candidate,
-                this::latestVersion);
+                (left, right) -> latestVersion(left, right, target));
         }
 
-        List<DsmPackageVo> result = new ArrayList<>();
+        List<DsmRepositoryVo.Entry> result = new ArrayList<>();
         for (Candidate candidate : latest.values()) {
             result.add(toPackage(candidate, baseUrl, language));
+        }
+        for (Selection selection : externalFeeds
+            .resolve(firmware, language, target)
+            .selections()) {
+            if (!latest.containsKey(selection.item().packageId())) result.add(selection.item());
         }
         return new DsmRepositoryVo(result);
     }
@@ -82,7 +94,10 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         String baseUrl,
         String language) {
         try {
-            Candidate candidate = compatibleCandidate(artifact, file, firmware);
+            Candidate candidate = compatibleCandidate(artifact,
+                file,
+                firmware,
+                DsmTarget.DEFAULT);
             if (candidate != null) {
                 applyCredit(candidate, null);
             }
@@ -131,7 +146,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
 
     @Override
     public List<SpkArtifactDto> listPublished() {
-        return publishedCandidates(readCandidates(packages.list(true), "", false))
+        return publishedCandidates(readCandidates(packages.list(true), "", null))
             .stream()
             .map(Candidate::artifact)
             .toList();
@@ -185,7 +200,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         try {
             index = artifactIndex.read(verification.file(),
                 verification.sha256());
-            if (!compatible(index.info(), firmware)) {
+            if (!compatible(index.info(), firmware, DsmTarget.DEFAULT)) {
                 throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
             }
         } catch (IOException exception) {
@@ -268,20 +283,21 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
 
     private List<Candidate> findCompatible(String firmware,
         List<SpkArtifactDto> published) {
-        return readCandidates(published, firmware, true);
+        return readCandidates(published, firmware, DsmTarget.DEFAULT);
     }
 
     private List<Candidate> readCandidates(List<SpkArtifactDto> published,
         String firmware,
-        boolean filterByDsm) {
+        DsmTarget target) {
         List<Candidate> matches = new ArrayList<>();
         for (SpkArtifactDto artifact : published) {
             try {
                 Path file = packages.file(artifact.getId());
-                Candidate candidate = !filterByDsm
-                    ? new Candidate(artifact,
-                          artifactIndex.read(file, artifact.getSha256()))
-                    : compatibleCandidate(artifact, file, firmware);
+                Candidate candidate =
+                    target == null
+                        ? new Candidate(artifact,
+                              artifactIndex.read(file, artifact.getSha256()))
+                        : compatibleCandidate(artifact, file, firmware, target);
                 if (candidate != null) {
                     matches.add(candidate);
                 }
@@ -299,38 +315,49 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
 
     private Candidate compatibleCandidate(SpkArtifactDto artifact,
         Path file,
-        String firmware) throws IOException {
+        String firmware,
+        DsmTarget target) throws IOException {
         if (!SpkVersion.isNumeric(artifact.getVersion())) {
             return null;
         }
         DsmArtifactIndex.Entry index = artifactIndex.read(file,
             artifact.getSha256());
-        return compatible(index.info(), firmware)
+        return compatible(index.info(), firmware, target)
             ? new Candidate(artifact, index)
             : null;
     }
 
-    private boolean compatible(Map<String, String> info, String firmware) {
-        return (!enabled(info, "beta") && Ds920Compatibility.matches(info, firmware));
+    private boolean compatible(Map<String, String> info,
+        String firmware,
+        DsmTarget target) {
+        return (!enabled(info, "beta") &&
+            DsmCompatibility.matches(info, firmware, target));
     }
 
     private Candidate latestVersion(Candidate current, Candidate candidate) {
+        return latestVersion(current, candidate, DsmTarget.DEFAULT);
+    }
+
+    private Candidate latestVersion(Candidate current,
+        Candidate candidate,
+        DsmTarget target) {
         int order = SpkVersion.compare(candidate.artifact().getVersion(),
             current.artifact().getVersion());
         if (order == 0) {
-            order = Integer.compare(architecturePriority(candidate.index().info()),
-                architecturePriority(current.index().info()));
+            order = Integer.compare(architecturePriority(candidate.index().info(), target),
+                architecturePriority(current.index().info(), target));
         }
         return order > 0 ? candidate : current;
     }
 
     /**
-     * 同版本优先使用目标芯片专用包，其次选通用 x86-64 包。
+     * 同版本优先使用目标芯片专用包，其次选 CPU 家族通用包。
      */
-    private int architecturePriority(Map<String, String> info) {
+    private int architecturePriority(Map<String, String> info,
+        DsmTarget target) {
         List<String> architectures = Arrays.asList(info.getOrDefault("arch", "").split("\\s+"));
-        if (architectures.contains("geminilake")) return 2;
-        return architectures.contains("x86_64") ? 1 : 0;
+        if (architectures.contains(target.arch())) return 2;
+        return architectures.contains("noarch") ? 0 : 1;
     }
 
     private DsmPackageVo toPackage(Candidate candidate,

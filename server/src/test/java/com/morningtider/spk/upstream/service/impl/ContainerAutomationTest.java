@@ -358,6 +358,8 @@ class ContainerAutomationTest {
             "admin",
             null,
             null,
+            null,
+            null,
             "app",
             14,
             List.of(stage),

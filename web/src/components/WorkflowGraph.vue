@@ -1071,7 +1071,9 @@ function canvasKey(event: KeyboardEvent) {
                             @click="emit('selectTrigger', item.id)"
                         >
                             <span>{{ item.title }}</span>
-                            <small>{{ item.detail }}</small>
+                            <small :title="item.detail">{{
+                                item.detail
+                            }}</small>
                         </button>
                     </div>
                     <div

@@ -76,7 +76,28 @@ public enum ExternalSourceErrorCode implements ServiceCode {
         "自动下载草稿失败"),
     EXTERNAL_CATALOG_SNAPSHOT_EXPIRED("0060022",
         HttpStatus.NOT_FOUND,
-        "目录快照已过期，请刷新套件");
+        "目录快照已过期，请刷新套件"),
+    EXTERNAL_FEED_INVALID("0060023",
+        HttpStatus.BAD_REQUEST,
+        "请检查优先级、套件 ID 和公开直连确认"),
+    EXTERNAL_FEED_PRIVATE("0060024",
+        HttpStatus.BAD_REQUEST,
+        "实时聚合仅支持公开直连目录，请使用不含凭证的公开源地址"),
+    EXTERNAL_FEED_CHANGED("0060025",
+        HttpStatus.CONFLICT,
+        "套件源或规则已变更，请重新打开后再保存"),
+    EXTERNAL_ADAPTER_INVALID("0060026",
+        HttpStatus.BAD_REQUEST,
+        "请检查公开参数、选择器、必填字段映射与请求时限"),
+    EXTERNAL_ADAPTER_REDIRECT("0060027",
+        HttpStatus.BAD_GATEWAY,
+        "源地址返回重定向，请核对最终公开目录地址"),
+    EXTERNAL_ADAPTER_METHOD("0060028",
+        HttpStatus.BAD_GATEWAY,
+        "源拒绝当前请求方法，请核对 GET 或 POST"),
+    EXTERNAL_ADAPTER_EMPTY("0060029",
+        HttpStatus.BAD_GATEWAY,
+        "未找到套件列表，请核对响应类型和列表路径或选择器");
 
     private final String code;
     private final HttpStatus status;

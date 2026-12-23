@@ -219,6 +219,7 @@ public class BuildWorkerController {
                       claim.sourceArchive(),
                       claim.applicationOnly(),
                       claim.applicationArchive(),
+                      claim.releaseAssets(),
                       claim.gitFetchSettings(),
                       claim.executionBudget()));
     }

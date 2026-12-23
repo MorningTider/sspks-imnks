@@ -73,6 +73,7 @@ export interface UpstreamProject extends BuildProject {
     refName: string;
     fallbackBranch: string;
     credentialId: string | null;
+    githubCredentialId?: string | null;
     deploymentPolicy?: string;
     includePrereleases?: boolean;
     releaseTagPrefix?: string;
@@ -158,7 +159,14 @@ export interface RecipePolicy {
     maxOutputTokens: number;
 }
 
+export interface UpgradePolicy {
+    paths: string[];
+    healthPort?: number | null;
+    healthPath?: string | null;
+}
+
 export interface PipelineDraft {
+    upgradePolicy?: UpgradePolicy | null;
     packageStep?: string | null;
     template?: "package" | "application";
     payloadIconPath?: string | null;
@@ -170,6 +178,7 @@ export interface PipelineDraft {
     serviceScript: string;
     preUpgrade?: string | null;
     postUpgrade?: string | null;
+    cleanupAfterUpgrade?: boolean | null;
     stages: PipelineStage[];
 }
 

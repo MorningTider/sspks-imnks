@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { validArchitecture } from "../utils/dsmTarget";
+import { readInfoField } from "../utils/packageInfo";
 import { computed, ref } from "vue";
 import type { PipelineRevision } from "../api/buildTasks";
 import type { WorkflowCall, WorkflowValuePort } from "../api/upstreamWorkflow";
@@ -51,9 +53,7 @@ const architectures = computed(() => {
         if (
             !Array.isArray(parsed) ||
             !parsed.length ||
-            parsed.some(
-                (item) => !["geminilake", "x86_64", "armv8"].includes(item),
-            ) ||
+            parsed.some((item) => !validArchitecture(item)) ||
             new Set(parsed).size !== parsed.length
         )
             return [];
@@ -80,10 +80,12 @@ function revisionOptions(kind: string, architecture: string) {
         kind === "BUILD_APPLICATION"
             ? item.template !== "package" && item.schemaVersion >= 4
             : item.template === "package" &&
-              new RegExp(
-                  "^arch=[\"']?" + architecture + "(?:[\"']|\\s|$)",
-                  "m",
-              ).test(item.packageInfo ?? ""),
+              readInfoField(item.packageInfo ?? "", "arch")
+                  .toLowerCase()
+                  .split(/\s+/)
+                  .some(
+                      (value) => value === architecture || value === "noarch",
+                  ),
     );
 }
 
@@ -156,7 +158,19 @@ function apply() {
         }
         steps = (steps ?? []).map((node) => {
             if (node.kind === "VERIFY_SPK")
-                return { ...node, targetArchitecture: null };
+                return {
+                    ...node,
+                    targetArchitecture: null,
+                    settings: node.settings?.checks
+                        ? {
+                              ...node.settings,
+                              checks: {
+                                  ...node.settings.checks,
+                                  targetModel: null,
+                              },
+                          }
+                        : node.settings,
+                };
             if (!builds.value.some(({ id }) => id === node.id)) return node;
             const pack = packages.value.find((item) => item.id === node.id);
             return {

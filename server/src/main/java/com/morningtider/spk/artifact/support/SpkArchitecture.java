@@ -12,11 +12,12 @@ public final class SpkArchitecture {
 
     private static final Set<String> ARM = Set.of("armv8",
         "aarch64",
+        "armada37xx",
+        "rtd1619",
         "rtd1296",
         "rtd1619b");
     private static final Set<String> X86 = Set.of("x86_64",
         "geminilake",
-        "x86",
         "apollolake",
         "avoton",
         "braswell",
@@ -24,6 +25,9 @@ public final class SpkArchitecture {
         "broadwellnk",
         "broadwellnkv2",
         "broadwellntbap",
+        "broadwellntb",
+        "coffeelake",
+        "skylaked",
         "bromolow",
         "cedarview",
         "denverton",
@@ -45,25 +49,37 @@ public final class SpkArchitecture {
     /** 判断声明是否可入库。 */
     public static boolean supported(String arch) {
         Set<String> values = tokens(arch);
-        return (values.contains("noarch") ||
-            values.contains("x86_64") ||
-            values.contains("geminilake") ||
-            values.stream().anyMatch(ARM::contains));
+        return (!values.isEmpty() &&
+            values
+                .stream()
+                .allMatch(value -> "noarch".equals(value) || validTarget(value)));
+    }
+
+    /**
+     * 接受 DSM 的芯片代号，不将未知芯片推断为某个 CPU 家族。
+     *
+     * @param value 目标架构
+     * @return 是否为有效的设备架构标识
+     */
+    public static boolean validTarget(String value) {
+        return (value != null &&
+            value.matches("[a-z0-9][a-z0-9_]{0,39}") &&
+            !value.equals("noarch") &&
+            !value.startsWith("mips"));
     }
 
     /** 判断套件是否支持指定目标。 */
     public static boolean accepts(String arch, String target) {
         Set<String> values = tokens(arch);
         return (values.contains("noarch") ||
-            switch (target) {
-                case "geminilake" -> values.contains("geminilake") ||
-                    values.contains("x86_64");
-                case "x86_64" -> values.contains("x86_64");
-                case "armv8" -> values.contains("armv8") ||
-                    values.contains("aarch64");
-                default -> values.contains(target) ||
-                    (ARM.contains(target) && values.contains("armv8"));
-            });
+            values.contains(target) ||
+            (X86.contains(target) && values.contains("x86_64")) ||
+            (("alpine".equals(target) || "alpine4k".equals(target)) &&
+                values.contains("armv7")) ||
+            ("628x".equals(target) && values.contains("armv5")) ||
+            ("evansport".equals(target) && values.contains("i686")) ||
+            (ARM.contains(target) &&
+                (values.contains("armv8") || values.contains("aarch64"))));
     }
 
     /** 判断两个声明是否会覆盖相同的目标。 */
@@ -76,23 +92,8 @@ public final class SpkArchitecture {
             second.contains("noarch")) {
             return true;
         }
-        return (first.stream().anyMatch(second::contains) ||
-            (first.contains("x86_64") &&
-                second.stream().anyMatch(X86::contains)) ||
-            (second.contains("x86_64") &&
-                first.stream().anyMatch(X86::contains)) ||
-            (first.stream().anyMatch(ARM::contains) &&
-                second.stream().anyMatch(ARM::contains)));
-    }
-
-    /** 取 ARM 套件声明中的具体目标，用于审批构建配方。 */
-    public static String armTarget(String arch) {
-        return tokens(arch)
-            .stream()
-            .filter(ARM::contains)
-            .sorted()
-            .findFirst()
-            .orElse(null);
+        return (first.stream().anyMatch(target -> accepts(right, target)) ||
+            second.stream().anyMatch(target -> accepts(left, target)));
     }
 
     private static Set<String> tokens(String arch) {

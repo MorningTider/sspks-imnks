@@ -1,25 +1,38 @@
 <script setup lang="ts">
-import PlatformDateTime from "./PlatformDateTime.vue";
+import WorkflowSchedulePreview from "./WorkflowSchedulePreview.vue";
+import WorkflowCronPicker from "./WorkflowCronPicker.vue";
 import { computed, ref } from "vue";
 import type { WorkflowCalendar } from "../api/upstreamWorkflow";
 import {
-    calendarLabel,
     calendarWeekdays,
     defaultCalendar,
+    intervalUnit,
+    intervalUnits,
     twoDigits,
 } from "../utils/workflowCalendar";
 
 const model = defineModel<WorkflowCalendar | null>();
-defineProps<{ interval?: number | null; disabled: boolean; fixed?: boolean }>();
+defineProps<{
+    interval?: number | null;
+    disabled: boolean;
+    fixed?: boolean;
+    nextAt?: number | null;
+}>();
 
 const panel = ref<HTMLDetailsElement>();
 const timeSummary = ref<HTMLElement>();
 const defaults = defaultCalendar();
+// 切换选项时保留本次编辑的各个计划，只有当前选中的计划会提交。
+type Frequency = WorkflowCalendar["frequency"];
+const drafts = new Map<Frequency, WorkflowCalendar>();
+let customFrequency: Frequency = "DAILY";
 const frequencies = [
     { value: "HOURLY", label: "每小时" },
     { value: "DAILY", label: "每天" },
     { value: "WEEKLY", label: "每周" },
     { value: "MONTHLY", label: "每月" },
+    { value: "INTERVAL", label: "固定间隔" },
+    { value: "CRON", label: "自定义 Cron" },
 ] as const;
 const rule = computed(() =>
     model.value && model.value.frequency !== "PLATFORM"
@@ -28,6 +41,14 @@ const rule = computed(() =>
 );
 const usesCalendar = computed(
     () => model.value && model.value.frequency !== "PLATFORM",
+);
+const unitMinutes = ref<number>(
+    intervalUnit(rule.value.intervalMinutes ?? 180).minutes,
+);
+const amount = computed(() =>
+    rule.value.intervalMinutes == null
+        ? null
+        : rule.value.intervalMinutes / unitMinutes.value,
 );
 const clockLabel = computed(() => {
     const minute = twoDigits(rule.value.minute ?? 0);
@@ -58,20 +79,59 @@ const otherZones = computed(() =>
 function updateRule(fields: Partial<WorkflowCalendar>) {
     model.value = {
         ...rule.value,
+        cron: rule.value.frequency === "CRON" ? rule.value.cron : null,
         ...fields,
-        cron: null,
         nextCheckAt: null,
     };
 }
 
-function chooseFrequency(frequency: WorkflowCalendar["frequency"]) {
+function chooseFrequency(frequency: Frequency) {
     if (frequency === rule.value.frequency && usesCalendar.value) return;
-    updateRule({
+    if (usesCalendar.value) drafts.set(rule.value.frequency, rule.value);
+    const draft = drafts.get(frequency);
+    if (draft) {
+        model.value = draft;
+        return;
+    }
+    const zone = rule.value.zone ?? defaults.zone;
+    if (frequency === "INTERVAL") {
+        unitMinutes.value = 60;
+        model.value = { frequency, zone, intervalMinutes: 180 };
+        return;
+    }
+    if (frequency === "CRON") {
+        model.value = { frequency, zone, cron: "0 0 */3 * * *" };
+        return;
+    }
+    model.value = {
         frequency,
+        zone,
         weekdays: rule.value.weekdays ?? defaults.weekdays,
         monthDay: rule.value.monthDay ?? defaults.monthDay,
         hour: rule.value.hour ?? defaults.hour,
+        minute: rule.value.minute ?? defaults.minute,
+    };
+}
+
+function changeAmount(event: Event) {
+    const value = (event.target as HTMLInputElement).valueAsNumber;
+    updateRule({
+        intervalMinutes: Number.isInteger(value)
+            ? value * unitMinutes.value
+            : null,
     });
+}
+
+function changeUnit(event: Event) {
+    const count = amount.value;
+    unitMinutes.value = Number((event.target as HTMLSelectElement).value);
+    updateRule({
+        intervalMinutes: count == null ? null : count * unitMinutes.value,
+    });
+}
+
+function changeCron(cron: string) {
+    updateRule({ cron });
 }
 
 function chooseClock(field: "hour" | "minute", event: Event) {
@@ -103,20 +163,20 @@ function chooseZone(event: Event) {
 }
 
 function usePlatform() {
+    customFrequency = rule.value.frequency;
+    drafts.set(customFrequency, rule.value);
     model.value = { frequency: "PLATFORM" };
 }
 </script>
 
 <template>
     <div v-if="!usesCalendar" class="calendar-picker">
-        <div class="calendar-preview">
-            <strong>{{ calendarLabel(model, interval) }}</strong>
-        </div>
+        <WorkflowSchedulePreview :calendar="model" :interval="interval" />
         <button
             type="button"
             class="secondary"
             :disabled="disabled"
-            @click="chooseFrequency('DAILY')"
+            @click="chooseFrequency(customFrequency)"
         >
             选择运行时间
         </button>
@@ -173,9 +233,6 @@ function usePlatform() {
                     周末
                 </button>
             </div>
-            <small v-if="!rule.weekdays?.length" class="error" role="status">
-                请至少选择一天。
-            </small>
         </fieldset>
         <label v-if="rule.frequency === 'MONTHLY'">
             每月日期
@@ -194,7 +251,48 @@ function usePlatform() {
             >
         </label>
 
-        <div class="clock-field">
+        <fieldset
+            v-if="rule.frequency === 'INTERVAL'"
+            class="repeat-options"
+            :disabled="disabled"
+        >
+            <legend>执行间隔</legend>
+            <div class="interval-fields">
+                <input
+                    aria-label="间隔数值"
+                    type="number"
+                    min="1"
+                    step="1"
+                    required
+                    :value="amount"
+                    @input="changeAmount"
+                />
+                <select
+                    aria-label="间隔单位"
+                    :value="unitMinutes"
+                    @change="changeUnit"
+                >
+                    <option
+                        v-for="unit in intervalUnits"
+                        :key="unit.minutes"
+                        :value="unit.minutes"
+                    >
+                        {{ unit.label }}
+                    </option>
+                </select>
+            </div>
+            <small
+                >新间隔从保存时起算，满一个间隔后首次触发。每一天按 24
+                小时计算。</small
+            >
+        </fieldset>
+        <WorkflowCronPicker
+            v-else-if="rule.frequency === 'CRON'"
+            :model-value="rule.cron ?? ''"
+            :disabled="disabled"
+            @update:model-value="changeCron"
+        />
+        <div v-else class="clock-field">
             <span id="workflow-clock-label">
                 {{
                     rule.frequency === "HOURLY" ? "每小时的第几分" : "执行时间"
@@ -286,21 +384,20 @@ function usePlatform() {
             </select>
         </label>
 
-        <div class="calendar-preview" aria-live="polite">
-            <strong>{{ calendarLabel(rule) }}</strong>
-            <small v-if="rule.nextCheckAt">
-                下次 · <PlatformDateTime :value="rule.nextCheckAt" />
-            </small>
+        <WorkflowSchedulePreview :calendar="rule" :next-at="nextAt" />
+        <div v-if="!fixed" class="platform-option">
+            <button
+                type="button"
+                class="secondary calendar-platform"
+                :disabled="disabled"
+                @click="usePlatform"
+            >
+                改用平台调度
+            </button>
+            <small
+                >切换并保存后，本入口跟随系统的「上游检查」计划，其他定时入口不变。</small
+            >
         </div>
-        <button
-            type="button"
-            v-if="!fixed"
-            class="secondary calendar-platform"
-            :disabled="disabled"
-            @click="usePlatform"
-        >
-            改用平台调度
-        </button>
     </div>
 </template>
 
@@ -312,8 +409,25 @@ function usePlatform() {
     gap: 8px;
 }
 .calendar-picker {
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
     gap: 16px;
 }
+.platform-option {
+    display: grid;
+}
+.interval-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(6em, 40%);
+    gap: 8px;
+    margin-bottom: 8px;
+}
+.calendar-picker small {
+    color: #526c76;
+    line-height: 1.5;
+}
+.interval-fields input,
+.interval-fields select,
 .calendar-picker label select {
     width: 100%;
     min-width: 0;
@@ -331,15 +445,20 @@ function usePlatform() {
 .frequency-options,
 .weekday-options {
     display: grid;
-    grid-auto-columns: minmax(0, 1fr);
-    grid-auto-flow: column;
     gap: 3px;
 }
+.weekday-options {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+}
 .frequency-options {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     border: 1px solid #c8dbdc;
     border-radius: 9px;
     padding: 3px;
     background: #f3f7f7;
+}
+.frequency-options button:nth-last-child(-n + 2) {
+    grid-column: span 2;
 }
 .frequency-options button,
 .weekday-options button {
@@ -439,18 +558,6 @@ function usePlatform() {
 .clock-columns option {
     text-align: center;
     padding: 3px;
-}
-.calendar-preview {
-    display: grid;
-    gap: 4px;
-    padding: 10px 12px;
-    border-radius: 8px;
-    background: #eaf6f3;
-    color: #1e5659;
-}
-.calendar-preview small {
-    color: #3f666a;
-    font-variant-numeric: tabular-nums;
 }
 .clock-columns option:checked {
     box-shadow: inset 0 0 0 20px #dcf2ed;

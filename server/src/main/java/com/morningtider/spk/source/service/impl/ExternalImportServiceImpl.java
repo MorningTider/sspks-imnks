@@ -120,7 +120,8 @@ public class ExternalImportServiceImpl implements ExternalImportService {
         if (token != null &&
             (!"https".equalsIgnoreCase(download.getScheme()) ||
                 !source.getHost().equalsIgnoreCase(download.getHost()) ||
-                (download.getPort() != -1 && download.getPort() != 443))) {
+                (source.getPort() == -1 ? 443 : source.getPort()) !=
+                    (download.getPort() == -1 ? 443 : download.getPort()))) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_TOKEN_SCOPE);
         }
         return downloadAndStore(selected, download, token);

@@ -19,7 +19,8 @@ public record UpstreamProjectVo(String id,
     String releaseAssetSuffix,
     ProjectPackageMetadata packageMetadata,
     String parentId,
-    String parentName) {
+    String parentName,
+    String githubCredentialId) {
     /**
      * 转换业务层项目配置。
      *
@@ -40,7 +41,8 @@ public record UpstreamProjectVo(String id,
             project.releaseAssetSuffix(),
             project.packageMetadata(),
             project.parentId(),
-            project.parentName());
+            project.parentName(),
+            project.githubCredentialId());
     }
 
     /**
@@ -62,6 +64,7 @@ public record UpstreamProjectVo(String id,
             releaseAssetSuffix,
             packageMetadata,
             parentId,
-            null);
+            null,
+            githubCredentialId);
     }
 }

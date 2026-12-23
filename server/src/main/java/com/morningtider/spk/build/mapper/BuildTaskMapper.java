@@ -8,6 +8,7 @@ import com.morningtider.spk.build.dto.BuildClaimTimingDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.dto.BuildLiveOutput;
 import com.morningtider.spk.build.dto.BuildLogMetrics;
+import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
@@ -20,6 +21,13 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
+    /** 保存任务的附件校验快照。 */
+    void saveReleaseAsset(@Param("id") String id,
+        @Param("asset") BuildReleaseAssetDto asset);
+
+    /** 领取任务时读取固定的校验信息。 */
+    List<BuildReleaseAssetDto> releaseAssets(@Param("id") String id);
+
     /** 在没有 Worker 轮询时也按排队时限和有效租约关闭过期任务。 */
     int expireTasks(@Param("now") long now, @Param("cutoff") long cutoff);
 

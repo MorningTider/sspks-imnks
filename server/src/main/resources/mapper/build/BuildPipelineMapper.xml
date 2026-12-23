@@ -11,6 +11,13 @@
             #{preUpgrade}, #{postUpgrade}, #{packageStep}, #{schemaVersion}, #{packageIcon}, #{packageInfoSource}
         WHERE EXISTS (SELECT 1 FROM upstream_projects WHERE id = #{projectId})
     </insert>
+    <insert id="insertUpgradeCleanup">
+        INSERT INTO spk_build_upgrade_cleanup (revision_id, enabled) VALUES (#{id}, #{cleanupAfterUpgrade})
+    </insert>
+    <insert id="insertUpgradePolicy">
+        INSERT INTO spk_build_upgrade_policies (revision_id, paths, health_port, health_path)
+        VALUES (#{id}, #{upgradePaths}, #{healthPort}, #{healthPath})
+    </insert>
     <sql id="revisionColumns">
         <include refid="revisionBeforeInfo"/>, p.package_info, <include refid="revisionAfterInfo"/>
     </sql>
@@ -18,7 +25,12 @@
         p.id, p.project_id, p.template, p.image, p.work_directory, p.artifact_path
     </sql>
     <sql id="revisionAfterInfo">
-        p.service_script, p.approved_by, p.pre_upgrade, p.post_upgrade, p.package_step, p.schema_version,
+        p.service_script, p.approved_by, p.pre_upgrade, p.post_upgrade,
+        (SELECT enabled FROM spk_build_upgrade_cleanup WHERE revision_id = p.id) AS cleanup_after_upgrade,
+        (SELECT paths FROM spk_build_upgrade_policies WHERE revision_id = p.id) AS upgrade_paths,
+        (SELECT health_port FROM spk_build_upgrade_policies WHERE revision_id = p.id) AS health_port,
+        (SELECT health_path FROM spk_build_upgrade_policies WHERE revision_id = p.id) AS health_path,
+        p.package_step, p.schema_version,
         p.package_icon, p.package_info_source
     </sql>
     <select id="findRevisions" resultType="com.morningtider.spk.build.entity.BuildPipelineDo">

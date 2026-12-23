@@ -2,6 +2,7 @@ package com.morningtider.spk.build.dto;
 
 import com.morningtider.spk.platform.dto.GitFetchSettings;
 import com.morningtider.spk.platform.dto.RuntimePolicy.ExecutionBudget;
+import java.util.List;
 
 /**
  * Worker 执行任务所需的固定输入及本次租约。
@@ -19,6 +20,7 @@ public record BuildClaimDto(BuildTaskDto task,
     String sourceArchive,
     boolean applicationOnly,
     String applicationArchive,
+    List<BuildReleaseAssetDto> releaseAssets,
     GitFetchSettings gitFetchSettings,
     ExecutionBudget executionBudget) {
     public static final String SOURCE_ARCHIVE_INPUT = "sourceArchive";

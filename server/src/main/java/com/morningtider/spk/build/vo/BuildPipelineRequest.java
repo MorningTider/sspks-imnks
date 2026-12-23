@@ -3,6 +3,7 @@ package com.morningtider.spk.build.vo;
 import com.morningtider.spk.build.dto.BuildPackageIconDto.Mode;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
+import com.morningtider.spk.build.dto.BuildUpgradePolicyDto;
 import java.util.List;
 
 /**
@@ -16,6 +17,8 @@ public record BuildPipelineRequest(String template,
     String serviceScript,
     String preUpgrade,
     String postUpgrade,
+    Boolean cleanupAfterUpgrade,
+    BuildUpgradePolicyDto upgradePolicy,
     String packageStep,
     String payloadIconPath,
     Integer schemaVersion,
@@ -39,6 +42,8 @@ public record BuildPipelineRequest(String template,
             null,
             preUpgrade(),
             postUpgrade(),
+            cleanupAfterUpgrade(),
+            upgradePolicy(),
             packageStep(),
             schemaVersion(),
             stages() == null

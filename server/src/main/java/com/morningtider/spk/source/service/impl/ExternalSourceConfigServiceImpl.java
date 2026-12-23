@@ -124,6 +124,12 @@ public class ExternalSourceConfigServiceImpl
                     .eq(ExternalDraftRuleDo::getSourceId, id)
                     .set(ExternalDraftRuleDo::getSourceUrl, ""));
         }
+        if (previous != null &&
+            (!previous.getUrl().equals(record.getUrl()) ||
+                !previous.getFirmware().equals(record.getFirmware()) ||
+                token != null)) {
+            mapper.removeFeed(id);
+        }
         return toDto(record);
     }
 

@@ -146,6 +146,19 @@ start_builder() {
 }
 
 create_step_container() {
+    if [[ -n ${SPK_WORKER_PACKAGE_VERSION:-} ]]; then
+        template_options+=(--env "SPK_PACKAGE_VERSION=$SPK_WORKER_PACKAGE_VERSION")
+    fi
+    if [[ -n ${SPK_WORKER_RELEASE_ASSETS:-} ]]; then
+        local manifest
+        manifest=$(resolve_worker_path "$SPK_WORKER_RELEASE_ASSETS")
+        if [[ ! -f "$manifest" || "$manifest" != "$(resolve_worker_path "$checkout")/sspks-release-assets.json" ]]; then
+            echo "Invalid release manifest path." >&2
+            exit 2
+        fi
+        template_options+=(--mount "type=bind,src=$manifest,dst=/sspks-release-assets.json,readonly"
+                           --env "SPK_RELEASE_ASSETS=/sspks-release-assets.json")
+    fi
     container=$(docker create \
         ${worker_labels[@]+"${worker_labels[@]}"} \
         --pull never \

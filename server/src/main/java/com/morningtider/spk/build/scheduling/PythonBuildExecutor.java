@@ -8,6 +8,7 @@ import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
+import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Content;
@@ -251,6 +252,7 @@ public class PythonBuildExecutor implements BuildExecutor {
                             claim.sourceArchive(),
                             claim.applicationOnly(),
                             claim.applicationArchive(),
+                            claim.releaseAssets(),
                             claim.gitFetchSettings(),
                             claim.executionBudget()));
                 }
@@ -423,6 +425,7 @@ public class PythonBuildExecutor implements BuildExecutor {
         String sourceArchive,
         boolean applicationOnly,
         String applicationArchive,
+        List<BuildReleaseAssetDto> releaseAssets,
         GitFetchSettings gitFetchSettings,
         ExecutionBudget executionBudget) {}
 

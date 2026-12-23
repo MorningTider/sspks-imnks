@@ -124,7 +124,8 @@ class WorkflowResources {
                 case "PROJECT_RELEASE", "RELEASE", "WEBSITE_RELEASE" -> {
                     UpstreamCandidateDto release = "PROJECT_RELEASE".equals(step.value())
                         ? projects.preview(project)
-                        : versions.releaseByTag(previewInput(inputs, "repository"),
+                        : releaseByTag(project,
+                              previewInput(inputs, "repository"),
                               previewInput(inputs, "tag"));
                     UpstreamAssetDto asset = selectResourceAsset(step,
                         release,
@@ -274,12 +275,25 @@ class WorkflowResources {
         return spkOutput(artifact, slot);
     }
 
+    private UpstreamCandidateDto releaseByTag(UpstreamProjectDto project,
+        String repository,
+        String tag) {
+        if (project.githubCredentialId() != null &&
+            repository.equals(project.repository())) {
+            return versions.releaseByTag(repository,
+                tag,
+                project.githubCredentialId());
+        }
+        return versions.releaseByTag(repository, tag);
+    }
+
     private SpkArtifactDto releaseArtifact(UpstreamWorkflowRunDo run,
         Step step,
         Map<String, JsonNode> inputs) throws Exception {
         UpstreamCandidateDto release = "PROJECT_RELEASE".equals(step.value())
             ? flowSnapshots.candidate(run)
-            : versions.releaseByTag(inputs.get("repository").asText(),
+            : releaseByTag(flowSnapshots.project(run.getProjectId()),
+                  inputs.get("repository").asText(),
                   inputs.get("tag").asText());
         UpstreamAssetDto asset = selectResourceAsset(step, release, inputs);
         Path file = Files.createTempFile("workflow-release-", ".spk");
@@ -409,7 +423,8 @@ class WorkflowResources {
             .inputs();
         if (step.kind() == Kind.RESOLVE_RELEASE) {
             String repository = inputs.get("repository").asText();
-            UpstreamCandidateDto candidate = versions.releaseByTag(repository,
+            UpstreamCandidateDto candidate = releaseByTag(flowSnapshots.project(run.getProjectId()),
+                repository,
                 inputs.get("tag").asText());
             return slot.invocation("SUCCEEDED",
                 "已固定发行版和附件清单。",

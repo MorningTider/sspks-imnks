@@ -3,7 +3,8 @@ package com.morningtider.spk.upstream.service.impl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import com.morningtider.spk.artifact.service.PackageStore;
-import com.morningtider.spk.artifact.support.Ds920Compatibility;
+import com.morningtider.spk.artifact.support.DsmCompatibility;
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.platform.dto.AutomationSettings;
@@ -345,21 +346,30 @@ class WorkflowExecution {
                 String target = step.targetArchitecture();
                 if (target == null &&
                     flowSnapshots.source(run).parentRunId() != null) target = flowBuilding.iterationArchitecture(run);
-                if (!Ds920Compatibility.matches(info.fields(),
-                        step.value(),
-                        target) ||
-                    ("NATIVE_ONLY".equals(flowSnapshots
+                DsmTarget device = DsmTarget.workflow(target,
+                    expected == null ? null : expected.targetModel());
+                String mismatch = DsmCompatibility.mismatch(info.fields(),
+                    step.value(),
+                    device);
+                if (mismatch != null) {
+                    yield slot.result("FAILED", null, slot.buildId(), mismatch);
+                }
+                if ("NATIVE_ONLY".equals(flowSnapshots
                             .project(run.getProjectId())
                             .deploymentPolicy()) &&
-                        (SpkInspector.hasContainerConfiguration(file) ||
-                            SpkInspector.hasContainerInfoDependency(new String(info.content(),
-                                    StandardCharsets.UTF_8))))) {
+                    (SpkInspector.hasContainerConfiguration(file) ||
+                        SpkInspector.hasContainerInfoDependency(new String(info.content(), StandardCharsets.UTF_8)))) {
                     throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INCOMPATIBLE);
                 }
                 yield slot.result("SUCCEEDED",
                     artifactId,
                     null,
-                    "安装包通过摘要和目标兼容性校验。");
+                    "安装包通过摘要和兼容性校验，目标为 " +
+                        (device.unique() == null
+                            ? device.arch()
+                            : device.unique()) +
+                        " " +
+                        step.value());
             }
             case CHECK_PACKAGE -> {
                 String actual = SpkInspector.inspectPackageInfo(flowResources.packageFile(run, input, artifactId))

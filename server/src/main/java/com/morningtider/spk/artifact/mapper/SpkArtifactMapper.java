@@ -69,6 +69,9 @@ public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
      */
     List<String> packageIds();
 
+    /** 包含已下架或暂停发布的套件，不允许外部来源替代。 */
+    List<String> reservedPackageIds();
+
     /** 查询符合审批、关键词、版本状态和上传条件的记录数。 */
     long countAdmin(@Param("queue") String queue,
         @Param("privateIds") List<String> privateIds,

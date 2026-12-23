@@ -23,13 +23,42 @@
         VALUES (#{id}, #{targetsJson})
         ON CONFLICT (source_id) DO UPDATE SET targets_json = excluded.targets_json
     </insert>
+    <sql id="feed">
+        SELECT s.id, s.name, s.url, s.firmware, coalesce(f.enabled, 0) AS enabled,
+            coalesce(f.priority, 100) AS priority, coalesce(f.allow_ids, '') AS allowIds,
+            coalesce(f.deny_ids, '') AS denyIds, coalesce(f.fallback, 1) AS fallback, f.revision,
+            (SELECT adapter_json FROM spk_external_feed_adapters WHERE source_id = s.id) AS adapterJson
+        FROM spk_external_sources s LEFT JOIN spk_external_feeds f ON f.source_id = s.id
+    </sql>
+    <select id="feed" resultType="com.morningtider.spk.source.mapper.ExternalSourceConfigMapper$Feed">
+        <include refid="feed"/> WHERE s.id = #{id}
+    </select>
+    <select id="feeds" resultType="com.morningtider.spk.source.mapper.ExternalSourceConfigMapper$Feed">
+        <include refid="feed"/> WHERE f.enabled = 1 AND s.firmware = #{firmware}
+        ORDER BY f.priority, s.id
+    </select>
+    <insert id="saveFeed">
+        INSERT INTO spk_external_feeds(source_id, enabled, priority, allow_ids, deny_ids, fallback, revision)
+        VALUES (#{id}, #{enabled}, #{priority}, #{allowIds}, #{denyIds}, #{fallback}, #{revision})
+        ON CONFLICT(source_id) DO UPDATE SET enabled=excluded.enabled, priority=excluded.priority,
+            allow_ids=excluded.allow_ids, deny_ids=excluded.deny_ids, fallback=excluded.fallback, revision=excluded.revision
+    </insert>
+    <insert id="saveAdapter">
+        INSERT INTO spk_external_feed_adapters(source_id, adapter_json) VALUES (#{id}, #{adapterJson})
+        ON CONFLICT(source_id) DO UPDATE SET adapter_json=excluded.adapter_json
+    </insert>
+    <delete id="removeFeed">
+        DELETE FROM spk_external_feeds WHERE source_id = #{id}
+    </delete>
     <sql id="sourceRows">
         WITH source_rows AS (
             SELECT s.id, s.name, s.url, s.firmware,
                 CASE WHEN coalesce(sync.interval_minutes, 0) &gt; 0 THEN '已启用' ELSE '已停用' END AS status,
                 coalesce(sync.interval_minutes, 0) AS intervalMinutes,
-                CASE WHEN sync.interval_minutes &gt; 0 THEN sync.next_check END AS nextAt
+                CASE WHEN sync.interval_minutes &gt; 0 THEN sync.next_check END AS nextAt,
+                CASE WHEN feed.enabled = 1 THEN feed.priority END AS feedPriority
             FROM spk_external_sources s LEFT JOIN spk_external_source_sync sync ON sync.source_id = s.id
+            LEFT JOIN spk_external_feeds feed ON feed.source_id = s.id
         )
     </sql>
     <sql id="sourceFilter">

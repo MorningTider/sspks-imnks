@@ -76,7 +76,9 @@ public class GitCredentialServiceImpl implements GitCredentialService {
             throw new UpstreamException(UpstreamErrorCode.GIT_CREDENTIAL_MISSING);
         }
         String bound = mapper.githubApiBinding();
-        if (id != null && id.equals(bound) && !GITHUB_API.equals(origin)) {
+        if (id != null &&
+            !GITHUB_API.equals(origin) &&
+            (id.equals(bound) || mapper.boundToGithubProject(id))) {
             throw new UpstreamException(UpstreamErrorCode.GITHUB_CREDENTIAL_BOUND);
         }
         if (secret == null && !origin.equals(record.getOrigin())) {

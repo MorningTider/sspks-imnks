@@ -250,6 +250,8 @@ class WorkflowAdaptation {
             null,
             base.preUpgrade(),
             base.postUpgrade(),
+            base.cleanupAfterUpgrade(),
+            base.upgradePolicy(),
             base.packageStep(),
             base.schemaVersion(),
             stages,

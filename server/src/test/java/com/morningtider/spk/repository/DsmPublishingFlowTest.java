@@ -1,6 +1,7 @@
 package com.morningtider.spk.repository;
 
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -2920,6 +2921,90 @@ class DsmPublishingFlowTest {
 
     @Test
     @Transactional
+    void projectApiBindingWorksForPreviewAndChecksAndNeverBecomesAGitSecret() throws Exception {
+        MockHttpSession session = login();
+        Cookie csrf = csrfCookie();
+        GitCredentialDto credential = gitCredentialService.save(null,
+            new GitCredentialDto(null,
+                "project-only",
+                "https://api.github.com",
+                "fixture",
+                true),
+            "fixture-project-token");
+        String draft = """
+        {"name":"project API","repository":"https://github.com/example/project",
+          "source":"LATEST_TAG","refName":"synology-","fallbackBranch":"","githubCredentialId":"%s"}
+        """.formatted(credential.id());
+        String path = "/api/admin/upstream/projects";
+        MvcResult saved = mvc
+            .perform(authenticatedPost(path, session, csrf)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.githubCredentialId").value(credential.id()))
+            .andReturn();
+        String id = JsonPath.read(saved.getResponse().getContentAsString(),
+            "$.data.id");
+        assertFalse(saved
+                .getResponse()
+                .getContentAsString()
+                .contains("fixture-project-token"));
+        assertEquals(credential.id(),
+            upstreamProjectService.read(id).githubCredentialId());
+        assertNull(upstreamProjectService.read(id).credentialId());
+        mvc.perform(authenticatedPost(path, session, csrf)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.replace("github.com", "git.example.org"))).andExpect(status().isBadRequest());
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer remote = MockRestServiceServer.bindTo(builder).build();
+        String api = "https://api.github.com/repos/example/project";
+        for (int n = 0; n < 2; n++) {
+            remote
+                .expect(requestTo(api + "/tags?per_page=100&page=1"))
+                .andExpect(request ->
+                    assertEquals("Bearer fixture-project-token",
+                        request.getHeaders().getFirst("Authorization")))
+                .andRespond(withSuccess("[{\"name\":\"synology-v3.13.0-r10098\"}]",
+                        MediaType.APPLICATION_JSON));
+            remote
+                .expect(requestTo(api + "/git/ref/tags/synology-v3.13.0-r10098"))
+                .andExpect(request ->
+                    assertEquals("Bearer fixture-project-token",
+                        request.getHeaders().getFirst("Authorization")))
+                .andRespond(withSuccess("{\"object\":{\"type\":\"commit\",\"sha\":\"" +
+                            "a".repeat(40) +
+                            "\"}}",
+                        MediaType.APPLICATION_JSON));
+        }
+        Object client = ReflectionTestUtils.getField(github, "client");
+        try {
+            ReflectionTestUtils.setField(github, "client", builder.build());
+            mvc.perform(get("/api/admin/upstream/preview")
+                    .session(session)
+                    .param("repository", "https://github.com/example/project")
+                    .param("source", "LATEST_TAG")
+                    .param("ref", "synology-")
+                    .param("githubCredentialId", credential.id())).andExpect(status().isOk());
+            assertNull(upstreamProjectService.check(id).credentialId());
+            assertEquals("synology-v3.13.0-r10098",
+                upstreamProjectService.latestCheck(id).candidate().ref());
+            remote.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", client);
+        }
+        gitCredentialService.save(credential.id(),
+            new GitCredentialDto(null,
+                "project-only",
+                "https://api.github.com",
+                "fixture",
+                false),
+            null);
+        assertThrows(UpstreamException.class, () ->
+            upstreamProjectService.check(id));
+    }
+
+    @Test
+    @Transactional
     void githubProbeReturnsOnlyQuotaAndLoginMatchAndKeepsPolicy() throws Exception {
         MockHttpSession session = login();
         Cookie token = csrfCookie();
@@ -4607,7 +4692,7 @@ class DsmPublishingFlowTest {
     }
 
     @Test
-    void managedPipelinesMustSupportTheDs920AcceptanceTarget() throws Exception {
+    void managedPipelinesValidateDeclarationsAndReserveDeviceChecksForVerification() throws Exception {
         MockHttpSession session = login();
         Cookie token = csrfCookie();
         String project = """
@@ -4641,11 +4726,11 @@ class DsmPublishingFlowTest {
             .put("workDirectory", ".")
             .put("artifactPath", "dist")
             .put("serviceScript", "#!/bin/sh");
-        for (String incompatible : List.of(info.replace("7.0-40000", "7.4-90081"),
-            info + "os_max_ver=\"7.4-90079\"\n",
+        for (String incompatible : List.of(info + "os_max_ver=\"7.0-39999\"\n",
             info + "os_max_ver=\"unknown\"\n",
             info + "model=\"synology_apollolake_918+\"\n",
-            info + "exclude_model=\"SYNOLOGY_GEMINILAKE_920+\"\n",
+            info +
+                "model=\"synology_geminilake_920+\"\nexclude_model=\"SYNOLOGY_GEMINILAKE_920+\"\n",
             info + "exclude_arch=\"armv8 X86_64\"\n")) {
             mvc.perform(authenticatedPost(pipelines, session, token)
                     .contentType(MediaType.APPLICATION_JSON)
@@ -4654,6 +4739,14 @@ class DsmPublishingFlowTest {
                 .andExpect(jsonPath("$.errorCode").value("0040042"));
         }
         mvc.perform(get(pipelines).session(session)).andExpect(jsonPath("$.data.length()").value(0));
+        input.put("packageInfo",
+            info.replace("geminilake", "r1000") +
+                "model=\"synology_r1000_923+\"\nos_max_ver=\"7.4-90079\"\nadminport=\"8184\"\n");
+        mvc.perform(authenticatedPost(pipelines, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(input.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.packageInfo").value(containsString("dsmuidir=\"sspks-ui\"")));
         input.put("packageInfo",
             info +
                 "model=\"synology_geminilake_920+\"\nos_max_ver=\"7.4-90080\"\n");
@@ -4670,7 +4763,7 @@ class DsmPublishingFlowTest {
         String approvedInfo = JsonPath.read(saved.getResponse().getContentAsString(),
             "$.data.packageInfo");
         jdbcTemplate.update("UPDATE spk_build_pipeline_revisions SET package_info = ? WHERE id = ?",
-            approvedInfo.replace("7.4-90080", "7.4-90079"),
+            approvedInfo.replace("7.4-90080", "7.0-39999"),
             revision);
         mvc.perform(authenticatedPost(approval, session, token))
             .andExpect(status().isBadRequest())
@@ -5017,7 +5110,7 @@ class DsmPublishingFlowTest {
         Cookie token) throws Exception {
         String path = "/api/admin/builds/projects/" + projectId + "/pipelines";
         String request = """
-        {"template":"python","image":"sha256:%s","workDirectory":".",
+        {"template":"python","upgradePolicy":{"paths":["data/*.db","config"],"healthPort":8123,"healthPath":"/ready"},"cleanupAfterUpgrade":true,"image":"sha256:%s","workDirectory":".",
          "artifactPath":"dist","packageInfo":"package=\\\"demo\\\"\\nversion=\\\"1.0-81\\\"\\narch=\\\"geminilake\\\"\\nos_min_ver=\\\"7.0-40000\\\"\\ndescription=\\\"Fixture\\\"\\ndescription_chs=\\\"用于群晖验收\\\"\\nmaintainer=\\\"SPK Platform\\\"","serviceScript":"#!/bin/sh","preUpgrade":"#!/bin/sh\\nexit 0"}
         """.formatted("a".repeat(64));
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
@@ -5138,6 +5231,10 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.pipeline.id").value(revision))
             .andExpect(jsonPath("$.data.pipeline.schemaVersion").value(1))
             .andExpect(jsonPath("$.data.pipeline.artifactPath").value("dist"))
+            .andExpect(jsonPath("$.data.pipeline.upgradePolicy.paths[0]").value("data/*.db"))
+            .andExpect(jsonPath("$.data.pipeline.upgradePolicy.healthPort").value(8123))
+            .andExpect(jsonPath("$.data.pipeline.upgradePolicy.healthPath").value("/ready"))
+            .andExpect(jsonPath("$.data.pipeline.cleanupAfterUpgrade").value(true))
             .andExpect(jsonPath("$.data.pipeline.preUpgrade").value("#!/bin/sh\nexit 0"))
             .andExpect(jsonPath("$.data.packageVersion").value("1.0-2"))
             .andExpect(jsonPath("$.data.pipeline.approvedBy").value("admin"))
@@ -9931,13 +10028,21 @@ class DsmPublishingFlowTest {
     void scheduledReleaseRecoversAndPublishesOnlyOnce() throws Exception {
         MockHttpSession session = login();
         Cookie token = csrfCookie();
+        GitCredentialDto apiCredential = gitCredentialService.save(null,
+            new GitCredentialDto(null,
+                "workflow-api",
+                "https://api.github.com",
+                "fixture",
+                true),
+            "workflow-only-token");
         String projects = "/api/admin/upstream/projects";
         String project = JsonPath.read(mvc
                 .perform(authenticatedPost(projects, session, token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                            {"name":"Recovery release","source":"RELEASE","repository":"https://github.com/example/scheduled"}
-                            """))
+                            {"name":"Recovery release","source":"RELEASE","repository":"https://github.com/example/scheduled",
+                            "githubCredentialId":"%s"}
+                            """.formatted(apiCredential.id())))
                 .andExpect(status().isOk())
                 .andReturn()
                 .getResponse()
@@ -9949,7 +10054,7 @@ class DsmPublishingFlowTest {
             """
             {"template":"application","packageStep":"app","stages":[
               {"stepKey":"app","name":"Assemble","executor":"shell","image":"sha256:%s",
-               "workDirectory":".","artifactPath":"dist","command":"mkdir -p dist","inputSteps":[]}
+               "workDirectory":".","artifactPath":"dist","command":"test -s $SPK_RELEASE_ASSETS && test -n $SPK_PACKAGE_VERSION && mkdir -p dist","inputSteps":[]}
             ]}
             """.formatted("a".repeat(64)),
             session,
@@ -9999,6 +10104,9 @@ class DsmPublishingFlowTest {
         String commit = "b".repeat(40);
         upstream
             .expect(requestTo(api + "/releases/latest"))
+            .andExpect(request ->
+                assertEquals("Bearer workflow-only-token",
+                    request.getHeaders().getFirst("Authorization")))
             .andRespond(withServerError());
         for (int n = 0; n < 2; n++) {
             if (n == 1) {
@@ -10009,7 +10117,16 @@ class DsmPublishingFlowTest {
             }
             upstream
                 .expect(requestTo(api + "/releases/latest"))
-                .andRespond(withSuccess("{\"tag_name\":\"v2.3.4\"}",
+                .andExpect(request ->
+                    assertEquals("Bearer workflow-only-token",
+                        request.getHeaders().getFirst("Authorization")))
+                .andRespond(withSuccess("""
+                        {"tag_name":"v2.3.4","draft":false,"prerelease":false,"assets":[
+                        {"name":"demo.spk","size":420,"digest":"sha256:%s","state":"uploaded",
+                        "browser_download_url":"https://github.com/example/scheduled/releases/download/v2.3.4/demo.spk"},
+                        {"name":"foreign.spk","size":1,"digest":"sha256:%s","state":"uploaded",
+                        "browser_download_url":"https://github.com/example/other/releases/download/v2.3.4/foreign.spk"}]}
+                        """.formatted("a".repeat(64), "b".repeat(64)),
                         MediaType.APPLICATION_JSON));
             upstream
                 .expect(requestTo(api + "/git/ref/tags/v2.3.4"))
@@ -10066,6 +10183,14 @@ class DsmPublishingFlowTest {
             BuildClaimVo build = claimSplitTask();
             assertEquals(project, build.task().projectId());
             assertEquals(commit, build.task().commitSha());
+            assertEquals("2.3.4-1", build.packageVersion());
+            assertEquals(1, build.releaseAssets().size());
+            assertEquals("demo.spk", build.releaseAssets().getFirst().name());
+            assertEquals("sha256:" + "a".repeat(64),
+                build.releaseAssets().getFirst().digest());
+            assertFalse(objectMapper
+                    .writeValueAsString(build)
+                    .contains("workflow-only-token"));
             finishSplitTask(build.task().id(),
                 build.leaseId(),
                 payload,
@@ -10076,6 +10201,8 @@ class DsmPublishingFlowTest {
             prioritizeMatrixJobs(project);
             BuildClaimVo pack = claimSplitTask();
             assertEquals(digest, pack.applicationArchive());
+            assertEquals(build.packageVersion(), pack.packageVersion());
+            assertTrue(pack.releaseAssets().isEmpty());
             assertEquals("2.3.4-1", pack.packageVersion());
             assertTrue(pack
                     .pipeline()
@@ -10664,6 +10791,126 @@ class DsmPublishingFlowTest {
         } finally {
             jdbcTemplate.update("DELETE FROM upstream_projects WHERE id = ?",
                 project);
+        }
+    }
+
+    @Test
+    void schedulePreviewUsesSavedIntervalAnchorAndCronTimeZone() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String path = "/api/admin/upstream/projects/schedule-preview";
+        long first =
+            System.currentTimeMillis() + Duration.ofMinutes(20).toMillis();
+        String interval = """
+        {"frequency":"INTERVAL","intervalMinutes":180,"zone":"UTC","nextCheckAt":%d}
+        """.formatted(first);
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(interval))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(3))
+            .andExpect(jsonPath("$.data[0]").value(first))
+            .andExpect(jsonPath("$.data[1]").value(first + Duration.ofHours(3).toMillis()))
+            .andExpect(jsonPath("$.data[2]").value(first + Duration.ofHours(6).toMillis()));
+        String cron = """
+        {"frequency":"CRON","cron":"0 10 */3 * * *","zone":"Asia/Shanghai"}
+        """;
+        MvcResult preview = mvc
+            .perform(authenticatedPost(path, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(cron))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(3))
+            .andReturn();
+        List<Long> times = JsonPath.read(preview.getResponse().getContentAsString(),
+            "$.data");
+        ZonedDateTime local = Instant.ofEpochMilli(times.getFirst()).atZone(ZoneId.of("Asia/Shanghai"));
+        assertEquals(0, local.getHour() % 3);
+        assertEquals(10, local.getMinute());
+        assertEquals(Duration.ofHours(3).toMillis(),
+            times.get(1) - times.get(0));
+        assertEquals(Duration.ofHours(3).toMillis(),
+            times.get(2) - times.get(1));
+        for (String invalid : List.of(interval.replace("180,", "0,"),
+            interval.replace("180,", "1.9,"),
+            cron.replace("0 10 */3 * * *", "0 0 0 31 2 *"))) {
+            mvc.perform(authenticatedPost(path, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(invalid)).andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
+    void mixedScheduleEntriesSkipMissedTicksWithoutLosingTheirPhase() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String id = upstreamProjectService
+            .save(null,
+                objectMapper.readValue("""
+                    {"name":"Mixed schedules","source":"WORKSPACE","repository":""}
+                    """,
+                    UpstreamProjectDto.class))
+            .id();
+        String path = "/api/admin/upstream/projects/" + id + "/workflow";
+        String graph = """
+        {"scheduled":true,"calendar":{"frequency":"INTERVAL","intervalMinutes":180,"zone":"UTC"},
+         "entries":[
+            {"id":"clock","name":"按时钟","mode":"CRON","enabled":true,"roots":["step"],
+             "calendar":{"frequency":"CRON","cron":"10 */3 * * *","zone":"Asia/Shanghai"}},
+            {"id":"delay","name":"每五小时","mode":"CRON","enabled":true,"roots":["step"],
+             "calendar":{"frequency":"INTERVAL","intervalMinutes":300,"zone":"UTC"}}],
+         "steps":[{"id":"step","kind":"SCRIPT","after":[],
+            "script":{"image":"sha256:%s","workDirectory":".","command":"true"}}]}
+        """.formatted("d".repeat(64));
+        try {
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph)).andExpect(status().isOk());
+            mvc.perform(get(path).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.calendar.intervalMinutes").value(180))
+                .andExpect(jsonPath("$.data.entries[0].calendar.cron").value("0 10 */3 * * *"))
+                .andExpect(jsonPath("$.data.entries[1].calendar.intervalMinutes").value(300));
+            UpstreamWorkflowDto saved = workflowService.configuration(id);
+            long due = saved.calendar().nextCheckAt();
+            long extra = saved.entries().get(1).nextAt();
+            long late = due + Duration.ofHours(25).toMillis();
+            assertFalse(upstreamScheduleService.claim(id, late));
+            workflowService.dispatchCalendarSchedules(late);
+            workflowService.dispatchCalendarSchedules(late);
+            assertEquals(3, workflowService.recent(id).size());
+            UpstreamWorkflowDto advanced = workflowService.configuration(id);
+            assertEquals(due + Duration.ofHours(27).toMillis(),
+                advanced.calendar().nextCheckAt());
+            assertEquals(extra + Duration.ofHours(25).toMillis(),
+                advanced.entries().get(1).nextAt());
+            long clock = advanced.entries().getFirst().nextAt();
+            assertTrue(clock > late && clock <= late + Duration.ofHours(3).toMillis());
+            ZonedDateTime local = Instant.ofEpochMilli(clock).atZone(ZoneId.of("Asia/Shanghai"));
+            assertEquals(0, local.getHour() % 3);
+            assertEquals(10, local.getMinute());
+
+            // 无效的额外入口必须回滚同次编辑的默认间隔，原样重存也不能重置下次执行时间。
+            mvc.perform(put(path)
+                    .session(session)
+                    .cookie(token)
+                    .header("X-XSRF-TOKEN", token.getValue())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(graph
+                            .replace("180,", "240,")
+                            .replace("10 */3", "99 */3"))).andExpect(status().isBadRequest());
+            assertEquals(advanced.calendar(),
+                workflowService.configuration(id).calendar());
+            workflowService.save(id, advanced, "admin");
+            UpstreamWorkflowDto unchanged = workflowService.configuration(id);
+            assertEquals(advanced.calendar(), unchanged.calendar());
+            assertEquals(advanced.entries(), unchanged.entries());
+        } finally {
+            jdbcTemplate.update("DELETE FROM upstream_projects WHERE id = ?",
+                id);
         }
     }
 

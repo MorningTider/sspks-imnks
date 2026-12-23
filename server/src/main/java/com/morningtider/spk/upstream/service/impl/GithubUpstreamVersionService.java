@@ -30,6 +30,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Matcher;
@@ -65,8 +66,8 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     private final ObjectMapper json = new ObjectMapper();
     // 发行说明可能传给外部翻译服务，匿名读取时不能复用认证响应。
     private final GithubRequests publicNotesRequests = new GithubRequests();
-    private GithubRequests requests = new GithubRequests();
-    private String identity = "";
+    private final LinkedHashMap<String, GithubRequests> identities =
+        new LinkedHashMap<>(16, 0.75f, true);
 
     @Resource
     private PlatformSettingsService settings;
@@ -74,13 +75,12 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     @Resource
     private GitCredentialService credentials;
 
-    // 身份切换或密钥轮换时丢弃原来的缓存和限流窗口。状态中不存令牌。
+    // 同时运行的项目按认证身份隔离 ETag 和退避窗口，不缓存令牌。
     private synchronized GithubRequests scope(GitRepositoryAccessDto access) {
-        String current = access == null ? "" : fingerprint(access.secret());
-        if (!identity.equals(current)) {
-            requests = new GithubRequests();
-            identity = current;
-        }
+        String key = access == null ? "" : fingerprint(access.secret());
+        GithubRequests requests = identities.computeIfAbsent(key, ignored ->
+            new GithubRequests());
+        if (identities.size() > 8) identities.pollFirstEntry();
         requests.check();
         return requests;
     }
@@ -91,6 +91,12 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         } catch (NoSuchAlgorithmException error) {
             throw new IllegalStateException(error);
         }
+    }
+
+    private GitRepositoryAccessDto access(String projectCredential) {
+        return projectCredential == null
+            ? access()
+            : credentials.resolveGithubApi(projectCredential);
     }
 
     private GitRepositoryAccessDto access() {
@@ -161,7 +167,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             , String source
             , String ref
             , String fallbackBranch) {
-        return preview(repository, source, ref, fallbackBranch, false);
+        return preview(repository, source, ref, fallbackBranch, false, null);
     }
 
     @Override
@@ -169,29 +175,37 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         String source,
         String ref,
         String fallbackBranch) {
-        return preview(repository, source, ref, fallbackBranch, true);
+        return preview(repository, source, ref, fallbackBranch, true, null);
     }
 
-    private UpstreamCandidateDto preview(String repository,
+    @Override
+    public UpstreamCandidateDto preview(String repository,
         String source,
         String ref,
         String fallbackBranch,
-        boolean includePrereleases) {
+        boolean includePrereleases,
+        String githubCredentialId) {
         validate(repository, source, ref, fallbackBranch);
+        GitRepositoryAccessDto auth = access(githubCredentialId);
         Matcher address = REPOSITORY.matcher(repository.strip());
         address.matches();
         String owner = address.group(1);
         String repo = address.group(2).replaceFirst("[.]git$", "");
         return switch (source) {
-            case "RELEASE" -> release(owner, repo, ref, includePrereleases);
-            case "LATEST_TAG" -> latestTag(owner, repo, ref);
+            case "RELEASE" -> release(auth,
+                owner,
+                repo,
+                ref,
+                includePrereleases);
+            case "LATEST_TAG" -> latestTag(auth, owner, repo, ref);
             case "TAG" -> new UpstreamCandidateDto(source,
                 ref,
-                resolve(owner, repo, "tags", ref));
+                resolve(auth, owner, repo, "tags", ref));
             case "BRANCH" -> new UpstreamCandidateDto(source,
                 ref,
-                resolve(owner, repo, "heads", ref));
-            case "FALLBACK" -> fallback(owner,
+                resolve(auth, owner, repo, "heads", ref));
+            case "FALLBACK" -> fallback(auth,
+                owner,
                 repo,
                 ref,
                 fallbackBranch,
@@ -241,10 +255,19 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     public boolean isFastForward(String repository,
         String previous,
         String current) {
+        return isFastForward(repository, previous, current, null);
+    }
+
+    @Override
+    public boolean isFastForward(String repository,
+        String previous,
+        String current,
+        String githubCredentialId) {
         validate(repository, "RELEASE", "", "");
         Matcher address = REPOSITORY.matcher(repository.strip());
         address.matches();
-        JsonNode comparison = get("/repos/{owner}/{repo}/compare/{base}...{head}?per_page=1",
+        JsonNode comparison = get(access(githubCredentialId),
+            "/repos/{owner}/{repo}/compare/{base}...{head}?per_page=1",
             address.group(1),
             address.group(2).replaceFirst("[.]git$", ""),
             previous,
@@ -281,7 +304,8 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         }
         String owner = address.group(1);
         String name = address.group(2).replaceFirst("[.]git$", "");
-        JsonNode metadata = get("/repos/{owner}/{repo}/git/commits/{sha}",
+        JsonNode metadata = get(access(),
+            "/repos/{owner}/{repo}/git/commits/{sha}",
             owner,
             name,
             commit);
@@ -349,7 +373,8 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         String tree = commit;
         JsonNode entry = null;
         for (int index = 0; index < parts.length; index++) {
-            JsonNode listing = get("/repos/{owner}/{repo}/git/trees/{sha}",
+            JsonNode listing = get(access(),
+                "/repos/{owner}/{repo}/git/trees/{sha}",
                 owner,
                 repo,
                 tree);
@@ -413,12 +438,14 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         }
     }
 
-    private UpstreamCandidateDto latestTag(String owner,
+    private UpstreamCandidateDto latestTag(GitRepositoryAccessDto auth,
+        String owner,
         String repo,
         String prefix) {
         VersionTag selected = null;
         for (int page = 1; page <= TAG_PAGE_LIMIT; page++) {
-            JsonNode tags = getPayload(JsonNodeType.ARRAY,
+            JsonNode tags = getPayload(auth,
+                JsonNodeType.ARRAY,
                 "/repos/{owner}/{repo}/tags?per_page={perPage}&page={page}",
                 owner,
                 repo,
@@ -440,7 +467,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                     ? new UpstreamCandidateDto("TAG", null, null)
                     : new UpstreamCandidateDto("TAG",
                           selected.name(),
-                          resolve(owner, repo, "tags", selected.name()));
+                          resolve(auth, owner, repo, "tags", selected.name()));
             }
         }
         throw new UpstreamException(UpstreamErrorCode.UPSTREAM_TAG_SCAN_LIMIT);
@@ -480,14 +507,16 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         }
     }
 
-    private JsonNode highestRelease(String owner,
+    private JsonNode highestRelease(GitRepositoryAccessDto auth,
+        String owner,
         String repo,
         String prefix,
         boolean includePrereleases) {
         JsonNode selected = null;
         ReleaseVersion best = null;
         for (int page = 1; page <= TAG_PAGE_LIMIT; page++) {
-            JsonNode releases = getPayload(JsonNodeType.ARRAY,
+            JsonNode releases = getPayload(auth,
+                JsonNodeType.ARRAY,
                 "/repos/{owner}/{repo}/releases?per_page={perPage}&page={page}",
                 owner,
                 repo,
@@ -590,41 +619,73 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         }
     }
 
-    private UpstreamCandidateDto release(String owner,
+    private UpstreamCandidateDto release(GitRepositoryAccessDto auth,
+        String owner,
         String repo,
         String prefix,
         boolean includePrereleases) {
         if (includePrereleases || !prefix.isEmpty()) {
-            return releaseCandidate(owner,
+            return releaseCandidate(auth,
+                owner,
                 repo,
-                highestRelease(owner, repo, prefix, includePrereleases));
+                highestRelease(auth, owner, repo, prefix, includePrereleases));
         }
-        JsonNode release = get("/repos/{owner}/{repo}/releases/latest",
+        JsonNode release = get(auth,
+            "/repos/{owner}/{repo}/releases/latest",
             owner,
             repo);
         if (release == null) {
-            if (get("/repos/{owner}/{repo}", owner, repo) == null) {
+            if (get(auth, "/repos/{owner}/{repo}", owner, repo) == null) {
                 throw new UpstreamException(UpstreamErrorCode.UPSTREAM_NOT_FOUND);
             }
             return new UpstreamCandidateDto("RELEASE", null, null);
         }
-        return releaseCandidate(owner, repo, release);
+        return releaseCandidate(auth, owner, repo, release);
     }
 
     @Override
     public UpstreamCandidateDto releaseByTag(String repository, String tag) {
-        TaggedRelease release = taggedRelease(repository, tag, false);
+        return releaseByTag(repository, tag, null);
+    }
+
+    @Override
+    public UpstreamCandidateDto releaseByTag(String repository,
+        String tag,
+        String githubCredentialId) {
+        GitRepositoryAccessDto auth = access(githubCredentialId);
+        TaggedRelease release = taggedRelease(auth, repository, tag, false);
         if (release == null) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_NOT_FOUND);
         }
-        return releaseCandidate(release.owner(),
+        return releaseCandidate(auth,
+            release.owner(),
             release.repo(),
             release.data());
     }
 
     @Override
+    public UpstreamCandidateDto stableRelease(String repository,
+        String tag,
+        String commit,
+        String githubCredentialId) {
+        GitRepositoryAccessDto auth = access(githubCredentialId);
+        TaggedRelease release = taggedRelease(auth, repository, tag, false);
+        if (release == null ||
+            !release.data().path("prerelease").isBoolean() ||
+            release.data().path("prerelease").asBoolean()) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_NOT_FOUND);
+        }
+        UpstreamCandidateDto candidate = releaseCandidate(auth,
+            release.owner(),
+            release.repo(),
+            release.data());
+        if (!commit.equals(candidate.commitSha())) throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
+        return candidate;
+    }
+
+    @Override
     public String releaseNotesByTag(String repository, String tag) {
-        TaggedRelease release = taggedRelease(repository, tag, true);
+        TaggedRelease release = taggedRelease(null, repository, tag, true);
         if (release == null) return "";
         JsonNode body = release.data().path("body");
         return body.isTextual() ? body.textValue() : "";
@@ -633,7 +694,8 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     private record TaggedRelease(String owner, String repo, JsonNode data) {}
 
     // prettier-ignore
-    private TaggedRelease taggedRelease(String repository
+    private TaggedRelease taggedRelease(GitRepositoryAccessDto auth
+            , String repository
             , String tag
             , boolean publicNotes) {
         validate(repository, "TAG", tag, "");
@@ -641,7 +703,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         address.matches();
         String owner = address.group(1);
         String repo = address.group(2).replaceFirst("[.]git$", "");
-        JsonNode release = fetchPayload(JsonNodeType.OBJECT,
+        JsonNode release = fetchPayload(auth, JsonNodeType.OBJECT,
             publicNotes,
             "/repos/{owner}/{repo}/releases/tags/{tag}",
             owner,
@@ -655,7 +717,8 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         return new TaggedRelease(owner, repo, release);
     }
 
-    private UpstreamCandidateDto releaseCandidate(String owner,
+    private UpstreamCandidateDto releaseCandidate(GitRepositoryAccessDto auth,
+        String owner,
         String repo,
         JsonNode release) {
         if (release == null) {
@@ -667,7 +730,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         }
         return new UpstreamCandidateDto("RELEASE",
             tag,
-            resolve(owner, repo, "tags", tag),
+            resolve(auth, owner, repo, "tags", tag),
             releaseAssets(owner, repo, release.path("assets")));
     }
 
@@ -682,7 +745,9 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             String name = asset.path("name").asText();
             String url = asset.path("browser_download_url").asText();
             long size = asset.path("size").asLong(-1);
-            if (name.isBlank() ||
+            if ((asset.has("state") &&
+                    !"uploaded".equals(asset.path("state").asText())) ||
+                name.isBlank() ||
                 size < 0 ||
                 !url.matches("https://github[.]com/[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+/releases/download/[^\\s]+")) {
                 continue;
@@ -710,23 +775,23 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
      * 只在前一来源没有结果时继续查询指定引用。
      */
     // prettier-ignore
-    private UpstreamCandidateDto fallback(String owner
+    private UpstreamCandidateDto fallback(GitRepositoryAccessDto auth, String owner
             , String repo
             , String tag
             , String branch
             , boolean includePrereleases) {
-        UpstreamCandidateDto formalRelease = release(owner, repo, "", includePrereleases);
+        UpstreamCandidateDto formalRelease = release(auth, owner, repo, "", includePrereleases);
         if (formalRelease.commitSha() != null) {
             return formalRelease;
         }
         if (!tag.isBlank()) {
-            String sha = resolveIfPresent(owner, repo, "tags", tag);
+            String sha = resolveIfPresent(auth, owner, repo, "tags", tag);
             if (sha != null) {
                 return new UpstreamCandidateDto("TAG", tag, sha);
             }
         }
         if (!branch.isBlank()) {
-            String sha = resolveIfPresent(owner, repo, "heads", branch);
+            String sha = resolveIfPresent(auth, owner, repo, "heads", branch);
             if (sha != null) {
                 return new UpstreamCandidateDto("BRANCH", branch, sha);
             }
@@ -735,11 +800,11 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     }
 
     // prettier-ignore
-    private String resolve(String owner
+    private String resolve(GitRepositoryAccessDto auth, String owner
             , String repo
             , String namespace
             , String ref) {
-        String sha = resolveIfPresent(owner, repo, namespace, ref);
+        String sha = resolveIfPresent(auth, owner, repo, namespace, ref);
         if (sha == null) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_NOT_FOUND);
         }
@@ -747,11 +812,11 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     }
 
     // prettier-ignore
-    private String resolveIfPresent(String owner
+    private String resolveIfPresent(GitRepositoryAccessDto auth, String owner
             , String repo
             , String namespace
             , String ref) {
-        JsonNode response = get("/repos/{owner}/{repo}/git/ref/{namespace}/{ref}", owner, repo, namespace, ref);
+        JsonNode response = get(auth, "/repos/{owner}/{repo}/git/ref/{namespace}/{ref}", owner, repo, namespace, ref);
         if (response == null) {
             return null;
         }
@@ -768,7 +833,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             if (!"tag".equals(type)) {
                 break;
             }
-            JsonNode tag = get("/repos/{owner}/{repo}/git/tags/{sha}", owner, repo, sha);
+            JsonNode tag = get(auth, "/repos/{owner}/{repo}/git/tags/{sha}", owner, repo, sha);
             if (tag == null) {
                 break;
             }
@@ -789,22 +854,25 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         }
     }
 
-    private JsonNode get(String path, Object... variables) {
-        return getPayload(JsonNodeType.OBJECT, path, variables);
-    }
-
-    private JsonNode getPayload(JsonNodeType expectedType,
+    private JsonNode get(GitRepositoryAccessDto auth,
         String path,
         Object... variables) {
-        return fetchPayload(expectedType, false, path, variables);
+        return getPayload(auth, JsonNodeType.OBJECT, path, variables);
+    }
+
+    private JsonNode getPayload(GitRepositoryAccessDto auth,
+        JsonNodeType expectedType,
+        String path,
+        Object... variables) {
+        return fetchPayload(auth, expectedType, false, path, variables);
     }
 
     // prettier-ignore
-    private JsonNode fetchPayload(JsonNodeType expectedType
+    private JsonNode fetchPayload(GitRepositoryAccessDto access
+            , JsonNodeType expectedType
             , boolean publicNotes
             , String path
             , Object... variables) {
-        GitRepositoryAccessDto access = publicNotes ? null : access();
         GithubRequests scope = publicNotes ? publicNotesRequests : scope(access);
         if (publicNotes) scope.check();
         try {

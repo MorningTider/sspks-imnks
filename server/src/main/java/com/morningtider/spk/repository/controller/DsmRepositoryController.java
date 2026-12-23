@@ -4,7 +4,7 @@ import com.morningtider.spk.artifact.component.SpkDownloadStatisticsFilter;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
-import com.morningtider.spk.artifact.support.Ds920Compatibility;
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.common.component.FileDownloadResponse;
@@ -37,7 +37,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * DS920+ 套件中心及网页兼容目录查询入口。
+ * DSM 套件中心及网页兼容目录查询入口。
  */
 @RestController
 public class DsmRepositoryController {
@@ -65,7 +65,7 @@ public class DsmRepositoryController {
     private String baseUrl;
 
     /**
-     * 返回配置了公开地址时可供 DS920+ 查询的套件目录。
+     * 按请求机型、芯片和固件返回可安装的公开套件。
      *
      * @param unique DSM 机型标识
      * @param arch DSM 架构
@@ -89,7 +89,7 @@ public class DsmRepositoryController {
         if (firmware == null || baseUrl.isBlank()) {
             return new DsmRepositoryVo(List.of());
         }
-        return repositoryService.catalog(firmware, baseUrl, language);
+        return repositoryService.catalog(firmware, baseUrl, language, DsmTarget.device(unique, arch));
     }
 
     /**
@@ -105,7 +105,7 @@ public class DsmRepositoryController {
             , @RequestParam(defaultValue = "") String build
             , @RequestParam(name = "package_update_channel", defaultValue = "stable") String channel
             , @RequestParam(defaultValue = "") String language) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(acceptanceSources.catalog(token, firmware(unique, arch, major, minor, build, channel), language));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(acceptanceSources.catalog(token, DsmTarget.DEFAULT.equals(DsmTarget.device(unique, arch)) ? firmware(unique, arch, major, minor, build, channel) : null, language));
     }
 
     /**
@@ -178,11 +178,9 @@ public class DsmRepositoryController {
         String minor,
         String build,
         String channel) {
-        String model = unique.replace(' ', '+');
         if (!List.of("stable", "beta").contains(channel) ||
-            !Ds920Compatibility.MODEL.equalsIgnoreCase(model) ||
-            !Ds920Compatibility.ARCHITECTURE.equalsIgnoreCase(arch) ||
-            !"7".equals(major) ||
+            DsmTarget.device(unique, arch) == null ||
+            !major.matches("[7-9]|[1-9][0-9]{1,2}") ||
             !minor.matches("[0-9]{1,3}") ||
             !build.matches("[0-9]{1,10}")) {
             return null;

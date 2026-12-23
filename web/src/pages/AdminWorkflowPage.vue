@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { modelArchitecture } from "../utils/dsmTarget";
 import { isNativeExport } from "../utils/containerRecipes";
 import { useTargetProfile } from "../utils/targetProfile";
 import { confirmAdmin } from "../utils/adminConfirmation";
@@ -16,7 +17,11 @@ import WorkflowCallFields from "../components/WorkflowCallFields.vue";
 import WorkflowEntryFields from "../components/WorkflowEntryFields.vue";
 import BuildAutomationPanel from "../components/BuildAutomationPanel.vue";
 import WorkflowCalendarPicker from "../components/WorkflowCalendarPicker.vue";
-import { calendarLabel, defaultCalendar } from "../utils/workflowCalendar";
+import {
+    calendarError,
+    calendarLabel,
+    defaultCalendar,
+} from "../utils/workflowCalendar";
 import WorkflowDecisionFields from "../components/WorkflowDecisionFields.vue";
 import WorkflowGraph from "../components/WorkflowGraph.vue";
 import WorkflowRunHistory from "../components/WorkflowRunHistory.vue";
@@ -346,6 +351,7 @@ function applyCanvas(configurationDraft: WorkflowConfiguration) {
     notice.value = "AI 草稿已应用到画布，请预览后保存。";
 }
 const stored = ref("");
+const scheduleEditorKey = ref(0);
 const selectedId = ref("");
 type Link = { from: string; to: string };
 const selectedLink = ref<Link | null>(null);
@@ -657,6 +663,39 @@ const selectedRunIndex = computed(() =>
     visibleSteps.value.findIndex((step) => step.id === selectedId.value),
 );
 const selectedStep = computed(() => visibleSteps.value[selectedRunIndex.value]);
+const verificationTarget = computed({
+    get() {
+        const step = selectedStep.value;
+        if (step?.settings?.checks?.targetModel != null) return "model";
+        const arch = step?.targetArchitecture;
+        if (arch != null && !["geminilake", "x86_64", "armv8"].includes(arch))
+            return "chip";
+        return arch ?? null;
+    },
+    set(value: string | null) {
+        const step = selectedStep.value;
+        if (step?.kind !== "VERIFY_SPK") return;
+        step.targetArchitecture =
+            value === "model" || value === "chip" ? "" : value;
+        step.settings = {
+            ...step.settings,
+            checks: {
+                ...step.settings?.checks,
+                targetModel: value === "model" ? "" : null,
+            },
+        };
+    },
+});
+function editTargetModel(event: Event) {
+    const step = selectedStep.value;
+    if (step?.kind !== "VERIFY_SPK") return;
+    const targetModel = (event.target as HTMLInputElement).value.trim();
+    step.settings = {
+        ...step.settings,
+        checks: { ...step.settings?.checks, targetModel },
+    };
+    step.targetArchitecture = modelArchitecture(targetModel) ?? "";
+}
 const approvedPackageProfiles = computed(() =>
     approvedRevisions.value.filter((revision) => revision.packageInfo),
 );
@@ -1074,7 +1113,12 @@ function defaultValue(kind: WorkflowKind) {
 }
 
 function useConfiguration(value: WorkflowConfiguration) {
+    scheduleEditorKey.value++;
     value.tagOnly ??= false;
+    // 停用后重新启用时，固定间隔会从保存时重新起算。
+    if (!value.scheduled && value.calendar?.frequency === "INTERVAL") {
+        value.calendar.nextCheckAt = null;
+    }
     configuration.value = value;
     stored.value = JSON.stringify(value);
     if (
@@ -1135,6 +1179,7 @@ function changeScheduled(event: Event) {
     configuration.value.scheduled = (event.target as HTMLInputElement).checked;
     if (
         configuration.value.scheduled &&
+        !configuration.value.revision &&
         !configuration.value.calendar &&
         !configuration.value.intervalMinutes
     ) {
@@ -2229,9 +2274,14 @@ function backToProjects() {
 function saveConfiguration() {
     return operation(async () => {
         if (!configuration.value) return;
-        const calendar = configuration.value.calendar;
-        if (calendar?.frequency === "WEEKLY" && !calendar.weekdays?.length) {
-            throw new Error("请至少选择一个触发星期。");
+        // 停用时不提交已隐藏的时间草稿。服务端收到 null 会保留上次保存的计划。
+        const calendar = configuration.value.scheduled
+            ? configuration.value.calendar
+            : null;
+        const scheduleError = calendarError(calendar);
+        if (scheduleError) {
+            selectTrigger();
+            throw new Error(scheduleError);
         }
         const invalid = configuration.value.steps.find(
             (step) =>
@@ -2286,19 +2336,20 @@ function saveConfiguration() {
                 );
             }
         }
-        const invalidEntry = configuration.value.entries?.find(
-            (entry) =>
-                !entry.name.trim() ||
-                !entry.roots.length ||
-                (entry.mode === "CRON" &&
-                    entry.calendar?.frequency === "WEEKLY" &&
-                    !entry.calendar.weekdays?.length),
-        );
-        if (invalidEntry) {
-            selectTrigger(invalidEntry.id);
-            throw new Error("请为触发节点选择起始节点并补齐时间配置。");
+        for (const entry of configuration.value.entries ?? []) {
+            const message =
+                entry.mode === "CRON" ? calendarError(entry.calendar) : "";
+            if (!entry.name.trim() || !entry.roots.length || message) {
+                selectTrigger(entry.id);
+                throw new Error(
+                    message || "请为触发节点填写名称并选择起始节点。",
+                );
+            }
         }
-        const saved = await saveWorkflow(projectId.value, configuration.value);
+        const saved = await saveWorkflow(projectId.value, {
+            ...configuration.value,
+            calendar,
+        });
         if (saved) useConfiguration(saved);
         notice.value = "流水线已保存。";
     });
@@ -3227,7 +3278,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     <p v-if="selectedRun">{{ selectedRun.ref }}</p>
                     <WorkflowEntryFields
                         v-else-if="selectedEntry"
-                        :key="selectedEntry.id"
+                        :key="scheduleEditorKey + selectedEntry.id"
                         :model-value="selectedEntry"
                         :roots="entryRoots"
                         :workspace="independent"
@@ -3249,10 +3300,14 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                         </label>
                         <WorkflowCalendarPicker
                             v-if="configuration.scheduled"
+                            :key="scheduleEditorKey"
                             v-model="configuration.calendar"
                             :interval="configuration.intervalMinutes"
                             :disabled="busy"
                         />
+                        <small v-else-if="configuration.calendar"
+                            >停用后保留上次保存的时间，未保存的时间调整不会生效。</small
+                        >
                         <details v-if="!independent && !configuration.revision">
                             <summary>旧版自动构建策略</summary>
                             <BuildAutomationPanel :project-id="projectId" />
@@ -4056,17 +4111,82 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                         <template
                             v-else-if="selectedStep.kind === 'VERIFY_SPK'"
                         >
+                            <p class="verification-hint">
+                                发布前检查 SPK
+                                结构和套件声明。校验通过不代表已在设备上安装测试。
+                            </p>
                             <label
-                                >目标架构
-                                <select
-                                    v-model="selectedStep.targetArchitecture"
-                                >
+                                >校验目标
+                                <select v-model="verificationTarget">
                                     <option :value="null">
+                                        默认（继承架构或使用 DS920+）
+                                    </option>
+                                    <option value="model">指定群晖机型</option>
+                                    <option value="chip">其他芯片或架构</option>
+                                    <option value="geminilake">
                                         DS920+（geminilake）
                                     </option>
-                                    <option value="x86_64">x86_64</option>
-                                    <option value="armv8">ARMv8</option>
+                                    <option value="x86_64">通用 x86_64</option>
+                                    <option value="armv8">通用 ARMv8</option>
                                 </select>
+                                <small class="verification-hint">
+                                    <template
+                                        v-if="verificationTarget === 'model'"
+                                    >
+                                        填写 DSM
+                                        的完整机型标识（unique），同时检查机型限制和架构。
+                                    </template>
+                                    <template v-else-if="!verificationTarget">
+                                        多架构循环中沿用本轮架构，独立运行时按
+                                        DS920+ 校验。
+                                    </template>
+                                    <template
+                                        v-else-if="
+                                            verificationTarget === 'geminilake'
+                                        "
+                                    >
+                                        同时检查套件是否允许在 DS920+ 上安装。
+                                    </template>
+                                    <template v-else>
+                                        检查架构和 DSM
+                                        版本。套件有限定或排除机型时，请指定机型。
+                                    </template>
+                                </small>
+                            </label>
+                            <label v-if="verificationTarget === 'model'">
+                                群晖机型标识
+                                <input
+                                    :value="
+                                        selectedStep.settings?.checks
+                                            ?.targetModel ?? ''
+                                    "
+                                    required
+                                    maxlength="114"
+                                    placeholder="例如 synology_r1000_923+"
+                                    @input="editTargetModel"
+                                />
+                                <small
+                                    v-if="selectedStep.targetArchitecture"
+                                    class="verification-hint"
+                                    >识别到的架构为
+                                    {{ selectedStep.targetArchitecture }}</small
+                                >
+                                <small v-else class="verification-hint"
+                                    >格式为 synology_芯片代号_型号。可在 DSM 的
+                                    /etc.defaults/synoinfo.conf 中查看
+                                    unique。</small
+                                >
+                            </label>
+                            <label v-else-if="verificationTarget === 'chip'">
+                                目标芯片或架构
+                                <input
+                                    v-model.trim="
+                                        selectedStep.targetArchitecture
+                                    "
+                                    required
+                                    maxlength="40"
+                                    placeholder="例如 rtd1619b"
+                                />
                             </label>
                             <label
                                 >目标 DSM 版本
@@ -4416,6 +4536,12 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
 .inspector-fields {
     display: grid;
     gap: 12px;
+}
+.verification-hint {
+    margin: 0;
+    color: #526975;
+    font-size: 13px;
+    line-height: 1.5;
 }
 .recipe-workspace {
     display: grid;

@@ -8,8 +8,7 @@ export type InfoIssue = {
 // 与 SpkInspector 一致，单引号内保留原文，双引号内只还原四种转义。
 const lineBreak = /\r\n|[\r\n\v\f\x85\u2028\u2029]/;
 const assignment = /^([A-Za-z][A-Za-z0-9_]*)[ \t]*=[ \t]*(["'])(.*)\2$/;
-const supportedArch =
-    /^(noarch|x86_64|geminilake|armv8|aarch64|rtd1296|rtd1619b)$/i;
+const supportedArch = /^(?!mips)[a-z0-9][a-z0-9_]{0,39}$/i;
 const dependency = /^[A-Za-z0-9_.-]{1,128}(?:(?:<=|>=|[=<>])\d+(?:[.-]\d+)*)?$/;
 const dsmVersion = /^(\d+)\.(\d+)(?:\.\d+)?-(\d+)$/;
 const numericVersion = /^\d+(?:[._-]\d+)+$/;
@@ -144,7 +143,7 @@ export function checkPackageInfo(
     if (
         !value("arch")
             .split(/\s+/)
-            .some((arch) => supportedArch.test(arch))
+            .every((arch) => supportedArch.test(arch))
     ) {
         report(
             "arch",

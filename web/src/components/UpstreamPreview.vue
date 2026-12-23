@@ -287,7 +287,15 @@ const repository = ref("");
 const source = ref("RELEASE");
 const gitRef = ref("");
 const releasePrefix = ref("");
-const credentialId = ref("");
+const credentialChoice = ref("");
+const githubCredentialId = computed(() =>
+    credentialChoice.value.startsWith("api:")
+        ? credentialChoice.value.slice(4)
+        : "",
+);
+const credentialId = computed(() =>
+    githubCredentialId.value ? "" : credentialChoice.value,
+);
 const credentials = ref<GitCredential[]>([]);
 const credentialError = ref("");
 const repositoryOrigin = computed(() => {
@@ -298,18 +306,36 @@ const repositoryOrigin = computed(() => {
         return "";
     }
 });
+const githubRepository = computed(
+    () => repositoryOrigin.value === "https://github.com",
+);
+const defaultApi = computed(() =>
+    credentials.value.find(
+        (c) => c.origin === GITHUB_API_ORIGIN && c.githubApiBound,
+    ),
+);
+const gitCredentials = computed(() =>
+    credentials.value.filter((c) => c.origin !== GITHUB_API_ORIGIN),
+);
+const apiCredentials = computed(() =>
+    credentials.value.filter((c) => c.origin === GITHUB_API_ORIGIN),
+);
 const selectedCredential = computed(() =>
     credentials.value.find(
-        (credential) => credential.id === credentialId.value,
+        (credential) =>
+            credential.id === (githubCredentialId.value || credentialId.value),
     ),
 );
 const invalidCredential = computed(
     () =>
-        !!credentialId.value &&
+        !!credentialChoice.value &&
         (!selectedCredential.value ||
             !selectedCredential.value.enabled ||
-            (!!repositoryOrigin.value &&
-                selectedCredential.value.origin !== repositoryOrigin.value)),
+            (githubCredentialId.value
+                ? !githubRepository.value ||
+                  selectedCredential.value.origin !== GITHUB_API_ORIGIN
+                : !!repositoryOrigin.value &&
+                  selectedCredential.value.origin !== repositoryOrigin.value)),
 );
 const useGitHubRelease = computed(
     () =>
@@ -520,6 +546,8 @@ function preview() {
     if (supportsReleaseOptions.value)
         params.set("releaseAssetSuffix", releaseAssetSuffix.value.trim());
     if (credentialId.value) params.set("credentialId", credentialId.value);
+    if (githubCredentialId.value)
+        params.set("githubCredentialId", githubCredentialId.value);
     return fetchCandidate("/api/admin/upstream/preview?" + params.toString());
 }
 
@@ -707,7 +735,9 @@ async function selectProject(selected?: Project) {
     name.value = selected?.name ?? "";
     repository.value = selected?.repository ?? "";
     source.value = selected?.source ?? "RELEASE";
-    credentialId.value = selected?.credentialId ?? "";
+    credentialChoice.value = selected?.githubCredentialId
+        ? "api:" + selected.githubCredentialId
+        : (selected?.credentialId ?? "");
     gitRef.value =
         selected?.source === "RELEASE" ? "" : (selected?.refName ?? "");
     releasePrefix.value = selected?.releaseTagPrefix ?? "";
@@ -756,6 +786,7 @@ async function saveProject() {
                         source.value === "RELEASE" ? releasePrefix.value : "",
                     fallbackBranch: fallbackBranch.value,
                     credentialId: credentialId.value || null,
+                    githubCredentialId: githubCredentialId.value || null,
                     deploymentPolicy: deploymentPolicy.value,
                     includePrereleases:
                         supportsReleaseOptions.value &&
@@ -781,9 +812,7 @@ async function saveProject() {
 
 async function loadCredentials() {
     try {
-        credentials.value = (await listGitCredentials()).filter(
-            (c) => c.origin !== GITHUB_API_ORIGIN,
-        );
+        credentials.value = await listGitCredentials();
     } catch (failure) {
         credentialError.value =
             failure instanceof Error ? failure.message : "读取 Git 凭证失败";
@@ -1066,10 +1095,41 @@ onMounted(loadCredentials);
             </label>
             <label>
                 Git 凭证
-                <select v-model="credentialId" :disabled="busy">
-                    <option value="">公开仓库（无需凭证）</option>
+                <select v-model="credentialChoice" :disabled="busy">
+                    <option value="">
+                        {{
+                            githubRepository
+                                ? "继承平台设置 · " +
+                                  (defaultApi
+                                      ? defaultApi.name +
+                                        (defaultApi.enabled ? "" : "（已停用）")
+                                      : "匿名查询")
+                                : "公开仓库（无需凭证）"
+                        }}
+                    </option>
+                    <optgroup
+                        v-if="githubRepository || githubCredentialId"
+                        label="GitHub API · 版本和发行附件"
+                    >
+                        <option
+                            v-if="githubCredentialId && !selectedCredential"
+                            :value="credentialChoice"
+                            disabled
+                        >
+                            已选 API 凭证不可用
+                        </option>
+                        <option
+                            v-for="credential in apiCredentials"
+                            :key="credential.id"
+                            :value="'api:' + credential.id"
+                            :disabled="!credential.enabled || !githubRepository"
+                        >
+                            {{ credential.name }} · {{ credential.username
+                            }}{{ credential.enabled ? "" : "（已停用）" }}
+                        </option>
+                    </optgroup>
                     <option
-                        v-for="credential in credentials"
+                        v-for="credential in gitCredentials"
                         :key="credential.id"
                         :value="credential.id"
                         :disabled="
@@ -1089,7 +1149,11 @@ onMounted(loadCredentials);
                         }}
                     </option>
                 </select>
-                <small v-if="credentialId || !useGitHubRelease">
+                <small v-if="githubRepository && !credentialId">
+                    版本预览和流水线通过平台查询 GitHub。API 令牌不会传给 Git
+                    或构建脚本。
+                </small>
+                <small v-else-if="credentialId || !useGitHubRelease">
                     私仓请选择与仓库主机及端口匹配的 HTTPS 凭证，并指定分支或
                     Tag。
                 </small>

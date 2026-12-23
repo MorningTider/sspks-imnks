@@ -462,6 +462,12 @@ CREATE TABLE IF NOT EXISTS upstream_project_credentials (
     credential_id VARCHAR(36) NOT NULL REFERENCES upstream_git_credentials(id)
 );
 
+-- 项目级 GitHub API 绑定与 Git 拉取凭证隔离，已有项目继承平台策略。
+CREATE TABLE IF NOT EXISTS upstream_project_github_api (
+    project_id VARCHAR(36) PRIMARY KEY REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    credential_id VARCHAR(36) NOT NULL REFERENCES upstream_git_credentials(id)
+);
+
 -- 已保存的第三方 DSM 套件源配置。
 CREATE TABLE IF NOT EXISTS spk_external_sources (
     id VARCHAR(36) PRIMARY KEY,
@@ -702,6 +708,15 @@ CREATE TABLE IF NOT EXISTS spk_build_stage_archive_inputs (
 CREATE TABLE IF NOT EXISTS spk_build_task_info (
     task_id TEXT PRIMARY KEY NOT NULL REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
     package_info TEXT NOT NULL
+);
+
+-- 构建重试复用同一份上游附件校验信息。
+CREATE TABLE IF NOT EXISTS spk_build_release_assets (
+    task_id TEXT NOT NULL REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    digest TEXT NOT NULL,
+    PRIMARY KEY (task_id, name)
 );
 
 -- 工作流为构建任务固定本次运行选择的归档。
@@ -1084,6 +1099,9 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('upstream_git_credentials', 'encrypted_secret', '加密保存的 Git 密码或令牌'),
     ('upstream_git_credentials', 'enabled', '是否允许使用此凭证'),
 
+    ('upstream_project_github_api', '', '项目的 GitHub API 凭证覆盖设置'),
+    ('upstream_project_github_api', 'project_id', '使用 API 凭证的上游项目'),
+    ('upstream_project_github_api', 'credential_id', '只用于 GitHub API 的凭证引用'),
     ('upstream_project_credentials', '', '上游项目绑定的 Git 凭证。'),
     ('upstream_project_credentials', 'project_id', '使用凭证的上游项目标识'),
     ('upstream_project_credentials', 'credential_id', '项目绑定的 Git 凭证标识'),
@@ -1248,6 +1266,11 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_build_task_info', '', '任务的组包元数据快照'),
     ('spk_build_task_info', 'task_id', '构建任务标识'),
     ('spk_build_task_info', 'package_info', '从已审批修订合入本次更新说明的 INFO，版本覆盖单独保存'),
+    ('spk_build_release_assets', '', '构建使用的公开发行附件校验信息'),
+    ('spk_build_release_assets', 'task_id', '构建任务标识'),
+    ('spk_build_release_assets', 'name', '上游附件名'),
+    ('spk_build_release_assets', 'size', '文件字节数'),
+    ('spk_build_release_assets', 'digest', '上游 SHA-256'),
     ('spk_build_task_archives', '', '任务入队时固定的归档输入。'),
     ('spk_build_task_archives', 'task_id', '构建任务标识'),
     ('spk_build_task_archives', 'input_name', '经审批的归档端口名'),
@@ -1816,3 +1839,56 @@ INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description)
     ('spk_package_retention', 'last_run_at', '上次已完成清理的开始时间（UTC）'),
     ('spk_package_retention', 'last_deleted', '上次清理成功的安装包数'),
     ('spk_package_retention', 'last_failed', '上次清理失败的安装包数');
+
+-- 显式加入群晖实时目录的第三方源。仅保存规则，不保存远程条目和文件。
+CREATE TABLE IF NOT EXISTS spk_external_feeds (
+    source_id TEXT PRIMARY KEY REFERENCES spk_external_sources(id) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+    priority INTEGER NOT NULL CHECK (priority BETWEEN 1 AND 999),
+    allow_ids TEXT NOT NULL,
+    deny_ids TEXT NOT NULL,
+    fallback INTEGER NOT NULL CHECK (fallback IN (0,1)),
+    revision TEXT NOT NULL
+);
+
+INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_external_feeds', '', '供群晖按请求实时合并的第三方公开目录。'),
+    ('spk_external_feeds', 'source_id', '已保存的第三方套件源'),
+    ('spk_external_feeds', 'enabled', '是否加入实时目录'),
+    ('spk_external_feeds', 'priority', '同一套件的来源优先级，数值小的优先'),
+    ('spk_external_feeds', 'allow_ids', '允许的套件 ID，每行一项，空值表示全部'),
+    ('spk_external_feeds', 'deny_ids', '排除的套件 ID，每行一项，优先于允许列表'),
+    ('spk_external_feeds', 'fallback', '临时不可用时是否回退到最近一次有效目录'),
+    ('spk_external_feeds', 'revision', '隔离规则变更前后的并发请求和备用目录');
+
+CREATE TABLE IF NOT EXISTS spk_build_upgrade_cleanup (
+    revision_id TEXT PRIMARY KEY REFERENCES spk_build_pipeline_revisions(id) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+);
+
+CREATE TABLE IF NOT EXISTS spk_external_feed_adapters (
+    source_id TEXT PRIMARY KEY REFERENCES spk_external_feeds(source_id) ON DELETE CASCADE,
+    adapter_json TEXT
+);
+
+INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_build_upgrade_cleanup', '', '升级后清理本套件生成的备份'),
+    ('spk_build_upgrade_cleanup', 'revision_id', '组包修订标识'),
+    ('spk_build_upgrade_cleanup', 'enabled', '新版本启动检查成功后清理'),
+    ('spk_external_feed_adapters', '', '第三方公开目录请求和字段映射'),
+    ('spk_external_feed_adapters', 'source_id', '实时聚合源标识'),
+    ('spk_external_feed_adapters', 'adapter_json', '公开请求参数和解析规则，空值按标准 DSM 目录读取');
+
+CREATE TABLE IF NOT EXISTS spk_build_upgrade_policies (
+    revision_id TEXT PRIMARY KEY REFERENCES spk_build_pipeline_revisions(id) ON DELETE CASCADE,
+    paths TEXT NOT NULL,
+    health_port INTEGER,
+    health_path TEXT
+);
+
+INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_build_upgrade_policies', '', '套件升级快照和就绪检查规则'),
+    ('spk_build_upgrade_policies', 'revision_id', '组包修订标识'),
+    ('spk_build_upgrade_policies', 'paths', '换行分隔的数据目录相对路径'),
+    ('spk_build_upgrade_policies', 'health_port', '可选的本机 HTTP 端口'),
+    ('spk_build_upgrade_policies', 'health_path', '可选的本机 HTTP 路径');

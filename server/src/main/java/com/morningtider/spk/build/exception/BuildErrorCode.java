@@ -135,7 +135,7 @@ public enum BuildErrorCode implements ServiceCode {
         "构建日志保留期须为 1 至 3650 天"),
     BUILD_DSM_TARGET_INCOMPATIBLE("0040042",
         HttpStatus.BAD_REQUEST,
-        "套件 INFO 必须兼容系统设置中的目标固件和套件架构，请检查 DSM 版本范围、机型和排除架构"),
+        "套件声明与目标不兼容，请检查 DSM 版本上下限、架构和机型限制"),
     BUILD_DSM_LAUNCH_INVALID("0040043",
         HttpStatus.BAD_REQUEST,
         "DSM 打开入口需使用 1 至 65535 的端口、HTTP 或 HTTPS 协议以及套件内页面路径"),
@@ -194,6 +194,9 @@ public enum BuildErrorCode implements ServiceCode {
     BUILD_MIRROR_ADDRESS("0040082",
         HttpStatus.BAD_REQUEST,
         "请使用受信任的公网 HTTPS 域名，不能包含路径、参数或非标准端口。内部镜像请通过部署白名单添加"),
+    BUILD_UPGRADE_POLICY_INVALID("0040083",
+        HttpStatus.BAD_REQUEST,
+        "请填写不重复的套件数据相对路径（如 config 或 data/*.db），并检查本机端口和以 / 开头的检查路径"),
     BUILD_TIMEOUT_CONFIGURATION_INVALID("0040076",
         HttpStatus.INTERNAL_SERVER_ERROR,
         "构建时限 SPK_BUILD_TIMEOUT_SECONDS 须为 60 至 3600 秒");

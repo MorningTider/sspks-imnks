@@ -19,6 +19,7 @@ import com.morningtider.spk.platform.component.PlatformSchedules;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisReportDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamMonitorDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper.ScheduleRow;
 import com.morningtider.spk.upstream.service.UpstreamAnalysisService;
 import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
@@ -62,6 +63,17 @@ public class UpstreamProjectController {
     @GetMapping("/schedule-status")
     public Result<ScheduleStatus> scheduleStatus() {
         return ResultUtils.success(platformSchedule());
+    }
+
+    /**
+     * 校验触发节点的时间表并预览后续三次触发，不修改已保存的计划。
+     *
+     * @param draft 调度表单的时间配置
+     * @return 未来三次触发的 Unix 毫秒时间
+     */
+    @PostMapping("/schedule-preview")
+    public Result<List<Long>> previewSchedule(@RequestBody UpstreamWorkflowCalendarDto draft) {
+        return ResultUtils.success(workflows.previewSchedule(draft));
     }
 
     private ScheduleStatus platformSchedule() {

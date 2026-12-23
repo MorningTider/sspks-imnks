@@ -21,7 +21,6 @@ import com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper;
 import com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper.LatestResult;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkArtifactDoService;
-import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.artifact.support.SpkVersion;
@@ -216,6 +215,13 @@ public class PackageStoreImpl implements PackageStore {
     @Override
     public List<SpkArtifactDto> listForAdmin() {
         return withSources(list(false), null);
+    }
+
+    @Override
+    public Set<String> reservedPackageIds() {
+        Set<String> ids = protectedPackages();
+        ids.addAll(artifactMapper.reservedPackageIds());
+        return ids;
     }
 
     @Override

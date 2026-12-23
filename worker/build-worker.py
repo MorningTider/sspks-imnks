@@ -91,6 +91,28 @@ from sspks_images import (
 )
 
 
+def prepare_application_inputs(task, workspace, environment, package_version):
+    """Expose immutable release metadata and the reserved version, never credentials."""
+    if package_version:
+        if not re.fullmatch(r"[0-9]+(?:[._-][0-9]+)+", package_version) or len(package_version) > 64:
+            raise ValueError("Invalid application package version")
+        environment["SPK_WORKER_PACKAGE_VERSION"] = package_version
+    assets = task.get("releaseAssets")
+    if not assets:
+        return
+    for item in assets:
+        if (set(item) != {"name", "size", "digest"}
+                or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]{0,254}", item["name"])
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", item["digest"])
+                or type(item["size"]) is not int or item["size"] <= 0):
+            raise ValueError("Invalid GitHub release metadata")
+    manifest = workspace / "sspks-release-assets.json"
+    with manifest.open("x", encoding="utf-8") as output:
+        json.dump(assets, output, separators=(",", ":"))
+    manifest.chmod(0o444)
+    environment["SPK_WORKER_RELEASE_ASSETS"] = str(manifest)
+
+
 def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=None, access=None,
           package_icon=None, *, native_package_required=False, script=None, source_archive=None,
           application_only=False, application_archive=None):
@@ -242,6 +264,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         if application_only:
             if not step_pipeline:
                 raise ValueError("Application builds require pipeline steps")
+            prepare_application_inputs(task, workspace, environment, package_version)
             metadata = workspace / "dsm-metadata"
             metadata.mkdir()
         else:
@@ -567,7 +590,7 @@ def run_local(exchange, workspace, lock_fd):
 
     try:
         artifact, result = execute_attempt(
-            workspace, {**spec["task"], "gitFetchSettings": spec.get("gitFetchSettings"), "executionBudget": spec.get("executionBudget")}, spec.get("pipeline"), spec.get("packageVersion"),
+            workspace, {**spec["task"], "releaseAssets": spec.get("releaseAssets"), "gitFetchSettings": spec.get("gitFetchSettings"), "executionBudget": spec.get("executionBudget")}, spec.get("pipeline"), spec.get("packageVersion"),
             lambda: spec.get("access"), lock_fd, spec.get("packageIcon"), report_phase,
             native_package_required=spec.get("nativePackageRequired", False), script=spec.get("script"),
             script_files=spec.get("scriptFiles"),
@@ -602,7 +625,7 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
     route = f"/{task['id']}/finish"
     fields = [f"leaseId={lease}"]
     artifact, result = execute_attempt(
-        workspace, {**task, "gitFetchSettings": claim.get("gitFetchSettings"), "executionBudget": claim.get("executionBudget")}, claim.get("pipeline"), claim.get("packageVersion"),
+        workspace, {**task, "releaseAssets": claim.get("releaseAssets"), "gitFetchSettings": claim.get("gitFetchSettings"), "executionBudget": claim.get("executionBudget")}, claim.get("pipeline"), claim.get("packageVersion"),
         lambda: request(password, f"/{task['id']}/git-access", fields), lock_fd, claim.get("packageIcon"),
         report_phase, native_package_required=claim.get("nativePackageRequired", False), script=claim.get("script"),
         script_files=claim.get("scriptFiles"),

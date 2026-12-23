@@ -182,6 +182,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                   publicBaseUrl,
                   packageOnly);
         if (!applicationOnly) {
+            packageInfo = BuildPackageInfo.withMenu(packageInfo);
             validateDeployment(projectId,
                 template,
                 artifactPath,
@@ -190,6 +191,12 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         }
         validateUpgradeScript(request.preUpgrade());
         validateUpgradeScript(request.postUpgrade());
+        if (request.upgradePolicy() != null) {
+            if (applicationOnly) {
+                throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+            }
+            request.upgradePolicy().validate();
+        }
         BuildPipelineDo revision = new BuildPipelineDo(UUID.randomUUID().toString(),
             projectId,
             template,
@@ -201,12 +208,28 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             null,
             request.preUpgrade(),
             request.postUpgrade(),
+            applicationOnly ? null : request.cleanupAfterUpgrade(),
+            request.upgradePolicy() == null
+                ? null
+                : String.join("\n", request.upgradePolicy().paths()),
+            request.upgradePolicy() == null
+                ? null
+                : request.upgradePolicy().healthPort(),
+            request.upgradePolicy() == null
+                ? null
+                : request.upgradePolicy().healthPath(),
             request.packageStep(),
             schemaVersion,
             applicationOnly ? null : packageIcon(project, payloadIcon, icon),
             applicationOnly ? "" : request.packageInfo());
         if (mapper.insertRevision(revision) != 1) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
+        }
+        if (revision.upgradePaths() != null) {
+            mapper.insertUpgradePolicy(revision);
+        }
+        if (revision.cleanupAfterUpgrade() != null) {
+            mapper.insertUpgradeCleanup(revision);
         }
         for (int position = 0; position < stages.size(); position++) {
             BuildPipelineStageDto stage = stages.get(position);
@@ -544,8 +567,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             !Ds920Compatibility.supportedMinimum(info.getOrDefault("os_min_ver", ""))) {
             throw new BuildException(BuildErrorCode.BUILD_DSM_INFO_REQUIRED);
         }
-        BuildPackageInfo.requireConfiguredTarget(info,
-            policyService.acceptanceFirmware());
+        BuildPackageInfo.requireConfiguredTarget(info);
         BuildPackageInfo.validateDsmPresentation(info);
         if (!serviceScript.startsWith("#!/") ||
             serviceScript.indexOf('\r') >= 0 ||

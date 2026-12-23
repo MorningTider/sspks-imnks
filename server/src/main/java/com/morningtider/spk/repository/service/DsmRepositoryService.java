@@ -1,6 +1,7 @@
 package com.morningtider.spk.repository.service;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.repository.dto.CatalogCreditDto;
 import com.morningtider.spk.repository.vo.DsmRepositoryVo;
 import java.nio.file.Path;
@@ -25,9 +26,13 @@ public interface DsmRepositoryService {
      * @param firmware DSM 版本，由主版本、次版本和构建号组成
      * @param baseUrl 安装包下载地址的前缀
      * @param language DSM 界面语言
+     * @param target 请求设备
      * @return DSM 套件源目录
      */
-    DsmRepositoryVo catalog(String firmware, String baseUrl, String language);
+    DsmRepositoryVo catalog(String firmware,
+        String baseUrl,
+        String language,
+        DsmTarget target);
 
     /**
      * 从已校验的单份产物生成验收目录，沿用正式套件源的兼容和呈现规则。

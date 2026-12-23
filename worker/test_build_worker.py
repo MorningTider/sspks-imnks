@@ -44,6 +44,30 @@ def write_entry(archive, name, content, mode=0o644):
     archive.addfile(entry, io.BytesIO(content))
 
 
+class ApplicationInputsTest(unittest.TestCase):
+    def test_stages_only_the_fixed_manifest_and_package_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Path(folder)
+            asset = {"name": "release.spk", "size": 42, "digest": "sha256:" + "a" * 64}
+            env = {}
+            worker.prepare_application_inputs({"releaseAssets": [asset]}, workspace, env, "3.13.0-10101")
+            self.assertEqual("3.13.0-10101", env["SPK_WORKER_PACKAGE_VERSION"])
+            manifest = Path(env["SPK_WORKER_RELEASE_ASSETS"])
+            self.assertEqual([asset], json.loads(manifest.read_text()))
+            self.assertEqual(0o444, manifest.stat().st_mode & 0o777)
+            self.assertEqual(2, len(env))
+
+    def test_rejects_unexpected_asset_fields_and_malformed_versions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            asset = {"name": "release.spk", "size": 42, "digest": "sha256:" + "a" * 64}
+            for extra in ({"token": "secret"}, {"name": "../bad"}, {"digest": "unknown"}, {"size": -1}):
+                with self.assertRaises(ValueError):
+                    worker.prepare_application_inputs({"releaseAssets": [{**asset, **extra}]}, Path(folder), {}, None)
+            with self.assertRaises(ValueError):
+                worker.prepare_application_inputs({}, Path(folder), {}, "1.0-2\nextra")
+            self.assertEqual([], list(Path(folder).iterdir()))
+
+
 class ContainerRecipeTest(unittest.TestCase):
     def test_cache_is_opt_in_scoped_and_last_good_survives_invalid_export(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1250,6 +1274,51 @@ class ManagedSpkValidationTest(unittest.TestCase):
                     sspks_package.write_payload_icons(payload, path, root)
 
     @unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow is required to render package icons")
+    def test_assembled_spk_contains_menu_and_upgrade_rules(self):
+        profile = {"template": "package", "serviceScript": "#!/bin/sh\nexit 0\n",
+                   "packageInfo": "package = 'Demo'\nversion='7.1-2'\narch=\"armv8\"\n"
+                                  'dsmuidir="sspks-ui"\ndsmappname="com.sspks.Demo"\nadminport="8184"\n',
+                   "upgradePolicy": {"paths": ["data/*.db"], "healthPort": 8184, "healthPath": "/health"}}
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as lock:
+            root = Path(directory)
+            metadata = sspks_package.prepare_package_metadata(root, profile, None)
+            payload = root / "payload"
+            payload.mkdir()
+            (payload / "private").touch(mode=0o600)
+            spk = root / "demo.spk"
+            sspks_package.assemble_spk(payload, profile, metadata, spk, lambda stage: None, os.environ, lock.fileno())
+            with tarfile.open(spk) as archive:
+                self.assertIn(b"data/*.db", archive.extractfile("scripts/sspks-upgrade").read())
+                self.assertIn(b"Demo 7.1-2 1 check", archive.extractfile("scripts/start-stop-status").read())
+                with tarfile.open(fileobj=archive.extractfile("package.tgz"), mode="r:gz") as content:
+                    for dirname in ("sspks-ui", "sspks-ui/images"):
+                        self.assertEqual(content.getmember(dirname).mode, 0o755)
+                    self.assertEqual(content.getmember("private").mode, 0o600)
+                    self.assertEqual(content.getmember("sspks-ui/images/256.png").mode, 0o644)
+                    config = json.load(content.extractfile("sspks-ui/config"))
+                    self.assertEqual(config[".url"]["com.sspks.Demo"]["port"], "8184")
+
+    def test_dsm_menu_generated_and_existing_visibility_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            info = 'package="Reader"\nadminport="8184"\nadminurl="web/index.html"\n'
+            (root / "INFO").write_text(info + 'dsmuidir="sspks-ui"\ndsmappname="com.sspks.Reader"\n')
+            sspks_package.configure_menu(root, root)
+            menu = json.loads((root / "sspks-ui/config").read_text())[".url"]["com.sspks.Reader"]
+            self.assertEqual((menu["port"], menu["url"], menu["allUsers"]), ("8184", "/web/index.html", False))
+            self.assertTrue((root / "sspks-ui/images/72.png").is_file())
+            (root / "INFO").write_text(info + 'dsmuidir="ui"\ndsmappname="Existing"\n')
+            ui = root / "ui"
+            ui.mkdir(mode=0o700)
+            (ui / "config").write_text(json.dumps({".url": {"Existing": {"type": "url", "allUsers": True}}}))
+            sspks_package.configure_menu(root, root)
+            self.assertEqual(ui.stat().st_mode & 0o777, 0o755)
+            self.assertTrue(json.loads((ui / "config").read_text())[".url"]["Existing"]["allUsers"])
+            (ui / "config").unlink()
+            (ui / "config").symlink_to(root / "INFO")
+            with self.assertRaises(ValueError):
+                sspks_package.configure_menu(root, root)
+
     def test_payload_icon_is_rendered_at_both_dsm_sizes(self):
         from PIL import Image
 

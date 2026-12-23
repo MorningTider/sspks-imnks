@@ -5,6 +5,9 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.support.DsmCompatibility;
+import com.morningtider.spk.artifact.support.DsmTarget;
+import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.auth.entity.AdminAccountDo;
 import com.morningtider.spk.auth.mapper.AdminAccountMapper;
 import com.morningtider.spk.build.dto.BuildClaimDto;
@@ -291,6 +294,7 @@ class WorkflowDefinitions {
             null,
             "Asia/Shanghai",
             null,
+            null,
             null);
         // GIT 节点只输出本次检测快照（含已筛选的 Release 附件），不下载、不组包。
         save(project.id(),
@@ -383,7 +387,7 @@ class WorkflowDefinitions {
                     null,
                     kind == Kind.APPROVAL ? approval : null,
                     kind == Kind.VERIFY_SPK
-                        ? new Checks(packageId, null)
+                        ? new Checks(packageId, null, null)
                         : null,
                     null,
                     null,
@@ -425,6 +429,7 @@ class WorkflowDefinitions {
                       null,
                       null,
                       "Asia/Shanghai",
+                      null,
                       null,
                       null)
                 : null;
@@ -889,7 +894,8 @@ class WorkflowDefinitions {
             rule.monthDay(),
             rule.zone(),
             rule.cron(),
-            saved.getNextCheckAt());
+            saved.getNextCheckAt(),
+            rule.intervalMinutes());
     }
 
     private void validate(UpstreamProjectDto project,
@@ -984,9 +990,12 @@ class WorkflowDefinitions {
                             : detectionId != null &&
                               node.ancestors().contains(detectionId)));
                 case VERIFY_SPK -> (value.isEmpty() ||
-                    value.matches("7[.][0-9]{1,3}-[0-9]{1,10}")) &&
-                    (step.targetArchitecture() == null ||
-                        List.of("geminilake", "x86_64", "armv8").contains(step.targetArchitecture()));
+                    DsmCompatibility.supportedMinimum(value)) &&
+                    DsmTarget.workflow(step.targetArchitecture(),
+                        step.settings() == null ||
+                            step.settings().checks() == null
+                            ? null
+                            : step.settings().checks().targetModel()) != null;
                 case SCRIPT -> step.script() != null && value.isEmpty();
                 case GATE -> value.length() <= 500;
                 case APPROVAL -> value.isEmpty() || "WORKFLOW".equals(value);
@@ -1067,7 +1076,7 @@ class WorkflowDefinitions {
     }
 
     boolean validArchitecture(String architecture) {
-        return List.of("geminilake", "x86_64", "armv8").contains(architecture);
+        return SpkArchitecture.validTarget(architecture);
     }
 
     private Set<String> variantArchitectures(Step step) {

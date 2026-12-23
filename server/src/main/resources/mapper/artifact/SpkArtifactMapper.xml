@@ -55,6 +55,10 @@
             <if test="manual">AND manual_upload = 1</if>
         </where>
     </sql>
+    <select id="reservedPackageIds" resultType="string">
+        SELECT package_id FROM spk_artifacts
+        UNION SELECT package_id FROM spk_automatic_publication_holds
+    </select>
     <select id="packageIds" resultType="string">
         SELECT DISTINCT package_id FROM spk_artifacts
         WHERE state IN ('DRAFT', 'APPROVED', 'PUBLISHED', 'WITHDRAWN')

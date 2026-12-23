@@ -5,7 +5,6 @@ import com.morningtider.spk.source.entity.ExternalSourceConfigDo;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
-import org.apache.ibatis.annotations.Param;
 
 /**
  * 读写管理员保存的套件源配置。
@@ -20,7 +19,36 @@ public interface ExternalSourceConfigMapper
         String firmware,
         String status,
         int intervalMinutes,
-        Long nextAt) {}
+        Long nextAt,
+        Integer feedPriority) {}
+
+    /** 联合读取来源和实时聚合规则，修订号随每次保存变化。 */
+    record Feed(String id,
+        String name,
+        String url,
+        String firmware,
+        boolean enabled,
+        int priority,
+        String allowIds,
+        String denyIds,
+        boolean fallback,
+        String revision,
+        String adapterJson) {}
+
+    /** 保存与本次聚合修订对应的解析设置。 */
+    void saveAdapter(Feed feed);
+
+    /** 查询单个源及已保存的规则，未配置时默认关闭。 */
+    Feed feed(@Param("id") String id);
+
+    /** 仅选择与当前群晖请求匹配的已启用来源。 */
+    List<Feed> feeds(@Param("firmware") String firmware);
+
+    /** 保存当前来源的公开目录规则。 */
+    void saveFeed(Feed feed);
+
+    /** 地址、凭证或固件改变时撤销原来的供源授权。 */
+    void removeFeed(@Param("id") String id);
 
     long countPage(@Param("keyword") String keyword,
         @Param("status") String status);

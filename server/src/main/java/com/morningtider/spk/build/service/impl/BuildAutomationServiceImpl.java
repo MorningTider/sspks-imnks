@@ -15,7 +15,6 @@ import com.morningtider.spk.build.service.BuildAutomationService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.platform.service.PlatformEventService;
-import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
@@ -32,9 +31,6 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Service
 public class BuildAutomationServiceImpl implements BuildAutomationService {
-
-    @Resource
-    private PlatformSettingsService targetPolicy;
 
     @Resource
     private BuildAutomationMapper automation;
@@ -113,8 +109,11 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             throw new BuildException(BuildErrorCode.BUILD_AUTOMATION_INVALID);
         }
         Map<String, String> info = BuildPackageInfo.inspect(pipeline.packageInfo());
-        BuildPackageInfo.requireAcceptanceTarget(info,
-            targetPolicy.acceptanceFirmware());
+        BuildPackageInfo.requireConfiguredTarget(info);
+        if (input.publishFirmware() != null) {
+            BuildPackageInfo.requireAcceptanceTarget(info,
+                input.publishFirmware());
+        }
         if ("compose".equals(pipeline.template()) &&
             !"CONTAINER_ALLOWED".equals(projects.deploymentPolicy(project))) {
             throw new BuildException(BuildErrorCode.BUILD_COMPOSE_CONFIGURATION_REQUIRED);

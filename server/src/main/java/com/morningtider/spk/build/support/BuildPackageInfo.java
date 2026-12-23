@@ -1,8 +1,8 @@
 package com.morningtider.spk.build.support;
 
 import com.morningtider.spk.artifact.support.Ds920Compatibility;
+import com.morningtider.spk.artifact.support.DsmCompatibility;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
-import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.dto.BuildChangelogDto;
 import com.morningtider.spk.build.exception.BuildErrorCode;
@@ -116,6 +116,25 @@ public final class BuildPackageInfo {
         }
     }
 
+    /**
+     * 为声明 Web 管理端口且未自行注册入口的新修订生成 DSM 主菜单标识。
+     *
+     * @param content 带署名的套件声明
+     * @return 审批和回传校验共用的 INFO
+     */
+    public static String withMenu(String content) {
+        Map<String, String> info = inspect(content);
+        if (info.getOrDefault("adminport", "").isBlank() ||
+            info.containsKey("dsmuidir") ||
+            info.containsKey("dsmappname")) {
+            return content;
+        }
+        return (content.stripTrailing() +
+            "\ndsmuidir=\"sspks-ui\"\ndsmappname=\"com.sspks." +
+            info.get("package") +
+            "\"\n");
+    }
+
     private static boolean isLaunchPath(String path) {
         if (path.startsWith("/") || path.contains("://")) {
             return false;
@@ -170,15 +189,8 @@ public final class BuildPackageInfo {
      *
      * @param info 审批时固定的套件声明
      */
-    public static void requireConfiguredTarget(Map<String, String> info,
-        String firmware) {
-        String arch = info.get("arch");
-        if (SpkArchitecture.accepts(arch, Ds920Compatibility.ARCHITECTURE)) {
-            requireAcceptanceTarget(info, firmware);
-            return;
-        }
-        String arm = SpkArchitecture.armTarget(arch);
-        if (arm == null || !Ds920Compatibility.matches(info, firmware, arm)) {
+    public static void requireConfiguredTarget(Map<String, String> info) {
+        if (!DsmCompatibility.validDeclaration(info)) {
             throw new BuildException(BuildErrorCode.BUILD_DSM_TARGET_INCOMPATIBLE);
         }
     }

@@ -53,6 +53,17 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
     }
 
     @Override
+    public byte[] fetchPublicDirectory(String sourceUrl,
+        ExternalCatalogTargetDto device,
+        String language) {
+        URI target = UriComponentsBuilder.fromUri(catalogUri(sourceUrl, device))
+            .replaceQueryParam("language", language)
+            .build(true)
+            .toUri();
+        return externalCatalogClient.fetch(target);
+    }
+
+    @Override
     public void validateSource(String sourceUrl, String firmware) {
         externalCatalogClient.validateCatalogUri(catalogUri(sourceUrl, firmware));
     }
@@ -209,12 +220,14 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
         String displayName = text(entry, "dname", 255);
         String md5 = text(entry, "md5", 32);
         JsonNode sizeNode = entry.path("size");
-        Long size =
-            sizeNode.isIntegralNumber() &&
+        Long size = null;
+        if (sizeNode.isIntegralNumber() &&
             sizeNode.canConvertToLong() &&
-            sizeNode.longValue() >= 0
-                ? sizeNode.longValue()
-                : null;
+            sizeNode.longValue() >= 0) {
+            size = sizeNode.longValue();
+        } else if (sizeNode.isTextual() && sizeNode.textValue().matches("[0-9]{1,19}")) {
+            size = Long.valueOf(sizeNode.textValue());
+        }
         if (packageId == null ||
             version == null ||
             link == null ||

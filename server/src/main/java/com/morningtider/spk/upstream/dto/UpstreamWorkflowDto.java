@@ -482,7 +482,7 @@ public record UpstreamWorkflowDto(boolean scheduled,
     public record Notification(String target, String recipient, String text) {}
 
     /** 安装包校验节点的可选内容约束。 */
-    public record Checks(String packageId, String sha256) {}
+    public record Checks(String packageId, String sha256, String targetModel) {}
 
     /** 一个具名环境依赖，输入字段由类型固定。 */
     public record Dependency(String name, DependencyKind kind) {}
