@@ -138,13 +138,21 @@ def execution_budget(task):
     return values
 
 
-def stop_build_process(process):
+def signal_build_group(process, sig):
+    """If group signalling is denied, stop the child we still own."""
     with suppress(ProcessLookupError):
-        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            os.killpg(process.pid, sig)
+        except PermissionError:
+            if process.poll() is None:
+                process.send_signal(sig)
+
+
+def stop_build_process(process):
+    signal_build_group(process, signal.SIGTERM)
     with suppress(subprocess.TimeoutExpired):
         process.wait(timeout=3)
-    with suppress(ProcessLookupError):
-        os.killpg(process.pid, signal.SIGKILL)
+    signal_build_group(process, signal.SIGKILL)
 
 
 def wait_for_build_process(process, timeout=None):

@@ -1037,6 +1037,29 @@ class IsolatedExecutionTests(unittest.TestCase):
 
 
 class BuildCancellationTest(unittest.TestCase):
+    def test_group_signal_denied_preserves_source_timeout(self):
+        with tempfile.TemporaryDirectory() as directory, open(os.devnull, "rb") as lock:
+            log = Path(directory) / "fetch-source.log"
+            completed = Path(directory) / "completed"
+            command = [sys.executable, "-c",
+                       "import pathlib, sys, time; time.sleep(1); pathlib.Path(sys.argv[1]).touch()",
+                       str(completed)]
+            with patch.object(os, "killpg", side_effect=PermissionError):
+                with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                    sspks_sources.fetch_public_git(command, os.environ, lock.fileno(), log,
+                                                   timeout=0.1, private=True)
+            self.assertEqual(sspks_sources.source_failure(caught.exception), "source-transient")
+            self.assertFalse(completed.exists())
+            self.assertIn("timed out", log.read_text())
+            self.assertNotIn(str(completed), log.read_text())
+
+    def test_group_signal_denied_after_exit_does_not_hide_cancellation(self):
+        process = Mock(pid=42)
+        process.poll.return_value = -15
+        with patch.object(os, "killpg", side_effect=[None, PermissionError()]):
+            sspks_core.stop_build_process(process)
+        process.send_signal.assert_not_called()
+
     def test_cancel_interrupts_a_silent_process(self):
         event = threading.Event()
         token = sspks_core.BUILD_CANCELLED.set(event)

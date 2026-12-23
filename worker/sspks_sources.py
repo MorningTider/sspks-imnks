@@ -86,6 +86,9 @@ def fetch_public_git(command, environment, lock_fd, log_path, timeout=GIT_FETCH_
             else:
                 run_build_command(command, environment, lock_fd, log_path, timeout=remaining)
             return
+        except subprocess.TimeoutExpired:
+            dependency_log(log_path, f"Git HTTPS {attempt + 1}/{max_attempts}: timed out (budget {timeout}s).")
+            raise
         except subprocess.CalledProcessError as error:
             reason = source_failure(error)
             if private:
