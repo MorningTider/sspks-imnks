@@ -5,6 +5,7 @@ import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.service.SpkSourceService;
 import com.morningtider.spk.artifact.support.DsmCompatibility;
 import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.artifact.support.SpkVersion;
@@ -47,6 +48,9 @@ import org.springframework.web.util.HtmlUtils;
 public class DsmRepositoryServiceImpl implements DsmRepositoryService {
 
     @Resource
+    private SpkSourceService sourcePolicy;
+
+    @Resource
     private PackageStore packages;
 
     @Resource
@@ -67,13 +71,17 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     @Resource
     private TransactionTemplate transactionTemplate;
 
-    /**
-     * 每个套件仅返回与目标兼容的最高版本。
-     */
     @Override
-    public DsmRepositoryVo catalog(String firmware,
-        String baseUrl,
-        String language,
+    public List<SpkArtifactDto> compatiblePublished(String firmware,
+        DsmTarget target) {
+        return latestByTarget(firmware, target)
+            .values()
+            .stream()
+            .map(Candidate::artifact)
+            .toList();
+    }
+
+    private Map<String, Candidate> latestByTarget(String firmware,
         DsmTarget target) {
         Map<String, Candidate> latest = new LinkedHashMap<>();
         for (Candidate candidate : publishedCandidates(readCandidates(packages.list(true), firmware, target))) {
@@ -82,6 +90,18 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
                 (left, right) -> latestVersion(left, right, target));
         }
 
+        return latest;
+    }
+
+    /**
+     * 每个套件仅返回与目标兼容的最高版本。
+     */
+    @Override
+    public DsmRepositoryVo catalog(String firmware,
+        String baseUrl,
+        String language,
+        DsmTarget target) {
+        Map<String, Candidate> latest = latestByTarget(firmware, target);
         Map<String, List<String>> categories = categoriesByPackage(latest.keySet());
         List<DsmRepositoryVo.Entry> result = new ArrayList<>();
         for (Candidate candidate : latest.values()) {
@@ -296,6 +316,12 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         return transactionTemplate.execute(transaction -> {
             if (!published.equals(packages.publishedVersions(packageId))) {
                 throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
+            }
+            for (Candidate candidate : remaining) {
+                if (SpkVersion.compare(candidate.artifact().getVersion(),
+                        offeredVersion) == 0) {
+                    sourcePolicy.requireAllowed(candidate.artifact(), null);
+                }
             }
             packages.publish(verification, actor);
             for (Candidate candidate : candidates) {

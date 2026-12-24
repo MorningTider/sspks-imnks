@@ -32,6 +32,32 @@ public class FileDownloadResponse {
         String filename,
         String sha256,
         HttpServletRequest request) throws IOException {
+        String ifRange =
+            request.getHeader(HttpHeaders.RANGE) == null
+                ? null
+                : request.getHeader(HttpHeaders.IF_RANGE);
+        return build(file, filename, sha256, ifRange);
+    }
+
+    /**
+     * 获取完整下载响应，供离线恢复演练验证目录对应的文件流。
+     *
+     * @param file 下载文件的路径
+     * @param filename 附件文件名
+     * @param sha256 文件摘要
+     * @return 无范围请求时返回的完整附件
+     * @throws IOException 无法读取文件时抛出
+     */
+    public ResponseEntity<Resource> create(Path file,
+        String filename,
+        String sha256) throws IOException {
+        return build(file, filename, sha256, null);
+    }
+
+    private ResponseEntity<Resource> build(Path file,
+        String filename,
+        String sha256,
+        String ifRange) throws IOException {
         String etag = "\"" + sha256 + "\"";
         FileSystemResource resource = new FileSystemResource(file);
         ResponseEntity.BodyBuilder response = ResponseEntity.ok()
@@ -43,10 +69,7 @@ public class FileDownloadResponse {
             .header(HttpHeaders.ACCEPT_RANGES, "bytes")
             .contentType(MediaType.APPLICATION_OCTET_STREAM)
             .eTag(etag);
-        String ifRange = request.getHeader(HttpHeaders.IF_RANGE);
-        if (request.getHeader(HttpHeaders.RANGE) != null &&
-            ifRange != null &&
-            !etag.equals(ifRange.strip())) {
+        if (ifRange != null && !etag.equals(ifRange.strip())) {
             // 使用完整文件流，避免 MVC 再按本次 Range 请求截取文件。
             return response
                 .contentLength(resource.contentLength())

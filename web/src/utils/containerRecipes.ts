@@ -289,7 +289,7 @@ export function containerCandidates(
                 : "";
             const ready = !!target || first.image.toLowerCase() === "scratch";
             const build =
-                "docker buildx build --platform linux/amd64 --file " +
+                'docker buildx build --platform "$SPK_WORKER_TARGET_PLATFORM" --file ' +
                 name +
                 target;
             result.push({

@@ -24,7 +24,8 @@ public record BuildTaskVo(String id,
     String spkRevision,
     Long heartbeatAt,
     String actualImageId,
-    String actualImagePlatform) {
+    String actualImagePlatform,
+    String targetPlatform) {
     /**
      * 转换构建任务快照。
      *
@@ -51,6 +52,7 @@ public record BuildTaskVo(String id,
             task.spkRevision(),
             task.heartbeatAt(),
             task.actualImageId(),
-            task.actualImagePlatform());
+            task.actualImagePlatform(),
+            task.targetPlatform());
     }
 }

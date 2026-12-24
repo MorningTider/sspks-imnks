@@ -22,6 +22,61 @@ function strings(items: unknown) {
         invalid();
 }
 
+function validateLifecycle(value: unknown, hasSnapshot: boolean) {
+    const flags = [
+        "protectUninstall",
+        "verifyStart",
+        "verifyStop",
+        "allowRestore",
+    ];
+    fields(value, [
+        ...flags,
+        "persistentPaths",
+        "minimumFreeMiB",
+        "minimumVersion",
+    ]);
+    if (
+        flags.some(
+            (key) => value[key] != null && typeof value[key] !== "boolean",
+        )
+    )
+        invalid();
+    const directories = value.persistentPaths ?? [];
+    const space = value.minimumFreeMiB;
+    const version = value.minimumVersion;
+    if (
+        !Array.isArray(directories) ||
+        directories.length > 32 ||
+        new Set(directories).size !== directories.length ||
+        directories.some(
+            (path) =>
+                typeof path !== "string" ||
+                path.length > 240 ||
+                !path
+                    .split("/")
+                    .every((part: string) =>
+                        /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(part),
+                    ),
+        ) ||
+        (space != null &&
+            (typeof space !== "number" ||
+                !Number.isInteger(space) ||
+                space < 1 ||
+                space > 2147483647)) ||
+        (version != null &&
+            (typeof version !== "string" ||
+                version.length > 240 ||
+                !/^[0-9]+(?:[._-][0-9]+)+$/.test(version))) ||
+        (value.protectUninstall && !directories.length) ||
+        (value.allowRestore && !hasSnapshot) ||
+        (!directories.length &&
+            !version &&
+            !space &&
+            !flags.some((key) => value[key]))
+    )
+        invalid();
+}
+
 /** 导入只更新当前修订的草稿，路径和权限约束在服务端保存时再次校验。 */
 export function parseUpgradePolicy(source: string): UpgradePolicy {
     const value: unknown = JSON.parse(source);
@@ -47,7 +102,13 @@ export function parseUpgradePolicy(source: string): UpgradePolicy {
             "usePackagePort",
             "attempts",
             "scriptBackup",
+            "lifecycle",
         ]);
+        if (rules.lifecycle != null)
+            validateLifecycle(
+                rules.lifecycle,
+                Array.isArray(value.paths) && value.paths.length > 0,
+            );
         if (
             text.some(
                 (key) => rules[key] != null && typeof rules[key] !== "string",
@@ -97,4 +158,90 @@ export function parseUpgradePolicy(source: string): UpgradePolicy {
         }
     }
     return value as unknown as UpgradePolicy;
+}
+
+/** 只预览平台添加的脚本动作和资源访问，保留上游脚本原有权限。 */
+export function lifecyclePreview(policy: UpgradePolicy, cleanup: boolean) {
+    const rules = policy.rules ?? {};
+    const config = rules.lifecycle ?? {};
+    const hooks: { name: string; action: string }[] = [];
+    const access = ["执行 Python 3 和原服务脚本"];
+    const checks: string[] = [];
+    if (rules.checkPorts?.length) {
+        checks.push("TCP 端口 " + rules.checkPorts.join("、"));
+        access.push("读取 /proc/net/tcp 和 tcp6");
+    }
+    if (rules.conflictPackages?.length) {
+        checks.push("冲突套件 " + rules.conflictPackages.join("、"));
+        access.push("查询 /var/packages 下的套件目录");
+        if (rules.migrationMarker)
+            access.push("检查迁移标记 " + rules.migrationMarker);
+    }
+    if (config.minimumFreeMiB) {
+        checks.push("可用空间 ≥ " + config.minimumFreeMiB + " MiB");
+        access.push("读取目标卷空间");
+    }
+    if (checks.length)
+        hooks.push({
+            name: "preinst",
+            action: "检查" + checks.join("、") + "，通过后执行原脚本",
+        });
+    if (config.minimumVersion) checks.push("旧版 ≥ " + config.minimumVersion);
+    if (config.persistentPaths?.length) {
+        hooks.push({
+            name: "postinst",
+            action: "首次安装完成后创建缺失的持久化目录",
+        });
+        checks.push("目录 " + config.persistentPaths.join("、"));
+        access.push("读写套件数据目录中的持久化路径");
+    }
+    const before = [];
+    if (checks.length) before.push("检查" + checks.join("、"));
+    if (policy.paths.length) {
+        before.push("备份 " + policy.paths.join("、"));
+        if (rules.optionalPaths?.length)
+            before.push("可选 " + rules.optionalPaths.join("、"));
+        access.push("读取备份范围，写入 .sspks-snapshots");
+    }
+    before.push("执行原脚本");
+    if (rules.scriptBackup && cleanup) {
+        before.push("登记原脚本新建或改写的副本");
+        access.push("读取和清理指定的原脚本副本");
+    }
+    hooks.push({ name: "preupgrade", action: before.join("，") });
+    const after = ["执行原脚本"];
+    if (config.persistentPaths?.length) after.push("复核持久化目录");
+    if (cleanup) after.push("写入待检查标记");
+    access.push("更新套件目录中的待检查标记");
+    hooks.push({ name: "postupgrade", action: after.join("，") });
+    const service = ["保留原启停操作"];
+    if (cleanup || config.verifyStart) {
+        service.push(
+            (config.verifyStart ? "每次启动后" : "升级后首次成功启动时") +
+                "检查进程状态",
+        );
+        if (policy.healthPort) {
+            service.push("检查 HTTP " + policy.healthPath);
+            access.push(
+                "访问本机 HTTP 端口 " +
+                    policy.healthPort +
+                    (rules.usePackagePort ? "（优先使用 DSM 分配端口）" : ""),
+            );
+        }
+        if (cleanup && (policy.paths.length || rules.scriptBackup))
+            service.push("通过后清理匹配的升级副本");
+    }
+    if (config.verifyStop) service.push("停止后核对 status 退出码为 3");
+    hooks.push({ name: "start-stop-status", action: service.join("，") });
+    if (config.protectUninstall)
+        hooks.push({
+            name: "preuninst",
+            action: "持久化目录非空时阻止卸载，升级换包时跳过此检查",
+        });
+    if (config.allowRestore)
+        hooks.push({
+            name: "sspks-restore",
+            action: "手动核验快照并恢复到独立目录，保留当前数据",
+        });
+    return { hooks, access };
 }

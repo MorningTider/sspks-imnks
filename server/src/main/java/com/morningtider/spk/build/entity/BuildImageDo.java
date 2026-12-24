@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.entity;
 
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
@@ -11,6 +12,10 @@ import lombok.Data;
 public class BuildImageDo {
 
     private String id;
+
+    @TableField(exist = false)
+    private String targetPlatform;
+
     private String image;
     private String state;
     private String actualImageId;

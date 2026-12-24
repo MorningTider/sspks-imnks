@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""SSPKS SQLite 在线备份、只读预览和离线恢复演练。"""
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+FORMAT = 1
+NAME = re.compile(r"sspks-[0-9]{8}T[0-9]{12}Z-[0-9a-f]{12}")
+SHA = re.compile(r"[0-9a-f]{64}")
+ARTIFACT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,127}")
+SAFE_CONFIG = {
+    "SPK_PUBLIC_BASE_URL", "SPK_PUBLISHER_NAME", "SPK_UPSTREAM_CHECK_CRON", "SPK_DEFAULT_WORKFLOW_ONLY",
+    "SPK_UPSTREAM_CHECK_ZONE", "SPK_ARCHIVE_RECOVERY_DAYS", "SPK_PRIVATE_PACKAGE_IDS",
+    "SPK_BUILD_TIMEOUT_SECONDS", "SPK_BUILD_LOG_RETENTION_DAYS", "SPK_DB_POOL_SIZE",
+    "SPK_EXTERNAL_SOURCE_SYNC_CRON", "SPK_MAX_UPLOAD_FILE_SIZE", "SPK_MAX_UPLOAD_REQUEST_SIZE",
+}
+# 表、密文字段、绑定到加密域的上下文列。只传给受信的平台离线校验器。
+SECRETS = {
+    "AI": ("spk_ai_providers", "encrypted_key", "NULL"),
+    "MCP": ("spk_ai_mcp_servers", "encrypted_token", "NULL"),
+    "GIT": ("upstream_git_credentials", "encrypted_secret", "NULL"),
+    "SOURCE": ("spk_external_source_tokens", "ciphertext", "NULL"),
+    "WEBHOOK": ("spk_webhook_channels", "encrypted_token", "NULL"),
+    "NOTIFICATION": ("upstream_workflow_notification_connections", "encrypted_secret", "NULL"),
+    "MIRROR": ("platform_dependency_mirrors", "ciphertext", "origin"),
+    "DEVICE": ("spk_devices", "ciphertext", "id"),
+}
+
+
+class InvalidBackup(Exception):
+    """可以写入运维日志的固定错误。"""
+
+
+def require(condition, message):
+    if not condition:
+        raise InvalidBackup(message)
+
+
+def normal_file(path):
+    require(stat.S_ISREG(path.lstat().st_mode), "文件缺失、类型异常或含符号链接")
+    return path
+
+
+def directory(path):
+    require(not path.is_symlink() and path.is_dir(), "目录缺失或为符号链接")
+    return path.resolve(strict=True)
+
+
+def separate(first, second):
+    first, second = first.resolve(), second.resolve()
+    require(not first.is_relative_to(second) and not second.is_relative_to(first),
+            "源目录、备份目录和演练目录必须相互隔离")
+
+
+def sha(path):
+    digest = hashlib.sha256()
+    with normal_file(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def write_json(path, value):
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(value, stream, ensure_ascii=False, sort_keys=True, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def read_json(path):
+    require(normal_file(path).stat().st_size <= 32 * 1024 * 1024, "清单过大")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def database(path, live=False):
+    uri = normal_file(path).resolve().as_uri() + "?mode=ro"
+    # 在线源要读取 WAL。已经完成的副本禁止查找或创建旁路日志。
+    return contextlib.closing(sqlite3.connect(uri if live else uri + "&immutable=1",
+                                             uri=True, timeout=15))
+
+
+def db_snapshot(source, output):
+    deadline = time.monotonic() + 600
+
+    def track_progress(_status, _remaining, _total):
+        require(time.monotonic() < deadline, "SQLite 副本超时，请稍后重试")
+
+    with database(source, live=True) as db, contextlib.closing(sqlite3.connect(output)) as copy:
+        db.backup(copy, pages=512, sleep=0.2, progress=track_progress)
+        require(copy.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",), "SQLite 副本仍依赖 WAL")
+    # macOS SQLite 在关闭独立副本后可能保留共享内存索引。只清除新建临时目录中的索引。
+    output.with_name(output.name + "-shm").unlink(missing_ok=True)
+
+
+def expected(db):
+    require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "SQLite 完整性检查失败")
+    require(db.execute("PRAGMA foreign_key_check").fetchone() is None, "存在断开的数据引用")
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    required = {"spk_artifacts", "upstream_projects", "upstream_workflows",
+                "spk_build_pipeline_revisions", "platform_policy_revisions",
+                "spk_admin_accounts", "spk_account_roles", "spk_build_stage_dependencies"}
+    require(required.issubset(tables), "数据库不属于受支持的 SSPKS 版本")
+    for revision, steps in db.execute("SELECT revision,steps_json FROM upstream_workflows"):
+        require(revision and isinstance(json.loads(steps), list), "流水线修订数据损坏")
+    for revision, schema in db.execute("SELECT id,schema_version FROM spk_build_pipeline_revisions"):
+        require(revision and schema > 0, "组包修订数据损坏")
+    for settings, in db.execute("SELECT settings FROM platform_policy_revisions"):
+        json.loads(settings)
+    entries = {}
+    for key, size, digest, state in db.execute("SELECT id,size_bytes,sha256,state FROM spk_artifacts"):
+        if state == "PURGED":
+            continue
+        require(state != "DELETING", "有制品正在删除，请稍后备份")
+        require(ARTIFACT.fullmatch(key) and SHA.fullmatch(digest) and size > 0, "制品目录数据异常")
+        entries[f"artifacts/{key}.spk"] = {"bytes": size, "sha256": digest}
+    for digest, in db.execute("SELECT DISTINCT sha256 FROM spk_build_stage_dependencies"):
+        require(SHA.fullmatch(digest), "依赖归档摘要异常")
+        entries[f"dependencies/{digest}.tar.gz"] = {"sha256": digest}
+    counts = {table: db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+              for table in ("upstream_projects", "upstream_workflows", "spk_build_pipeline_revisions",
+                            "platform_policy_revisions")}
+    counts["artifacts"] = sum(name.endswith(".spk") for name in entries)
+    counts["published"] = db.execute("SELECT COUNT(*) FROM spk_artifacts WHERE state='PUBLISHED'").fetchone()[0]
+    counts["dependencies"] = len(entries) - counts["artifacts"]
+    return entries, counts, tables
+
+
+def validate_secrets(db, tables, jar, user, storage):
+    secrets = []
+    for group, (table, column, context) in SECRETS.items():
+        if table in tables:
+            for cipher, binding in db.execute(f"SELECT {column},{context} FROM {table} WHERE {column} IS NOT NULL"):
+                secrets.append({"group": group, "ciphertext": cipher, "context": binding})
+    admin = None
+    if user:
+        row = db.execute("""SELECT a.password_hash FROM spk_admin_accounts a
+                            LEFT JOIN spk_account_roles r ON a.username=r.username
+                            WHERE a.username=? AND COALESCE(r.account_role,'ADMIN')='ADMIN'""", (user,)).fetchone()
+        require(row and row[0] and os.environ.get("SSPKS_DRILL_PASSWORD"), "缺少演练管理员账号或密码")
+        admin = row[0]
+    if secrets or admin:
+        env = {key: value for key, value in os.environ.items()
+               if (key.startswith("SPK_") and key.endswith("_MASTER_KEY"))
+               or key in {"PATH", "JAVA_HOME", "SSPKS_DRILL_PASSWORD"}}
+        # 仅执行操作者提供的已安装服务端 JAR，绝不执行备份目录中的程序。
+        command = ["java", "-Dloader.main=com.morningtider.spk.backup.OfflineCredentialVerifier",
+                   "-cp", str(jar.resolve()), "org.springframework.boot.loader.launch.PropertiesLauncher"]
+        downloads = None
+        if storage:
+            downloads = [{"id": key, "sha256": digest, "size": size} for key, digest, size in
+                         db.execute("SELECT id,sha256,size_bytes FROM spk_artifacts WHERE state='PUBLISHED'")]
+        body = json.dumps({"admin": user, "adminHash": admin, "secrets": secrets,
+                           "storage": str(storage) if storage else None, "downloads": downloads}).encode()
+        with tempfile.TemporaryDirectory() as empty:
+            result = subprocess.run(command, input=body, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    env=env, cwd=empty, timeout=21600 if storage else 180, check=False)
+        require(result.returncode == 0 and result.stdout.strip() == b"SSPKS_OK",
+                "离线校验失败，请检查 Java、平台版本、管理员凭证和各模块主密钥")
+    return len(secrets)
+
+
+def entries_on_disk(root):
+    files = set()
+    for item in root.iterdir():
+        if item.name in {"artifacts", "dependencies"}:
+            for child in directory(item).iterdir():
+                normal_file(child)
+                files.add(item.name + "/" + child.name)
+        else:
+            normal_file(item)
+            files.add(item.name)
+    return files
+
+
+def metadata(path):
+    return {"bytes": normal_file(path).stat().st_size, "sha256": sha(path)}
+
+
+def inspect(root, jar, digest=None, user=None, full=True, check_downloads=False):
+    manifest = read_json(root / "manifest.json")
+    require(isinstance(manifest, dict) and isinstance(manifest.get("files"), dict), "备份清单格式错误")
+    actual = sha(root / "manifest.json")
+    require(manifest.get("format") == FORMAT and NAME.fullmatch(manifest.get("name", "")),
+            "不支持的备份格式")
+    require(normal_file(root / "manifest.sha256").stat().st_size == 65
+            and actual == (root / "manifest.sha256").read_text().strip()
+            and (not digest or actual == digest), "备份清单摘要不匹配")
+    if jar:
+        separate(root, jar)
+        require(manifest["platformSha256"] == sha(jar), "平台 JAR 版本不匹配，请使用原发行包演练")
+    files = manifest["files"]
+    fixed = {"platform.db", "settings.json"}
+    require(entries_on_disk(root) == set(files) | {"manifest.json", "manifest.sha256"},
+            "备份文件不完整或有额外文件")
+    for name in fixed:
+        require(metadata(root / name) == files[name], "数据库或配置摘要错误")
+    config = read_json(root / "settings.json")
+    require(isinstance(config, dict) and set(config).issubset(SAFE_CONFIG), "配置不在允许范围内")
+    with database(root / "platform.db") as db:
+        data, counts, tables = expected(db)
+        require(set(files) == fixed | set(data) and counts == manifest["counts"], "目录与清单不一致")
+        for name, info in data.items():
+            path = root / name
+            require(files[name]["sha256"] == info["sha256"]
+                    and files[name]["bytes"] == info.get("bytes", path.stat().st_size)
+                    and files[name]["bytes"] == path.stat().st_size, "制品摘要或大小与数据库不符")
+            if full:
+                require(sha(path) == info["sha256"], "制品文件校验失败")
+        if jar:
+            counts["credentials"] = validate_secrets(db, tables, jar, user, root / "artifacts" if check_downloads else None)
+    return {"name": manifest["name"], "manifestSha256": actual,
+            "bytes": sum(info["bytes"] for info in files.values()), "counts": counts}
+
+
+def remove_expired(root, current, keep):
+    # 只处理本工具生成且能核对目录的历史副本。清理前先提交经过完整验证的新副本。
+    older = sorted((entry for entry in root.iterdir() if NAME.fullmatch(entry.name) and entry != current),
+                   reverse=True)
+    for item in older[keep - 1:]:
+        try:
+            report = inspect(directory(item), None, full=False)
+            require(report["name"] == item.name, "备份目录名不匹配")
+        except (InvalidBackup, OSError, TypeError, ValueError, KeyError, sqlite3.Error):
+            print("发现无法核实的历史目录，保留并跳过", file=sys.stderr)
+            continue
+        shutil.rmtree(item)
+
+
+def copy_file(source, target):
+    with normal_file(source).open("rb") as src, target.open("xb") as dst:
+        shutil.copyfileobj(src, dst, length=1024 * 1024)
+        dst.flush()
+        os.fsync(dst.fileno())
+
+
+def create(args):
+    require(not args.notify_program or args.notify_program.is_absolute(), "失败通知程序必须使用绝对路径")
+    require(1 <= args.keep <= 10000, "保留份数须为 1 至 10000")
+    data = normal_file(args.database)
+    stores = {"artifacts": directory(args.artifacts)}
+    if args.dependencies:
+        stores["dependencies"] = directory(args.dependencies)
+    for source in [data, normal_file(args.jar), *stores.values()]:
+        separate(source, args.root)
+    args.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root = directory(args.root)
+    require(root.stat().st_mode & 0o077 == 0, "备份目录权限应设为 0700")
+    with contextlib.ExitStack() as stack:
+        lock = os.open(root / ".sspks-backup.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        stack.callback(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        name = dt.datetime.now(dt.timezone.utc).strftime("sspks-%Y%m%dT%H%M%S%fZ-") + uuid.uuid4().hex[:12]
+        work = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".partial-", dir=root)))
+        db_snapshot(data, work / "platform.db")
+        with database(work / "platform.db") as db:
+            expected_files, counts, _ = expected(db)
+        settings = {k: os.environ[k] for k in SAFE_CONFIG if k in os.environ}
+        require(not re.search(r"[@?#]", settings.get("SPK_PUBLIC_BASE_URL", "")), "公开地址包含凭证或参数")
+        write_json(work / "settings.json", settings)
+        files = {filename: metadata(work / filename) for filename in ("platform.db", "settings.json")}
+        for filename, record in expected_files.items():
+            kind, key = filename.split("/")
+            require(kind in stores, "组包修订引用依赖归档，请指定 --dependencies")
+            (work / kind).mkdir(exist_ok=True)
+            copy_file(stores[kind] / key, work / filename)
+            files[filename] = {"bytes": (work / filename).stat().st_size, **record}
+        write_json(work / "manifest.json", {"format": FORMAT, "name": name, "platformSha256": sha(args.jar),
+                                             "files": files, "counts": counts})
+        with (work / "manifest.sha256").open("x", encoding="ascii") as check:
+            check.write(sha(work / "manifest.json") + "\n")
+            check.flush()
+            os.fsync(check.fileno())
+        report = inspect(work, args.jar)
+        final = root / name
+        work.rename(final)
+        remove_expired(root, final, args.keep)
+        return report
+
+
+def restore(args):
+    source = directory(args.backup)
+    separate(source.parent, args.output)
+    require(not args.output.exists() and not args.output.is_symlink(), "演练目标须为尚不存在的新目录")
+    parent = directory(args.output.parent)
+    user = args.admin if args.action == "drill" else None
+    report = inspect(source, args.jar, args.digest, user)
+    require(shutil.disk_usage(parent).free > report["bytes"], "演练磁盘空间不足")
+    if args.action == "preview":
+        return report
+    with tempfile.TemporaryDirectory(prefix=".drill-", dir=parent) as tmp:
+        work = Path(tmp)
+        for name in entries_on_disk(source):
+            (work / name).parent.mkdir(exist_ok=True)
+            copy_file(source / name, work / name)
+        check = inspect(work, args.jar, report["manifestSha256"], user, check_downloads=True)
+        require(check == report, "恢复副本与源不匹配")
+        write_json(work / "drill-result.json", dict(report, offlineAdminVerified=True, downloadsVerified=report["counts"]["published"],
+                   completedAt=dt.datetime.now(dt.timezone.utc).isoformat()))
+        require(not args.output.exists() and not args.output.is_symlink(), "演练目标已被占用")
+        work.rename(args.output)
+    return report
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    backup = commands.add_parser("create")
+    backup.add_argument("--database", type=Path, required=True)
+    backup.add_argument("--artifacts", type=Path, required=True)
+    backup.add_argument("--dependencies", type=Path)
+    backup.add_argument("--root", type=Path, required=True)
+    backup.add_argument("--keep", type=int, default=7)
+    backup.add_argument("--notify-program", type=Path)
+    backup.add_argument("--jar", type=Path, required=True)
+    for action in ("preview", "drill"):
+        command = commands.add_parser(action)
+        command.add_argument("--backup", type=Path, required=True)
+        command.add_argument("--jar", type=Path, required=True)
+        command.add_argument("--output", type=Path, required=True)
+        command.add_argument("--digest")
+        if action == "drill":
+            command.add_argument("--admin", required=True)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(create(args) if args.action == "create" else restore(args), sort_keys=True))
+        return 0
+    except (InvalidBackup, OSError, KeyError, ValueError, TypeError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        print(str(exc) if isinstance(exc, InvalidBackup) else "操作失败，请检查输入、权限及存储空间", file=sys.stderr)
+        if getattr(args, "notify_program", None) and args.notify_program.is_absolute():
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                subprocess.run([args.notify_program, "SSPKS_BACKUP_FAILED"], timeout=30,
+                               env={"PATH": os.defpath}, check=True)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

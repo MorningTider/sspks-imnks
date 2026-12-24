@@ -1,5 +1,6 @@
 <script setup>
-import { ref } from "vue";
+import { onMounted, ref } from "vue";
+import { readSourcePolicy } from "../api/spkSources";
 import { uploadSpk } from "../api/adminPackages";
 import { stateLabel } from "../api/artifactState";
 import SpkUploadFailureHistory from "../components/SpkUploadFailureHistory.vue";
@@ -13,6 +14,25 @@ const selected = ref([]);
 const uploadResults = ref([]);
 const fileInput = ref(null);
 const busy = ref(false);
+
+const uploadEnabled = ref(false);
+const policyError = ref("");
+const policyLoaded = ref(false);
+
+async function loadPolicy() {
+    policyError.value = "";
+    try {
+        const policy = await readSourcePolicy();
+        if (!policy) throw new Error("未读取到来源策略");
+        uploadEnabled.value =
+            policy.allowManualUpload && !policy.requireWorkflowBuild;
+        policyLoaded.value = true;
+    } catch (failure) {
+        policyError.value =
+            failure instanceof Error ? failure.message : "读取来源策略失败";
+    }
+}
+onMounted(loadPolicy);
 
 async function run(work) {
     if (busy.value) return;
@@ -68,9 +88,20 @@ function upload() {
     <section class="card uploader">
         <div>
             <h2>上传安装包</h2>
-            <p>读取版本和架构，校验通过后保存为草稿。</p>
+            <p v-if="policyError" role="alert" class="error">
+                {{ policyError }}
+                <button class="secondary" type="button" @click="loadPolicy">
+                    重试
+                </button>
+            </p>
+            <p v-else-if="!policyLoaded" role="status">正在读取来源策略…</p>
+            <p v-else-if="!uploadEnabled">
+                平台已禁用手动上传。可在「安装包」查看来源策略。
+            </p>
+            <p v-else>读取版本和架构，校验通过后保存为草稿。</p>
         </div>
         <input
+            v-if="uploadEnabled"
             ref="fileInput"
             type="file"
             accept=".spk"
@@ -81,6 +112,7 @@ function upload() {
         />
         <button
             type="button"
+            v-if="uploadEnabled"
             @click="upload"
             :disabled="busy || !selected.length"
         >

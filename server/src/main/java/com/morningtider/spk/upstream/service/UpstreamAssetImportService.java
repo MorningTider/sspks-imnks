@@ -49,6 +49,7 @@ public interface UpstreamAssetImportService {
      * 入库发行附件，复用已入库的同一来源。
      *
      * @param projectId 项目标识
+     * @param runId 实际执行的流水线运行，独立导入传空值
      * @param candidate 检测时固定的发行版
      * @param asset 已选定的发行附件
      * @param file 已下载的附件
@@ -56,6 +57,7 @@ public interface UpstreamAssetImportService {
      * @throws Exception 校验或入库失败时抛出
      */
     SpkArtifactDto storeDetectedAsset(String projectId,
+        String runId,
         UpstreamCandidateDto candidate,
         UpstreamAssetDto asset,
         Path file) throws Exception;

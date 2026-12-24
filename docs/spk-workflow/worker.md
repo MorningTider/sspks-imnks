@@ -4,6 +4,8 @@
 
 平台服务负责安排任务、记录状态和接收文件。执行端负责取源、构建、组包和回传。仅启动 [Compose 服务](../../compose.yaml)不会启动独立 Worker。制作首个安装包前，先让一次预检通过。
 
+两个执行模式都支持[按目标架构领取任务](../worker-architecture.md)。现有配置沿用 `linux/amd64`。ARM64 构建节点需显式设置 `SPK_WORKER_TARGET_PLATFORM=linux/arm64`。
+
 ## 选择执行方式
 
 | 方式 | 适用场景 | 启动入口 |
@@ -62,9 +64,9 @@ Worker 直接从公开仓库通过 HTTPS 拉取 Git 提交，默认最多尝试�
 
 在平台部署环境设置 `SPK_BUILD_IMAGE_REGISTRIES`，以逗号分隔允许的镜像仓库主机名，可附端口。例如 `public.ecr.aws,quay.io`。管理员在「系统设置 → 构建镜像缓存」提交包含完整 SHA-256 摘要的镜像引用。已在排队或执行中的同一引用会沿用现有任务。
 
-构建节点首先检查本地缓存。缺少镜像时，执行端使用当前 Docker 配置向仓库拉取指定摘要，核对镜像标识和 `linux/amd64` 平台后保存结果。私有仓库凭证由构建节点自身的 Docker 配置管理。托管流水线和仓库脚本构建使用本地镜像，应用构建容器在断网环境中执行。
+构建节点首先检查本地缓存。缺少镜像时，执行端使用当前 Docker 配置向仓库拉取指定摘要，核对镜像标识和所选目标平台后保存结果。私有仓库凭证由构建节点自身的 Docker 配置管理。托管流水线和仓库脚本构建使用本地镜像，应用构建容器在断网环境中执行。
 
-使用多架构索引时，流水线保留配置的仓库摘要，镜像缓存和构建结果记录所选 `linux/amd64` 变体的配置 ID。各阶段日志同时包含配置引用、核验后的配置 ID 和平台。需要从本地索引解析变体的构建节点使用支持 `docker image inspect --platform` 的 Docker API 1.49 或更高版本。普通单平台镜像沿用兼容的本地检查。 [Docker 镜像检查说明](https://docs.docker.com/reference/cli/docker/image/inspect/)
+使用多架构索引时，流水线保留配置的仓库摘要，镜像缓存和构建结果记录目标平台所选镜像变体的配置 ID。各阶段日志同时包含配置引用、核验后的配置 ID 和平台。需要从本地索引解析变体的构建节点使用支持 `docker image inspect --platform` 的 Docker API 1.49 或更高版本。普通单平台镜像沿用兼容的本地检查。 [Docker 镜像检查说明](https://docs.docker.com/reference/cli/docker/image/inspect/)
 
 后台显示排队、执行、结果和更新时间，下载、认证或平台校验失败可重新提交。执行端离线后需要等待租约到期。
 
@@ -138,7 +140,7 @@ BindReadOnlyPaths=/run/user/1234
 
 ## 仓库内的构建脚本
 
-Linux 构建节点可以用专用非 root Worker 账号运行 `worker/build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK`。管理员预先准备可信的本地 Git checkout 和支持 linux/amd64 的构建镜像，并提供完整提交 SHA，以及镜像仓库摘要或离线导入后核对的完整镜像 ID。使用无根 Docker 时，容器 UID 0 映射到专用宿主 Worker 的非 root UID，容器仍禁用 capabilities 和提权。该提交内的 `.spk/build.sh` 接收一个输出路径参数，负责将 SPK 写入该路径。构建脚本可以用 `/tmp` 暂存中间文件。
+Linux 构建节点可以用专用非 root Worker 账号运行 `worker/build-spk.sh CHECKOUT COMMIT_SHA IMAGE_DIGEST_OR_ID OUTPUT_SPK`。管理员预先准备可信的本地 Git checkout 和支持当前目标架构的构建镜像，并提供完整提交 SHA，以及镜像仓库摘要或离线导入后核对的完整镜像 ID。使用无根 Docker 时，容器 UID 0 映射到专用宿主 Worker 的非 root UID，容器仍禁用 capabilities 和提权。该提交内的 `.spk/build.sh` 接收一个输出路径参数，负责将 SPK 写入该路径。构建脚本可以用 `/tmp` 暂存中间文件。
 
 使用[最小测试配方](../../.spk/build.sh)可验证这条入口。它只生成固定 ID 和版本的测试归档。原有应用脚本仍需自行生成真实载荷和有效的 `INFO`。
 

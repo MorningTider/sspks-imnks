@@ -260,12 +260,14 @@ class WorkflowResources {
                 packages.verifyFile(id);
                 yield packages.find(id, false);
             }
-            case "DIRECT" -> spkSources.fetch(inputs.get("url").asText(),
+            case "DIRECT" -> spkSources.fetch(run.getId(),
+                inputs.get("url").asText(),
                 inputs.get("sha256").asText());
-            case "WEBSITE" -> spkSources.fetch(spkSources.discover(inputs.get("url").asText(),
+            case "WEBSITE" -> spkSources.fetch(run.getId(),
+                spkSources.discover(inputs.get("url").asText(),
                     inputs.get("suffix").asText()),
                 inputs.get("sha256").asText());
-            case "CATALOG" -> catalogArtifact(step, inputs);
+            case "CATALOG" -> catalogArtifact(run, step, inputs);
             case
                 "PROJECT_RELEASE",
                 "RELEASE",
@@ -303,6 +305,7 @@ class WorkflowResources {
                 throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
             }
             return imports.storeDetectedAsset(run.getProjectId(),
+                run.getId(),
                 release,
                 asset,
                 file);
@@ -339,9 +342,11 @@ class WorkflowResources {
             previewInput(inputs, "firmware"));
     }
 
-    private SpkArtifactDto catalogArtifact(Step step,
+    private SpkArtifactDto catalogArtifact(UpstreamWorkflowRunDo run,
+        Step step,
         Map<String, JsonNode> inputs) throws Exception {
-        return spkSources.fromCatalog(inputs.get("sourceId").asText(),
+        return spkSources.fromCatalog(run.getId(),
+            inputs.get("sourceId").asText(),
             inputs.get("sourceUrl").asText(),
             inputs.get("packageId").asText(),
             resourceTarget(inputs),
@@ -349,7 +354,8 @@ class WorkflowResources {
                 Boolean.TRUE.equals(step.settings().useCatalogDownloadToken()));
     }
 
-    Slot acquireSpk(Step step,
+    Slot acquireSpk(UpstreamWorkflowRunDo run,
+        Step step,
         Map<String, Slot> nodes,
         Slot slot) throws Exception {
         SpkArtifactDto artifact;
@@ -361,10 +367,11 @@ class WorkflowResources {
                 .resolveValues(step, nodes, null)
                 .inputs();
             if (step.kind() == Kind.FETCH_SPK) {
-                artifact = spkSources.fetch(inputs.get("url").asText(),
+                artifact = spkSources.fetch(run.getId(),
+                    inputs.get("url").asText(),
                     inputs.get("sha256").asText());
             } else {
-                artifact = catalogArtifact(step, inputs);
+                artifact = catalogArtifact(run, step, inputs);
             }
         }
         return spkOutput(artifact, slot);

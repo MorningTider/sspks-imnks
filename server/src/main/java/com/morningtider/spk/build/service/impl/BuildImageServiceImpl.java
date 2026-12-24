@@ -25,6 +25,7 @@ import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 在独立执行端下载或校验允许的固定摘要镜像。
@@ -55,6 +56,9 @@ public class BuildImageServiceImpl implements BuildImageService {
         "LOAD_FAILED");
 
     @Resource
+    private TransactionTemplate transaction;
+
+    @Resource
     private BuildImageMapper mapper;
 
     @Resource
@@ -81,29 +85,45 @@ public class BuildImageServiceImpl implements BuildImageService {
     }
 
     @Override
-    @Transactional
-    public BuildImageDto enqueue(String image) {
+    public BuildImageDto enqueue(String image, String targetPlatform) {
         String reference = image == null ? "" : image.trim();
         if (reference.length() > 512 || !allowed(reference)) {
             throw new BuildException(BuildErrorCode.BUILD_IMAGE_REFERENCE_FORBIDDEN);
         }
-        return enqueueAllowed(reference);
+        return enqueueAllowed(reference, validateTarget(targetPlatform));
     }
 
     @Override
     public BuildImageDto importArchive(InputStream stream,
         long size,
-        String image) {
+        String image,
+        String targetPlatform) {
+        String platform = validateTarget(targetPlatform);
         archives.store(stream, size, image);
-        return enqueueAllowed(image);
+        return enqueueAllowed(image, platform);
     }
 
-    private BuildImageDto enqueueAllowed(String reference) {
-        mapper.enqueue(UUID.randomUUID().toString(),
-            reference,
-            Instant.now().toEpochMilli());
-        return BuildImageDto.from(mapper.selectOne(Wrappers.lambdaQuery(BuildImageDo.class).eq(BuildImageDo::getImage,
-                    reference)));
+    private String validateTarget(String platform) {
+        if (platform == null) return "linux/amd64";
+        if (!platform.matches("linux/(amd64|arm64)")) throw new BuildException(BuildErrorCode.BUILD_TARGET_INVALID);
+        return platform;
+    }
+
+    private BuildImageDto enqueueAllowed(String reference, String platform) {
+        return transaction.execute(status -> {
+            int changed = mapper.enqueue(UUID.randomUUID().toString(),
+                reference,
+                Instant.now().toEpochMilli());
+            BuildImageDo task = mapper.selectOne(Wrappers.lambdaQuery(BuildImageDo.class).eq(BuildImageDo::getImage,
+                    reference));
+            if (changed == 1) {
+                mapper.saveTarget(task.getId(), platform);
+            } else if (!platform.equals(mapper.target(task.getId()))) {
+                throw new BuildException(BuildErrorCode.BUILD_TARGET_INVALID);
+            }
+            task.setTargetPlatform(platform);
+            return BuildImageDto.from(task);
+        });
     }
 
     @Override
@@ -114,10 +134,12 @@ public class BuildImageServiceImpl implements BuildImageService {
 
     @Override
     @Transactional
-    public BuildImageDto.Claim claim(boolean offlineImages, String worker) {
+    public BuildImageDto.Claim claim(boolean offlineImages,
+        String worker,
+        String targetPlatform) {
         long now = Instant.now().toEpochMilli();
         mapper.expire(now);
-        BuildImageDo queued = mapper.next(offlineImages);
+        BuildImageDo queued = mapper.next(offlineImages, targetPlatform);
         if (queued == null) {
             return null;
         }

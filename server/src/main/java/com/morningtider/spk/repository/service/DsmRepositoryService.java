@@ -11,6 +11,15 @@ import java.util.List;
  * 为目标 DSM 版本生成套件目录。
  */
 public interface DsmRepositoryService {
+    /**
+     * 查询目标设备在平台正式源中可见的最高兼容版本，不请求第三方源。
+     *
+     * @param firmware 完整 DSM 版本
+     * @param target 设备机型与架构
+     * @return 每个套件的唯一候选
+     */
+    List<SpkArtifactDto> compatiblePublished(String firmware, DsmTarget target);
+
     /** 查询包含署名的公开网页目录。 */
     List<SpkArtifactDto> listPublished();
 

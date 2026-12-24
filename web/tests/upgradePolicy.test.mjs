@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseUpgradePolicy } from "../src/utils/upgradePolicy.ts";
+import {
+    lifecyclePreview,
+    parseUpgradePolicy,
+} from "../src/utils/upgradePolicy.ts";
 
 test("升级策略可跨项目复用，无需套件名称或 ID", () => {
     for (const policy of [
@@ -33,5 +36,67 @@ test("拒绝将完整项目、未知规则或类型错误的路径当作升级�
         { paths: [null] },
     ]) {
         assert.throws(() => parseUpgradePolicy(JSON.stringify(input)));
+    }
+});
+
+test("按生命周期策略预览脚本和权限，保留旧策略的检查范围", () => {
+    const policy = {
+        paths: ["data"],
+        rules: {
+            lifecycle: {
+                persistentPaths: ["data/files"],
+                minimumVersion: "2.4-5",
+                minimumFreeMiB: 1024,
+                protectUninstall: true,
+                allowRestore: true,
+                verifyStart: true,
+                verifyStop: true,
+            },
+        },
+        healthPort: 2300,
+        healthPath: "/ready",
+    };
+    assert.deepEqual(parseUpgradePolicy(JSON.stringify(policy)), policy);
+    const { hooks, access } = lifecyclePreview(policy, false);
+    assert.deepEqual(
+        hooks.map((hook) => hook.name),
+        [
+            "preinst",
+            "postinst",
+            "preupgrade",
+            "postupgrade",
+            "start-stop-status",
+            "preuninst",
+            "sspks-restore",
+        ],
+    );
+    assert.match(hooks[2].action, /2\.4-5/);
+    assert.match(hooks[4].action, /status/);
+    assert.doesNotMatch(hooks[4].action, /清理/);
+    assert.match(access.join(" "), /2300/);
+    const old = lifecyclePreview({ paths: ["config"] }, true);
+    assert.deepEqual(
+        old.hooks.map((hook) => hook.name),
+        ["preupgrade", "postupgrade", "start-stop-status"],
+    );
+    assert.match(old.hooks[2].action, /清理/);
+});
+
+test("生命周期导入拒绝越界路径、未知动作和缺少前置条件的策略", () => {
+    for (const lifecycle of [
+        { persistentPaths: ["../data"] },
+        { persistentPaths: ["settings/*.db"] },
+        { protectUninstall: true },
+        { allowRestore: true },
+        { verifyStart: "true" },
+        { minimumFreeMiB: 0 },
+        { minimumVersion: "latest" },
+        { verifyStop: true, run: "something" },
+    ]) {
+        assert.throws(() =>
+            parseUpgradePolicy(
+                JSON.stringify({ paths: [], rules: { lifecycle } }),
+            ),
+        );
     }
 });

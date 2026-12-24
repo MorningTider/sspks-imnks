@@ -1,6 +1,7 @@
 package com.morningtider.spk.source.service;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkOriginInput;
 import com.morningtider.spk.source.dto.ExternalImportDto;
 import com.morningtider.spk.source.dto.ExternalMatrixSelectionDto;
 import com.morningtider.spk.source.dto.ExternalPackageDto;
@@ -61,6 +62,7 @@ public interface ExternalImportService {
      * @param entries 服务端读取的目标目录
      * @param selection 预览中选中的变体
      * @param source 套件源地址
+     * @param origin 服务端确认的目录来源
      * @param token 同源下载令牌，可为空
      * @return 已校验并入库的草稿
      * @throws Exception 下载或校验失败
@@ -68,7 +70,8 @@ public interface ExternalImportService {
     SpkArtifactDto importMatrixSelection(List<ExternalPackageDto> entries,
         ExternalMatrixSelectionDto selection,
         URI source,
-        String token) throws Exception;
+        String token,
+        SpkOriginInput origin) throws Exception;
 
     /**
      * 查询指定安装包的第三方来源记录。

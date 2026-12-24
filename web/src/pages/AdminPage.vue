@@ -19,6 +19,17 @@ import AdminPackagesPage from "./AdminPackagesPage.vue";
 import AdminUploadPage from "./AdminUploadPage.vue";
 import AdminSchedulesPage from "./AdminSchedulesPage.vue";
 
+const AdminTerminalPage = defineAsyncComponent(
+    () => import("./AdminTerminalPage.vue"),
+);
+const terminalDevice = ref("");
+function openTerminal(deviceId) {
+    showSection("terminal");
+    terminalDevice.value = deviceId;
+}
+const AdminDevicesPage = defineAsyncComponent(
+    () => import("./AdminDevicesPage.vue"),
+);
 const AdminWorkflowPage = defineAsyncComponent(
     () => import("./AdminWorkflowPage.vue"),
 );
@@ -107,6 +118,13 @@ const menuGroups = [
         ],
     },
     {
+        title: "设备管理",
+        items: [
+            { id: "devices", label: "群晖服务器" },
+            { id: "terminal", label: "命令行" },
+        ],
+    },
+    {
         title: "AI 配置",
         items: [
             { id: "ai", label: "模型服务" },
@@ -138,6 +156,7 @@ const activeTitle = computed(
 );
 
 function showSection(id) {
+    terminalDevice.value = "";
     menuVisible.value = false;
     initialBuildTrace.value = null;
     initialArtifactId.value = "";
@@ -475,6 +494,14 @@ onMounted(() =>
             />
             <WorkflowNotificationSettings
                 v-else-if="section === 'notifications'"
+            />
+            <AdminDevicesPage
+                v-else-if="section === 'devices'"
+                @open-terminal="openTerminal"
+            />
+            <AdminTerminalPage
+                v-else-if="section === 'terminal'"
+                :initial-device-id="terminalDevice"
             />
             <ExternalCatalogPanel v-else-if="section === 'sources'" />
             <AiProviderSettings v-else-if="section === 'ai'" />

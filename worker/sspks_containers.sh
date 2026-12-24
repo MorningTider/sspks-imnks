@@ -14,8 +14,8 @@ check_buildkit() {
     fi
     if [[ ! $image =~ ^([a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}$ ||
           ! $memory =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ||
-          $(docker image inspect --format '{{.Config.User}} {{.Os}}/{{.Architecture}}' "$image") != "1000:1000 linux/amd64" ]]; then
-        echo "BuildKit requires a local digest-pinned linux/amd64 rootless image (UID/GID 1000) and 1–64 GiB." >&2
+          $(docker image inspect --format '{{.Config.User}} {{.Os}}/{{.Architecture}}' "$image") != "1000:1000 $target_platform" ]]; then
+        echo "BuildKit requires a local digest-pinned $target_platform rootless image (UID/GID 1000) and 1–64 GiB." >&2
         return 1
     fi
     if [[ ! $client_memory =~ ^([1-9]|1[0-6])$ ]]; then
@@ -162,6 +162,7 @@ create_step_container() {
     container=$(docker create \
         ${worker_labels[@]+"${worker_labels[@]}"} \
         --pull never \
+        --env "SPK_WORKER_TARGET_PLATFORM=$target_platform" \
         --platform "$target_platform" \
         --network "$network" \
         --read-only \

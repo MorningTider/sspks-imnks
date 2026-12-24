@@ -360,8 +360,9 @@ onMounted(load);
                     <summary>执行额度与保留期限</summary>
                     <p>
                         空白沿用部署值。当前构建时限上限
-                        {{ limits.buildSeconds }} 秒。运行镜像须为 Linux
-                        amd64，套件源目标为 DS920+。超出节点能力的任务无法领取。
+                        {{ limits.buildSeconds }} 秒。运行镜像和 Worker
+                        的目标架构必须一致，支持 Linux amd64 和
+                        arm64。超出节点能力的任务无法领取。
                     </p>
                     <div class="fields">
                         <label

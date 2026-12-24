@@ -29,7 +29,12 @@ public interface BuildImageService {
      * @param image 镜像仓库及摘要
      * @return 队列中的对应任务
      */
-    BuildImageDto enqueue(String image);
+    default BuildImageDto enqueue(String image) {
+        return enqueue(image, null);
+    }
+
+    /** 为指定目标平台准备固定摘要镜像。 */
+    BuildImageDto enqueue(String image, String targetPlatform);
 
     /**
      * 保存离线镜像归档，并按完整镜像 ID 入队。
@@ -39,7 +44,10 @@ public interface BuildImageService {
      * @param image 预期完整镜像 ID
      * @return 镜像准备任务
      */
-    BuildImageDto importArchive(InputStream stream, long size, String image);
+    BuildImageDto importArchive(InputStream stream,
+        long size,
+        String image,
+        String targetPlatform);
 
     /**
      * 判断本机调度器是否有待领取的镜像缓存任务。
@@ -55,7 +63,9 @@ public interface BuildImageService {
      * @param worker 已认证的执行节点账号
      * @return 镜像缓存租约，无可领取任务时为空
      */
-    BuildImageDto.Claim claim(boolean offlineImages, String worker);
+    BuildImageDto.Claim claim(boolean offlineImages,
+        String worker,
+        String targetPlatform);
 
     /**
      * 使用原租约保存执行端检查结果。

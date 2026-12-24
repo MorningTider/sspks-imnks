@@ -24,6 +24,7 @@ from sspks_core import (
     MAX_ICON_BYTES,
     MAX_ICON_EDGE,
     PACKAGE_ICONS,
+    worker_target_platform,
     run_build_command,
 )
 
@@ -97,6 +98,19 @@ def write_package_icon_variants(image_bytes, metadata):
                 canvas.quantize(method=Image.Quantize.FASTOCTREE).save(destination, "PNG", optimize=True)
 
 
+def verify_runtime_elf(payload, entry, platform):
+    """Check native executable and library headers as the outer package is streamed."""
+    if not entry.isfile() or not (entry.mode & 0o111 or re.search(r"\.so(?:\.|$)", entry.name)):
+        return
+    with payload.extractfile(entry) as binary:
+        header = binary.read(20)
+    if not header.startswith(b"\x7fELF"):
+        return
+    machine = 183 if platform == "linux/arm64" else 62
+    if header[4:7] != b"\x02\x01\x01" or int.from_bytes(header[18:20], "little") != machine:
+        raise ValueError(f"Native executable or library does not match {platform}")
+
+
 def validate_spk(artifact, metadata=None, native=False):
     """Check the assembled archive and its payload without extracting or executing files."""
     with tarfile.open(artifact, "r:") as package:
@@ -130,8 +144,11 @@ def validate_spk(artifact, metadata=None, native=False):
                 decoded = gzip.GzipFile(fileobj=compressed)
             with decoded, tarfile.open(fileobj=decoded, mode="r|") as payload:
                 contains_file = False
+                target = worker_target_platform() if native and metadata is not None else None
                 for entry in payload:
                     contains_file |= entry.isfile()
+                    if target:
+                        verify_runtime_elf(payload, entry, target)
                 if not contains_file:
                     raise ValueError("SPK payload contains no regular application files")
                 while decoded.read(65536):

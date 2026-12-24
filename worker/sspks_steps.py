@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from sspks_core import (
+    worker_target_platform,
     DependencyArchiveError,
     INSTALL_DIR,
     MAX_SCRIPT_FILE_BYTES,
@@ -50,10 +51,10 @@ def check_pipeline_images(images, environment, workspace, log_stage):
         except subprocess.TimeoutExpired:
             reason = "Docker image inspection timed out"
         else:
-            if inspected and inspected[2] == "linux/amd64" and (
+            if inspected and inspected[2] == worker_target_platform() and (
                     not image.startswith("sha256:") or inspected[1] == image):
                 continue
-            reason = "the pinned linux/amd64 image configuration could not be verified locally"
+            reason = f"the pinned {worker_target_platform()} image configuration could not be verified locally"
         log_stage("check-image")
         diagnostic = f"Pinned image {image}: {reason}.\n"
         (workspace / "check-image.log").write_text(diagnostic, encoding="utf-8")

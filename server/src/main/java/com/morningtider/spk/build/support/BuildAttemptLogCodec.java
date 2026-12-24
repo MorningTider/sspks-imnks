@@ -52,11 +52,13 @@ public class BuildAttemptLogCodec {
      *
      * @param file 构建执行器提交的日志文件，可为空
      * @param phases 本次尝试的阶段记录
+     * @param targetPlatform 领取时固定的目标架构
      * @return 用于保存的文本，可为空
      * @throws IOException 无法读写日志内容
      */
     public String encode(MultipartFile file,
-        List<BuildAttemptPhaseDto> phases) throws IOException {
+        List<BuildAttemptPhaseDto> phases,
+        String targetPlatform) throws IOException {
         if (file == null) {
             return null;
         }
@@ -95,7 +97,7 @@ public class BuildAttemptLogCodec {
             throw new BuildException(BuildErrorCode.BUILD_INPUT);
         }
         StageReport stageReport = new StageReport(readOutputs(parsed.path("phaseOutputs"), stages),
-            readImages(parsed.path("phaseImages"), stages));
+            readImages(parsed.path("phaseImages"), stages, targetPlatform));
         return (REPORT_PREFIX +
             attemptId +
             "\n" +
@@ -115,7 +117,8 @@ public class BuildAttemptLogCodec {
     }
 
     private Map<String, ImageEvidence> readImages(JsonNode node,
-        Set<String> stages) {
+        Set<String> stages,
+        String targetPlatform) {
         Map<String, ImageEvidence> images = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> entry : node.properties()) {
             String stage = entry.getKey();
@@ -128,7 +131,7 @@ public class BuildAttemptLogCodec {
                 image.size() != 2 ||
                 id == null ||
                 !IMAGE_ID.matcher(id).matches() ||
-                !"linux/amd64".equals(platform)) {
+                !targetPlatform.equals(platform)) {
                 throw new BuildException(BuildErrorCode.BUILD_INPUT);
             }
             images.put(stage, new ImageEvidence(id, platform));

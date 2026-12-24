@@ -322,7 +322,8 @@ final class ContainerAnalysis {
             if (context.isEmpty() || dockerfile.isEmpty()) checks.add("构建路径必须位于清单目录内");
         } else if (image.isEmpty()) checks.add("缺少固定的服务镜像");
         if (service.containsKey("platform") &&
-            !"linux/amd64".equals(service.get("platform"))) checks.add("目标平台需要 linux/amd64");
+            !"linux/amd64".equals(service.get("platform")) &&
+            !"linux/arm64".equals(service.get("platform"))) checks.add("目标平台需要 linux/amd64 或 linux/arm64");
         items(service.get("ports")).forEach(this::port);
         items(service.get("expose")).forEach(this::port);
         for (Object item : items(service.get("volumes"))) {

@@ -6,6 +6,7 @@ import com.morningtider.spk.artifact.dto.SpkArtifactPageDto;
 import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
 import com.morningtider.spk.artifact.dto.SpkDsmPresentationDto;
 import com.morningtider.spk.artifact.dto.SpkFileVerification;
+import com.morningtider.spk.artifact.dto.SpkOriginInput;
 import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.common.component.ServiceException;
 import java.nio.file.Path;
@@ -71,7 +72,19 @@ public interface PackageStore {
      * @throws Exception 无法保存安装包或计算摘要时抛出
      * @throws ServiceException 安装包格式无效或同版本同架构的内容冲突时抛出
      */
-    SpkArtifactDto upload(MultipartFile file) throws Exception;
+    default SpkArtifactDto upload(MultipartFile file) throws Exception {
+        return upload(file, null);
+    }
+
+    /**
+     * 记录实际上传人与安装包首次来源。
+     *
+     * @param file 上传的安装包
+     * @param actor 认证账号
+     * @return 入库制品
+     * @throws Exception 上传失败
+     */
+    SpkArtifactDto upload(MultipartFile file, String actor) throws Exception;
 
     /**
      * 在事务外暂存并检查 Worker 回传的 SPK。
@@ -87,21 +100,24 @@ public interface PackageStore {
     /**
      * 在当前事务中入库已校验的暂存包。
      *
+     * @param origin 服务端入库来源
      * @param prepared 已校验的暂存包
      * @return 已保存或内容相同的现有产物
      */
-    SpkArtifactDto storePrepared(PreparedSpk prepared);
+    SpkArtifactDto storePrepared(PreparedSpk prepared, SpkOriginInput origin);
 
     /**
      * 将已暂存的 SPK 文件写入草稿仓库。
      *
+     * @param origin 服务端入库来源
      * @param file 由平台创建的暂存文件
      * @param expectedSha256 声明的 SHA-256 摘要
      * @return 已创建或已存在的安装包记录
      * @throws Exception 暂存、验证或写入失败时抛出
      */
     SpkArtifactDto importFile(Path file,
-        String expectedSha256) throws Exception;
+        String expectedSha256,
+        SpkOriginInput origin) throws Exception;
 
     /**
      * 按标识查询安装包，可限制为公开发布的记录。

@@ -102,6 +102,21 @@ public interface ExternalSourceConfigService {
         ExternalMatrixSelectionDto selection) throws Exception;
 
     /**
+     * 保留真实流水线运行标识的目录导入。
+     *
+     * @param id 已登记目录
+     * @param sourceUrl 固定地址
+     * @param selection 已选变体
+     * @param runId 运行标识
+     * @return 安装包草稿
+     * @throws Exception 查询或导入失败
+     */
+    SpkArtifactDto importWorkflowDraft(String id,
+        String sourceUrl,
+        ExternalMatrixSelectionDto selection,
+        String runId) throws Exception;
+
+    /**
      * 重新读取已保存目录，并下载已确认可再分发的同源套件。
      *
      * @param id 套件源标识

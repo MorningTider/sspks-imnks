@@ -20,7 +20,8 @@ IDENTIFIER = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
 RELATIVE = r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9_][A-Za-z0-9_.-]*|\*\.[A-Za-z0-9_-]+)"
 FIELD = r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
 RULE_KEYS = {"optionalPaths", "checkPorts", "conflictPackages", "migrationMarker", "usePackagePort",
-             "healthStatuses", "versionField", "versionMode", "attempts", "scriptBackup"}
+             "healthStatuses", "versionField", "versionMode", "attempts", "scriptBackup", "lifecycle"}
+VERSION = r"[0-9]+(?:[._-][0-9]+)+"
 
 
 def valid_name(value, pattern=IDENTIFIER):
@@ -64,6 +65,23 @@ def status_matches(status, statuses):
     return False
 
 
+def validate_lifecycle(config, paths):
+    flags = {"verifyStart", "verifyStop", "protectUninstall", "allowRestore"}
+    if (not isinstance(config, dict) or set(config) - flags - {"persistentPaths", "minimumFreeMiB", "minimumVersion"}
+            or any(type(config.get(key, False)) is not bool for key in flags)):
+        raise ValueError("Invalid lifecycle rules")
+    directories = config.get("persistentPaths", [])
+    minimum = config.get("minimumVersion")
+    space = config.get("minimumFreeMiB")
+    if (not valid_items(directories, lambda p: valid_name(p, RELATIVE) and "*" not in p)
+            or (minimum is not None and not valid_name(minimum, VERSION))
+            or (space is not None and (type(space) is not int or not 1 <= space <= 2147483647))
+            or (config.get("protectUninstall") and not directories)
+            or (config.get("allowRestore") and not paths)
+            or not any(config.values())):
+        raise ValueError("Invalid lifecycle settings")
+
+
 def validate_policy(policy):
     if not isinstance(policy, dict) or set(policy) - {"paths", "healthPort", "healthPath", "rules"}:
         raise ValueError("Invalid snapshot policy")
@@ -85,8 +103,10 @@ def validate_policy(policy):
         raise ValueError("Invalid preflight rules")
     if rules.get("scriptBackup") is not None:
         validate_script_backup(rules["scriptBackup"])
+    if rules.get("lifecycle") is not None:
+        validate_lifecycle(rules["lifecycle"], paths)
     port, path = policy.get("healthPort"), policy.get("healthPath")
-    if not paths and not ports and not conflicts and not rules.get("scriptBackup") and port is None:
+    if not paths and not ports and not conflicts and not rules.get("scriptBackup") and not rules.get("lifecycle") and port is None:
         raise ValueError("Empty upgrade policy")
     if port is not None or path is not None:
         if not valid_port(port) or not valid_name(path, r"/[A-Za-z0-9_./~-]{0,199}") or path.startswith("//"):
@@ -107,7 +127,45 @@ def validate_policy(policy):
         raise ValueError("Invalid readiness rules")
 
 
-def preflight(state, rules):
+def version_parts(version):
+    if not valid_name(version, VERSION):
+        raise ValueError("无法确认已安装的套件版本，已停止升级。")
+    parts = [int(part) for part in re.split(r"[._-]", version)]
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return parts
+
+
+def persistent_directories(state, config, action):
+    for relative in config.get("persistentPaths", []):
+        directory = state
+        for part in Path(relative).parts:
+            directory /= part
+            if directory.is_symlink() or directory.is_mount():
+                raise ValueError(f"持久化目录 {relative} 包含链接或挂载点。")
+            if action == "postinst":
+                directory.mkdir(mode=0o700, exist_ok=True)
+            if action == "preuninst" and not directory.exists():
+                break
+            if not directory.is_dir() or not os.access(directory, os.R_OK | os.W_OK | os.X_OK):
+                raise ValueError(f"持久化目录 {relative} 不存在或权限不足。")
+        else:
+            if action == "preuninst" and any(directory.iterdir()):
+                raise ValueError(f"目录 {relative} 仍有数据，请先备份并移出后再卸载。")
+
+
+def preflight(state, rules, upgrading=False):
+    config = rules.get("lifecycle") or {}
+    space = config.get("minimumFreeMiB")
+    if space:
+        volume = state if state.is_dir() else Path(os.environ.get("SYNOPKG_PKGDEST_VOL") or state)
+        if shutil.disk_usage(volume).free < space * 1024 * 1024:
+            raise ValueError(f"套件数据卷可用空间不足 {space} MiB。")
+    if upgrading:
+        minimum = config.get("minimumVersion")
+        if minimum and version_parts(os.environ.get("SYNOPKG_OLD_PKGVER")) < version_parts(minimum):
+            raise ValueError(f"当前套件低于最低升级起点 {minimum}。")
+        persistent_directories(state, config, "preupgrade")
     ports = set(rules.get("checkPorts", []))
     if ports:
         for table in (Path("/proc/net/tcp"), Path("/proc/net/tcp6")):
@@ -156,7 +214,14 @@ def managed_directory(state):
     return directory
 
 
-def managed_snapshot(state, package, policy):
+def snapshot_digest(source):
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def managed_snapshot(state, package, policy, version):
     selected = set(snapshot_paths(state, policy["paths"]))
     selected.update(snapshot_paths(state, (policy.get("rules") or {}).get("optionalPaths", []), True))
     selected = sorted(path for path in selected if not selected.intersection(path.parents))
@@ -173,7 +238,93 @@ def managed_snapshot(state, package, policy):
                 archive.add(str(path), arcname=str(path.relative_to(state)), filter=safe_member)
         output.flush()
         os.fsync(output.fileno())
-        os.link(output.name, directory / (package + "-" + os.urandom(12).hex() + ".tar"))
+        item = directory / (package + "-" + os.urandom(12).hex() + ".tar")
+        os.link(output.name, item)
+    record = {"package": package, "version": version, "file": item.name, "identity": identity(item)}
+    if ((policy.get("rules") or {}).get("lifecycle") or {}).get("allowRestore"):
+        with item.open("rb") as source:
+            record["sha256"] = snapshot_digest(source)
+    with item.with_suffix(".json").open("x") as manifest:
+        json.dump(record, manifest)
+        manifest.flush()
+        os.fsync(manifest.fileno())
+    return item.name
+
+
+def snapshot_record(item, package):
+    manifest = item.with_suffix(".json")
+    if (not re.fullmatch(re.escape(package) + r"-[a-f0-9]{24}\.tar", item.name)
+            or not manifest.is_file() or manifest.is_symlink() or manifest.stat().st_size > 4096):
+        return None
+    record = json.loads(manifest.read_text())
+    if not isinstance(record, dict) or record.get("package") != package or record.get("file") != item.name:
+        return None
+    if not item.is_file() or not record.get("identity") or record["identity"] != identity(item):
+        raise ValueError("受管快照已变化，请核对归档。")
+    return record
+
+
+def retire_snapshot(state, package, version):
+    directory = managed_directory(state)
+    receipt = directory / "current"
+    if receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 256:
+        raise ValueError("缺少本次升级的快照凭据。")
+    filename = receipt.read_text()
+    if not filename or Path(filename).name != filename:
+        raise ValueError("升级快照凭据无效。")
+    item = directory / filename
+    record = snapshot_record(item, package)
+    if not record or record.get("version") != version:
+        raise ValueError("快照与当前套件版本不符，保留副本。")
+    item.unlink()
+    item.with_suffix(".json").unlink()
+    receipt.unlink()
+
+
+def unpack_snapshot(source, target):
+    # DSM Python versions differ in their tar extraction filters. Only materialize
+    # regular files and directories inside an empty private staging directory.
+    with tarfile.open(fileobj=source, mode="r:") as archive:
+        files = {}
+        for member in archive:
+            path = Path(member.name)
+            if not path.parts or path.is_absolute() or ".." in path.parts:
+                raise ValueError("快照含越界路径。")
+            destination = target / path
+            destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if member.isdir():
+                destination.mkdir(mode=0o700, exist_ok=True)
+            elif member.isfile():
+                with archive.extractfile(member) as data, destination.open("xb") as output:
+                    shutil.copyfileobj(data, output)
+                files[member.name] = destination
+            elif member.islnk() and member.linkname in files:
+                os.link(files[member.linkname], destination)
+            else:
+                raise ValueError("快照含不安全的链接或特殊文件。")
+
+
+def restore_snapshot(state, package, filename):
+    directory = managed_directory(state)
+    if not filename or Path(filename).name != filename:
+        raise ValueError("请指定本套件的受管快照文件名。")
+    item = directory / filename
+    record = snapshot_record(item, package)
+    if not record or not record.get("sha256"):
+        raise ValueError("快照未启用隔离恢复，或缺少可验证的清单。")
+    with item.open("rb") as source:
+        if snapshot_digest(source) != record["sha256"]:
+            raise ValueError("快照摘要不匹配。")
+        source.seek(0)
+        target = Path(tempfile.mkdtemp(prefix="restore-", dir=directory))
+        try:
+            unpack_snapshot(source, target)
+            if identity(item) != record["identity"]:
+                raise ValueError("恢复过程中快照发生变更。")
+        except (OSError, ValueError, tarfile.TarError):
+            shutil.rmtree(target)
+            raise
+    return target
 
 
 def install_hooks(metadata, cleanup, policy=None):
@@ -191,7 +342,7 @@ def install_hooks(metadata, cleanup, policy=None):
     if not package or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", package):
         raise ValueError("Invalid managed package ID")
     version = info["version"]
-    if not re.fullmatch(r"[0-9]+(?:[._-][0-9]+)+", version):
+    if not re.fullmatch(VERSION, version):
         raise ValueError("Invalid managed package version")
     scripts = metadata / "scripts"
     if rules.get("scriptBackup") and not (scripts / "preupgrade").is_file():
@@ -202,8 +353,20 @@ def install_hooks(metadata, cleanup, policy=None):
     helper.write_text(Path(__file__).read_text().replace("POLICY = None", "POLICY = " + repr(policy), 1))
     helper.chmod(0o755)
     hooks = ["preupgrade", "postupgrade", "start-stop-status"]
-    if rules.get("checkPorts") or rules.get("conflictPackages"):
+    config = rules.get("lifecycle") or {}
+    if rules.get("checkPorts") or rules.get("conflictPackages") or config.get("minimumFreeMiB"):
         hooks.append("preinst")
+    if config.get("persistentPaths"):
+        hooks.append("postinst")
+    if config.get("protectUninstall"):
+        hooks.append("preuninst")
+    command = f'"$here/sspks-upgrade" {package} {version} {int(cleanup is not False)} '
+    prologue = '#!/bin/sh\nset -e\nhere=$(CDPATH= cd "$(dirname "$0")" && pwd)\n'
+    if config.get("allowRestore"):
+        restore = scripts / "sspks-restore"
+        with restore.open("x") as script:
+            script.write(prologue + command + 'restore "$@"\n')
+        restore.chmod(0o755)
     for hook in hooks:
         current = scripts / hook
         original = scripts / ("sspks-original-" + hook)
@@ -214,17 +377,22 @@ def install_hooks(metadata, cleanup, policy=None):
         elif hook == "start-stop-status":
             raise ValueError("Managed package needs a service script")
         call = '"$here/' + original.name + '" "$@"\n' if original.exists() else ""
-        command = f'"$here/sspks-upgrade" {package} {version} {int(cleanup is not False)} '
-        body = '#!/bin/sh\nset -e\nhere=$(CDPATH= cd "$(dirname "$0")" && pwd)\n'
-        if hook in ("preinst", "preupgrade"):
+        body = prologue
+        if hook in ("preinst", "preupgrade", "preuninst"):
             body += command + hook + "\n" + call
             if hook == "preupgrade" and rules.get("scriptBackup") and cleanup is not False:
                 body += command + 'capture || echo "无法确认升级副本，保留原文件。" >&2\n'
-        elif hook == "postupgrade":
-            body += call + command + "postupgrade\n"
+        elif hook in ("postinst", "postupgrade"):
+            body += call + command + hook + "\n"
         else:
-            body += call + 'if [ "$1" = start ] && [ -f "$' + '{SYNOPKG_PKGVAR:?}/' + PENDING + '" ]; then\n'
-            body += "    " + command + 'check || echo "SSPKS 升级检查未完成，保留备份。" >&2\nfi\n'
+            body += call
+            if config.get("verifyStop"):
+                body += 'if [ "$1" = stop ]; then\n    ' + command + 'stopped\nfi\n'
+            if config.get("verifyStart"):
+                body += 'if [ "$1" = start ]; then\n    ' + command + 'check\nfi\n'
+            elif cleanup is not False:
+                body += 'if [ "$1" = start ] && [ -f "$' + '{SYNOPKG_PKGVAR:?}/' + PENDING + '" ]; then\n'
+                body += "    " + command + 'check || echo "SSPKS 升级检查未完成，保留备份。" >&2\nfi\n'
         current.write_text(body)
         current.chmod(0o755)
 
@@ -366,9 +534,16 @@ def retire_script(state, version, spec):
     record.unlink()
 
 
-def ready(version, policy):
+def service_status():
     service = Path(__file__).parent / "sspks-original-start-stop-status"
-    if subprocess.call([str(service), "status"], stdout=subprocess.DEVNULL) != 0:
+    try:
+        return subprocess.call([str(service), "status"], stdout=subprocess.DEVNULL, timeout=5)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def ready(version, policy):
+    if service_status() != 0:
         return False
     port = policy.get("healthPort")
     if port is None:
@@ -394,50 +569,79 @@ def ready(version, policy):
         connection.close()
 
 
+def wait_for_service(version, stopping=False):
+    rules = POLICY.get("rules") or {}
+    attempts = rules.get("attempts", 30)
+    for attempt in range(attempts):
+        if (service_status() == 3 if stopping else ready(version, POLICY)):
+            return
+        if attempt + 1 < attempts:
+            time.sleep(1)
+    if stopping:
+        raise ValueError("无法确认服务已停止。")
+    raise ValueError("服务尚未就绪，保留升级备份。")
+
+
 def lifecycle(state, package, version, cleanup, action):
     rules = POLICY.get("rules") or {}
+    config = rules.get("lifecycle") or {}
     spec = rules.get("scriptBackup")
     pending = state / PENDING
-    if action == "preinst" and os.environ.get("SYNOPKG_PKG_STATUS") == "UPGRADE":
+    if action in ("preinst", "postinst", "preuninst") and os.environ.get("SYNOPKG_PKG_STATUS") == "UPGRADE":
         return
     if action in ("preinst", "preupgrade"):
-        preflight(state, rules)
+        preflight(state, rules, action == "preupgrade")
     if action == "preupgrade":
         if pending.is_file() or pending.is_symlink():
             pending.unlink()
         if POLICY["paths"]:
-            managed_snapshot(state, package, POLICY)
+            filename = managed_snapshot(state, package, POLICY, version)
+            if cleanup:
+                receipt = managed_directory(state) / "current"
+                if receipt.is_file() or receipt.is_symlink():
+                    receipt.unlink()
+                with receipt.open("x") as output:
+                    output.write(filename)
         if cleanup and spec:
             track_script(state, version, spec, True)
+    elif action == "postinst" or (action == "preuninst" and config.get("protectUninstall")):
+        persistent_directories(state, config, action)
     elif action == "capture" and cleanup and spec:
         track_script(state, version, spec, False)
-    elif action == "postupgrade" and cleanup:
-        with pending.open("x") as marker:
-            marker.write(package + "/" + version)
-    elif action == "check" and cleanup and pending.is_file() and not pending.is_symlink():
-        if pending.read_text() != package + "/" + version:
+    elif action == "postupgrade":
+        persistent_directories(state, config, action)
+        if cleanup:
+            with pending.open("x") as marker:
+                marker.write(package + "/" + version)
+    elif action == "stopped" and config.get("verifyStop"):
+        wait_for_service(version, stopping=True)
+    elif action == "check":
+        can_retire = (cleanup and pending.is_file() and not pending.is_symlink()
+                      and pending.read_text() == package + "/" + version)
+        if can_retire or config.get("verifyStart"):
+            wait_for_service(version)
+        if not can_retire:
             return
-        for attempt in range(rules.get("attempts", 30)):
-            if ready(version, POLICY):
-                if spec:
-                    retire_script(state, version, spec)
-                if POLICY["paths"]:
-                    for item in managed_directory(state).iterdir():
-                        if (re.fullmatch(re.escape(package) + r"-[a-f0-9]{24}\.tar", item.name)
-                                and not item.is_symlink() and not item.is_mount() and item.is_file()):
-                            item.unlink()
-                pending.unlink()
-                return
-            time.sleep(1)
-        raise ValueError("新版本尚未就绪，保留升级备份。")
+        persistent_directories(state, config, action)
+        if spec:
+            retire_script(state, version, spec)
+        if POLICY["paths"]:
+            retire_snapshot(state, package, version)
+        pending.unlink()
 
 
 if __name__ == "__main__":
     os.umask(0o077)
-    name, revision, enabled, phase = sys.argv[1:]
     try:
+        name, revision, enabled, phase, *args = sys.argv[1:]
         root = os.environ.get("SYNOPKG_PKGVAR") or ("/var/packages/" + name + "/var")
-        lifecycle(Path(root), name, revision, enabled == "1", phase)
+        if phase == "restore":
+            config = (POLICY.get("rules") or {}).get("lifecycle") or {}
+            if not config.get("allowRestore") or len(args) != 1:
+                raise ValueError("请启用隔离恢复并指定单个快照文件名。")
+            print(restore_snapshot(Path(root), name, args[0]))
+        else:
+            lifecycle(Path(root), name, revision, enabled == "1", phase)
     except (OSError, ValueError, KeyError, tarfile.TarError) as error:
         message = str(error) if type(error) is ValueError else "SSPKS 升级备份检查失败，请检查空间和目录权限。"
         if os.environ.get("SYNOPKG_TEMP_LOGFILE"):

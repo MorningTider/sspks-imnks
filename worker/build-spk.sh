@@ -5,6 +5,17 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/sspks_inputs.sh"
 source "$script_dir/sspks_containers.sh"
 source "$script_dir/sspks_outputs.sh"
+target_platform=${SPK_WORKER_TARGET_PLATFORM:-linux/amd64}
+if [[ "$target_platform" != linux/amd64 && "$target_platform" != linux/arm64 ]]; then
+    echo "Unsupported Worker target platform." >&2
+    exit 2
+fi
+
+if [[ "$target_platform" == linux/arm64 && ! $(uname -m) =~ ^(aarch64|arm64)$ ]]; then
+    echo "An ARM64 Worker target requires an ARM64 host." >&2
+    exit 2
+fi
+
 if [[ $# == 1 && $1 == --check-runtime ]]; then
     exit 0
 fi
@@ -62,7 +73,6 @@ elif [[ -n ${SPK_WORKER_VERIFIED_TREE:-} ]]; then
 else
     git -C "$checkout" cat-file -e "$commit^{commit}"
 fi
-target_platform=linux/amd64
 
 verify_step_image
 job=$(mktemp -d "${TMPDIR:-/tmp}/sspks-job.XXXXXXXX")

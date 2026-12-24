@@ -14,7 +14,7 @@ function update(key: keyof StageLimits, event: Event) {
             项覆盖
         </summary>
         <p>
-            Linux amd64 · 空白继承平台额度。总时限优先。BuildKit
+            Linux amd64 / arm64 · 空白继承平台额度。总时限优先。BuildKit
             步骤设置作用于客户端，构建器沿用平台限制。
         </p>
         <div>

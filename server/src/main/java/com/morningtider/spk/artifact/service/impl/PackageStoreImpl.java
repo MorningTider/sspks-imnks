@@ -7,6 +7,7 @@ import com.morningtider.spk.artifact.dto.SpkArtifactPageDto;
 import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
 import com.morningtider.spk.artifact.dto.SpkDsmPresentationDto;
 import com.morningtider.spk.artifact.dto.SpkFileVerification;
+import com.morningtider.spk.artifact.dto.SpkOriginInput;
 import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
 import com.morningtider.spk.artifact.entity.SpkPackageCategoryDo;
@@ -21,6 +22,7 @@ import com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper;
 import com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper.LatestResult;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkArtifactDoService;
+import com.morningtider.spk.artifact.service.SpkSourceService;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.artifact.support.SpkVersion;
@@ -98,6 +100,9 @@ public class PackageStoreImpl implements PackageStore {
 
     @Resource
     private SpkPackageCategoryMapper packageCategories;
+
+    @Resource
+    private SpkSourceService sourcePolicy;
 
     @Resource
     private SpkArtifactMapper artifactMapper;
@@ -221,6 +226,7 @@ public class PackageStoreImpl implements PackageStore {
     public Set<String> reservedPackageIds() {
         Set<String> ids = protectedPackages();
         ids.addAll(artifactMapper.reservedPackageIds());
+        ids.addAll(sourcePolicy.reservedPackages());
         return ids;
     }
 
@@ -364,7 +370,7 @@ public class PackageStoreImpl implements PackageStore {
                     Collectors.mapping(SpkArtifactMapper.Source::kind,
                         Collectors.toList())));
         for (SpkArtifactDto artifact : artifacts) {
-            artifact.setSources(sources.getOrDefault(artifact.getId(), List.of()));
+            artifact.setSources(sources.getOrDefault(artifact.getId(), List.of("UNKNOWN")));
         }
         return artifacts;
     }
@@ -373,13 +379,11 @@ public class PackageStoreImpl implements PackageStore {
      * 校验并暂存上传包，同内容重复上传返回已有记录。
      */
     @Override
-    public SpkArtifactDto upload(MultipartFile file) throws Exception {
+    public SpkArtifactDto upload(MultipartFile file,
+        String actor) throws Exception {
         try (PreparedSpk prepared = prepare(file, null)) {
-            return transactionTemplate.execute(status -> {
-                SpkArtifactDto artifact = storePrepared(prepared);
-                artifactMapper.recordManualUpload(artifact.getId());
-                return artifact;
-            });
+            return transactionTemplate.execute(status ->
+                storePrepared(prepared, SpkOriginInput.manual(actor)));
         }
     }
 
@@ -398,13 +402,14 @@ public class PackageStoreImpl implements PackageStore {
 
     @Override
     public SpkArtifactDto importFile(Path file,
-        String expectedSha256) throws Exception {
+        String expectedSha256,
+        SpkOriginInput origin) throws Exception {
         Path temp = Files.createTempFile(storage, "import-", ".tmp");
         try {
             Files.copy(file, temp, StandardCopyOption.REPLACE_EXISTING);
             PreparedSpk prepared = inspect(temp, expectedSha256, null);
             return transactionTemplate.execute(status ->
-                storePrepared(prepared));
+                storePrepared(prepared, origin));
         } finally {
             Files.deleteIfExists(temp);
         }
@@ -436,7 +441,8 @@ public class PackageStoreImpl implements PackageStore {
     }
 
     @Override
-    public SpkArtifactDto storePrepared(PreparedSpk prepared) {
+    public SpkArtifactDto storePrepared(PreparedSpk prepared,
+        SpkOriginInput origin) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("保存安装包需要数据库事务");
         }
@@ -455,7 +461,9 @@ public class PackageStoreImpl implements PackageStore {
             if ("ARCHIVED".equals(existing.getState())) {
                 throw new ArtifactException(ArtifactErrorCode.SPK_ARCHIVED);
             }
-            return SpkArtifactDto.from(existing);
+            SpkArtifactDto duplicate = SpkArtifactDto.from(existing);
+            sourcePolicy.record(duplicate, origin, false);
+            return duplicate;
         }
 
         SpkArtifactDo artifact = new SpkArtifactDo();
@@ -477,6 +485,8 @@ public class PackageStoreImpl implements PackageStore {
         artifact.setExcludedModels(compatibility.excludedModels());
         artifact.setExcludedArchitectures(compatibility.excludedArchitectures());
         artifactService.save(artifact);
+        sourcePolicy.record(SpkArtifactDto.from(artifact), origin, true);
+        if ("MANUAL".equals(origin.kind())) artifactMapper.recordManualUpload(artifact.getId());
 
         Path target = storage.resolve(artifact.getId() + ".spk");
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
@@ -653,10 +663,10 @@ public class PackageStoreImpl implements PackageStore {
     @Override
     public void state(String id, String state, String actor) {
         SpkArtifactDto artifact = find(id, false);
+        requireTransition(artifact, state);
         if (state.equals(artifact.getState())) {
             return;
         }
-        requireTransition(artifact, state);
         SpkFileVerification verification = List.of("APPROVED",
             "PUBLISHED").contains(state)
             ? verifyArtifactFile(artifact)
@@ -745,6 +755,7 @@ public class PackageStoreImpl implements PackageStore {
         return Boolean.TRUE.equals(transactionTemplate.execute(status -> {
                 SpkArtifactDto artifact = find(verification.id(), false);
                 if ("PUBLISHED".equals(artifact.getState())) {
+                    sourcePolicy.requireAllowed(artifact, null);
                     return true;
                 }
                 if (!"APPROVED".equals(artifact.getState()) ||
@@ -865,6 +876,9 @@ public class PackageStoreImpl implements PackageStore {
     }
 
     private void requireTransition(SpkArtifactDto artifact, String state) {
+        if ("APPROVED".equals(state) || "PUBLISHED".equals(state)) {
+            sourcePolicy.requireAllowed(artifact, null);
+        }
         if ("PUBLISHED".equals(state) && artifact.isPublicReleaseBlocked()) {
             throw new ArtifactException(ArtifactErrorCode.SPK_PRIVATE_PACKAGE);
         }

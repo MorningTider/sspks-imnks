@@ -1,0 +1,309 @@
+package com.morningtider.spk.artifact;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.morningtider.spk.artifact.dto.PreparedSpk;
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkOriginInput;
+import com.morningtider.spk.artifact.dto.SpkOriginSnapshot;
+import com.morningtider.spk.artifact.dto.SpkSourcePolicy;
+import com.morningtider.spk.artifact.dto.SpkSourcePolicy.Rule;
+import com.morningtider.spk.artifact.exception.ArtifactException;
+import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.service.SpkSourceService;
+import com.morningtider.spk.repository.service.DsmRepositoryService;
+import jakarta.annotation.Resource;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.zip.GZIPOutputStream;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestExecutionListeners;
+import org.springframework.test.context.support.DependencyInjectionTestExecutionListener;
+import org.springframework.test.context.transaction.TransactionalTestExecutionListener;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 使用真实 SPK 和内存数据库检查首次来源、触发方式、策略版本与管理权限。
+ */
+@SpringBootTest(properties = {
+        "SPK_DEFAULT_WORKFLOW_ONLY=false",
+        "platform.admin-password=source-rules-test",
+        "platform.upstream.workflow-runner.enabled=false",
+        "platform.upstream.check-cron=-",
+        "spring.datasource.url=jdbc:sqlite::memory:",
+        "spring.datasource.hikari.maximum-pool-size=1",
+    })
+@AutoConfigureMockMvc
+@TestExecutionListeners({
+    DependencyInjectionTestExecutionListener.class,
+    TransactionalTestExecutionListener.class,
+})
+@Transactional
+class SpkSourcePolicyTest {
+
+    private static final String PATH = "/api/admin/packages/source-policy";
+
+    @TempDir
+    static Path storage;
+
+    @Resource
+    private MockMvc mvc;
+
+    @Resource
+    private JdbcTemplate jdbc;
+
+    @Resource
+    private PackageStore packages;
+
+    @Resource
+    private DsmRepositoryService repository;
+
+    @Resource
+    private SpkSourceService sources;
+
+    @DynamicPropertySource
+    static void configure(DynamicPropertyRegistry properties) {
+        properties.add("platform.storage", () ->
+            storage.resolve("spks").toString());
+        properties.add("SPK_BUILD_DEPENDENCY_ARCHIVES", () ->
+            storage.resolve("dependencies").toString());
+        properties.add("SPK_BUILD_IMAGE_ARCHIVES", () ->
+            storage.resolve("images").toString());
+    }
+
+    @Test
+    void settingsRequireAdminAndRejectStaleOrIncompleteRules() throws Exception {
+        String body = """
+        {"version":0,"allowManualUpload":false,"requireWorkflowBuild":true,"rules":[]}
+        """;
+        mvc.perform(get(PATH)).andExpect(status().isUnauthorized());
+        mvc.perform(put(PATH)
+                .with(user("reader"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body)).andExpect(status().isForbidden());
+        mvc.perform(put(PATH)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body.replace("[]", "[{}]"))).andExpect(status().isBadRequest());
+        mvc.perform(put(PATH)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.version").value(1));
+        mvc.perform(put(PATH)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body)).andExpect(status().isConflict());
+        assertThrows(ArtifactException.class, () ->
+            packages.upload(file("1.0")));
+    }
+
+    @Test
+    void manualAndScheduledWorkerResultsAreBuildsEvenAfterHistoryRemoval() throws Exception {
+        workflow("a", "MANUAL");
+        workflow("b", "CRON");
+        sources.save(new SpkSourcePolicy(0L,
+                false,
+                true,
+                List.of(new Rule("project", "fixture", "approved", List.of("BUILD")))),
+            "admin");
+        SpkArtifactDto first = build("a", file("1.0"));
+        SpkArtifactDto second = build("b", file("2.0"));
+        assertEquals("MANUAL",
+            sources.history(first.getId()).getFirst().trigger());
+        assertEquals("CRON",
+            sources.history(second.getId()).getFirst().trigger());
+        jdbc.update("DELETE FROM upstream_workflow_runs");
+        jdbc.update("DELETE FROM spk_build_tasks");
+        assertEquals(List.of("BUILD"),
+            packages.adminArtifact(first.getId()).getSources());
+        publish(first);
+        publish(second);
+        assertTrue(packages.reservedPackageIds().contains("fixture"));
+        assertThrows(ArtifactException.class, () ->
+            packages.upload(file("3.0")));
+    }
+
+    @Test
+    void identicalBytesDoNotChangePublishedOriginOrManualFilter() throws Exception {
+        workflow("job", "MANUAL");
+        MockMultipartFile upload = file("1.0");
+        SpkArtifactDto built = build("job", upload);
+        assertEquals(built.getId(), packages.upload(upload).getId());
+        List<SpkOriginSnapshot> events = sources.history(built.getId());
+        assertEquals(2, events.size());
+        assertEquals("BUILD", events.getFirst().kind());
+        assertTrue(events.getFirst().initial());
+        assertFalse(events.getLast().initial());
+        assertEquals("MANUAL", events.getLast().kind());
+        assertEquals(0,
+            jdbc.queryForObject("SELECT manual_upload FROM spk_artifacts WHERE id=?",
+                Integer.class,
+                built.getId()));
+        mvc.perform(get("/api/admin/packages/" + built.getId() + "/origins").with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.known").value(true))
+            .andExpect(jsonPath("$.data.events[0].taskId").value("job"));
+    }
+
+    @Test
+    void manualArtifactCannotBePromotedByReuploadOrSelectingItInRestrictedWorkflow() throws Exception {
+        workflow("job", "MANUAL");
+        MockMultipartFile upload = file("1.0");
+        SpkArtifactDto item = packages.upload(upload);
+        build("job", upload);
+        assertEquals(List.of("MANUAL"),
+            packages.adminArtifact(item.getId()).getSources());
+        sources.save(new SpkSourcePolicy(0L,
+                true,
+                false,
+                List.of(new Rule("project", null, null, List.of("BUILD")))),
+            "admin");
+        assertThrows(ArtifactException.class, () ->
+            sources.requireAllowed(item, "run-job"));
+        sources.save(new SpkSourcePolicy(1L,
+                true,
+                false,
+                List.of(new Rule("project", "fixture", null, List.of("BUILD")))),
+            "admin");
+        assertThrows(ArtifactException.class, () -> build("job", upload));
+        assertThrows(ArtifactException.class, () ->
+            packages.state(item.getId(), "APPROVED", "admin"));
+    }
+
+    @Test
+    void catalogUploadAndAutomaticImportCannotBypassPolicyAndMissingEvidenceIsNotInferred() throws Exception {
+        SpkArtifactDto item = packages.upload(file("1.0"));
+        jdbc.update("DELETE FROM spk_artifact_origins");
+        assertEquals(List.of("UNKNOWN"),
+            packages.adminArtifact(item.getId()).getSources());
+        sources.save(new SpkSourcePolicy(0L, false, false, List.of()), "admin");
+        assertThrows(ArtifactException.class, () ->
+            sources.requireAllowed(item, null));
+        assertThrows(ArtifactException.class, () ->
+            sources.record(item,
+                new SpkOriginInput("EXTERNAL",
+                    "LOCAL_UPLOAD",
+                    null,
+                    null,
+                    null,
+                    "catalog"),
+                true));
+        sources.save(new SpkSourcePolicy(1L, false, true, List.of()), "admin");
+        assertThrows(ArtifactException.class, () ->
+            sources.record(item,
+                SpkOriginInput.external(null, true, "catalog"),
+                true));
+    }
+
+    @Test
+    void publicationAndRollbackRecheckPolicyEvenForAlreadyPublishedTargets() throws Exception {
+        SpkArtifactDto old = packages.upload(file("1.0"));
+        publish(old);
+        publish(packages.upload(file("2.0")));
+        sources.save(new SpkSourcePolicy(0L, false, true, List.of()), "admin");
+        assertThrows(ArtifactException.class, () ->
+            packages.publishReviewed(packages.verifyFile(old.getId()), "admin"));
+        assertThrows(ArtifactException.class, () ->
+            repository.rollback("7.4-90080",
+                "fixture",
+                old.getId(),
+                "2.0",
+                "admin"));
+        assertEquals(2, packages.publishedVersions("fixture").size());
+        packages.state(old.getId(), "UNLISTED", "admin");
+        assertThrows(ArtifactException.class, () ->
+            packages.state(old.getId(), "PUBLISHED", "admin"));
+    }
+
+    private void publish(SpkArtifactDto item) {
+        packages.state(item.getId(), "APPROVED", "admin");
+        packages.state(item.getId(), "PUBLISHED", "admin");
+    }
+
+    private void workflow(String id, String trigger) {
+        jdbc.update("""
+            INSERT OR IGNORE INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch)
+            VALUES ('project','fixture','https://example.invalid/demo','TAG','v1','main')
+            """);
+        jdbc.update("""
+            INSERT INTO upstream_workflow_runs(id,project_id,revision,steps_json,candidate_json,state,next_step,created_at,available_at)
+            VALUES (?,'project','approved','[]',?,'WAITING',1,0,0)
+            """,
+            "run-" + id,
+            "{\"entry\":{\"trigger\":\"" + trigger + "\"}}");
+        jdbc.update("INSERT INTO upstream_workflow_runtime(run_id,nodes_json) VALUES (?,?)",
+            "run-" + id,
+            "{\"node\":{\"buildId\":\"" + id + "\"}}");
+        jdbc.update("""
+            INSERT INTO spk_build_tasks(id,project_id,repository,source,ref_name,commit_sha,image,state,queued_at)
+            VALUES (?,'project','https://example.invalid/demo','TAG','v1','abc','image','SUCCEEDED','now')
+            """,
+            id);
+    }
+
+    private SpkArtifactDto build(String taskId,
+        MockMultipartFile file) throws Exception {
+        try (PreparedSpk prepared = packages.prepare(file, null)) {
+            return packages.storePrepared(prepared,
+                SpkOriginInput.build(taskId));
+        }
+    }
+
+    private MockMultipartFile file(String version) throws IOException {
+        String info = """
+        package="fixture"
+        version="%s"
+        arch="geminilake"
+        os_min_ver="7.0-40000"
+        """.formatted(version);
+        ByteArrayOutputStream payload = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(payload)) {
+            gzip.write(new byte[1024]);
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(bytes)) {
+            entry(tar, "INFO", info.getBytes(StandardCharsets.UTF_8));
+            entry(tar, "package.tgz", payload.toByteArray());
+        }
+        return new MockMultipartFile("file", bytes.toByteArray());
+    }
+
+    private void entry(TarArchiveOutputStream tar,
+        String name,
+        byte[] data) throws IOException {
+        TarArchiveEntry entry = new TarArchiveEntry(name);
+        entry.setSize(data.length);
+        tar.putArchiveEntry(entry);
+        tar.write(data);
+        tar.closeArchiveEntry();
+    }
+}

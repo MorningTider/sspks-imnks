@@ -60,7 +60,7 @@ class UpgradeTest(unittest.TestCase):
         config.mkdir()
         (config / "outside").symlink_to(self.root)
         with self.assertRaises(ValueError):
-            upgrade.managed_snapshot(self.state, "Reader", {"paths": ["config"]})
+            upgrade.managed_snapshot(self.state, "Reader", {"paths": ["config"]}, "1.2-3")
         folder = self.state / upgrade.MANAGED
         self.assertEqual(list(folder.iterdir()), [])
         (config / "outside").unlink()
@@ -234,6 +234,142 @@ class UpgradeTest(unittest.TestCase):
                       {"custom": "invalid"}):
             with self.assertRaises(ValueError):
                 upgrade.validate_policy({"paths": ["config"], "rules": rules})
+
+    def test_lifecycle_requires_scoped_paths_and_recognized_options(self):
+        for config in ({"minimumFreeMiB": True}, {"minimumFreeMiB": 0}, {"minimumVersion": "current"},
+                       {"persistentPaths": ["../data"]}, {"persistentPaths": ["dir/*.db"]},
+                       {"persistentPaths": [".sspks-snapshots"]}, {"verifyStart": "yes"},
+                       {"verifyStop": True, "other": True}, {"verifyStart": False},
+                       {"protectUninstall": True}, {"allowRestore": True}):
+            with self.subTest(config=config), self.assertRaises(ValueError):
+                upgrade.validate_policy({"paths": [], "rules": {"lifecycle": config}})
+
+    def test_preflight_uses_target_volume_and_requires_recognized_upgrade_path(self):
+        rules = {"lifecycle": {"minimumFreeMiB": 16, "minimumVersion": "1.10-1"}}
+        with patch("shutil.disk_usage") as usage, patch.dict(os.environ, {"SYNOPKG_PKGDEST_VOL": str(self.state)}):
+            usage.return_value.free = 16 * 1024 * 1024 - 1
+            with self.assertRaisesRegex(ValueError, "16 MiB"):
+                upgrade.preflight(self.state / "new", rules)
+            usage.assert_called_once_with(self.state)
+            usage.return_value.free += 1
+            upgrade.preflight(self.state / "new", rules)
+            for old in ("", "1.9-2", "unknown"):
+                os.environ["SYNOPKG_OLD_PKGVER"] = old
+                with self.assertRaises(ValueError):
+                    upgrade.preflight(self.state, rules, True)
+            for old in ("1.10-1", "1.10.1-0", "2.0-1"):
+                os.environ["SYNOPKG_OLD_PKGVER"] = old
+                upgrade.preflight(self.state, rules, True)
+
+    def test_manage_data_directories_preserves_original_install_and_uninstall_scripts(self):
+        for name in ("postinst", "preuninst"):
+            path = self.scripts / name
+            path.write_text('#!/bin/sh\necho original >> "$SYNOPKG_PKGVAR/' + name + '"\n')
+            path.chmod(0o755)
+        self.install("Service", policy={"paths": [], "rules": {
+            "lifecycle": {"persistentPaths": ["data/settings"], "protectUninstall": True}}})
+        data = self.state / "data/settings"
+        self.assertNotEqual(self.run_hook("preupgrade"), 0)
+        with patch.dict(os.environ, {"SYNOPKG_PKG_STATUS": "INSTALL"}):
+            self.assertEqual(self.run_hook("postinst"), 0)
+        self.assertEqual((self.state / "postinst").read_text(), "original\n")
+        self.assertTrue(data.is_dir())
+        (data / "config").write_text("kept")
+        self.assertEqual(self.run_hook("preupgrade"), 0)
+        with patch.dict(os.environ, {"SYNOPKG_PKG_STATUS": "UNINSTALL"}):
+            self.assertNotEqual(self.run_hook("preuninst"), 0)
+        self.assertFalse((self.state / "preuninst").exists())
+        with patch.dict(os.environ, {"SYNOPKG_PKG_STATUS": "UPGRADE"}):
+            self.assertEqual(self.run_hook("preuninst"), 0)
+            self.assertEqual((self.state / "preuninst").read_text(), "original\n")
+            data.rename(self.state / "saved")
+            self.assertEqual(self.run_hook("postinst"), 0)
+            self.assertNotEqual(self.run_hook("postupgrade"), 0)
+        data.symlink_to(self.state / "saved")
+        self.assertNotEqual(self.run_hook("preupgrade"), 0)
+        self.assertNotEqual(self.run_hook("postinst"), 0)
+        self.assertEqual((self.state / "saved/config").read_text(), "kept")
+
+    def test_explicit_start_stop_checks_continue_when_cleanup_disabled(self):
+        self.install("Service", enabled=False, policy={"paths": [], "rules": {
+            "attempts": 1, "lifecycle": {"verifyStart": True, "verifyStop": True}}})
+        original = self.scripts / "sspks-original-start-stop-status"
+        original.write_text('#!/bin/sh\nif [ "$1" = status ]; then exit "$FAIL"; fi\n')
+        self.assertNotEqual(self.run_hook("start-stop-status", "start", "3"), 0)
+        self.assertEqual(self.run_hook("start-stop-status", "start", "0"), 0)
+        self.assertEqual(self.run_hook("start-stop-status", "stop", "3"), 0)
+        self.assertNotEqual(self.run_hook("start-stop-status", "stop", "4"), 0)
+        self.assertEqual(self.run_hook("start-stop-status", "status", "3"), 3)
+
+    def test_isolated_restore_verifies_manifest_and_leaves_live_data_intact(self):
+        policy = {"paths": ["data"], "rules": {"lifecycle": {"allowRestore": True}}}
+        self.install("Bridge", enabled=False, policy=policy)
+        folder = self.state / upgrade.MANAGED
+        data = self.state / "data"
+        data.mkdir()
+        (data / "db").write_bytes(b"first")
+        os.link(data / "db", data / "copy")
+        self.assertEqual(self.run_hook("preupgrade"), 0)
+        archive, = folder.glob("*.tar")
+        (data / "db").write_bytes(b"second")
+        self.assertEqual(self.run_hook("sspks-restore", archive.name), 0)
+        restored, = folder.glob("restore-*")
+        self.assertEqual((restored / "data/db").read_bytes(), b"first")
+        self.assertEqual((restored / "data/copy").read_bytes(), b"first")
+        self.assertEqual((data / "db").read_bytes(), b"second")
+        self.assertTrue(archive.exists())
+        with self.assertRaises(ValueError):
+            upgrade.restore_snapshot(self.state, "Bridge", "../" + archive.name)
+        with self.assertRaises(ValueError):
+            upgrade.restore_snapshot(self.state, "Other", archive.name)
+        manifest = archive.with_suffix(".json")
+        record = json.loads(manifest.read_text())
+        record["sha256"] = "0" * 64
+        manifest.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "摘要"):
+            upgrade.restore_snapshot(self.state, "Bridge", archive.name)
+        self.assertEqual(list(folder.glob("restore-*")), [restored])
+
+    def test_isolated_restore_rejects_links_and_traversal(self):
+        for name, kind in (("../outside", tarfile.REGTYPE), ("/escape", tarfile.REGTYPE),
+                           ("link", tarfile.SYMTYPE), ("hardlink", tarfile.LNKTYPE)):
+            path = self.root / "test.tar"
+            with tarfile.open(path, "w") as archive:
+                member = tarfile.TarInfo(name)
+                member.type = kind
+                member.linkname = "../other"
+                archive.addfile(member)
+            with path.open("rb") as source, self.assertRaises(ValueError):
+                upgrade.unpack_snapshot(source, self.state)
+        self.assertFalse((self.root / "outside").exists())
+        self.assertEqual(list(self.state.iterdir()), [])
+
+    def test_failed_check_retries_only_for_matching_and_unchanged_managed_snapshots(self):
+        policy = {"paths": ["data"], "rules": {"attempts": 1, "lifecycle": {"verifyStart": True}}}
+        (self.state / "data").mkdir()
+        folder = self.state / upgrade.MANAGED
+        with patch.object(upgrade, "POLICY", policy), patch.object(upgrade, "ready", return_value=False) as ready:
+            upgrade.lifecycle(self.state, "Service", "1.0", True, "preupgrade")
+            previous, = folder.glob("*.tar")
+            manual = folder / ("Service-" + "a"*24 + ".tar")
+            manual.touch()
+            upgrade.lifecycle(self.state, "Service", "2.0", False, "preupgrade")
+            retained, = set(folder.glob("*.tar")) - {previous, manual}
+            upgrade.lifecycle(self.state, "Service", "2.0", True, "preupgrade")
+            current, = set(folder.glob("*.tar")) - {previous, manual, retained}
+            upgrade.lifecycle(self.state, "Service", "2.0", True, "postupgrade")
+            with self.assertRaises(ValueError):
+                upgrade.lifecycle(self.state, "Service", "2.0", True, "check")
+            self.assertTrue(current.exists())
+            self.assertTrue((self.state / upgrade.PENDING).exists())
+            ready.return_value = True
+            upgrade.lifecycle(self.state, "Service", "2.0", True, "check")
+            self.assertEqual(set(folder.glob("*.tar")), {previous, manual, retained})
+            self.assertFalse((self.state / upgrade.PENDING).exists())
+            previous.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "已变化"):
+                upgrade.snapshot_record(previous, "Service")
+            self.assertEqual(previous.read_bytes(), b"changed")
 
     def test_unconfigured_package_and_legacy_switch(self):
         self.install("Other", enabled=None)

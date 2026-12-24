@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.device.mapper.DeviceMapper">
+    <update id="replaceRevision">
+        UPDATE spk_devices
+        SET name=#{name}, environment=#{environment}, group_name=#{groupName},
+            host=#{host}, fallback_host=#{fallbackHost}, port=#{port}, username=#{username},
+            auth_type=#{authType}, timeout_seconds=#{timeoutSeconds}, enabled=#{enabled},
+            sync_minutes=#{syncMinutes}, ciphertext=#{ciphertext}, fingerprint=#{fingerprint},
+            last_sync_at=#{lastSyncAt}, last_attempt_at=#{lastAttemptAt}, error=#{error},
+            connected_host=#{connectedHost}, elapsed_ms=#{elapsedMs}, snapshot_json=#{snapshotJson},
+            revision=revision+1
+        WHERE id=#{id} AND revision=#{revision}
+    </update>
+    <select id="due" resultType="string">
+        SELECT id FROM spk_devices
+        WHERE enabled=1 AND fingerprint IS NOT NULL AND ciphertext IS NOT NULL
+          AND sync_minutes>0 AND (last_attempt_at IS NULL
+            OR last_attempt_at + 60000 * sync_minutes &lt;= #{now})
+        ORDER BY last_attempt_at, id
+    </select>
+</mapper>

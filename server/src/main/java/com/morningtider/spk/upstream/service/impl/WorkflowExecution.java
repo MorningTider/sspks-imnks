@@ -297,7 +297,8 @@ class WorkflowExecution {
                         step.value()));
                 yield slot.result("SUCCEEDED", null, null, "已下载发行附件。");
             }
-            case USE_SPK, FETCH_SPK, CATALOG_SPK -> flowResources.acquireSpk(step,
+            case USE_SPK, FETCH_SPK, CATALOG_SPK -> flowResources.acquireSpk(run,
+                step,
                 nodes,
                 slot);
             case IMPORT_SPK -> {
@@ -306,6 +307,7 @@ class WorkflowExecution {
                     input.value());
                 String id = imports
                     .storeDetectedAsset(run.getProjectId(),
+                        run.getId(),
                         candidate,
                         asset,
                         flowResources.verifyDownload(run, node.source(), asset))

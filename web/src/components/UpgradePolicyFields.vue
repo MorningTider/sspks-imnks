@@ -1,17 +1,24 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type {
+    LifecycleRules,
     ScriptBackup,
     UpgradePolicy,
     UpgradeRules,
 } from "../api/buildTasks";
 
-import { parseUpgradePolicy } from "../utils/upgradePolicy";
+import { lifecyclePreview, parseUpgradePolicy } from "../utils/upgradePolicy";
 
 const policy = defineModel<UpgradePolicy | null>();
 const cleanup = defineModel<boolean | null>("cleanup");
 const rules = computed(() => policy.value?.rules ?? {});
 const backup = computed(() => rules.value.scriptBackup);
+const lifecycle = computed(() => rules.value.lifecycle ?? {});
+const preview = computed(() =>
+    policy.value
+        ? lifecyclePreview(policy.value, cleanup.value !== false)
+        : null,
+);
 const importError = ref("");
 
 function toggle(event: Event) {
@@ -43,6 +50,53 @@ function update(changes: Partial<UpgradePolicy>) {
 
 function setRules(changes: Partial<UpgradeRules>) {
     update({ rules: { ...rules.value, ...changes } });
+}
+
+function nextLifecycle(changes: Partial<LifecycleRules>) {
+    const next = { ...lifecycle.value, ...changes };
+    const active = Object.values(next).some((value) =>
+        Array.isArray(value) ? value.length > 0 : Boolean(value),
+    );
+    return active ? next : undefined;
+}
+
+function setLifecycle(changes: Partial<LifecycleRules>) {
+    setRules({ lifecycle: nextLifecycle(changes) });
+}
+
+function setPersistentPaths(event: Event) {
+    const persistentPaths = list(event);
+    setLifecycle({
+        persistentPaths,
+        protectUninstall: persistentPaths.length
+            ? lifecycle.value.protectUninstall
+            : undefined,
+    });
+}
+
+function setSnapshotPaths(event: Event) {
+    const paths = list(event);
+    if (!paths.length && lifecycle.value.allowRestore) {
+        update({
+            paths,
+            rules: {
+                ...rules.value,
+                lifecycle: nextLifecycle({ allowRestore: undefined }),
+            },
+        });
+        return;
+    }
+    update({ paths });
+}
+
+function setSpace(event: Event) {
+    setLifecycle({
+        minimumFreeMiB: text(event) ? Number(text(event)) : undefined,
+    });
+}
+
+function setMinimumVersion(event: Event) {
+    setLifecycle({ minimumVersion: text(event) || undefined });
 }
 
 function setPort(event: Event) {
@@ -113,7 +167,7 @@ async function loadPolicy(event: Event) {
         cleanup.value ??= true;
     } catch {
         importError.value =
-            "请选择包含 paths 数组的升级策略 JSON 文件，最大 64 KiB。";
+            "导入失败。请检查 JSON 格式、paths 数组及规则字段，文件不能超过 64 KiB。";
     }
 }
 function exportPolicy() {
@@ -130,7 +184,7 @@ function exportPolicy() {
 
 <template>
     <section class="upgrade-policy">
-        <strong>安装预检和升级保护</strong>
+        <strong>套件生命周期</strong>
         <label class="switch-line">
             <input type="checkbox" :checked="!!policy" @change="toggle" />
             <span>为当前组包修订配置规则</span>
@@ -156,11 +210,30 @@ function exportPolicy() {
             </button>
             <small v-if="importError" role="alert">{{ importError }}</small>
             <small
-                >至少填写一项预检、备份或 HTTP
-                检查。多项用逗号或换行分隔。</small
+                >至少配置一项规则。多项用逗号或换行分隔。保存和审批后用于后续组包。</small
             >
             <details>
                 <summary>安装和升级前检查</summary>
+                <label
+                    >最低可用空间（MiB）
+                    <input
+                        type="number"
+                        min="1"
+                        max="2147483647"
+                        :value="lifecycle.minimumFreeMiB"
+                        @change="setSpace"
+                    />
+                </label>
+                <label
+                    >允许升级的最低已装版本
+                    <input
+                        maxlength="240"
+                        pattern="[0-9]+([._\-][0-9]+)+"
+                        placeholder="例如 1.0-3，仅升级时检查"
+                        :value="lifecycle.minimumVersion"
+                        @input="setMinimumVersion"
+                    />
+                </label>
                 <label
                     >必须空闲的 TCP 端口<input
                         :value="rules.checkPorts?.join(', ')"
@@ -186,12 +259,40 @@ function exportPolicy() {
                     >若有冲突套件，仅当本套件数据目录中存在指定的迁移标记文件时允许继续。端口仍须空闲。</small
                 >
             </details>
+            <details>
+                <summary>持久化目录与卸载保护</summary>
+                <label
+                    >持久化目录
+                    <textarea
+                        rows="2"
+                        placeholder="相对于套件数据目录，每行一个"
+                        :value="lifecycle.persistentPaths?.join('\n')"
+                        @change="setPersistentPaths"
+                    />
+                </label>
+                <small
+                    >首次安装时创建缺失的目录。升级前后要求目录存在且可读写，禁止通配符、链接和挂载点。需要备份时请在下方单独填写路径。</small
+                >
+                <label class="switch-line">
+                    <input
+                        type="checkbox"
+                        :disabled="!lifecycle.persistentPaths?.length"
+                        :checked="lifecycle.protectUninstall"
+                        @change="
+                            setLifecycle({
+                                protectUninstall: !lifecycle.protectUninstall,
+                            })
+                        "
+                    />
+                    <span>持久化目录中仍有数据时阻止卸载</span>
+                </label>
+            </details>
             <label
                 >升级前备份的必选路径<textarea
                     rows="2"
                     :value="policy.paths.join('\n')"
                     placeholder="相对于套件数据目录，每行一个"
-                    @change="update({ paths: list($event) })"
+                    @change="setSnapshotPaths"
                 />
             </label>
             <label
@@ -202,6 +303,21 @@ function exportPolicy() {
             /></label>
             <small
                 >路径可填文件、目录或末级通配符。必选路径缺失时停止升级。只做预检或管理原脚本副本时可留空。</small
+            >
+            <label class="switch-line">
+                <input
+                    type="checkbox"
+                    :disabled="!policy.paths.length"
+                    :checked="lifecycle.allowRestore"
+                    @change="
+                        setLifecycle({ allowRestore: !lifecycle.allowRestore })
+                    "
+                />
+                <span>为平台快照生成隔离恢复工具</span>
+            </label>
+            <small v-if="lifecycle.allowRestore"
+                >快照会附带 SHA-256 摘要。手动运行 scripts/sspks-restore
+                可将保留的快照解包到独立目录，不覆盖运行数据。成功清理后无法恢复该快照。</small
             >
             <details :open="!!backup">
                 <summary>原升级脚本生成的副本</summary>
@@ -279,7 +395,29 @@ function exportPolicy() {
                 </template>
             </details>
             <details :open="!!policy.healthPort">
-                <summary>启动检查</summary>
+                <summary>启动和停止检查</summary>
+                <label class="switch-line">
+                    <input
+                        type="checkbox"
+                        :checked="lifecycle.verifyStart"
+                        @change="
+                            setLifecycle({
+                                verifyStart: !lifecycle.verifyStart,
+                            })
+                        "
+                    />
+                    <span>每次启动后检查就绪状态，未通过时向 DSM 报告失败</span>
+                </label>
+                <label class="switch-line">
+                    <input
+                        type="checkbox"
+                        :checked="lifecycle.verifyStop"
+                        @change="
+                            setLifecycle({ verifyStop: !lifecycle.verifyStop })
+                        "
+                    />
+                    <span>每次停止后验证原脚本 status 的退出码为 3</span>
+                </label>
                 <label
                     >最多尝试次数<input
                         type="number"
@@ -369,8 +507,28 @@ function exportPolicy() {
                 /><span>启动检查通过后清理升级备份</span></label
             >
             <small
-                >仅处理本规则管理的升级副本，启动失败时保留。关闭后保留副本，跳过清理前的就绪检查。</small
+                >仅处理本规则管理的升级副本，启动失败时保留。关闭后仍执行已勾选的启停检查。</small
             >
+            <details v-if="preview" class="hook-preview">
+                <summary>预览生成的脚本动作与权限</summary>
+                <dl>
+                    <template v-for="hook in preview.hooks" :key="hook.name">
+                        <dt>
+                            <code>{{ hook.name }}</code>
+                        </dt>
+                        <dd>{{ hook.action }}</dd>
+                    </template>
+                </dl>
+                <strong>新增访问要求</strong>
+                <ul>
+                    <li v-for="item in preview.access" :key="item">
+                        {{ item }}
+                    </li>
+                </ul>
+                <small
+                    >平台保留原脚本，不提升执行账号权限。原脚本自身的读写与网络访问请在审批时另行核对。</small
+                >
+            </details>
         </template>
     </section>
 </template>
@@ -436,5 +594,20 @@ function exportPolicy() {
 }
 .upgrade-policy [role="alert"] {
     color: #91421c;
+}
+.hook-preview {
+    overflow-wrap: anywhere;
+    font-size: 13px;
+    line-height: 1.55;
+}
+.hook-preview dl,
+.hook-preview ul {
+    margin: 0;
+}
+.hook-preview dd {
+    margin: 0 0 8px;
+}
+.hook-preview ul {
+    padding-inline-start: 18px;
 }
 </style>

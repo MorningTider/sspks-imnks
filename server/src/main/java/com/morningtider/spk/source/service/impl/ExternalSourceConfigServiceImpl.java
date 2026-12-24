@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkOriginInput;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
@@ -169,22 +170,35 @@ public class ExternalSourceConfigServiceImpl
         if (!redistributionConfirmed) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_REDISTRIBUTION_REQUIRED);
         }
-        return importMatrixSelection(find(id), selection);
+        return importMatrixSelection(find(id),
+            selection,
+            SpkOriginInput.external(null, false, id));
     }
 
     @Override
     public SpkArtifactDto importScheduledDraft(String id,
         String sourceUrl,
         ExternalMatrixSelectionDto selection) throws Exception {
+        return importWorkflowDraft(id, sourceUrl, selection, null);
+    }
+
+    @Override
+    public SpkArtifactDto importWorkflowDraft(String id,
+        String sourceUrl,
+        ExternalMatrixSelectionDto selection,
+        String runId) throws Exception {
         ExternalSourceConfigDo source = find(id);
         if (!sourceUrl.equals(source.getUrl())) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_CHANGED);
         }
-        return importMatrixSelection(source, selection);
+        return importMatrixSelection(source,
+            selection,
+            SpkOriginInput.external(runId, runId == null, id));
     }
 
     private SpkArtifactDto importMatrixSelection(ExternalSourceConfigDo source,
-        ExternalMatrixSelectionDto selection) throws Exception {
+        ExternalMatrixSelectionDto selection,
+        SpkOriginInput origin) throws Exception {
         String token = readToken(source);
         if (selection.useDownloadToken() && token == null) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_TOKEN_MISSING);
@@ -195,7 +209,8 @@ public class ExternalSourceConfigServiceImpl
         return imports.importMatrixSelection(entries,
             selection,
             URI.create(source.getUrl()),
-            selection.useDownloadToken() ? token : null);
+            selection.useDownloadToken() ? token : null,
+            origin);
     }
 
     @Override

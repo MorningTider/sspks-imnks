@@ -1,6 +1,7 @@
 package com.morningtider.spk.upstream.component;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkOriginInput;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
@@ -125,6 +126,21 @@ public class UpstreamWorkflowSpkSources {
      */
     public SpkArtifactDto fetch(String address,
         String checksum) throws Exception {
+        return fetch(null, address, checksum);
+    }
+
+    /**
+     * 将校验通过的远程文件与其实际运行绑定。
+     *
+     * @param runId 运行标识
+     * @param address 来源地址
+     * @param checksum 声明摘要
+     * @return 入库制品
+     * @throws Exception 下载或校验失败
+     */
+    public SpkArtifactDto fetch(String runId,
+        String address,
+        String checksum) throws Exception {
         URI uri = sourceUri(address);
         if (!checksum.matches("[A-Fa-f0-9]{64}")) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SPK_SOURCE_INVALID);
@@ -132,7 +148,9 @@ public class UpstreamWorkflowSpkSources {
         Path temp = Files.createTempFile("workflow-spk-", ".tmp");
         try {
             client.download(uri, temp, null);
-            return packages.importFile(temp, checksum);
+            return packages.importFile(temp,
+                checksum,
+                SpkOriginInput.upstream(null, runId, uri.getHost()));
         } finally {
             Files.deleteIfExists(temp);
         }
@@ -162,18 +180,45 @@ public class UpstreamWorkflowSpkSources {
         String packageId,
         ExternalCatalogTargetDto target,
         boolean useDownloadToken) throws Exception {
+        return fromCatalog(null,
+            id,
+            address,
+            packageId,
+            target,
+            useDownloadToken);
+    }
+
+    /**
+     * 从指定运行的已确认目录下载并保留真实来源。
+     *
+     * @param runId 运行标识
+     * @param id 套件源配置标识
+     * @param address 修订固定的套件源地址
+     * @param packageId 套件标识
+     * @param target 查询目标
+     * @param useDownloadToken 是否使用同站授权
+     * @return 已校验并入库的制品
+     * @throws Exception 查询、下载或校验失败
+     */
+    public SpkArtifactDto fromCatalog(String runId,
+        String id,
+        String address,
+        String packageId,
+        ExternalCatalogTargetDto target,
+        boolean useDownloadToken) throws Exception {
         ExternalPackageDto selected = previewCatalog(id,
             address,
             packageId,
             target);
-        return catalogs.importScheduledDraft(id,
-            address,
-            new ExternalMatrixSelectionDto(target,
-                packageId,
-                selected.version(),
-                selected.md5(),
-                selected.size(),
-                useDownloadToken));
+        ExternalMatrixSelectionDto selection = new ExternalMatrixSelectionDto(target,
+            packageId,
+            selected.version(),
+            selected.md5(),
+            selected.size(),
+            useDownloadToken);
+        return runId == null
+            ? catalogs.importScheduledDraft(id, address, selection)
+            : catalogs.importWorkflowDraft(id, address, selection, runId);
     }
 
     /** 查询所选目标最新的可验证来源版本。 */

@@ -17,6 +17,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from sspks_core import (
+    worker_target_platform,
     PINNED_IMAGE,
 )
 from sspks_workspace import (
@@ -25,7 +26,7 @@ from sspks_workspace import (
 
 
 def inspect_cached_image(image, *, environment=None, timeout=15):
-    """Read the cached image configuration, resolving an index to its amd64 variant."""
+    """Read the cached image configuration, resolving an index to the selected target."""
     base = ["docker", "image", "inspect"]
     fields = ["--format", "{{.Id}} {{.Os}}/{{.Architecture}}", image]
     evidence_format = r"(sha256:[a-f0-9]{64}) (\w*/\w*)"
@@ -35,14 +36,14 @@ def inspect_cached_image(image, *, environment=None, timeout=15):
     if checked.returncode != 0:
         return None
     inspected = re.fullmatch(evidence_format, checked.stdout.strip())
-    if inspected is None or inspected[2] == "linux/amd64":
+    if inspected is None or inspected[2] == worker_target_platform():
         return inspected
     selected = subprocess.run(
-        base + ["--platform", "linux/amd64"] + fields,
+        base + ["--platform", worker_target_platform()] + fields,
         env=environment, capture_output=True, text=True, timeout=timeout,
     )
     variant = re.fullmatch(evidence_format, selected.stdout.strip()) if selected.returncode == 0 else None
-    if variant and variant[2] == "linux/amd64":
+    if variant and variant[2] == worker_target_platform():
         return variant
     return None if inspected[2] == "/" else inspected
 
@@ -106,7 +107,7 @@ def docker_load_archive(snapshot, output, image, deadline):
         if hashlib.sha256(config_bytes).hexdigest() != image.removeprefix("sha256:"):
             raise ValueError("Docker image configuration digest mismatch")
         config = json.loads(config_bytes)
-        if config.get("os") != "linux" or config.get("architecture") != "amd64":
+        if config.get("os") != "linux" or config.get("architecture") != worker_target_platform().split("/")[1]:
             return "WRONG_PLATFORM"
         layers = primary["Layers"]
         digests = config["rootfs"]["diff_ids"]
@@ -193,7 +194,7 @@ def import_offline_image(image, workspace):
             inspected = inspect_cached_image(image)
         if inspected is None or inspected[1] != image:
             return {"failure": "VERIFY_FAILED"}
-        if inspected[2] != "linux/amd64":
+        if inspected[2] != worker_target_platform():
             return {"failure": "WRONG_PLATFORM"}
         return {"actualImageId": image}
     except subprocess.TimeoutExpired:
@@ -212,7 +213,7 @@ def prepare_image(image, workspace=None):
         inspected = inspect_cached_image(image)
         if not inspected:
             pulled = subprocess.run(
-                ["docker", "pull", "--platform", "linux/amd64", image],
+                ["docker", "pull", "--platform", worker_target_platform(), image],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=240,
             )
             if pulled.returncode != 0:
@@ -223,7 +224,7 @@ def prepare_image(image, workspace=None):
             inspected = inspect_cached_image(image)
         if not inspected:
             return {"failure": "VERIFY_FAILED"}
-        if inspected[2] != "linux/amd64":
+        if inspected[2] != worker_target_platform():
             return {"failure": "WRONG_PLATFORM"}
         return {"actualImageId": inspected[1]}
     except subprocess.TimeoutExpired:

@@ -50,7 +50,7 @@ public class BuildImageController {
      */
     @PostMapping
     public Result<BuildImageVo> enqueue(@RequestBody BuildImageVo.Request request) {
-        return ResultUtils.success(BuildImageVo.from(images.enqueue(request.image())));
+        return ResultUtils.success(BuildImageVo.from(images.enqueue(request.image(), request.targetPlatform())));
     }
 
     /**
@@ -63,11 +63,14 @@ public class BuildImageController {
      */
     @PostMapping(path = "/offline", consumes = "application/x-tar")
     public Result<BuildImageVo> importArchive(HttpServletRequest request,
-        @RequestHeader("X-Build-Image-Id") String image) throws IOException {
+        @RequestHeader("X-Build-Image-Id") String image,
+        @RequestHeader(value = "X-Build-Platform",
+            required = false) String targetPlatform) throws IOException {
         try (InputStream stream = request.getInputStream()) {
             return ResultUtils.success(BuildImageVo.from(images.importArchive(stream,
                         request.getContentLengthLong(),
-                        image)));
+                        image,
+                        targetPlatform)));
         }
     }
 }

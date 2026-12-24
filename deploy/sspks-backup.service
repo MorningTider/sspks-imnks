@@ -1,0 +1,23 @@
+[Unit]
+Description=Verify and retain SSPKS database and artifacts
+
+[Service]
+Type=oneshot
+User=sspks-platform
+Group=sspks-platform
+WorkingDirectory=/var/lib/sspks-platform
+EnvironmentFile=/etc/sspks-platform.env
+Environment=SSPKS_BACKUP_DATABASE=/var/lib/sspks-platform/data/platform.db
+Environment=SSPKS_BACKUP_ARTIFACTS=/var/lib/sspks-platform/data/artifacts
+Environment=SSPKS_BACKUP_ROOT=/var/lib/sspks-backups
+Environment=SSPKS_BACKUP_KEEP=7
+EnvironmentFile=-/etc/sspks-backup.env
+StateDirectory=sspks-backups
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 /opt/sspks-platform/sspks_backup.py create --database ${SSPKS_BACKUP_DATABASE} --artifacts ${SSPKS_BACKUP_ARTIFACTS} --jar /opt/sspks-platform/platform.jar --root ${SSPKS_BACKUP_ROOT} --keep ${SSPKS_BACKUP_KEEP} $SSPKS_BACKUP_OPTIONS
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+TimeoutStartSec=6h

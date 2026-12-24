@@ -1,0 +1,624 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import DeviceEditor from "../components/DeviceEditor.vue";
+import AdminFormDialog from "../components/AdminFormDialog.vue";
+import { confirmAdmin } from "../utils/adminConfirmation";
+import { matchInventory, snapshotStale } from "../utils/deviceInventory";
+import {
+    listDevices,
+    deleteDevice,
+    probeDevice,
+    trustDevice,
+    syncDevice,
+    deviceCandidates,
+    checkUpgrade,
+    recentChecks,
+    type Device,
+    type HostIdentity,
+    type DeviceCandidate,
+    type PreflightReport,
+} from "../api/devices";
+
+const emit = defineEmits<{ openTerminal: [id: string] }>();
+function openTerminal(id: string) {
+    emit("openTerminal", id);
+}
+const devices = ref<Device[]>([]);
+const selectedId = ref("");
+const selected = computed(() =>
+    devices.value.find((d) => d.id === selectedId.value),
+);
+const candidates = ref<DeviceCandidate[]>([]);
+const checks = ref<PreflightReport[]>([]);
+const detail = ref<PreflightReport>();
+const viewing = ref(false);
+const editor = ref(false);
+const editing = ref<Device>();
+const probe = ref<HostIdentity>();
+const busy = ref("");
+const error = ref("");
+const keyword = ref("");
+const filter = ref("all");
+const now = ref(Date.now());
+const statusText = {
+    NEVER: "待同步",
+    ONLINE: "上次同步成功",
+    OFFLINE: "连接失败",
+    DISABLED: "已停用",
+};
+const runningText = { RUNNING: "运行中", STOPPED: "已停止", UNKNOWN: "未知" };
+const verdictText = { PASS: "通过", BLOCKED: "未通过", UNKNOWN: "待核实" };
+const stale = computed(
+    () =>
+        selected.value &&
+        snapshotStale(
+            selected.value.lastSyncAt,
+            selected.value.status,
+            now.value,
+        ),
+);
+const inventory = computed(() =>
+    matchInventory(
+        selected.value?.snapshot?.packages ?? [],
+        candidates.value,
+        checks.value,
+    ),
+);
+const rows = computed(() =>
+    inventory.value.filter((row) => {
+        if (filter.value === "available" && !row.candidate) return false;
+        if (filter.value === "installed" && !row.current) return false;
+        if (
+            filter.value === "issue" &&
+            (!row.report || row.report.verdict === "PASS")
+        )
+            return false;
+        return (row.name + " " + row.packageId)
+            .toLowerCase()
+            .includes(keyword.value.toLowerCase());
+    }),
+);
+function time(value?: number | null) {
+    return value
+        ? new Date(value).toLocaleString("zh-CN", { hour12: false })
+        : "未采集";
+}
+function size(value?: number | null) {
+    return value == null ? "未知" : (value / 1024 ** 3).toFixed(1) + " GiB";
+}
+async function perform(label: string, action: () => Promise<void>) {
+    if (busy.value) return;
+    error.value = "";
+    busy.value = label;
+    try {
+        await action();
+    } catch (e) {
+        error.value = e instanceof Error ? e.message : "设备操作失败";
+    } finally {
+        busy.value = "";
+        now.value = Date.now();
+    }
+}
+function replaceDevice(device: Device) {
+    const index = devices.value.findIndex((d) => d.id === device.id);
+    if (index >= 0) devices.value.splice(index, 1, device);
+    else devices.value.push(device);
+}
+async function loadDetails(id: string) {
+    if (id !== selectedId.value) {
+        keyword.value = "";
+        filter.value = "all";
+    }
+    probe.value = undefined;
+    selectedId.value = id;
+    candidates.value = [];
+    checks.value = [];
+    if (!id) return;
+    checks.value = await recentChecks(id);
+    if (selected.value?.snapshot) candidates.value = await deviceCandidates(id);
+}
+async function refreshList() {
+    devices.value = await listDevices();
+    await loadDetails(selected.value?.id ?? devices.value[0]?.id ?? "");
+}
+function reload() {
+    return perform("读取设备", refreshList);
+}
+function select(id: string) {
+    return perform("加载设备清单", () => loadDetails(id));
+}
+function edit(device?: Device) {
+    editing.value = device;
+    editor.value = true;
+}
+function saved(device: Device) {
+    replaceDevice(device);
+    return select(device.id);
+}
+async function remove(device: Device) {
+    if (
+        !(await confirmAdmin({
+            title: "删除设备连接",
+            message:
+                "将移除 " +
+                device.name +
+                " 的连接配置、凭证和本地记录。NAS 上的套件和数据保持原样。",
+            confirmLabel: "删除连接",
+        }))
+    )
+        return;
+    await perform("删除设备连接", async () => {
+        await deleteDevice(device.id);
+        await refreshList();
+    });
+}
+function testIdentity(device: Device) {
+    return perform("读取 SSH 主机指纹", async () => {
+        probe.value = undefined;
+        probe.value = await probeDevice(device.id);
+    });
+}
+async function trust(device: Device, identity: HostIdentity) {
+    if (
+        !(await confirmAdmin({
+            title: "确认 SSH 主机身份",
+            message:
+                "请通过可信渠道核对 " +
+                identity.host +
+                " 的指纹 " +
+                identity.fingerprint +
+                "。确认后平台将允许使用已保存凭证连接此主机。",
+            confirmLabel: "已核对，信任此主机",
+        }))
+    )
+        return;
+    await perform("确认主机身份", async () => {
+        replaceDevice(await trustDevice(device.id, identity.fingerprint));
+        await loadDetails(device.id);
+    });
+}
+function sync(device: Device) {
+    return perform("正在同步 NAS", async () => {
+        replaceDevice(await syncDevice(device.id));
+        await loadDetails(device.id);
+    });
+}
+function view(report: PreflightReport) {
+    detail.value = report;
+    viewing.value = true;
+}
+function preflight(device: Device, candidate: DeviceCandidate) {
+    return perform("正在重新同步并检查 " + candidate.name, async () => {
+        const report = await checkUpgrade(device.id, candidate.artifactId);
+        view(report);
+        await refreshList();
+    });
+}
+let timer: number;
+onMounted(() => {
+    void reload();
+    timer = window.setInterval(() => (now.value = Date.now()), 15000);
+});
+onUnmounted(() => window.clearInterval(timer));
+</script>
+<template>
+    <section class="card devices">
+        <div class="section-head">
+            <div>
+                <h2>设备连接</h2>
+                <p class="hint">只读采集，预检不会安装、升级或重启套件。</p>
+            </div>
+            <div class="row-actions">
+                <button class="secondary" :disabled="!!busy" @click="reload">
+                    刷新列表
+                </button>
+                <button :disabled="!!busy" @click="edit()">添加设备</button>
+            </div>
+        </div>
+        <p v-if="error" role="alert" class="error">{{ error }}</p>
+        <p v-if="busy" role="status">{{ busy }}…</p>
+        <p v-else-if="!devices.length && !error">
+            尚未添加群晖。请先配置设备地址与 SSH 登录方式。
+        </p>
+        <div class="servers" v-if="devices.length">
+            <button
+                v-for="device in devices"
+                :key="device.id"
+                class="server secondary"
+                :aria-pressed="selectedId === device.id"
+                :disabled="!!busy"
+                @click="select(device.id)"
+            >
+                <strong>{{ device.name }}</strong>
+                <span
+                    >{{ device.environment === "TEST" ? "测试" : "生产" }} ·
+                    {{ device.groupName || "未分组" }}</span
+                >
+                <span>{{ statusText[device.status] }} · {{ device.host }}</span>
+            </button>
+        </div>
+        <template v-if="selected">
+            <div class="section-head">
+                <h3>
+                    {{ selected.username }}@{{ selected.host }} ·
+                    {{ selected.port }}
+                </h3>
+                <div class="row-actions">
+                    <button
+                        :disabled="!!busy || !selected.enabled"
+                        class="secondary"
+                        @click="testIdentity(selected)"
+                    >
+                        检测主机
+                    </button>
+                    <button
+                        :disabled="
+                            !!busy ||
+                            !selected.enabled ||
+                            !selected.fingerprint ||
+                            !selected.credentialConfigured
+                        "
+                        @click="sync(selected)"
+                    >
+                        同步清单
+                    </button>
+                    <button
+                        :disabled="
+                            !!busy ||
+                            !selected.enabled ||
+                            !selected.fingerprint ||
+                            !selected.credentialConfigured
+                        "
+                        class="secondary"
+                        @click="openTerminal(selected.id)"
+                    >
+                        命令行
+                    </button>
+                    <button
+                        :disabled="!!busy"
+                        class="secondary"
+                        @click="edit(selected)"
+                    >
+                        编辑
+                    </button>
+                    <button
+                        :disabled="!!busy"
+                        class="secondary danger"
+                        @click="remove(selected)"
+                    >
+                        删除
+                    </button>
+                </div>
+            </div>
+            <p v-if="!selected.enabled">连接已停用。下方仅显示历史记录。</p>
+            <p v-else-if="!selected.credentialConfigured">
+                尚未设置凭证，请编辑设备后再同步。
+            </p>
+            <p v-else-if="!selected.fingerprint">
+                首次同步前，点击「检测主机」核对并信任 SSH 指纹。
+            </p>
+            <p v-else class="hint">
+                已信任 {{ selected.fingerprint }} ·
+                {{
+                    selected.syncMinutes
+                        ? "每 " + selected.syncMinutes + " 分钟同步"
+                        : "手动同步"
+                }}
+            </p>
+            <div v-if="probe" class="identity">
+                <strong
+                    >{{ probe.host }} · {{ probe.elapsedMs }} ms ·
+                    {{
+                        probe.trusted
+                            ? "指纹一致"
+                            : selected.fingerprint
+                              ? "指纹已变更，请先核实设备身份"
+                              : "等待核对指纹"
+                    }}</strong
+                >
+                <p v-if="!probe.trusted && selected.fingerprint">
+                    认证已阻止。请独立核对新指纹，确认更换主机后再清除旧凭证并重新绑定。
+                </p>
+                <code>{{ probe.fingerprint }}</code>
+                <button
+                    v-if="!probe.trusted && !selected.fingerprint"
+                    :disabled="!!busy"
+                    @click="trust(selected, probe)"
+                >
+                    核对并信任
+                </button>
+            </div>
+            <p role="alert" v-if="selected.error" class="error">
+                {{ time(selected.lastAttemptAt) }} · {{ selected.error }}
+            </p>
+            <template v-if="selected.snapshot">
+                <dl class="facts">
+                    <div>
+                        <dt>机型与架构</dt>
+                        <dd>
+                            {{ selected.snapshot.model }} ·
+                            {{ selected.snapshot.architecture }}
+                        </dd>
+                    </div>
+                    <div>
+                        <dt>DSM 版本</dt>
+                        <dd>{{ selected.snapshot.dsmVersion }}</dd>
+                    </div>
+                    <div>
+                        <dt>可用空间</dt>
+                        <dd>{{ size(selected.snapshot.freeBytes) }}</dd>
+                    </div>
+                    <div>
+                        <dt>上次成功同步</dt>
+                        <dd>{{ time(selected.lastSyncAt) }}</dd>
+                    </div>
+                </dl>
+                <p class="hint">
+                    {{ selected.connectedHost || "连接地址未知" }} ·
+                    {{ selected.elapsedMs ?? "—" }} ms ·
+                    {{ selected.snapshot.ports?.length ?? "未知" }} 个监听端口
+                </p>
+                <p v-if="stale" class="notice">
+                    上次快照已过期或连接不可用。请同步后再判断当前状态。
+                </p>
+                <div class="section-head">
+                    <h3>
+                        套件清单 · 已安装
+                        {{ selected.snapshot.packages.length }} 个
+                    </h3>
+                    <div class="filters">
+                        <input
+                            type="search"
+                            aria-label="查找套件"
+                            placeholder="名称或套件 ID"
+                            v-model.trim="keyword"
+                        />
+                        <select aria-label="筛选套件" v-model="filter">
+                            <option value="all">全部套件</option>
+                            <option value="installed">仅已安装</option>
+                            <option value="available">有平台版本</option>
+                            <option value="issue">预检异常</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="scroll" v-if="rows.length">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th scope="col">套件 / ID</th>
+                                <th scope="col">已安装</th>
+                                <th scope="col">平台兼容版</th>
+                                <th scope="col">运行状态</th>
+                                <th scope="col">上次预检</th>
+                                <th scope="col">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="row in rows" :key="row.packageId">
+                                <th scope="row">
+                                    {{ row.name
+                                    }}<small>{{ row.packageId }}</small>
+                                </th>
+                                <td>{{ row.current?.version || "未安装" }}</td>
+                                <td>{{ row.candidate?.version || "—" }}</td>
+                                <td>
+                                    {{
+                                        row.current
+                                            ? runningText[row.current.status]
+                                            : "—"
+                                    }}<small v-if="row.current?.ports?.length"
+                                        >端口
+                                        {{
+                                            row.current.ports.join("、")
+                                        }}</small
+                                    >
+                                </td>
+                                <td>
+                                    <template v-if="row.report"
+                                        ><button
+                                            class="secondary"
+                                            :data-result="row.report.verdict"
+                                            @click="view(row.report)"
+                                        >
+                                            {{
+                                                verdictText[row.report.verdict]
+                                            }}</button
+                                        ><small>{{
+                                            time(row.report.checkedAt)
+                                        }}</small></template
+                                    ><span v-else>—</span>
+                                </td>
+                                <td>
+                                    <button
+                                        v-if="row.candidate"
+                                        class="secondary"
+                                        :disabled="
+                                            !!busy ||
+                                            !selected.enabled ||
+                                            !selected.credentialConfigured ||
+                                            !selected.fingerprint
+                                        "
+                                        @click="
+                                            preflight(selected, row.candidate)
+                                        "
+                                    >
+                                        {{
+                                            row.current
+                                                ? "升级预检"
+                                                : "安装预检"
+                                        }}</button><span v-else
+                                        >无匹配版本</span
+                                    >
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <p v-else-if="!busy">没有匹配的套件。</p>
+            </template>
+            <details v-if="checks.length">
+                <summary>最近 {{ checks.length }} 次预检记录</summary>
+                <div class="history">
+                    <button
+                        v-for="(report, i) in checks"
+                        :key="i"
+                        class="secondary"
+                        @click="view(report)"
+                    >
+                        {{ time(report.checkedAt) }} · {{ report.packageId }}
+                        {{ report.version }} · {{ verdictText[report.verdict] }}
+                    </button>
+                </div>
+            </details>
+        </template>
+    </section>
+    <DeviceEditor v-model="editor" :device="editing" @saved="saved" />
+    <AdminFormDialog v-model="viewing" title="安装与升级预检" wide>
+        <div class="report" v-if="detail">
+            <h3 :data-result="detail.verdict">
+                {{ verdictText[detail.verdict] }} · {{ detail.packageId }}
+                {{ detail.version }}
+            </h3>
+            <p>
+                {{ selected?.name }} · 快照 {{ time(detail.sampledAt) }} · 检查
+                {{ time(detail.checkedAt) }}
+            </p>
+            <p class="hint">
+                组包修订 {{ detail.revisionId || "未关联" }} · SHA-256
+                {{ detail.sha256 }}
+            </p>
+            <div class="scroll">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>检查项</th>
+                            <th>预期</th>
+                            <th>实际</th>
+                            <th>结果</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr
+                            v-for="(check, index) in detail.checks"
+                            :key="index"
+                        >
+                            <th scope="row">{{ check.item }}</th>
+                            <td>{{ check.expected }}</td>
+                            <td>{{ check.actual }}</td>
+                            <td :data-result="check.verdict">
+                                {{ verdictText[check.verdict] }}
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="hint">
+                报告仅适用于这次采集和指定文件。未知项需要人工核实。
+            </p>
+        </div>
+    </AdminFormDialog>
+</template>
+<style scoped>
+.devices,
+.report {
+    overflow-wrap: anywhere;
+    min-width: 0;
+}
+.devices h3,
+.devices p,
+.report p {
+    margin: 8px 0;
+    line-height: 1.6;
+}
+.hint,
+.servers span,
+small,
+dt {
+    font-size: 13px;
+    font-weight: 400;
+    color: #526977;
+}
+.servers,
+.facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    gap: 12px;
+    margin: 18px 0;
+}
+.server {
+    text-align: left;
+    display: grid;
+    gap: 6px;
+    white-space: normal;
+    padding: 15px;
+}
+.server[aria-pressed="true"] {
+    background: #e7f6f3;
+    box-shadow: inset 0 0 0 1px #0b756e;
+    border-color: #0b756e;
+}
+.facts,
+.identity {
+    background: #f3f8f8;
+    border-radius: 10px;
+    padding: 16px;
+}
+.identity,
+.history {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+}
+.facts dd {
+    margin: 8px 0 0;
+    font-weight: 600;
+}
+.notice,
+[data-result="UNKNOWN"] {
+    color: #93580d;
+}
+[data-result="PASS"] {
+    color: #006449;
+}
+[data-result="BLOCKED"],
+.danger {
+    color: #aa2936;
+}
+small {
+    display: block;
+    margin-top: 5px;
+}
+.scroll {
+    overflow-x: auto;
+}
+.scroll table {
+    min-width: 740px;
+    overflow-wrap: anywhere;
+}
+.report table {
+    min-width: 560px;
+}
+.scroll th,
+.scroll td {
+    text-align: left;
+    white-space: normal;
+}
+.scroll button {
+    white-space: nowrap;
+}
+.filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+.filters > * {
+    flex: 1 1 148px;
+    width: 148px;
+}
+summary {
+    cursor: pointer;
+    margin: 18px 0 12px;
+    font-weight: 600;
+}
+</style>

@@ -26,9 +26,15 @@ public interface BuildImageMapper extends BaseMapper<BuildImageDo> {
      * @param image 镜像固定引用
      * @param now 当前 Unix 毫秒
      */
-    void enqueue(@Param("id") String id,
+    int enqueue(@Param("id") String id,
         @Param("image") String image,
         @Param("now") long now);
+
+    /** 只允许新任务和已结束后重新排队的任务变更架构。 */
+    void saveTarget(@Param("id") String id, @Param("platform") String platform);
+
+    /** 根据镜像任务标识确认目前排队的目标。 */
+    String target(@Param("id") String id);
 
     /**
      * 结束租约过期的缓存任务。
@@ -42,7 +48,8 @@ public interface BuildImageMapper extends BaseMapper<BuildImageDo> {
      *
      * @return 可领取的任务，队列为空或已有任务运行时为空
      */
-    BuildImageDo next(@Param("offlineImages") boolean offlineImages);
+    BuildImageDo next(@Param("offlineImages") boolean offlineImages,
+        @Param("platform") String platform);
 
     /**
      * 为已选中的任务保存执行租约。

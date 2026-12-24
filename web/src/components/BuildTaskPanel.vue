@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { listWorkers } from "../api/buildEnvironment";
 import RecipeInputFields from "./RecipeInputFields.vue";
 import { chooseRecipe } from "../utils/recipeSelection";
 import ContainerInsights from "./ContainerInsights.vue";
@@ -180,6 +181,31 @@ const tasks = ref<BuildTask[]>([]);
 const projects = ref<BuildProject[]>([]);
 const historyProject = ref("");
 const historyState = ref<BuildState | "">("");
+const onlineTargets = ref<Set<string>>();
+const workerLoadError = ref("");
+
+async function refreshWorkerTargets() {
+    workerLoadError.value = "";
+    onlineTargets.value = undefined;
+    if (!buildHistory.value?.items.some((task) => task.state === "QUEUED"))
+        return;
+    try {
+        const workers = (await listWorkers()) ?? [];
+        const cutoff = Date.now() - 90000;
+        onlineTargets.value = new Set(
+            workers
+                .filter(
+                    (worker) =>
+                        worker.name === "local" || worker.lastSeen >= cutoff,
+                )
+                .map((worker) => worker.targetPlatform ?? "linux/amd64"),
+        );
+    } catch {
+        workerLoadError.value =
+            "无法读取在线 Worker 架构，暂时无法判定排队原因。";
+    }
+}
+
 const buildHistory = ref<BuildHistory>();
 const historyProjectNames = computed(
     () =>
@@ -498,6 +524,7 @@ async function reloadHistory(page = buildHistory.value?.page ?? 1) {
             historyState.value,
             page,
         )) ?? undefined;
+    await refreshWorkerTargets();
 }
 
 function refreshView() {
@@ -2529,6 +2556,7 @@ watch(
         </div>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="notice" role="status">{{ notice }}</p>
+        <p v-if="workerLoadError" role="alert">{{ workerLoadError }}</p>
         <p v-if="!buildHistory && busy" role="status">正在读取构建历史…</p>
         <div v-if="buildHistory" class="build-history-filters">
             <label>
@@ -2647,8 +2675,21 @@ watch(
                             </small>
                         </td>
                         <td>
-                            {{ states[task.state]
-                            }}<small
+                            {{ states[task.state] }}
+                            <small>{{
+                                task.targetPlatform ?? "linux/amd64"
+                            }}</small>
+                            <small
+                                v-if="
+                                    task.state === 'QUEUED' &&
+                                    onlineTargets &&
+                                    !onlineTargets.has(
+                                        task.targetPlatform ?? 'linux/amd64',
+                                    )
+                                "
+                                >暂无匹配架构的在线 Worker</small
+                            >
+                            <small
                                 v-if="
                                     task.state === 'RUNNING' && task.heartbeatAt
                                 "

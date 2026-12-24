@@ -55,6 +55,7 @@ public class PythonBuildExecutor implements BuildExecutor {
         "SSL_CERT_DIR",
         "SPK_GIT_HTTPS_PROXY",
         "SPK_GIT_CA_FILE",
+        "SPK_WORKER_TARGET_PLATFORM",
         "SPK_WORKER_DEPENDENCY_ROOT",
         "SPK_BUILD_DEPENDENCY_ARCHIVES",
         "SPK_BUILD_IMAGE_ARCHIVES",

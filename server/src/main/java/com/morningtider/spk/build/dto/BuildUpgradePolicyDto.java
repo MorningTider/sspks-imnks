@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import java.util.List;
@@ -34,7 +35,21 @@ public record BuildUpgradePolicyDto(List<String> paths,
         String versionField,
         String versionMode,
         Integer attempts,
-        ScriptBackup scriptBackup) implements ClosedFields {}
+        ScriptBackup scriptBackup,
+        Lifecycle lifecycle) implements ClosedFields {}
+
+    /**
+     * 套件目录、空间、升级路径及启停、恢复和卸载约束。
+     * 可选项仅在当前组包修订显式启用时生效。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Lifecycle(Integer minimumFreeMiB,
+        String minimumVersion,
+        List<String> persistentPaths,
+        Boolean protectUninstall,
+        Boolean verifyStart,
+        Boolean verifyStop,
+        Boolean allowRestore) implements ClosedFields {}
 
     /** 原升级脚本创建的归档或通过标记文件指向的目录。 */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -168,6 +183,7 @@ public record BuildUpgradePolicyDto(List<String> paths,
                     (ports.isEmpty() &&
                         conflicts.isEmpty() &&
                         rules.scriptBackup() == null &&
+                        rules.lifecycle() == null &&
                         healthPort == null))) ||
             (marker != null &&
                 (conflicts.isEmpty() ||
@@ -176,7 +192,30 @@ public record BuildUpgradePolicyDto(List<String> paths,
             throw invalid();
         }
         validateHealth();
+        if (rules.lifecycle() != null) validateLifecycle(rules.lifecycle());
         if (rules.scriptBackup() != null) validateBackup(rules.scriptBackup());
+    }
+
+    private void validateLifecycle(Lifecycle lifecycle) {
+        List<String> directories = checked(lifecycle.persistentPaths(),
+            path -> matches(path, PATH) && !path.contains("*"));
+        if ((lifecycle.minimumFreeMiB() != null &&
+                lifecycle.minimumFreeMiB() < 1) ||
+            (lifecycle.minimumVersion() != null &&
+                (lifecycle.minimumVersion().length() > 240 ||
+                    !SpkVersion.isNumeric(lifecycle.minimumVersion()))) ||
+            (Boolean.TRUE.equals(lifecycle.protectUninstall()) &&
+                directories.isEmpty()) ||
+            (Boolean.TRUE.equals(lifecycle.allowRestore()) &&
+                paths.isEmpty()) ||
+            (directories.isEmpty() &&
+                lifecycle.minimumVersion() == null &&
+                lifecycle.minimumFreeMiB() == null &&
+                !Boolean.TRUE.equals(lifecycle.verifyStart()) &&
+                !Boolean.TRUE.equals(lifecycle.verifyStop()) &&
+                !Boolean.TRUE.equals(lifecycle.allowRestore()))) {
+            throw invalid();
+        }
     }
 
     private void validateHealth() {

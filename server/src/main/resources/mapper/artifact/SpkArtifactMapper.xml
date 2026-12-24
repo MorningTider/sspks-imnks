@@ -10,21 +10,7 @@
     </sql>
     <select id="sources" resultType="com.morningtider.spk.artifact.mapper.SpkArtifactMapper$Source">
         SELECT artifact_id AS artifactId, kind
-        FROM (
-            SELECT artifact_id, 'MANUAL' AS kind, 1 AS position
-            FROM (SELECT id AS artifact_id FROM spk_artifacts WHERE manual_upload = 1)
-            WHERE 1 = 1 <include refid="sourceIds"/>
-            UNION ALL
-            SELECT DISTINCT artifact_id, 'BUILD', 2 FROM spk_build_tasks WHERE artifact_id IS NOT NULL
-            <include refid="sourceIds"/>
-            UNION ALL
-            SELECT DISTINCT artifact_id, 'UPSTREAM', 3 FROM upstream_imports WHERE 1 = 1
-            <include refid="sourceIds"/>
-            UNION ALL
-            SELECT DISTINCT artifact_id, 'EXTERNAL', 4 FROM spk_external_imports WHERE 1 = 1
-            <include refid="sourceIds"/>
-        )
-        ORDER BY artifact_id, position
+        FROM spk_artifact_origins WHERE initial=1 <include refid="sourceIds"/>
     </select>
     <sql id="pendingPublication">
         state = 'APPROVED'

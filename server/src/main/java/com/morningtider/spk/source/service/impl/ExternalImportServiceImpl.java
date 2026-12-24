@@ -1,6 +1,7 @@
 package com.morningtider.spk.source.service.impl;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkOriginInput;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
@@ -61,7 +62,14 @@ public class ExternalImportServiceImpl implements ExternalImportService {
         Path temporary = Files.createTempFile("external-spk-", ".tmp");
         try {
             Files.copy(spk, temporary, StandardCopyOption.REPLACE_EXISTING);
-            return verifyAndStore(temporary, selected);
+            return verifyAndStore(temporary,
+                selected,
+                new SpkOriginInput("EXTERNAL",
+                    "LOCAL_UPLOAD",
+                    null,
+                    null,
+                    null,
+                    URI.create(selected.downloadUrl()).getHost()));
         } finally {
             Files.deleteIfExists(temporary);
         }
@@ -75,9 +83,11 @@ public class ExternalImportServiceImpl implements ExternalImportService {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_REDISTRIBUTION_REQUIRED);
         }
         ExternalPackageDto selected = select(catalog, index);
+        URI download = URI.create(selected.downloadUrl());
         return downloadAndStore(selected,
-            URI.create(selected.downloadUrl()),
-            null);
+            download,
+            null,
+            SpkOriginInput.external(null, false, download.getHost()));
     }
 
     @Override
@@ -91,14 +101,18 @@ public class ExternalImportServiceImpl implements ExternalImportService {
             !selected.md5().equalsIgnoreCase(selection.md5())) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_CHANGED);
         }
-        return downloadFromSource(selected, source, token);
+        return downloadFromSource(selected,
+            source,
+            token,
+            SpkOriginInput.external(null, false, source.getHost()));
     }
 
     @Override
     public SpkArtifactDto importMatrixSelection(List<ExternalPackageDto> entries,
         ExternalMatrixSelectionDto selection,
         URI source,
-        String token) throws Exception {
+        String token,
+        SpkOriginInput origin) throws Exception {
         ExternalPackageDto selected = entries
             .stream()
             .filter(entry ->
@@ -110,12 +124,13 @@ public class ExternalImportServiceImpl implements ExternalImportService {
             .findFirst()
             .orElseThrow(() ->
                 new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_CHANGED));
-        return downloadFromSource(selected, source, token);
+        return downloadFromSource(selected, source, token, origin);
     }
 
     private SpkArtifactDto downloadFromSource(ExternalPackageDto selected,
         URI source,
-        String token) throws Exception {
+        String token,
+        SpkOriginInput origin) throws Exception {
         URI download = URI.create(selected.downloadUrl());
         if (token != null &&
             (!"https".equalsIgnoreCase(download.getScheme()) ||
@@ -124,19 +139,20 @@ public class ExternalImportServiceImpl implements ExternalImportService {
                     (download.getPort() == -1 ? 443 : download.getPort()))) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_TOKEN_SCOPE);
         }
-        return downloadAndStore(selected, download, token);
+        return downloadAndStore(selected, download, token, origin);
     }
 
     private SpkArtifactDto downloadAndStore(ExternalPackageDto selected,
         URI download,
-        String token) throws Exception {
+        String token,
+        SpkOriginInput origin) throws Exception {
         Path temporary = Files.createTempFile("external-spk-", ".tmp");
         try {
             externalCatalogClient.download(download,
                 temporary,
                 selected.size(),
                 token);
-            return verifyAndStore(temporary, selected);
+            return verifyAndStore(temporary, selected, origin);
         } finally {
             Files.deleteIfExists(temporary);
         }
@@ -155,7 +171,8 @@ public class ExternalImportServiceImpl implements ExternalImportService {
     }
 
     private SpkArtifactDto verifyAndStore(Path temporary,
-        ExternalPackageDto selected) throws Exception {
+        ExternalPackageDto selected,
+        SpkOriginInput origin) throws Exception {
         MessageDigest md5 = MessageDigest.getInstance("MD5");
         MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
         long size;
@@ -181,7 +198,8 @@ public class ExternalImportServiceImpl implements ExternalImportService {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_MISMATCH);
         }
         SpkArtifactDto artifact = packageStore.importFile(temporary,
-            HexFormat.of().formatHex(sha256.digest()));
+            HexFormat.of().formatHex(sha256.digest()),
+            origin);
         recordSource(selected, artifact);
         return artifact;
     }

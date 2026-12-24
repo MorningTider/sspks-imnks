@@ -102,7 +102,8 @@ public class LocalBuildScheduler {
             }
             BuildImageDto.Claim image = images.hasQueued()
                 ? images.claim(session.offlineImages(),
-                      WorkerLease.LOCAL_ACCOUNT)
+                      WorkerLease.LOCAL_ACCOUNT,
+                      session.capacity().targetPlatform())
                 : null;
             if (image != null) {
                 images.finish(image.id(),
@@ -132,7 +133,8 @@ public class LocalBuildScheduler {
                 session.scriptTasks(),
                 session.scriptFileTransfers(),
                 session.scriptValueTransfers(),
-                WorkerLease.LOCAL_ACCOUNT);
+                WorkerLease.LOCAL_ACCOUNT,
+                session.capacity().targetPlatform());
             monitor.observe("local",
                 schema,
                 session.capacity(),

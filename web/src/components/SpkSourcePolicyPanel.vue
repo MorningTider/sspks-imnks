@@ -1,0 +1,359 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import { listAdminPackageIds } from "../api/adminPackages";
+import { listBuildProjects, type BuildProject } from "../api/buildTasks";
+import { readWorkflow } from "../api/upstreamWorkflow";
+import {
+    readSourcePolicy,
+    saveSourcePolicy,
+    sourceLabels,
+    type SourcePolicy,
+    type SourceRule,
+    type WorkflowProduct,
+} from "../api/spkSources";
+import { confirmAdmin } from "../utils/adminConfirmation";
+
+const policy = ref<SourcePolicy>();
+const baseline = ref("");
+const projects = ref<BuildProject[]>([]);
+const packageIds = ref<string[]>([]);
+const error = ref("");
+const message = ref("");
+const busy = ref(false);
+const kinds: WorkflowProduct[] = ["BUILD", "UPSTREAM", "EXTERNAL"];
+const dirty = computed(
+    () => !!policy.value && JSON.stringify(policy.value) !== baseline.value,
+);
+const invalid = computed(() =>
+    policy.value?.rules.some(
+        (rule) =>
+            (!rule.packageId?.trim() && !rule.projectId) ||
+            !rule.kinds.length ||
+            (rule.packageId &&
+                !/^[A-Za-z0-9_.-]{1,128}$/.test(rule.packageId.trim())) ||
+            (rule.revision &&
+                (!rule.projectId ||
+                    !/^[A-Za-z0-9_.-]{1,128}$/.test(rule.revision.trim()))),
+    ),
+);
+
+function apply(value: SourcePolicy | null) {
+    if (!value) throw new Error("未读取到来源策略");
+    policy.value = value;
+    baseline.value = JSON.stringify(value);
+}
+
+async function perform(action: () => Promise<void>) {
+    if (busy.value) return;
+    busy.value = true;
+    error.value = "";
+    message.value = "";
+    try {
+        await action();
+    } catch (failure) {
+        error.value =
+            failure instanceof Error ? failure.message : "来源策略操作失败";
+    } finally {
+        busy.value = false;
+    }
+}
+
+function reload() {
+    return perform(async () => {
+        const [settings, available, ids] = await Promise.all([
+            readSourcePolicy(),
+            listBuildProjects(),
+            listAdminPackageIds(),
+        ]);
+        projects.value = available ?? [];
+        packageIds.value = ids ?? [];
+        apply(settings);
+    });
+}
+
+function openPanel(event: Event) {
+    if ((event.currentTarget as HTMLDetailsElement).open && !policy.value)
+        reload();
+}
+
+function addRule() {
+    policy.value?.rules.push({
+        packageId: null,
+        projectId: null,
+        revision: null,
+        kinds: ["BUILD"],
+    });
+}
+
+function deleteRule(index: number) {
+    policy.value?.rules.splice(index, 1);
+}
+
+function projectChanged(rule: SourceRule) {
+    rule.revision = null;
+}
+
+function lockRevision(rule: SourceRule) {
+    const project = rule.projectId;
+    if (!project) return;
+    return perform(async () => {
+        const current = await readWorkflow(project);
+        if (!current?.revision) throw new Error("该项目没有已保存的流水线修订");
+        rule.revision = current.revision;
+    });
+}
+
+function save() {
+    return perform(async () => {
+        const value = policy.value;
+        if (!value || invalid.value) return;
+        const ok = await confirmAdmin({
+            title: "保存安装包来源策略",
+            message:
+                "新规则将立即用于入库、审批、发布和回退。已发布的版本仍保留在套件源中。历史来源不明的包无法通过受限发布。",
+            confirmLabel: "保存并生效",
+        });
+        if (!ok) return;
+        apply(
+            await saveSourcePolicy({
+                ...value,
+                rules: value.rules.map((rule) => ({
+                    ...rule,
+                    packageId: rule.packageId?.trim() || null,
+                    revision: rule.revision?.trim() || null,
+                })),
+            }),
+        );
+        message.value = "策略已生效";
+    });
+}
+</script>
+
+<template>
+    <details class="source-policy" @toggle="openPanel">
+        <summary>安装包来源策略</summary>
+        <div v-if="busy" role="status">正在处理来源策略…</div>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
+        <form v-if="policy" @submit.prevent="save">
+            <fieldset :disabled="busy">
+                <legend>平台规则 · 第 {{ policy.version }} 版</legend>
+                <label class="choice">
+                    <input
+                        type="checkbox"
+                        v-model="policy.requireWorkflowBuild"
+                    />
+                    只允许通过流水线构建的 SPK
+                </label>
+                <small
+                    >手动启动和定时启动的流水线均可。启用后会拒绝直接上传、导入成品和独立构建任务。</small
+                >
+                <label class="choice">
+                    <input
+                        type="checkbox"
+                        v-model="policy.allowManualUpload"
+                        :disabled="policy.requireWorkflowBuild"
+                    />
+                    未要求流水线构建时，允许手动上传
+                </label>
+            </fieldset>
+            <fieldset :disabled="busy">
+                <legend>流水线白名单</legend>
+                <p>
+                    仅选项目可限制该项目的全部流程。填写套件 ID
+                    可同时限制工作台和其他项目对该套件的操作。每条规则都要求真实的流水线来源。
+                </p>
+                <small
+                    >同一范围内符合任一规则即可。项目与套件同时受限时，两边都要通过。平台规则始终生效。</small
+                >
+                <datalist id="policy-package-ids">
+                    <option v-for="id in packageIds" :key="id" :value="id" />
+                </datalist>
+                <div
+                    class="rule"
+                    v-for="(rule, index) in policy.rules"
+                    :key="index"
+                >
+                    <label
+                        >套件 ID
+                        <input
+                            v-model="rule.packageId"
+                            maxlength="128"
+                            list="policy-package-ids"
+                            placeholder="留空适用于所选项目"
+                        />
+                    </label>
+                    <label
+                        >允许的项目
+                        <select
+                            v-model="rule.projectId"
+                            @change="projectChanged(rule)"
+                        >
+                            <option :value="null">任意项目</option>
+                            <option
+                                v-if="
+                                    rule.projectId &&
+                                    !projects.some(
+                                        (item) => item.id === rule.projectId,
+                                    )
+                                "
+                                :value="rule.projectId"
+                            >
+                                {{ rule.projectId }}（已移除）
+                            </option>
+                            <option
+                                v-for="project in projects"
+                                :key="project.id"
+                                :value="project.id"
+                            >
+                                {{ project.name }}
+                            </option>
+                        </select>
+                    </label>
+                    <label
+                        >流水线修订
+                        <input
+                            v-model="rule.revision"
+                            maxlength="128"
+                            :disabled="!rule.projectId"
+                            placeholder="留空允许全部修订"
+                        />
+                    </label>
+                    <button
+                        class="secondary"
+                        type="button"
+                        :disabled="!rule.projectId"
+                        @click="lockRevision(rule)"
+                    >
+                        填入当前修订
+                    </button>
+                    <div class="kinds">
+                        <label class="choice" v-for="kind in kinds" :key="kind">
+                            <input
+                                type="checkbox"
+                                v-model="rule.kinds"
+                                :value="kind"
+                            />
+                            {{ sourceLabels[kind] }}
+                        </label>
+                    </div>
+                    <button
+                        type="button"
+                        class="secondary"
+                        @click="deleteRule(index)"
+                    >
+                        移除规则
+                    </button>
+                </div>
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="policy.rules.length >= 256"
+                    @click="addRule"
+                >
+                    添加限制
+                </button>
+            </fieldset>
+            <p v-if="invalid" class="error" role="alert">
+                请选择项目或填写套件 ID，检查修订标识，并至少允许一种产物。
+            </p>
+            <div class="actions">
+                <button type="submit" :disabled="busy || !dirty || invalid">
+                    保存来源策略
+                </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="busy"
+                    @click="reload"
+                >
+                    重新读取
+                </button>
+                <span v-if="!dirty" role="status">{{ message }}</span>
+            </div>
+        </form>
+        <button
+            v-else-if="!busy"
+            type="button"
+            class="secondary"
+            @click="reload"
+        >
+            重新读取
+        </button>
+    </details>
+</template>
+
+<style scoped>
+.source-policy {
+    margin: 12px 0 20px;
+    border: 1px solid #ccdfdf;
+    padding: 12px 16px;
+    border-radius: 9px;
+    background: #f9fcfc;
+}
+summary {
+    cursor: pointer;
+    font-weight: 650;
+    color: #175854;
+}
+form,
+fieldset {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+}
+form {
+    margin-top: 16px;
+}
+fieldset {
+    border: 1px solid #ccdfdf;
+    border-radius: 8px;
+    background: white;
+    padding: 14px;
+}
+fieldset > button {
+    justify-self: start;
+}
+.rule {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+    align-items: end;
+    gap: 10px;
+    border-top: 1px solid #dbe7e7;
+    padding-top: 12px;
+}
+.rule > label {
+    min-width: 0;
+}
+.choice,
+.kinds,
+.actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+.kinds {
+    grid-column: 1/-2;
+    align-self: center;
+    gap: 18px;
+}
+.choice {
+    font-size: 14px;
+}
+p {
+    margin: 0;
+    font-size: 14px;
+}
+small {
+    color: #456470;
+    line-height: 1.5;
+}
+@media (max-width: 960px) {
+    .rule {
+        grid-template-columns: 1fr;
+    }
+    .kinds {
+        grid-column: auto;
+    }
+}
+</style>

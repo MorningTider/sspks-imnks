@@ -29,6 +29,8 @@ export function getBuildEnvironment() {
 }
 
 export interface WorkerStatus {
+    hostArchitecture: string | null;
+    targetPlatform: string;
     name: string;
     schema: number;
     executionVersion: number;

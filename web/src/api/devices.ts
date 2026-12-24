@@ -1,0 +1,116 @@
+import { request } from "./request";
+
+export interface DeviceSettings {
+    name: string;
+    environment: "PRODUCTION" | "TEST";
+    groupName: string;
+    host: string;
+    fallbackHost: string;
+    port: number;
+    username: string;
+    authType: "PASSWORD" | "PRIVATE_KEY";
+    timeoutSeconds: number;
+    enabled: boolean;
+    syncMinutes: number;
+}
+export interface DevicePackage {
+    packageId: string;
+    name: string;
+    version: string;
+    status: "RUNNING" | "STOPPED" | "UNKNOWN";
+    ports: number[] | null;
+}
+export interface Device extends DeviceSettings {
+    id: string;
+    credentialConfigured: boolean;
+    fingerprint: string | null;
+    lastSyncAt: number | null;
+    lastAttemptAt: number | null;
+    status: "NEVER" | "ONLINE" | "OFFLINE" | "DISABLED";
+    error: string | null;
+    connectedHost: string | null;
+    elapsedMs: number | null;
+    snapshot: {
+        model: string;
+        architecture: string;
+        dsmVersion: string;
+        freeBytes: number | null;
+        ports: number[] | null;
+        packages: DevicePackage[];
+    } | null;
+}
+export interface HostIdentity {
+    host: string;
+    fingerprint: string;
+    elapsedMs: number;
+    trusted: boolean;
+}
+export interface DeviceCandidate {
+    artifactId: string;
+    packageId: string;
+    name: string;
+    version: string;
+    sha256: string;
+}
+export type Verdict = "PASS" | "BLOCKED" | "UNKNOWN";
+export interface PreflightReport {
+    deviceId: string;
+    packageId: string;
+    version: string;
+    sha256: string;
+    revisionId: string | null;
+    checkedAt: number;
+    sampledAt: number | null;
+    verdict: Verdict;
+    checks: {
+        item: string;
+        expected: string;
+        actual: string;
+        verdict: Verdict;
+    }[];
+}
+
+const base = "/api/admin/devices";
+function endpoint(id: string) {
+    return base + "/" + encodeURIComponent(id);
+}
+async function send<T>(url: string, method = "GET", body?: unknown) {
+    const data = await request<T>(url, {
+        method,
+        ...(body === undefined
+            ? {}
+            : {
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(body),
+              }),
+    });
+    if (data == null) throw new Error("设备接口未返回数据，请刷新后重试");
+    return data;
+}
+export const listDevices = () => send<Device[]>(base);
+export const saveDevice = (
+    id: string,
+    settings: DeviceSettings,
+    secret?: string,
+) =>
+    send<Device>(id ? endpoint(id) : base, id ? "PUT" : "POST", {
+        ...settings,
+        secret,
+    });
+export const deleteDevice = (id: string) =>
+    request<void>(endpoint(id), { method: "DELETE" });
+export const probeDevice = (id: string) =>
+    send<HostIdentity>(endpoint(id) + "/probe", "POST");
+export const trustDevice = (id: string, fingerprint: string) =>
+    send<Device>(endpoint(id) + "/trust", "PUT", { fingerprint });
+export const syncDevice = (id: string) =>
+    send<Device>(endpoint(id) + "/sync", "POST");
+export const deviceCandidates = (id: string) =>
+    send<DeviceCandidate[]>(endpoint(id) + "/candidates");
+export const checkUpgrade = (id: string, artifactId: string) =>
+    send<PreflightReport>(
+        endpoint(id) + "/preflight/" + encodeURIComponent(artifactId),
+        "POST",
+    );
+export const recentChecks = (id: string) =>
+    send<PreflightReport[]>(endpoint(id) + "/preflight");

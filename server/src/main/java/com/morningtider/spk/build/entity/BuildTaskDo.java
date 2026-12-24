@@ -52,5 +52,8 @@ public class BuildTaskDo {
     private String actualImageId;
 
     @TableField(exist = false)
+    private String targetPlatform = "linux/amd64";
+
+    @TableField(exist = false)
     private String actualImagePlatform;
 }

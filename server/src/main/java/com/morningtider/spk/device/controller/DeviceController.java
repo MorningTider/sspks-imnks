@@ -1,0 +1,179 @@
+package com.morningtider.spk.device.controller;
+
+import com.morningtider.spk.common.util.ResultUtils;
+import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.device.dto.DeviceDto;
+import com.morningtider.spk.device.dto.DeviceInputDto;
+import com.morningtider.spk.device.dto.DeviceProbeDto;
+import com.morningtider.spk.device.dto.DeviceSnapshotDto;
+import com.morningtider.spk.device.service.DeviceService;
+import com.morningtider.spk.device.vo.DevicePackageVo;
+import com.morningtider.spk.device.vo.DeviceProbeVo;
+import com.morningtider.spk.device.vo.DeviceRequest;
+import com.morningtider.spk.device.vo.DeviceSnapshotVo;
+import com.morningtider.spk.device.vo.DeviceTrustRequest;
+import com.morningtider.spk.device.vo.DeviceVo;
+import jakarta.annotation.Resource;
+import java.util.List;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 供管理员配置 NAS 和触发只读采集。所有响应只映射脱敏数据。
+ */
+@RestController
+@RequestMapping("/api/admin/devices")
+public class DeviceController {
+
+    @Resource
+    private DeviceService devices;
+
+    /**
+     * 获取设备列表。
+     *
+     * @return 设备及最新快照
+     */
+    @GetMapping
+    public Result<List<DeviceVo>> list() {
+        return ResultUtils.success(devices.list().stream().map(this::view).toList());
+    }
+
+    /**
+     * 登记一台设备。
+     *
+     * @param request 设备配置
+     * @return 保存的设备
+     */
+    @PostMapping
+    public Result<DeviceVo> create(@RequestBody DeviceRequest request) {
+        return ResultUtils.success(view(devices.save(null, input(request))));
+    }
+
+    /**
+     * 编辑或停用设备。
+     *
+     * @param id 设备标识
+     * @param request 设备配置
+     * @return 保存的设备
+     */
+    @PutMapping("/{id}")
+    public Result<DeviceVo> update(@PathVariable String id,
+        @RequestBody DeviceRequest request) {
+        return ResultUtils.success(view(devices.save(id, input(request))));
+    }
+
+    /**
+     * 删除设备及平台保存的连接信息。
+     *
+     * @param id 设备标识
+     * @return 执行结果
+     */
+    @DeleteMapping("/{id}")
+    public Result<Void> delete(@PathVariable String id) {
+        devices.delete(id);
+        return ResultUtils.success();
+    }
+
+    /**
+     * 读取当前连接的主机指纹。
+     *
+     * @param id 设备标识
+     * @return SSH 握手结果
+     */
+    @PostMapping("/{id}/probe")
+    public Result<DeviceProbeVo> probe(@PathVariable String id) {
+        DeviceProbeDto result = devices.probe(id);
+        return ResultUtils.success(new DeviceProbeVo(result.host(),
+                result.fingerprint(),
+                result.elapsedMs(),
+                result.trusted()));
+    }
+
+    /**
+     * 确认管理员已核对的指纹。
+     *
+     * @param id 设备标识
+     * @param request 核对值
+     * @return 绑定后的设备
+     */
+    @PutMapping("/{id}/trust")
+    public Result<DeviceVo> trust(@PathVariable String id,
+        @RequestBody DeviceTrustRequest request) {
+        return ResultUtils.success(view(devices.trust(id, request.fingerprint())));
+    }
+
+    /**
+     * 以只读方式刷新设备。
+     *
+     * @param id 设备标识
+     * @return 刷新结果及最近一次成功快照
+     */
+    @PostMapping("/{id}/sync")
+    public Result<DeviceVo> sync(@PathVariable String id) {
+        return ResultUtils.success(view(devices.sync(id)));
+    }
+
+    private DeviceInputDto input(DeviceRequest r) {
+        return new DeviceInputDto(r.name(),
+            r.environment(),
+            r.groupName(),
+            r.host(),
+            r.fallbackHost(),
+            r.port(),
+            r.username(),
+            r.authType(),
+            r.timeoutSeconds(),
+            r.enabled(),
+            r.syncMinutes(),
+            r.secret());
+    }
+
+    private DeviceVo view(DeviceDto d) {
+        DeviceSnapshotDto s = d.snapshot();
+        DeviceSnapshotVo snapshot =
+            s == null
+                ? null
+                : new DeviceSnapshotVo(s.model(),
+                      s.architecture(),
+                      s.dsmVersion(),
+                      s.freeBytes(),
+                      s.ports(),
+                      s
+                          .packages()
+                          .stream()
+                          .map(p ->
+                              new DevicePackageVo(p.packageId(),
+                                  p.name(),
+                                  p.version(),
+                                  p.status(),
+                                  p.ports()))
+                          .toList());
+        return new DeviceVo(d.id(),
+            d.name(),
+            d.environment(),
+            d.groupName(),
+            d.host(),
+            d.fallbackHost(),
+            d.port(),
+            d.username(),
+            d.authType(),
+            d.timeoutSeconds(),
+            d.enabled(),
+            d.syncMinutes(),
+            d.credentialConfigured(),
+            d.fingerprint(),
+            d.lastSyncAt(),
+            d.lastAttemptAt(),
+            d.status(),
+            d.error(),
+            d.connectedHost(),
+            d.elapsedMs(),
+            snapshot);
+    }
+}

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.artifact.mapper.SpkSourceMapper">
+    <select id="build" resultType="com.morningtider.spk.artifact.entity.SpkOriginDo">
+        SELECT b.id AS task_id, b.pipeline_revision_id AS build_revision_id, b.project_id, b.commit_sha AS source_ref, r.id AS run_id, r.revision,
+               coalesce(json_extract(r.candidate_json, '$.entry.trigger'),
+                   CASE WHEN r.id IS NOT NULL THEN 'UNKNOWN' WHEN b.automatic_task=1 THEN 'AUTO' ELSE 'MANUAL' END) AS trigger_kind
+        FROM spk_build_tasks b
+        LEFT JOIN upstream_workflow_runs r ON r.project_id=b.project_id
+             AND (r.build_id=b.id OR EXISTS (
+                 SELECT 1 FROM upstream_workflow_runtime rt CROSS JOIN json_each(rt.nodes_json) node
+                 WHERE rt.run_id=r.id AND json_extract(node.value, '$.buildId')=b.id
+             ))
+        WHERE b.id=#{id} AND b.state='SUCCEEDED'
+        ORDER BY r.created_at, r.id LIMIT 1
+    </select>
+    <select id="workflow" resultType="com.morningtider.spk.artifact.entity.SpkOriginDo">
+        SELECT id AS run_id, project_id, revision,
+               coalesce(json_extract(candidate_json, '$.entry.trigger'), 'UNKNOWN') AS trigger_kind
+        FROM upstream_workflow_runs WHERE id=#{id}
+    </select>
+    <insert id="record">
+        INSERT INTO spk_artifact_origins
+            (artifact_id, initial, kind, trigger_kind, project_id, revision, run_id, task_id, build_revision_id, source_ref, recorded_at)
+        VALUES (#{artifactId}, #{initial}, #{kind}, #{triggerKind}, #{projectId}, #{revision}, #{runId},
+                #{taskId}, #{buildRevisionId}, #{sourceRef}, #{recordedAt})
+    </insert>
+    <select id="original" resultType="com.morningtider.spk.artifact.entity.SpkOriginDo">
+        SELECT * FROM spk_artifact_origins WHERE artifact_id=#{id} AND initial=1
+    </select>
+    <select id="history" resultType="com.morningtider.spk.artifact.entity.SpkOriginDo">
+        SELECT * FROM spk_artifact_origins WHERE artifact_id=#{id} ORDER BY initial DESC, id DESC LIMIT 25
+    </select>
+    <select id="current" resultType="string">
+        SELECT policy_json FROM spk_source_policies ORDER BY version DESC LIMIT 1
+    </select>
+    <insert id="append">
+        INSERT INTO spk_source_policies (version,policy_json,changed_by,changed_at)
+        SELECT #{version}+1, #{json}, #{actor}, #{time}
+        WHERE #{version}=(SELECT coalesce(max(version), 0) FROM spk_source_policies)
+    </insert>
+</mapper>

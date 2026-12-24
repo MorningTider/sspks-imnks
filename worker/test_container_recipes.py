@@ -70,7 +70,7 @@ class NativeRecipes(unittest.TestCase):
                     path.write_bytes(data)
                     path.chmod(0o755)
                     with self.assertRaises(ValueError):
-                        native.require_static_amd64(path)
+                        native.require_static_elf(path)
 
     def test_reject_path_escape_and_changes_before_build(self):
         with tempfile.TemporaryDirectory() as folder, chdir(folder), patch("subprocess.run") as invoked:

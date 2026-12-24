@@ -1,0 +1,61 @@
+package com.morningtider.spk.artifact.service;
+
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkOriginInput;
+import com.morningtider.spk.artifact.dto.SpkOriginSnapshot;
+import com.morningtider.spk.artifact.dto.SpkSourcePolicy;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 以首次入库的服务端证据检查审批、发布和回退资格。
+ */
+public interface SpkSourceService {
+    /**
+     * 读取生效策略。
+     *
+     * @return 策略及其版本
+     */
+    SpkSourcePolicy current();
+
+    /**
+     * 校验并原子更新来源策略。
+     *
+     * @param policy 基于已读版本编辑的规则
+     * @param actor 修改人
+     * @return 新版本策略
+     */
+    SpkSourcePolicy save(SpkSourcePolicy policy, String actor);
+
+    /**
+     * 读取来源和重复提交记录。
+     *
+     * @param id 制品标识
+     * @return 首次和最近的入库记录
+     */
+    List<SpkOriginSnapshot> history(String id);
+
+    /**
+     * 在制品写入事务中验证来源并追加记录。
+     *
+     * @param artifact 入库制品
+     * @param input 服务端确认的来源
+     * @param initial 是否为本次新建的制品
+     */
+    void record(SpkArtifactDto artifact, SpkOriginInput input, boolean initial);
+
+    /**
+     * 对发布、审批和回退目标检查首次来源资格，复用旧包不产生新的授权。
+     *
+     * @param artifact 被检查的制品
+     * @param runId 正在消费该制品的流水线运行，可为空
+     */
+    void requireAllowed(SpkArtifactDto artifact, String runId);
+
+    /**
+     * 限定来源的套件禁止由外部聚合目录替代。
+     *
+     * @return 套件标识集合
+     */
+    Set<String> reservedPackages();
+}

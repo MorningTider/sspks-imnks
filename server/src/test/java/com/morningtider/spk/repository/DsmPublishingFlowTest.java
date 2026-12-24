@@ -179,6 +179,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
 
 @SpringBootTest(properties = {
+        "SPK_DEFAULT_WORKFLOW_ONLY=false",
         "platform.admin-password=local-test-password",
         "SPK_AI_MASTER_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "SPK_AI_RECIPE_RATES=[" +
@@ -8174,7 +8175,8 @@ class DsmPublishingFlowTest {
                     true,
                     true,
                     true,
-                    true);
+                    true,
+                    "linux/amd64");
                 assertTrue(legacy == null || !project.equals(legacy.getProjectId()));
                 BuildClaimDto claim = buildTaskService.claim(true,
                     true,
@@ -8885,6 +8887,8 @@ class DsmPublishingFlowTest {
         List<String> ids = new ArrayList<>();
         try {
             for (int index = 0; index < architectures.size(); index++) {
+                String targetPlatform =
+                    index == 0 ? "linux/amd64" : "linux/arm64";
                 String child = workflowService
                     .children(project, parent, "matrix")
                     .get(index)
@@ -8898,8 +8902,14 @@ class DsmPublishingFlowTest {
                     true,
                     true,
                     true,
-                    "spk-worker");
+                    false,
+                    false,
+                    false,
+                    "spk-worker",
+                    targetPlatform);
                 assertNotNull(application);
+                assertEquals(targetPlatform,
+                    application.task().targetPlatform());
                 assertEquals(builds.get(index), application.pipeline().id());
                 finishSplitTask(application, payload, "upload-archive");
                 wakeWorkflow(child, "build");
@@ -8913,8 +8923,13 @@ class DsmPublishingFlowTest {
                     true,
                     true,
                     true,
-                    "spk-worker");
+                    false,
+                    false,
+                    false,
+                    "spk-worker",
+                    targetPlatform);
                 assertNotNull(spk);
+                assertEquals(targetPlatform, spk.task().targetPlatform());
                 assertEquals(packs.get(index), spk.pipeline().id());
                 finishSplitTask(spk,
                     spkWithPayload(spk.pipeline().packageInfo(), null, payload),
@@ -12355,7 +12370,10 @@ class DsmPublishingFlowTest {
                 true,
                 true,
                 true,
-                "matrix-worker");
+                false,
+                false,
+                "matrix-worker",
+                "linux/arm64");
             assertNotNull(armClaim);
             assertEquals(arm, armClaim.pipeline().id());
             assertNotEquals(x86Claim.task().id(), armClaim.task().id());
@@ -12388,7 +12406,10 @@ class DsmPublishingFlowTest {
                 true,
                 true,
                 true,
-                "matrix-worker");
+                false,
+                false,
+                "matrix-worker",
+                "linux/arm64");
             assertEquals(armClaim.task().id(), retry.task().id());
             artifacts.add(finishMatrixPackage(retry));
             wakeWorkflow(runId, "a");

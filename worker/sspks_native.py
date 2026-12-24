@@ -1,6 +1,7 @@
 """Export a reviewed application directory in the isolated BuildKit client."""
 
 import argparse
+import os
 import runpy
 import zipfile
 from pathlib import Path
@@ -12,7 +13,12 @@ import subprocess
 import tempfile
 
 
-def require_static_amd64(path):
+TARGET_PLATFORM = os.environ.get("SPK_WORKER_TARGET_PLATFORM", "linux/amd64")
+if TARGET_PLATFORM not in ("linux/amd64", "linux/arm64"):
+    raise ValueError("Unsupported native export platform")
+
+
+def require_static_elf(path):
     """Check the ELF program headers without running a build-controlled program or ldd."""
     elf_dependencies(path, executable=True, static=True)
 
@@ -36,8 +42,9 @@ def elf_dependencies(path, executable=False, static=False):
             return binary.read(size)
 
         header = read(0, 64)
-        if (header[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<HH", header, 16) not in ((2, 62), (3, 62))):
-            raise ValueError("Expected linux/amd64 ELF runtime")
+        machine = 183 if TARGET_PLATFORM == "linux/arm64" else 62
+        if (header[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<HH", header, 16) not in ((2, machine), (3, machine))):
+            raise ValueError(f"Expected {TARGET_PLATFORM} ELF runtime")
         entry, offset = struct.unpack_from("<QQ", header, 24)
         stride, count = struct.unpack_from("<HH", header, 54)
         if offset < 64 or stride != 56 or not 1 <= count <= 512:
@@ -119,16 +126,20 @@ def runtime_files(root, entry, directory, extra=(), modules=()):
     if not loader:
         if pending:
             raise ValueError("Missing ELF interpreter")
-        require_static_amd64(entry)
+        require_static_elf(entry)
         return {}, ""
-    if not re.fullmatch(r"/(?:usr/)?lib(?:64|/x86_64-linux-gnu)?/(?:ld-linux-x86-64\.so\.2|ld-musl-x86_64\.so\.1)", loader):
-        raise ValueError("Unsupported linux/amd64 runtime loader")
+    arm = TARGET_PLATFORM == "linux/arm64"
+    triple = "aarch64-linux-gnu" if arm else "x86_64-linux-gnu"
+    loaders = ("ld-linux-aarch64.so.1", "ld-musl-aarch64.so.1") if arm else (
+        "ld-linux-x86-64.so.2", "ld-musl-x86_64.so.1")
+    if not re.fullmatch(rf"/(?:usr/)?lib(?:64|/{triple})?/[^/]+", loader) or Path(loader).name not in loaders:
+        raise ValueError(f"Unsupported {TARGET_PLATFORM} runtime loader")
     path = image_file(root, loader)
     if not path:
         raise ValueError("Missing image loader")
     files = {Path(loader).name: path}
     pending.extend(elf_dependencies(path, True)[1])
-    paths = [*extra, directory + "/lib", "lib/x86_64-linux-gnu", "usr/lib/x86_64-linux-gnu",
+    paths = [*extra, directory + "/lib", "lib/" + triple, "usr/lib/" + triple,
              "lib64", "usr/lib64", "lib", "usr/lib", "usr/local/lib"]
     while pending:
         name = pending.pop()
@@ -250,7 +261,7 @@ def export_application(root, directory, program, destination, runtime=None, bund
             ("sspks-run", "sspks-libs", "sspks-runtime")):
         raise ValueError("Reserved native runtime output already exists")
     if runtime is None:
-        require_static_amd64(entry)
+        require_static_elf(entry)
     elif runtime == "elf":
         files, loader = runtime_files(root, entry, directory)
     elif not (entry.stat().st_size and (
@@ -288,7 +299,7 @@ def build_native(file, digest, directory, program, runtime=None, compatible=None
         raise ValueError("Reserved native export path already exists")
     with tempfile.TemporaryDirectory(dir="/output") as work:
         root = Path(work) / "rootfs"
-        subprocess.run(["/bin/bash", "-ec", 'docker buildx build "$@"', "build", "--platform", "linux/amd64",
+        subprocess.run(["/bin/bash", "-ec", 'docker buildx build "$@"', "build", "--platform", TARGET_PLATFORM,
                         "--file", file, "--output", f"type=local,dest={root}", "."], check=True)
         export_application(root, directory, program, destination, runtime, bundle_runtime)
 

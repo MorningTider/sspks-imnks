@@ -12,6 +12,7 @@ public record BuildImageVo(String id,
     String state,
     String actualImageId,
     String failure,
+    String targetPlatform,
     long updatedAt) {
     /**
      * 映射管理端显示字段。
@@ -25,6 +26,7 @@ public record BuildImageVo(String id,
             task.state(),
             task.actualImageId(),
             task.failure(),
+            task.targetPlatform(),
             task.updatedAt());
     }
 
@@ -39,7 +41,7 @@ public record BuildImageVo(String id,
     /**
      * 管理员提交的固定镜像引用。
      */
-    public record Request(String image) {}
+    public record Request(String image, String targetPlatform) {}
 
     /**
      * 执行端领取所用的镜像引用和租约。

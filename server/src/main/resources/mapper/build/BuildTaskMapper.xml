@@ -47,11 +47,18 @@
         INSERT INTO spk_build_application_versions (task_id, application_version)
         VALUES (#{id}, #{version})
     </insert>
+    <insert id="saveTarget">
+        INSERT INTO spk_build_targets(task_id, platform) VALUES (#{id}, #{platform})
+    </insert>
+    <sql id="taskPlatform">
+        coalesce((SELECT platform FROM spk_build_targets WHERE task_id=t.id), 'linux/amd64')
+    </sql>
     <select id="findSnapshot" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
                t.image, t.state, t.queued_at, t.lease_id, t.lease_until, t.artifact_id, t.git_credential_id,
                t.pipeline_revision_id, t.package_version, t.automatic_task, a.version AS artifact_version,
                h.heartbeat_at, f.failure_stage, t.recipe_sha256, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform,
+               <include refid="taskPlatform"/> AS target_platform,
                v.application_version
         FROM spk_build_tasks t
         LEFT JOIN spk_artifacts a ON a.id = t.artifact_id
@@ -68,10 +75,10 @@
            OR (state='QUEUED' AND julianday(queued_at) &lt;= julianday(#{cutoff}/1000.0,'unixepoch'))
     </update>
     <select id="selectClaimable" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
-        SELECT t.*, v.application_version FROM spk_build_tasks t
+        SELECT t.*, v.application_version, <include refid="taskPlatform"/> AS target_platform FROM spk_build_tasks t
         LEFT JOIN spk_build_application_versions v ON v.task_id = t.id
         LEFT JOIN spk_build_pipeline_revisions r ON r.id = t.pipeline_revision_id
-        WHERE t.state = 'QUEUED'
+        WHERE t.state = 'QUEUED' AND <include refid="taskPlatform"/> = #{platform}
           <if test="!scriptTasks">AND NOT EXISTS (SELECT 1 FROM spk_build_scripts s WHERE s.task_id = t.id)</if>
           <if test="!scriptFileTransfers">
               AND (t.source != 'WORKSPACE' OR t.pipeline_revision_id IS NOT NULL)
@@ -153,6 +160,7 @@
                t.image, <include refid="visibleTaskState"/> AS state,
                t.queued_at, t.artifact_id, f.failure_stage, t.pipeline_revision_id, t.package_version,
                a.version AS artifact_version, h.heartbeat_at, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform,
+               <include refid="taskPlatform"/> AS target_platform,
                v.application_version
         FROM spk_build_tasks t
         LEFT JOIN spk_artifacts a ON a.id = t.artifact_id
@@ -198,6 +206,7 @@
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
                t.image, t.state, t.queued_at, t.artifact_id, t.recipe_sha256, t.pipeline_revision_id,
                t.package_version, a.version AS artifact_version, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform,
+               <include refid="taskPlatform"/> AS target_platform,
                v.application_version
         FROM spk_build_tasks t
         LEFT JOIN spk_artifacts a ON a.id = t.artifact_id

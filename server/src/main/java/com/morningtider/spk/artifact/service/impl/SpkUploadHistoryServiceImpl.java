@@ -29,7 +29,7 @@ public class SpkUploadHistoryServiceImpl implements SpkUploadHistoryService {
     public SpkArtifactDto upload(MultipartFile file,
         String actor) throws Exception {
         try {
-            return packages.upload(file);
+            return packages.upload(file, actor);
         } catch (Exception failure) {
             String code = "500";
             String reason = "安装包处理失败，请查看平台日志。";

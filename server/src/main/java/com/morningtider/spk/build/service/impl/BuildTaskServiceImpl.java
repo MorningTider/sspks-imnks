@@ -3,6 +3,7 @@ package com.morningtider.spk.build.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.artifact.dto.PreparedSpk;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkOriginInput;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
@@ -64,6 +65,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -184,7 +186,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             false,
             List.of(),
             null,
-            Map.of());
+            Map.of(),
+            null);
     }
 
     @Override
@@ -207,7 +210,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             false,
             List.of(),
             null,
-            Map.of());
+            Map.of(),
+            null);
     }
 
     @Override
@@ -222,7 +226,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         boolean output,
         List<Source> inputs,
         BuildScriptValuesDto values,
-        Map<String, String> archives) {
+        Map<String, String> archives,
+        String applicationTarget) {
         if (script != null) {
             script.validate();
         }
@@ -240,7 +245,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             output,
             inputs,
             values,
-            archives);
+            archives,
+            applicationTarget);
         return "CANCELLED".equals(task.state()) ? retry(task.id()) : task;
     }
 
@@ -258,7 +264,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         boolean output,
         List<Source> inputs,
         BuildScriptValuesDto values,
-        Map<String, String> archives) {
+        Map<String, String> archives,
+        String applicationTarget) {
         if (packageVersion != null &&
             (packageVersion.length() > 64 ||
                 !packageVersion.matches("[0-9]+(?:[._-][0-9]+)+"))) {
@@ -400,7 +407,20 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             identity +=
                 "\narchive:" + archive.getKey() + "=" + archive.getValue();
         }
+        String targetPlatform =
+            revision == null || revision.packageInfo().isBlank()
+                ? Objects.requireNonNullElse(applicationTarget, "linux/amd64")
+                : SpkArchitecture.buildPlatform(architecture(revision));
+        if (targetPlatform == null ||
+            (applicationTarget != null &&
+                !applicationTarget.equals(targetPlatform))) {
+            throw new BuildException(BuildErrorCode.BUILD_TARGET_INVALID);
+        }
+        // 保持既有 amd64 标识，避免共享同一应用配方的不同架构复用同一任务。
+        if (!"linux/amd64".equals(targetPlatform)) identity +=
+            "\nplatform:" + targetPlatform;
         BuildTaskDo task = new BuildTaskDo();
+        task.setTargetPlatform(targetPlatform);
         task.setId(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
         task.setProjectId(projectId);
         task.setRepository(check.repository());
@@ -442,6 +462,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             }
             return existingTask(existing, applicationVersion);
         }
+        buildTaskMapper.saveTarget(task.getId(), targetPlatform);
         for (BuildReleaseAssetDto asset : assets)
             buildTaskMapper.saveReleaseAsset(task.getId(), asset);
         if (taskInfo != null) {
@@ -649,6 +670,34 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         boolean scriptFileTransfers,
         boolean scriptValueTransfers,
         String worker) {
+        return claim(platformPipeline,
+            spkVersionOverride,
+            pipelineSchemaVersion,
+            upgradeHooks,
+            httpsGit,
+            heartbeat,
+            composePipeline,
+            scriptTasks,
+            scriptFileTransfers,
+            scriptValueTransfers,
+            worker,
+            "linux/amd64");
+    }
+
+    @Override
+    @Transactional
+    public BuildClaimDto claim(boolean platformPipeline,
+        boolean spkVersionOverride,
+        int pipelineSchemaVersion,
+        boolean upgradeHooks,
+        boolean httpsGit,
+        boolean heartbeat,
+        boolean composePipeline,
+        boolean scriptTasks,
+        boolean scriptFileTransfers,
+        boolean scriptValueTransfers,
+        String worker,
+        String targetPlatform) {
         long now = Instant.now().toEpochMilli();
         queueExpiry.expire(now);
         buildTaskMapper.pruneLiveOutput();
@@ -660,7 +709,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             composePipeline,
             scriptTasks,
             scriptFileTransfers,
-            scriptValueTransfers);
+            scriptValueTransfers,
+            targetPlatform);
         if (task == null) {
             return null;
         }
@@ -959,7 +1009,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 !actualImageId.matches("sha256:[0-9a-f]{64}")) ||
             (actualImagePlatform != null &&
                 (actualImageId == null ||
-                    !"linux/amd64".equals(actualImagePlatform))) ||
+                    !task.getTargetPlatform().equals(actualImagePlatform))) ||
             (file != null &&
                 actualImageId != null &&
                 task.getImage().startsWith("sha256:") &&
@@ -978,7 +1028,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             phases.isEmpty()) {
             throw invalidTrace();
         }
-        String output = logCodec.encode(buildLog, phases);
+        String output = logCodec.encode(buildLog,
+            phases,
+            task.getTargetPlatform());
         String preview =
             output == null
                 ? ""
@@ -1058,7 +1110,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 scriptFiles.saveOutput(id, scriptOutput);
                 scriptValues.saveOutputs(id, structured);
                 if (prepared != null) {
-                    SpkArtifactDto artifact = packageStore.storePrepared(prepared);
+                    SpkArtifactDto artifact = packageStore.storePrepared(prepared,
+                        SpkOriginInput.build(id));
                     buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                             .eq(BuildTaskDo::getId, id)
                             .set(BuildTaskDo::getArtifactId, artifact.getId()));

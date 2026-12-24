@@ -89,6 +89,14 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
         @Param("version") String version);
 
     /**
+     * 保存入队时已固定的执行平台。
+     *
+     * @param id 任务标识
+     * @param platform 目标平台
+     */
+    void saveTarget(@Param("id") String id, @Param("platform") String platform);
+
+    /**
      * 查询兼容当前 Worker 能力的最早排队任务。
      *
      * @return 可领取的任务，队列为空时返回空
@@ -101,7 +109,8 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
         @Param("composePipeline") boolean composePipeline,
         @Param("scriptTasks") boolean scriptTasks,
         @Param("scriptFileTransfers") boolean scriptFileTransfers,
-        @Param("scriptValueTransfers") boolean scriptValueTransfers);
+        @Param("scriptValueTransfers") boolean scriptValueTransfers,
+        @Param("platform") String platform);
 
     /** 读取任务固定的脚本配置。 */
     BuildScriptDto script(@Param("id") String id);

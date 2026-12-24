@@ -64,6 +64,7 @@ public interface BuildTaskService {
      * @param inputs 已固定的文件来源
      * @param values 已固定的结构化输入和输出声明
      * @param archives 命名输入及本次运行固定的归档摘要
+     * @param applicationTarget 应用节点由矩阵或下游组包修订确定的目标平台
      * @return 可恢复的 Worker 任务
      */
     BuildTaskDto enqueueWorkflow(String projectId,
@@ -76,7 +77,8 @@ public interface BuildTaskService {
         boolean output,
         List<Source> inputs,
         BuildScriptValuesDto values,
-        Map<String, String> archives);
+        Map<String, String> archives,
+        String applicationTarget);
 
     /**
      * 读取构建节点已完成的应用归档。
@@ -171,6 +173,20 @@ public interface BuildTaskService {
         boolean scriptFiles,
         boolean scriptValues,
         String worker);
+
+    /** 根据注册的执行平台领取对应任务，未声明平台的旧执行器仅支持 amd64。 */
+    BuildClaimDto claim(boolean platformPipeline,
+        boolean spkVersionOverride,
+        int pipelineSchemaVersion,
+        boolean upgradeHooks,
+        boolean httpsGit,
+        boolean heartbeat,
+        boolean composePipeline,
+        boolean scriptTasks,
+        boolean scriptFiles,
+        boolean scriptValues,
+        String worker,
+        String targetPlatform);
 
     /**
      * 为支持心跳且仍有效的租约续期。

@@ -13,6 +13,7 @@ import BuildEnvironmentStatus from "./BuildEnvironmentStatus.vue";
 
 const settings = ref<BuildImageSettings>();
 const image = ref("");
+const targetPlatform = ref("linux/amd64");
 const offlineImage = ref("");
 const archiveInput = useTemplateRef<HTMLInputElement>("archiveInput");
 const loading = ref(false);
@@ -37,7 +38,7 @@ const failures: Record<string, string> = {
     ARCHIVE_INVALID: "归档与镜像 ID 或镜像层摘要不一致。",
     ARCHIVE_SPACE: "执行节点磁盘空间不足。",
     LOAD_FAILED: "Docker 无法导入已校验的镜像。",
-    WRONG_PLATFORM: "镜像不是 linux/amd64。",
+    WRONG_PLATFORM: "镜像架构与所选目标不一致。",
     VERIFY_FAILED: "无法核对本地镜像标识。",
     WORKER_ERROR: "执行端未能完成检查。",
     REGISTRY_DISABLED: "该镜像仓库已停用。",
@@ -58,12 +59,12 @@ async function refresh() {
     }
 }
 
-async function enqueue(reference: string) {
+async function enqueue(reference: string, platform = targetPlatform.value) {
     if (loading.value || saving.value || !reference.trim()) return;
     saving.value = true;
     error.value = "";
     try {
-        const task = await prepareBuildImage(reference.trim());
+        const task = await prepareBuildImage(reference.trim(), platform);
         if (task) showTask(task);
         if (reference === image.value) image.value = "";
     } catch (failure) {
@@ -98,7 +99,11 @@ async function uploadArchive() {
     }
     saving.value = true;
     try {
-        const task = await importBuildImage(file, offlineImage.value);
+        const task = await importBuildImage(
+            file,
+            offlineImage.value,
+            targetPlatform.value,
+        );
         if (!task) return;
         showTask(task);
         offlineImage.value = "";
@@ -140,6 +145,13 @@ watch(pending, (active, _, onCleanup) => {
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="loading && !settings" role="status">正在读取镜像缓存…</p>
         <template v-if="settings">
+            <label v-if="settings.registries.length || settings.offlineEnabled">
+                镜像目标平台
+                <select v-model="targetPlatform" :disabled="saving || loading">
+                    <option value="linux/amd64">x86_64 · linux/amd64</option>
+                    <option value="linux/arm64">ARM64 · linux/arm64</option>
+                </select>
+            </label>
             <template v-if="settings.registries.length">
                 <p>已启用仓库 {{ settings.registries.join("、") }}</p>
                 <form class="image-form" @submit.prevent="submit">
@@ -202,6 +214,7 @@ watch(pending, (active, _, onCleanup) => {
                     <tbody>
                         <tr v-for="entry in settings.images" :key="entry.id">
                             <th scope="row">
+                                <small>{{ entry.targetPlatform }}</small>
                                 <code>{{ entry.image }}</code>
                             </th>
                             <td>
@@ -227,7 +240,12 @@ watch(pending, (active, _, onCleanup) => {
                                     type="button"
                                     class="secondary"
                                     :disabled="saving || loading"
-                                    @click="enqueue(entry.image)"
+                                    @click="
+                                        enqueue(
+                                            entry.image,
+                                            entry.targetPlatform,
+                                        )
+                                    "
                                 >
                                     重新准备
                                 </button>

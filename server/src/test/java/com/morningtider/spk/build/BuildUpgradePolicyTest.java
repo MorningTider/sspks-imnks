@@ -34,6 +34,50 @@ class BuildUpgradePolicyTest {
     }
 
     @Test
+    void persistsLifecycleForAnyRevisionWithoutRequiringBackups() {
+        String json = """
+        {"lifecycle":{"minimumFreeMiB":500,"minimumVersion":"1.0-3",
+          "persistentPaths":["config","data/files"],"verifyStart":true,
+          "verifyStop":true,"protectUninstall":true}}
+        """;
+        BuildUpgradePolicyDto policy = BuildUpgradePolicyDto.restore("",
+            null,
+            null,
+            json);
+        assertEquals(policy,
+            BuildUpgradePolicyDto.restore("", null, null, policy.rulesJson()));
+        assertEquals(List.of("config", "data/files"),
+            policy.rules().lifecycle().persistentPaths());
+        assertEquals(Boolean.TRUE,
+            BuildUpgradePolicyDto.restore("data",
+                null,
+                null,
+                "{\"lifecycle\":{\"allowRestore\":true}}")
+                .rules()
+                .lifecycle()
+                .allowRestore());
+    }
+
+    @Test
+    void rejectsUnsafeDirectoriesAndIncompleteLifecycle() {
+        for (String lifecycle : List.of("{}",
+            "{\"minimumFreeMiB\":0}",
+            "{\"minimumVersion\":\"beta\"}",
+            "{\"persistentPaths\":[\"a/../b\"]}",
+            "{\"persistentPaths\":[\"dir/*.db\"]}",
+            "{\"persistentPaths\":[\"x\",\"x\"]}",
+            "{\"verifyStart\":true,\"command\":\"invalid\"}",
+            "{\"protectUninstall\":true}",
+            "{\"allowRestore\":true}")) {
+            assertThrows(BuildException.class, () ->
+                BuildUpgradePolicyDto.restore("",
+                    null,
+                    null,
+                    "{\"lifecycle\":" + lifecycle + "}"));
+        }
+    }
+
+    @Test
     void rejectsUnknownOrUnsafeRules() {
         for (String rules : List.of("""
             {"checkPorts":[0]}

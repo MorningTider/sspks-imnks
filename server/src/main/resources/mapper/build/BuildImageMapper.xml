@@ -5,8 +5,18 @@
     <sql id="expired">
         state='RUNNING' AND lease_until &lt;= #{now}
     </sql>
+    <sql id="targetPlatform">
+        COALESCE((SELECT platform FROM spk_build_image_targets WHERE preparation_id=spk_build_image_preparations.id), 'linux/amd64')
+    </sql>
+    <select id="target" resultType="string">
+        SELECT <include refid="targetPlatform"/> FROM spk_build_image_preparations WHERE id=#{id}
+    </select>
+    <insert id="saveTarget">
+        INSERT INTO spk_build_image_targets(preparation_id, platform) VALUES (#{id}, #{platform})
+        ON CONFLICT(preparation_id) DO UPDATE SET platform=excluded.platform
+    </insert>
     <select id="recent" resultType="com.morningtider.spk.build.entity.BuildImageDo">
-        SELECT id, image, actual_image_id, updated_at,
+        SELECT id, image, actual_image_id, updated_at, <include refid="targetPlatform"/> AS target_platform,
                CASE WHEN <include refid="expired"/> THEN 'FAILED' ELSE state END AS state,
                CASE WHEN <include refid="expired"/> THEN 'TIMED_OUT' ELSE failure END AS failure
         FROM spk_build_image_preparations
@@ -28,7 +38,7 @@
     </update>
     <select id="next" resultType="com.morningtider.spk.build.entity.BuildImageDo">
         SELECT id, image FROM spk_build_image_preparations
-        WHERE state='QUEUED'
+        WHERE state='QUEUED' AND <include refid="targetPlatform"/> = #{platform}
           <if test="!offlineImages">AND image NOT LIKE 'sha256:%'</if>
           AND NOT EXISTS (
             SELECT 1 FROM spk_build_image_preparations WHERE state='RUNNING'

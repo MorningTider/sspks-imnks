@@ -34,6 +34,9 @@ deployment_files=(
     sspks-platform.service
     sspks-build-worker.service
     sspks-build-worker.timer
+    sspks_backup.py
+    sspks-backup.service
+    sspks-backup.timer
     nginx-public-source.conf
     nginx-platform-https.conf
     nginx-legacy-source.conf

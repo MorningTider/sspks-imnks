@@ -7,6 +7,7 @@ import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkRuntimeCheckService;
+import com.morningtider.spk.artifact.service.SpkSourceService;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowApproval;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
@@ -50,6 +51,9 @@ class WorkflowReviews {
 
     @Resource
     private UpstreamWorkflowRunMapper runs;
+
+    @Resource
+    private SpkSourceService sourcePolicy;
 
     @Resource
     private PackageStore packages;
@@ -119,7 +123,9 @@ class WorkflowReviews {
                     throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_STATE);
                 }
             }
-            approveArtifacts(flowSnapshots.artifactIds(slot), actor);
+            approveArtifacts(run.getId(),
+                flowSnapshots.artifactIds(slot),
+                actor);
         }
         nodes.put(nodeId,
             slot.review(decision, actor).withIncoming(slot.incoming()));
@@ -373,17 +379,23 @@ class WorkflowReviews {
             if (!outcome.approved()) return review.review(outcome, actor);
             decisions.add(artifact.getArch() + " · " + outcome.note());
         }
-        approveArtifacts(artifacts, actor);
+        approveArtifacts(run.getId(), artifacts, actor);
         String evidence = String.join("\n", decisions);
         return review.review(new ApprovalDecision(true,
                 evidence.substring(0, Math.min(1500, evidence.length()))),
             actor);
     }
 
-    private void approveArtifacts(List<String> artifacts, String actor) {
+    private void approveArtifacts(String runId,
+        List<String> artifacts,
+        String actor) {
         transactions.executeWithoutResult(status -> {
             for (String id : artifacts) {
-                if (!"PUBLISHED".equals(packages.find(id, false).getState())) packages.state(id, "APPROVED", actor);
+                SpkArtifactDto item = packages.find(id, false);
+                sourcePolicy.requireAllowed(item, runId);
+                if (!"PUBLISHED".equals(item.getState())) packages.state(id,
+                    "APPROVED",
+                    actor);
             }
         });
     }

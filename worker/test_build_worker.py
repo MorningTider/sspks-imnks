@@ -118,7 +118,7 @@ class ContainerRecipeTest(unittest.TestCase):
             blob = "blobs/sha256/" + "c"*64
             for image in (tag,"unrelated:latest"):
                 with tarfile.open(archive, "w:gz") as output:
-                    write_entry(output,blob,b"{}")
+                    write_entry(output,blob,b'{"os":"linux","architecture":"amd64"}')
                     write_entry(output,"manifest.json",json.dumps([{"Config":blob,"Layers":[],"RepoTags":[image]}]).encode())
                 if image == tag:
                     sspks_compose.verify_bundle(manifest,archive,scope,commit)

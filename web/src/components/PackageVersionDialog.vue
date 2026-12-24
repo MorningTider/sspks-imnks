@@ -1,5 +1,7 @@
 <script setup>
 import { useTargetProfile } from "../utils/targetProfile";
+import SpkOriginHistory from "./SpkOriginHistory.vue";
+import SpkDiffPanel from "./SpkDiffPanel.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { computed, onMounted, ref } from "vue";
 import { formatDateTime } from "../utils/dateTime";
@@ -483,6 +485,11 @@ function approveHistory() {
             <p v-if="error" class="error" role="alert">
                 {{ error }}
             </p>
+            <SpkDiffPanel
+                :key="'diff-' + history.id"
+                :artifact="history.artifact"
+                :versions="packageVersions"
+            />
             <section
                 v-if="!history.public_release_blocked"
                 class="version-publication version-acceptance"
@@ -691,6 +698,7 @@ function approveHistory() {
                     审核通过
                 </button>
             </div>
+            <SpkOriginHistory :key="history.id" :artifact-id="history.id" />
             <section
                 v-if="history.builds.length"
                 class="version-section version-provenance"

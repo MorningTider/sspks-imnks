@@ -13,6 +13,10 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+TARGET_PLATFORM = os.environ.get("SPK_WORKER_TARGET_PLATFORM", "linux/amd64")
+if TARGET_PLATFORM not in ("linux/amd64", "linux/arm64"):
+    raise ValueError("Unsupported Compose export platform")
+
 BUNDLE = "sspks-bundle"
 MANIFEST = "manifest.json"
 TAG = re.compile(r"sspks-[0-9a-f]{16}-[0-9a-f]{12}:[0-9a-f]{40}")
@@ -25,6 +29,16 @@ def image_tag(scope, service, commit):
     if not TAG.fullmatch(tag):
         raise ValueError("Invalid project or source identity for Compose")
     return tag
+
+
+def verify_image_platform(source, item):
+    config = source.getmember(item["Config"])
+    if not config.isfile() or config.size > 4 * 1024 * 1024:
+        raise ValueError("Invalid Docker image configuration")
+    data = json.load(source.extractfile(config))
+    if (not isinstance(data, dict) or data.get("os") != "linux"
+            or data.get("architecture") != TARGET_PLATFORM.split("/")[1]):
+        raise ValueError(f"Expected a {TARGET_PLATFORM} service image")
 
 
 def archive_content(source):
@@ -48,6 +62,7 @@ def archive_content(source):
         if (not isinstance(item, dict) or not isinstance(item.get("Layers"), list)
                 or any(name not in blobs for name in [item.get("Config"), *item["Layers"]])):
             raise ValueError("Missing Docker image config or layers")
+        verify_image_platform(source, item)
     return manifest
 
 
@@ -85,8 +100,9 @@ def merge_images(images, destination):
                     raise ValueError("Invalid BuildKit manifest")
                 entries = json.load(source.extractfile(member))
                 if len(entries) != 1:
-                    raise ValueError("Expected one linux/amd64 image per service")
+                    raise ValueError("Expected one image per service")
                 item = entries[0]
+                verify_image_platform(source, item)
                 item["RepoTags"] = [tag]
                 for name in [item["Config"], *item["Layers"]]:
                     if name in seen:
@@ -312,8 +328,8 @@ def prepare_services(spec, map_data, preload, *, include_data=(), persist_data=(
     for name, service in services.items():
         if any(field in service for field in ("privileged", "network_mode", "devices", "volumes_from", "cap_add", "env_file", "secrets", "configs")):
             raise ValueError("Unsupported Compose host access or external resources")
-        if service.get("platform", "linux/amd64") != "linux/amd64":
-            raise ValueError("This build requires linux/amd64 services")
+        if service.get("platform", TARGET_PLATFORM) != TARGET_PLATFORM:
+            raise ValueError(f"This build requires {TARGET_PLATFORM} services")
         for mount in service.get("volumes", []):
             if not isinstance(mount, dict):
                 raise ValueError("Expected a normalized Compose volume")
@@ -382,7 +398,7 @@ def package_services(spec, *, map_data=False, preload=False, include_data=(), pe
         for name, options, context, source in builds:
             tag = image_tag(os.environ["SPK_PROJECT_SCOPE"], name, os.environ["SPK_SOURCE_COMMIT"])
             path = Path(directory) / f"{len(images)}.tar"
-            args = ["--platform", "linux/amd64", *options, "--tag", tag, "--output", f"type=docker,dest={path}"]
+            args = ["--platform", TARGET_PLATFORM, *options, "--tag", tag, "--output", f"type=docker,dest={path}"]
             # Use the same exported Bash cache wrapper as native builds.
             print(f"Preparing Compose service {name} ({len(images) + 1}/{len(builds)})", flush=True)
             status = subprocess.run(["/bin/bash", "-ec", 'docker buildx build "$@"', "build", *args, context],

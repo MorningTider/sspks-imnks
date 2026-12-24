@@ -19,6 +19,7 @@ export interface BuildTask {
     commitSha: string;
     image: string;
     actualImageId?: string | null;
+    targetPlatform?: string;
     actualImagePlatform?: string | null;
     state: BuildState;
     queuedAt: string;
@@ -168,6 +169,16 @@ export interface ScriptBackup {
     optionalEntries?: string[];
 }
 
+export interface LifecycleRules {
+    minimumFreeMiB?: number;
+    minimumVersion?: string;
+    persistentPaths?: string[];
+    protectUninstall?: boolean;
+    verifyStart?: boolean;
+    verifyStop?: boolean;
+    allowRestore?: boolean;
+}
+
 export interface UpgradeRules {
     optionalPaths?: string[];
     checkPorts?: number[];
@@ -179,6 +190,7 @@ export interface UpgradeRules {
     versionMode?: "APPLICATION" | "PACKAGE";
     attempts?: number;
     scriptBackup?: ScriptBackup;
+    lifecycle?: LifecycleRules;
 }
 
 export interface UpgradePolicy {

@@ -103,9 +103,12 @@ public class BuildWorkerController {
      */
     @PostMapping("/image-preparations/claim")
     public Result<BuildImageVo.Claim> claimImage(@RequestParam(defaultValue = "false") boolean offlineImages,
+        @RequestParam(required = false) String hostArchitecture,
+        @RequestParam(required = false) String targetPlatform,
         Principal principal) {
         BuildImageDto.Claim claim = images.claim(offlineImages,
-            principal.getName());
+            principal.getName(),
+            BuildCapacity.checkedTarget(hostArchitecture, targetPlatform));
         return ResultUtils.success(claim == null
                 ? null
                 : new BuildImageVo.Claim(claim.id(),
@@ -167,6 +170,8 @@ public class BuildWorkerController {
         @RequestParam(defaultValue = "0") int clientLimit,
         @RequestParam(required = false) String snapshotter,
         @RequestParam(defaultValue = "false") boolean controlledNetwork,
+        @RequestParam(required = false) String hostArchitecture,
+        @RequestParam(required = false) String targetPlatform,
         Principal principal) {
         RuntimePolicy runtime = policies.automation().runtime();
         BuildCapacity capacity = new BuildCapacity(executionVersion,
@@ -174,7 +179,9 @@ public class BuildWorkerController {
             clientLimit,
             builderLimit,
             snapshotter,
-            controlledNetwork);
+            controlledNetwork,
+            hostArchitecture,
+            targetPlatform);
         if (!capacity.supports(runtime, buildSeconds)) {
             environmentMonitor.observe(principal.getName(),
                 pipelineSchemaVersion,
@@ -195,7 +202,8 @@ public class BuildWorkerController {
             scriptTasks,
             scriptFileTransfers,
             scriptValueTransfers,
-            principal.getName());
+            principal.getName(),
+            capacity.targetPlatform());
         environmentMonitor.observe(principal.getName(),
             pipelineSchemaVersion,
             capacity,

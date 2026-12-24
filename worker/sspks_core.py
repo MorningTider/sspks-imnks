@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
 import select
 import signal
@@ -265,6 +266,24 @@ MAX_SCRIPT_FILE_BYTES = 8 * 1024 * 1024
 MAX_SCRIPT_VALUES_BYTES = 64 * 1024
 
 
+def host_architecture():
+    """Report the host ISA separately from the Docker execution target."""
+    machine = platform.machine().lower()
+    if machine in ("aarch64", "arm64"):
+        return "arm64"
+    if machine in ("x86_64", "amd64"):
+        return "x86_64"
+    raise ValueError("Unsupported Worker architecture")
+
+
+def worker_target_platform():
+    """Keep existing Docker workers on amd64 until an ARM host opts in explicitly."""
+    target = os.environ.get("SPK_WORKER_TARGET_PLATFORM", "linux/amd64")
+    if target == "linux/amd64" or target == "linux/arm64" and host_architecture() == "arm64":
+        return target
+    raise ValueError("Invalid Worker target. linux/arm64 requires an ARM64 host")
+
+
 def read_image_evidence(evidence):
     """Return metadata for the container that was actually created."""
     if evidence.is_symlink() or not evidence.is_file():
@@ -276,6 +295,6 @@ def read_image_evidence(evidence):
     if len(lines) != 2 or not re.fullmatch(r"sha256:[a-f0-9]{64}", lines[0]):
         return {}
     fields = {"actualImageId": lines[0]}
-    if lines[1] == "linux/amd64":
+    if lines[1] == worker_target_platform():
         fields["actualImagePlatform"] = lines[1]
     return fields

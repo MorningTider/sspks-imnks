@@ -62,6 +62,7 @@ import org.springframework.transaction.annotation.Transactional;
  * 通过临时 SQLite 库与真实 SPK 验证管理权限、预览、保护范围和清理生命周期。
  */
 @SpringBootTest(properties = {
+        "SPK_DEFAULT_WORKFLOW_ONLY=false",
         "platform.admin-password=retention-fixture-password",
         "platform.private-package-ids=retention-private",
         "platform.upstream.workflow-runner.enabled=false",

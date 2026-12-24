@@ -1911,3 +1911,152 @@ INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description
     ('spk_build_upgrade_policies', 'paths', '换行分隔的数据目录相对路径'),
     ('spk_build_upgrade_policies', 'health_port', '可选的本机 HTTP 端口'),
     ('spk_build_upgrade_policies', 'health_path', '可选的本机 HTTP 路径');
+
+-- 来源只追加。仅新建制品时的第一条证据具有发布资格，重复上传不能改写它。
+CREATE TABLE IF NOT EXISTS spk_artifact_origins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    artifact_id TEXT NOT NULL REFERENCES spk_artifacts(id) ON DELETE CASCADE,
+    initial INTEGER NOT NULL CHECK (initial IN (0, 1)),
+    kind TEXT NOT NULL CHECK (kind IN ('MANUAL', 'BUILD', 'UPSTREAM', 'EXTERNAL')),
+    trigger_kind TEXT NOT NULL,
+    project_id TEXT,
+    revision TEXT,
+    run_id TEXT,
+    task_id TEXT,
+    build_revision_id TEXT,
+    source_ref TEXT,
+    recorded_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_spk_origin_initial ON spk_artifact_origins(artifact_id) WHERE initial=1;
+CREATE INDEX IF NOT EXISTS idx_spk_origin_history ON spk_artifact_origins(artifact_id, initial DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS spk_source_policies (
+    version INTEGER PRIMARY KEY,
+    policy_json TEXT NOT NULL,
+    changed_by TEXT NOT NULL,
+    changed_at INTEGER NOT NULL
+);
+
+INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_artifact_origins', '', '安装包入库来源，保留首次和重复提交的证据'),
+    ('spk_artifact_origins', 'id', '来源记录顺序'),
+    ('spk_artifact_origins', 'artifact_id', '安装包标识'),
+    ('spk_artifact_origins', 'initial', '是否首次创建制品'),
+    ('spk_artifact_origins', 'kind', '由入库路径确定的来源类型'),
+    ('spk_artifact_origins', 'trigger_kind', '手动、定时或其他触发方式'),
+    ('spk_artifact_origins', 'project_id', '项目快照标识'),
+    ('spk_artifact_origins', 'revision', '流水线修订快照标识'),
+    ('spk_artifact_origins', 'run_id', '实际运行标识'),
+    ('spk_artifact_origins', 'task_id', '回传的构建任务标识'),
+    ('spk_artifact_origins', 'build_revision_id', '首次入库时任务锁定的组包修订'),
+    ('spk_artifact_origins', 'source_ref', '提交、附件、来源主机或上传人'),
+    ('spk_artifact_origins', 'recorded_at', '提交时间，毫秒时间戳'),
+    ('spk_source_policies', '', '安装包来源策略及修订记录'),
+    ('spk_source_policies', 'version', '递增版本号'),
+    ('spk_source_policies', 'policy_json', '平台开关、项目和套件范围及允许的来源'),
+    ('spk_source_policies', 'changed_by', '修改人'),
+    ('spk_source_policies', 'changed_at', '修改时间，毫秒时间戳');
+
+-- 设备凭证仅保存密文，指纹绑定到设备，主、备用连接共用。
+CREATE TABLE IF NOT EXISTS spk_devices (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    environment TEXT NOT NULL CHECK (environment IN ('PRODUCTION','TEST')),
+    group_name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    fallback_host TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    username TEXT NOT NULL,
+    auth_type TEXT NOT NULL CHECK (auth_type IN ('PASSWORD','PRIVATE_KEY')),
+    timeout_seconds INTEGER NOT NULL,
+    enabled INTEGER NOT NULL,
+    sync_minutes INTEGER NOT NULL,
+    ciphertext TEXT,
+    fingerprint TEXT,
+    last_sync_at INTEGER,
+    last_attempt_at INTEGER,
+    error TEXT,
+    connected_host TEXT,
+    elapsed_ms INTEGER,
+    snapshot_json TEXT,
+    revision INTEGER NOT NULL
+);
+
+INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_devices', '', '群晖设备与最近一次完整的只读快照'),
+    ('spk_devices', 'id', '设备唯一标识'),
+    ('spk_devices', 'name', '设备显示名称'),
+    ('spk_devices', 'environment', '生产或测试环境'),
+    ('spk_devices', 'group_name', '设备组名称'),
+    ('spk_devices', 'host', '首选连接主机'),
+    ('spk_devices', 'fallback_host', '备用连接主机'),
+    ('spk_devices', 'port', 'SSH 端口'),
+    ('spk_devices', 'username', 'SSH 登录账号'),
+    ('spk_devices', 'auth_type', 'SSH 密码或私钥认证方式'),
+    ('spk_devices', 'timeout_seconds', '连接或采集时限，单位为秒'),
+    ('spk_devices', 'enabled', '是否启用设备'),
+    ('spk_devices', 'sync_minutes', '自动同步间隔分钟数，零表示手动'),
+    ('spk_devices', 'ciphertext', '当前设备的凭证密文'),
+    ('spk_devices', 'fingerprint', '核对过的主机公钥指纹'),
+    ('spk_devices', 'last_sync_at', '上次成功同步的毫秒时间戳'),
+    ('spk_devices', 'last_attempt_at', '最近一次尝试同步的毫秒时间戳'),
+    ('spk_devices', 'error', '上次同步的脱敏错误提示'),
+    ('spk_devices', 'connected_host', '最近一次成功连接使用的主机'),
+    ('spk_devices', 'elapsed_ms', '最近一次同步的耗时毫秒数'),
+    ('spk_devices', 'snapshot_json', '已采集的设备及套件快照'),
+    ('spk_devices', 'revision', '设备记录写入修订号');
+
+-- 只保留设备预检结果。设备删除时报告一起删除。
+CREATE TABLE IF NOT EXISTS spk_device_preflights (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id TEXT NOT NULL REFERENCES spk_devices(id) ON DELETE CASCADE,
+    report_json TEXT NOT NULL CHECK(json_valid(report_json))
+);
+CREATE INDEX IF NOT EXISTS spk_device_preflights_recent ON spk_device_preflights(device_id,id);
+
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_device_preflights','','设备安装与升级预检报告'),
+    ('spk_device_preflights','id','预检流水号'),
+    ('spk_device_preflights','device_id','设备记录标识'),
+    ('spk_device_preflights','report_json','绑定快照、制品摘要与组包修订的预检结果');
+
+CREATE TABLE IF NOT EXISTS spk_terminal_audit (
+    id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    target TEXT NOT NULL,
+    environment TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    outcome TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS spk_terminal_audit_recent ON spk_terminal_audit(device_id, started_at);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_terminal_audit','','SSH 交互授权和终止记录，不记录终端内容'),
+    ('spk_terminal_audit','id','审计事件标识，独立于终端连接标识'),
+    ('spk_terminal_audit','device_id','原设备标识'),
+    ('spk_terminal_audit','target','连接的设备及账号'),
+    ('spk_terminal_audit','environment','打开会话时设备环境'),
+    ('spk_terminal_audit','actor','工作台操作人'),
+    ('spk_terminal_audit','started_at','本次授权时间戳'),
+    ('spk_terminal_audit','ended_at','会话关闭时间戳'),
+    ('spk_terminal_audit','outcome','授权或终止结果');
+
+-- 存量任务不迁移，未声明目标的旧队列继续通过 amd64 执行。
+CREATE TABLE IF NOT EXISTS spk_build_targets (
+    task_id TEXT PRIMARY KEY REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
+    platform TEXT NOT NULL CHECK (platform IN ('linux/amd64', 'linux/arm64'))
+);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_build_targets','','任务入队时固定的运行目标'),
+    ('spk_build_targets','task_id','构建任务标识'),
+    ('spk_build_targets','platform','容器执行和产物目标平台');
+
+CREATE TABLE IF NOT EXISTS spk_build_image_targets (
+    preparation_id TEXT PRIMARY KEY REFERENCES spk_build_image_preparations(id) ON DELETE CASCADE,
+    platform TEXT NOT NULL CHECK (platform IN ('linux/amd64', 'linux/arm64'))
+);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_build_image_targets','','镜像准备任务的运行目标'),
+    ('spk_build_image_targets','preparation_id','镜像准备任务标识'),
+    ('spk_build_image_targets','platform','镜像与执行节点应匹配的容器平台');

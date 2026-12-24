@@ -166,6 +166,10 @@ onUnmounted(() => window.clearInterval(timer));
                 /></span>
             </div>
             <div class="environment-status">
+                <span
+                    >宿主 {{ worker.hostArchitecture ?? "未上报" }} · 目标
+                    {{ worker.targetPlatform ?? "linux/amd64" }}</span
+                >
                 <span v-if="stale(worker)">上次上报</span>
                 <span v-if="worker.check?.state"
                     >{{ states[worker.check.state] }}

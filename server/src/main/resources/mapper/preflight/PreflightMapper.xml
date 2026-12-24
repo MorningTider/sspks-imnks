@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.preflight.mapper.PreflightMapper">
+    <select id="originalPolicy" resultType="com.morningtider.spk.preflight.entity.PreflightPolicyDo">
+        SELECT o.kind, b.id AS revision_id, p.paths, p.health_port, p.health_path, r.rules_json
+        FROM spk_artifact_origins o
+        LEFT JOIN spk_build_pipeline_revisions b ON o.kind='BUILD' AND b.id=o.build_revision_id
+        LEFT JOIN spk_build_upgrade_policies p ON p.revision_id=b.id
+        LEFT JOIN spk_build_upgrade_rules r ON r.revision_id=b.id
+        WHERE o.artifact_id=#{id} AND o.initial=1
+    </select>
+    <select id="buildInputs" resultType="string">
+        SELECT s.name || COALESCE(' · SHA-256 ' || d.sha256, '') || COALESCE(' · 输入 ' || i.input_name, '')
+        FROM spk_build_pipeline_stages s
+        LEFT JOIN spk_build_stage_dependencies d ON s.revision_id=d.revision_id AND s.position=d.position
+        LEFT JOIN spk_build_stage_archive_inputs i ON s.revision_id=i.revision_id AND s.position=i.position
+        WHERE s.revision_id=#{revision} AND (d.sha256 IS NOT NULL OR i.input_name IS NOT NULL)
+        ORDER BY s.position
+    </select>
+    <insert id="save">
+        INSERT INTO spk_device_preflights(device_id,report_json)
+        SELECT id, #{json} FROM spk_devices
+        WHERE id=#{id} AND enabled=1 AND revision=#{revision}
+    </insert>
+    <delete id="prune">
+        DELETE FROM spk_device_preflights WHERE device_id=#{id}
+        AND id NOT IN (SELECT id FROM spk_device_preflights WHERE device_id=#{id} ORDER BY id DESC LIMIT 20)
+    </delete>
+    <select id="recent" resultType="string">
+        SELECT report_json FROM spk_device_preflights WHERE device_id=#{id} ORDER BY id DESC LIMIT 20
+    </select>
+</mapper>

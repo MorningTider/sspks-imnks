@@ -11,6 +11,7 @@ import java.util.stream.Collectors;
 public final class SpkArchitecture {
 
     private static final Set<String> ARM = Set.of("armv8",
+        "arm64",
         "aarch64",
         "armada37xx",
         "rtd1619",
@@ -79,7 +80,24 @@ public final class SpkArchitecture {
             ("628x".equals(target) && values.contains("armv5")) ||
             ("evansport".equals(target) && values.contains("i686")) ||
             (ARM.contains(target) &&
-                (values.contains("armv8") || values.contains("aarch64"))));
+                (values.contains("armv8") ||
+                    values.contains("arm64") ||
+                    values.contains("aarch64"))));
+    }
+
+    /**
+     * 从单一 CPU 家族的 DSM 架构集合推断构建平台。未知架构和混合声明不推断。
+     *
+     * @param arch 套件 INFO 或矩阵指定的架构
+     * @return 容器目标平台，无法判定时为空
+     */
+    public static String buildPlatform(String arch) {
+        Set<String> targets = tokens(arch);
+        if (targets.equals(Set.of("noarch"))) return "linux/amd64";
+        if (targets.isEmpty()) return null;
+        if (ARM.containsAll(targets)) return "linux/arm64";
+        if (X86.containsAll(targets)) return "linux/amd64";
+        return null;
     }
 
     /** 判断两个声明是否会覆盖相同的目标。 */

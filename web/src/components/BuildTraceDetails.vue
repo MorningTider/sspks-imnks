@@ -113,6 +113,8 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
                     task.actualImageId
                 }}</code><span v-else>未记录</span>
             </dd>
+            <dt>目标平台</dt>
+            <dd>{{ task.targetPlatform ?? "linux/amd64" }}</dd>
             <dt>实际平台</dt>
             <dd>{{ task.actualImagePlatform ?? "未记录" }}</dd>
         </dl>

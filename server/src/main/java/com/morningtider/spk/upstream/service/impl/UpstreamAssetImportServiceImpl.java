@@ -3,7 +3,9 @@ package com.morningtider.spk.upstream.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkOriginInput;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.service.SpkSourceService;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto.EntryDigest;
 import com.morningtider.spk.build.exception.BuildErrorCode;
@@ -66,6 +68,9 @@ public class UpstreamAssetImportServiceImpl
     private HttpsGitVersionLookup git;
 
     @Resource
+    private SpkSourceService sourcePolicy;
+
+    @Resource
     private PackageStore packages;
 
     @Resource
@@ -90,12 +95,13 @@ public class UpstreamAssetImportServiceImpl
         UpstreamAssetDto asset = releaseAsset(candidate, name, digest);
         SpkArtifactDto existing = findImportedAsset(projectId, candidate, asset);
         if (existing != null) {
+            sourcePolicy.requireAllowed(existing, null);
             return existing;
         }
         Path temporary = Files.createTempFile("upstream-spk-", ".tmp");
         try {
             download(asset, temporary);
-            return storeDetectedAsset(projectId, candidate, asset, temporary);
+            return storeDetectedAsset(projectId, null, candidate, asset, temporary);
         } finally {
             Files.deleteIfExists(temporary);
         }
@@ -103,6 +109,7 @@ public class UpstreamAssetImportServiceImpl
 
     @Override
     public SpkArtifactDto storeDetectedAsset(String projectId,
+        String runId,
         UpstreamCandidateDto candidate,
         UpstreamAssetDto asset,
         Path file) throws Exception {
@@ -117,10 +124,14 @@ public class UpstreamAssetImportServiceImpl
             candidate,
             asset);
         if (existing != null) {
+            sourcePolicy.requireAllowed(existing, runId);
             return existing;
         }
         SpkArtifactDto artifact = packages.importFile(file,
-            attachmentSha256(asset));
+            attachmentSha256(asset),
+            SpkOriginInput.upstream(projectId,
+                runId,
+                candidate.ref() + " · " + asset.name()));
         recordImport(projectId, candidate, asset, artifact);
         return artifact;
     }

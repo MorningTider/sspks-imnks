@@ -2,12 +2,17 @@ package com.morningtider.spk.upstream.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
+import com.morningtider.spk.build.entity.BuildPipelineDo;
+import com.morningtider.spk.build.exception.BuildErrorCode;
+import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.upstream.component.WorkflowPackageVersions;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
@@ -200,7 +205,8 @@ class WorkflowBuilds {
                                   nodes.get(input.stepId()).buildId()))
                           .toList(),
                 script ? resolveValues(step, nodes, source.parameters()) : null,
-                buildArchives(step, nodes));
+                buildArchives(step, nodes),
+                applicationTarget(run, step));
             if ("CANCELLING".equals(queued.state())) return queued;
             Map<String, Slot> snapshot = new LinkedHashMap<>(nodes);
             snapshot.put(step.id(),
@@ -247,7 +253,13 @@ class WorkflowBuilds {
 
     // 需要填写应用清单的配方和后续组包节点在同一个预约键上取得版本。
     private Step packageConsumer(UpstreamWorkflowRunDo run, Step build) {
-        List<Step> consumers = flowSnapshots
+        List<Step> consumers = packageConsumers(run, build);
+        if (consumers.size() != 1) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_REVISION_INVALID);
+        return consumers.getFirst();
+    }
+
+    private List<Step> packageConsumers(UpstreamWorkflowRunDo run, Step build) {
+        return flowSnapshots
             .readSteps(run.getStepsJson())
             .stream()
             .filter(step -> step.kind() == Kind.PACKAGE_SPK && step.values() != null)
@@ -261,8 +273,27 @@ class WorkflowBuilds {
                             input.binding() != null &&
                             build.id().equals(input.binding().stepId())))
             .toList();
-        if (consumers.size() != 1) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_REVISION_INVALID);
-        return consumers.getFirst();
+    }
+
+    // 分离式构建的应用配方没有 INFO。用矩阵和实际消费该归档的组包修订共同确定目标。
+    private String applicationTarget(UpstreamWorkflowRunDo run, Step build) {
+        if (build.kind() != Kind.BUILD_APPLICATION) return null;
+        String target = null;
+        if (build.settings() != null && !build.settings().variants().isEmpty()) {
+            target = SpkArchitecture.buildPlatform(iterationArchitecture(run));
+            if (target == null) throw new BuildException(BuildErrorCode.BUILD_TARGET_INVALID);
+        }
+        for (Step consumer : packageConsumers(run, build)) {
+            BuildPipelineDo revision = recipes.findRevision(run.getProjectId(),
+                iterationRecipe(run, consumer));
+            if (revision == null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_REVISION_INVALID);
+            String platform = SpkArchitecture.buildPlatform(BuildPackageInfo.inspect(revision.packageInfo()).get("arch"));
+            if (platform == null || (target != null && !target.equals(platform))) {
+                throw new BuildException(BuildErrorCode.BUILD_TARGET_INVALID);
+            }
+            target = platform;
+        }
+        return target;
     }
 
     private Slot progress(Step step,

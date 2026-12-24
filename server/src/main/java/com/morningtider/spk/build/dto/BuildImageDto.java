@@ -10,6 +10,7 @@ public record BuildImageDto(String id,
     String state,
     String actualImageId,
     String failure,
+    String targetPlatform,
     long updatedAt) {
     /**
      * 转换持久层任务，隐藏租约。
@@ -23,6 +24,7 @@ public record BuildImageDto(String id,
             task.getState(),
             task.getActualImageId(),
             task.getFailure(),
+            task.getTargetPlatform(),
             task.getUpdatedAt());
     }
 

@@ -16,6 +16,8 @@ import {
     architectureSummary,
     packageArchitectures,
 } from "../utils/packageArchitecture";
+import SpkSourcePolicyPanel from "../components/SpkSourcePolicyPanel.vue";
+import { sourceLabels } from "../api/spkSources";
 import PackageVersionDialog from "../components/PackageVersionDialog.vue";
 import RepositoryRetentionPanel from "../components/RepositoryRetentionPanel.vue";
 import AdminPagination from "../components/AdminPagination.vue";
@@ -67,13 +69,6 @@ const lastPage = computed(() =>
 let summaryPage = 1;
 let packageTrigger: HTMLElement | undefined;
 let versionTrigger: HTMLElement | undefined;
-const sourceLabels: Record<string, string> = {
-    MANUAL: "手动上传",
-    BUILD: "平台构建",
-    UPSTREAM: "上游发行版",
-    EXTERNAL: "第三方套件源",
-};
-
 async function refresh(requestedPage = page.value) {
     const queue = review.value ? appliedQueue || "pending" : "";
     data.value = await getAdminPackagePage(
@@ -90,16 +85,8 @@ function runtimeResult(id: string) {
 }
 
 function artifactSource(item: AdminArtifact) {
-    return (
-        item.sources
-            ?.filter(
-                (source) =>
-                    source !== "MANUAL" || !item.sources?.includes("UPSTREAM"),
-            )
-            .map((source) => sourceLabels[source])
-            .filter(Boolean)
-            .join("、") || "未记录"
-    );
+    const kind = item.sources?.[0] as keyof typeof sourceLabels | undefined;
+    return (kind && sourceLabels[kind]) || sourceLabels.UNKNOWN;
 }
 
 function openVersions(item: AdminArtifact, event: MouseEvent) {
@@ -306,6 +293,7 @@ function unlist(item: AdminArtifact) {
             >
         </div>
 
+        <SpkSourcePolicyPanel v-if="overview" />
         <form class="admin-list-filters" @submit.prevent="filterChanged">
             <label class="list-keyword">
                 搜索安装包

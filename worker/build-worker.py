@@ -23,6 +23,8 @@ from contextlib import suppress
 from pathlib import Path
 
 from sspks_core import (
+    host_architecture,
+    worker_target_platform,
     ATTEMPT_DEADLINE,
     execution_budget,
     ARCHIVE_LOG_NAME,
@@ -117,6 +119,9 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
           package_icon=None, *, native_package_required=False, script=None, source_archive=None,
           application_only=False, application_archive=None):
     """Run the fixed build recipe or script within the Worker container."""
+    target = worker_target_platform()
+    if task.get("targetPlatform", "linux/amd64") != target:
+        raise ValueError("Claimed task architecture does not match the Worker target")
     budget = execution_budget(task)
     build_timeout = budget["buildSeconds"]
     revision = (task.get("executionBudget") or {}).get("revision", 0)
@@ -125,6 +130,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         "PATH": os.environ["PATH"],
         "HOME": os.environ["HOME"],
         "TMPDIR": str(workspace),
+        "SPK_WORKER_TARGET_PLATFORM": target,
         "SPK_HOST_PYTHON": sys.executable,
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -138,7 +144,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     environment["SPK_WORKER_SOURCE_REF"] = task.get("refName") or ""
     if task.get("projectId") and task.get("pipelineRevisionId") and task.get("repository"):
         environment["SPK_WORKER_CACHE_SCOPE"] = json.dumps([
-            task["projectId"], task["repository"], task["pipelineRevisionId"],
+            task["projectId"], task["repository"], task["pipelineRevisionId"], target,
         ])
     environment.update(
         (name, os.environ[name])
@@ -386,6 +392,7 @@ def run_image_preparation(password, workspace):
     route = "/image-preparations"
     try:
         fields = ["offlineImages=true"] if offline_image_root() else []
+        fields.extend([f"targetPlatform={worker_target_platform()}", f"hostArchitecture={host_architecture()}"])
         image = request(password, route + "/claim", fields)
     except WorkerApiError as error:
         if error.status in (403, 404):
@@ -406,7 +413,8 @@ def run_image_preparation(password, workspace):
 def worker_capacity(schema):
     """Advertise the same limits over HTTP and the local file exchange."""
     limits = execution_budget({})
-    capacity = {"executionVersion": 1, "buildLimit": limits["buildSeconds"],
+    capacity = {"hostArchitecture": host_architecture(), "targetPlatform": worker_target_platform(),
+                "executionVersion": 1, "buildLimit": limits["buildSeconds"],
                 "clientLimit": limits["clientGiB"], "builderLimit": limits["builderGiB"]}
     if schema == 16:
         capacity["snapshotter"] = os.environ.get("SPK_BUILDKIT_SNAPSHOTTER") or "native"

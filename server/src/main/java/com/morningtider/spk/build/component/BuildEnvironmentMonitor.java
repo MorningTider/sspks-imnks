@@ -36,6 +36,8 @@ public class BuildEnvironmentMonitor {
         String taskId,
         String snapshotter,
         boolean controlledNetwork,
+        String hostArchitecture,
+        String targetPlatform,
         Check check,
         Long checkedAt) {}
 
@@ -60,6 +62,8 @@ public class BuildEnvironmentMonitor {
                 taskId,
                 capacity.snapshotter(),
                 capacity.controlledNetwork(),
+                capacity.hostArchitecture(),
+                capacity.targetPlatform(),
                 observed == null ? null : observed.check(),
                 observed == null ? null : observed.checkedAt().toEpochMilli()));
     }
@@ -78,6 +82,8 @@ public class BuildEnvironmentMonitor {
                 id,
                 last.snapshotter(),
                 last.controlledNetwork(),
+                last.hostArchitecture(),
+                last.targetPlatform(),
                 last.check(),
                 last.checkedAt()));
     }
@@ -120,7 +126,9 @@ public class BuildEnvironmentMonitor {
                           previous.clientGiB(),
                           previous.builderGiB(),
                           previous.snapshotter(),
-                          previous.controlledNetwork()),
+                          previous.controlledNetwork(),
+                          previous.hostArchitecture(),
+                          previous.targetPlatform()),
                 check.state() == BuildEnvironmentDto.State.READY
                     ? "预检通过"
                     : "预检阻塞",
