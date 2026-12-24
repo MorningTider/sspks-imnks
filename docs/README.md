@@ -1,6 +1,6 @@
 # SSPKS 使用手册
 
-[项目首页](../README.md) · [快速开始](quickstart.md) · [故障排查](troubleshooting.md) · [历史资料](archive/README.md)
+[项目首页](../README.md) · [快速开始](quickstart.md) · [故障排查](troubleshooting.md) · [开发计划与进度](roadmap.md) · [历史资料](archive/README.md)
 
 第一次使用时，先启动平台并注册管理员。接下来按套件来源选一条路径。
 
