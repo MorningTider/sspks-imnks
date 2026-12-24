@@ -4227,7 +4227,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                             <input
                                 v-model.trim="selectedStep.value"
                                 maxlength="128"
-                                placeholder="例如 MoviePilot"
+                                placeholder="填写套件 ID"
                             />
                         </label>
                         <p v-else-if="selectedStep.kind === 'IMPORT_SPK'">

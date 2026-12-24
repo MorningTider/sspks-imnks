@@ -196,7 +196,7 @@ public enum BuildErrorCode implements ServiceCode {
         "请使用受信任的公网 HTTPS 域名，不能包含路径、参数或非标准端口。内部镜像请通过部署白名单添加"),
     BUILD_UPGRADE_POLICY_INVALID("0040083",
         HttpStatus.BAD_REQUEST,
-        "请填写不重复的套件数据相对路径（如 config 或 data/*.db），并检查本机端口和以 / 开头的检查路径"),
+        "请检查升级策略的相对路径、冲突套件、端口、HTTP 检查和副本范围。仅设置清理开关时需补充策略"),
     BUILD_TIMEOUT_CONFIGURATION_INVALID("0040076",
         HttpStatus.INTERNAL_SERVER_ERROR,
         "构建时限 SPK_BUILD_TIMEOUT_SECONDS 须为 60 至 3600 秒");

@@ -188,7 +188,7 @@ import org.springframework.web.client.RestClient;
             "\"inputPerMillion\":0,\"outputPerMillion\":0}]",
         "SPK_AI_RECIPE_DAILY_BUDGETS=[{\"projectId\":\"fee-budget-fixture\",\"currency\":\"CNY\",\"amount\":0.0012}]",
         "platform.repository-base-url=https://spk.example",
-        "platform.private-package-ids=bookorbit-native",
+        "platform.private-package-ids=library-demo-native",
         "platform.upstream.check-cron=-",
         "platform.upstream.check-zone=UTC",
         "SPK_EXTERNAL_CATALOG_HOSTS=saved-catalog.example",
@@ -725,7 +725,7 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data[0].key").value("package"))
             .andExpect(jsonPath("$.data[0].label").value("套件 ID"))
             .andExpect(jsonPath("$.data[0].description").isNotEmpty())
-            .andExpect(jsonPath("$.data[0].example").value("MoviePilot"))
+            .andExpect(jsonPath("$.data[0].example").value("ExampleService"))
             .andExpect(jsonPath("$.data[0].category").value("基础信息"))
             .andExpect(jsonPath("$.data[0].sortOrder").doesNotExist())
             .andExpect(jsonPath("$.data[?(@.key == 'changelog')].label").value(contains("更新日志")))
@@ -3491,13 +3491,13 @@ class DsmPublishingFlowTest {
 
     @Test
     void keepsRestrictedPackagesOutOfPublicPublishingAndDownloads() throws Exception {
-        byte[] bytes = spk("3.11.0-10095", "bookorbit-native");
+        byte[] bytes = spk("3.11.0-10095", "library-demo-native");
         MockHttpSession session = login();
         Cookie token = csrfCookie();
         MvcResult response = mvc
             .perform(multipart("/api/admin/packages")
                     .file(new MockMultipartFile("file",
-                            "bookorbit-private.spk",
+                            "library-demo-private.spk",
                             "application/octet-stream",
                             bytes))
                     .session(session)
@@ -3516,8 +3516,8 @@ class DsmPublishingFlowTest {
                 .andExpect(jsonPath("$.errorCode").value("0010018"));
             jdbcTemplate.update("UPDATE spk_artifacts SET state = 'PUBLISHED' WHERE id = ?",
                 id);
-            mvc.perform(get("/api/public/packages")).andExpect(jsonPath("$.data[?(@.package_id == 'bookorbit-native')]").isEmpty());
-            mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[?(@.package == 'bookorbit-native')]").isEmpty());
+            mvc.perform(get("/api/public/packages")).andExpect(jsonPath("$.data[?(@.package_id == 'library-demo-native')]").isEmpty());
+            mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[?(@.package == 'library-demo-native')]").isEmpty());
             mvc.perform(get("/downloads/" + id + ".spk")).andExpect(status().isNotFound());
             mvc.perform(get("/downloads/" + id + "/icon.png")).andExpect(status().isNotFound());
             mvc.perform(get(route + "/runtime-checks/file").session(session))
@@ -4412,8 +4412,8 @@ class DsmPublishingFlowTest {
             .andExpect(status().isNotFound())
             .andExpect(jsonPath("$.errorCode").value("0030006"));
         String original = """
-        {"name":"BookOrbit","repository":"https://github.com/MorningTider/bookorbit",
-        "source":"FALLBACK","refName":"v1","fallbackBranch":"codex/bookorbit-custom","releaseAssetSuffix":".spk"}
+        {"name":"LibraryDemo","repository":"https://github.com/SampleOwner/library-demo",
+        "source":"FALLBACK","refName":"v1","fallbackBranch":"codex/library-demo-custom","releaseAssetSuffix":".spk"}
         """;
         MockHttpServletResponse created = mvc
             .perform(post(path)
@@ -4423,7 +4423,7 @@ class DsmPublishingFlowTest {
                     .contentType(MediaType.APPLICATION_JSON)
                     .content(original))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.fallbackBranch").value("codex/bookorbit-custom"))
+            .andExpect(jsonPath("$.data.fallbackBranch").value("codex/library-demo-custom"))
             .andExpect(jsonPath("$.data.releaseAssetSuffix").value(".spk"))
             .andExpect(jsonPath("$.data.deploymentPolicy").value("NATIVE_PREFERRED"))
             .andReturn()
@@ -5159,9 +5159,19 @@ class DsmPublishingFlowTest {
         Cookie token) throws Exception {
         String path = "/api/admin/builds/projects/" + projectId + "/pipelines";
         String request = """
-        {"template":"python","upgradePolicy":{"paths":["data/*.db","config"],"healthPort":8123,"healthPath":"/ready"},"cleanupAfterUpgrade":true,"image":"sha256:%s","workDirectory":".",
+        {"template":"python","upgradePolicy":{"paths":["data/*.db","config"],"healthPort":8123,"healthPath":"/ready","rules":{"checkPorts":[9001],"optionalPaths":["addons"],"versionField":"data.version","versionMode":"APPLICATION","healthStatuses":"200,204","conflictPackages":["OtherService"],"migrationMarker":"data/marker"}},"cleanupAfterUpgrade":true,"image":"sha256:%s","workDirectory":".",
          "artifactPath":"dist","packageInfo":"package=\\\"demo\\\"\\nversion=\\\"1.0-81\\\"\\narch=\\\"geminilake\\\"\\nos_min_ver=\\\"7.0-40000\\\"\\ndescription=\\\"Fixture\\\"\\ndescription_chs=\\\"用于群晖验收\\\"\\nmaintainer=\\\"SPK Platform\\\"","serviceScript":"#!/bin/sh","preUpgrade":"#!/bin/sh\\nexit 0"}
         """.formatted("a".repeat(64));
+        for (String invalid : List.of(request.replace("9001", "65536"),
+            request.replace("data/marker", "../marker"),
+            request.replace("OtherService", "demo"),
+            request.replace("200,204", "299-200"))) {
+            mvc.perform(authenticatedPost(path, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(invalid))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("0040083"));
+        }
         mvc.perform(get(path)).andExpect(status().isUnauthorized());
         mvc.perform(authenticatedPost(path, session, token)
                 .contentType(MediaType.APPLICATION_JSON)
@@ -5283,6 +5293,9 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.pipeline.upgradePolicy.paths[0]").value("data/*.db"))
             .andExpect(jsonPath("$.data.pipeline.upgradePolicy.healthPort").value(8123))
             .andExpect(jsonPath("$.data.pipeline.upgradePolicy.healthPath").value("/ready"))
+            .andExpect(jsonPath("$.data.pipeline.upgradePolicy.rules.checkPorts[0]").value(9001))
+            .andExpect(jsonPath("$.data.pipeline.upgradePolicy.rules.versionField").value("data.version"))
+            .andExpect(jsonPath("$.data.pipeline.upgradePolicy.rules.conflictPackages[0]").value("OtherService"))
             .andExpect(jsonPath("$.data.pipeline.cleanupAfterUpgrade").value(true))
             .andExpect(jsonPath("$.data.pipeline.preUpgrade").value("#!/bin/sh\nexit 0"))
             .andExpect(jsonPath("$.data.packageVersion").value("1.0-2"))
@@ -6058,7 +6071,7 @@ class DsmPublishingFlowTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.commitSha").value(commit))
                 .andExpect(jsonPath("$.data.applicationVersion").value("v2.0.0"))
-                .andExpect(jsonPath("$.data.repository").value("https://github.com/MorningTider/bookorbit"))
+                .andExpect(jsonPath("$.data.repository").value("https://github.com/SampleOwner/library-demo"))
                 .andExpect(jsonPath("$.data.state").value("QUEUED"))
                 .andReturn();
             String id = JsonPath.read(result.getResponse().getContentAsString(),
@@ -7504,7 +7517,7 @@ class DsmPublishingFlowTest {
 
     private void checkSavedCandidate(String path,
         MockHttpSession session) throws Exception {
-        String api = "https://api.github.com/repos/MorningTider/bookorbit";
+        String api = "https://api.github.com/repos/SampleOwner/library-demo";
         String sha = "0123456789abcdef0123456789abcdef01234567";
         RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
         MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder).build();
@@ -7562,7 +7575,7 @@ class DsmPublishingFlowTest {
             .expect(requestTo(api + "/git/ref/tags/v1"))
             .andRespond(withResourceNotFound());
         upstream
-            .expect(requestTo(api + "/git/ref/heads/codex%2Fbookorbit-custom"))
+            .expect(requestTo(api + "/git/ref/heads/codex%2Flibrary-demo-custom"))
             .andRespond(withResourceNotFound());
         upstream
             .expect(requestTo(api + "/releases/latest"))
@@ -9098,11 +9111,11 @@ class DsmPublishingFlowTest {
     }
 
     private static final String OFFICIAL_PATTERN =
-        "embyserver-synology72_{version}_x86_64.spk";
+        "demoserver-synology72_{version}_x86_64.spk";
     private static final String OFFICIAL_FILE =
-        "embyserver-synology72_4.10.3.0_x86_64.spk";
+        "demoserver-synology72_4.10.3.0_x86_64.spk";
     private static final String OTHER_FILE =
-        "embyserver-synology7_4.10.3.0_x86_64.spk";
+        "demoserver-synology7_4.10.3.0_x86_64.spk";
     private static final String OFFICIAL_COMMIT = "a".repeat(40);
     private static final String SOURCE_MONITOR_RECIPE = """
     {"packageInfo":"package=\\"source-monitor\\"\\nversion=\\"4.10.3.0\\"\\narch=\\"x86_64\\"\\nos_min_ver=\\"7.4-90080\\"\\ndescription=\\"Fixture\\"\\n",
@@ -9244,7 +9257,7 @@ class DsmPublishingFlowTest {
         mvc.perform(get(path).session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.monitorOnly").value(true));
-        byte[] bytes = spk("4.10.3.0-1", "EmbyServer");
+        byte[] bytes = spk("4.10.3.0-1", "DemoServer");
         String digest =
             "sha256:" +
             HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
@@ -9275,10 +9288,10 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.steps[0].value").value("PROJECT_RELEASE"))
             .andExpect(jsonPath("$.data.steps[0].values.inputs[0].literal").value(OFFICIAL_PATTERN))
             .andExpect(jsonPath("$.data.steps[1].kind").value("VERIFY_SPK"))
-            .andExpect(jsonPath("$.data.steps[1].settings.checks.packageId").value("EmbyServer"))
+            .andExpect(jsonPath("$.data.steps[1].settings.checks.packageId").value("DemoServer"))
             .andExpect(jsonPath("$.data.steps[2].kind").value("APPROVAL"))
             .andExpect(jsonPath("$.data.steps[2].settings.approval.mode").value("AUTO"))
-            .andExpect(jsonPath("$.data.steps[2].settings.approval.packageId").value("EmbyServer"))
+            .andExpect(jsonPath("$.data.steps[2].settings.approval.packageId").value("DemoServer"))
             .andExpect(jsonPath("$.data.steps[3].kind").value("PUBLISH"));
         UpstreamWorkflowDto config = workflowService.configuration(project);
         assertNotEquals(monitor.revision(), config.revision());
@@ -9317,7 +9330,7 @@ class DsmPublishingFlowTest {
         SpkArtifactDto artifact = packageStore.find(published.artifactId(),
             false);
         assertEquals("PUBLISHED", artifact.getState());
-        assertEquals("EmbyServer", artifact.getPackageId());
+        assertEquals("DemoServer", artifact.getPackageId());
         assertEquals(digest, "sha256:" + artifact.getSha256());
         assertNull(workflowService.readRun(project, detected.id()).artifactId());
         mvc.perform(authenticatedPost(path + "/initialize", session, token)
@@ -9461,7 +9474,7 @@ class DsmPublishingFlowTest {
         String digest = "sha256:" + "d".repeat(64);
         checkSetupRelease(project, digest, 1234, OFFICIAL_FILE);
         UpstreamWorkflowDto monitor = workflowService.configuration(project);
-        packageStore.pauseAutomaticPublication("EmbyServer", "admin");
+        packageStore.pauseAutomaticPublication("DemoServer", "admin");
         mvc.perform(authenticatedPost("/api/admin/upstream/projects/" +
                     project +
                     "/workflow/initialize",
@@ -9471,7 +9484,7 @@ class DsmPublishingFlowTest {
                 .content(officialSetup(monitor.revision(), digest, OFFICIAL_PATTERN)))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.errorCode").value("0030084"));
-        assertTrue(packageStore.automaticPublicationPaused("EmbyServer"));
+        assertTrue(packageStore.automaticPublicationPaused("DemoServer"));
         assertEquals(monitor, workflowService.configuration(project));
         assertTrue(workflowService.recent(project).isEmpty());
         assertNoSetupRecipes(project);
@@ -9532,7 +9545,7 @@ class DsmPublishingFlowTest {
             .put("startNow", true);
         if (revision != null) body.put("expectedRevision", revision);
         body.putObject("release")
-            .put("packageId", "EmbyServer")
+            .put("packageId", "DemoServer")
             .put("ref", "4.10.3.0")
             .put("assetName", OFFICIAL_FILE)
             .put("digest", digest)
@@ -12510,12 +12523,12 @@ class DsmPublishingFlowTest {
             "sha256:" +
             HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         String commit = "0123456789abcdef0123456789abcdef01234567";
-        String api = "https://api.github.com/repos/MorningTider/bookorbit";
+        String api = "https://api.github.com/repos/SampleOwner/library-demo";
         String release = """
         {"tag_name":"v2","assets":[{"id":123,"name":"demo.spk","size":%d,"digest":"%s",
-        "browser_download_url":"https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk"},
+        "browser_download_url":"https://github.com/SampleOwner/library-demo/releases/download/v2/demo.spk"},
         {"name":"readme.zip","size":128,
-        "browser_download_url":"https://github.com/MorningTider/bookorbit/releases/download/v2/readme.zip"}]}
+        "browser_download_url":"https://github.com/SampleOwner/library-demo/releases/download/v2/readme.zip"}]}
         """.formatted(bytes.length, digest);
         RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
         MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder)
@@ -12591,7 +12604,7 @@ class DsmPublishingFlowTest {
             assertEquals(commit, imported.getCommitSha());
             assertEquals(digest.substring("sha256:".length()),
                 imported.getSha256());
-            assertEquals("https://github.com/MorningTider/bookorbit/releases/download/v2/demo.spk",
+            assertEquals("https://github.com/SampleOwner/library-demo/releases/download/v2/demo.spk",
                 imported.getDownloadUrl());
             assertEquals(1,
                 jdbcTemplate.queryForObject("SELECT enabled FROM spk_build_automation WHERE project_id = ?",

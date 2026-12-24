@@ -196,6 +196,17 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                 throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
             }
             request.upgradePolicy().validate();
+            if (request.upgradePolicy().rules() != null &&
+                request.upgradePolicy().rules().conflictPackages() != null &&
+                request
+                    .upgradePolicy()
+                    .rules()
+                    .conflictPackages()
+                    .contains(BuildPackageInfo.inspect(packageInfo).get("package"))) {
+                throw new BuildException(BuildErrorCode.BUILD_UPGRADE_POLICY_INVALID);
+            }
+        } else if (request.cleanupAfterUpgrade() != null) {
+            throw new BuildException(BuildErrorCode.BUILD_UPGRADE_POLICY_INVALID);
         }
         BuildPipelineDo revision = new BuildPipelineDo(UUID.randomUUID().toString(),
             projectId,
@@ -218,6 +229,9 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             request.upgradePolicy() == null
                 ? null
                 : request.upgradePolicy().healthPath(),
+            request.upgradePolicy() == null
+                ? null
+                : request.upgradePolicy().rulesJson(),
             request.packageStep(),
             schemaVersion,
             applicationOnly ? null : packageIcon(project, payloadIcon, icon),
@@ -227,6 +241,9 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         }
         if (revision.upgradePaths() != null) {
             mapper.insertUpgradePolicy(revision);
+        }
+        if (revision.upgradeRulesJson() != null) {
+            mapper.insertUpgradeRules(revision);
         }
         if (revision.cleanupAfterUpgrade() != null) {
             mapper.insertUpgradeCleanup(revision);

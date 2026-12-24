@@ -2480,7 +2480,6 @@ watch(
                             <UpgradePolicyFields
                                 v-model="draft.upgradePolicy"
                                 v-model:cleanup="draft.cleanupAfterUpgrade"
-                                :info="draft.packageInfo"
                             />
                         </details>
                         <PackageInfoEditor

@@ -1737,26 +1737,26 @@ CREATE TABLE IF NOT EXISTS spk_build_info_parameters (
     sort_order INTEGER NOT NULL
 );
 INSERT INTO spk_build_info_parameters (parameter_key, label, description, example, category, sort_order) VALUES
-    ('package', '套件 ID', 'DSM 用它识别已安装的套件。原位升级请保留原 ID 和大小写。只改展示名称请用 displayname。', 'MoviePilot', '基础信息', 110),
-    ('version', '套件版本', '升级时新版本应高于已安装版本。同一应用版本重新打包时可递增末尾的修订号。', '3.3.7-2', '基础信息', 120),
+    ('package', '套件 ID', 'DSM 用它识别已安装的套件。原位升级请保留原 ID 和大小写。只改展示名称请用 displayname。', 'ExampleService', '基础信息', 110),
+    ('version', '套件版本', '升级时新版本应高于已安装版本。同一应用版本重新打包时可递增末尾的修订号。', '1.0.0-1', '基础信息', 120),
     ('arch', '处理器架构', '决定哪些机型能安装。核对包内程序和依赖的架构，多项用空格分隔。', 'x86_64', '基础信息', 130),
     ('os_min_ver', '最低 DSM 版本', '低于这个版本的设备无法安装。版本号要带构建号，按实测兼容的最低版本填写。', '7.4-90080', '基础信息', 140),
     ('os_max_ver', '最高 DSM 版本', '限制可安装的 DSM 版本上限。没有确认上限时可省略，以免更新 DSM 后看不到套件。', '7.4-90080', '基础信息', 150),
     ('changelog', '更新日志', '群晖套件中心展示的本次更新内容。自动模式每次读取本次发行说明，缺少正文时生成版本简述。手动模式固定复用此值，选择「AI 中文摘要 + 自定义说明」时会追加此值。', '升级沿用原配置和端口。', '基础信息', 160),
-    ('displayname', '显示名称', '套件中心向用户展示的名称。修改它不会改变套件 ID。', 'MoviePilot', '署名与展示', 210),
+    ('displayname', '显示名称', '套件中心向用户展示的名称。修改它不会改变套件 ID。', 'ExampleService', '署名与展示', 210),
     ('description', '默认简介', '没有适用的本地化简介时显示。平台在此项留空时会沿用简体中文简介。', 'Personal media library manager.', '署名与展示', 220),
     ('description_chs', '简体中文简介', '简体中文用户在套件中心看到的介绍。此项和默认简介至少填写一项。', '用于管理个人媒体库。', '署名与展示', 230),
     ('maintainer', '开发者', '套件中心显示的开发者名称。独立打包节点留空时沿用项目设置。', 'Example Team', '署名与展示', 240),
     ('maintainer_url', '开发者主页', '开发者名称对应的公开链接。使用完整网址，避免填写带令牌的地址。', 'https://example.org/project', '署名与展示', 250),
     ('distributor', '发布者', '负责打包和发布的人员或组织。独立打包节点留空时沿用项目或平台设置。', 'Example Packages', '署名与展示', 260),
-    ('distributor_url', '发布者主页', '平台保存修订时按公开地址和套件 ID 自动生成，手动填写的值会被覆盖。', 'https://example.org/?package=MoviePilot', '署名与展示', 270),
+    ('distributor_url', '发布者主页', '平台保存修订时按公开地址和套件 ID 自动生成，手动填写的值会被覆盖。', 'https://example.org/?package=ExampleService', '署名与展示', 270),
     ('thirdparty', '第三方套件', '第三方开发的套件通常填 yes。此字段不授予签名或信任权限。', 'yes', '署名与展示', 280),
     ('adminprotocol', '入口协议', '套件中心打开网页时使用的协议。选择 https 前确认服务已经提供 HTTPS。', 'http', '桌面与端口', 310),
-    ('adminport', '入口端口', 'DSM 用它生成打开链接，默认会检查端口占用。修改这里不会改变应用监听端口。若沿用 ui/config 入口，请先核对旧包是否声明了此项。', '8085', '桌面与端口', 320),
+    ('adminport', '入口端口', 'DSM 用它生成打开链接，默认会检查端口占用。修改这里不会改变应用监听端口。若沿用 ui/config 入口，请先核对旧包是否声明了此项。', '8080', '桌面与端口', 320),
     ('adminurl', '入口页面路径', '填写端口后的相对路径，不含域名或协议。打开首页时可留空。', 'login', '桌面与端口', 330),
     ('checkport', '端口检查', '默认检查 adminport 是否已被监听或保留。遇到冲突先确认占用进程，关闭检查无法释放端口。', 'yes', '桌面与端口', 340),
     ('dsmuidir', 'DSM 入口目录', '指向 package.tgz 中的桌面入口目录。填 ui 时应随包提供 ui/config 和图标，仅改此处不会移动文件。', 'ui', '桌面与端口', 350),
-    ('dsmappname', 'DSM 应用标识', '与入口目录下 config 中的应用标识保持一致。升级时沿用原值，避免桌面快捷方式失效。', 'SYNO.SDS.MoviePilot.Application', '桌面与端口', 360),
+    ('dsmappname', 'DSM 应用标识', '与入口目录下 config 中的应用标识保持一致。升级时沿用原值，避免桌面快捷方式失效。', 'SYNO.SDS.ExampleService.Application', '桌面与端口', 360),
     ('reloadui', '界面刷新标志', '部分旧包用它请求刷新 DSM 界面，具体行为取决于系统版本。沿用旧包时可保留原值。', 'yes', '桌面与端口', 370),
     ('install_dep_packages', '安装依赖', '填写需要预先安装的套件 ID，用冒号分隔，可附版本条件。移除前确认程序仍能启动。', 'Node.js_v22:python314:ffmpeg8>=8.1.2-3', '依赖与启停', 410),
     ('install_conflict_packages', '冲突套件', '命中列表中的套件及版本时，DSM 可能阻止安装。多项用冒号分隔。', 'ExampleServer:ExampleTools', '依赖与启停', 420),
@@ -1887,6 +1887,16 @@ INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description
     ('spk_external_feed_adapters', '', '第三方公开目录请求和字段映射'),
     ('spk_external_feed_adapters', 'source_id', '实时聚合源标识'),
     ('spk_external_feed_adapters', 'adapter_json', '公开请求参数和解析规则，空值按标准 DSM 目录读取');
+
+CREATE TABLE IF NOT EXISTS spk_build_upgrade_rules (
+    revision_id TEXT PRIMARY KEY REFERENCES spk_build_pipeline_revisions(id) ON DELETE CASCADE,
+    rules_json TEXT NOT NULL CHECK (json_valid(rules_json) AND json_type(rules_json) = 'object')
+);
+
+INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_build_upgrade_rules', '', '组包修订附加升级规则'),
+    ('spk_build_upgrade_rules', 'revision_id', '组包修订标识'),
+    ('spk_build_upgrade_rules', 'rules_json', '预检、就绪检查和脚本副本约束');
 
 CREATE TABLE IF NOT EXISTS spk_build_upgrade_policies (
     revision_id TEXT PRIMARY KEY REFERENCES spk_build_pipeline_revisions(id) ON DELETE CASCADE,

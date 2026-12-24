@@ -159,8 +159,31 @@ export interface RecipePolicy {
     maxOutputTokens: number;
 }
 
+export interface ScriptBackup {
+    archive?: string;
+    pointer?: string;
+    pointerField?: string;
+    parent?: string;
+    requiredEntries: string[];
+    optionalEntries?: string[];
+}
+
+export interface UpgradeRules {
+    optionalPaths?: string[];
+    checkPorts?: number[];
+    conflictPackages?: string[];
+    migrationMarker?: string;
+    usePackagePort?: boolean;
+    healthStatuses?: string;
+    versionField?: string;
+    versionMode?: "APPLICATION" | "PACKAGE";
+    attempts?: number;
+    scriptBackup?: ScriptBackup;
+}
+
 export interface UpgradePolicy {
     paths: string[];
+    rules?: UpgradeRules;
     healthPort?: number | null;
     healthPath?: string | null;
 }

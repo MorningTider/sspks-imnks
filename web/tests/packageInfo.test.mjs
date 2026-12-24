@@ -6,28 +6,8 @@ import {
     infoFieldOwner,
     parseInfoLine,
     readInfoField,
-    upgradeBackupScope,
     writeInfoField,
 } from "../src/utils/packageInfo.ts";
-
-test("升级清理按套件 ID 说明范围，不误选官方版或未适配的套件", () => {
-    const info = '# package="EmbyServerSSPKS"\npackage = "bookorbit-native"';
-    assert.match(
-        upgradeBackupScope(readInfoField(info, "package")),
-        /不含外部数据库/,
-    );
-    for (const id of [
-        "EmbyServerSSPKS",
-        "MoviePilot",
-        "siyuan-native",
-        "qBittorrent",
-    ]) {
-        assert.ok(upgradeBackupScope(id));
-    }
-    for (const id of ["EmbyServer", "demo", "qBittorrent-extra", ""]) {
-        assert.equal(upgradeBackupScope(id), undefined);
-    }
-});
 
 test("固定字段的来源独立于字典，自定义字段和 DSM 桌面参数允许扩展", () => {
     for (const key of [

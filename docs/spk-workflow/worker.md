@@ -100,7 +100,7 @@ Worker 直接从公开仓库通过 HTTPS 拉取 Git 提交，默认最多尝试�
 
 - npm 使用 `package-lock.json` v2/v3，按锁定 URL 和 SHA-256、SHA-384 或 SHA-512 摘要准备缓存。已有 npm 构建模板会从归档执行 `npm ci --offline`。使用自定义构建步骤时，将缓存复制到阶段可写目录，并将该目录传给 npm 的 `--cache` 参数。仓库内工作区链接继续由 npm 处理，远端 Git 依赖和无完整性摘要的包须用其他准备方式。
 - Python 使用 `uv.lock` v1，选择标准 CPython ABI 与 Linux x86_64 或 aarch64。可以只收录 wheel，也可以在没有匹配 wheel 时收录带锁定 URL 和摘要的源码包。工作流产物根目录可作为 pip 的 `--no-index --find-links /dependency-cache` 来源。安装清单可由构建环境对同一提交执行 `uv export --frozen` 获得，依赖分组和标记仍按项目配置决定。源码包的编译工具和后端需在断网构建环境中提前提供。
-- 「读取源码字段」支持 JSON Pointer、TOML 点分键和单行字面量赋值。按 MoviePilot 官方 CLI 的匹配方式，可将该节点指向 `version.py`，选择「键值赋值」并填写 `FRONTEND_VERSION`。把输出 `text` 绑定到「解析指定发行版」的 Tag，再取得对应的前端发行附件。此节点只读取 Git 文件，适用于其他项目的版本号和配置值。
+- 「读取源码字段」支持 JSON Pointer、TOML 点分键和单行字面量赋值。例如可将该节点指向 `version.py`，选择「键值赋值」并填写 `FRONTEND_VERSION`。把输出 `text` 绑定到「解析指定发行版」的 Tag，再取得对应的前端发行附件。此节点只读取 Git 文件，适用于其他项目的版本号和配置值。
 
 依赖准备默认访问 npm 的公共包源和 PyPI 的文件存储，并可使用已授权的 HTTPS 镜像。下载校验失败时节点报错。归档内的 `.spk-dependencies.json` 保存锁文件 SHA-256、文件地址和校验值。Python 归档还列出当前目标未收录的包，便于区分不适用的依赖分支和待补齐的输入。
 

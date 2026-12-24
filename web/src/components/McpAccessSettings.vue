@@ -224,7 +224,7 @@ onMounted(reload);
                     v-model.trim="name"
                     required
                     maxlength="80"
-                    placeholder="例如 Codex · BookOrbit"
+                    placeholder="例如 开发环境"
                 />
             </label>
             <label>

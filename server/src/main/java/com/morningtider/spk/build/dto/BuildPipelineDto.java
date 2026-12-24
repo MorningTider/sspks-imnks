@@ -69,9 +69,10 @@ public record BuildPipelineDto(String id,
             revision.cleanupAfterUpgrade(),
             revision.upgradePaths() == null
                 ? null
-                : new BuildUpgradePolicyDto(List.of(revision.upgradePaths().split("\n")),
+                : BuildUpgradePolicyDto.restore(revision.upgradePaths(),
                       revision.healthPort(),
-                      revision.healthPath()),
+                      revision.healthPath(),
+                      revision.upgradeRulesJson()),
             revision.packageStep(),
             revision.schemaVersion(),
             stages,

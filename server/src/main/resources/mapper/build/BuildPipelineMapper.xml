@@ -18,6 +18,9 @@
         INSERT INTO spk_build_upgrade_policies (revision_id, paths, health_port, health_path)
         VALUES (#{id}, #{upgradePaths}, #{healthPort}, #{healthPath})
     </insert>
+    <insert id="insertUpgradeRules">
+        INSERT INTO spk_build_upgrade_rules (revision_id, rules_json) VALUES (#{id}, #{upgradeRulesJson})
+    </insert>
     <sql id="revisionColumns">
         <include refid="revisionBeforeInfo"/>, p.package_info, <include refid="revisionAfterInfo"/>
     </sql>
@@ -30,6 +33,7 @@
         (SELECT paths FROM spk_build_upgrade_policies WHERE revision_id = p.id) AS upgrade_paths,
         (SELECT health_port FROM spk_build_upgrade_policies WHERE revision_id = p.id) AS health_port,
         (SELECT health_path FROM spk_build_upgrade_policies WHERE revision_id = p.id) AS health_path,
+        (SELECT rules_json FROM spk_build_upgrade_rules WHERE revision_id = p.id) AS upgrade_rules_json,
         p.package_step, p.schema_version,
         p.package_icon, p.package_info_source
     </sql>

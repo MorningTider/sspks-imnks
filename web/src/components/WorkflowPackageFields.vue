@@ -12,7 +12,6 @@ import {
     type WorkflowChangelogMode,
 } from "../api/upstreamWorkflow";
 import PackageInfoEditor from "./PackageInfoEditor.vue";
-import { readInfoField, upgradeBackupScope } from "../utils/packageInfo";
 import UpgradePolicyFields from "./UpgradePolicyFields.vue";
 import { checkPackageInfo } from "../utils/packageInfoValidation";
 import BuildPackageMetadataFields from "./BuildPackageMetadataFields.vue";
@@ -35,11 +34,8 @@ const iconFileReading = ref(false);
 const service = ref("");
 const beforeUpgrade = ref("");
 const afterUpgrade = ref("");
-const cleanupAfterUpgrade = ref<boolean | null | undefined>(true);
+const cleanupAfterUpgrade = ref<boolean | null | undefined>(null);
 const upgradePolicy = ref<PipelineDraft["upgradePolicy"]>(null);
-const backupScope = computed(() =>
-    upgradeBackupScope(readInfoField(info.value, "package")),
-);
 const command = ref("");
 const dataDirectory = ref("");
 const busy = ref(false);
@@ -71,7 +67,7 @@ watch(
         beforeUpgrade.value = revision?.preUpgrade ?? "";
         afterUpgrade.value = revision?.postUpgrade ?? "";
         upgradePolicy.value = revision?.upgradePolicy ?? null;
-        cleanupAfterUpgrade.value = revision?.cleanupAfterUpgrade ?? true;
+        cleanupAfterUpgrade.value = revision?.cleanupAfterUpgrade ?? null;
         draft.value = undefined;
         error.value = "";
     },
@@ -189,10 +185,7 @@ async function saveDraft() {
                 preUpgrade: beforeUpgrade.value || null,
                 postUpgrade: afterUpgrade.value || null,
                 upgradePolicy: upgradePolicy.value,
-                cleanupAfterUpgrade:
-                    upgradePolicy.value || backupScope.value
-                        ? cleanupAfterUpgrade.value
-                        : null,
+                cleanupAfterUpgrade: cleanupAfterUpgrade.value,
             })) ?? undefined;
     } catch (reason) {
         error.value = (reason as Error).message;
@@ -351,7 +344,6 @@ async function approveDraft() {
                     <UpgradePolicyFields
                         v-model="upgradePolicy"
                         v-model:cleanup="cleanupAfterUpgrade"
-                        :info="info"
                     />
                 </div>
             </details>

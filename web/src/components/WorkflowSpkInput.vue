@@ -77,7 +77,7 @@ function findVersions() {
         /></label>
         <label
             >已有套件标识
-            <input v-model.trim="packageId" placeholder="例如 MoviePilot"
+            <input v-model.trim="packageId" placeholder="填写套件 ID"
         /></label>
         <button
             type="button"

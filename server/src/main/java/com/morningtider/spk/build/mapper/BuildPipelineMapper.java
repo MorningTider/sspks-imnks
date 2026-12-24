@@ -35,6 +35,13 @@ public interface BuildPipelineMapper {
     void insertUpgradePolicy(BuildPipelineDo revision);
 
     /**
+     * 按修订保存升级预检、就绪和脚本副本规则。
+     *
+     * @param revision 组包修订
+     */
+    void insertUpgradeRules(BuildPipelineDo revision);
+
+    /**
      * 查询项目近期的流水线修订。
      *
      * @param projectId 项目标识

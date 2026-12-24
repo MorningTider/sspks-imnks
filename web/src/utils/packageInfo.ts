@@ -36,19 +36,6 @@ function fieldName(line: string) {
     return /^\s*([A-Za-z][A-Za-z0-9_]*)\s*=/.exec(line)?.[1];
 }
 
-// 与 Worker 的 sspks_upgrade.py 对应，未适配的套件不显示清理选项。
-const upgradeScopes = new Map([
-    ["EmbyServerSSPKS", "配置、媒体库数据和插件"],
-    ["bookorbit-native", "服务配置文件（不含外部数据库）"],
-    ["MoviePilot", "配置、内置数据库和插件"],
-    ["siyuan-native", "工作空间、用户目录和访问码"],
-    ["qBittorrent", "配置和下载任务数据"],
-]);
-
-export function upgradeBackupScope(packageId: string) {
-    return upgradeScopes.get(packageId);
-}
-
 export function readInfoField(text: string, key: string) {
     const row = text
         .split(/\r?\n/)
