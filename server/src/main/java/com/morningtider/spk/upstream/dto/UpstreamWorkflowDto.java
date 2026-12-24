@@ -728,7 +728,9 @@ public record UpstreamWorkflowDto(boolean scheduled,
     /** 与审批包摘要匹配的实机验证记录。 */
     public record ApprovalRuntimeCheck(String firmware,
         String result,
-        String checkedAt) {}
+        String checkedAt,
+        String model,
+        String architecture) {}
 
     /** 由当前登录管理员提交的人工决定。 */
     public record ApprovalDecision(Boolean approved, String note) {}

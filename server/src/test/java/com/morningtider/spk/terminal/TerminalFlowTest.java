@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -13,6 +14,7 @@ import com.jcraft.jsch.ChannelShell;
 import com.jcraft.jsch.Session;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.device.component.AgentCredential;
 import com.morningtider.spk.device.component.DeviceSshClient;
 import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.device.dto.DeviceInputDto;
@@ -20,6 +22,8 @@ import com.morningtider.spk.device.dto.DeviceInventoryDto;
 import com.morningtider.spk.device.dto.DevicePackageDto;
 import com.morningtider.spk.device.dto.DeviceProbeDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
+import com.morningtider.spk.device.exception.DeviceException;
+import com.morningtider.spk.device.service.DeviceAgentService;
 import com.morningtider.spk.device.service.DeviceService;
 import com.morningtider.spk.preflight.dto.PreflightDto;
 import com.morningtider.spk.preflight.service.PreflightService;
@@ -84,6 +88,9 @@ class TerminalFlowTest {
 
     @Resource
     private PackageStore store;
+
+    @Resource
+    private DeviceAgentService agents;
 
     @MockitoBean
     private DeviceSshClient ssh;
@@ -217,6 +224,42 @@ class TerminalFlowTest {
         terminals.revoke(id, terminals.history(id).getFirst().id(), "admin");
         assertThrows(TerminalException.class, () ->
             terminals.exchange(browser, "admin", id, second.id(), 80, 24, ""));
+    }
+
+    @Test
+    void agentPreflightNeverOpensSshEvenOnFailure() throws Exception {
+        String proof = AgentCredential.digest(agents.issue(id).code());
+        String digest = AgentCredential.digest("temporary-test-agent");
+        agents.pair(id, proof, digest);
+        long sampleTime = System.currentTimeMillis() - 1500;
+        agents.report(id,
+            digest,
+            List.of("heartbeat", "inventory-v1"),
+            sampleTime,
+            "DSM|synology_geminilake_920+|7.2-66666\nSPACE|65536\nPORTS|1\nEND\n");
+        SpkArtifactDto artifact = artifact("1.0-3", "x86_64");
+        PreflightDto report = preflight.check(id,
+            artifact.getId(),
+            PreflightService.Channel.AGENT);
+        assertEquals(PreflightDto.Verdict.PASS, report.verdict());
+        assertTrue(preflight
+                .recent(id)
+                .getFirst()
+                .checks()
+                .stream()
+                .anyMatch(c -> c.expected().equals("AGENT")));
+        assertEquals(sampleTime, report.sampledAt());
+        assertEquals(sampleTime,
+            preflight
+                .check(id, artifact.getId(), PreflightService.Channel.AGENT)
+                .sampledAt());
+        agents.revoke(id);
+        assertThrows(DeviceException.class, () ->
+            preflight.check(id,
+                artifact.getId(),
+                PreflightService.Channel.AGENT));
+        verify(ssh, never()).inventory(any());
+        verify(ssh, never()).checkPaths(any(), any(), any());
     }
 
     @Test

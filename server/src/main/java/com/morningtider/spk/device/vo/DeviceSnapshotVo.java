@@ -10,4 +10,5 @@ public record DeviceSnapshotVo(String model,
     String dsmVersion,
     Long freeBytes,
     List<Integer> ports,
-    List<DevicePackageVo> packages) {}
+    List<DevicePackageVo> packages,
+    String source) {}

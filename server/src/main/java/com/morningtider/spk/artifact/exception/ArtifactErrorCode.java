@@ -72,7 +72,7 @@ public enum ArtifactErrorCode implements ServiceCode {
         "安装包 INFO 与已审批的流水线修订不一致"),
     SPK_ACCEPTANCE_SOURCE_INVALID("0010022",
         HttpStatus.CONFLICT,
-        "验收源地址未配置，或所选安装包不适合在 DS920+ 上验收"),
+        "验收源地址未配置，或所选安装包与验收设备不兼容"),
     SPK_ACCEPTANCE_SOURCE_EXPIRED("0010023",
         HttpStatus.CONFLICT,
         "验收地址已失效，请生成新地址"),
@@ -91,9 +91,21 @@ public enum ArtifactErrorCode implements ServiceCode {
     SPK_POLICY_UNAVAILABLE("0010029",
         HttpStatus.INTERNAL_SERVER_ERROR,
         "来源策略不可用，已中止本次操作"),
+    SPK_DOWNLOAD_ROUTES_INVALID("0010030",
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        "请检查公开入口、内网下载入口、客户端网段及可信代理配置。启用分流时须禁用自动转发头解析"),
+    SPK_ACCEPTANCE_TARGET_INVALID("0010031",
+        HttpStatus.CONFLICT,
+        "请先启用设备并同步完整的机型、架构和 DSM 版本"),
+    SPK_RUNTIME_CHECK_STALE("0010032",
+        HttpStatus.CONFLICT,
+        "请启用设备并重新同步，选择最近五分钟内的成功快照并核对 DSM 版本"),
+    SPK_RUNTIME_CHECK_MISMATCH("0010033",
+        HttpStatus.CONFLICT,
+        "设备或固件不兼容，或指定套件版本未在设备上运行，无法登记通过"),
     SPK_DELETE_INELIGIBLE("0010024",
         HttpStatus.CONFLICT,
-        "安装包正在被流水线使用，或当前状态不允许删除。已发布的版本请先下架");
+        "安装包仍被流水线或验收源引用，或当前状态不允许删除。请先下架已发布版本并撤销有效验收源");
 
     private final String code;
     private final HttpStatus status;

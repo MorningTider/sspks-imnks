@@ -67,13 +67,15 @@ public interface DsmRepositoryService {
      * @param firmware DSM 版本
      * @param baseUrl 验收地址前缀
      * @param language DSM 界面语言
+     * @param target 验收设备的完整机型及架构
      * @return 仅包含兼容的指定安装包的 DSM 目录
      */
     DsmRepositoryVo acceptanceCatalog(SpkArtifactDto artifact,
         Path file,
         String firmware,
         String baseUrl,
-        String language);
+        String language,
+        DsmTarget target);
 
     /**
      * 查询公开目录中符合 DS920+ 兼容声明的所有已发布版本。

@@ -17,11 +17,13 @@ import sys
 import tempfile
 import time
 import uuid
+import zipfile
 
 FORMAT = 1
 NAME = re.compile(r"sspks-[0-9]{8}T[0-9]{12}Z-[0-9a-f]{12}")
 SHA = re.compile(r"[0-9a-f]{64}")
 ARTIFACT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,127}")
+MVC_RUNNER = "com/morningtider/spk/backup/OfflineMvcDrill"
 SAFE_CONFIG = {
     "SPK_PUBLIC_BASE_URL", "SPK_PUBLISHER_NAME", "SPK_UPSTREAM_CHECK_CRON", "SPK_DEFAULT_WORKFLOW_ONLY",
     "SPK_UPSTREAM_CHECK_ZONE", "SPK_ARCHIVE_RECOVERY_DAYS", "SPK_PRIVATE_PACKAGE_IDS",
@@ -292,14 +294,90 @@ def create(args):
         return report
 
 
+def pack_mvc(args):
+    """由构建机组装独立演练工具，生产 JAR 无需附带 Spring Test。"""
+    jar, spring = normal_file(args.jar), normal_file(args.spring_test)
+    with zipfile.ZipFile(jar) as platform, zipfile.ZipFile(spring) as dependency:
+        version = re.search(rb"(?m)^Implementation-Version: ([\w.-]+)\r?$",
+                            dependency.read("META-INF/MANIFEST.MF"))
+        require(version and f"BOOT-INF/lib/spring-core-{version[1].decode()}.jar" in platform.namelist()
+                and "org/springframework/test/web/servlet/MockMvc.class" in dependency.namelist(),
+                "请使用与平台 Spring Core 版本相同的 Spring Test")
+    runner = directory(args.classes) / MVC_RUNNER
+    classes = [normal_file(runner.with_suffix(".class")), *sorted(runner.parent.glob(runner.name + "$*.class"))]
+    require(len(classes) > 1, "演练入口未编译完整")
+    with zipfile.ZipFile(args.output, "x") as bundle:
+        bundle.writestr("platform.sha256", sha(jar))
+        bundle.write(spring, "spring-test.jar")
+        for entry in classes:
+            bundle.write(normal_file(entry), entry.relative_to(args.classes.resolve()))
+    return {"mvcSha256": sha(args.output)}
+
+
+def verify_mvc(args, work, report):
+    """仅运行管理者另行保管、摘要已固定且与原 JAR 匹配的演练工具。"""
+    with tempfile.TemporaryDirectory(prefix=".mvc-", dir=work) as tmp:
+        scratch = Path(tmp)
+        bundle = scratch / "drill.jar"
+        copy_file(args.mvc, bundle)
+        require(sha(bundle) == args.mvc_digest, "演练工具摘要不匹配")
+        with zipfile.ZipFile(bundle) as runner:
+            require(runner.read("platform.sha256") == sha(args.jar).encode(), "演练工具与平台 JAR 不匹配")
+            with runner.open("spring-test.jar") as src, (scratch / "spring-test.jar").open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+        # 让登录审计和 DSM 索引仅在临时目录写入。SPK 链接指向已完整复制的演练文件。
+        copy_file(work / "platform.db", scratch / "platform.db")
+        (scratch / "artifacts").mkdir()
+        with database(work / "platform.db") as db:
+            for key, in db.execute("SELECT id FROM spk_artifacts WHERE state='PUBLISHED'"):
+                name = key + ".spk"
+                os.link(normal_file(work / "artifacts" / name), scratch / "artifacts" / name)
+        settings = read_json(work / "settings.json")
+        payload = {"admin": args.admin, "password": os.environ["SSPKS_DRILL_PASSWORD"],
+                   "unique": args.device, "firmware": args.firmware,
+                   "recoveryDays": int(settings.get("SPK_ARCHIVE_RECOVERY_DAYS", 30)),
+                   "privateIds": settings.get("SPK_PRIVATE_PACKAGE_IDS", "")}
+        command = ["java", "-Djava.io.tmpdir=" + str(scratch), "-Dloader.path=./drill.jar,./spring-test.jar",
+                   "-Dloader.main=" + MVC_RUNNER.replace("/", "."),
+                   "-cp", str(args.jar.resolve()), "org.springframework.boot.loader.launch.PropertiesLauncher"]
+        env = {key: os.environ[key] for key in ("PATH", "JAVA_HOME") if key in os.environ}
+        result = subprocess.run(command, input=json.dumps(payload).encode(), cwd=scratch, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=21600, check=False)
+        # 禁止将 Spring 日志、异常内容或请求值转发给操作终端。
+        phases = {b"SSPKS_MVC_STAGE LOGIN": "管理员登录与会话",
+                  b"SSPKS_MVC_STAGE PUBLIC": "网页公开目录与 SPK 元数据",
+                  b"SSPKS_MVC_STAGE DSM": "DSM 兼容目录（要求该机型和固件至少匹配一个本地包）",
+                  b"SSPKS_MVC_STAGE DOWNLOAD": "DSM 链接与分段下载"}
+        messages = result.stdout.splitlines()
+        phase = next((phases[line] for line in reversed(messages) if line in phases), "演练工具和参数初始化")
+        lines = [line for line in messages if line.startswith(b"SSPKS_MVC_OK ")]
+        require(result.returncode == 0 and len(lines) == 1, "接口演练失败，请检查" + phase)
+        evidence = json.loads(lines[0].split(b" ", 1)[1])
+        require(evidence["adminSessionVerified"] is True
+                and 0 < evidence["dsmDownloads"] <= evidence["publicVersions"] <= report["counts"]["published"]
+                and 0 < evidence["dsmBytes"] < report["bytes"], "接口演练结果无效")
+        return dict(evidence, device=args.device, firmware=args.firmware, mvcSha256=args.mvc_digest)
+
+
 def restore(args):
     source = directory(args.backup)
     separate(source.parent, args.output)
     require(not args.output.exists() and not args.output.is_symlink(), "演练目标须为尚不存在的新目录")
     parent = directory(args.output.parent)
     user = args.admin if args.action == "drill" else None
+    if args.action == "drill":
+        require(user.strip() and user == user.strip(), "请提供非空管理员账号")
+        options = (args.mvc, args.mvc_digest, args.device, args.firmware)
+        if any(value is not None for value in options):
+            require(all(options) and args.digest and SHA.fullmatch(args.mvc_digest),
+                    "接口演练须同时指定 --digest、--mvc、--mvc-digest、--device 和 --firmware")
+            separate(source.parent, args.mvc)
+            require(sha(normal_file(args.mvc)) == args.mvc_digest, "演练工具摘要不匹配")
     report = inspect(source, args.jar, args.digest, user)
-    require(shutil.disk_usage(parent).free > report["bytes"], "演练磁盘空间不足")
+    extra = 0
+    if args.action == "drill" and args.mvc:
+        extra = (source / "platform.db").stat().st_size + 2 * args.mvc.stat().st_size
+    require(shutil.disk_usage(parent).free > report["bytes"] + extra, "演练磁盘空间不足")
     if args.action == "preview":
         return report
     with tempfile.TemporaryDirectory(prefix=".drill-", dir=parent) as tmp:
@@ -309,8 +387,11 @@ def restore(args):
             copy_file(source / name, work / name)
         check = inspect(work, args.jar, report["manifestSha256"], user, check_downloads=True)
         require(check == report, "恢复副本与源不匹配")
-        write_json(work / "drill-result.json", dict(report, offlineAdminVerified=True, downloadsVerified=report["counts"]["published"],
-                   completedAt=dt.datetime.now(dt.timezone.utc).isoformat()))
+        if args.mvc:
+            report["mvc"] = verify_mvc(args, work, report)
+        report.update(offlineAdminVerified=True, downloadsVerified=report["counts"]["published"],
+                      completedAt=dt.datetime.now(dt.timezone.utc).isoformat())
+        write_json(work / "drill-result.json", report)
         require(not args.output.exists() and not args.output.is_symlink(), "演练目标已被占用")
         work.rename(args.output)
     return report
@@ -328,6 +409,11 @@ def main():
     backup.add_argument("--keep", type=int, default=7)
     backup.add_argument("--notify-program", type=Path)
     backup.add_argument("--jar", type=Path, required=True)
+    runner = commands.add_parser("pack-mvc", help="在构建机生成与平台 JAR 配对的离线接口演练工具")
+    runner.add_argument("--jar", type=Path, required=True)
+    runner.add_argument("--classes", type=Path, required=True)
+    runner.add_argument("--spring-test", type=Path, required=True)
+    runner.add_argument("--output", type=Path, required=True)
     for action in ("preview", "drill"):
         command = commands.add_parser(action)
         command.add_argument("--backup", type=Path, required=True)
@@ -336,11 +422,17 @@ def main():
         command.add_argument("--digest")
         if action == "drill":
             command.add_argument("--admin", required=True)
+            command.add_argument("--mvc", type=Path, help="独立保管的接口演练工具")
+            command.add_argument("--mvc-digest", help="构建时记录的演练工具 SHA-256")
+            command.add_argument("--device", help="DSM 完整机型标识 unique")
+            command.add_argument("--firmware", help="DSM 版本，格式为主版本.次版本-构建号")
     args = parser.parse_args()
     try:
-        print(json.dumps(create(args) if args.action == "create" else restore(args), sort_keys=True))
+        action = {"create": create, "pack-mvc": pack_mvc}.get(args.action, restore)
+        print(json.dumps(action(args), sort_keys=True))
         return 0
-    except (InvalidBackup, OSError, KeyError, ValueError, TypeError, sqlite3.Error, subprocess.SubprocessError) as exc:
+    except (InvalidBackup, OSError, KeyError, ValueError, TypeError, sqlite3.Error,
+            zipfile.BadZipFile, subprocess.SubprocessError) as exc:
         print(str(exc) if isinstance(exc, InvalidBackup) else "操作失败，请检查输入、权限及存储空间", file=sys.stderr)
         if getattr(args, "notify_program", None) and args.notify_program.is_absolute():
             with contextlib.suppress(OSError, subprocess.SubprocessError):

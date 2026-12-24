@@ -2,6 +2,7 @@ package com.morningtider.spk.artifact.controller;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkRuntimeCheckDto;
+import com.morningtider.spk.artifact.dto.SpkRuntimeCheckInputDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkRuntimeCheckService;
 import com.morningtider.spk.artifact.vo.SpkRuntimeCheckRequest;
@@ -88,12 +89,13 @@ public class SpkRuntimeCheckController {
         @RequestBody SpkRuntimeCheckRequest request,
         Principal principal) {
         return ResultUtils.success(toVo(checks.record(id,
-                    new SpkRuntimeCheckDto(request.sha256(),
+                    new SpkRuntimeCheckInputDto(request.sha256(),
                         request.firmware(),
                         request.result(),
                         request.notes(),
                         principal.getName(),
-                        null))));
+                        request.deviceId(),
+                        request.sampledAt()))));
     }
 
     private SpkRuntimeCheckVo toVo(SpkRuntimeCheckDto dto) {
@@ -102,6 +104,13 @@ public class SpkRuntimeCheckController {
             dto.result(),
             dto.notes(),
             dto.actor(),
-            dto.checkedAt());
+            dto.checkedAt(),
+            dto.deviceId(),
+            dto.model(),
+            dto.architecture(),
+            dto.sampledAt(),
+            dto.installedVersion(),
+            dto.packageStatus(),
+            dto.channel());
     }
 }

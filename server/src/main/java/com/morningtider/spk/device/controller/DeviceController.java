@@ -2,15 +2,22 @@ package com.morningtider.spk.device.controller;
 
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.device.dto.DeviceAgentPairDto;
+import com.morningtider.spk.device.dto.DeviceAgentStatusDto;
 import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.device.dto.DeviceInputDto;
 import com.morningtider.spk.device.dto.DeviceProbeDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
+import com.morningtider.spk.device.service.DeviceAgentService;
 import com.morningtider.spk.device.service.DeviceService;
+import com.morningtider.spk.device.service.DeviceSupplyService;
+import com.morningtider.spk.device.vo.DeviceAgentPairVo;
+import com.morningtider.spk.device.vo.DeviceAgentStatusVo;
 import com.morningtider.spk.device.vo.DevicePackageVo;
 import com.morningtider.spk.device.vo.DeviceProbeVo;
 import com.morningtider.spk.device.vo.DeviceRequest;
 import com.morningtider.spk.device.vo.DeviceSnapshotVo;
+import com.morningtider.spk.device.vo.DeviceSupplyVo;
 import com.morningtider.spk.device.vo.DeviceTrustRequest;
 import com.morningtider.spk.device.vo.DeviceVo;
 import jakarta.annotation.Resource;
@@ -33,6 +40,79 @@ public class DeviceController {
 
     @Resource
     private DeviceService devices;
+
+    @Resource
+    private DeviceAgentService agents;
+
+    @Resource
+    private DeviceSupplyService supply;
+
+    /**
+     * 预览设备供源及使用现有历史回退入口的全局影响。
+     *
+     * @param id 设备标识
+     * @param artifactId 历史制品标识
+     * @return 仅基于本地正式源和最近快照的预测
+     */
+    @GetMapping("/{id}/supply-preview/{artifactId}")
+    public Result<DeviceSupplyVo> supplyPreview(@PathVariable String id,
+        @PathVariable String artifactId) {
+        return ResultUtils.success(DeviceSupplyVo.from(supply.preview(id, artifactId)));
+    }
+
+    /**
+     * 读取设备上报状态。
+     *
+     * @param id 设备标识
+     * @return 配对状态、能力及最近心跳
+     */
+    @GetMapping("/{id}/agent")
+    public Result<DeviceAgentStatusVo> agentStatus(@PathVariable String id) {
+        DeviceAgentStatusDto a = agents.status(id);
+        return ResultUtils.success(new DeviceAgentStatusVo(a.paired(),
+                a.online(),
+                a.capabilities(),
+                a.lastSeenAt(),
+                a.snapshotAt(),
+                a.expiresAt(),
+                a.pairedAt(),
+                a.rotatedAt()));
+    }
+
+    /**
+     * 签发只显示一次的短时配对码。
+     *
+     * @param id 设备标识
+     * @return 配对码及到期时间
+     */
+    @PostMapping("/{id}/agent/pair")
+    public Result<DeviceAgentPairVo> agentPair(@PathVariable String id) {
+        DeviceAgentPairDto pair = agents.issue(id);
+        return ResultUtils.success(new DeviceAgentPairVo(pair.code(), pair.expiresAt()));
+    }
+
+    /**
+     * 主动使用 Agent 上报的有效快照。
+     *
+     * @param id 设备标识
+     * @return 最新设备状态
+     */
+    @PostMapping("/{id}/agent/sync")
+    public Result<DeviceVo> agentSync(@PathVariable String id) {
+        return ResultUtils.success(view(agents.sync(id)));
+    }
+
+    /**
+     * 取消配对，立即撤销设备上报凭证。
+     *
+     * @param id 设备标识
+     * @return 操作结果
+     */
+    @DeleteMapping("/{id}/agent")
+    public Result<Void> agentRevoke(@PathVariable String id) {
+        agents.revoke(id);
+        return ResultUtils.success();
+    }
 
     /**
      * 获取设备列表。
@@ -153,7 +233,8 @@ public class DeviceController {
                                   p.version(),
                                   p.status(),
                                   p.ports()))
-                          .toList());
+                          .toList(),
+                      s.source());
         return new DeviceVo(d.id(),
             d.name(),
             d.environment(),

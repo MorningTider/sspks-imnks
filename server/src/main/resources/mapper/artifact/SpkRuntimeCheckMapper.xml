@@ -2,6 +2,28 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper">
+    <resultMap id="checkWithTarget" type="com.morningtider.spk.artifact.entity.SpkRuntimeCheckDo" autoMapping="true">
+        <id property="id" column="id"/>
+        <association property="target" javaType="com.morningtider.spk.artifact.entity.SpkRuntimeCheckTargetDo"
+                     notNullColumn="device_id" autoMapping="true"/>
+    </resultMap>
+
+    <select id="recent" resultMap="checkWithTarget">
+        SELECT c.*, t.device_id, t.model, t.architecture, t.sampled_at,
+               t.installed_version, t.package_status, t.channel
+        FROM spk_runtime_checks AS c
+        LEFT JOIN spk_runtime_check_targets AS t ON t.check_id = c.id
+        WHERE c.artifact_id = #{id}
+        ORDER BY c.rowid DESC LIMIT 50
+    </select>
+
+    <insert id="insertTarget">
+        INSERT INTO spk_runtime_check_targets
+            (check_id, device_id, model, architecture, sampled_at, installed_version, package_status, channel)
+        VALUES (#{id}, #{target.deviceId}, #{target.model}, #{target.architecture}, #{target.sampledAt},
+                #{target.installedVersion}, #{target.packageStatus}, #{target.channel})
+    </insert>
+
     <select id="latestResults" resultType="com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper$LatestResult">
         SELECT artifact_id AS artifactId, result
         FROM (
@@ -10,6 +32,7 @@
             FROM spk_runtime_checks AS checks
             JOIN spk_artifacts AS artifact ON artifact.id = checks.artifact_id AND artifact.sha256 = checks.sha256
             WHERE checks.firmware = #{firmware}
+              AND NOT EXISTS (SELECT 1 FROM spk_runtime_check_targets AS t WHERE t.check_id = checks.id)
               AND checks.artifact_id IN
             <foreach collection="ids" item="id" open="(" close=")" separator=",">
                 #{id}

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the published package and download responses for a DS920+ source."""
+"""Verify a DSM catalog and its download route, using DS920+ as the default target."""
 
 import argparse
 from datetime import datetime
@@ -9,7 +9,7 @@ import json
 import re
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
 
 
 DS920_MODEL = "synology_geminilake_920+"
@@ -18,9 +18,36 @@ NGINX_COMBINED_DOWNLOAD = re.compile(
 )
 
 
-def select_package(request, package_id, version):
+class RejectRedirects(HTTPRedirectHandler):
+    """Route verification must test the announced origin, including its range responses."""
+
+    def redirect_request(self, *args, **kwargs):
+        raise ValueError("Unexpected redirect during download route verification")
+
+
+def check_route(package, expected_base, fetch):
+    """Require the expected local artifact paths before fetching any file from a catalog."""
+    base = expected_base.rstrip("/")
+    parsed = urlsplit(base)
+    if (parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username is not None
+            or parsed.query or parsed.fragment):
+        raise ValueError("Expected an HTTP(S) download base without credentials, query or fragment")
+    match = re.fullmatch(re.escape(base) + r"/downloads/([0-9a-f-]{36})[.]spk", package.get("link", ""))
+    if match is None:
+        raise ValueError("SPK does not use the expected local download base")
+    icons = package.get("thumbnail", [])
+    if not icons:
+        return
+    if icons != [f"{base}/downloads/{match[1]}/icon.png"]:
+        raise ValueError("Icon and SPK do not use the same download base and artifact")
+    with fetch(icons[0], timeout=15) as response:
+        if response.status != 200 or response.read(8) != b"\x89PNG\r\n\x1a\n":
+            raise ValueError("The published icon is unavailable or invalid")
+
+
+def select_package(request, package_id, version, fetch=urlopen):
     """Return the unique expected package from a DSM catalog response."""
-    with urlopen(request, timeout=15) as response:
+    with fetch(request, timeout=15) as response:
         packages = json.load(response)["packages"]
     matches = [package for package in packages if package["package"] == package_id]
     if len(matches) != 1 or matches[0]["version"] != version:
@@ -29,23 +56,31 @@ def select_package(request, package_id, version):
     return matches[0]
 
 
-def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha256=None, channel="stable"):
+def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha256=None, channel="stable",
+           expected_base=None, unique=DS920_MODEL, arch="geminilake", dsm_major="7"):
     """Check both catalog methods, full download integrity and conditional range requests."""
+    if expected_base is not None and not expected_sha256:
+        raise ValueError("--expected-download-base requires --expected-sha256")
+    fetch = build_opener(ProxyHandler({}), RejectRedirects()).open if expected_base is not None else urlopen
     query = urlencode({
-        "unique": DS920_MODEL,
-        "arch": "geminilake",
-        "major": "7",
+        "unique": unique,
+        "arch": arch,
+        "major": dsm_major,
         "minor": dsm_minor,
         "build": dsm_build,
         "package_update_channel": channel,
     })
     separator = "&" if "?" in repository else "?"
-    package = select_package(Request(repository + separator + query), package_id, version)
-    post_package = select_package(Request(repository, data=query.encode("ascii")), package_id, version)
+    package = select_package(Request(repository + separator + query), package_id, version, fetch)
+    post_package = select_package(Request(repository, data=query.encode("ascii")), package_id, version, fetch)
     for field in ("link", "size", "md5"):
         if package[field] != post_package[field]:
             raise ValueError(f"GET and POST catalogs disagree on {field} for {package_id} {version}")
-    with urlopen(Request(package["link"], method="HEAD"), timeout=15) as response:
+    if expected_base is not None:
+        if package.get("thumbnail") != post_package.get("thumbnail"):
+            raise ValueError("GET and POST catalogs disagree on thumbnail")
+        check_route(package, expected_base, fetch)
+    with fetch(Request(package["link"], method="HEAD"), timeout=15) as response:
         if response.status != 200 or response.headers.get("Content-Length") != str(package["size"]):
             raise ValueError("HEAD response does not match the catalog size")
         etag = response.headers.get("ETag")
@@ -54,7 +89,7 @@ def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha25
     digest = hashlib.md5(usedforsecurity=False)
     sha256 = hashlib.sha256()
     size = 0
-    with urlopen(package["link"], timeout=30) as response:
+    with fetch(package["link"], timeout=30) as response:
         if response.headers.get("ETag") != etag:
             raise ValueError("Full download ETag differs from HEAD")
         prefix = response.read(128)
@@ -65,6 +100,8 @@ def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha25
             digest.update(chunk)
             sha256.update(chunk)
             size += len(chunk)
+    if expected_base is not None and etag != f'"{sha256.hexdigest()}"':
+        raise ValueError("Route ETag differs from the downloaded artifact SHA-256")
     if not prefix or size != package["size"] or digest.hexdigest() != package["md5"]:
         raise ValueError("Full download does not match the catalog size and MD5")
 
@@ -73,7 +110,7 @@ def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha25
 
     end = len(prefix) - 1
     request = Request(package["link"], headers={"Range": f"bytes=0-{end}", "If-Range": etag})
-    with urlopen(request, timeout=15) as response:
+    with fetch(request, timeout=15) as response:
         if (response.status != 206
                 or response.headers.get("ETag") != etag
                 or response.headers.get("Content-Range") != f"bytes 0-{end}/{size}"
@@ -82,7 +119,7 @@ def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha25
     request = Request(package["link"], headers={
         "Range": "bytes=1-", "If-Range": f'"stale-{sha256.hexdigest()}"',
     })
-    with urlopen(request, timeout=15) as response:
+    with fetch(request, timeout=15) as response:
         if (response.status != 200
                 or response.headers.get("ETag") != etag
                 or response.headers.get("Content-Length") != str(size)
@@ -159,9 +196,14 @@ def main():
     parser.add_argument("repository")
     parser.add_argument("package")
     parser.add_argument("version")
+    parser.add_argument("--unique", default=DS920_MODEL)
+    parser.add_argument("--arch", default="geminilake")
+    parser.add_argument("--dsm-major", default="7")
     parser.add_argument("--dsm-minor", required=True)
     parser.add_argument("--dsm-build", required=True)
     parser.add_argument("--expected-sha256", help="SHA-256 of the approved SPK artifact")
+    parser.add_argument("--expected-download-base",
+                        help="Require the announced SPK and icon under this entry, bypassing proxies and redirects")
     parser.add_argument("--channel", choices=["stable", "beta"], default="stable")
     parser.add_argument("--access-log", action="append", type=Path, metavar="FILE",
                         help="Nginx combined access log, with .gz support; repeat for rotated logs")
@@ -190,6 +232,11 @@ def main():
         parser.error("--expected-sha256 must contain 64 hexadecimal characters")
     if (args.save_reference or args.reference) and args.expected_sha256 is None:
         parser.error("--save-reference and --reference require --expected-sha256")
+    if (args.access_log or args.save_reference or args.reference) and (
+            args.unique != DS920_MODEL or args.arch != "geminilake" or args.dsm_major != "7"):
+        parser.error("Log matching and saved references currently require the DS920+ default target")
+    if args.expected_download_base is not None and args.reference:
+        parser.error("Route checks require a live download, not a saved reference")
     if args.reference and not args.access_log:
         parser.error("--reference requires --access-log and --since")
     if args.expected_sha256 is not None:
@@ -206,7 +253,8 @@ def main():
             package = {"link": path, "size": size}
         else:
             package = verify(args.repository, args.package, args.version, args.dsm_minor, args.dsm_build,
-                             args.expected_sha256, channel=args.channel)
+                             args.expected_sha256, channel=args.channel, expected_base=args.expected_download_base,
+                             unique=args.unique, arch=args.arch, dsm_major=args.dsm_major)
         if args.save_reference:
             reference = {"target": download_reference(args), "path": download_evidence_path(package["link"]),
                          "size": package["size"]}

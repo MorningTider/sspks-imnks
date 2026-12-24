@@ -653,6 +653,8 @@ function approveHistory() {
             </section>
             <RuntimeChecksPanel
                 :key="history.id"
+                :package-id="history.packageId"
+                :version="history.version"
                 :artifact-id="history.id"
                 :sha256="history.sha256"
                 :state="history.state"

@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /** 管理员按设备检查已安装版本与平台兼容制品。 */
@@ -48,12 +49,14 @@ public class PreflightController {
      *
      * @param deviceId 设备标识
      * @param artifactId 候选制品
+     * @param channel 清单来源，默认使用 SSH
      * @return 本次预检报告
      */
     @PostMapping("/preflight/{artifactId}")
     public Result<PreflightVo> check(@PathVariable String deviceId,
-        @PathVariable String artifactId) {
-        return ResultUtils.success(view(preflight.check(deviceId, artifactId)));
+        @PathVariable String artifactId,
+        @RequestParam(defaultValue = "SSH") PreflightService.Channel channel) {
+        return ResultUtils.success(view(preflight.check(deviceId, artifactId, channel)));
     }
 
     /**

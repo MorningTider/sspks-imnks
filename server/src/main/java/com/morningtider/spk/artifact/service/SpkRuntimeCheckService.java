@@ -1,10 +1,11 @@
 package com.morningtider.spk.artifact.service;
 
 import com.morningtider.spk.artifact.dto.SpkRuntimeCheckDto;
+import com.morningtider.spk.artifact.dto.SpkRuntimeCheckInputDto;
 import java.util.List;
 
 /**
- * 登记和查询人工 DS920+ 实机验证。
+ * 登记和查询人工实机验证。
  */
 public interface SpkRuntimeCheckService {
     /**
@@ -22,5 +23,5 @@ public interface SpkRuntimeCheckService {
      * @param input 验证信息及操作者
      * @return 保存的验证记录
      */
-    SpkRuntimeCheckDto record(String id, SpkRuntimeCheckDto input);
+    SpkRuntimeCheckDto record(String id, SpkRuntimeCheckInputDto input);
 }

@@ -303,8 +303,8 @@ onBeforeUnmount(() => {
             <div class="target" :class="{ production }">
                 <strong
                     >{{ production ? "生产" : "测试" }} · {{ selected.name }} ·
-                    {{ selected.username }}@{{ host || selected.host }} ·
-                    {{ selected.port }}</strong
+                    {{ selected.username ? selected.username + "@" : ""
+                    }}{{ host || selected.host }} · {{ selected.port }}</strong
                 >
                 <span role="status">{{
                     connected ? "已连接" : connecting ? "连接中…" : "未连接"

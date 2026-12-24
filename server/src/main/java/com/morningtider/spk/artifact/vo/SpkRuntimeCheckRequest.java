@@ -6,4 +6,6 @@ package com.morningtider.spk.artifact.vo;
 public record SpkRuntimeCheckRequest(String sha256,
     String firmware,
     String result,
-    String notes) {}
+    String notes,
+    String deviceId,
+    Long sampledAt) {}

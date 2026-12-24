@@ -12,7 +12,6 @@ import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
 import com.morningtider.spk.artifact.entity.SpkPackageCategoryDo;
 import com.morningtider.spk.artifact.entity.SpkPublicationEventDo;
-import com.morningtider.spk.artifact.entity.SpkRuntimeCheckDo;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.mapper.SpkArtifactMapper;
@@ -32,6 +31,7 @@ import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
 import com.morningtider.spk.repository.component.DsmArtifactIndex;
+import com.morningtider.spk.repository.mapper.DsmAcceptanceSourceMapper;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import jakarta.annotation.PostConstruct;
@@ -100,6 +100,9 @@ public class PackageStoreImpl implements PackageStore {
 
     @Resource
     private SpkPackageCategoryMapper packageCategories;
+
+    @Resource
+    private DsmAcceptanceSourceMapper acceptanceSources;
 
     @Resource
     private SpkSourceService sourcePolicy;
@@ -732,12 +735,10 @@ public class PackageStoreImpl implements PackageStore {
                 artifact.getId())) {
             return false;
         }
-        SpkRuntimeCheckDo latest = runtimeChecks.selectOne(Wrappers.lambdaQuery(SpkRuntimeCheckDo.class)
-                .eq(SpkRuntimeCheckDo::getArtifactId, artifact.getId())
-                .eq(SpkRuntimeCheckDo::getSha256, artifact.getSha256())
-                .eq(SpkRuntimeCheckDo::getFirmware, firmware)
-                .last("ORDER BY rowid DESC LIMIT 1"));
-        return latest != null && "PASSED".equals(latest.getResult());
+        return runtimeChecks
+            .latestResults(List.of(artifact.getId()), firmware)
+            .stream()
+            .anyMatch(latest -> "PASSED".equals(latest.result()));
     }
 
     @Override
@@ -934,6 +935,10 @@ public class PackageStoreImpl implements PackageStore {
             , String previous
             , String state
             , String actor) {
+        if ("UNLISTED".equals(state) || "WITHDRAWN".equals(state)) {
+            acceptanceSources.revokeDeviceArtifact(id);
+            acceptanceSources.revokeLegacyArtifact(id);
+        }
         SpkPublicationEventDo event = new SpkPublicationEventDo();
         event.setId(UUID.randomUUID().toString());
         event.setArtifactId(id);

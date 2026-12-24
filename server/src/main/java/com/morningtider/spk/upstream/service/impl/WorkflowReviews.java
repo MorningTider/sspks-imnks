@@ -270,7 +270,9 @@ class WorkflowReviews {
                 .map(check ->
                     new ApprovalRuntimeCheck(check.firmware(),
                         check.result(),
-                        check.checkedAt()))
+                        check.checkedAt(),
+                        check.model(),
+                        check.architecture()))
                 .toList();
             return new ApprovalArtifact(id,
                 artifact.getPackageId(),

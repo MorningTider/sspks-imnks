@@ -92,7 +92,11 @@ public class DeviceServiceImpl implements DeviceService {
                 (!validHost(fallback) || fallback.equalsIgnoreCase(host))) ||
             port < 1 ||
             port > 65535 ||
-            !username.matches("[a-zA-Z0-9_][a-zA-Z0-9_.@-]{0,127}") ||
+            (!username.isEmpty() &&
+                !username.matches("[a-zA-Z0-9_][a-zA-Z0-9_.@-]{0,127}")) ||
+            (username.isEmpty() &&
+                input.secret() != null &&
+                !input.secret().isEmpty()) ||
             !Set.of("PRIVATE_KEY", "PASSWORD").contains(auth) ||
             timeout < 1 ||
             timeout > 120 ||

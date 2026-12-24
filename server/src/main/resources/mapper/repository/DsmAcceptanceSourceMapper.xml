@@ -18,4 +18,63 @@
               AND package_id = #{packageId} AND state IN ('DRAFT', 'APPROVED', 'PUBLISHED'))
         RETURNING package_id, token_hash, artifact_id, expires_at
     </select>
+    <sql id="boundTarget">
+        d.enabled = 1 AND d.last_sync_at IS NOT NULL AND d.last_attempt_at IS NOT NULL AND d.error IS NULL
+        AND json_extract(d.snapshot_json, '$.model') = s.model
+        AND json_extract(d.snapshot_json, '$.architecture') = s.architecture
+        AND json_extract(d.snapshot_json, '$.dsmVersion') = s.dsm_version
+    </sql>
+    <sql id="activeDeviceSources">
+        SELECT s.* FROM spk_device_acceptance_sources s
+        JOIN spk_devices d ON d.id = s.device_id
+        WHERE s.expires_at &gt; #{now} AND <include refid="boundTarget"/>
+    </sql>
+    <select id="activeForPackage" resultType="com.morningtider.spk.repository.entity.DsmAcceptanceSourceDo">
+        <include refid="activeDeviceSources"/> AND s.package_id = #{packageId}
+        <if test="deviceId != null">AND s.device_id = #{deviceId}</if>
+        ORDER BY s.device_id
+    </select>
+    <select id="activeForToken" resultType="com.morningtider.spk.repository.entity.DsmAcceptanceSourceDo">
+        <include refid="activeDeviceSources"/> AND s.token_hash = #{hash}
+    </select>
+    <insert id="replaceDeviceSource">
+        INSERT INTO spk_device_acceptance_sources
+            (device_id, package_id, artifact_id, token_hash, model, architecture, dsm_version, expires_at)
+        SELECT d.id, a.package_id, a.id, #{tokenHash}, #{model}, #{architecture}, #{dsmVersion}, #{expiresAt}
+        FROM spk_devices d JOIN spk_artifacts a ON a.id = #{artifactId}
+        WHERE d.id = #{deviceId} AND d.enabled = 1 AND d.last_sync_at IS NOT NULL
+          AND d.last_attempt_at IS NOT NULL AND d.error IS NULL
+          AND json_extract(d.snapshot_json, '$.model') = #{model}
+          AND json_extract(d.snapshot_json, '$.architecture') = #{architecture}
+          AND json_extract(d.snapshot_json, '$.dsmVersion') = #{dsmVersion}
+          AND a.package_id = #{packageId} AND a.state IN ('DRAFT', 'APPROVED', 'PUBLISHED')
+        ON CONFLICT (device_id, package_id) DO UPDATE
+        SET token_hash = excluded.token_hash, artifact_id = excluded.artifact_id,
+            model = excluded.model, architecture = excluded.architecture,
+            dsm_version = excluded.dsm_version, expires_at = excluded.expires_at
+    </insert>
+    <select id="switchDeviceArtifact" resultType="com.morningtider.spk.repository.entity.DsmAcceptanceSourceDo"
+            affectData="true" flushCache="true">
+        UPDATE spk_device_acceptance_sources AS s SET artifact_id = #{source.artifactId}
+        WHERE device_id = #{source.deviceId} AND package_id = #{source.packageId} AND expires_at &gt; #{now}
+          AND model = #{source.model} AND architecture = #{source.architecture} AND dsm_version = #{source.dsmVersion}
+          AND EXISTS (SELECT 1 FROM spk_devices d WHERE d.id = s.device_id AND <include refid="boundTarget"/>)
+          AND EXISTS (SELECT 1 FROM spk_artifacts WHERE id = #{source.artifactId}
+              AND package_id = #{source.packageId} AND state IN ('DRAFT', 'APPROVED', 'PUBLISHED'))
+        RETURNING *
+    </select>
+    <delete id="revokeDevice">
+        DELETE FROM spk_device_acceptance_sources WHERE device_id = #{deviceId} AND package_id = #{packageId}
+    </delete>
+    <delete id="revokeResetDevice">
+        DELETE FROM spk_device_acceptance_sources WHERE device_id = #{deviceId}
+        AND NOT EXISTS (SELECT 1 FROM spk_devices d WHERE d.id = #{deviceId}
+            AND d.enabled = 1 AND d.last_attempt_at IS NOT NULL AND d.last_sync_at IS NOT NULL)
+    </delete>
+    <delete id="revokeDeviceArtifact">
+        DELETE FROM spk_device_acceptance_sources WHERE artifact_id = #{id}
+    </delete>
+    <delete id="revokeLegacyArtifact">
+        DELETE FROM spk_dsm_acceptance_sources WHERE artifact_id = #{id}
+    </delete>
 </mapper>

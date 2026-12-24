@@ -15,6 +15,8 @@
 3. **账号和密钥**　空库用 `openssl rand -hex 32` 生成 `SPK_ADMIN_SETUP_TOKEN`，[注册首个管理员](quickstart.md)。若已用 `ADMIN_PASSWORD` 初始化账号，请用现有账号登录。Git、模型、目录等加密密钥要单独备份，保管方式见[管理与集成](administration.md)。
 4. **持久化**　让平台账号能写入 SQLite 所在目录和 `SPK_STORAGE`。依赖缓存、镜像归档若另设路径，也要记录卷映射和访问权限。只保存数据库无法恢复 SPK。
 
+保存 NAS 的 SSH 凭证前，请单独设置 64 个十六进制字符的 [`SPK_DEVICE_MASTER_KEY`](device-connection.md#部署前准备)，与数据库备份分开保管。也可以仅部署[只读 Agent](device-agent.md) 并核对 HTTPS 反向代理。按网络选择下载入口需显式开启[内外网分流](download-routing.md)。上线前请核对[来源策略](source-policy.md)，并按[平台备份与恢复](platform-backup.md)进行恢复演练。
+
 ## Docker Compose 部署
 
 在仓库根目录准备权限为 `0600` 的 `.env`。将下面两项改为实际值。初始化令牌是随机生成的 64 位小写十六进制字符串。

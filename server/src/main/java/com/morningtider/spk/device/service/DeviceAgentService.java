@@ -1,0 +1,75 @@
+package com.morningtider.spk.device.service;
+
+import com.morningtider.spk.device.dto.DeviceAgentPairDto;
+import com.morningtider.spk.device.dto.DeviceAgentStatusDto;
+import com.morningtider.spk.device.dto.DeviceDto;
+import java.util.List;
+
+/**
+ * Agent 只能主动提交自身状态，管理员显式采用后才投入预检。
+ */
+public interface DeviceAgentService {
+    /**
+     * 读取配对、心跳及采集状态。
+     *
+     * @param id 设备标识
+     * @return 已脱敏状态
+     */
+    DeviceAgentStatusDto status(String id);
+
+    /**
+     * 为启用设备生成一次性配对码。
+     *
+     * @param id 设备标识
+     * @return 码和过期时间
+     */
+    DeviceAgentPairDto issue(String id);
+
+    /**
+     * 撤销配对码、令牌及 Agent 快照。
+     *
+     * @param id 设备标识
+     */
+    void revoke(String id);
+
+    /**
+     * 显式采用已验证的新鲜快照，重复使用时不改变采样时间。
+     *
+     * @param id 设备标识
+     * @return 采用后的设备清单
+     */
+    DeviceDto sync(String id);
+
+    /**
+     * 消费一次性配对码。
+     *
+     * @param id 设备标识
+     * @param proof 配对码摘要
+     * @param next 新令牌摘要
+     */
+    void pair(String id, String proof, String next);
+
+    /**
+     * 轮换当前 Agent 令牌。
+     *
+     * @param id 设备标识
+     * @param proof 当前令牌摘要
+     * @param next 新令牌摘要
+     */
+    void rotate(String id, String proof, String next);
+
+    /**
+     * 接收 Agent 心跳及可选的完整清单。
+     *
+     * @param id 设备标识
+     * @param proof 当前令牌摘要
+     * @param capabilities 当前支持的只读能力
+     * @param capturedAt 采集时间
+     * @param inventory 采集协议原文
+     */
+    void report(String id,
+        String proof,
+        List<String> capabilities,
+        Long capturedAt,
+        String inventory);
+}

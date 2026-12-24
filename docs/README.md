@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | 套件发布 | 安装包列表、发布审批、上传安装包 | [发布状态、验收、回退和保留策略](publishing.md) |
 | 套件发布 | 安装包来源策略、版本详情 | [来源与白名单](source-policy.md) · [比较两个 SPK](artifact-diff.md) |
-| 设备管理 | 群晖服务器、命令行 | [设备连接与同步](device-connection.md) · [预检和交互授权](device-preflight.md) |
+| 设备管理 | 群晖服务器、命令行 | [设备连接与同步](device-connection.md) · [只读 Agent](device-agent.md) · [预检和交互授权](device-preflight.md) |
 | 构建与上游 | 生成正式 SPK | [生命周期、健康检查和隔离恢复](lifecycle.md) |
 | 套件发布 | 第三方套件源 | [标准目录、JSON 和 HTML 解析](sources.md) |
 | 构建与上游 | 上游资源、流水线编排、待我审批 | [接入、连线和审批](spk-workflow/usage.md) |
@@ -31,6 +31,7 @@
 ## 按维护工作查找
 
 - [平台备份与恢复演练](platform-backup.md)说明命令行工具、定时任务和离线验证。
+- [内外网下载分流](download-routing.md)说明网段、代理和分段下载验证。
 - [平台部署与升级](operations.md)涵盖 Compose、Linux systemd、已安装的 macOS 实例和旧站迁移。
 - [按目标架构分配 Worker](worker-architecture.md)说明任务领取、镜像准备和 ARM64 节点的配置。
 - [Worker 与构建环境](spk-workflow/worker.md)涵盖执行端注册、镜像、离线依赖和 BuildKit。

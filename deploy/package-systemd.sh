@@ -35,6 +35,7 @@ deployment_files=(
     sspks-build-worker.service
     sspks-build-worker.timer
     sspks_backup.py
+    sspks_agent.py
     sspks-backup.service
     sspks-backup.timer
     nginx-public-source.conf
@@ -53,7 +54,8 @@ done
 COPYFILE_DISABLE=1 tar --no-xattrs -czf "$release_dir/web.tar.gz" -C "$source_dir/web/dist" .
 printf '%s\n' "$revision" > "$release_dir/revision"
 
-release_files=(platform.jar web.tar.gz revision "${worker_files[@]}" "${worker_assets[@]}" "${deployment_files[@]}")
+cp "$source_dir/server/src/main/resources/device/inventory.sh" "$release_dir/"
+release_files=(platform.jar web.tar.gz revision inventory.sh "${worker_files[@]}" "${worker_assets[@]}" "${deployment_files[@]}")
 archive="sspks-systemd-${revision:0:12}.tar.gz"
 (
     cd "$release_dir"

@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
 /**
  * 解码只读采集协议，缺少结束标记、重复套件 ID 或字段错位时整批拒绝。
  */
-final class DsmInventory {
+public final class DsmInventory {
 
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}");
     private static final Pattern PATH = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*");
@@ -63,7 +63,13 @@ final class DsmInventory {
         return result;
     }
 
-    static DeviceSnapshotDto parse(String output) {
+    /**
+     * 校验 SSH 或 Agent 采集的原始清单，解析为统一快照。
+     *
+     * @param output 只读采集脚本标准输出
+     * @return 经完整性校验的设备快照
+     */
+    public static DeviceSnapshotDto parse(String output) {
         try {
             List<String> lines = output.lines().toList();
             if (lines.size() < 4 || !"END".equals(lines.getLast())) throw invalid();

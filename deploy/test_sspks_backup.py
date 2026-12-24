@@ -1,18 +1,20 @@
 """使用完整 schema、WAL 和隔离临时目录验证备份与演练。"""
 import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "deploy/sspks_backup.py"
-JAR = REPO / "server/target/spk-platform-0.1.0-SNAPSHOT.jar"
+JAR = Path(os.environ.get("SSPKS_BACKUP_TEST_JAR", REPO / "server/target/spk-platform-0.1.0-SNAPSHOT.jar"))
 SCHEMA = REPO / "server/src/main/resources/db/schema.sql"
 
 
@@ -56,11 +58,11 @@ class BackupTest(unittest.TestCase):
 
     def command(self, *args, fail=False):
         result = subprocess.run([sys.executable, SCRIPT, *args, "--jar", JAR], capture_output=True,
-                                text=True, env=self.env, timeout=30)
+                                text=True, env=self.env, timeout=60)
         self.assertEqual(result.returncode, 1 if fail else 0, result.stderr)
         self.assertNotIn("drill-synthetic-user", result.stdout + result.stderr)
         self.assertNotIn("f"*64, result.stdout + result.stderr)
-        return json.loads(result.stdout) if not fail else None
+        return json.loads(result.stdout) if not fail else result.stderr
 
     def create(self, *args, fail=False):
         return self.command("create", "--database", self.data, "--artifacts", self.storage,
@@ -87,6 +89,7 @@ class BackupTest(unittest.TestCase):
         self.command("drill", *options, "--admin", "tester", fail=True)
         self.assertFalse(self.output.exists())
         self.env["SSPKS_DRILL_PASSWORD"] = "drill-synthetic-user"
+        self.command("drill", *options, "--admin", "", fail=True)
         self.command("drill", *options, "--admin", "tester")
         self.command("drill", *options, "--admin", "tester", fail=True)
         self.assertEqual((self.output / "artifacts/synthetic.spk").read_bytes(), self.body)
@@ -96,6 +99,77 @@ class BackupTest(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.output / "platform.db")) as restored:
             self.assertEqual(restored.execute("SELECT revision FROM upstream_workflows").fetchone(), ("revision",))
         self.assertEqual(self.db.execute("SELECT scheduled FROM upstream_workflows").fetchone(), (1,))
+
+    @unittest.skipUnless(os.environ.get("SSPKS_BACKUP_TEST_SPRING"), "指定 Spring Test JAR 后运行 MVC 演练")
+    def test_mvc_drill_uses_local_catalog_and_session_without_touching_source(self):
+        runner = self.data.parent / "runner.jar"
+        packed = self.command("pack-mvc", "--classes", JAR.parent / "test-classes",
+                              "--spring-test", os.environ["SSPKS_BACKUP_TEST_SPRING"], "--output", runner)
+        self.db.execute("DELETE FROM spk_artifacts WHERE id='synthetic'")
+        self.spk.unlink()
+        files = {}
+        # 同一套件不同版本。另有受保护包、未发布包和不同架构的已发布包。
+        for key, package, version, arch, state in (
+                ("old", "example", "1.0", "noarch", "PUBLISHED"),
+                ("latest", "example", "1.1", "noarch", "PUBLISHED"),
+                ("draft", "example", "1.2", "noarch", "DRAFT"),
+                ("private", "internal", "1.0", "noarch", "PUBLISHED"),
+                ("other", "server", "1.0", "x86_64", "PUBLISHED")):
+            info = (f'package="{package}"\nversion="{version}"\narch="{arch}"\n'
+                    'os_min_ver="7.2-64570"\n').encode()
+            file = self.storage / (key + ".spk")
+            with tarfile.open(file, "w") as spk:
+                for name, value in (("INFO", info), ("package.tgz", b"\0" * 1024)):
+                    entry = tarfile.TarInfo(name)
+                    entry.size = len(value)
+                    spk.addfile(entry, io.BytesIO(value))
+                if key == "latest":
+                    padding = tarfile.TarInfo("padding")
+                    padding.size = 4 * 1024 * 1024
+                    spk.addfile(padding, io.BytesIO(b"0" * padding.size))
+            files[key] = file.stat().st_size
+            self.db.execute("INSERT INTO spk_artifacts"
+                            "(id,package_id,version,arch,display_name,sha256,size_bytes,state,created_at) "
+                            "VALUES(?,?,?,?, 'Example',?,?,?, '2026-01-01')",
+                            (key, package, version, arch, hashlib.sha256(file.read_bytes()).hexdigest(),
+                             files[key], state))
+        self.db.commit()
+        self.env["SPK_PRIVATE_PACKAGE_IDS"] = "internal"
+        self.env["SPK_PUBLIC_BASE_URL"] = "https://should-never-be-called.invalid"
+        report = self.create()
+        source = self.archive / report["name"]
+        options = ("drill", "--backup", source, "--output", self.output, "--digest", report["manifestSha256"],
+                   "--admin", "tester", "--mvc", runner, "--device", "synology_armv8_example")
+        self.command(*options, fail=True)
+        self.command(*options, "--firmware", "7.2-64570", "--mvc-digest", "0" * 64, fail=True)
+        options += ("--mvc-digest", packed["mvcSha256"])
+        self.assertIn("DSM 兼容目录", self.command(*options, "--firmware", "7.0-40000", fail=True))
+        self.assertFalse(self.output.exists())
+        self.assertFalse(list(self.data.parent.glob(".drill-*")))
+        output = self.command(*options, "--firmware", "7.2-64570")
+        result = json.loads((self.output / "drill-result.json").read_text())
+        self.assertEqual(output, result)
+        self.assertNotIn("tester", json.dumps(result))
+        self.assertTrue(result["mvc"]["adminSessionVerified"])
+        self.assertEqual(result["mvc"]["publicVersions"], 3)
+        self.assertEqual(result["mvc"]["dsmDownloads"], 1)
+        self.assertEqual(result["mvc"]["dsmBytes"], files["latest"])
+        self.assertEqual(result["downloadsVerified"], 4)
+        self.assertEqual((source / "platform.db").read_bytes(), (self.output / "platform.db").read_bytes())
+        self.assertEqual(self.db.execute("SELECT count(*) FROM spk_account_audit").fetchone(), (0,))
+        self.assertFalse(list(self.output.rglob("*.dsm-v1.json")))
+        self.assertFalse(list(self.output.glob(".mvc-*")))
+        # 文件和数据库摘要都有效，但 INFO 与发布记录不一致，基础演练不能替代 MVC 验证。
+        self.db.execute("UPDATE spk_artifacts SET version='9.0' WHERE id='latest'")
+        self.db.commit()
+        bad = self.create()
+        other = self.data.parent / "mismatch"
+        error = self.command("drill", "--backup", self.archive / bad["name"], "--output", other,
+                             "--digest", bad["manifestSha256"], "--admin", "tester", "--mvc", runner,
+                             "--mvc-digest", packed["mvcSha256"], "--device", "synology_armv8_example",
+                             "--firmware", "7.2-64570", fail=True)
+        self.assertIn("网页公开目录与 SPK 元数据", error)
+        self.assertFalse(other.exists())
 
     def test_last_good_copy_survives_failures_then_retention(self):
         previous = self.archive / self.create()["name"]

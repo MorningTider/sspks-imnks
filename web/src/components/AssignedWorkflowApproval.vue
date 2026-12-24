@@ -149,6 +149,8 @@ onMounted(refresh);
                                 v-for="(check, index) in artifact.runtimeChecks"
                                 :key="index"
                             >
+                                人工 ·
+                                {{ check.model || "DS920+（原验收方式）" }} ·
                                 DSM {{ check.firmware }} ·
                                 {{
                                     physicalResults[check.result] ??

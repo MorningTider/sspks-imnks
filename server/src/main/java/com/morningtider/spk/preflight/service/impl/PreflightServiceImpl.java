@@ -13,6 +13,7 @@ import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.device.exception.DeviceErrorCode;
 import com.morningtider.spk.device.exception.DeviceException;
+import com.morningtider.spk.device.service.DeviceAgentService;
 import com.morningtider.spk.device.service.DeviceService;
 import com.morningtider.spk.preflight.dto.PreflightDto;
 import com.morningtider.spk.preflight.dto.PreflightDto.Check;
@@ -37,6 +38,9 @@ public class PreflightServiceImpl implements PreflightService {
 
     @Resource
     private DeviceService devices;
+
+    @Resource
+    private DeviceAgentService agents;
 
     @Resource
     private PackageStore store;
@@ -69,7 +73,9 @@ public class PreflightServiceImpl implements PreflightService {
     }
 
     @Override
-    public PreflightDto check(String deviceId, String artifactId) {
+    public PreflightDto check(String deviceId,
+        String artifactId,
+        Channel channel) {
         DeviceDto before = devices.get(deviceId);
         if (!before.enabled()) throw new DeviceException(DeviceErrorCode.DISABLED);
         SpkArtifactDto artifact = store.find(artifactId, false);
@@ -92,12 +98,21 @@ public class PreflightServiceImpl implements PreflightService {
                       original.getHealthPort(),
                       original.getHealthPath(),
                       original.getRulesJson());
-        DeviceDto device = devices.sync(deviceId);
+        boolean viaAgent = channel == Channel.AGENT;
+        DeviceDto device = viaAgent
+            ? agents.sync(deviceId)
+            : devices.sync(deviceId);
         boolean known =
             original != null &&
             (!"BUILD".equals(original.getKind()) || revision != null);
         List<Check> requirements = new ArrayList<>();
         if ("ONLINE".equals(device.status()) && device.snapshot() != null) {
+            requirements.add(new Check("采集通道",
+                    channel.name(),
+                    viaAgent
+                        ? "Agent 最近一次上报，未连接 SSH"
+                        : "SSH 即时采集",
+                    Verdict.PASS));
             if (revision != null) {
                 for (String input : mapper.buildInputs(revision)) {
                     requirements.add(new Check("构建依赖",
@@ -113,7 +128,9 @@ public class PreflightServiceImpl implements PreflightService {
             info,
             device,
             policy).evaluate(revision, known, requirements, paths ->
-            devices.checkPaths(deviceId, artifact.getPackageId(), paths));
+            viaAgent
+                ? Map.of()
+                : devices.checkPaths(deviceId, artifact.getPackageId(), paths));
         String content;
         try {
             content = json.writeValueAsString(report);

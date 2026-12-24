@@ -13,6 +13,7 @@ import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.impl.PackageStoreImpl;
 import com.morningtider.spk.repository.component.DsmArtifactIndex;
+import com.morningtider.spk.repository.component.DsmDownloadRouting;
 import com.morningtider.spk.repository.controller.DsmRepositoryController;
 import com.morningtider.spk.repository.mapper.SpkCatalogCreditMapper;
 import com.morningtider.spk.repository.mapper.SpkDsmCategoryMapper;
@@ -209,6 +210,11 @@ class DsmRepositoryTest {
             mock(SpkDsmCategoryMapper.class));
         ReflectionTestUtils.setField(service, "artifactIndex", index);
         DsmRepositoryController controller = new DsmRepositoryController();
+        DsmDownloadRouting routing = new DsmDownloadRouting();
+        ReflectionTestUtils.setField(routing,
+            "publicBase",
+            "https://spk.example/");
+        ReflectionTestUtils.setField(controller, "routing", routing);
         ReflectionTestUtils.setField(controller, "repositoryService", service);
         ReflectionTestUtils.setField(controller,
             "baseUrl",

@@ -39,6 +39,7 @@
     <!-- 历史下载、已结束的构建与导入记录仅用于追溯，保留原关联。 -->
     <sql id="referenced">
         EXISTS (SELECT 1 FROM spk_dsm_acceptance_sources s WHERE s.artifact_id = a.id AND s.expires_at &gt; #{now})
+        OR EXISTS (SELECT 1 FROM spk_device_acceptance_sources s WHERE s.artifact_id = a.id AND s.expires_at &gt; #{now})
         OR EXISTS (SELECT 1 FROM spk_external_source_release_rules s WHERE s.artifact_id = a.id)
         OR EXISTS (SELECT 1 FROM spk_artifacts other WHERE other.sha256 = a.sha256 AND other.id != a.id)
         OR EXISTS (SELECT 1 FROM spk_build_tasks t WHERE t.artifact_id = a.id

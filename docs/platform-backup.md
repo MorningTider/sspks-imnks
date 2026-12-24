@@ -40,7 +40,7 @@ sudo systemctl enable --now sspks-backup.timer
 
 可在受限的 /etc/sspks-backup.env 中覆盖 SSPKS_BACKUP_DATABASE、SSPKS_BACKUP_ARTIFACTS、SSPKS_BACKUP_ROOT、SSPKS_BACKUP_KEEP。需要归档和通知时可设 SSPKS_BACKUP_OPTIONS="--dependencies /实际归档目录 --notify-program /实际通知程序"。变更备份根目录时须为服务配置对应的 ReadWritePaths。通过 systemctl edit sspks-backup.timer 修改执行时刻。其他系统的调度器可定时执行同一条 create 命令。
 
-## 预览和演练
+## 预览和基础演练
 
 指定一个位于备份根目录之外、尚不存在的演练目标。下例使用 Bash，BACKUP、JAR 和 DIGEST 分别指向要验证的备份子目录、单独保管的原版 JAR 和先前另存的清单摘要。先从受保护环境载入该备份对应的主密钥。
 
@@ -59,4 +59,54 @@ python3 /opt/sspks-platform/sspks_backup.py preview \
 
 预览核对版本、清单、文件、外键、修订格式、目标容量及凭证解密，不创建演练目标。演练用备份中的管理员账号和密码哈希调用平台认证管理器，在新目录再次验证副本。针对每条已发布记录，调用平台完整下载响应，读取响应流并核对 ETag、字节数和摘要。成功后落盘 drill-result.json，记录通过的发布文件数量和核验时间。失败时不会覆盖现有实例。
 
-工具不启动应用上下文、后台调度、Webhook、Worker、NAS 连接或网络监听，也不模拟浏览器登录及 DSM 实机请求。演练副本仍保留原有调度配置，禁止直接作为在线服务启动。生产切换需另行安排维护窗口，先暂停调度、Webhook、Worker 和设备写入，核对恢复目标与旧库回退位置，并在隔离网络中检查目录和浏览器登录后再开放服务。
+基础演练适合没有公开制品的空库或仅需核对文件的场景。要确认恢复后能否登录和从目录下载，请执行下方接口演练。它会先完成全部基础检查。
+
+## 接口演练
+
+### 随发行版本准备工具
+
+构建机在打包同一版服务后执行以下命令。使用该次构建的 `target/test-classes`、原版 JAR 和 Maven 本地仓库中对应版本的 Spring Test JAR。若发行构建跳过测试编译，先在同一源码版本运行 `mvn -o -f server/pom.xml test-compile`。将 `SPRING_TEST_JAR` 设为该依赖的实际路径，`MVC_JAR` 指向尚不存在的工具文件。
+
+```bash
+python3 deploy/sspks_backup.py pack-mvc \
+    --jar "$JAR" --classes server/target/test-classes \
+    --spring-test "$SPRING_TEST_JAR" --output "$MVC_JAR"
+```
+
+保管好生成的演练工具和输出的 `mvcSha256`。它是可执行文件，和平台 JAR 一并放在备份目录以外，摘要另存于可信位置。工具使用编译好的测试入口和 Spring Test，服务端的生产 JAR 无需引入测试依赖。构建命令会核对 Spring 版本，演练命令会核对工具与平台 JAR 的摘要。
+
+### 核验登录、目录和下载
+
+将 `MVC_DIGEST` 设为构建时记录的 `mvcSha256`。将 `DSM_UNIQUE` 和 `DSM_FIRMWARE` 设为目标机型的完整 unique 标识和 DSM 版本，格式分别为 `synology_芯片代号_机型` 和 `主版本.次版本-构建号`。演练仅用这两个值构造目录请求，无需提供 NAS 地址或登录信息。每个机型使用一个新输出目录。目标文件系统需支持硬链接，并预留一份临时数据库、工具和 DSM 索引所需空间。
+
+```bash
+(
+    read -r -s -p '演练账号密码 ' SSPKS_DRILL_PASSWORD
+    export SSPKS_DRILL_PASSWORD
+    python3 /opt/sspks-platform/sspks_backup.py drill \
+        --backup "$BACKUP" --jar "$JAR" --digest "$DIGEST" \
+        --admin "$ADMIN_USER" --output /srv/drills/sspks-mvc \
+        --mvc "$MVC_JAR" --mvc-digest "$MVC_DIGEST" \
+        --device "$DSM_UNIQUE" --firmware "$DSM_FIRMWARE"
+)
+```
+
+演练通过 MockMvc 在进程内执行原版 JAR 的安全过滤器、控制器和数据库服务。它使用临时数据库记录登录审计，用演练副本中的 SPK 重建临时索引，退出时移除临时目录。以下任一检查失败，命令会提示失败阶段并以非零状态退出，不会交付演练目录。
+
+1. 先确认匿名请求 `/api/admin/me` 返回 401。读取 `/api/public/csrf` 的令牌和 Cookie，提交 `/api/login`，用新会话访问管理员接口，核对身份。
+2. 匿名访问 `/api/public/packages`，核对公开版本、包内 INFO、数据库元数据和 SHA-256。沿用备份中的私有套件设置和自动化策略。
+3. 匿名提交 `POST /repository`，要求指定机型和固件的目录至少有一个本地包。核对每个条目的标识、版本、大小和链接，重复条目、陌生链接或空目录都会中止演练。
+4. 依照目录中的链接路径，从本地下载接口按 4 MiB 分段读取每个套件，核对 206、Content-Range、ETag、累计字节数、目录 MD5 和制品 SHA-256。
+
+成功后，标准输出和目标目录中的 `drill-result.json` 保留一致的结果。`downloadsVerified` 包含所有已发布文件，可能包含私有套件和旧版。`mvc` 字段仅在接口演练通过后出现，记录目标机型、固件、工具摘要、管理员会话验证结果、网页公开版本数、DSM 实际下载数与累计字节数。两处数量可以不同。
+
+要在构建机复测此流程，可在仓库根目录运行以下命令。传入 `SSPKS_BACKUP_TEST_SPRING` 才会执行包含接口演练的用例。
+
+```bash
+SSPKS_BACKUP_TEST_JAR="$JAR" SSPKS_BACKUP_TEST_SPRING="$SPRING_TEST_JAR" \
+    python3 -B -m unittest deploy.test_sspks_backup -v
+```
+
+## 验证边界
+
+接口演练使用隔离的本地目录地址，关闭第三方实时聚合，不启动主应用、后台调度、Webhook、Worker、NAS 连接或网络监听。它不验证浏览器、反向代理、实际内外网分流、DSM 实机安装或生产切换。演练副本仍保留原有调度配置，禁止直接作为在线服务启动。生产切换需另行安排维护窗口，先暂停调度、Webhook、Worker 和设备写入，核对恢复目标与旧库回退位置，并在隔离网络中检查目录和浏览器登录后再开放服务。

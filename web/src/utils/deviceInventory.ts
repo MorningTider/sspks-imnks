@@ -1,4 +1,5 @@
 import type {
+    DeviceAgent,
     DevicePackage,
     DeviceCandidate,
     PreflightReport,
@@ -41,5 +42,22 @@ export function snapshotStale(
         !last ||
         now - last > 5 * 60 * 1000 ||
         last > now + 60_000
+    );
+}
+
+/** Agent 应用已有心跳，不能覆盖更新的设备快照。服务端提交时会再次检查。 */
+export function canUseAgent(
+    agent: DeviceAgent | undefined,
+    lastSyncAt: number | null,
+    now: number,
+) {
+    const sampled = agent?.snapshotAt;
+    return !!(
+        agent?.paired &&
+        agent.online &&
+        sampled &&
+        sampled >= (lastSyncAt ?? 0) &&
+        sampled <= now + 60_000 &&
+        now - sampled < 180_000
     );
 }

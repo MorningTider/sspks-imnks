@@ -31,6 +31,7 @@ export interface Device extends DeviceSettings {
     connectedHost: string | null;
     elapsedMs: number | null;
     snapshot: {
+        source?: InventoryChannel | null;
         model: string;
         architecture: string;
         dsmVersion: string;
@@ -107,10 +108,42 @@ export const syncDevice = (id: string) =>
     send<Device>(endpoint(id) + "/sync", "POST");
 export const deviceCandidates = (id: string) =>
     send<DeviceCandidate[]>(endpoint(id) + "/candidates");
-export const checkUpgrade = (id: string, artifactId: string) =>
+export type InventoryChannel = "SSH" | "AGENT";
+export const checkUpgrade = (
+    id: string,
+    artifactId: string,
+    channel: InventoryChannel = "SSH",
+) =>
     send<PreflightReport>(
-        endpoint(id) + "/preflight/" + encodeURIComponent(artifactId),
+        endpoint(id) +
+            "/preflight/" +
+            encodeURIComponent(artifactId) +
+            "?channel=" +
+            channel,
         "POST",
     );
 export const recentChecks = (id: string) =>
     send<PreflightReport[]>(endpoint(id) + "/preflight");
+
+export interface DeviceAgent {
+    paired: boolean;
+    online: boolean;
+    capabilities: string[];
+    lastSeenAt: number | null;
+    snapshotAt: number | null;
+    expiresAt: number | null;
+    pairedAt: number | null;
+    rotatedAt: number | null;
+}
+export interface PairCode {
+    code: string;
+    expiresAt: number;
+}
+export const agentStatus = (id: string) =>
+    send<DeviceAgent>(endpoint(id) + "/agent");
+export const pairAgent = (id: string) =>
+    send<PairCode>(endpoint(id) + "/agent/pair", "POST");
+export const detachAgent = (id: string) =>
+    request<void>(endpoint(id) + "/agent", { method: "DELETE" });
+export const syncAgent = (id: string) =>
+    send<Device>(endpoint(id) + "/agent/sync", "POST");

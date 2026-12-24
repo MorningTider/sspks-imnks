@@ -90,8 +90,15 @@
           AND julianday(a.created_at) &lt; julianday(#{before})
           AND <include refid="unreferencedArtifact"/>
     </sql>
+    <sql id="noActiveAcceptance">
+        NOT EXISTS (SELECT 1 FROM spk_dsm_acceptance_sources s
+                    WHERE s.artifact_id = a.id AND s.expires_at &gt; strftime('%s','now') * 1000)
+        AND NOT EXISTS (SELECT 1 FROM spk_device_acceptance_sources s
+                    WHERE s.artifact_id = a.id AND s.expires_at &gt; strftime('%s','now') * 1000)
+    </sql>
     <sql id="unreferencedArtifact">
-          NOT EXISTS (SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
+          <include refid="noActiveAcceptance"/>
+          AND NOT EXISTS (SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
               AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED'))
           AND NOT EXISTS (SELECT 1 FROM spk_build_tasks t WHERE t.artifact_id = a.id)
           AND NOT EXISTS (SELECT 1 FROM upstream_imports u WHERE u.artifact_id = a.id)
@@ -134,6 +141,7 @@
     <update id="claimDeletion">
         UPDATE spk_artifacts AS a SET state = 'DELETING'
         WHERE a.id = #{id} AND a.state IN ('DRAFT', 'APPROVED', 'ARCHIVED', 'UNLISTED')
+          AND <include refid="noActiveAcceptance"/>
           AND (a.state = 'UNLISTED' OR NOT EXISTS (
               SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
               AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED')

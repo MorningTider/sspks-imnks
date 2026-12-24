@@ -1,6 +1,7 @@
 package com.morningtider.spk.repository.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -14,6 +15,18 @@ public class DsmAcceptanceSourceDo {
 
     @TableId(type = IdType.INPUT)
     private String packageId;
+
+    @TableField(exist = false)
+    private String deviceId;
+
+    @TableField(exist = false)
+    private String model;
+
+    @TableField(exist = false)
+    private String architecture;
+
+    @TableField(exist = false)
+    private String dsmVersion;
 
     private String tokenHash;
     private String artifactId;

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {matchInventory,snapshotStale} from "../src/utils/deviceInventory.ts";
+import {matchInventory,snapshotStale,canUseAgent} from "../src/utils/deviceInventory.ts";
 
 test("同名套件按 ID 区分，仅显示相同 SHA-256 的最新预检",()=>{
     const current={name:"示例服务",packageId:"old"};
@@ -18,4 +18,16 @@ test("离线、过期和明显超前的采集时间不作为实时状态",()=>{
     assert.equal(snapshotStale(500000,"OFFLINE",500100),true);
     assert.equal(snapshotStale(500000,"ONLINE",900000),true);
     assert.equal(snapshotStale(500000,"ONLINE",400000),true);
+});
+
+test("Agent 快照只能在配对、在线、未过期且不早于 SSH 时选用", () => {
+    const agent={paired:true, online:true, snapshotAt:800000};
+    assert.equal(canUseAgent(agent,null,900000),true);
+    assert.equal(canUseAgent(agent,800000,900000),true);
+    assert.equal(canUseAgent(agent,820000,900000),false);
+    assert.equal(canUseAgent(agent,null,980000),false);
+    assert.equal(canUseAgent({...agent,online:false},null,900000),false);
+    assert.equal(canUseAgent({...agent,paired:false},null,900000),false);
+    assert.equal(canUseAgent({...agent,snapshotAt:null},null,900000),false);
+    assert.equal(canUseAgent(undefined,null,900000),false);
 });

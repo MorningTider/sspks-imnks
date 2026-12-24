@@ -34,6 +34,21 @@ public class DsmArtifactIndex {
      * @throws IOException 安装包已改变、无法读取或无法写入索引时抛出
      */
     public Entry read(Path file, String sha256) throws IOException {
+        return read(file, sha256, true);
+    }
+
+    /**
+     * 只读预览可复用已验证的缓存，缺失时从原始文件重建但不落盘。
+     *
+     * @param file 本地制品
+     * @param sha256 已保存的 SHA-256
+     * @param persist 是否允许写入索引
+     * @return 对应制品的目录索引
+     * @throws IOException 文件不可用或内容发生变化
+     */
+    public Entry read(Path file,
+        String sha256,
+        boolean persist) throws IOException {
         BasicFileAttributes attributes = Files.readAttributes(file,
             BasicFileAttributes.class);
         String modifiedAt = attributes.lastModifiedTime().toString();
@@ -74,6 +89,7 @@ public class DsmArtifactIndex {
             HexFormat.of().formatHex(md5.digest()),
             info,
             SpkInspector.readIcon(file) != null);
+        if (!persist) return entry;
         Path temporary = Files.createTempFile(index.getParent(),
             "dsm-index-",
             ".tmp");

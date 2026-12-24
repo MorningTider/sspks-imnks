@@ -8,6 +8,7 @@ const emit = defineEmits<{ saved: [device: Device] }>();
 const saving = ref(false);
 const error = ref("");
 const mode = ref<"keep" | "change" | "clear">("change");
+const configureSsh = ref(true);
 const secret = ref("");
 function settings(d?: Device): DeviceSettings {
     return {
@@ -30,6 +31,10 @@ watch(open, (visible) => {
     error.value = "";
     if (!visible) return;
     form.value = settings(props.device);
+    configureSsh.value =
+        !props.device ||
+        props.device.credentialConfigured ||
+        !!props.device.username;
     mode.value = props.device?.credentialConfigured ? "keep" : "change";
 });
 function resetCredential() {
@@ -43,8 +48,10 @@ async function submit() {
     try {
         const saved = await saveDevice(
             props.device?.id ?? "",
-            form.value,
-            mode.value === "keep"
+            configureSsh.value
+                ? form.value
+                : { ...form.value, username: "", syncMinutes: 0 },
+            !configureSsh.value || mode.value === "keep"
                 ? undefined
                 : mode.value === "clear"
                   ? ""
@@ -67,7 +74,8 @@ async function submit() {
     >
         <form class="device-fields" @submit.prevent="submit">
             <p class="span">
-                仅通过 SSH 读取系统信息。首次保存后，请核对主机指纹再同步。
+                保存后可核对 SSH 指纹或配对 NAS
+                Agent。两种方式均只采集设备清单。
             </p>
             <label
                 >设备名称<input
@@ -92,81 +100,93 @@ async function submit() {
                     v-model.trim="form.fallbackHost"
                     placeholder="同一台设备的另一地址"
             /></label>
-            <label
-                >SSH 端口<input
-                    required
-                    v-model.number="form.port"
-                    type="number"
-                    min="1"
-                    max="65535"
-            /></label>
             <label>设备组（可选）<input v-model.trim="form.groupName" /></label>
-            <label
-                >SSH 账号<input
-                    required
-                    v-model.trim="form.username"
-                    autocomplete="off"
+            <label class="enabled span" v-if="!device?.credentialConfigured">
+                <input
+                    type="checkbox"
+                    v-model="configureSsh"
                     @change="resetCredential"
-            /></label>
-            <label
-                >认证方式<select
-                    v-model="form.authType"
-                    @change="resetCredential"
-                >
-                    <option value="PASSWORD">密码</option>
-                    <option value="PRIVATE_KEY">SSH 私钥</option>
-                </select></label
-            >
-            <label v-if="device?.credentialConfigured" class="span"
-                >已保存凭证
-                <select v-model="mode" @change="secret = ''">
-                    <option
-                        value="keep"
-                        :disabled="
-                            device.authType !== form.authType ||
-                            device.username !== form.username
-                        "
-                    >
-                        保留原凭证
-                    </option>
-                    <option value="change">替换凭证</option>
-                    <option value="clear">清除凭证、主机信任与快照</option>
-                </select>
+                />配置 SSH 连接
             </label>
-            <template v-if="mode === 'change'">
-                <label v-if="form.authType === 'PASSWORD'" class="span"
-                    >SSH 密码<input
+            <p class="span" v-if="!configureSsh">
+                只使用 Agent 上报，无需 SSH 登录信息。同步前请在设备详情中配对。
+            </p>
+            <template v-else>
+                <label
+                    >SSH 端口<input
                         required
-                        v-model="secret"
-                        type="password"
-                        autocomplete="new-password"
+                        v-model.number="form.port"
+                        type="number"
+                        min="1"
+                        max="65535"
                 /></label>
-                <label v-else class="span"
-                    >SSH 私钥（无口令）<textarea
+                <label
+                    >SSH 账号<input
                         required
-                        rows="4"
-                        v-model="secret"
+                        v-model.trim="form.username"
                         autocomplete="off"
-                        spellcheck="false"
-                    ></textarea>
+                        @change="resetCredential"
+                /></label>
+                <label
+                    >认证方式<select
+                        v-model="form.authType"
+                        @change="resetCredential"
+                    >
+                        <option value="PASSWORD">密码</option>
+                        <option value="PRIVATE_KEY">SSH 私钥</option>
+                    </select></label
+                >
+                <label v-if="device?.credentialConfigured" class="span"
+                    >已保存凭证
+                    <select v-model="mode" @change="secret = ''">
+                        <option
+                            value="keep"
+                            :disabled="
+                                device.authType !== form.authType ||
+                                device.username !== form.username
+                            "
+                        >
+                            保留原凭证
+                        </option>
+                        <option value="change">替换凭证</option>
+                        <option value="clear">清除凭证、主机信任与快照</option>
+                    </select>
                 </label>
+                <template v-if="mode === 'change'">
+                    <label v-if="form.authType === 'PASSWORD'" class="span"
+                        >SSH 密码<input
+                            required
+                            v-model="secret"
+                            type="password"
+                            autocomplete="new-password"
+                    /></label>
+                    <label v-else class="span"
+                        >SSH 私钥（无口令）<textarea
+                            required
+                            rows="4"
+                            v-model="secret"
+                            autocomplete="off"
+                            spellcheck="false"
+                        ></textarea>
+                    </label>
+                </template>
+                <label
+                    >连接超时（秒）<input
+                        required
+                        type="number"
+                        v-model.number="form.timeoutSeconds"
+                        min="1"
+                        max="120"
+                /></label>
+                <label
+                    >同步间隔（分钟，0 表示手动）<input
+                        required
+                        type="number"
+                        v-model.number="form.syncMinutes"
+                        min="0"
+                        max="10080"
+                /></label>
             </template>
-            <label
-                >连接超时（秒）<input
-                    required
-                    type="number"
-                    v-model.number="form.timeoutSeconds"
-                    min="1"
-                    max="120"
-            /></label>
-            <label
-                >同步间隔（分钟，0 表示手动）<input
-                    required
-                    type="number"
-                    v-model.number="form.syncMinutes"
-                    min="0"
-                    max="10080"
-            /></label>
             <label class="enabled"
                 ><input type="checkbox" v-model="form.enabled" />启用设备</label
             >

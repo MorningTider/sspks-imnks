@@ -293,7 +293,7 @@ defineExpose({ configure, showPreview });
                                 <th>套件</th>
                                 <th>版本</th>
                                 <th>开发者</th>
-                                <th>采用来源</th>
+                                <th>原站直连</th>
                             </tr>
                         </thead>
                         <tbody>

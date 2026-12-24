@@ -304,7 +304,13 @@ interface AssignedApprovalArtifact {
         state: string;
         checkedAt?: number | null;
     }[];
-    runtimeChecks: { firmware: string; result: string; checkedAt: string }[];
+    runtimeChecks: {
+        firmware: string;
+        result: string;
+        checkedAt: string;
+        model?: string | null;
+        architecture?: string | null;
+    }[];
 }
 
 function approvalPath(project: string, run: string, node: string) {

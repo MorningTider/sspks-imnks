@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import DeviceAgentPanel from "../components/DeviceAgentPanel.vue";
+import DevicePreflightReport from "../components/DevicePreflightReport.vue";
 import DeviceEditor from "../components/DeviceEditor.vue";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import { confirmAdmin } from "../utils/adminConfirmation";
@@ -9,6 +11,8 @@ import {
     deleteDevice,
     probeDevice,
     trustDevice,
+    syncAgent,
+    type InventoryChannel,
     syncDevice,
     deviceCandidates,
     checkUpgrade,
@@ -28,6 +32,25 @@ const selectedId = ref("");
 const selected = computed(() =>
     devices.value.find((d) => d.id === selectedId.value),
 );
+const agentReady = ref(false);
+const sshReady = computed(
+    () =>
+        !!(selected.value?.credentialConfigured && selected.value.fingerprint),
+);
+const channel = ref<InventoryChannel>("SSH");
+const canCheck = computed(() =>
+    channel.value === "AGENT" ? agentReady.value : sshReady.value,
+);
+function availability(id: string, ready: boolean) {
+    if (id === selectedId.value) agentReady.value = ready;
+}
+function useAgent(device: Device) {
+    return perform("采用 Agent 快照", async () => {
+        replaceDevice(await syncAgent(device.id));
+        await loadDetails(device.id);
+        channel.value = "AGENT";
+    });
+}
 const candidates = ref<DeviceCandidate[]>([]);
 const checks = ref<PreflightReport[]>([]);
 const detail = ref<PreflightReport>();
@@ -106,6 +129,11 @@ function replaceDevice(device: Device) {
 }
 async function loadDetails(id: string) {
     if (id !== selectedId.value) {
+        agentReady.value = false;
+        channel.value = devices.value.find((d) => d.id === id)
+            ?.credentialConfigured
+            ? "SSH"
+            : "AGENT";
         keyword.value = "";
         filter.value = "all";
     }
@@ -132,6 +160,7 @@ function edit(device?: Device) {
     editor.value = true;
 }
 function saved(device: Device) {
+    channel.value = device.credentialConfigured ? "SSH" : "AGENT";
     replaceDevice(device);
     return select(device.id);
 }
@@ -173,12 +202,14 @@ async function trust(device: Device, identity: HostIdentity) {
     )
         return;
     await perform("确认主机身份", async () => {
+        channel.value = "SSH";
         replaceDevice(await trustDevice(device.id, identity.fingerprint));
         await loadDetails(device.id);
     });
 }
 function sync(device: Device) {
     return perform("正在同步 NAS", async () => {
+        channel.value = "SSH";
         replaceDevice(await syncDevice(device.id));
         await loadDetails(device.id);
     });
@@ -188,11 +219,21 @@ function view(report: PreflightReport) {
     viewing.value = true;
 }
 function preflight(device: Device, candidate: DeviceCandidate) {
-    return perform("正在重新同步并检查 " + candidate.name, async () => {
-        const report = await checkUpgrade(device.id, candidate.artifactId);
-        view(report);
-        await refreshList();
-    });
+    const source = channel.value;
+    return perform(
+        (source === "SSH"
+            ? "正在同步 SSH 并检查 "
+            : "正在使用 Agent 快照检查 ") + candidate.name,
+        async () => {
+            const report = await checkUpgrade(
+                device.id,
+                candidate.artifactId,
+                source,
+            );
+            view(report);
+            await refreshList();
+        },
+    );
 }
 let timer: number;
 onMounted(() => {
@@ -218,7 +259,7 @@ onUnmounted(() => window.clearInterval(timer));
         <p v-if="error" role="alert" class="error">{{ error }}</p>
         <p v-if="busy" role="status">{{ busy }}…</p>
         <p v-else-if="!devices.length && !error">
-            尚未添加群晖。请先配置设备地址与 SSH 登录方式。
+            尚未添加群晖。可通过 SSH 或 NAS Agent 同步设备清单。
         </p>
         <div class="servers" v-if="devices.length">
             <button
@@ -240,12 +281,21 @@ onUnmounted(() => window.clearInterval(timer));
         <template v-if="selected">
             <div class="section-head">
                 <h3>
-                    {{ selected.username }}@{{ selected.host }} ·
-                    {{ selected.port }}
+                    {{
+                        selected.username
+                            ? selected.username +
+                              "@" +
+                              selected.host +
+                              " · " +
+                              selected.port
+                            : selected.host
+                    }}
                 </h3>
                 <div class="row-actions">
                     <button
-                        :disabled="!!busy || !selected.enabled"
+                        :disabled="
+                            !!busy || !selected.enabled || !selected.username
+                        "
                         class="secondary"
                         @click="testIdentity(selected)"
                     >
@@ -292,7 +342,7 @@ onUnmounted(() => window.clearInterval(timer));
             </div>
             <p v-if="!selected.enabled">连接已停用。下方仅显示历史记录。</p>
             <p v-else-if="!selected.credentialConfigured">
-                尚未设置凭证，请编辑设备后再同步。
+                尚未配置 SSH 凭证。可在下方配对 Agent，或编辑设备添加 SSH 连接。
             </p>
             <p v-else-if="!selected.fingerprint">
                 首次同步前，点击「检测主机」核对并信任 SSH 指纹。
@@ -328,6 +378,14 @@ onUnmounted(() => window.clearInterval(timer));
                     核对并信任
                 </button>
             </div>
+            <DeviceAgentPanel
+                :key="selected.id"
+                :device="selected"
+                :blocked="!!busy"
+                @available="availability"
+                @sync="useAgent"
+                @detached="reload"
+            />
             <p role="alert" v-if="selected.error" class="error">
                 {{ time(selected.lastAttemptAt) }} · {{ selected.error }}
             </p>
@@ -354,13 +412,41 @@ onUnmounted(() => window.clearInterval(timer));
                     </div>
                 </dl>
                 <p class="hint">
-                    {{ selected.connectedHost || "连接地址未知" }} ·
-                    {{ selected.elapsedMs ?? "—" }} ms ·
+                    <template v-if="selected.snapshot.source === 'AGENT'"
+                        >Agent 上报 ·
+                    </template>
+                    <template v-else
+                        >SSH {{ selected.connectedHost || "连接地址未知" }} ·
+                        {{ selected.elapsedMs ?? "—" }} ms ·
+                    </template>
                     {{ selected.snapshot.ports?.length ?? "未知" }} 个监听端口
                 </p>
                 <p v-if="stale" class="notice">
                     上次快照已过期或连接不可用。请同步后再判断当前状态。
                 </p>
+                <div class="preflight-channel">
+                    <label
+                        >预检通道
+                        <select
+                            v-model="channel"
+                            :disabled="!!busy || !selected.enabled"
+                        >
+                            <option value="SSH" :disabled="!sshReady">
+                                SSH 即时采集
+                            </option>
+                            <option value="AGENT" :disabled="!agentReady">
+                                Agent 最近快照
+                            </option>
+                        </select>
+                    </label>
+                    <span class="hint" v-if="!canCheck"
+                        >当前通道不可用，请核对连接或选择其他通道。</span
+                    >
+                    <span class="hint" v-else-if="channel === 'AGENT'"
+                        >Agent
+                        不读取数据目录。涉及路径或迁移标记的检查会保留为待核实。</span
+                    >
+                </div>
                 <div class="section-head">
                     <h3>
                         套件清单 · 已安装
@@ -435,8 +521,7 @@ onUnmounted(() => window.clearInterval(timer));
                                         :disabled="
                                             !!busy ||
                                             !selected.enabled ||
-                                            !selected.credentialConfigured ||
-                                            !selected.fingerprint
+                                            !canCheck
                                         "
                                         @click="
                                             preflight(selected, row.candidate)
@@ -474,59 +559,20 @@ onUnmounted(() => window.clearInterval(timer));
     </section>
     <DeviceEditor v-model="editor" :device="editing" @saved="saved" />
     <AdminFormDialog v-model="viewing" title="安装与升级预检" wide>
-        <div class="report" v-if="detail">
-            <h3 :data-result="detail.verdict">
-                {{ verdictText[detail.verdict] }} · {{ detail.packageId }}
-                {{ detail.version }}
-            </h3>
-            <p>
-                {{ selected?.name }} · 快照 {{ time(detail.sampledAt) }} · 检查
-                {{ time(detail.checkedAt) }}
-            </p>
-            <p class="hint">
-                组包修订 {{ detail.revisionId || "未关联" }} · SHA-256
-                {{ detail.sha256 }}
-            </p>
-            <div class="scroll">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>检查项</th>
-                            <th>预期</th>
-                            <th>实际</th>
-                            <th>结果</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr
-                            v-for="(check, index) in detail.checks"
-                            :key="index"
-                        >
-                            <th scope="row">{{ check.item }}</th>
-                            <td>{{ check.expected }}</td>
-                            <td>{{ check.actual }}</td>
-                            <td :data-result="check.verdict">
-                                {{ verdictText[check.verdict] }}
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-            <p class="hint">
-                报告仅适用于这次采集和指定文件。未知项需要人工核实。
-            </p>
-        </div>
+        <DevicePreflightReport
+            v-if="detail"
+            :detail="detail"
+            :name="selected?.name"
+        />
     </AdminFormDialog>
 </template>
 <style scoped>
-.devices,
-.report {
+.devices {
     overflow-wrap: anywhere;
     min-width: 0;
 }
 .devices h3,
-.devices p,
-.report p {
+.devices p {
     margin: 8px 0;
     line-height: 1.6;
 }
@@ -596,9 +642,6 @@ small {
     min-width: 740px;
     overflow-wrap: anywhere;
 }
-.report table {
-    min-width: 560px;
-}
 .scroll th,
 .scroll td {
     text-align: left;
@@ -606,6 +649,20 @@ small {
 }
 .scroll button {
     white-space: nowrap;
+}
+.preflight-channel,
+.preflight-channel label {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+}
+.preflight-channel {
+    margin: 12px 0 16px;
+}
+.preflight-channel label select {
+    width: auto;
+    min-width: 175px;
 }
 .filters {
     display: flex;

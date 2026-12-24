@@ -44,7 +44,23 @@ public enum DeviceErrorCode implements ServiceCode {
     SNAPSHOT("0100015",
         HttpStatus.BAD_GATEWAY,
         "设备返回的数据不完整或格式无效，请确认目标为 DSM"),
-    NO_CREDENTIAL("0100016", HttpStatus.CONFLICT, "请先保存设备凭证");
+    NO_CREDENTIAL("0100016", HttpStatus.CONFLICT, "请先保存设备凭证"),
+    AGENT_BOUND("0100017",
+        HttpStatus.CONFLICT,
+        "设备已完成 Agent 配对，更换前请先解绑"),
+    AGENT_AUTH("0100018", HttpStatus.UNAUTHORIZED, "Agent 凭证无效或已失效"),
+    AGENT_REPORT("0100019",
+        HttpStatus.BAD_REQUEST,
+        "Agent 上报的能力、时间或清单不符合要求"),
+    AGENT_STALE("0100020",
+        HttpStatus.CONFLICT,
+        "没有更新且有效的 Agent 快照，请等待下一次上报"),
+    AGENT_IDENTITY("0100021",
+        HttpStatus.CONFLICT,
+        "Agent 上报的机型与已登记设备不一致"),
+    NO_SNAPSHOT("0100022",
+        HttpStatus.CONFLICT,
+        "请先同步设备机型、架构和 DSM 版本");
 
     private final String code;
     private final HttpStatus status;

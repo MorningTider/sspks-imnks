@@ -21,7 +21,25 @@ public interface PreflightService {
      * @param artifactId 制品标识
      * @return 含逐项原因的报告
      */
-    PreflightDto check(String deviceId, String artifactId);
+    default PreflightDto check(String deviceId, String artifactId) {
+        return check(deviceId, artifactId, Channel.SSH);
+    }
+
+    /** 选择独立的清单来源，预检期间不在两个通道间回退。 */
+    enum Channel {
+        SSH,
+        AGENT,
+    }
+
+    /**
+     * 指定只读采集通道，Agent 只读取已有心跳，不下发指令。
+     *
+     * @param deviceId 设备标识
+     * @param artifactId 本次核验的制品
+     * @param channel 清单来源
+     * @return 对应一次采集的预检报告
+     */
+    PreflightDto check(String deviceId, String artifactId, Channel channel);
 
     /**
      * 读取已保存的设备历史报告。

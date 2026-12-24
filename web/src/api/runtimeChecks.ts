@@ -5,6 +5,13 @@ export interface RuntimeCheck {
     firmware: string;
     result: "PASSED" | "FAILED" | "INCOMPLETE";
     notes: string;
+    deviceId?: string | null;
+    model?: string | null;
+    architecture?: string | null;
+    sampledAt?: number | null;
+    installedVersion?: string | null;
+    packageStatus?: string | null;
+    channel?: string | null;
     actor: string;
     checkedAt: string;
 }
@@ -25,7 +32,10 @@ export function listRuntimeChecks(id: string) {
 
 export function recordRuntimeCheck(
     id: string,
-    check: Omit<RuntimeCheck, "actor" | "checkedAt">,
+    check: Pick<
+        RuntimeCheck,
+        "sha256" | "firmware" | "result" | "notes" | "deviceId" | "sampledAt"
+    >,
 ) {
     return request<RuntimeCheck>(runtimeChecksPath(id), {
         method: "POST",

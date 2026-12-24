@@ -2060,3 +2060,78 @@ INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) V
     ('spk_build_image_targets','','镜像准备任务的运行目标'),
     ('spk_build_image_targets','preparation_id','镜像准备任务标识'),
     ('spk_build_image_targets','platform','镜像与执行节点应匹配的容器平台');
+
+-- Agent 凭证和待采用快照独立保存，接收心跳不直接改变设备清单。
+CREATE TABLE IF NOT EXISTS spk_device_agents (
+    device_id TEXT PRIMARY KEY REFERENCES spk_devices(id) ON DELETE CASCADE,
+    pair_digest TEXT,
+    expires_at INTEGER,
+    token_digest TEXT,
+    paired_at INTEGER,
+    rotated_at INTEGER,
+    last_seen_at INTEGER,
+    capabilities TEXT,
+    snapshot_at INTEGER,
+    snapshot_json TEXT,
+    CHECK ((pair_digest IS NULL AND token_digest IS NOT NULL AND expires_at IS NULL)
+        OR (pair_digest IS NOT NULL AND token_digest IS NULL AND expires_at IS NOT NULL))
+);
+
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_device_agents','','只读设备 Agent 身份及未采用的独立快照'),
+    ('spk_device_agents','device_id','绑定的设备标识'),
+    ('spk_device_agents','pair_digest','一次性配对码摘要'),
+    ('spk_device_agents','expires_at','配对码到期毫秒时间戳'),
+    ('spk_device_agents','token_digest','当前上报凭证摘要'),
+    ('spk_device_agents','paired_at','首次配对时间戳'),
+    ('spk_device_agents','rotated_at','最后一次凭证轮换时间戳'),
+    ('spk_device_agents','last_seen_at','服务端收到最近心跳的时间戳'),
+    ('spk_device_agents','capabilities','最近一次心跳声明的只读能力'),
+    ('spk_device_agents','snapshot_at','最近一次完整采集的时间戳'),
+    ('spk_device_agents','snapshot_json','采集协议解码后的只读设备快照');
+
+-- 一个设备与套件组合最多保留一个限时验收地址。旧版 DS920+ 令牌保留原表。
+CREATE TABLE IF NOT EXISTS spk_device_acceptance_sources (
+    device_id TEXT NOT NULL REFERENCES spk_devices(id) ON DELETE CASCADE,
+    package_id TEXT NOT NULL,
+    artifact_id TEXT NOT NULL REFERENCES spk_artifacts(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    model TEXT NOT NULL,
+    architecture TEXT NOT NULL,
+    dsm_version TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY(device_id, package_id)
+);
+CREATE INDEX IF NOT EXISTS spk_device_acceptance_protected ON spk_device_acceptance_sources(artifact_id, expires_at);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_device_acceptance_sources','','按设备和套件隔离的限时验收目录'),
+    ('spk_device_acceptance_sources','device_id','设备记录标识'),
+    ('spk_device_acceptance_sources','package_id','套件标识'),
+    ('spk_device_acceptance_sources','artifact_id','当前选中的安装包记录标识'),
+    ('spk_device_acceptance_sources','token_hash','随机访问令牌摘要'),
+    ('spk_device_acceptance_sources','model','签发时设备的完整 DSM 机型标识'),
+    ('spk_device_acceptance_sources','architecture','签发时设备芯片架构'),
+    ('spk_device_acceptance_sources','dsm_version','签发时设备系统版本及构建号'),
+    ('spk_device_acceptance_sources','expires_at','验收源失效时间，Unix 毫秒');
+
+-- 保留登记时的快照。移除设备后仍能区分设备验收与旧版实机记录。
+CREATE TABLE IF NOT EXISTS spk_runtime_check_targets (
+    check_id TEXT PRIMARY KEY REFERENCES spk_runtime_checks(id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    architecture TEXT NOT NULL,
+    sampled_at INTEGER NOT NULL,
+    installed_version TEXT,
+    package_status TEXT,
+    channel TEXT NOT NULL CHECK (channel IN ('SSH','AGENT'))
+);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_runtime_check_targets','','人工实机验收绑定的设备采样证据'),
+    ('spk_runtime_check_targets','check_id','实机验收记录标识'),
+    ('spk_runtime_check_targets','device_id','采样时的设备标识，设备删除后保留'),
+    ('spk_runtime_check_targets','model','采样时的 DSM 完整机型标识'),
+    ('spk_runtime_check_targets','architecture','采样时的设备架构'),
+    ('spk_runtime_check_targets','sampled_at','设备清单采样时间，Unix 毫秒'),
+    ('spk_runtime_check_targets','installed_version','采样时已安装的套件版本，未安装时为空'),
+    ('spk_runtime_check_targets','package_status','采样时套件运行状态，未安装时为空'),
+    ('spk_runtime_check_targets','channel','采样通道 SSH 或 AGENT');

@@ -11,8 +11,10 @@ import com.morningtider.spk.common.component.FileDownloadResponse;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
+import com.morningtider.spk.repository.component.DsmDownloadRouting;
 import com.morningtider.spk.repository.service.DsmAcceptanceSourceService;
 import com.morningtider.spk.repository.service.DsmAcceptanceSourceService.Download;
+import com.morningtider.spk.repository.service.DsmAcceptanceSourceService.RequestTarget;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
 import com.morningtider.spk.repository.vo.DsmAcceptanceSourceVo;
 import com.morningtider.spk.repository.vo.DsmRepositoryVo;
@@ -50,6 +52,9 @@ public class DsmRepositoryController {
     private PlatformSettingsService targetPolicy;
 
     @Resource
+    private DsmDownloadRouting routing;
+
+    @Resource
     private DsmRepositoryService repositoryService;
 
     @Resource
@@ -67,6 +72,7 @@ public class DsmRepositoryController {
     /**
      * 按请求机型、芯片和固件返回可安装的公开套件。
      *
+     * @param request 用于选择下载入口的连接信息
      * @param unique DSM 机型标识
      * @param arch DSM 架构
      * @param major 主版本
@@ -78,7 +84,8 @@ public class DsmRepositoryController {
      */
     // prettier-ignore
     @RequestMapping(path = "/repository", method = {RequestMethod.GET, RequestMethod.POST})
-    public DsmRepositoryVo catalog(@RequestParam(defaultValue = "") String unique
+    public ResponseEntity<DsmRepositoryVo> catalog(HttpServletRequest request
+            , @RequestParam(defaultValue = "") String unique
             , @RequestParam(defaultValue = "") String arch
             , @RequestParam(defaultValue = "") String major
             , @RequestParam(defaultValue = "") String minor
@@ -86,14 +93,14 @@ public class DsmRepositoryController {
             , @RequestParam(name = "package_update_channel", defaultValue = "stable") String channel
             , @RequestParam(defaultValue = "") String language) {
         String firmware = firmware(unique, arch, major, minor, build, channel);
-        if (firmware == null || baseUrl.isBlank()) {
-            return new DsmRepositoryVo(List.of());
-        }
-        return repositoryService.catalog(firmware, baseUrl, language, DsmTarget.device(unique, arch));
+        DsmRepositoryVo result = firmware == null || baseUrl.isBlank()
+            ? new DsmRepositoryVo(List.of())
+            : repositoryService.catalog(firmware, routing.baseFor(request), language, DsmTarget.device(unique, arch));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
     }
 
     /**
-     * 供 DS920+ 读取限时验收源，沿用正常套件源的机型参数。
+     * 读取限时验收源，沿用正式套件源的机型参数。
      */
     // prettier-ignore
     @RequestMapping(path = {ACCEPTANCE, ACCEPTANCE + "/"}, method = {RequestMethod.GET, RequestMethod.POST})
@@ -105,7 +112,7 @@ public class DsmRepositoryController {
             , @RequestParam(defaultValue = "") String build
             , @RequestParam(name = "package_update_channel", defaultValue = "stable") String channel
             , @RequestParam(defaultValue = "") String language) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(acceptanceSources.catalog(token, DsmTarget.DEFAULT.equals(DsmTarget.device(unique, arch)) ? firmware(unique, arch, major, minor, build, channel) : null, language));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(acceptanceSources.catalog(token, firmware(unique, arch, major, minor, build, channel), language, DsmTarget.device(unique, arch)));
     }
 
     /**
@@ -115,7 +122,9 @@ public class DsmRepositoryController {
     public ResponseEntity<?> acceptanceDownload(@PathVariable String token,
         @PathVariable String id,
         HttpServletRequest request) throws IOException {
-        Download download = acceptanceSources.download(token, id);
+        Download download = acceptanceSources.download(token,
+            id,
+            downloadTarget(request));
         request.setAttribute(SpkDownloadStatisticsFilter.ARTIFACT_ID_ATTRIBUTE,
             id);
         String filename =
@@ -134,8 +143,11 @@ public class DsmRepositoryController {
      */
     @GetMapping(ACCEPTANCE + "/downloads/{id}/icon.png")
     public ResponseEntity<byte[]> acceptanceIcon(@PathVariable String token,
-        @PathVariable String id) throws IOException {
-        byte[] icon = SpkInspector.readIcon(acceptanceSources.download(token, id).file());
+        @PathVariable String id,
+        HttpServletRequest request) throws IOException {
+        byte[] icon = SpkInspector.readIcon(acceptanceSources
+                .download(token, id, downloadTarget(request))
+                .file());
         if (icon == null) {
             return ResponseEntity.notFound().build();
         }
@@ -170,6 +182,21 @@ public class DsmRepositoryController {
     public Result<Void> revokeAcceptance(@PathVariable @Pattern(regexp = "[A-Za-z0-9_.-]{1,128}") String packageId) {
         acceptanceSources.revoke(packageId);
         return ResultUtils.success();
+    }
+
+    private RequestTarget downloadTarget(HttpServletRequest request) {
+        return new RequestTarget(parameter(request, "unique"),
+            parameter(request, "arch"),
+            parameter(request, "major"),
+            parameter(request, "minor"),
+            parameter(request, "build"));
+    }
+
+    private String parameter(HttpServletRequest request, String name) {
+        String[] values = request.getParameterValues(name);
+        if (values == null) return null;
+        if (values.length != 1) throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
+        return values[0];
     }
 
     private String firmware(String unique,
