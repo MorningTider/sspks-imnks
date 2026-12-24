@@ -113,6 +113,9 @@ SPK_AI_RECIPE_DAILY_BUDGETS='[{"projectId":"项目ID","currency":"CNY","amount":
 | 构建配方目录 | `GET /api/admin/builds/recipes` | 标识、版本、来源修订、发布者及时间 |
 | 发布配方版本 | `POST /api/admin/builds/recipes` | JSON 字段 `recipeKey`、`projectId`、`revisionId`，来源修订须已审批 |
 | 读取配方步骤 | `GET /api/admin/builds/recipes/{key}/{version}` | 读取指定版本的构建步骤与 SPK 打包来源 |
+| 设备预检与限时供源 | [按设备验收候选包](publishing.md#按设备验收候选包) | 登记结果时核对设备和采集时间 |
+| 渠道与分批供源 | `GET /api/admin/release-channels?packageId=...` | 读取订阅状态，[预览并提交](release-channels.md) |
+| 容量统计 | `GET /api/admin/storage` | [查看存储、阈值与清理预览](storage.md) |
 | 发布历史 | `GET /api/admin/packages/{id}/publication-history` | 指定安装包的操作记录 |
 | 当前供源 | `GET /api/admin/repository/ds920-plus/{packageId}/offered-version` | 当前兼容版本和自动发布暂停状态 |
 | 回退供源 | `POST /api/admin/repository/ds920-plus/{packageId}/rollback` | 表单字段 `artifactId` 为目标历史安装包，`expectedVersion` 为刚查询到的供源版本 |

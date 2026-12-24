@@ -154,7 +154,7 @@ public class ExternalCatalogClient {
         Path target,
         Long expectedSize,
         String token) {
-        validateHost(uri, packageHosts);
+        validatePackageUri(uri);
         long limit = expectedSize == null ? MAX_PACKAGE_BYTES : expectedSize;
         if (limit <= 0 || limit > MAX_PACKAGE_BYTES) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_PACKAGE_MISMATCH);
@@ -190,6 +190,11 @@ public class ExternalCatalogClient {
      */
     public void validateCatalogUri(URI uri) {
         validateHost(uri, configuredHosts);
+    }
+
+    /** 服务端探测与实际下载使用相同的显式安装包主机白名单。 */
+    void validatePackageUri(URI uri) {
+        validateHost(uri, packageHosts);
     }
 
     /** 同源下载可直接交给 DSM，跨域下载需显式允许其主机和端口。 */

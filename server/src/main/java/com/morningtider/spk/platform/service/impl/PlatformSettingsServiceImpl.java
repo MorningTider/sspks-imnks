@@ -14,10 +14,9 @@ import com.morningtider.spk.platform.dto.RuntimePolicy.WarningLimits;
 import com.morningtider.spk.platform.mapper.AutomationSettingsMapper;
 import com.morningtider.spk.platform.mapper.GitFetchSettingsMapper;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
+import com.morningtider.spk.storage.component.StorageMonitor;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import jakarta.annotation.Resource;
-import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -64,11 +63,11 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
     @Value("${platform.private-package-ids:}")
     private String privateIds;
 
-    @Value("${SPK_BUILD_DEPENDENCY_ARCHIVES:}")
-    private String cacheDir;
-
     @Resource
     private ApplicationEventPublisher events;
+
+    @Resource
+    private StorageMonitor storageMonitor;
 
     @Override
     public List<OperationalWarning> warnings() {
@@ -78,18 +77,7 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
             Duration.ofMinutes(thresholds.overdueMinutes()).toMillis();
         List<OperationalWarning> results = new ArrayList<>(automationSettings.warnings(cutoff,
                 thresholds.consecutiveFailures()));
-        if (!cacheDir.isBlank()) {
-            try {
-                Path path = Path.of(cacheDir);
-                if (!Files.isDirectory(path)) results.add(new OperationalWarning("CACHE_UNAVAILABLE", "依赖归档", 1));
-                else if (Files.getFileStore(path).getUsableSpace() <
-                    (long) thresholds.cacheFreeGiB() * 1024 * 1024 * 1024) results.add(new OperationalWarning("CACHE_LOW",
-                        "依赖归档",
-                        thresholds.cacheFreeGiB()));
-            } catch (IOException error) {
-                results.add(new OperationalWarning("CACHE_UNAVAILABLE", "依赖归档", 1));
-            }
-        }
+        results.addAll(storageMonitor.warnings(thresholds.cacheFreeGiB()));
         return results;
     }
 

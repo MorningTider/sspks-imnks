@@ -188,7 +188,11 @@ public class SecurityConfiguration {
                         PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST,
                             "/api/public/acceptance/{token}"),
                         PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST,
-                            "/api/public/acceptance/{token}/"))
+                            "/api/public/acceptance/{token}/"),
+                        PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST,
+                            "/api/public/channels/{token}"),
+                        PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST,
+                            "/api/public/channels/{token}/"))
                     .csrfTokenRepository(accountCsrfTokenRepository())
                     .csrfTokenRequestHandler(handler))
             .authorizeHttpRequests(auth ->

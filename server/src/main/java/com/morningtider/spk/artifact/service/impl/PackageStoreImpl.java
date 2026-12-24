@@ -25,6 +25,7 @@ import com.morningtider.spk.artifact.service.SpkSourceService;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.artifact.support.SpkVersion;
+import com.morningtider.spk.channel.mapper.ReleaseChannelMapper;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
 import com.morningtider.spk.platform.service.PlatformEventService;
@@ -100,6 +101,9 @@ public class PackageStoreImpl implements PackageStore {
 
     @Resource
     private SpkPackageCategoryMapper packageCategories;
+
+    @Resource
+    private ReleaseChannelMapper releaseChannels;
 
     @Resource
     private DsmAcceptanceSourceMapper acceptanceSources;
@@ -936,6 +940,8 @@ public class PackageStoreImpl implements PackageStore {
             , String state
             , String actor) {
         if ("UNLISTED".equals(state) || "WITHDRAWN".equals(state)) {
+            releaseChannels.revokeCurrent(id);
+            releaseChannels.forgetPrevious(id);
             acceptanceSources.revokeDeviceArtifact(id);
             acceptanceSources.revokeLegacyArtifact(id);
         }

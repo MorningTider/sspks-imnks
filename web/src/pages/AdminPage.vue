@@ -27,6 +27,12 @@ function openTerminal(deviceId) {
     showSection("terminal");
     terminalDevice.value = deviceId;
 }
+const AdminReleasesPage = defineAsyncComponent(
+    () => import("./AdminReleasesPage.vue"),
+);
+const AdminStoragePage = defineAsyncComponent(
+    () => import("./AdminStoragePage.vue"),
+);
 const AdminDevicesPage = defineAsyncComponent(
     () => import("./AdminDevicesPage.vue"),
 );
@@ -101,6 +107,7 @@ const menuGroups = [
         items: [
             { id: "packages", label: "安装包列表" },
             { id: "reviews", label: "发布审批" },
+            { id: "releases", label: "发布渠道" },
             { id: "upload", label: "上传安装包" },
             { id: "sources", label: "第三方套件源" },
         ],
@@ -140,6 +147,7 @@ const menuGroups = [
             { id: "events", label: "平台事件" },
             { id: "audit", label: "账号审计" },
             { id: "notifications", label: "通知配置" },
+            { id: "storage", label: "资源与存储" },
             { id: "settings", label: "系统设置" },
         ],
     },
@@ -495,6 +503,8 @@ onMounted(() =>
             <WorkflowNotificationSettings
                 v-else-if="section === 'notifications'"
             />
+            <AdminReleasesPage v-else-if="section === 'releases'" />
+            <AdminStoragePage v-else-if="section === 'storage'" />
             <AdminDevicesPage
                 v-else-if="section === 'devices'"
                 @open-terminal="openTerminal"

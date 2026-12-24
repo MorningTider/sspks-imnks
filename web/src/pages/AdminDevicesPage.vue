@@ -171,7 +171,7 @@ async function remove(device: Device) {
             message:
                 "将移除 " +
                 device.name +
-                " 的连接配置、凭证和本地记录。NAS 上的套件和数据保持原样。",
+                " 的连接配置、凭证和快照，撤销设备验收地址和渠道订阅。既有验收记录会保留，NAS 上的套件和数据保持原样。",
             confirmLabel: "删除连接",
         }))
     )

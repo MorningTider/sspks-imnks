@@ -18,14 +18,16 @@
 | 菜单组 | 工作台入口 | 使用说明 |
 | --- | --- | --- |
 | 套件发布 | 安装包列表、发布审批、上传安装包 | [发布状态、验收、回退和保留策略](publishing.md) |
+| 套件发布 | 发布渠道 | [按设备或组分配渠道与回退](release-channels.md) |
 | 套件发布 | 安装包来源策略、版本详情 | [来源与白名单](source-policy.md) · [比较两个 SPK](artifact-diff.md) |
 | 设备管理 | 群晖服务器、命令行 | [设备连接与同步](device-connection.md) · [只读 Agent](device-agent.md) · [预检和交互授权](device-preflight.md) |
 | 构建与上游 | 生成正式 SPK | [生命周期、健康检查和隔离恢复](lifecycle.md) |
-| 套件发布 | 第三方套件源 | [标准目录、JSON 和 HTML 解析](sources.md) |
+| 套件发布 | 第三方套件源 | [标准目录、JSON 和 HTML 解析](sources.md) · [健康检查](feed-health.md) |
 | 构建与上游 | 上游资源、流水线编排、待我审批 | [接入、连线和审批](spk-workflow/usage.md) |
 | 构建与上游 | Git 凭证、调度任务 | [凭证与触发规则](spk-workflow/configuration.md) |
 | 构建与上游 | 运行监控、日志检索 | [分阶段排障](troubleshooting.md) |
 | AI 配置 | 模型服务、MCP 服务、MCP 接入令牌、Skill | [模型和外部工具](administration.md) |
+| 系统管理 | 资源与存储 | [用量统计、告警和清理预览](storage.md) |
 | 系统管理 | 账号设置、账号审计、平台事件、通知配置、系统设置 | [权限、配置和通知](administration.md) |
 
 ## 按维护工作查找

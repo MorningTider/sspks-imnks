@@ -1,0 +1,505 @@
+package com.morningtider.spk.channel;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkSourcePolicy;
+import com.morningtider.spk.artifact.mapper.SpkArtifactMapper;
+import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.service.SpkSourceService;
+import com.morningtider.spk.device.dto.DeviceAgentRevoked;
+import com.morningtider.spk.device.dto.DeviceConnectionChanged;
+import com.morningtider.spk.device.dto.DeviceSnapshotDto;
+import com.morningtider.spk.repository.mapper.RepositoryRetentionMapper;
+import jakarta.annotation.Resource;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Base64;
+import java.util.List;
+import java.util.zip.GZIPOutputStream;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.apache.ibatis.session.SqlSession;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestExecutionListeners;
+import org.springframework.test.context.support.DependencyInjectionTestExecutionListener;
+import org.springframework.test.context.transaction.TransactionalTestExecutionListener;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 用真实入库流程和隔离数据库验证发布批次、目录和下载权限。
+ */
+@SpringBootTest(properties = {
+        "platform.admin-password=device-source-test",
+        "platform.repository-base-url=https://repo.example/",
+        "platform.upstream.workflow-runner.enabled=false",
+        "platform.upstream.check-cron=-",
+        "SPK_DEFAULT_WORKFLOW_ONLY=false",
+        "spring.datasource.url=jdbc:sqlite::memory:",
+        "spring.datasource.hikari.maximum-pool-size=1",
+    })
+@AutoConfigureMockMvc
+@TestExecutionListeners({
+    DependencyInjectionTestExecutionListener.class,
+    TransactionalTestExecutionListener.class,
+})
+@Transactional
+class ReleaseChannelTest {
+
+    private static final byte[] ICON = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAmUlEQVR4nO3QMREAIBDAsNeAOSTgXwHIyECH7L3OOvv+bHSA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AHaAwJx8aUlCh4YAAAAAElFTkSuQmCC");
+
+    @TempDir
+    static Path storage;
+
+    @Resource
+    private SqlSession session;
+
+    @Resource
+    private JdbcTemplate jdbc;
+
+    @Resource
+    private ApplicationEventPublisher events;
+
+    @Resource
+    private ObjectMapper json;
+
+    @Resource
+    private SpkSourceService policy;
+
+    @Resource
+    private SpkArtifactMapper artifacts;
+
+    @Resource
+    private RepositoryRetentionMapper retention;
+
+    private static final String ADMIN = "/api/admin/release-channels";
+    private static final String INTEL = "synology_geminilake_920+";
+    private static final String ARM = "synology_rtd1619b_223";
+
+    @Resource
+    private PackageStore packages;
+
+    @Resource
+    private MockMvc mvc;
+
+    @DynamicPropertySource
+    static void configure(DynamicPropertyRegistry properties) {
+        properties.add("platform.storage", () ->
+            storage.resolve("spks").toString());
+        properties.add("SPK_BUILD_DEPENDENCY_ARCHIVES", () ->
+            storage.resolve("dependencies").toString());
+        properties.add("SPK_BUILD_IMAGE_ARCHIVES", () ->
+            storage.resolve("images").toString());
+    }
+
+    @Test
+    void sameModelKeepsIndependentVersionsAndOriginalDigestAcrossChannels() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        device("beta", INTEL, "geminilake");
+        SpkArtifactDto stable = approved("1.0-1");
+        packages.state(stable.getId(), "PUBLISHED", "admin");
+        SpkArtifactDto update = approved("1.0-2");
+        String a = first(assign("alpha", "DEVELOPMENT", update));
+        String b = first(assign("beta", "STABLE", stable));
+        assertNotEquals(a, b);
+        mvc.perform(catalog(a))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", "private, no-store"))
+            .andExpect(header().string("Referrer-Policy", "no-referrer"))
+            .andExpect(jsonPath("$.packages[0].link").value("https://repo.example" + spk(a, update)))
+            .andExpect(jsonPath("$.packages[0].version").value(update.getVersion()));
+        mvc.perform(catalog(b)).andExpect(jsonPath("$.packages[0].version").value(stable.getVersion()));
+        mvc.perform(catalog("/repository").servletPath("/repository")).andExpect(jsonPath("$.packages[0].version").value(stable.getVersion()));
+        mvc.perform(get("/downloads/" + update.getId() + ".spk")).andExpect(status().isNotFound());
+        mvc.perform(get(spk(b, update))).andExpect(status().isNotFound());
+        mvc.perform(get(spk(a, update)).param("arch", "geminilake", "rtd1619b")).andExpect(status().isNotFound());
+        mvc.perform(get(spk(a, update)).param("build", "70123")).andExpect(status().isNotFound());
+        mvc.perform(get(a + "downloads/" + update.getId() + "/icon.png")).andExpect(content().bytes(ICON));
+        mvc.perform(get(spk(a, update)).header("Range", "bytes=3-6"))
+            .andExpect(status().isPartialContent())
+            .andExpect(header().string("Cache-Control", "private, no-store"))
+            .andExpect(header().string("ETag", "\"" + update.getSha256() + "\""));
+        mvc.perform(get(a)
+                .param("unique", INTEL)
+                .param("arch", "geminilake")
+                .param("major", "7")
+                .param("minor", "2")
+                .param("build", "50001")).andExpect(jsonPath("$.packages").isEmpty());
+        JsonNode test = apply(assign("alpha", "TEST", update))
+            .path("devices")
+            .get(0);
+        assertEquals(update.getSha256(),
+            test.path("after").path("sha256").asText());
+        assertTrue(test.path("url").isNull() || test.path("url").isMissingNode());
+        assertFalse(preview(assign("alpha", "STABLE", update))
+                .path("canApply")
+                .asBoolean());
+        packages.state(update.getId(), "PUBLISHED", "admin");
+        JsonNode promoted = apply(assign("alpha", "STABLE", update))
+            .path("devices")
+            .get(0);
+        assertEquals(update.getSha256(),
+            promoted.path("after").path("sha256").asText());
+        mvc.perform(get(spk(a, update))).andExpect(status().isOk());
+        mvc.perform(catalog(b)).andExpect(jsonPath("$.packages[0].version").value(stable.getVersion()));
+        mvc.perform(get(ADMIN)
+                .param("packageId", "fixture")
+                .with(user("admin").roles("ADMIN")))
+            .andExpect(jsonPath("$.data.length()").value(2))
+            .andExpect(jsonPath("$.data[0].tokenHash").doesNotExist())
+            .andExpect(jsonPath("$.data[0].url").doesNotExist());
+    }
+
+    @Test
+    void groupExpansionDetectsMembershipChangesAndRollbackDoesNotAffectPeers() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        device("beta", INTEL, "geminilake");
+        jdbc.update("UPDATE spk_devices SET group_name='qa' WHERE id='alpha'");
+        SpkArtifactDto old = approved("2.0-1");
+        SpkArtifactDto next = approved("2.0-2");
+        ObjectNode batch = assign(null, "TEST", old);
+        batch.putArray("groupNames").add("qa");
+        JsonNode original = preview(batch);
+        jdbc.update("UPDATE spk_devices SET group_name='qa' WHERE id='beta'");
+        session.clearCache();
+        mvc.perform(command("apply",
+                batch
+                    .deepCopy()
+                    .put("fingerprint", original.path("fingerprint").asText()))).andExpect(status().isConflict());
+        assertEquals(0, count());
+        JsonNode both = apply(batch).path("devices");
+        assertEquals(2, both.size());
+        String a = path(both.get(0));
+        String b = path(both.get(1));
+        assertNotEquals(a, b);
+        apply(batch.put("artifactId", next.getId()));
+        assertEquals(0, artifacts.claimDeletion(old.getId()));
+        assertEquals(0, artifacts.claimDeletion(next.getId()));
+        apply(action("alpha", "PAUSE"));
+        mvc.perform(catalog(a)).andExpect(jsonPath("$.packages").isEmpty());
+        mvc.perform(get(spk(a, next))).andExpect(status().isNotFound());
+        mvc.perform(get(spk(b, next))).andExpect(status().isOk());
+        apply(action("alpha", "RESUME"));
+        apply(action("alpha", "ROLLBACK"));
+        mvc.perform(get(spk(a, old))).andExpect(status().isOk());
+        mvc.perform(get(spk(a, next))).andExpect(status().isNotFound());
+        mvc.perform(get(spk(b, next))).andExpect(status().isOk());
+        String fresh = first(action("beta", "ROTATE"));
+        mvc.perform(get(spk(b, next))).andExpect(status().isNotFound());
+        mvc.perform(get(spk(fresh, next))).andExpect(status().isOk());
+        apply(action("beta", "REVOKE"));
+        mvc.perform(get(spk(fresh, next))).andExpect(status().isNotFound());
+        jdbc.update("UPDATE spk_devices SET group_name='outside' WHERE id='alpha'");
+        events.publishEvent(new DeviceConnectionChanged("alpha"));
+        assertEquals(0, count());
+    }
+
+    @Test
+    void rejectsUnauthorizedChangesAndMixedIncompatibleGroupsWithoutPartialGrant() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        device("arm", ARM, "rtd1619b");
+        SpkArtifactDto item = packages.upload(file("3.0-1", "x86_64"), "admin");
+        ObjectNode request = assign("alpha", "TEST", item);
+        mvc.perform(get(ADMIN).param("packageId", "fixture")).andExpect(status().isUnauthorized());
+        mvc.perform(post(ADMIN + "/apply")
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(request.toString())).andExpect(status().isForbidden());
+        assertFalse(preview(request).path("canApply").asBoolean());
+        packages.state(item.getId(), "APPROVED", "admin");
+        request.putArray("deviceIds").add("alpha").add("arm");
+        JsonNode blocked = preview(request);
+        assertFalse(blocked.path("canApply").asBoolean());
+        assertFalse(blocked.path("devices").get(1).path("problem").asText().isBlank());
+        mvc.perform(command("apply",
+                request.put("fingerprint", blocked.path("fingerprint").asText()))).andExpect(status().isConflict());
+        assertEquals(0, count());
+        ObjectNode good = assign("alpha", "TEST", item);
+        good.put("fingerprint", preview(good).path("fingerprint").asText());
+        mvc.perform(command("apply", good)).andExpect(status().isOk());
+        mvc.perform(command("apply", good)).andExpect(status().isConflict());
+    }
+
+    @Test
+    void policyAndDigestAreRecheckedOnReadAndBeforeRollback() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        SpkArtifactDto old = approved("4.0-1");
+        SpkArtifactDto next = approved("4.0-2");
+        String address = first(assign("alpha", "TEST", old));
+        apply(assign("alpha", "TEST", next));
+        policy.save(new SpkSourcePolicy(policy.current().version(),
+                false,
+                true,
+                List.of()),
+            "admin");
+        mvc.perform(get(spk(address, next))).andExpect(status().isNotFound());
+        assertFalse(preview(action("alpha", "ROLLBACK")).path("canApply").asBoolean());
+        policy.save(new SpkSourcePolicy(policy.current().version(),
+                true,
+                false,
+                List.of()),
+            "admin");
+        jdbc.update("UPDATE spk_release_subscriptions SET previous_sha256='mismatch'");
+        assertFalse(preview(action("alpha", "ROLLBACK")).path("canApply").asBoolean());
+        jdbc.update("UPDATE spk_release_subscriptions SET sha256='mismatch'");
+        mvc.perform(get(spk(address, next))).andExpect(status().isNotFound());
+        apply(action("alpha", "REVOKE"));
+        assertEquals(1, artifacts.claimDeletion(old.getId()));
+    }
+
+    @Test
+    void unlistingAndAgentDisconnectInvalidatePriorGrantsPermanently() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        SpkArtifactDto old = approved("5.0-1");
+        SpkArtifactDto next = approved("5.0-2");
+        packages.state(old.getId(), "PUBLISHED", "admin");
+        packages.state(next.getId(), "PUBLISHED", "admin");
+        String address = first(assign("alpha", "STABLE", old));
+        apply(assign("alpha", "STABLE", next));
+        assertEquals(2,
+            retention
+                .published("fixture", 0, System.currentTimeMillis())
+                .stream()
+                .filter(row -> row.referenced())
+                .count());
+        packages.state(old.getId(), "UNLISTED", "admin");
+        assertFalse(preview(action("alpha", "ROLLBACK")).path("canApply").asBoolean());
+        mvc.perform(get(spk(address, next))).andExpect(status().isOk());
+        packages.state(next.getId(), "WITHDRAWN", "admin");
+        assertEquals(0, count());
+        packages.state(next.getId(), "APPROVED", "admin");
+        mvc.perform(get(spk(address, next))).andExpect(status().isNotFound());
+        first(assign("alpha", "TEST", next));
+        jdbc.update("UPDATE spk_devices SET last_sync_at=NULL,snapshot_json=NULL WHERE id='alpha'");
+        events.publishEvent(new DeviceAgentRevoked("alpha"));
+        assertEquals(0, count());
+    }
+
+    @Test
+    void offlineCanStillPauseAndRevokeButCannotIssueOrResume() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        SpkArtifactDto item = approved("6.0-1");
+        String address = first(assign("alpha", "DEVELOPMENT", item));
+        jdbc.update("UPDATE spk_devices SET error='offline' WHERE id='alpha'");
+        session.clearCache();
+        mvc.perform(get(spk(address, item))).andExpect(status().isNotFound());
+        assertFalse(preview(action("alpha", "ROTATE")).path("canApply").asBoolean());
+        apply(action("alpha", "PAUSE"));
+        assertFalse(preview(action("alpha", "RESUME")).path("canApply").asBoolean());
+        assertEquals(0, artifacts.claimDeletion(item.getId()));
+        apply(action("alpha", "REVOKE"));
+        assertEquals(0, count());
+        assertEquals(1, artifacts.claimDeletion(item.getId()));
+    }
+
+    @Test
+    void rechecksRealFileForEveryCatalogIconAndDownload() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        SpkArtifactDto item = approved("7.0-1");
+        String address = first(assign("alpha", "DEVELOPMENT", item));
+        Path file = packages.verificationFile(item.getId());
+        byte[] bytes = Files.readAllBytes(file);
+        bytes[0] ^= 1;
+        Files.write(file, bytes);
+        mvc.perform(get(spk(address, item)).header("Range", "bytes=0-1"))
+            .andExpect(status().isNotFound())
+            .andExpect(header().string("Cache-Control", "private, no-store"));
+        mvc.perform(catalog(address)).andExpect(status().isNotFound());
+        mvc.perform(get(address + "downloads/" + item.getId() + "/icon.png")).andExpect(status().isNotFound());
+        assertFalse(preview(assign("alpha", "TEST", item))
+                .path("canApply")
+                .asBoolean());
+    }
+
+    @Test
+    void pausingThenDisablingADevicePreventsOldTokenFromReturning() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        SpkArtifactDto item = approved("8.0-1");
+        String address = first(assign("alpha", "TEST", item));
+        apply(action("alpha", "PAUSE"));
+        String rotated = first(action("alpha", "ROTATE"));
+        mvc.perform(get(spk(address, item))).andExpect(status().isNotFound());
+        mvc.perform(get(spk(rotated, item))).andExpect(status().isNotFound());
+        jdbc.update("UPDATE spk_devices SET enabled=0 WHERE id='alpha'");
+        events.publishEvent(new DeviceConnectionChanged("alpha"));
+        assertEquals(0, count());
+        jdbc.update("UPDATE spk_devices SET enabled=1 WHERE id='alpha'");
+        mvc.perform(get(spk(rotated, item))).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void aDeviceMovedToProductionNeedsANewPreview() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        ObjectNode input = assign("alpha", "TEST", approved("9.0-1"));
+        input.put("fingerprint", preview(input).path("fingerprint").asText());
+        jdbc.update("UPDATE spk_devices SET environment='PRODUCTION' WHERE id='alpha'");
+        session.clearCache();
+        mvc.perform(command("apply", input)).andExpect(status().isConflict());
+        assertEquals(0, count());
+    }
+
+    private int count() {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM spk_release_subscriptions",
+            Integer.class);
+    }
+
+    private SpkArtifactDto approved(String version) throws Exception {
+        SpkArtifactDto item = packages.upload(file(version, "x86_64"), "admin");
+        packages.state(item.getId(), "APPROVED", "admin");
+        return item;
+    }
+
+    private MockHttpServletRequestBuilder catalog(String path) {
+        return post(path)
+            .param("unique", INTEL)
+            .param("arch", "geminilake")
+            .param("major", "7")
+            .param("minor", "2")
+            .param("build", "69057");
+    }
+
+    private String spk(String address, SpkArtifactDto item) {
+        return address + "downloads/" + item.getId() + ".spk";
+    }
+
+    private ObjectNode action(String device, String operation) {
+        ObjectNode body = json
+            .createObjectNode()
+            .put("packageId", "fixture")
+            .put("action", operation);
+        if (device != null) body.putArray("deviceIds").add(device);
+        return body;
+    }
+
+    private ObjectNode assign(String device,
+        String channel,
+        SpkArtifactDto item) {
+        return action(device, "ASSIGN")
+            .put("channel", channel)
+            .put("artifactId", item.getId());
+    }
+
+    private MockHttpServletRequestBuilder command(String suffix,
+        ObjectNode body) {
+        return post(ADMIN + "/" + suffix)
+            .with(user("admin").roles("ADMIN"))
+            .with(csrf())
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(body.toString());
+    }
+
+    private JsonNode preview(ObjectNode input) throws Exception {
+        return json
+            .readTree(mvc
+                    .perform(command("preview", input))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsByteArray())
+            .path("data");
+    }
+
+    private JsonNode apply(ObjectNode input) throws Exception {
+        JsonNode plan = preview(input);
+        assertTrue(plan.path("canApply").asBoolean());
+        ObjectNode confirmed = input
+            .deepCopy()
+            .put("fingerprint", plan.path("fingerprint").asText());
+        return json
+            .readTree(mvc
+                    .perform(command("apply", confirmed))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsByteArray())
+            .path("data");
+    }
+
+    private String path(JsonNode device) {
+        return URI.create(device.path("url").asText()).getPath();
+    }
+
+    private String first(ObjectNode input) throws Exception {
+        return path(apply(input).path("devices").get(0));
+    }
+
+    private void device(String id, String model, String arch) throws Exception {
+        DeviceSnapshotDto snapshot = new DeviceSnapshotDto(model,
+            arch,
+            "7.2-69057",
+            100L,
+            List.of(),
+            List.of());
+        long sampled = System.currentTimeMillis() - 1000;
+        jdbc.update("""
+            INSERT INTO spk_devices(id,name,environment,group_name,host,fallback_host,port,username,auth_type,
+                timeout_seconds,enabled,sync_minutes,last_sync_at,last_attempt_at,snapshot_json,revision)
+            VALUES(?,?,'TEST','','nas.local','',22,'operator','PASSWORD',10,1,30,?,?,?,1)
+            """,
+            id,
+            id,
+            sampled,
+            sampled,
+            json.writeValueAsString(snapshot));
+    }
+
+    private MockMultipartFile file(String version,
+        String arch) throws IOException {
+        String info = """
+        package="fixture"
+        version="%s"
+        arch="%s"
+        os_min_ver="7.0-40000"
+        """.formatted(version, arch);
+        ByteArrayOutputStream payload = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(payload)) {
+            gzip.write(new byte[1024]);
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (TarArchiveOutputStream tar = new TarArchiveOutputStream(bytes)) {
+            entry(tar, "INFO", info.getBytes(StandardCharsets.UTF_8));
+            entry(tar, "package.tgz", payload.toByteArray());
+            entry(tar, "PACKAGE_ICON.PNG", ICON);
+        }
+        return new MockMultipartFile("file", bytes.toByteArray());
+    }
+
+    private void entry(TarArchiveOutputStream tar,
+        String name,
+        byte[] data) throws IOException {
+        TarArchiveEntry entry = new TarArchiveEntry(name);
+        entry.setSize(data.length);
+        tar.putArchiveEntry(entry);
+        tar.write(data);
+        tar.closeArchiveEntry();
+    }
+}

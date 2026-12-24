@@ -33,7 +33,13 @@ public class PublicFeedParser {
     private ExternalCatalogClient client;
 
     /** 原始条目数包含被排除的条目，便于管理员核对来源。 */
-    public record Directory(List<DsmExternalPackageVo> items, int total) {}
+    public record Directory(List<DsmExternalPackageVo> items,
+        int total,
+        int invalidDigests,
+        int invalidLinks) {}
+
+    private static final String INVALID_DIGEST = "缺少有效 MD5";
+    private static final String INVALID_LINK = "下载地址或参数不允许";
 
     /**
      * 解析一次请求的目录，隔离不适用的单条记录。
@@ -52,10 +58,18 @@ public class PublicFeedParser {
         }
         List<DsmExternalPackageVo> items = new ArrayList<>();
         URI origin = URI.create(feed.url());
+        int invalidDigests = 0;
+        int invalidLinks = 0;
         for (JsonNode entry : entries) {
-            if (rejection(entry, origin, target, feed.firmware()) == null) items.add(new DsmExternalPackageVo(entry));
+            String reason = rejection(entry, origin, target, feed.firmware());
+            if (reason == null) items.add(new DsmExternalPackageVo(entry));
+            else if (INVALID_DIGEST.equals(reason)) invalidDigests++;
+            else if (INVALID_LINK.equals(reason)) invalidLinks++;
         }
-        return new Directory(List.copyOf(items), entries.size());
+        return new Directory(List.copyOf(items),
+            entries.size(),
+            invalidDigests,
+            invalidLinks);
     }
 
     String rejection(JsonNode entry, URI origin) {
@@ -93,20 +107,20 @@ public class PublicFeedParser {
                     entry.path("os_max_ver").asText("")),
                 firmware,
                 target)) return "架构或机型不兼容";
-        if (!DIGEST.matcher(md5.isBlank() ? checksum : md5).matches()) return "缺少有效 MD5";
+        if (!DIGEST.matcher(md5.isBlank() ? checksum : md5).matches()) return INVALID_DIGEST;
         try {
             URI uri = URI.create(entry.path("link").asText(""));
             if (uri.toASCIIString().length() > 2048 ||
-                !client.publicDownload(origin, uri)) return "下载地址或参数不允许";
+                !client.publicDownload(origin, uri)) return INVALID_LINK;
             if (uri.getRawQuery() != null) {
-                if (uri.getQuery().contains("//")) return "下载地址或参数不允许";
+                if (uri.getQuery().contains("//")) return INVALID_LINK;
                 for (String parameter : uri.getRawQuery().split("&")) {
-                    if (!LINK_PARAM.matcher(parameter).matches()) return "下载地址或参数不允许";
+                    if (!LINK_PARAM.matcher(parameter).matches()) return INVALID_LINK;
                 }
             }
             return publicFields(entry, 0) ? null : "含非公开字段";
         } catch (IllegalArgumentException invalid) {
-            return "下载地址或参数不允许";
+            return INVALID_LINK;
         }
     }
 

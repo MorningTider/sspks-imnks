@@ -2135,3 +2135,84 @@ INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) V
     ('spk_runtime_check_targets','installed_version','采样时已安装的套件版本，未安装时为空'),
     ('spk_runtime_check_targets','package_status','采样时套件运行状态，未安装时为空'),
     ('spk_runtime_check_targets','channel','采样通道 SSH 或 AGENT');
+
+-- 独立于第三方源同步和下载入库。只复用已授权的公开聚合规则。
+CREATE TABLE IF NOT EXISTS spk_feed_health (
+    source_id TEXT PRIMARY KEY REFERENCES spk_external_feeds(source_id) ON DELETE CASCADE,
+    feed_revision TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    model TEXT NOT NULL,
+    interval_minutes INTEGER NOT NULL CHECK (interval_minutes = 0 OR interval_minutes BETWEEN 15 AND 10080),
+    checked_at INTEGER,
+    claim TEXT,
+    claim_until INTEGER,
+    report_json TEXT
+);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_feed_health','','已授权公开源的巡检配置和最近结果'),
+    ('spk_feed_health','source_id','实时聚合来源标识'),
+    ('spk_feed_health','feed_revision','绑定的聚合规则修订号'),
+    ('spk_feed_health','revision','巡检配置修订号'),
+    ('spk_feed_health','model','巡检目标 DSM 完整机型标识'),
+    ('spk_feed_health','interval_minutes','巡检间隔分钟数，零表示仅手动'),
+    ('spk_feed_health','checked_at','最近巡检完成时间，Unix 毫秒'),
+    ('spk_feed_health','claim','正在执行的巡检标识'),
+    ('spk_feed_health','claim_until','巡检占用截止时间，Unix 毫秒'),
+    ('spk_feed_health','report_json','本地巡检结果、候选套件标识与待复核异常，不含访问地址');
+
+-- 平台容量告警只针对配置的目录及上报的 Worker，零表示停用该阈值。
+CREATE TABLE IF NOT EXISTS spk_storage_thresholds (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    volume_gib INTEGER NOT NULL CHECK (volume_gib BETWEEN 0 AND 1048576),
+    worker_gib INTEGER NOT NULL CHECK (worker_gib BETWEEN 0 AND 1048576),
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    updated_by TEXT NOT NULL
+);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_storage_thresholds','','存储和构建节点可用空间告警阈值'),
+    ('spk_storage_thresholds','id','单例设置，固定为一'),
+    ('spk_storage_thresholds','volume_gib','平台存储卷最低可用 GiB，零为关闭'),
+    ('spk_storage_thresholds','worker_gib','构建节点工作区最低可用 GiB，零为关闭'),
+    ('spk_storage_thresholds','revision','设置修订号，阻止覆盖他人更改'),
+    ('spk_storage_thresholds','updated_by','最近保存设置的管理员');
+
+-- 私有发布按设备和套件固定一份制品。仅存订阅凭据摘要与可回退的上一份摘要。
+CREATE TABLE IF NOT EXISTS spk_release_subscriptions (
+    device_id TEXT NOT NULL REFERENCES spk_devices(id) ON DELETE CASCADE,
+    package_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    bound_group TEXT,
+    model TEXT NOT NULL,
+    architecture TEXT NOT NULL,
+    channel TEXT NOT NULL CHECK(channel IN ('DEVELOPMENT','TEST','STABLE')),
+    artifact_id TEXT NOT NULL REFERENCES spk_artifacts(id),
+    sha256 TEXT NOT NULL,
+    previous_channel TEXT,
+    previous_id TEXT REFERENCES spk_artifacts(id),
+    previous_sha256 TEXT,
+    paused INTEGER NOT NULL CHECK(paused IN (0,1)),
+    actor TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    revision TEXT NOT NULL,
+    PRIMARY KEY(device_id, package_id)
+);
+CREATE INDEX IF NOT EXISTS spk_subscription_active ON spk_release_subscriptions(artifact_id);
+CREATE INDEX IF NOT EXISTS spk_subscription_previous ON spk_release_subscriptions(previous_id);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_release_subscriptions','','按设备隔离的私有渠道与灰度供源'),
+    ('spk_release_subscriptions','device_id','设备记录标识'),
+    ('spk_release_subscriptions','package_id','订阅的套件标识'),
+    ('spk_release_subscriptions','token_hash','随机订阅令牌的 SHA-256 摘要'),
+    ('spk_release_subscriptions','bound_group','通过设备组授权时的组名，直接授权为空'),
+    ('spk_release_subscriptions','model','签发时的完整 DSM 机型'),
+    ('spk_release_subscriptions','architecture','签发时的处理器架构'),
+    ('spk_release_subscriptions','channel','当前开发、测试或稳定渠道'),
+    ('spk_release_subscriptions','artifact_id','当前供源的安装包标识'),
+    ('spk_release_subscriptions','sha256','当前供源的原始制品摘要'),
+    ('spk_release_subscriptions','previous_channel','可回退的上一个渠道'),
+    ('spk_release_subscriptions','previous_id','可回退的上一份制品标识'),
+    ('spk_release_subscriptions','previous_sha256','可回退的上一份制品原始摘要'),
+    ('spk_release_subscriptions','paused','是否暂停供源'),
+    ('spk_release_subscriptions','actor','最近一次更新的操作人'),
+    ('spk_release_subscriptions','updated_at','最近更新时间，Unix 毫秒'),
+    ('spk_release_subscriptions','revision','防止重复应用已过期预览的修订标识');

@@ -18,6 +18,7 @@ import {
     type ExternalSourceConfiguration,
 } from "../api/externalSources";
 import ExternalFeedPanel from "./ExternalFeedPanel.vue";
+import ExternalHealthPanel from "./ExternalHealthPanel.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import AdminPagination from "./AdminPagination.vue";
 import { requestPage, useAdminPage } from "../utils/adminPage";
@@ -67,6 +68,10 @@ function searchSources() {
 }
 const configurationNotice = ref("");
 const feedPanel = ref<InstanceType<typeof ExternalFeedPanel>>();
+const healthPanel = ref<InstanceType<typeof ExternalHealthPanel>>();
+function configureHealth(source: ExternalSourceConfiguration) {
+    healthPanel.value?.configure(source);
+}
 function configureFeed(source: ExternalSourceConfiguration) {
     feedPanel.value?.configure(source);
 }
@@ -600,6 +605,16 @@ async function importPackage(remote: boolean) {
                                     实时聚合
                                 </button>
                                 <button
+                                    v-if="source.feedPriority != null"
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="busy || importing"
+                                    @click="configureHealth(source)"
+                                    :aria-label="source.name + ' 健康巡检'"
+                                >
+                                    健康巡检
+                                </button>
+                                <button
                                     type="button"
                                     class="secondary"
                                     :disabled="busy || importing"
@@ -1085,6 +1100,7 @@ async function importPackage(remote: boolean) {
         </dl>
     </AdminFormDialog>
     <ExternalFeedPanel ref="feedPanel" @saved="feedSaved" />
+    <ExternalHealthPanel ref="healthPanel" />
 </template>
 
 <style scoped>

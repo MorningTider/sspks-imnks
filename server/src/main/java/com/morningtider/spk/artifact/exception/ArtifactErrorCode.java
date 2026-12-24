@@ -105,7 +105,7 @@ public enum ArtifactErrorCode implements ServiceCode {
         "设备或固件不兼容，或指定套件版本未在设备上运行，无法登记通过"),
     SPK_DELETE_INELIGIBLE("0010024",
         HttpStatus.CONFLICT,
-        "安装包仍被流水线或验收源引用，或当前状态不允许删除。请先下架已发布版本并撤销有效验收源");
+        "安装包仍被流水线、验收源或渠道订阅引用，或当前状态不允许删除。请先下架已发布版本并撤销相关引用");
 
     private final String code;
     private final HttpStatus status;

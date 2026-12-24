@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.storage.mapper.StorageMapper">
+    <select id="limits" resultType="com.morningtider.spk.storage.entity.StorageRows$Limits">
+        SELECT volume_gib, worker_gib, revision FROM spk_storage_thresholds WHERE id = 1
+    </select>
+    <insert id="save">
+        INSERT INTO spk_storage_thresholds (id,volume_gib,worker_gib,revision,updated_by)
+        SELECT 1, #{limits.volumeGib}, #{limits.workerGib}, 1, #{user}
+        WHERE #{limits.revision}=0 OR EXISTS (SELECT 1 FROM spk_storage_thresholds WHERE id=1)
+        ON CONFLICT(id) DO UPDATE SET volume_gib=excluded.volume_gib,worker_gib=excluded.worker_gib,
+            revision=revision+1,updated_by=excluded.updated_by
+        WHERE revision=#{limits.revision}
+    </insert>
+    <select id="database" resultType="string">
+        SELECT file FROM pragma_database_list WHERE name='main'
+    </select>
+    <!-- 内部租约由节点账号和尝试 ID 组成，仅将已登记的节点名称带出数据库。 -->
+    <select id="owners" resultType="com.morningtider.spk.storage.entity.StorageRows$Owner">
+        WITH files(kind,filename,project_id,lease) AS (
+            SELECT 'SPK', a.id||'.spk', o.project_id,t.lease_id
+            FROM spk_artifacts a
+            LEFT JOIN spk_artifact_origins o ON o.artifact_id=a.id AND o.initial=1
+            LEFT JOIN spk_build_tasks t ON t.id=o.task_id
+            WHERE a.state!='PURGED'
+            UNION ALL
+            SELECT 'DEPENDENCY', d.sha256||'.tar.gz',r.project_id,NULL
+            FROM spk_build_stage_dependencies d JOIN spk_build_pipeline_revisions r ON r.id=d.revision_id
+            UNION ALL
+            SELECT 'DEPENDENCY', a.sha256||'.tar.gz',t.project_id,t.lease_id
+            FROM spk_build_task_archives a JOIN spk_build_tasks t ON t.id=a.task_id
+            UNION ALL
+            SELECT 'IMAGE', substr(e.image_id,8)||'.tar',t.project_id,e.lease_id
+            FROM spk_build_image_evidence e JOIN spk_build_tasks t ON t.id=e.task_id
+            WHERE e.image_id GLOB 'sha256:*'
+            UNION ALL
+            SELECT 'IMAGE', substr(image,8)||'.tar',project_id,lease_id FROM spk_build_tasks WHERE image GLOB 'sha256:*'
+            UNION ALL
+            SELECT 'IMAGE', substr(image,8)||'.tar',project_id,NULL FROM spk_build_pipeline_revisions WHERE image GLOB 'sha256:*'
+            UNION ALL
+            SELECT 'IMAGE', substr(s.image,8)||'.tar',r.project_id,NULL
+            FROM spk_build_pipeline_stages s JOIN spk_build_pipeline_revisions r ON r.id=s.revision_id WHERE s.image GLOB 'sha256:*'
+        )
+        SELECT kind,filename,
+            CASE WHEN COUNT(DISTINCT f.project_id)=1 THEN MAX(f.project_id) END AS project_id,
+            CASE WHEN COUNT(DISTINCT f.project_id)>1 THEN '多个项目共享' ELSE MAX(p.name) END AS project,
+            CASE WHEN COUNT(DISTINCT w.worker_name)>1 THEN '多个节点共享' ELSE MAX(w.worker_name) END AS worker
+        FROM files f
+        LEFT JOIN upstream_projects p ON p.id=f.project_id
+        LEFT JOIN spk_attempt_policy w ON w.attempt_id=substr(f.lease,instr(f.lease,'~')+1)
+        GROUP BY kind,filename
+    </select>
+    <select id="logs" resultType="com.morningtider.spk.storage.entity.StorageRows$Logs">
+        WITH logs(task_id,attempt_id,bytes,expired) AS (
+            SELECT l.task_id,l.attempt_id,length(CAST(l.output AS BLOB)),julianday(e.finished_at)&lt;=julianday(#{cutoff})
+            FROM spk_build_attempt_logs l
+            LEFT JOIN spk_build_attempt_phases e ON e.task_id=l.task_id AND e.attempt_id=l.attempt_id AND e.position=-1
+            UNION ALL
+            SELECT task_id,substr(lease_id,instr(lease_id,'~')+1),length(CAST(log_tail AS BLOB)),0 FROM spk_build_live_output
+        ), single_worker AS (
+            SELECT c.task_id,MAX(w.worker_name) AS name
+            FROM spk_build_attempt_claims c LEFT JOIN spk_attempt_policy w ON w.attempt_id=c.attempt_id
+            GROUP BY c.task_id HAVING COUNT(DISTINCT w.worker_name)=1 AND COUNT(*)=COUNT(w.worker_name)
+        )
+        SELECT t.project_id,p.name,COALESCE(w.worker_name,s.name),COUNT(*),COALESCE(SUM(bytes),0),
+            SUM(CASE WHEN expired THEN 1 ELSE 0 END),SUM(CASE WHEN expired THEN bytes ELSE 0 END)
+        FROM logs l
+        LEFT JOIN spk_build_tasks t ON t.id=l.task_id
+        LEFT JOIN upstream_projects p ON p.id=t.project_id
+        LEFT JOIN spk_attempt_policy w ON w.attempt_id=l.attempt_id
+        LEFT JOIN single_worker s ON s.task_id=l.task_id
+        GROUP BY t.project_id,COALESCE(w.worker_name,s.name)
+    </select>
+    <select id="retention" resultType="com.morningtider.spk.storage.entity.StorageRows$Retention">
+        WITH packages AS (
+          SELECT package_id, MAX(display_name) AS display_name FROM spk_artifacts
+          WHERE state NOT IN ('PURGED','DELETING') GROUP BY package_id
+        ), purged AS (
+          SELECT a.package_id,COUNT(*) AS deleted,SUM(a.size_bytes) AS bytes
+          FROM spk_publication_events e JOIN spk_artifacts a ON a.id=e.artifact_id
+          JOIN spk_package_retention r ON r.package_id=a.package_id
+          WHERE e.new_state='PURGED' AND a.state='PURGED' AND e.actor='system:repository-retention'
+            AND julianday(e.occurred_at) &gt;= julianday(r.last_run_at)
+          GROUP BY a.package_id
+        )
+        SELECT p.package_id,p.display_name,COALESCE(r.enabled,0),COALESCE(r.keep_history,2),
+            COALESCE(r.minimum_age_days,0),COALESCE(r.daily_time,'03:00'),r.last_run_at,
+            COALESCE(r.last_deleted,0),COALESCE(r.last_failed,0),
+            CASE WHEN r.last_run_at IS NOT NULL AND COALESCE(q.deleted,0)=r.last_deleted THEN COALESCE(q.bytes,0) END
+        FROM packages p LEFT JOIN spk_package_retention r ON r.package_id=p.package_id
+        LEFT JOIN purged q ON q.package_id=p.package_id ORDER BY r.enabled DESC, r.last_run_at DESC, p.package_id
+    </select>
+</mapper>

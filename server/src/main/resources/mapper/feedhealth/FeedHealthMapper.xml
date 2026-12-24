@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.feedhealth.mapper.FeedHealthMapper">
+    <sql id="active">
+        FROM spk_feed_health h
+        JOIN spk_external_feeds f ON f.source_id=h.source_id AND f.enabled=1 AND f.revision=h.feed_revision
+    </sql>
+    <select id="current" resultType="com.morningtider.spk.feedhealth.entity.FeedHealthDo">
+        SELECT h.* <include refid="active"/> WHERE h.source_id=#{id}
+    </select>
+    <insert id="configure">
+        INSERT INTO spk_feed_health(source_id,feed_revision,revision,model,interval_minutes)
+        SELECT source_id,revision,#{row.revision},#{row.model},#{row.intervalMinutes}
+        FROM spk_external_feeds WHERE source_id=#{row.sourceId} AND revision=#{row.feedRevision} AND enabled=1
+        ON CONFLICT(source_id) DO UPDATE SET
+            revision=excluded.revision,feed_revision=excluded.feed_revision,model=excluded.model,
+            interval_minutes=excluded.interval_minutes,claim=NULL,claim_until=NULL,
+            checked_at=CASE WHEN model=excluded.model AND feed_revision=excluded.feed_revision THEN checked_at END,
+            report_json=CASE WHEN model=excluded.model AND feed_revision=excluded.feed_revision THEN report_json END
+        WHERE (revision=#{expected} AND <include refid="available"/>) OR feed_revision!=excluded.feed_revision
+    </insert>
+    <sql id="available">
+        (claim_until IS NULL OR claim_until &lt;= #{now})
+    </sql>
+    <sql id="due">
+        interval_minutes &gt; 0 AND (checked_at IS NULL OR checked_at + interval_minutes * 60000 &lt;= #{now})
+    </sql>
+    <sql id="matches">
+        source_id=#{row.sourceId} AND revision=#{row.revision}
+        AND EXISTS (SELECT 1 FROM spk_external_feeds WHERE source_id=#{row.sourceId}
+            AND revision=#{row.feedRevision} AND enabled=1)
+    </sql>
+    <update id="claim">
+        UPDATE spk_feed_health SET claim=#{token},claim_until=#{now}+120000
+        WHERE <include refid="matches"/> AND <include refid="available"/>
+            AND checked_at IS #{row.checkedAt}
+        <choose>
+            <when test="manual"> AND (checked_at IS NULL OR checked_at+5000 &lt;= #{now}) </when>
+            <otherwise> AND <include refid="due"/> </otherwise>
+        </choose>
+    </update>
+    <update id="finish">
+        UPDATE spk_feed_health SET report_json=#{row.reportJson},checked_at=#{row.checkedAt},claim=NULL,claim_until=NULL
+        WHERE <include refid="matches"/> AND claim=#{token}
+    </update>
+    <select id="due" resultType="string">
+        SELECT h.source_id <include refid="active"/>
+        WHERE <include refid="available"/> AND <include refid="due"/>
+        ORDER BY checked_at,h.source_id LIMIT 8
+    </select>
+    <select id="others" resultType="string">
+        SELECT DISTINCT item.value <include refid="active"/>
+        JOIN spk_external_sources s ON s.id=h.source_id
+        JOIN json_each(h.report_json,'$.catalog') item
+        WHERE h.source_id!=#{id} AND h.model=#{model} AND s.firmware=#{firmware}
+          AND json_extract(h.report_json,'$.report.fetchedAt') &gt;= #{since}
+          AND item.value IN (SELECT value FROM json_each(#{candidates}))
+    </select>
+</mapper>

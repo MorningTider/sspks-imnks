@@ -123,7 +123,7 @@ async function unlink() {
             message:
                 "停止接收 " +
                 props.device.name +
-                " 的 Agent 上报。配对码和令牌立即失效，SSH 配置不变。",
+                " 的 Agent 上报。配对码和令牌立即失效，SSH 配置不变。如果当前清单来自 Agent，设备验收地址和渠道订阅也会撤销。",
             confirmLabel: "确认撤销",
         }))
     )

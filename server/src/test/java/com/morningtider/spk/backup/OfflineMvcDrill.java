@@ -17,6 +17,7 @@ import com.morningtider.spk.auth.config.SecurityConfiguration;
 import com.morningtider.spk.auth.controller.AuthController;
 import com.morningtider.spk.auth.service.DatabaseAdminDetailsService;
 import com.morningtider.spk.auth.service.impl.AccountAuditServiceImpl;
+import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.common.component.FileDownloadResponse;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
@@ -28,6 +29,7 @@ import com.morningtider.spk.repository.service.DsmAcceptanceSourceService;
 import com.morningtider.spk.repository.service.impl.DsmRepositoryServiceImpl;
 import com.morningtider.spk.source.dto.ExternalFeedResultDto;
 import com.morningtider.spk.source.service.ExternalFeedService;
+import com.morningtider.spk.storage.component.StorageMonitor;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import jakarta.servlet.Filter;
 import jakarta.servlet.http.Cookie;
@@ -290,6 +292,8 @@ public final class OfflineMvcDrill {
     @MapperScan({
         "com.morningtider.spk.auth.mapper",
         "com.morningtider.spk.artifact.mapper",
+        "com.morningtider.spk.channel.mapper",
+        "com.morningtider.spk.storage.mapper",
         "com.morningtider.spk.repository.mapper",
         "com.morningtider.spk.platform.mapper",
     })
@@ -308,6 +312,8 @@ public final class OfflineMvcDrill {
         DsmArtifactIndex.class,
         FileDownloadResponse.class,
         MultipartProperties.class,
+        BuildEnvironmentMonitor.class,
+        StorageMonitor.class,
         DsmDownloadRouting.class,
     })
     static class DrillBeans {

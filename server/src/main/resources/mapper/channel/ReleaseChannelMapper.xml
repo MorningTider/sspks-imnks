@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.channel.mapper.ReleaseChannelMapper">
+    <sql id="pins">
+        SELECT s.*, a.version, old.version AS previous_version
+        FROM spk_release_subscriptions s
+        JOIN spk_artifacts a ON a.id = s.artifact_id
+        LEFT JOIN spk_artifacts old ON old.id = s.previous_id
+    </sql>
+    <select id="list" resultType="com.morningtider.spk.channel.entity.ReleaseSubscriptionDo">
+        <include refid="pins"/> WHERE s.package_id = #{packageId} ORDER BY s.device_id
+    </select>
+    <select id="find" resultType="com.morningtider.spk.channel.entity.ReleaseSubscriptionDo">
+        <include refid="pins"/> WHERE s.token_hash = #{hash}
+    </select>
+    <insert id="save">
+        INSERT INTO spk_release_subscriptions
+            (device_id, package_id, token_hash, bound_group, model, architecture, channel, artifact_id,
+             sha256, previous_channel, previous_id, previous_sha256, paused, actor, updated_at, revision)
+        SELECT #{row.deviceId}, #{row.packageId}, #{row.tokenHash}, #{row.boundGroup}, #{row.model},
+            #{row.architecture}, #{row.channel}, #{row.artifactId}, #{row.sha256}, #{row.previousChannel},
+            #{row.previousId}, #{row.previousSha256}, #{row.paused}, #{row.actor}, #{row.updatedAt}, #{row.revision}
+        WHERE #{prior} IS NULL OR EXISTS
+            (SELECT 1 FROM spk_release_subscriptions WHERE device_id=#{row.deviceId}
+                AND package_id=#{row.packageId} AND revision=#{prior})
+        ON CONFLICT(device_id, package_id) DO UPDATE SET token_hash=excluded.token_hash,
+            bound_group=excluded.bound_group, model=excluded.model, architecture=excluded.architecture,
+            channel=excluded.channel, artifact_id=excluded.artifact_id, sha256=excluded.sha256,
+            previous_channel=excluded.previous_channel, previous_id=excluded.previous_id,
+            previous_sha256=excluded.previous_sha256, paused=excluded.paused, actor=excluded.actor,
+            updated_at=excluded.updated_at, revision=excluded.revision
+        WHERE revision=#{prior}
+    </insert>
+    <delete id="revoke">
+        DELETE FROM spk_release_subscriptions WHERE device_id=#{deviceId} AND package_id=#{packageId}
+          AND revision=#{revision}
+    </delete>
+    <delete id="revokeDisconnected">
+        DELETE FROM spk_release_subscriptions AS s WHERE device_id=#{id} AND NOT EXISTS (
+            SELECT 1 FROM spk_devices d WHERE d.id=s.device_id AND d.enabled=1 AND d.last_sync_at IS NOT NULL
+                AND d.last_attempt_at IS NOT NULL AND (s.bound_group IS NULL OR d.group_name=s.bound_group))
+    </delete>
+    <delete id="revokeCurrent">
+        DELETE FROM spk_release_subscriptions WHERE artifact_id=#{id}
+    </delete>
+    <update id="forgetPrevious">
+        UPDATE spk_release_subscriptions SET previous_id=NULL, previous_sha256=NULL, previous_channel=NULL,
+            revision=lower(hex(randomblob(16))) WHERE previous_id=#{id}
+    </update>
+</mapper>

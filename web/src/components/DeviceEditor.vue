@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { saveDevice, type Device, type DeviceSettings } from "../api/devices";
 import AdminFormDialog from "./AdminFormDialog.vue";
 const props = defineProps<{ device?: Device }>();
@@ -36,6 +36,17 @@ watch(open, (visible) => {
         props.device.credentialConfigured ||
         !!props.device.username;
     mode.value = props.device?.credentialConfigured ? "keep" : "change";
+});
+const invalidatesLinks = computed(() => {
+    const d = props.device;
+    return (
+        d &&
+        ((d.enabled && !form.value.enabled) ||
+            form.value.host !== d.host ||
+            form.value.fallbackHost !== d.fallbackHost ||
+            form.value.port !== d.port ||
+            (configureSsh.value && mode.value !== "keep"))
+    );
 });
 function resetCredential() {
     secret.value = "";
@@ -190,6 +201,20 @@ async function submit() {
             <label class="enabled"
                 ><input type="checkbox" v-model="form.enabled" />启用设备</label
             >
+            <p class="span" role="status" v-if="invalidatesLinks">
+                保存这项连接变更后，现有设备验收地址和渠道订阅会被撤销。请在重新同步后为设备分配新地址。
+            </p>
+            <p
+                class="span"
+                role="status"
+                v-else-if="
+                    device &&
+                    device.groupName &&
+                    device.groupName !== form.groupName
+                "
+            >
+                离开原设备组后，按原组分配的渠道订阅会失效。
+            </p>
             <button :disabled="saving">
                 {{ saving ? "保存中…" : "保存设备" }}
             </button>

@@ -30,7 +30,7 @@ import org.springframework.stereotype.Component;
 public class LiveDirectoryReader {
 
     private static final long MAX_AGE = Duration.ofHours(24).toMillis();
-    private static final Directory EMPTY = new Directory(List.of(), 0);
+    private static final Directory EMPTY = new Directory(List.of(), 0, 0, 0);
 
     @Resource
     private FeedAdapter adapter;
