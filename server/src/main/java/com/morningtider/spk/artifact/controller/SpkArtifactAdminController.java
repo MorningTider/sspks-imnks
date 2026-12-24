@@ -15,9 +15,11 @@ import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.repository.dto.CatalogCreditDto;
+import com.morningtider.spk.repository.dto.DsmCategoryDto;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
 import com.morningtider.spk.repository.service.RepositoryRetentionService;
 import com.morningtider.spk.repository.vo.CatalogCreditVo;
+import com.morningtider.spk.repository.vo.DsmCategoryVo;
 import jakarta.annotation.Resource;
 import java.security.Principal;
 import java.util.List;
@@ -250,6 +252,38 @@ public class SpkArtifactAdminController {
     @GetMapping("/{id}")
     public Result<SpkArtifactVo> artifact(@PathVariable String id) {
         return ResultUtils.success(SpkArtifactVo.from(packages.adminArtifact(id)));
+    }
+
+    /**
+     * 查询 DSM 标准分类及当前套件的选择。
+     *
+     * @param id 安装包标识
+     * @return 全部可选分类及其勾选状态
+     */
+    @GetMapping("/{id}/dsm-categories")
+    public Result<List<DsmCategoryVo>> dsmCategories(@PathVariable String id) {
+        List<String> selected = repository.dsmCategories(id);
+        return ResultUtils.success(DsmCategoryDto.OPTIONS.stream()
+                .map(option ->
+                    new DsmCategoryVo(option.id(),
+                        option.name(),
+                        selected.contains(option.id())))
+                .toList());
+    }
+
+    /**
+     * 更新同一套件所有版本共用的 DSM 分类。
+     *
+     * @param id 安装包标识
+     * @param categories 分类标识，空数组清除配置
+     * @return 保存结果
+     */
+    // prettier-ignore
+    @PutMapping("/{id}/dsm-categories")
+    public Result<Void> saveDsmCategories(@PathVariable String id
+            , @RequestBody List<String> categories) {
+        repository.saveDsmCategories(id, categories);
+        return ResultUtils.success();
     }
 
     /**

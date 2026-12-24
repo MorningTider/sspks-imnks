@@ -1,5 +1,6 @@
 package com.morningtider.spk.repository.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
 
@@ -15,6 +16,7 @@ public record DsmPackageVo(String version,
     String deppkgs,
     String depsers,
     String conflictpkgs,
+    @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> category,
     List<String> thumbnail,
     boolean thirdparty,
     String maintainer,

@@ -13,6 +13,7 @@ import { listArtifactBuilds } from "../api/buildTasks";
 import { getExternalImportSources } from "../api/externalSources";
 import { stateLabel } from "../api/artifactState";
 import { request } from "../api/request";
+import DsmCategoryEditor from "./DsmCategoryEditor.vue";
 import CatalogCreditEditor from "./CatalogCreditEditor.vue";
 import RuntimeChecksPanel from "./RuntimeChecksPanel.vue";
 
@@ -544,15 +545,19 @@ function approveHistory() {
             </section>
             <form class="version-category" @submit.prevent="saveCategory">
                 <label
-                    >套件分类<input
+                    >网页分类<input
                         v-model="categoryInput"
                         maxlength="40"
                         :disabled="busy"
                 /></label>
                 <button type="submit" class="secondary" :disabled="busy">
-                    保存分类
+                    保存网页分类
                 </button>
             </form>
+            <DsmCategoryEditor
+                :key="history.packageId"
+                :artifact-id="history.id"
+            />
             <CatalogCreditEditor :key="history.id" :artifact-id="history.id" />
             <section class="version-section" v-if="history.compatibility">
                 <h3>DSM 兼容声明</h3>

@@ -4,6 +4,30 @@ import type { RuntimeCheck } from "./runtimeChecks";
 
 const path = "/api/admin/packages";
 
+export interface DsmCategory {
+    id: string;
+    name: string;
+    selected: boolean;
+}
+
+function dsmCategoryPath(artifactId: string) {
+    return path + "/" + encodeURIComponent(artifactId) + "/dsm-categories";
+}
+
+export async function getDsmCategories(artifactId: string) {
+    const options = await request<DsmCategory[]>(dsmCategoryPath(artifactId));
+    if (!options?.length) throw new Error("未取得 DSM 分类选项");
+    return options;
+}
+
+export function saveDsmCategories(artifactId: string, ids: string[]) {
+    return request<void>(dsmCategoryPath(artifactId), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(ids),
+    });
+}
+
 export interface AdminArtifact {
     id: string;
     package_id: string;

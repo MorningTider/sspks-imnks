@@ -3571,6 +3571,14 @@ class DsmPublishingFlowTest {
             .path("url")
             .asText();
         String path = URI.create(url).getPath();
+        mvc.perform(put("/api/admin/packages/" + upgrade.getId() + "/dsm-categories")
+                .session(session)
+                .cookie(csrf)
+                .header("X-XSRF-TOKEN", csrf.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    ["utilities"]
+                    """)).andExpect(status().isOk());
         String firstDownload = path + "downloads/" + first.getId() + ".spk";
         String upgradeDownload = path + "downloads/" + upgrade.getId() + ".spk";
         String tokenHash = jdbcTemplate.queryForObject("SELECT token_hash FROM spk_dsm_acceptance_sources WHERE package_id = ?",
@@ -3590,6 +3598,7 @@ class DsmPublishingFlowTest {
                 .param("build", "90080"))
             .andExpect(status().isOk())
             .andExpect(header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.packages[0].category[0]").value("utilities"))
             .andExpect(jsonPath("$.packages[0].link").value("https://spk.example" + firstDownload));
         mvc.perform(get(firstDownload))
             .andExpect(status().isOk())
@@ -3821,6 +3830,37 @@ class DsmPublishingFlowTest {
                 .header("X-XSRF-TOKEN", writeToken.getValue())
                 .param("category", "")).andExpect(status().isOk());
         mvc.perform(get("/api/public/packages")).andExpect(jsonPath("$.data[0].category").isEmpty());
+        String dsmCategories = adminArtifact + "/dsm-categories";
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].category").doesNotExist());
+        mvc.perform(get(dsmCategories)).andExpect(status().isUnauthorized());
+        mvc.perform(put(dsmCategories)
+                .session(session)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("[]")).andExpect(status().isForbidden());
+        mvc.perform(put(dsmCategories)
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    ["productivity","multimedia","multimedia"]
+                    """)).andExpect(status().isOk());
+        mvc.perform(put(dsmCategories)
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    ["utilities","unknown"]
+                    """)).andExpect(status().isBadRequest());
+        mvc.perform(get(dsmCategories).session(session))
+            .andExpect(jsonPath("$.data.length()").value(8))
+            .andExpect(jsonPath("$.data[?(@.id == 'multimedia' && @.selected == true)]").isNotEmpty());
+        mvc.perform(dsmQuery())
+            .andExpect(jsonPath("$.packages[0].category.length()").value(2))
+            .andExpect(jsonPath("$.packages[0].category[0]").value("multimedia"))
+            .andExpect(jsonPath("$.packages[0].category[1]").value("productivity"));
+        mvc.perform(get("/api/public/packages")).andExpect(jsonPath("$.data[0].category").isEmpty());
         String creditPath = adminArtifact + "/catalog-credit";
         mvc.perform(get(creditPath)).andExpect(status().isUnauthorized());
         mvc.perform(put(creditPath)
@@ -3951,6 +3991,15 @@ class DsmPublishingFlowTest {
         mvc.perform(authenticatedPost(updatePath + "/approve", session, writeToken)).andExpect(status().isOk());
         mvc.perform(authenticatedPost(updatePath + "/publish", session, writeToken)).andExpect(status().isOk());
         mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].version").value("1.0-98"));
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].category[0]").value("multimedia"));
+        mvc.perform(put(updatePath + "/dsm-categories")
+                .session(session)
+                .cookie(writeToken)
+                .header("X-XSRF-TOKEN", writeToken.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("[]")).andExpect(status().isOk());
+        mvc.perform(dsmQuery()).andExpect(jsonPath("$.packages[0].category").doesNotExist());
+        mvc.perform(get(dsmCategories).session(session)).andExpect(jsonPath("$.data[?(@.selected == true)]").isEmpty());
         String offer =
             "/api/admin/repository/ds920-plus/" +
             packageId +

@@ -15,6 +15,7 @@ import com.morningtider.spk.artifact.service.impl.PackageStoreImpl;
 import com.morningtider.spk.repository.component.DsmArtifactIndex;
 import com.morningtider.spk.repository.controller.DsmRepositoryController;
 import com.morningtider.spk.repository.mapper.SpkCatalogCreditMapper;
+import com.morningtider.spk.repository.mapper.SpkDsmCategoryMapper;
 import com.morningtider.spk.repository.service.impl.DsmRepositoryServiceImpl;
 import com.morningtider.spk.source.dto.ExternalFeedResultDto;
 import com.morningtider.spk.source.service.ExternalFeedService;
@@ -203,6 +204,9 @@ class DsmRepositoryTest {
         ReflectionTestUtils.setField(service,
             "credits",
             mock(SpkCatalogCreditMapper.class));
+        ReflectionTestUtils.setField(service,
+            "categoryMapper",
+            mock(SpkDsmCategoryMapper.class));
         ReflectionTestUtils.setField(service, "artifactIndex", index);
         DsmRepositoryController controller = new DsmRepositoryController();
         ReflectionTestUtils.setField(controller, "repositoryService", service);

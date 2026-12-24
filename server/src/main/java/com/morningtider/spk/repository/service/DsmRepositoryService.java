@@ -14,6 +14,22 @@ public interface DsmRepositoryService {
     /** 查询包含署名的公开网页目录。 */
     List<SpkArtifactDto> listPublished();
 
+    /**
+     * 获取安装包所属套件的 DSM 分类。
+     *
+     * @param id 安装包标识
+     * @return 选中的分类标识
+     */
+    List<String> dsmCategories(String id);
+
+    /**
+     * 设置安装包所属套件的 DSM 分类。
+     *
+     * @param id 安装包标识
+     * @param categories 选中的标准分类，空列表表示清除
+     */
+    void saveDsmCategories(String id, List<String> categories);
+
     /** 查询指定版本的补充署名。 */
     CatalogCreditDto credit(String id);
 

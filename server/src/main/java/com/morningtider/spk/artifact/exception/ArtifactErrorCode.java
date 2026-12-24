@@ -76,6 +76,9 @@ public enum ArtifactErrorCode implements ServiceCode {
     SPK_ACCEPTANCE_SOURCE_EXPIRED("0010023",
         HttpStatus.CONFLICT,
         "验收地址已失效，请生成新地址"),
+    SPK_DSM_CATEGORY_INVALID("0010025",
+        HttpStatus.BAD_REQUEST,
+        "请选择 DSM 套件中心支持的分类"),
     SPK_DELETE_INELIGIBLE("0010024",
         HttpStatus.CONFLICT,
         "安装包正在被流水线使用，或当前状态不允许删除。已发布的版本请先下架");

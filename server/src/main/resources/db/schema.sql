@@ -404,6 +404,12 @@ CREATE TABLE IF NOT EXISTS spk_catalog_credits (
     publisher TEXT NOT NULL
 );
 
+-- 本地套件在 DSM 套件中心的原生分类，与网页自定义分类独立。
+CREATE TABLE IF NOT EXISTS spk_dsm_categories (
+    package_id VARCHAR(128) PRIMARY KEY,
+    categories TEXT NOT NULL
+);
+
 -- 按套件标识保存的分类。
 CREATE TABLE IF NOT EXISTS spk_package_categories (
     package_id VARCHAR(128) PRIMARY KEY,
@@ -1058,6 +1064,9 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_catalog_credits', 'developer', '原始开发者名称'),
     ('spk_catalog_credits', 'developer_url', '上游仓库链接'),
     ('spk_catalog_credits', 'publisher', '平台发布者名称'),
+    ('spk_dsm_categories', '', '同一套件在正式源和验收源共用的 DSM 分类。'),
+    ('spk_dsm_categories', 'package_id', 'SPK INFO 声明的套件标识'),
+    ('spk_dsm_categories', 'categories', '按标准顺序排列、以逗号分隔的 DSM 分类标识'),
     ('spk_package_categories', '', '同一套件各版本共用的分类。'),
     ('spk_package_categories', 'package_id', 'SPK INFO 声明的套件标识'),
     ('spk_package_categories', 'category', '管理员设置的套件分类'),

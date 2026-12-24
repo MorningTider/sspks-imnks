@@ -12,8 +12,11 @@ import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.repository.component.DsmArtifactIndex;
 import com.morningtider.spk.repository.dto.CatalogCreditDto;
+import com.morningtider.spk.repository.dto.DsmCategoryDto;
 import com.morningtider.spk.repository.entity.SpkCatalogCreditDo;
+import com.morningtider.spk.repository.entity.SpkDsmCategoryDo;
 import com.morningtider.spk.repository.mapper.SpkCatalogCreditMapper;
+import com.morningtider.spk.repository.mapper.SpkDsmCategoryMapper;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
 import com.morningtider.spk.repository.vo.DsmPackageVo;
 import com.morningtider.spk.repository.vo.DsmRepositoryVo;
@@ -31,6 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -54,6 +58,9 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
     @Resource
     private SpkCatalogCreditMapper credits;
 
+    @Resource
+    private SpkDsmCategoryMapper categoryMapper;
+
     @Value("${platform.repository-base-url}")
     private String publicBase;
 
@@ -75,9 +82,14 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
                 (left, right) -> latestVersion(left, right, target));
         }
 
+        Map<String, List<String>> categories = categoriesByPackage(latest.keySet());
         List<DsmRepositoryVo.Entry> result = new ArrayList<>();
         for (Candidate candidate : latest.values()) {
-            result.add(toPackage(candidate, baseUrl, language));
+            result.add(toPackage(candidate,
+                    baseUrl,
+                    language,
+                    categories.getOrDefault(candidate.artifact().getPackageId(),
+                        List.of())));
         }
         for (Selection selection : externalFeeds
             .resolve(firmware, language, target)
@@ -103,11 +115,65 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
             }
             return new DsmRepositoryVo(candidate == null
                     ? List.of()
-                    : List.of(toPackage(candidate, baseUrl, language)));
+                    : List.of(toPackage(candidate,
+                              baseUrl,
+                              language,
+                              categoriesForPackage(artifact.getPackageId()))));
         } catch (IOException exception) {
             throw new ArtifactException(ArtifactErrorCode.SPK_REVIEW_FILE_INVALID,
                 exception);
         }
+    }
+
+    @Override
+    public List<String> dsmCategories(String id) {
+        return categoriesForPackage(packages.find(id, false).getPackageId());
+    }
+
+    @Override
+    // prettier-ignore
+    public void saveDsmCategories(String id, List<String> categories) {
+        String packageId = packages.find(id, false).getPackageId();
+        List<String> selected = standardCategories(categories);
+        if (!selected.containsAll(categories)) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_DSM_CATEGORY_INVALID);
+        }
+        if (selected.isEmpty()) {
+            categoryMapper.deleteById(packageId);
+            return;
+        }
+        SpkDsmCategoryDo row = new SpkDsmCategoryDo();
+        row.setPackageId(packageId);
+        row.setCategories(String.join(",", selected));
+        categoryMapper.saveCategories(row);
+    }
+
+    private List<String> standardCategories(List<String> categories) {
+        return DsmCategoryDto.OPTIONS.stream()
+            .map(DsmCategoryDto::id)
+            .filter(categories::contains)
+            .toList();
+    }
+
+    private List<String> categoriesForPackage(String packageId) {
+        return categoriesByPackage(Set.of(packageId)).getOrDefault(packageId,
+            List.of());
+    }
+
+    private Map<String, List<String>> categoriesByPackage(Set<String> packageIds) {
+        if (packageIds.isEmpty()) {
+            return Map.of();
+        }
+        List<SpkDsmCategoryDo> rows =
+            packageIds.size() <= 100
+                ? categoryMapper.selectByIds(packageIds)
+                : categoryMapper.selectList(null);
+        Map<String, List<String>> categories = new LinkedHashMap<>();
+        for (SpkDsmCategoryDo row : rows) {
+            categories.put(row.getPackageId(),
+                standardCategories(Arrays.asList(row.getCategories().split(","))));
+        }
+        return categories;
     }
 
     @Override
@@ -360,9 +426,11 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         return architectures.contains("noarch") ? 0 : 1;
     }
 
-    private DsmPackageVo toPackage(Candidate candidate,
-        String baseUrl,
-        String language) {
+    // prettier-ignore
+    private DsmPackageVo toPackage(Candidate candidate
+            , String baseUrl
+            , String language
+            , List<String> categories) {
         SpkArtifactDto artifact = candidate.artifact();
         Map<String, String> info = candidate.index().info();
         String downloadBase =
@@ -379,6 +447,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
             info.get("install_dep_packages"),
             info.get("start_dep_services"),
             info.get("install_conflict_packages"),
+            categories,
             Boolean.TRUE.equals(candidate.index().iconAvailable())
                 ? List.of(downloadBase + "/icon.png")
                 : List.of(),
