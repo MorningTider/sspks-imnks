@@ -1,34 +1,50 @@
-# 智能 SPK 构建与发布平台方案
+# SSPKS 使用手册
 
-本轮实施以[通用 SPK 平台重构计划与执行台账](spk-workflow/refactoring-plan.md)为准。P0 的 [Worker 重构设计](spk-workflow/worker-design.md) 记录模块划分、兼容协议与验收步骤。
+[项目首页](../README.md) · [快速开始](quickstart.md) · [故障排查](troubleshooting.md) · [历史资料](archive/README.md)
 
-[平台配置排查与迁移清单](spk-workflow/configuration-audit.md)列出目前写在代码、部署文件和页面中的参数，说明实际生效范围和迁移顺序。
+第一次使用时，先启动平台并注册管理员。接下来按套件来源选一条路径。
 
-方案初稿发表于 2026-12-01。当前运行、发布与配置入口见 [运行与部署手册](operations.md)。
+| 你手上的材料 | 下一步 | 可核对的结果 |
+| --- | --- | --- |
+| Git 仓库或应用归档 | [构建并发布首个版本](spk-workflow/usage.md) | 构建输出应用归档，组包输出 SPK，审批后发布 |
+| 上游已打好的 SPK | [选择成品路径](spk-workflow/usage.md#选择接入方式) | 保留上游文件，按 ID 和摘要校验 |
+| 其他站点的套件目录 | [预览、聚合或导入](sources.md) | 聚合使用原站链接，导入会在本地生成草稿 |
+| 已在平台上的安装包 | [管理版本、分类与供源](publishing.md) | 网页目录、目标机型查询和实际下载分别可查 |
 
-## 阅读顺序
+## 按工作台菜单查找
 
-1. [需求方案](requirements.md)：目标、范围、使用流程与验收边界。
-2. [功能清单](feature-checklist.md)：按阶段列出实施与验收项目。
-3. [升级设计方案](architecture.md)：技术架构、构建隔离、AI 配置与旧站迁移。
-4. 通用 SPK 流水线的[设计方案](spk-workflow/design.md)、[实现计划](spk-workflow/implementation.md)、[配置方案](spk-workflow/configuration.md)和[使用说明](spk-workflow/usage.md)。
+| 菜单组 | 工作台入口 | 使用说明 |
+| --- | --- | --- |
+| 套件发布 | 安装包列表、发布审批、上传安装包 | [发布状态、验收、回退和保留策略](publishing.md) |
+| 套件发布 | 第三方套件源 | [标准目录、JSON 和 HTML 解析](sources.md) |
+| 构建与上游 | 上游资源、流水线编排、待我审批 | [接入、连线和审批](spk-workflow/usage.md) |
+| 构建与上游 | Git 凭证、调度任务 | [凭证与触发规则](spk-workflow/configuration.md) |
+| 构建与上游 | 运行监控、日志检索 | [分阶段排障](troubleshooting.md) |
+| AI 配置 | 模型服务、MCP 服务、MCP 接入令牌、Skill | [模型和外部工具](administration.md) |
+| 系统管理 | 账号设置、账号审计、平台事件、通知配置、系统设置 | [权限、配置和通知](administration.md) |
 
-## 本次已对齐的方向
+## 按维护工作查找
 
-- Java Spring Boot 后端、Vue 3 中文管理后台，JDK 21 + Maven。
-- 默认单机部署，平台服务器同时运行构建 Worker，使用 Docker 隔离构建任务；保留远程节点扩展接口。
-- 支持人工上传 SPK、从其他第三方 SPK 源导入，以及从源码仓库分析、生成配方、构建、验证与发布。
-- DeepSeek、OpenRouter 及其他模型服务通过后台配置接入，不写死供应商、地址、模型或密钥。
-- 对新项目使用 AI 辅助适配，成功配方版本化保存；上游更新时优先复用配方。
-- 默认人工审核发布，允许按项目显式开启自动发布。
+- [平台部署与升级](operations.md)涵盖 Compose、Linux systemd、已安装的 macOS 实例和旧站迁移。
+- [Worker 与构建环境](spk-workflow/worker.md)涵盖执行端注册、镜像、离线依赖和 BuildKit。
+- [架构与开发](architecture.md)说明代码分工、数据位置、接口和测试命令。[开发规范](../AGENTS.md)约定代码提交要求。
 
-## 待评审的实施建议
+## 修改后什么时候生效
 
-- 首期使用 SQLite、本地文件存储和数据库任务队列。PostgreSQL、MySQL 纳入后续「适配多数据源」需求。
-- Java 和 Vue 已接管正式套件源及旧 8080 地址。旧 PHP 实现已退役，历史源码与初始化脚本可在 Git 历史中查阅。
-- 首批验证 MoviePilot 和一个现有自制套件，补充 Java JAR、预编译二进制等样例验证扩展能力。
-- 构建镜像、依赖源、网络代理、资源限制均可配置；不默认执行陌生仓库提供的特权脚本。
+| 修改内容 | 何时能看到变化 |
+| --- | --- |
+| 项目触发时间 | 保存后查看「调度任务」的下次执行时间 |
+| 流水线步骤或连线 | 保存后启动新运行。已有运行保留当时的快照 |
+| 构建镜像、依赖或组包脚本 | 将新配置写入修订，审批并绑定到流程后重新构建 |
+| DSM 分类和目录补充署名 | 保存后刷新套件目录，无需重打 SPK |
+| DSM 主菜单、套件启动和升级备份 | 由平台构建并发布新版本，NAS 安装该版本后生效 |
 
-## 最新决策入口
+## 三种清理分别在哪里设置
 
-[决策记录与评审补充](decisions-and-open-items.md) 汇总所有新增决定和遗漏，历史决策与本轮范围有差异时按[重构台账](spk-workflow/refactoring-plan.md)执行。核心为已有配方的 CI/CD；目标 DS920+（静态固件默认 7.4-90080，可在系统设置调整）；BookOrbit 不自动合并开发；默认同机 Docker Compose 部署，AI 为可选能力。
+| 要处理的文件 | 触发条件 | 设置位置 |
+| --- | --- | --- |
+| NAS 上由套件创建的升级备份 | 新包安装后，服务启动且检查通过 | [组包节点的启停与升级](publishing.md#在-dsm-升级后自动清理备份) |
+| 平台已发布的历史 SPK | 到达该套件的每日清理时间 | [安装包列表的清理策略](publishing.md#保留最新版本和历史版本) |
+| 平台长期不用的草稿 | 先归档，恢复期满后管理员可清理 | [系统设置](administration.md#系统设置) |
+
+项目入口的定时检查单独控制[何时查询上游](spk-workflow/configuration.md#定时触发)。它不会改变以上三种清理规则。

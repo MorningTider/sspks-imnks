@@ -1,5 +1,7 @@
 # 腾讯云部署与 DS920+ 验收计划
 
+> **历史记录**　本文保留当时的设计、进度或验收结果。当前操作请查阅[使用手册](../README.md)。
+
 - [ ] 阶段一套件发布闭环。完成开放下载、状态审计、第三方源导入、旧站迁移与回退验证。用本地集成测试和实机结果分别记录。
 - [ ] 阶段二可重复构建。验证仓库、固定提交、配方、隔离构建、任务恢复和成品校验。
 - [ ] 阶段三上游跟踪。验证 Release、Tag 和分支检测、去重、发布策略及失败恢复。
@@ -13,7 +15,7 @@
 
 ## 初版交付基线
 
-初版以腾讯云已部署的 `cda78e3468f8` 为准。部署包为 `sspks-systemd-cda78e3468f8.tar.gz`，SHA-256 为 `deaae586c64e043d68025fe911bb0abdffc41ed151aa0db5b2d83d1749e1f2ca`，内含 JAR、管理台静态文件、Worker、升级脚本和套件源校验脚本。可用该历史提交中的打包脚本重建发布包。当前版本的打包入口见 [部署手册](operations.md#已有-systemd-实例升级)。
+初版以腾讯云已部署的 `cda78e3468f8` 为准。部署包为 `sspks-systemd-cda78e3468f8.tar.gz`，SHA-256 为 `deaae586c64e043d68025fe911bb0abdffc41ed151aa0db5b2d83d1749e1f2ca`，内含 JAR、管理台静态文件、Worker、升级脚本和套件源校验脚本。可用该历史提交中的打包脚本重建发布包。当前版本的打包入口见 [部署手册](../operations.md#已有-systemd-实例升级)。
 
 - 正式源已经通过 DS920+ 参数验证，实机曾通过隔离验收源安装和升级 `SpkPlatformAcceptance`，从 1.0-1 更新至 1.0-2。正式源下载另行核对 MD5、SHA-256、ETag 和 HTTP 206。
 - 初版可用管理台上传与审核 SPK、查看来源与历史版本、发布或下架、配置 HTTPS Git 仓库和审批构建。腾讯云已走通 npm、Python 与 Maven 的固定提交构建和草稿回传，Python 和 Maven 使用隔离实例。
@@ -23,7 +25,7 @@
 
 使用同一版发布程序启动独立实例。Compose 使用 `docker compose --project-name sspks-acceptance --env-file .env.acceptance up -d`。验收环境配置回环端口 `SPK_PORT=8091`、独立的首次注册令牌，以及指向验收路径的 `SPK_PUBLIC_BASE_URL`，例如 `https://packages.example.com/spk-acceptance`。Compose 项目名隔离 SQLite 和安装包数据卷。
 
-在 HTTPS 站点引入 [验收源 Nginx 配置](../deploy/nginx-acceptance-source.conf)。配置默认只接受回环请求。将 DS920+ 经受信网络访问 Nginx 时的客户端地址加到两处允许列表，管理端继续通过 SSH 转发访问。验收实例只包含需要实机验证的套件和版本。
+在 HTTPS 站点引入 [验收源 Nginx 配置](../../deploy/nginx-acceptance-source.conf)。配置默认只接受回环请求。将 DS920+ 经受信网络访问 Nginx 时的客户端地址加到两处允许列表，管理端继续通过 SSH 转发访问。验收实例只包含需要实机验证的套件和版本。
 
 从验收源安装上一版，通过验收实例的后台发布候选版后刷新 DS920+，验证更新提示、下载、安装、启停和数据保留。记录候选 SPK 的 SHA-256，将同一文件交给正式实例发布。验证正式套件源的目录、完整下载和 HTTP 206，再从验收环境撤下候选版。
 
@@ -286,7 +288,7 @@
 ### Spring Boot 3 与 4 兼容验证
 
 - 平台后端继续使用已锁定的 Spring Boot `3.5.16`、MyBatis-Plus Spring Boot 3 Starter `3.5.15` 和 JDK 21。代码使用 Jackson 2。平台若升级到 Spring Boot 4，须重新验证 MyBatis-Plus 对应 Starter、Jackson 配置和 Servlet 6.1。 [Spring Boot 4 迁移要求](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide) · [MyBatis-Plus 安装说明](https://baomidou.com/getting-started/install/)
-- 同一个 Web 程序通过两个固定的父 POM 构建。Spring Boot `3.5.16` 使用 `spring-boot-starter-web`，`4.0.10` 使用 `spring-boot-starter-webmvc`。两份 JAR 均包含预期框架版本，应用类字节码为 Java 21。Maven `3.9.16` 和 Temurin `21.0.12.1` 由固定镜像 `sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320` 提供。 [可复用样例](../examples/spring-boot/README.md)
+- 同一个 Web 程序通过两个固定的父 POM 构建。Spring Boot `3.5.16` 使用 `spring-boot-starter-web`，`4.0.10` 使用 `spring-boot-starter-webmvc`。两份 JAR 均包含预期框架版本，应用类字节码为 Java 21。Maven `3.9.16` 和 Temurin `21.0.12.1` 由固定镜像 `sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320` 提供。 [可复用样例](../../examples/spring-boot/README.md)
 - 在断网 Linux arm64 容器中以只读依赖缓存运行平台 Maven 模板，再用通用打包器组包。解开两份实际 SPK，执行工作台生成的启停脚本并访问 `/health/ready`，分别返回 `3.5.16 / JDK 21` 和 `4.0.10 / JDK 21`，停止后状态码均为 3。SPK SHA-256 依次为 `1aa7888a0f3416f44f55b2c0aac760719ac9bacb1326d6ae31a61d45133be6d0` 和 `26bdc46b40bbd23caac6108e44e7a216013b45d793797ff096ee34db156a4fee`。DS920+ 安装与升级继续按独立条目验收。
 - 在固定 `linux/amd64` 镜像 `sha256:2279b8293803a95253be0d063af591efc593e54fbf3f925afa74ce44361525cd` 中，用官方校验通过的 Oracle JDK `21.0.10+8` 和 Maven `3.9.16` 断网重建。两份 JAR 和 SPK 的字节分别与 arm64 结果一致。amd64 环境再次从实际 SPK 解包，完成启动、HTTP 就绪检查和停止。 [Oracle JDK 21 归档](https://www.oracle.com/java/technologies/javase/jdk21-archive-downloads.html)
 - 从 `b43469a199d4` 部署包启动回环隔离实例。两份 SPK 经管理接口完成上传、审核和发布。使用 DS920+ 的 `7.4-90080` 参数查询目录，验证完整下载、MD5、SHA-256、ETag 和 HTTP 206。两份样包的大小分别为 19,128,320 和 18,196,480 字节。
@@ -455,7 +457,7 @@
 
 - 回环隔离实例 `b43469a199d4` 从 GitHub 检测 Caddy `v2.11.9`，锁定提交 `0d98caea58f794f88e709b1bef2880996a471bca`。通过发行附件接口获取官方 Linux amd64 压缩包，校验原始 SHA-256 `5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb`，并将依赖归档 SHA-256 `942859691378be12fe51416c2650ccf266db03d6d37b1371b097e99503274f84` 固定到已审批的 v8 修订。 [官方发行记录](https://github.com/caddyserver/caddy/releases/tag/v2.11.9)
 - 实际 HTTP Worker 从已核对的源码镜像读取固定提交，在无 IPv4 路由的 Linux amd64 容器中读取只读归档并组包。两份 `SpkCaddyBinaryAcceptance` 各 17,745,920 字节，包内可执行文件和许可证与上游逐字节一致。版本 `2.11.9-1` 的任务为 `b649fb50-230d-3d35-83ed-6e822172158b`，SPK SHA-256 为 `1f31483b6a1c57e563f1e5056d7f4fe01ef00450fb743376be85bc088833a94a`。版本 `2.11.9-2` 的任务为 `f9259640-e921-3968-ac37-c535e60a6f56`，SPK SHA-256 为 `d50ab4815caeab67639bb66b6642a81955e57bfc7d58baab3b744c1da9f0262c`。
-- 两版经隔离源审核发布，均按 DS920+ `7.4-90080` 参数验证目录、完整下载、MD5、SHA-256、ETag 和 HTTP 206。下架 `2.11.9-2` 后，同一目录恢复 `2.11.9-1`。独立 Linux amd64 环境从实际 SPK 验证启动、重复启动保留同一进程、停止以及换版沿用网站文件。两份 SPK 使用同一个上游二进制。DS920+ 实机验收仍单独跟踪。 [可复用样例](../examples/precompiled-binary/README.md)
+- 两版经隔离源审核发布，均按 DS920+ `7.4-90080` 参数验证目录、完整下载、MD5、SHA-256、ETag 和 HTTP 206。下架 `2.11.9-2` 后，同一目录恢复 `2.11.9-1`。独立 Linux amd64 环境从实际 SPK 验证启动、重复启动保留同一进程、停止以及换版沿用网站文件。两份 SPK 使用同一个上游二进制。DS920+ 实机验收仍单独跟踪。 [可复用样例](../../examples/precompiled-binary/README.md)
 
 ## 可回读的仓库分析报告
 
@@ -721,7 +723,7 @@
 ### 临时套件源撤下后的下载复核
 
 - 用正式发布包 `02f79ebc869e`、隔离 SQLite、独立 Nginx 和两版 Serve 实物 SPK 复验。`14.2.8-3` 完整校验后保存路径、大小、摘要和目标参数。模拟 DSM 发送 HEAD、前 128 字节分段请求和完整下载。撤下 `14.2.8-3`，确认该下载地址返回 HTTP 404，停止 Nginx 后仍能从保存的记录和访问日志验证 716,800 字节的完整传输。错误摘要和错误升级前版本均拒绝。
-- 更新的脚本在腾讯云读取既有实机日志，识别 12 月 5 日北京时间 01:40:25 的首装和 01:55:06 的升级，均为 HTTP 200 和 81,920 字节。Serve 的人工探针仍被排除。临时工具的 SHA-256 为 `254d5fad3cd7e3e9c8b267f4ec5f461185003502ea324f751823814806abce9e`，正式应用继续运行 `02f79ebc869e`。 [操作说明](operations.md#java-21-与-systemd-部署)
+- 更新的脚本在腾讯云读取既有实机日志，识别 12 月 5 日北京时间 01:40:25 的首装和 01:55:06 的升级，均为 HTTP 200 和 81,920 字节。Serve 的人工探针仍被排除。临时工具的 SHA-256 为 `254d5fad3cd7e3e9c8b267f4ec5f461185003502ea324f751823814806abce9e`，正式应用继续运行 `02f79ebc869e`。 [操作说明](../operations.md#java-21-与-systemd-部署)
 - DS920+ 上现有 Serve 的局域网首页返回 HTTP 200，438 字节，SHA-256 为 `7597a483bca048c6439e5cc9398883ca2e2878a4c6175dbb21a9f31b9dffb9a5`，与 `14.2.8-2` 安装包中的默认首页一致。实际在线升级验收时需另核对一份只存在于持久目录中的文件或状态，才能证明升级后的数据保留。
 
 ### 正式 SQLite 表结构与中文说明复核

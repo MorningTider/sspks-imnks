@@ -1,24 +1,31 @@
 # SSPKS-IMNKS
 
-本轮实施以[通用 SPK 平台重构计划与执行台账](docs/spk-workflow/refactoring-plan.md)为准。P0 的 [Worker 重构设计](docs/spk-workflow/worker-design.md) 记录模块划分、兼容协议与验收步骤。
+[English](README.en.md) · [文档导航](docs/README.md) · [快速开始](docs/quickstart.md) · [故障排查](docs/troubleshooting.md)
 
-[English](README.en.md) | 简体中文
+SSPKS 是面向群晖 DSM 7 的自建套件源和 SPK 发布平台。管理员可以跟踪上游项目，用流水线构建和校验安装包，审批后发布到网页目录和 DSM 套件中心。已有第三方源也可以按规则聚合，保留原站下载地址。
 
-面向群晖 DSM 7 的自建 SPK 套件源与管理平台。平台使用 Java、Vue 和 SQLite，当前实机验收目标为 DS920+（DSM 7.4-90080）。
+## 从这里开始
 
-- [本地运行、部署和管理接口](docs/operations.md)
-- [需求及验收清单](docs/feature-checklist.md)
-- [交付及实机验证记录](docs/delivery-plan.md)
-- [通用 SPK 流水线设计、配置与使用说明](docs/spk-workflow/design.md)
+| 目标 | 操作指南 |
+| --- | --- |
+| 在本机启动服务，注册首个管理员 | [快速开始](docs/quickstart.md) |
+| 从 Git 标签或发行附件生成 SPK | [跑通一条流水线](docs/spk-workflow/usage.md) · [节点与调度](docs/spk-workflow/configuration.md) |
+| 配置执行构建的机器，准备镜像和依赖 | [Worker 与构建环境](docs/spk-workflow/worker.md) |
+| 让群晖看到更新，设置分类、验收和清理 | [发布与版本管理](docs/publishing.md) |
+| 接入外部套件目录 | [第三方套件源](docs/sources.md) |
+| 部署或升级平台 | [部署与运维](docs/operations.md) · [管理与集成](docs/administration.md) |
+| 修改代码或核对某项功能 | [架构、源码与测试](docs/architecture.md) |
 
-## 目录
+## 运行方式
 
-- [server/](server/) 保存 Spring Boot API、任务调度和 SQLite 迁移。
-- [web/](web/) 保存 Vue 套件目录和管理后台。
-- [worker/](worker/) 领取构建任务、拉取源码、生成 SPK 并回传产物。
-- [deploy/](deploy/) 提供容器、systemd 和 Nginx 配置及部署工具。
-- [docs/](docs/) 收录需求、架构、部署手册和验收记录。
+- **平台服务**由 [Spring Boot 后端](server/)和 [Vue 工作台](web/)组成，使用 SQLite 保存业务记录，安装包保存在文件系统。浏览器访问 `/` 查看套件目录，访问 `/#admin` 进入工作台。
+- **构建任务**由 [Worker](worker/) 领取并回传产物。仓库内的 [Docker Compose](compose.yaml) 启动平台服务。要执行构建，还需准备执行环境并注册 Worker。
+- **群晖套件中心**通过 `/repository` 查询适合本机的版本。部署了[统一 HTTPS 入口](deploy/nginx-platform-https.conf)时也可使用站点根地址。下载链接要能从 NAS 直接访问。
 
-[`.spk/build.sh`](.spk/build.sh) 用于验证 Worker 对仓库内 SPK 配方入口的兼容性。
+兼容性校验按目标平台、架构和 DSM 版本核对套件声明。具体应用能否启动、升级后数据能否保留，需要在目标机器上验证。[验收源与正式源的适用范围](docs/publishing.md)不同。
 
-项目最初衍生自 [jdel/sspks](https://github.com/jdel/sspks)。历史 PHP 实现可在 Git 历史中查看。许可见 [LICENSE](LICENSE)。
+## 示例与来源
+
+[Spring Boot 项目](examples/spring-boot/README.md)和[预编译程序](examples/precompiled-binary/README.md)展示两种组包方式。[.spk/build.sh](.spk/build.sh) 是验证 Worker 回传流程的最小测试配方。
+
+项目源自 [jdel/sspks](https://github.com/jdel/sspks)。早期 PHP 实现保留在 Git 历史中。许可见 [LICENSE](LICENSE)。

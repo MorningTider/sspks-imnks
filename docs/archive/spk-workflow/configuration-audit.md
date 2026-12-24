@@ -1,5 +1,7 @@
 # 平台配置排查与迁移清单
 
+> **历史记录**　本文保留当时的设计、进度或验收结果。当前操作请查阅[使用手册](../../README.md)。
+
 最初排查基于 2026-12-15 的 `b93848c` 加当日工作区改动。下表为 2026-12-16 的变更结果。后续各节保留改造前的证据及目标，部署验证见[重构台账](refactoring-plan.md)。
 
 | 项目 | 工作台及生效方式 | 保留的边界 |
@@ -18,22 +20,22 @@
 3. 令牌框留空沿用原值，替换时输入新值，撤销时明确选择清空。停用目标和撤销凭据独立于历史修订。测试镜像时检查目标主机，下载按锁文件摘要验证。测试用本地 HTTPS 端点验证了路径编码、目标独立鉴权和内容校验。
 4. 在「连接、通知与重试」调整 SMTP、Webhook、HTTP、MCP、目录和下载超时。通知投递次数在入队时固定。检查历史通知时，分别查看原流程的结论和投递记录。告警状态变更才记录事件，恢复后允许再次触发。
 
-以下各节保留 2026-12-15 的排查基线，供核对迁移原因。实际配置以本页上表和[运行手册](../operations.md#系统设置)为准。
+以下各节保留 2026-12-15 的排查基线，供核对迁移原因。实际配置以本页上表和[运行手册](../../administration.md#系统设置)为准。
 
 ## 优先解决的配置冲突
 
 | 编号 | 改造前的行为和影响 | 目标与验收 |
 |---|---|---|
-| C1 · V1.1 | [切换审批方式](../../web/src/components/WorkflowApprovalFields.vue)时，自动和 AI 模式在固件为空时填入 `7.4-90080`，缺证据默认拒绝。即使之前手动清空，切换模式也会重新填入。[后端](../../server/src/main/java/com/morningtider/spk/upstream/component/UpstreamWorkflowApproval.java)遇到非空固件就查实机证据 | 分开显示「静态兼容目标」与「要求实机通过」。新流程显式选择实机要求，保存和切换模式保留选择。已有审批修订不变。覆盖无实机、失败记录、缺失拒绝、缺失等待及部署保护 |
-| C2 · V1.4 | [Java 本机执行器](../../server/src/main/java/com/morningtider/spk/build/scheduling/PythonBuildExecutor.java)启动子进程时过滤掉 `SPK_BUILD_TIMEOUT_SECONDS`、`SPK_BUILDKIT_CLIENT_MEMORY_GIB`、`SPK_BUILDKIT_SNAPSHOTTER`。构建输入也没有这三项。Java 最多等 19 分钟。HTTP Worker 的 [systemd 示例](../../deploy/sspks-build-worker.service)也写了 19 分钟 | 见[执行预算](#执行预算)。对两种模式分别输入 1800 秒、2 GiB 客户端内存和受支持的非默认快照驱动，检查实际进程参数及外层时限。只传需要的字段 |
-| C3 · V1.4 | [依赖下载](../../server/src/main/java/com/morningtider/spk/build/component/BuildDependencyMirrorClient.java)的匿名公共来源与超时写在 Java 中。扩展来源、令牌、代理在启动时加载。添加一个允许访问的地址不会更换锁文件中的原始下载地址 | 见[依赖源页面](#依赖源页面)。配置镜像后用模拟上游验证实际请求目的地、凭证归属和摘要。修改后新任务生效，旧任务可追溯 |
-| C4 · V1.4 | [锁文件打包](../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildLockedDependencyServiceImpl.java)通过 `archives.list()` 取得候选。[归档服务](../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildDependencyArchiveServiceImpl.java)只返回最近 100 份，`findMatching` 也只查这 100 份。匿名公共来源的自动复用可能漏掉旧文件。按摘要直接读取另走一条路径 | 分离展示分页与内容检索。用 101 份不同时间的归档，唯一命中项最旧，断开上游仍能复用。损坏或无访问权时禁止复用 |
+| C1 · V1.1 | [切换审批方式](../../../web/src/components/WorkflowApprovalFields.vue)时，自动和 AI 模式在固件为空时填入 `7.4-90080`，缺证据默认拒绝。即使之前手动清空，切换模式也会重新填入。[后端](../../../server/src/main/java/com/morningtider/spk/upstream/component/UpstreamWorkflowApproval.java)遇到非空固件就查实机证据 | 分开显示「静态兼容目标」与「要求实机通过」。新流程显式选择实机要求，保存和切换模式保留选择。已有审批修订不变。覆盖无实机、失败记录、缺失拒绝、缺失等待及部署保护 |
+| C2 · V1.4 | [Java 本机执行器](../../../server/src/main/java/com/morningtider/spk/build/scheduling/PythonBuildExecutor.java)启动子进程时过滤掉 `SPK_BUILD_TIMEOUT_SECONDS`、`SPK_BUILDKIT_CLIENT_MEMORY_GIB`、`SPK_BUILDKIT_SNAPSHOTTER`。构建输入也没有这三项。Java 最多等 19 分钟。HTTP Worker 的 [systemd 示例](../../../deploy/sspks-build-worker.service)也写了 19 分钟 | 见[执行预算](#执行预算)。对两种模式分别输入 1800 秒、2 GiB 客户端内存和受支持的非默认快照驱动，检查实际进程参数及外层时限。只传需要的字段 |
+| C3 · V1.4 | [依赖下载](../../../server/src/main/java/com/morningtider/spk/build/component/BuildDependencyMirrorClient.java)的匿名公共来源与超时写在 Java 中。扩展来源、令牌、代理在启动时加载。添加一个允许访问的地址不会更换锁文件中的原始下载地址 | 见[依赖源页面](#依赖源页面)。配置镜像后用模拟上游验证实际请求目的地、凭证归属和摘要。修改后新任务生效，旧任务可追溯 |
+| C4 · V1.4 | [锁文件打包](../../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildLockedDependencyServiceImpl.java)通过 `archives.list()` 取得候选。[归档服务](../../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildDependencyArchiveServiceImpl.java)只返回最近 100 份，`findMatching` 也只查这 100 份。匿名公共来源的自动复用可能漏掉旧文件。按摘要直接读取另走一条路径 | 分离展示分页与内容检索。用 101 份不同时间的归档，唯一命中项最旧，断开上游仍能复用。损坏或无访问权时禁止复用 |
 | C5 · V3.2 | 目标架构选择、镜像执行平台和 DSM 供源对象分散在三处。选中 `armv8` 不能证明可执行 ARM 镜像或可向 ARM 设备供源 | 见[构建平台和供源目标](#构建平台和供源目标)。保持首期 DS920+ 范围，运行前说明缺少哪项能力 |
-| C6 · V4.2 | [Compose](../../compose.yaml) 只向容器显式传递部分后端参数。例如依赖镜像、HTTP 连接、发布保护清单没有同名映射。只在项目 `.env` 增加这几项，按现有模板启动不会自动传入 | 逐个核对支持的部署模式及必需参数，生成脱敏的有效配置报告。以无敏感值的测试配置验证 Compose、systemd 和实际 MacBook 启动方式。关键保护项缺失要阻止切换 |
+| C6 · V4.2 | [Compose](../../../compose.yaml) 只向容器显式传递部分后端参数。例如依赖镜像、HTTP 连接、发布保护清单没有同名映射。只在项目 `.env` 增加这几项，按现有模板启动不会自动传入 | 逐个核对支持的部署模式及必需参数，生成脱敏的有效配置报告。以无敏感值的测试配置验证 Compose、systemd 和实际 MacBook 启动方式。关键保护项缺失要阻止切换 |
 
 ## 依赖源页面
 
-改造前，[系统设置](../../web/src/components/PlatformSettingsPanel.vue)能维护 [Git 拉取参数](../../web/src/components/GitFetchSettingsPanel.vue)、准备构建镜像、上传归档及从已允许的镜像导入。[依赖归档面板](../../web/src/components/BuildDependencyArchivesPanel.vue)显示来源、认证状态和代理启用状态。缺少管理这些连接的入口。
+改造前，[系统设置](../../../web/src/components/PlatformSettingsPanel.vue)能维护 [Git 拉取参数](../../../web/src/components/GitFetchSettingsPanel.vue)、准备构建镜像、上传归档及从已允许的镜像导入。[依赖归档面板](../../../web/src/components/BuildDependencyArchivesPanel.vue)显示来源、认证状态和代理启用状态。缺少管理这些连接的入口。
 
 1. 在「系统设置 → 依赖源」维护名称、用途、启用状态、上游来源、可选镜像、代理连接、认证引用和下载时限。支持测试、查看引用、停用和恢复上一修订。在「环境依赖」节点选择已授权的来源，默认继承平台设置。运行详情显示生效来源和策略版本。
 2. 保留旧版默认行为。锁文件可直接读取 `registry.npmjs.org` 和 `files.pythonhosted.org` 的 HTTPS 文件。普通归档及单文件仍限明确允许的镜像。按来源分别控制「允许读取原地址」和「把某个上游映射到镜像」。首期支持路径保持一致的映射，路径规则不同的仓库需要对应适配器。禁止自行回退到未经允许的公网地址。
@@ -45,9 +47,9 @@
 
 | 位置 | 当前实现 |
 |---|---|
-| [任务分配](../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildTaskServiceImpl.java)与[续租](../../server/src/main/resources/mapper/build/BuildTaskMapper.xml) | 构建默认 900 秒，允许 60 至 3600 秒。硬截止为领取时间加构建时限再加 300 秒。心跳租约 90 秒，每次续租取滚动期限与硬截止的较早者 |
-| [Python Worker](../../worker/build-worker.py) | 自行读取构建时限，默认 900 秒。常规构建从取源前计时，加 180 秒，取源后按剩余时间和构建时限取小值。应用归档组包分支另给准备归档 900 秒。HTTP 心跳间隔 10 秒，本机由 Java 续租 |
-| [Shell](../../worker/build-spk.sh) | 步骤读取 `SPK_WORKER_BUILD_SECONDS`，上限 3600 秒。普通容器 1 CPU、1 GiB、128 个进程、单文件 512 MiB、临时目录 256 MiB。BuildKit 后端 2 CPU、512 个进程、默认 2 GiB，客户端默认 1 GiB |
+| [任务分配](../../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildTaskServiceImpl.java)与[续租](../../../server/src/main/resources/mapper/build/BuildTaskMapper.xml) | 构建默认 900 秒，允许 60 至 3600 秒。硬截止为领取时间加构建时限再加 300 秒。心跳租约 90 秒，每次续租取滚动期限与硬截止的较早者 |
+| [Python Worker](../../../worker/build-worker.py) | 自行读取构建时限，默认 900 秒。常规构建从取源前计时，加 180 秒，取源后按剩余时间和构建时限取小值。应用归档组包分支另给准备归档 900 秒。HTTP 心跳间隔 10 秒，本机由 Java 续租 |
+| [Shell](../../../worker/build-spk.sh) | 步骤读取 `SPK_WORKER_BUILD_SECONDS`，上限 3600 秒。普通容器 1 CPU、1 GiB、128 个进程、单文件 512 MiB、临时目录 256 MiB。BuildKit 后端 2 CPU、512 个进程、默认 2 GiB，客户端默认 1 GiB |
 | 镜像准备 | `BuildImageServiceImpl.claim` 租约 6 分钟，本机 Java 等待 5 分钟，Python 拉取或导入时限 240 秒。单独计算，避免被构建超时掩盖 |
 
 以构建配置 1800 秒为例，平台硬截止为 2100 秒，本机模式下 Python 可能仍按 900 秒算，外层等待 1140 秒。仅提高 Docker 虚拟机内存也不会提高每个容器的内存上限。
@@ -58,14 +60,14 @@
 
 ## 构建平台和供源目标
 
-- **依赖目标与套件声明**　[资源字段](../../web/src/utils/workflowResources.ts)和[画布](../../web/src/pages/AdminWorkflowPage.vue)都给 uv 预填 `linux-x86_64`、`cp314`、`wheels`，可编辑。锁文件解析支持 Linux x86_64、aarch64。工作流目标枚举含 `geminilake`、`x86_64`、`armv8`。这些字段分别描述依赖、ABI 和套件适用范围。
-- **执行平台**　镜像拉取、离线导入、容器创建、[镜像证据校验](../../server/src/main/java/com/morningtider/spk/build/support/BuildAttemptLogCodec.java)和任务完成校验均限定 `linux/amd64`。交叉编译需有明确工具链和产物架构验证。只有执行端实际支持且回传校验同步支持，才可开放新镜像平台。
-- **供源和验收**　[首期决策](../decisions-and-open-items.md)指定 DS920+。目前 [DSM 目录](../../server/src/main/java/com/morningtider/spk/repository/controller/DsmRepositoryController.java)按机型、`geminilake` 和 DSM 7 过滤，请求中的次版本及构建号参与匹配。管理端查询当前供源版本、回退、[构建候选检查](../../server/src/main/java/com/morningtider/spk/build/support/BuildPackageInfo.java)及验收源选择仍引用 `7.4-90080`。`SPK_TARGET_DSM` 影响健康信息和制品列表的实机结果查询，无法统一切换上述逻辑。
-- **同步位置**　保留首期目标为默认档案，区分最低 DSM、兼容性校验版本和可选实机要求。统一读取目标的地方还包括第三方目录默认值及自动发布、AI 配方提示、网页目录、回退弹窗和 [DSM 验证脚本](../../deploy/verify-dsm-source.py)。新增目标前回归现有目录、旧链接、错误机型空结果、原版本回退及不同架构互不覆盖。
+- **依赖目标与套件声明**　[资源字段](../../../web/src/utils/workflowResources.ts)和[画布](../../../web/src/pages/AdminWorkflowPage.vue)都给 uv 预填 `linux-x86_64`、`cp314`、`wheels`，可编辑。锁文件解析支持 Linux x86_64、aarch64。工作流目标枚举含 `geminilake`、`x86_64`、`armv8`。这些字段分别描述依赖、ABI 和套件适用范围。
+- **执行平台**　镜像拉取、离线导入、容器创建、[镜像证据校验](../../../server/src/main/java/com/morningtider/spk/build/support/BuildAttemptLogCodec.java)和任务完成校验均限定 `linux/amd64`。交叉编译需有明确工具链和产物架构验证。只有执行端实际支持且回传校验同步支持，才可开放新镜像平台。
+- **供源和验收**　[首期决策](../decisions-and-open-items.md)指定 DS920+。目前 [DSM 目录](../../../server/src/main/java/com/morningtider/spk/repository/controller/DsmRepositoryController.java)按机型、`geminilake` 和 DSM 7 过滤，请求中的次版本及构建号参与匹配。管理端查询当前供源版本、回退、[构建候选检查](../../../server/src/main/java/com/morningtider/spk/build/support/BuildPackageInfo.java)及验收源选择仍引用 `7.4-90080`。`SPK_TARGET_DSM` 影响健康信息和制品列表的实机结果查询，无法统一切换上述逻辑。
+- **同步位置**　保留首期目标为默认档案，区分最低 DSM、兼容性校验版本和可选实机要求。统一读取目标的地方还包括第三方目录默认值及自动发布、AI 配方提示、网页目录、回退弹窗和 [DSM 验证脚本](../../../deploy/verify-dsm-source.py)。新增目标前回归现有目录、旧链接、错误机型空结果、原版本回退及不同架构互不覆盖。
 
 ## 后端部署参数清单
 
-[application.yaml](../../server/src/main/resources/application.yaml) 显式引用 19 个环境变量，[Java 主代码](../../server/src/main/java/com/morningtider/spk)另有 32 个。按 `${大写名称…}` 提取并去重，共 51 个，其中 15 个在仓库 Compose 模板的 `platform.environment` 有同名键。这个数不含 Spring 隐式绑定、Worker 独有参数或内部任务字段。部分参数仅用于特定部署方式，不能用差集数量推断缺陷数量。
+[application.yaml](../../../server/src/main/resources/application.yaml) 显式引用 19 个环境变量，[Java 主代码](../../../server/src/main/java/com/morningtider/spk)另有 32 个。按 `${大写名称…}` 提取并去重，共 51 个，其中 15 个在仓库 Compose 模板的 `platform.environment` 有同名键。这个数不含 Spring 隐式绑定、Worker 独有参数或内部任务字段。部分参数仅用于特定部署方式，不能用差集数量推断缺陷数量。
 
 | 用途 | 现有参数 | 现状与建议归属 |
 |---|---|---|
@@ -78,18 +80,18 @@
 | 依赖与应用归档 | `SPK_BUILD_DEPENDENCY_ARCHIVES`、`SPK_BUILD_DEPENDENCY_UPLOAD_BYTES` | 目录未配置时存储不可用。显示实际可用性和 512 MiB 默认限额，软限额不得超过部署上限 |
 | 任务时间 | `SPK_BUILD_TIMEOUT_SECONDS` | 见 C2。运行页分开列出排队、取源、构建、交付和剩余时间 |
 | 调度 | `SPK_UPSTREAM_CHECK_CRON`、`SPK_UPSTREAM_CHECK_ZONE`、`SPK_EXTERNAL_SOURCE_SYNC_CRON` | 平台周期检查和第三方发现默认关闭，项目间隔、工作区和日历调度另有入口。展示实际触发器、时区、上次和下次。运行中修改需重新注册相应定时任务并取消旧触发器 |
-| 流水线 HTTP | `SPK_WORKFLOW_HTTP_TARGETS` | [节点只能选名称](../../web/src/components/WorkflowHttpFields.vue)。连接、认证和路径权限由 `UpstreamWorkflowHttp` 启动加载。补管理员连接管理、测试和引用检查 |
+| 流水线 HTTP | `SPK_WORKFLOW_HTTP_TARGETS` | [节点只能选名称](../../../web/src/components/WorkflowHttpFields.vue)。连接、认证和路径权限由 `UpstreamWorkflowHttp` 启动加载。补管理员连接管理、测试和引用检查 |
 | 第三方套件源 | `SPK_EXTERNAL_CATALOG_HOSTS`、`SPK_EXTERNAL_PACKAGE_HOSTS`、`SPK_EXTERNAL_HTTPS_PROXY` | 已有源管理。区分目录和安装包下载授权，展示各自的代理、限制与连通性 |
 | 平台事件 | `SPK_WEBHOOK_ALLOWED_HOSTS`、`SPK_WEBHOOK_URL`、`SPK_WEBHOOK_TOKEN`、`SPK_WEBHOOK_CATEGORIES`、`SPK_WEBHOOK_POLL_MS` | 兼容部署通道和数据库通道，展示重复目的地、订阅范围和重试策略。与流水线通知分开管理 |
 | AI 计费 | `SPK_AI_RECIPE_RATES`、`SPK_AI_RECIPE_DAILY_BUDGETS` | 模型和调用参数已有页面。费率与项目金额预算由 `AiRecipePricing` 启动加载，补计价单位、币种、UTC 结算日和变更历史 |
 | 部署基础 | `PORT`、`DATABASE_URL`、`SPK_DB_POOL_SIZE`、`SPK_STORAGE`、`SPK_MAX_UPLOAD_FILE_SIZE`、`SPK_MAX_UPLOAD_REQUEST_SIZE` | 启动和文件系统参数。管理页仅展示脱敏状态和上限，无编辑任意路径、数据库地址的入口 |
 | 本机执行 | `SPK_LOCAL_BUILD_ENABLED`、`SPK_LOCAL_BUILD_TOOLS`、`SPK_LOCAL_BUILD_STATE`、`SPK_LOCAL_BUILD_PYTHON` | 影响启动时组件选择及运行权限。显示当前是 Java 本机调度还是独立 HTTP Worker，提供预检 |
-| 引导与注册 | `ADMIN_USER`、`ADMIN_PASSWORD`、`SPK_ADMIN_SETUP_TOKEN`、`SPK_WORKER_PASSWORD`、`SPK_WORKER_REGISTRATIONS` | [管理员初始化](../../server/src/main/java/com/morningtider/spk/auth/service/DatabaseAdminDetailsService.java)仅在空库执行，已有账号从数据库认证。Worker 当前在启动时注册。页面只显示节点身份、状态与轮换指引 |
+| 引导与注册 | `ADMIN_USER`、`ADMIN_PASSWORD`、`SPK_ADMIN_SETUP_TOKEN`、`SPK_WORKER_PASSWORD`、`SPK_WORKER_REGISTRATIONS` | [管理员初始化](../../../server/src/main/java/com/morningtider/spk/auth/service/DatabaseAdminDetailsService.java)仅在空库执行，已有账号从数据库认证。Worker 当前在启动时注册。页面只显示节点身份、状态与轮换指引 |
 | 主密钥 | `SPK_AI_MASTER_KEY`、`SPK_GIT_CREDENTIAL_MASTER_KEY`、`SPK_EXTERNAL_SOURCE_MASTER_KEY`、`SPK_WEBHOOK_MASTER_KEY`、`SPK_DEPENDENCY_MASTER_KEY` | 部署侧提供。只报告能否解密和是否缺失，禁止返回密钥。迁移数据库时单独核对密钥匹配 |
 
 ## Worker 的配置边界
 
-对照 [Python 入口](../../worker/build-worker.py)、[宿主脚本](../../worker/build-spk.sh)和[容器脚本](../../worker/build-application.sh)，以下 14 个部署参数独立于上面的后端清单。通过工作台选择构建环境后，页面应在提交前校验执行节点是否具备对应能力。
+对照 [Python 入口](../../../worker/build-worker.py)、[宿主脚本](../../../worker/build-spk.sh)和[容器脚本](../../../worker/build-application.sh)，以下 14 个部署参数独立于上面的后端清单。通过工作台选择构建环境后，页面应在提交前校验执行节点是否具备对应能力。
 
 | 用途 | Worker 独有参数 | 生效范围和页面处理 |
 |---|---|---|
@@ -107,15 +109,15 @@
 
 | 范围 | 代码与当前行为 | 处理方式 |
 |---|---|---|
-| 自动化 | [AutomationSettings](../../server/src/main/java/com/morningtider/spk/platform/dto/AutomationSettings.java) 有本地接口和 SQLite 草稿。排队默认 180 分钟、调度补试 2 次间隔 5 分钟、资源传输共 3 次间隔 30 秒。前端未接入这组接口，环境预设尚未应用到编辑器 | V1.2、V3.2、V4.1 共用表单和版本控制。区分排队超时、资源传输和执行失败。`WorkflowRecovery` 对无法分类的取源失败仍跳过补试 |
+| 自动化 | [AutomationSettings](../../../server/src/main/java/com/morningtider/spk/platform/dto/AutomationSettings.java) 有本地接口和 SQLite 草稿。排队默认 180 分钟、调度补试 2 次间隔 5 分钟、资源传输共 3 次间隔 30 秒。前端未接入这组接口，环境预设尚未应用到编辑器 | V1.2、V3.2、V4.1 共用表单和版本控制。区分排队超时、资源传输和执行失败。`WorkflowRecovery` 对无法分类的取源失败仍跳过补试 |
 | 上游查询与下载 | `HttpsGitVersionLookup` 固定 `/usr/bin/git`，查引用等 12 秒。`GithubUpstreamVersionService` 的 API 连接与读取为 5 秒、10 秒。`GithubAssetDownloader` 附件下载共享 10 分钟时限，支持 6 段并行，单端点或分段内部最多尝试 3 次，还可能切换端点。Worker 的 Git 设置仅在取源路径使用，代理、凭证或必须 Git 检出的路径有不同重试和归档限制 | V3.1 将通用 HTTPS Git、GitHub Release、源码归档和附件标成不同能力。展示各自网络策略和重试预算，不能对所有通道套用一个 Git 参数。保留各提供方的受信端点和认证范围 |
-| 构建模板 | [容器脚本](../../worker/build-application.sh)固定 Maven 离线 package、npm ci、pnpm 冻结锁文件、Python 离线 wheel。npm 和 pnpm 脚本名可选。锁文件解析支持 npm v2/v3 和 uv v1 | V3.2、V5.1 将目标、脚本和产物路径归入配方。新增解析器要有能力声明和样例。发现 Dockerfile 或 requirements.txt 只能给出候选方案 |
+| 构建模板 | [容器脚本](../../../worker/build-application.sh)固定 Maven 离线 package、npm ci、pnpm 冻结锁文件、Python 离线 wheel。npm 和 pnpm 脚本名可选。锁文件解析支持 npm v2/v3 和 uv v1 | V3.2、V5.1 将目标、脚本和产物路径归入配方。新增解析器要有能力声明和样例。发现 Dockerfile 或 requirements.txt 只能给出候选方案 |
 | 流程上限 | `UpstreamWorkflowGraph` 限 24 节点，`BuildPipelineDto` 与 Worker 限 12 步，循环最多 256 项、并行参数上限 16。画布、后端、日志阶段格式重复约束 | V2.1 统一返回当前可用范围。协议上限随版本验证，页面只接受范围内的配置。循环并行参数不等于 Worker 并发槽位 |
-| 存储与上传 | Spring 默认文件与请求均 1 GB，[Nginx 示例](../../deploy/nginx-platform-https.conf)为 1024m，镜像默认 1 GiB。依赖归档解压上限 4 GiB、25 万条。Worker 的 GitHub 回退归档另限 256 MiB、展开 2 GiB | V4.2 逐路径列出网关、请求体、文件和展开限制，预留 multipart 开销。外部网关未探测时标为未知。保留归档校验与空间预留 |
+| 存储与上传 | Spring 默认文件与请求均 1 GB，[Nginx 示例](../../../deploy/nginx-platform-https.conf)为 1024m，镜像默认 1 GiB。依赖归档解压上限 4 GiB、25 万条。Worker 的 GitHub 回退归档另限 256 MiB、展开 2 GiB | V4.2 逐路径列出网关、请求体、文件和展开限制，预留 multipart 开销。外部网关未探测时标为未知。保留归档校验与空间预留 |
 | 日志与监控 | Worker 和 `BuildAttemptLogCodec` 均限定预览 256 KiB、归档 8 MiB。页面也写了 8 MiB。预检只存最后一次报告，90 秒后标旧。`dateTime.ts` 固定上海时区，日历触发器可另选时区 | V1.3、V4.2 返回每次尝试的实际截断位置、上限和过期状态。分节点显示预检与心跳。区分显示时区、触发时区和 UTC 存储 |
-| 通知 | `WorkflowNotificationServiceImpl` 固定 SMTP 465/587，连接 3 秒、读写 5 秒。投递默认次数 3 写在 [Mapper](../../server/src/main/resources/mapper/upstream/WorkflowNotificationDeliveryMapper.xml)，退避 30、120 秒写在 Java。平台事件 Webhook 又有独立的失败重试 | V4.2 连接页配置授权范围内的超时、次数和退避。区分通知失败与原流程结论，保留加密传输约束 |
+| 通知 | `WorkflowNotificationServiceImpl` 固定 SMTP 465/587，连接 3 秒、读写 5 秒。投递默认次数 3 写在 [Mapper](../../../server/src/main/resources/mapper/upstream/WorkflowNotificationDeliveryMapper.xml)，退避 30、120 秒写在 Java。平台事件 Webhook 又有独立的失败重试 | V4.2 连接页配置授权范围内的超时、次数和退避。区分通知失败与原流程结论，保留加密传输约束 |
 | 其他客户端 | `ExternalCatalogClient` 目录 15 秒、安装包 10 分钟，`UpstreamWorkflowHttp` 15 秒，`AiMcpClient` 连接 4 秒、请求 8 秒。模型请求时限已有页面 | V4.2 连接级配置与诊断。保留协议版本、请求体上限和工具权限校验 |
-| 部署与升级 | [升级脚本](../../deploy/upgrade-systemd.sh)和反向代理示例指向本机 8090，[镜像构建文件](../../deploy/Dockerfile)直接复制带版本号的 JAR。Compose 的宿主映射端口和 Java 监听端口分开 | V4.2 由同一部署参数生成服务、代理和健康检查，稳定构建产物文件名。验证非默认端口和版本升级 |
+| 部署与升级 | [升级脚本](../../../deploy/upgrade-systemd.sh)和反向代理示例指向本机 8090，[镜像构建文件](../../../deploy/Dockerfile)直接复制带版本号的 JAR。Compose 的宿主映射端口和 Java 监听端口分开 | V4.2 由同一部署参数生成服务、代理和健康检查，稳定构建产物文件名。验证非默认端口和版本升级 |
 
 在后端主代码、Worker 执行脚本和部署模板中按 BookOrbit、MoviePilot、qBittorrent、postgresql18 搜索，未发现按这些项目名分派构建的逻辑。前端存在示例占位文字。项目是否能自动构建仍受提供方、执行器、依赖、目标平台和审批条件约束。
 

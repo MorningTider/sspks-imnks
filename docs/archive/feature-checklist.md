@@ -1,5 +1,7 @@
 # 功能与实施清单
 
+> **历史记录**　本文保留当时的设计、进度或验收结果。当前操作请查阅[使用手册](../README.md)。
+
 未勾选的条目仍有工作待完成。本次完整版以 SQLite 和 DS920+（DSM 7.4-90080）为验收范围，包含腾讯云部署及套件源安装、更新和下载的实机验证。PostgreSQL、MySQL、其他群晖机型和 DSM 版本留待后续适配。
 
 ## 阶段一：套件管理和发布闭环
@@ -148,7 +150,7 @@
 - [x] 两版运行验收包通过归档结构、套件账号权限、可执行脚本和载荷版本检查。在腾讯云隔离副本分别上传、审核、发布，DS920+ 目录依次返回 1.0-1 和 1.0-2，目录允许启动，从目录下载的字节均与原 SPK 一致。
 - [x] DS920+ 经 DSM 套件中心手动安装 `SpkLifecycleAcceptance` 1.0-1，确认已启动和手动停止，再手动升级至 1.0-3。新版启动前检查 1.0-1 的版本标记和至少一次持久化启动计数，写入保留凭据后才进入常驻服务。独立复核同一载荷缺少前版状态时退出。实机显示 1.0-3 已启动，随后再次停用并确认已手动停止。此条覆盖原生 SPK 生命周期，三种语言模板的实机供源验证单独验收。
 - [ ] MoviePilot 与现有自制 SPK 的首批集成和实机验收。
-- [x] Java JAR 和预编译 Linux 二进制原生 SPK 样例。Spring Boot 样例用平台 Maven 模板构建，Caddy 样例从校验过的官方发行附件直接组包。两类已在 Linux amd64 验证启停，并从隔离源核对目录、完整及分段下载。 [JAR 样例](../examples/spring-boot/README.md) · [二进制样例](../examples/precompiled-binary/README.md)
+- [x] Java JAR 和预编译 Linux 二进制原生 SPK 样例。Spring Boot 样例用平台 Maven 模板构建，Caddy 样例从校验过的官方发行附件直接组包。两类已在 Linux amd64 验证启停，并从隔离源核对目录、完整及分段下载。 [JAR 样例](../../examples/spring-boot/README.md) · [二进制样例](../../examples/precompiled-binary/README.md)
 - [x] 远程 Worker 协议和注册鉴权边界。独立注册账号只能操作自己领取的构建与镜像租约，Worker 支持专用 HTTPS 入口。实际 Worker 经 HTTPS 构建并上传草稿。 [验收记录](delivery-plan.md#远程-worker-注册与租约)
 
 完成标准：同一配方可重复执行，结果与失败原因可追踪；网站在构建期间保持可用。
@@ -203,8 +205,8 @@
 ## 阶段四：智能适配
 
 - [x] 管理员可配置 OpenAI 兼容服务的 HTTPS 地址、模型及超时，API Key 加密存入 SQLite，管理接口不返回密钥。
-- [x] AI 配置可选择 Anthropic Messages 协议并保存到 SQLite。测试覆盖模型别名解析、原生 JSON 与工具请求、截断响应、用量转换，以及更换协议时的凭证校验。 [配置说明](operations.md#ai-服务部署配置)
-- [x] 管理台可配置 DeepSeek、OpenRouter 或自定义 HTTPS 服务，使用 OpenAI 兼容协议，模型和凭证各自配置。 [配置说明](operations.md#ai-服务部署配置) · [接口验收](delivery-plan.md#openrouter-公开模型目录验收)
+- [x] AI 配置可选择 Anthropic Messages 协议并保存到 SQLite。测试覆盖模型别名解析、原生 JSON 与工具请求、截断响应、用量转换，以及更换协议时的凭证校验。 [配置说明](../administration.md#ai-服务部署配置)
+- [x] 管理台可配置 DeepSeek、OpenRouter 或自定义 HTTPS 服务，使用 OpenAI 兼容协议，模型和凭证各自配置。 [配置说明](../administration.md#ai-服务部署配置) · [接口验收](delivery-plan.md#openrouter-公开模型目录验收)
 - [ ] 使用已配置的 OpenRouter 凭证完成真实生成请求和响应校验。
 - [x] OpenRouter 官方地址支持按模型分页查询目录。可在未保存密钥时确认公开模型存在，并对 JSON 与工具调用请求启用参数兼容路由。自定义兼容地址沿用原请求协议。
 - [x] 已实现通过 OpenAI 兼容 /models 接口检查配置模型，测试覆盖模型存在、异常响应、超时、缺少凭证和停用。使用本机 HTTPS 样例验证平台以已保存的 Bearer 密钥请求 /v1/models，并正确区分模型存在与不存在，日志未包含测试密钥。
@@ -261,9 +263,9 @@
 - [x] 腾讯云隔离任务 `53ffb458-98a9-3bc6-a7ba-116b1763cfb9` 实测两个前置阶段和 Maven 主阶段，后台构建日志保存三个容器的实际镜像 ID 和 linux/amd64 平台。归档交接、回传、隔离发布及 DS920+ 下载通过。镜像预检成功沿用既有阶段序列，失败时记录 check-image。
 - [x] SQLite 的 `spk_schema_comments` 表保存所有表和字段的中文说明。集成测试从实际数据库核对说明覆盖率。腾讯云正式库复核覆盖 51 张表和 290 个字段。 [复核记录](delivery-plan.md#正式-sqlite-表结构与中文说明复核)
 
-- [x] 使用说明包含安装包与版本管理、管理端常用接口、独立调度及 SQLite 部署配置示例。示例凭证均使用占位符。[平台说明](operations.md)
+- [x] 使用说明包含安装包与版本管理、管理端常用接口、独立调度及 SQLite 部署配置示例。示例凭证均使用占位符。[平台说明](../operations.md)
 - [x] 正式部署包 `16df542396bb` 构建时通过 56 项后端测试，覆盖关键权限、SPK 解析、DSM GET/POST 兼容、Worker 任务及发布状态。该项为自动化测试，正式入口的实机操作另有记录。
-- [x] 本地验证、腾讯云部署、SQLite 与 SPK 备份恢复及服务回退步骤已记录。隔离演练覆盖数据库和套件恢复、systemd 定时器恢复及 Nginx 路由回退。正式切换单独验收。[部署与回退说明](operations.md#已有-systemd-实例升级) · [验收记录](delivery-plan.md)
+- [x] 本地验证、腾讯云部署、SQLite 与 SPK 备份恢复及服务回退步骤已记录。隔离演练覆盖数据库和套件恢复、systemd 定时器恢复及 Nginx 路由回退。正式切换单独验收。[部署与回退说明](../operations.md#已有-systemd-实例升级) · [验收记录](delivery-plan.md)
 - [x] 腾讯云正式 Java/Vue 服务已升级至 `16df542396bb`。校验备份后完成升级，健康接口、前端入口和 Worker 定时器均通过。
 - [x] DS920+ 仅保留一个本平台正式源。正式源在本次升级后通过目录、完整及分段下载验证。经授权短时发布验收包 1.0-3，实机完成从 1.0-2 到 1.0-3 的下载和升级。验收后下架 1.0-3 并核对目录恢复为 1.0-1、临时下载返回 HTTP 404。
 - [x] 正式平台升级到 `7040f595e9ed` 后，DS920+ 在套件中心手动刷新。腾讯云 Nginx 记录 Synology 客户端向相同 HTTPS 根地址请求目录并收到 HTTP 200。 [实机记录](delivery-plan.md#腾讯云正式部署与供源复验) 当前部署版 `cbfa32bffcd7` 已再次实机刷新，HTTPS IP 证书及 ACME 续签预演通过。 [最新接入复验](delivery-plan.md#统一-https-套件源实机刷新与续签)
@@ -292,7 +294,7 @@
 
 ## 仓库接入补充
 
-- [x] 平台后端锁定 Spring Boot 3.5.16、MyBatis-Plus Boot 3 Starter 3.5.15 和 JDK 21。上游 Maven 模板已验证 Spring Boot 3.5.16 与 4.0.10 的原生 SPK 出包和 Linux 启停。 [兼容评估](delivery-plan.md#spring-boot-3-与-4-兼容验证) · [Maven 样例](../examples/spring-boot/README.md)
+- [x] 平台后端锁定 Spring Boot 3.5.16、MyBatis-Plus Boot 3 Starter 3.5.15 和 JDK 21。上游 Maven 模板已验证 Spring Boot 3.5.16 与 4.0.10 的原生 SPK 出包和 Linux 启停。 [兼容评估](delivery-plan.md#spring-boot-3-与-4-兼容验证) · [Maven 样例](../../examples/spring-boot/README.md)
 - [x] 上游项目保存 Release、Tag 或分支、HTTPS Git 凭证与版本过滤。保存后可直接打开该项目的独立调度或流水线配置。组件集成检查验证新建项目跳转后可回读、修改检测周期，并加载同一项目的构建提交和流水线修订。
 - [x] 上游项目、Git 凭证和 AI 服务以列表展示已保存配置，通过弹窗新建或编辑。调度任务从上游项目和第三方套件源两张列表打开对应配置。
 - [x] 手动预览默认 Release，支持显式回退到指定 Tag 和分支，空结果与查询错误分别处理。

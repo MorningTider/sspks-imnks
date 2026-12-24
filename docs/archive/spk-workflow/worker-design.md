@@ -1,12 +1,14 @@
 # V2.2 Worker 重构设计
 
+> **历史记录**　本文保留当时的设计、进度或验收结果。当前操作请查阅[使用手册](../../README.md)。
+
 **总计划 V2.2 · P0**　见[执行台账](refactoring-plan.md)。本页保留设计和实现边界。各阶段验证见[拆分顺序和验收](#拆分顺序和验收)。
 
 保留一个 Worker 入口、现有部署方式和已审批的配方。重构从任务领取到结果回传的内部实现，按职责拆成可单独测试的模块。每个进程一次领取一个任务，隔离构建容器按需启动，任务结束后清理。无需为每个项目增加一个进程、维护一份 Worker 或接入 AI。
 
 ## 拆分前的问题（2026-12-15 基线）
 
-- `worker/build-worker.py` 同时处理协议、预检、下载、执行、容器清理和 DSM 产物。[build-spk.sh](../../worker/build-spk.sh) 同时处理源码导出、镜像检查、容器隔离、BuildKit、超时和产物交接。[build-application.sh](../../worker/build-application.sh) 在容器中选择模板和执行命令。三个入口都要收窄职责。
+- `worker/build-worker.py` 同时处理协议、预检、下载、执行、容器清理和 DSM 产物。[build-spk.sh](../../../worker/build-spk.sh) 同时处理源码导出、镜像检查、容器隔离、BuildKit、超时和产物交接。[build-application.sh](../../../worker/build-application.sh) 在容器中选择模板和执行命令。三个入口都要收窄职责。
 - 平台 `BuildTaskMapper.selectClaimable` 按脚本、文件、Git、流水线格式、图标、升级钩子等能力筛选。`claimQueued` 在写入时限制全局只有一个有效构建租约。仅增加 Worker 数量不会让构建并发。需要让页面说明等待原因。
 - 目前 HTTP Worker 每 10 秒发一次心跳，平台滚动租约 90 秒。只有明确拒绝才触发本地取消，持续断网时可能继续空跑。此前过期租约主要在新领取时清理，无法约束长期无人领取的任务。
 - 运行环境、镜像和依赖决定可执行范围。识别 Dockerfile 不足以确定运行目录、端口、用户、升级脚本或最终 SPK 载荷。Python 脚本项目与可构建 wheel 的项目需要不同配方。
@@ -32,7 +34,7 @@
 
 ## 代码如何拆分
 
-下表中的 Python 模块为拟新增文件，均随 [Worker 入口](../../worker/build-worker.py) 一起交付。第一步保持原有函数签名和协议。先将独立逻辑移出入口，通过回归后再调整调用方式。入口保留参数解析、模块组合、预检和单次任务调度。
+下表中的 Python 模块为拟新增文件，均随 [Worker 入口](../../../worker/build-worker.py) 一起交付。第一步保持原有函数签名和协议。先将独立逻辑移出入口，通过回归后再调整调用方式。入口保留参数解析、模块组合、预检和单次任务调度。
 
 | 目标文件 | 从入口迁出的实现 | 验收关注点 |
 |---|---|---|
@@ -59,7 +61,7 @@
 
 ### 镜像管理
 
-平台通过 [BuildImageServiceImpl](../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildImageServiceImpl.java) 管理镜像准备请求和结果。流水线选择固定镜像及目标平台。Worker 对准备和使用提供两个操作，两种接入方式共用同一套检查。
+平台通过 [BuildImageServiceImpl](../../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildImageServiceImpl.java) 管理镜像准备请求和结果。流水线选择固定镜像及目标平台。Worker 对准备和使用提供两个操作，两种接入方式共用同一套检查。
 
 | 操作 | 输入与处理 | 证据与失败行为 |
 |---|---|---|
@@ -71,7 +73,7 @@
 
 ### 依赖与缓存管理
 
-平台通过 [BuildLockedDependencyServiceImpl](../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildLockedDependencyServiceImpl.java) 处理已支持的 npm 和 uv 锁文件，通过 [BuildDependencyArchiveServiceImpl](../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildDependencyArchiveServiceImpl.java) 登记依赖归档。流水线绑定各步骤所需的归档摘要。Worker 只准备本次输入。
+平台通过 [BuildLockedDependencyServiceImpl](../../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildLockedDependencyServiceImpl.java) 处理已支持的 npm 和 uv 锁文件，通过 [BuildDependencyArchiveServiceImpl](../../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildDependencyArchiveServiceImpl.java) 登记依赖归档。流水线绑定各步骤所需的归档摘要。Worker 只准备本次输入。
 
 | 配方条件 | Worker 的选择规则 |
 |---|---|
@@ -85,7 +87,7 @@
 
 ### 脚本拆分
 
-保留 [build-spk.sh](../../worker/build-spk.sh) 作为宿主命令入口和 [build-application.sh](../../worker/build-application.sh) 作为容器入口。先用函数隔离行为，再把宿主辅助函数移到与入口同批交付的 Bash 文件。容器内继续只挂载一个只读入口脚本，避免引入新镜像依赖。
+保留 [build-spk.sh](../../../worker/build-spk.sh) 作为宿主命令入口和 [build-application.sh](../../../worker/build-application.sh) 作为容器入口。先用函数隔离行为，再把宿主辅助函数移到与入口同批交付的 Bash 文件。容器内继续只挂载一个只读入口脚本，避免引入新镜像依赖。
 
 | 目标位置 | 保留或迁入的职责 | 边界 |
 |---|---|---|
@@ -93,7 +95,7 @@
 | `build-inputs.sh` | 校验提交、已核验源码树或空工作区，准备源码副本、上游步骤输入和挂载列表 | 路径限制在允许目录。BuildKit 要求精确提交的 Git 检出。共享输入只读，模板可写的源码副本只属于本步 |
 | `build-container.sh` | 普通容器的资源限制、创建、镜像复核、日志跟随、超时、停止和退出状态 | 只执行已经选定的镜像，不选择项目模板或自动下载依赖。通用容器参数不接受项目拼接的宿主命令 |
 | `build-buildkit.sh` | `check_buildkit`、构建器启动、受控网络与客户端连接、构建器回收 | 仅 `buildkit-shell` 使用。探测和实际启动复用同一校验逻辑，普通步骤不启动构建器 |
-| `build-output.sh` | 区分测试、应用载荷、已有 SPK 和兼容组包路径，检查产物并原子交接 | 保留不覆盖目标文件的行为。兼容组包调用 [package-spk.py](../../worker/package-spk.py)，不再实现一份打包逻辑 |
+| `build-output.sh` | 区分测试、应用载荷、已有 SPK 和兼容组包路径，检查产物并原子交接 | 保留不覆盖目标文件的行为。兼容组包调用 [package-spk.py](../../../worker/package-spk.py)，不再实现一份打包逻辑 |
 | `build-application.sh` 内部函数 | 分离缓存副本、模板执行、脚本解释器、测试和输出收集 | 容器只消费已经批准的步骤。不得根据仓库名或包 ID 自动切换命令 |
 
 Python 负责选择步骤、传递预算和核对返回证据。宿主脚本在创建容器前后检查实际资源，容器脚本执行具体命令。新旧入口共用一份模板名称与输入输出对照测试。迁移时保留下列命令约定。
@@ -109,10 +111,10 @@ Python 负责选择步骤、传递预算和核对返回证据。宿主脚本在�
 
 | 接入方式 | 继续兼容的入口 | 谁负责续租和取消 |
 |---|---|---|
-| HTTP Worker | [BuildWorkerController](../../server/src/main/java/com/morningtider/spk/build/controller/BuildWorkerController.java) 的 `/api/worker/builds`，保留 `/claim`、`/{id}/heartbeat`、`/{id}/finish` | Python 客户端负责心跳，将撤销或超时传给执行上下文 |
-| 平台本机执行 | [PythonBuildExecutor](../../server/src/main/java/com/morningtider/spk/build/scheduling/PythonBuildExecutor.java) 调用 `build-worker.py --local EXCHANGE`，保留 `ready`、标准输入、`progress`、`result.json` 和产物文件名 | [LocalBuildScheduler](../../server/src/main/java/com/morningtider/spk/build/scheduling/LocalBuildScheduler.java) 负责续租和停止会话，Python 接收终止信号。不得重复启动 HTTP 心跳 |
+| HTTP Worker | [BuildWorkerController](../../../server/src/main/java/com/morningtider/spk/build/controller/BuildWorkerController.java) 的 `/api/worker/builds`，保留 `/claim`、`/{id}/heartbeat`、`/{id}/finish` | Python 客户端负责心跳，将撤销或超时传给执行上下文 |
+| 平台本机执行 | [PythonBuildExecutor](../../../server/src/main/java/com/morningtider/spk/build/scheduling/PythonBuildExecutor.java) 调用 `build-worker.py --local EXCHANGE`，保留 `ready`、标准输入、`progress`、`result.json` 和产物文件名 | [LocalBuildScheduler](../../../server/src/main/java/com/morningtider/spk/build/scheduling/LocalBuildScheduler.java) 负责续租和停止会话，Python 接收终止信号。不得重复启动 HTTP 心跳 |
 
-两种方式都交给同一个执行入口。HTTP 适配器处理请求和上传，本机适配器处理交换目录，二者不得各自维护一份构建逻辑。已有 [BuildClaimVo](../../server/src/main/java/com/morningtider/spk/build/vo/BuildClaimVo.java) 作为 HTTP 兼容性基线。内部重构期间不提升协议版本。
+两种方式都交给同一个执行入口。HTTP 适配器处理请求和上传，本机适配器处理交换目录，二者不得各自维护一份构建逻辑。已有 [BuildClaimVo](../../../server/src/main/java/com/morningtider/spk/build/vo/BuildClaimVo.java) 作为 HTTP 兼容性基线。内部重构期间不提升协议版本。
 
 ### 能力匹配与新项目接入
 
@@ -123,7 +125,7 @@ Python 负责选择步骤、传递预算和核对返回证据。宿主脚本在�
 
 | 项目输入 | 可复用路径 | 首次配置需要明确的内容 |
 |---|---|---|
-| 有 Compose 服务 | [先准备再归档](configuration.md#从-dockerfile-和-compose-生成套件)，本地构建产出预载镜像，外部镜像保留引用 | 仅允许容器的项目，核对运行权限、持久卷、发布端口与分发授权 |
+| 有 Compose 服务 | [先准备再归档](../../spk-workflow/configuration.md#从-dockerfile-和-compose-生成套件)，本地构建产出预载镜像，外部镜像保留引用 | 仅允许容器的项目，核对运行权限、持久卷、发布端口与分发授权 |
 | 有 Dockerfile | 经预检的 `buildkit-shell` 负责隔离构建，导出应用目录 | 构建上下文、目标阶段、导出目录、运行依赖。镜像本身不能直接当成原生 SPK |
 | Python | 现有 `python` 模板离线构建 wheel。只有 requirements 的应用可走批准的 Shell 步骤和依赖归档 | Python 版本、目标架构、依赖来源、启动命令与运行时。安装依赖不等于完整的 DSM 应用 |
 | npm、pnpm、Maven | 已登记的模板执行器加固定镜像及缓存 | 工作目录、构建脚本、输出位置、测试和启动方式 |
@@ -169,7 +171,7 @@ sequenceDiagram
 
 ## 租约、恢复和最终结果
 
-平台通过 [BuildTaskServiceImpl](../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildTaskServiceImpl.java) 和 [BuildTaskMapper.xml](../../server/src/main/resources/mapper/build/BuildTaskMapper.xml) 维护任务状态。区分流程运行、构建任务、领取尝试和发布结果。重试时保留原任务输入，新尝试使用新租约，已经执行过的外部写入不能因调度补试再次触发。
+平台通过 [BuildTaskServiceImpl](../../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildTaskServiceImpl.java) 和 [BuildTaskMapper.xml](../../../server/src/main/resources/mapper/build/BuildTaskMapper.xml) 维护任务状态。区分流程运行、构建任务、领取尝试和发布结果。重试时保留原任务输入，新尝试使用新租约，已经执行过的外部写入不能因调度补试再次触发。
 
 | 起点 | 事件 | 后续状态与约束 |
 |---|---|---|
@@ -215,7 +217,7 @@ sequenceDiagram
 
 ### 模块迁移检查单
 
-实际模块位于 [worker](../../worker/)。入口负责命令行和任务组合。下列文件均随运行包交付。检查单覆盖的可控故障、实测容器和版本边界见上表。
+实际模块位于 [worker](../../../worker/)。入口负责命令行和任务组合。下列文件均随运行包交付。检查单覆盖的可控故障、实测容器和版本边界见上表。
 
 | 分项 | 文件 |
 |---|---|
@@ -259,8 +261,8 @@ sequenceDiagram
 
 ## 升级与回滚
 
-- Linux 的 [package-systemd.sh](../../deploy/package-systemd.sh) 和 [upgrade-systemd.sh](../../deploy/upgrade-systemd.sh) 需共用交付清单，包含原有入口、图标、组包工具、本次迁出的 Python 模块和宿主辅助脚本。发布包记录逐文件摘要，升级时先验证新版本必需文件，再切换。回滚只恢复上一版清单，不将新模块强加给旧版。
-- MacBook 继续使用现有启动器和虚拟环境。在实际部署目录验证导入、权限与工作目录，确保切换不会混用新旧文件。仅运行平台的 [Dockerfile](../../deploy/Dockerfile) 无需附带 Worker。
+- Linux 的 [package-systemd.sh](../../../deploy/package-systemd.sh) 和 [upgrade-systemd.sh](../../../deploy/upgrade-systemd.sh) 需共用交付清单，包含原有入口、图标、组包工具、本次迁出的 Python 模块和宿主辅助脚本。发布包记录逐文件摘要，升级时先验证新版本必需文件，再切换。回滚只恢复上一版清单，不将新模块强加给旧版。
+- MacBook 继续使用现有启动器和虚拟环境。在实际部署目录验证导入、权限与工作目录，确保切换不会混用新旧文件。仅运行平台的 [Dockerfile](../../../deploy/Dockerfile) 无需附带 Worker。
 - 在干净目录从其他工作目录启动已交付的入口，检查所有模块可导入。对每个交付的 Shell 文件单独运行 `bash -n`，再调用入口验证辅助脚本可加载。分别移走一个必需的 Python 模块和一个宿主辅助脚本，确认两种协议在领取前都能发现缺件。仅执行 `--help` 或语法检查不足以证明跨文件调用可用。
 
 单机升级先检查活动任务并等待空闲，准备同批次入口、模块、Shell 脚本、图标和版本清单。先部署向下兼容的服务，再更新 Worker。确认预检、能力上报和旧修订可读取。若失败，先停止领取，恢复原文件集合和原启动参数。不得手改任务状态、复用过期租约或删除历史制品。仅部署套件源时不要求安装构建工具。

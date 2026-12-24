@@ -1,21 +1,40 @@
 # SSPKS-IMNKS
 
-English | [简体中文](README.md)
+[简体中文](README.md) · [Documentation index](docs/README.md)
 
-A self-hosted SPK repository and administration platform for Synology DSM 7. The platform uses Java, Vue, and SQLite. The verified hardware target is DS920+ running DSM 7.4-90080.
+SSPKS is a self-hosted package repository and release workbench for Synology DSM 7. Track upstream versions, build applications, package and verify SPKs, review releases, and serve compatible versions to Package Center. The platform can also aggregate public third-party catalogs while leaving downloads on their original hosts.
 
-- [Local setup, deployment, and administration API](docs/operations.md)
-- [Requirements and verification checklist](docs/feature-checklist.md)
-- [Delivery and hardware verification records](docs/delivery-plan.md)
+## Start locally
 
-## Repository layout
+Use JDK 21, Maven, Node.js 22 and npm. Start both commands below from the repository root in separate terminals. Use a fresh development database for a first run.
 
-- [server/](server/) contains the Spring Boot API, scheduling, and SQLite migrations.
-- [web/](web/) contains the Vue catalog and administration UI.
-- [worker/](worker/) fetches source, builds SPKs, and uploads artifacts.
-- [deploy/](deploy/) contains Docker, systemd, Nginx, and deployment tooling.
-- [docs/](docs/) contains requirements, architecture, deployment, and verification records.
+```sh
+cd server
+export SPK_ADMIN_SETUP_TOKEN="$(openssl rand -hex 32)"
+printf '%s\n' "$SPK_ADMIN_SETUP_TOKEN"
+export SPK_PUBLIC_BASE_URL=http://127.0.0.1:8090
+mvn spring-boot:run -Dspring-boot.run.arguments=--server.address=127.0.0.1
+```
 
-[`.spk/build.sh`](.spk/build.sh) is a fixture for Worker compatibility with repository recipes.
+The command prints a one-time setup token. Keep it private. Register the first administrator at `/#admin` on the URL printed by Vite. Subsequent registrations create regular accounts.
 
-The project originated from [jdel/sspks](https://github.com/jdel/sspks). The original PHP implementation is available through Git history. See [LICENSE](LICENSE).
+```sh
+cd web
+npm ci
+npm run dev
+```
+
+The [server](server/) stores records in SQLite and packages on disk. The [web app](web/) serves the public catalog and the administration interface. [Compose](compose.yaml) bundles these two parts. Configure a [Worker](worker/) separately for builds.
+
+For a real NAS, set the public base URL to a reachable origin. Package Center queries `/repository` or the site root with the [provided HTTPS proxy](deploy/nginx-platform-https.conf). Static compatibility checks do not establish that the application starts on the target NAS.
+
+## Guides in Chinese
+
+- [First run and verification](docs/quickstart.md) · [Deploy and upgrade](docs/operations.md)
+- [Build and publish](docs/spk-workflow/usage.md) · [Node settings and schedules](docs/spk-workflow/configuration.md) · [Worker setup](docs/spk-workflow/worker.md)
+- [DSM releases and retention](docs/publishing.md) · [External sources](docs/sources.md) · [Administration and integrations](docs/administration.md)
+- [Troubleshooting](docs/troubleshooting.md) · [Architecture and tests](docs/architecture.md)
+
+See the [Spring Boot](examples/spring-boot/README.md) and [precompiled binary](examples/precompiled-binary/README.md) examples. The [.spk/build.sh](.spk/build.sh) fixture exercises the Worker upload path.
+
+Based on [jdel/sspks](https://github.com/jdel/sspks). The original PHP implementation is available in Git history. See [LICENSE](LICENSE).
