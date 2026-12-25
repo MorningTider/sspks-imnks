@@ -112,12 +112,13 @@ export function groupLoop(
     mode: LoopMode,
     call: WorkflowCall,
     ids: Set<string>,
+    matrix = false,
 ) {
     const loop: WorkflowStep = {
         id: entry.id,
         kind: mode === "LIST" ? "FOR_EACH" : "REPEAT",
         name: "循环",
-        value: "",
+        value: matrix ? "SPK_MATRIX" : "",
         position: entry.position,
         after: [...entry.after],
         conditions: { ...entry.conditions },

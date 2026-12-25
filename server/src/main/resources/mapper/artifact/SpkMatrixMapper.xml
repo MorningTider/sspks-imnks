@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.artifact.mapper.SpkMatrixMapper">
+    <select id="parent" resultType="com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo">
+        SELECT p.* FROM upstream_workflow_runs c
+          JOIN upstream_workflow_runs p ON p.id=json_extract(c.candidate_json,'$.parentRunId') AND p.project_id=c.project_id
+         WHERE c.id=#{child} AND instr(p.steps_json,'SPK_MATRIX') &gt; 0
+    </select>
+    <insert id="remember">
+        INSERT INTO spk_matrix_requirements(artifact_id,project_id,architecture,targets_json)
+        VALUES(#{artifactId},#{projectId},#{architecture},#{targetsJson})
+        ON CONFLICT(artifact_id) DO NOTHING
+    </insert>
+    <select id="scope" resultType="com.morningtider.spk.artifact.mapper.SpkMatrixMapper$Scope">
+        SELECT artifact_id,project_id,architecture,targets_json,approved_run,released_run
+        FROM spk_matrix_requirements WHERE artifact_id=#{id}
+    </select>
+    <select id="published" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM spk_publication_events WHERE artifact_id=#{id}
+            AND (new_state='PUBLISHED' OR previous_state='PUBLISHED'))
+    </select>
+    <update id="grant">
+        UPDATE spk_matrix_requirements
+        <choose>
+            <when test="release">SET released_run=#{runId}</when>
+            <otherwise>SET approved_run=#{runId}</otherwise>
+        </choose>
+        WHERE artifact_id=#{id}
+    </update>
+</mapper>

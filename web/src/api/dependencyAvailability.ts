@@ -1,0 +1,44 @@
+import type { Channel } from "./releaseChannels";
+import { request } from "./request";
+
+export interface DependencyChoice {
+    packageId: string;
+    path: string;
+    requirement: string;
+    kind: "REQUIRED" | "RECOMMENDED" | "CONFLICT";
+    installedVersion: string | null;
+    stableVersion: string | null;
+    channel: Channel | null;
+    channelVersion: string | null;
+    externalName: string | null;
+    externalVersion: string | null;
+    selectedSource: "INSTALLED" | "STABLE" | "CHANNEL" | "EXTERNAL" | null;
+    selectedVersion: string | null;
+    verdict: "PASS" | "BLOCKED" | "WARNING";
+    reason: string;
+}
+
+export interface DependencyAvailability {
+    deviceId: string;
+    artifactId: string;
+    sha256: string;
+    packageId: string;
+    version: string;
+    checkedAt: number;
+    sampledAt: number;
+    canPublish: boolean;
+    externalChecked: boolean;
+    installationOrder: string[];
+    warnings: string[];
+    items: DependencyChoice[];
+}
+
+export function analyzeDependencies(deviceId: string, artifactId: string) {
+    return request<DependencyAvailability>(
+        "/api/admin/devices/" +
+            encodeURIComponent(deviceId) +
+            "/dependency-availability/" +
+            encodeURIComponent(artifactId),
+        { method: "POST" },
+    );
+}

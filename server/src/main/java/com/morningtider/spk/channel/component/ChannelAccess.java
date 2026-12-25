@@ -15,6 +15,8 @@ import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
 import com.morningtider.spk.repository.vo.DsmRepositoryVo;
+import com.morningtider.spk.upstream.component.WorkflowMatrix;
+import com.morningtider.spk.upstream.exception.UpstreamException;
 import jakarta.annotation.Resource;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -33,6 +35,9 @@ import org.springframework.stereotype.Component;
 public class ChannelAccess {
 
     private static final SecureRandom RANDOM = new SecureRandom();
+
+    @Resource
+    private WorkflowMatrix matrix;
 
     @Resource
     private SpkAcceptanceRelease acceptanceRelease;
@@ -127,8 +132,18 @@ public class ChannelAccess {
             !"PUBLISHED".equals(item.getState())) {
             throw new ChannelException(ChannelErrorCode.INELIGIBLE);
         }
-        sources.requireAllowed(item, null);
-        acceptanceRelease.requireChannel(item);
+        try {
+            for (String member : matrix.channel(id)) {
+                SpkArtifactDto candidate = member.equals(id)
+                    ? item
+                    : packages.find(member, false);
+                if (candidate.isPublicReleaseBlocked()) throw new ChannelException(ChannelErrorCode.PRIVATE);
+                sources.requireAllowed(candidate, null);
+                acceptanceRelease.requireChannel(candidate);
+            }
+        } catch (UpstreamException invalid) {
+            throw new ChannelException(ChannelErrorCode.INELIGIBLE);
+        }
         return new Verified(item, packages.verificationFile(id));
     }
 

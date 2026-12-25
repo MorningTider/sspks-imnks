@@ -21,6 +21,7 @@ import {
     type SupplyPreview,
 } from "../api/deviceAcceptance";
 import DevicePreflightReport from "./DevicePreflightReport.vue";
+import DependencyAvailabilityDialog from "./DependencyAvailabilityDialog.vue";
 
 const props = defineProps<{
     device: Device;
@@ -36,6 +37,10 @@ const emit = defineEmits<{
     pending: [working: boolean];
 }>();
 const preview = ref<SupplyPreview>();
+const dependencies = ref<InstanceType<typeof DependencyAvailabilityDialog>>();
+function analyze() {
+    return dependencies.value?.inspect(props.device, props);
+}
 const source = ref<AcceptanceSource | null>();
 const report = ref<PreflightReport>();
 const message = ref("");
@@ -220,6 +225,19 @@ onMounted(() => void action("正在检查供源", () => readState(props.device))
             </button>
             <button
                 type="button"
+                class="secondary"
+                :disabled="
+                    !active ||
+                    !supportsSource ||
+                    !device.snapshot ||
+                    device.status !== 'ONLINE'
+                "
+                @click="analyze"
+            >
+                分析依赖
+            </button>
+            <button
+                type="button"
                 :disabled="!active || !supportsSource"
                 @click="inspect"
             >
@@ -234,6 +252,10 @@ onMounted(() => void action("正在检查供源", () => readState(props.device))
                 刷新供源状态
             </button>
         </div>
+        <p>
+            分析依赖使用上次同步的清单，按需查询已启用的第三方目录，不会连接 NAS
+            或下载安装包。
+        </p>
         <p v-if="error" role="alert" class="error">{{ error }}</p>
         <p v-if="busy" role="status">{{ message }}…</p>
         <p v-if="device.error" class="error">{{ device.error }}</p>
@@ -364,6 +386,7 @@ onMounted(() => void action("正在检查供源", () => readState(props.device))
             </label>
         </section>
     </div>
+    <DependencyAvailabilityDialog ref="dependencies" />
 </template>
 <style scoped>
 .testing {

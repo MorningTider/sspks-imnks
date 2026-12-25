@@ -24,6 +24,7 @@ import com.morningtider.spk.upstream.component.UpstreamWorkflowCalendar;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowHttp;
+import com.morningtider.spk.upstream.component.WorkflowMatrix;
 import com.morningtider.spk.upstream.component.WorkflowPackageVersions;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
@@ -993,9 +994,17 @@ class WorkflowDefinitions {
                                       BuildClaimDto.SOURCE_ARCHIVE_INPUT.equals(input.name()))
                             : detectionId != null &&
                               node.ancestors().contains(detectionId)));
+                case FOR_EACH -> {
+                    if (step.spkMatrix()) {
+                        WorkflowMatrix.validate(step,
+                            pipelines.list(project.id()));
+                        yield !inline;
+                    }
+                    yield value.isEmpty();
+                }
                 case DEVICE_ACCEPTANCE -> {
                     acceptance.validate(value);
-                    yield !inline && step.targetArchitecture() == null;
+                    yield !inline;
                 }
                 case VERIFY_SPK -> (value.isEmpty() ||
                     DsmCompatibility.supportedMinimum(value)) &&

@@ -10,6 +10,8 @@ const lineBreak = /\r\n|[\r\n\v\f\x85\u2028\u2029]/;
 const assignment = /^([A-Za-z][A-Za-z0-9_]*)[ \t]*=[ \t]*(["'])(.*)\2$/;
 const supportedArch = /^(?!mips)[a-z0-9][a-z0-9_]{0,39}$/i;
 const dependency = /^[A-Za-z0-9_.-]{1,128}(?:(?:<=|>=|[=<>])\d+(?:[.-]\d+)*)?$/;
+const recommendation =
+    /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(?:\s*(?:<=|>=|[=<>])\s*(\d+(?:[._-]\d+)*))?$/;
 const dsmVersion = /^(\d+)\.(\d+)(?:\.\d+)?-(\d+)$/;
 const numericVersion = /^\d+(?:[._-]\d+)+$/;
 
@@ -206,6 +208,21 @@ export function checkPackageInfo(
             "install_dep_packages",
             "install_dep_packages 用英文冒号分隔，如 ffmpeg8>=8.0-1:Python3。",
         );
+    }
+    const recommended = value("sspks_recommend_packages").trim();
+    if (recommended) {
+        const entries = recommended.split(":");
+        if (
+            entries.length > 128 ||
+            entries.some((entry) => {
+                const match = recommendation.exec(entry.trim());
+                return !match || (match[1]?.length ?? 0) > 96;
+            })
+        )
+            report(
+                "sspks_recommend_packages",
+                "推荐依赖最多 128 项，用英文冒号分隔。请填写套件 ID，可附最多 96 个字符的数字版本条件。",
+            );
     }
     const ui = value("dsmuidir");
     if (ui === "release/ui") {

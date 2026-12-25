@@ -279,6 +279,15 @@ public record UpstreamWorkflowDto(boolean scheduled,
                     Kind.VERIFY_SPK).contains(kind));
         }
 
+        /**
+         * 仅显式指定的多架构制品集共用首次发布约束。
+         *
+         * @return 本次循环是否采用多架构发布规则
+         */
+        public boolean spkMatrix() {
+            return kind == Kind.FOR_EACH && "SPK_MATRIX".equals(value);
+        }
+
         public Step loopVerification() {
             if (kind != Kind.FOR_EACH ||
                 call == null ||

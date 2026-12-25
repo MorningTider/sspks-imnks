@@ -3,6 +3,7 @@ package com.morningtider.spk.channel;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
@@ -18,6 +19,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkSourcePolicy;
+import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.mapper.SpkArtifactMapper;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkSourceService;
@@ -367,6 +369,43 @@ class ReleaseChannelTest {
         assertEquals(0, count());
     }
 
+    @Test
+    void requiredDependenciesBlockPublicAndDeviceReleaseAndAreRecheckedOnApply() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        SpkArtifactDto app = packages.upload(file("3.0",
+                "x86_64",
+                "fixture",
+                "install_dep_packages=\"runtime>=2.0\""),
+            "admin");
+        packages.state(app.getId(), "APPROVED", "admin");
+        ObjectNode request = assign("alpha", "TEST", app);
+        JsonNode blocked = preview(request);
+        assertFalse(blocked.path("canApply").asBoolean());
+        assertTrue(blocked
+                .path("devices")
+                .get(0)
+                .path("problem")
+                .asText()
+                .contains("runtime"));
+        assertThrows(ArtifactException.class, () ->
+            packages.state(app.getId(), "PUBLISHED", "admin"));
+        SpkArtifactDto runtime = packages.upload(file("2.0",
+                "x86_64",
+                "runtime",
+                "sspks_recommend_packages=\"optional\""),
+            "admin");
+        packages.state(runtime.getId(), "APPROVED", "admin");
+        packages.state(runtime.getId(), "PUBLISHED", "admin");
+        JsonNode ready = preview(request);
+        assertTrue(ready.path("canApply").asBoolean(), ready::toString);
+        packages.state(app.getId(), "PUBLISHED", "admin");
+        assertEquals("PUBLISHED", packages.find(app.getId(), false).getState());
+        packages.state(runtime.getId(), "UNLISTED", "admin");
+        request.put("fingerprint", ready.path("fingerprint").asText());
+        mvc.perform(command("apply", request)).andExpect(status().isConflict());
+        assertEquals(0, count());
+    }
+
     private int count() {
         return jdbc.queryForObject("SELECT COUNT(*) FROM spk_release_subscriptions",
             Integer.class);
@@ -474,12 +513,20 @@ class ReleaseChannelTest {
 
     private MockMultipartFile file(String version,
         String arch) throws IOException {
+        return file(version, arch, "fixture", "");
+    }
+
+    private MockMultipartFile file(String version,
+        String arch,
+        String packageId,
+        String dependencies) throws IOException {
         String info = """
-        package="fixture"
+        package="%s"
         version="%s"
         arch="%s"
         os_min_ver="7.0-40000"
-        """.formatted(version, arch);
+        %s
+        """.formatted(packageId, version, arch, dependencies);
         ByteArrayOutputStream payload = new ByteArrayOutputStream();
         try (GZIPOutputStream gzip = new GZIPOutputStream(payload)) {
             gzip.write(new byte[1024]);

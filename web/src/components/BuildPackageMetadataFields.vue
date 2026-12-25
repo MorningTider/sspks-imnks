@@ -103,6 +103,10 @@ const autoChangelog = computed(
     () => props.changelogMode === "UPSTREAM" || props.changelogMode === "AI",
 );
 const dependencies = field("install_dep_packages");
+const recommended = field("sspks_recommend_packages");
+const recommendedCount = computed(
+    () => recommended.value.split(":").filter((entry) => entry.trim()).length,
+);
 const port = field("adminport");
 const protocol = field("adminprotocol");
 const path = field("adminurl");
@@ -176,7 +180,8 @@ async function focusDependency(key: number) {
 }
 
 async function focusField(key: string) {
-    const dependency = key === "install_dep_packages";
+    const dependency =
+        key === "install_dep_packages" || key === "sspks_recommend_packages";
     if (dependency) dependenciesOpen.value = true;
     await nextTick();
     const target =
@@ -298,6 +303,9 @@ async function revealInvalidDependency(event: Event) {
                     <span class="dependency-count">{{
                         dependencyRows.length
                     }}</span>
+                    <span v-if="recommendedCount" class="dependency-count"
+                        >推荐 {{ recommendedCount }}</span
+                    >
                 </button>
                 <button
                     ref="addButton"
@@ -314,7 +322,7 @@ async function revealInvalidDependency(event: Event) {
                 class="dependency-list"
                 @invalid.capture="revealInvalidDependency"
             >
-                <small v-if="!dependencyRows.length">未配置从属套件</small>
+                <small v-if="!dependencyRows.length">未配置必需依赖</small>
                 <small v-else-if="loadingPackageIds" role="status"
                     >正在读取套件联想…</small
                 >
@@ -381,6 +389,19 @@ async function revealInvalidDependency(event: Event) {
                         删除
                     </button>
                 </div>
+                <label>
+                    推荐依赖（可选）
+                    <input
+                        data-info-key="sspks_recommend_packages"
+                        v-model.trim="recommended"
+                        spellcheck="false"
+                        placeholder="套件 ID，可附版本条件，多项用英文冒号分隔"
+                    />
+                    <small
+                        >平台在依赖分析中提示缺失的推荐项，不要求 DSM
+                        预装。此字段不影响上方的必需依赖。</small
+                    >
+                </label>
             </div>
         </section>
         <details :open="!props.compact">

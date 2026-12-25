@@ -13,6 +13,7 @@ import static org.mockito.Mockito.when;
 import com.jcraft.jsch.ChannelShell;
 import com.jcraft.jsch.Session;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.device.component.AgentCredential;
 import com.morningtider.spk.device.component.DeviceSshClient;
@@ -43,6 +44,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -112,6 +114,9 @@ class TerminalFlowTest {
         0,
         "sample-credential");
     private String id;
+
+    @Resource
+    private JdbcTemplate db;
 
     @BeforeEach
     void setup() throws Exception {
@@ -361,7 +366,15 @@ class TerminalFlowTest {
         }
         SpkArtifactDto artifact = store.upload(new MockMultipartFile("file", bytes.toByteArray()));
         store.state(artifact.getId(), "APPROVED", "admin");
-        store.state(artifact.getId(), "PUBLISHED", "admin");
+        if (dependencies.isEmpty()) {
+            store.state(artifact.getId(), "PUBLISHED", "admin");
+        } else {
+            // 模拟启用发布拦截前已经存在的坏依赖图。
+            assertThrows(ArtifactException.class, () ->
+                store.state(artifact.getId(), "PUBLISHED", "admin"));
+            db.update("UPDATE spk_artifacts SET state='PUBLISHED' WHERE id=?",
+                artifact.getId());
+        }
         return artifact;
     }
 }

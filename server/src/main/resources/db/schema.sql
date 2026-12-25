@@ -1759,6 +1759,7 @@ INSERT INTO spk_build_info_parameters (parameter_key, label, description, exampl
     ('dsmappname', 'DSM 应用标识', '与入口目录下 config 中的应用标识保持一致。升级时沿用原值，避免桌面快捷方式失效。', 'SYNO.SDS.ExampleService.Application', '桌面与端口', 360),
     ('reloadui', '界面刷新标志', '部分旧包用它请求刷新 DSM 界面，具体行为取决于系统版本。沿用旧包时可保留原值。', 'yes', '桌面与端口', 370),
     ('install_dep_packages', '安装依赖', '填写需要预先安装的套件 ID，用冒号分隔，可附版本条件。移除前确认程序仍能启动。', 'Node.js_v22:python314:ffmpeg8>=8.1.2-3', '依赖与启停', 410),
+    ('sspks_recommend_packages', '推荐套件', 'SSPKS 只提示可选依赖，缺少推荐项不阻止发布。用冒号分隔，可附版本条件。', 'MediaTools>=3.1:Indexer', '依赖与启停', 415),
     ('install_conflict_packages', '冲突套件', '命中列表中的套件及版本时，DSM 可能阻止安装。多项用冒号分隔。', 'ExampleServer:ExampleTools', '依赖与启停', 420),
     ('startable', '启停标志（旧版）', '旧版 DSM 用它控制能否手动启停。新配方可参考 ctl_stop，实际启停仍依赖 start-stop-status 脚本。', 'yes', '依赖与启停', 430),
     ('ctl_stop', '允许手动停止', '设为 no 会限制用户在套件中心手动停止服务。更改前确认维护时如何停服。', 'yes', '依赖与启停', 440)
@@ -2297,3 +2298,20 @@ INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) V
     ('spk_acceptance_requirements','','首次受实机验收约束的制品'),
     ('spk_acceptance_requirements','artifact_id','关联制品'),
     ('spk_acceptance_requirements','run_id','首次受约束的运行');
+
+CREATE TABLE IF NOT EXISTS spk_matrix_requirements (
+    artifact_id TEXT PRIMARY KEY REFERENCES spk_artifacts(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL,
+    architecture TEXT NOT NULL,
+    targets_json TEXT NOT NULL,
+    approved_run TEXT,
+    released_run TEXT
+);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_matrix_requirements','','多架构制品的首次整组晋级约束'),
+    ('spk_matrix_requirements','artifact_id','制品标识'),
+    ('spk_matrix_requirements','project_id','构建项目'),
+    ('spk_matrix_requirements','architecture','本制品对应的矩阵目标'),
+    ('spk_matrix_requirements','targets_json','不可削减的必需架构集合'),
+    ('spk_matrix_requirements','approved_run','最近一次整组审批运行'),
+    ('spk_matrix_requirements','released_run','首次整组发布运行');

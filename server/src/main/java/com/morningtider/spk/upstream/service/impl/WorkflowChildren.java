@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
+import com.morningtider.spk.upstream.component.WorkflowMatrix;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.FlowCall;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
@@ -34,6 +35,9 @@ import org.springframework.stereotype.Component;
 class WorkflowChildren {
 
     private static final int MAX_ITERATIONS = 256;
+
+    @Resource
+    private WorkflowMatrix matrix;
 
     @Resource
     private UpstreamWorkflowMapper workflows;
@@ -160,6 +164,10 @@ class WorkflowChildren {
                     }
                 }
                 if (artifacts.size() != count || artifacts.isEmpty()) throw flowDefinitions.invalidCall();
+                if (step.spkMatrix()) {
+                    values.put("targets",
+                        matrix.collect(run, step, ids, List.copyOf(artifacts)));
+                }
                 values.put("artifactIds", mapper.valueToTree(artifacts));
                 values.put("artifactId",
                     TextNode.valueOf(artifacts.iterator().next()));

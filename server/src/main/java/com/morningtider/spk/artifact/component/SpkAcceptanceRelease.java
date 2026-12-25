@@ -107,9 +107,21 @@ public class SpkAcceptanceRelease {
         for (Binding gate : gates(run)) {
             Step step = gate.step();
             JsonNode draft = nodes.path(gate.draft());
-            if (!id.equals(draft.path("artifactId").asText(null))) continue;
-            requireSuccess(draft, id);
-            requireSuccess(nodes.path(step.input()), id);
+            if (step.targetArchitecture() != null) {
+                boolean matches = false;
+                for (JsonNode target : draft.path("outputs").path("targets")) {
+                    if (id.equals(target.path("artifactId").asText(null)) &&
+                        step
+                            .targetArchitecture()
+                            .equals(target.path("architecture").asText(null))) matches = true;
+                }
+                if (!matches) continue;
+                if (!"SUCCEEDED".equals(draft.path("state").asText())) throw denied();
+            } else {
+                if (!id.equals(draft.path("artifactId").asText(null))) continue;
+                requireSuccess(draft, id);
+                requireSuccess(nodes.path(step.input()), id);
+            }
             requireSuccess(nodes.path(step.id()), id);
             if (completed) acceptance.requireCompleted(runId,
                 step.id(),

@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.service.impl;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.acceptance.dto.AcceptanceStatus;
 import com.morningtider.spk.acceptance.service.AcceptanceService;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
@@ -68,11 +69,31 @@ class WorkflowAcceptance {
         if (draft == null ||
             check == null ||
             !draft.succeeded() ||
-            !check.succeeded() ||
-            draft.artifactId() == null ||
+            !check.succeeded()) throw missing();
+        if (gate.step().targetArchitecture() != null) {
+            String id = matrixProduct(gate, draft);
+            if (id == null || !snapshots.artifactIds(draft).contains(id)) throw missing();
+            return id;
+        }
+        if (draft.artifactId() == null ||
             !List.of(draft.artifactId()).equals(snapshots.artifactIds(draft)) ||
             !draft.artifactId().equals(check.artifactId())) throw missing();
         return draft.artifactId();
+    }
+
+    private String matrixProduct(Binding gate, Slot draft) {
+        JsonNode targets =
+            draft.outputs() == null ? null : draft.outputs().get("targets");
+        if (targets == null) return null;
+        for (JsonNode item : targets) {
+            if (item
+                    .path("architecture")
+                    .asText()
+                    .equals(gate.step().targetArchitecture())) {
+                return item.path("artifactId").asText(null);
+            }
+        }
+        return null;
     }
 
     // 同一个 SPK 可能由多条分支重复入库。另一条分支的制品身份未确定时不可提前审批。
@@ -86,11 +107,14 @@ class WorkflowAcceptance {
                 review.ancestors().contains(gate.step().id())) continue;
             Binding supplier = draft(graph, gate);
             Slot product = nodes.get(gate.draft());
-            String known = knownProduct(supplier, product);
+            String known =
+                gate.step().targetArchitecture() == null
+                    ? knownProduct(supplier, product)
+                    : matrixProduct(gate, product);
             if (known != null && !ids.contains(known)) continue;
             if (!product.terminal() && independent(supplier, graph)) return true;
-            if (product.artifactId() != null &&
-                ids.contains(product.artifactId()) &&
+            if (known != null &&
+                ids.contains(known) &&
                 !nodes.get(gate.step().id()).terminal() &&
                 independent(gate, graph)) return true;
         }
@@ -151,7 +175,10 @@ class WorkflowAcceptance {
             Slot product = nodes.get(gate.draft());
             if (product == null ||
                 !ids.equals(snapshots.artifactIds(nodes.get(review.draft())))) throw missing();
-            String known = knownProduct(draft(graph, gate), product);
+            String known =
+                gate.step().targetArchitecture() == null
+                    ? knownProduct(draft(graph, gate), product)
+                    : matrixProduct(gate, product);
             if (!product.terminal() && known == null) throw missing();
             boolean bound = Objects.equals(review.draft(), gate.draft());
             if (!bound && (known == null || !ids.contains(known))) continue;

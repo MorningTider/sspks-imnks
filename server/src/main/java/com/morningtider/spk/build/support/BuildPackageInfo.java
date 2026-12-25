@@ -3,6 +3,7 @@ package com.morningtider.spk.build.support;
 import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.DsmCompatibility;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
+import com.morningtider.spk.artifact.support.SpkDependency;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.dto.BuildChangelogDto;
 import com.morningtider.spk.build.exception.BuildErrorCode;
@@ -108,6 +109,12 @@ public final class BuildPackageInfo {
                 !protocol.matches("(?:https?)(?: https?)?")) ||
             (!path.isEmpty() && !isLaunchPath(path))) {
             throw new BuildException(BuildErrorCode.BUILD_DSM_LAUNCH_INVALID);
+        }
+        try {
+            SpkDependency.parse(info.get("sspks_recommend_packages"));
+        } catch (IllegalArgumentException invalid) {
+            throw new BuildException(BuildErrorCode.BUILD_DSM_DEPENDENCIES_INVALID,
+                invalid);
         }
         String dependencies = info.getOrDefault("install_dep_packages", "");
         if (!dependencies.isEmpty() &&

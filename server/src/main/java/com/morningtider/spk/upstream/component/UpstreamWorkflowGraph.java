@@ -224,8 +224,7 @@ public final class UpstreamWorkflowGraph {
                     if (draft == null ||
                         verifiedInput == null ||
                         !step.after().contains(step.input()) ||
-                        verifiedInput.step().kind() != Kind.VERIFY_SPK ||
-                        !draft.equals(verifiedInput.draft()) ||
+                        !acceptanceInput(step, verifiedInput, draft) ||
                         step
                             .conditions()
                             .getOrDefault(step.input(), Outcome.SUCCEEDED) !=
@@ -266,8 +265,35 @@ public final class UpstreamWorkflowGraph {
         return List.copyOf(ordered);
     }
 
+    private static boolean acceptanceInput(Step step,
+        Binding input,
+        String draft) {
+        if (input.step().spkMatrix()) {
+            return (draft.equals(input.step().id()) &&
+                step.targetArchitecture() != null &&
+                WorkflowMatrix.targets(input.step()).contains(step.targetArchitecture()));
+        }
+        return (step.targetArchitecture() == null &&
+            input.step().kind() == Kind.VERIFY_SPK &&
+            draft.equals(input.draft()));
+    }
+
     private static void validateAcceptance(List<Binding> ordered,
         Map<String, Binding> graph) {
+        for (Binding source : ordered) {
+            if (!source.step().spkMatrix()) continue;
+            Set<String> devices = new HashSet<>();
+            for (Binding gate : ordered) {
+                if (gate.step().kind() == Kind.DEVICE_ACCEPTANCE &&
+                    source.step().id().equals(gate.draft())) {
+                    devices.add(gate.step().targetArchitecture());
+                }
+            }
+            if (!devices.isEmpty() &&
+                !devices.equals(new HashSet<>(WorkflowMatrix.targets(source.step())))) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_MATRIX_INVALID);
+            }
+        }
         for (Binding gate : ordered) {
             if (gate.step().kind() != Kind.DEVICE_ACCEPTANCE) continue;
             Step draft = graph.get(gate.draft()).step();

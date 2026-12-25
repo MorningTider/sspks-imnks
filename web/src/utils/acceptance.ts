@@ -115,10 +115,23 @@ export function readPolicy(value: string): AcceptancePolicy | null {
     }
 }
 
+export function isSpkMatrix(step?: WorkflowStep) {
+    return step?.kind === "FOR_EACH" && step.value === "SPK_MATRIX";
+}
+
+export function matrixArchitectures(step?: WorkflowStep): string[] {
+    const targets = step?.call?.argument;
+    return isSpkMatrix(step) && Array.isArray(targets)
+        ? targets.filter(
+              (target): target is string => typeof target === "string",
+          )
+        : [];
+}
+
 export function verificationInputs(step: WorkflowStep, steps: WorkflowStep[]) {
     return steps.filter(
         (source) =>
-            source.kind === "VERIFY_SPK" &&
+            (source.kind === "VERIFY_SPK" || isSpkMatrix(source)) &&
             step.after.includes(source.id) &&
             (step.conditions?.[source.id] ?? "SUCCEEDED") === "SUCCEEDED" &&
             !step.routing?.predicates?.[source.id],
@@ -127,7 +140,12 @@ export function verificationInputs(step: WorkflowStep, steps: WorkflowStep[]) {
 
 // 仅为单一路径提供插入操作，保留自定义分支、路由和数据绑定。
 export function simpleApproval(steps: WorkflowStep[], verified?: WorkflowStep) {
-    if (verified?.kind !== "VERIFY_SPK" || steps.length >= 24) return;
+    if (!verified || (verified.kind !== "VERIFY_SPK" && !isSpkMatrix(verified)))
+        return;
+    const count = isSpkMatrix(verified)
+        ? matrixArchitectures(verified).length
+        : 1;
+    if (!count || steps.length + count > 24) return;
     const next = steps.filter((node) => node.after.includes(verified.id));
     if (next.length !== 1) return;
     const approval = next[0];
@@ -147,8 +165,19 @@ export function simpleApproval(steps: WorkflowStep[], verified?: WorkflowStep) {
 export function acceptanceError(step: WorkflowStep, steps: WorkflowStep[]) {
     const policy = readPolicy(step.value);
     if (!policy) return "验收配置格式无效，请检查配置或重置此节点。";
-    if (!verificationInputs(step, steps).some((item) => item.id === step.input))
-        return "请直接连接校验套件节点，选择校验通过后提交的候选 SPK。";
+    const source = verificationInputs(step, steps).find(
+        (item) => item.id === step.input,
+    );
+    if (!source)
+        return "请直接连接校验套件节点或多架构矩阵，选择校验通过后提交的候选 SPK。";
+    if (isSpkMatrix(source)) {
+        if (
+            !step.targetArchitecture ||
+            !matrixArchitectures(source).includes(step.targetArchitecture)
+        )
+            return "请选择本节点验收的矩阵架构。";
+    } else if (step.targetArchitecture)
+        return "单包验收不能指定矩阵架构，请重新选择来源。";
     const scope = policy.groupName ?? policy.deviceId;
     if (
         (policy.groupName != null) === (policy.deviceId != null) ||

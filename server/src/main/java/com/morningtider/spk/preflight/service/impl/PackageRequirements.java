@@ -1,5 +1,6 @@
 package com.morningtider.spk.preflight.service.impl;
 
+import com.morningtider.spk.artifact.support.SpkDependency;
 import com.morningtider.spk.artifact.support.SpkVersion;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -14,7 +15,6 @@ import java.util.regex.Pattern;
 final class PackageRequirements {
 
     private static final String NAME = "[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}";
-    private static final Pattern TOKEN = Pattern.compile("(" + NAME + ")(?:\\s*(>=|<=|>|<|=)\\s*([0-9._-]{1,96}))?");
     private static final Pattern SECTION = Pattern.compile("\\[\\s*(" + NAME + ")\\s*]");
     private static final Set<String> KEYS = Set.of("pkg_min_ver",
         "pkg_max_ver",
@@ -31,8 +31,11 @@ final class PackageRequirements {
         String maximum,
         boolean conflict) {
         String description() {
-            return ((conflict ? "不得安装 " : "需安装 ") +
-                id +
+            return (conflict ? "不得安装 " : "需安装 ") + expression();
+        }
+
+        String expression() {
+            return (id +
                 (operator == null ? "" : " " + operator + " " + version) +
                 (maximum == null ? "" : " 且 ≤ " + maximum));
         }
@@ -65,7 +68,13 @@ final class PackageRequirements {
             "install_replace_packages")) {
             tokens(rules, info.get(key), true);
         }
-        if (rules.size() > 128) throw new IllegalArgumentException();
+        return rules;
+    }
+
+    /** 平台推荐项沿用 INFO 版本语法，不覆盖 DSM 的强制要求。 */
+    static List<Rule> recommended(Map<String, String> info) {
+        List<Rule> rules = new ArrayList<>();
+        tokens(rules, info.get("sspks_recommend_packages"), false);
         return rules;
     }
 
@@ -78,14 +87,11 @@ final class PackageRequirements {
     private static void tokens(List<Rule> rules,
         String field,
         boolean conflict) {
-        if (field == null || field.isBlank()) return;
-        for (String token : field.split(":", -1)) {
-            Matcher match = TOKEN.matcher(token.strip());
-            if (!match.matches() ||
-                (match.group(3) != null && !numeric(match.group(3)))) throw new IllegalArgumentException();
-            rules.add(new Rule(match.group(1),
-                    match.group(2),
-                    match.group(3),
+        for (SpkDependency dep : SpkDependency.parse(field)) {
+            if (rules.size() >= 128) throw new IllegalArgumentException();
+            rules.add(new Rule(dep.id(),
+                    dep.operator(),
+                    dep.version(),
                     null,
                     conflict));
         }

@@ -2,6 +2,7 @@ package com.morningtider.spk.artifact.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.artifact.component.SpkAcceptanceRelease;
+import com.morningtider.spk.artifact.component.SpkReleaseDependencies;
 import com.morningtider.spk.artifact.dto.PreparedSpk;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkArtifactPageDto;
@@ -34,6 +35,7 @@ import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
 import com.morningtider.spk.repository.component.DsmArtifactIndex;
 import com.morningtider.spk.repository.mapper.DsmAcceptanceSourceMapper;
+import com.morningtider.spk.upstream.component.WorkflowMatrix;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import jakarta.annotation.PostConstruct;
@@ -65,6 +67,7 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -86,7 +89,16 @@ public class PackageStoreImpl implements PackageStore {
     private static final Logger LOG = LoggerFactory.getLogger(PackageStoreImpl.class);
 
     @Resource
+    @Lazy
+    private WorkflowMatrix matrix;
+
+    @Lazy
+    @Resource
     private SpkAcceptanceRelease acceptanceRelease;
+
+    @Resource
+    @Lazy
+    private SpkReleaseDependencies releaseDependencies;
 
     @Resource
     private JdbcTemplate jdbc;
@@ -692,6 +704,10 @@ public class PackageStoreImpl implements PackageStore {
                 runId);
             return;
         }
+        if ("PUBLISHED".equals(state) &&
+            releaseDependencies.prepare(artifact, runId) != null) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_REQUIRED_DEPENDENCY);
+        }
         SpkFileVerification verification = List.of("APPROVED",
             "PUBLISHED").contains(state)
             ? verifyArtifactFile(artifact)
@@ -701,6 +717,9 @@ public class PackageStoreImpl implements PackageStore {
             if (verification != null) {
                 requireVerification(current, verification);
             }
+            if ("PUBLISHED".equals(state)) releaseDependencies.require(current,
+                verification,
+                runId);
             transition(current, state, actor, runId);
         });
     }
@@ -714,6 +733,7 @@ public class PackageStoreImpl implements PackageStore {
         if (!canPublishAutomatically(artifact, firmware)) {
             return false;
         }
+        if (releaseDependencies.prepare(artifact, null) != null) return false;
         SpkFileVerification verification = verifyArtifactFile(artifact);
         return Boolean.TRUE.equals(transactionTemplate.execute(transaction -> {
                 SpkArtifactDto current = find(id, false);
@@ -726,6 +746,7 @@ public class PackageStoreImpl implements PackageStore {
                     transition(current, "APPROVED", actor);
                     current.setState("APPROVED");
                 }
+                releaseDependencies.require(current, verification, null);
                 transition(current, "PUBLISHED", actor);
                 return true;
             }));
@@ -768,6 +789,7 @@ public class PackageStoreImpl implements PackageStore {
         transactionTemplate.executeWithoutResult(status -> {
             SpkArtifactDto artifact = find(verification.id(), false);
             requireVerification(artifact, verification);
+            releaseDependencies.require(artifact, verification, null);
             transition(artifact, "PUBLISHED", actor);
         });
     }
@@ -788,6 +810,7 @@ public class PackageStoreImpl implements PackageStore {
                     return false;
                 }
                 requireVerification(artifact, verification);
+                releaseDependencies.require(artifact, verification, runId);
                 transition(artifact, "PUBLISHED", actor, runId);
                 return true;
             }));
@@ -928,6 +951,9 @@ public class PackageStoreImpl implements PackageStore {
         String runId) {
         requireTransition(artifact, state);
         if ("APPROVED".equals(state) || "PUBLISHED".equals(state)) {
+            matrix.requireGrant(artifact.getId(),
+                runId,
+                "PUBLISHED".equals(state));
             acceptanceRelease.requireWorkflow(artifact, runId);
         }
         String id = artifact.getId();

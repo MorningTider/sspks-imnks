@@ -2,6 +2,7 @@ package com.morningtider.spk.channel.service.impl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.artifact.component.SpkReleaseDependencies;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.channel.component.ChannelAccess;
 import com.morningtider.spk.channel.component.ChannelAccess.Verified;
@@ -18,6 +19,8 @@ import com.morningtider.spk.channel.service.ReleaseChannelService;
 import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.device.service.DeviceService;
+import com.morningtider.spk.preflight.dto.DependencyAvailabilityDto;
+import com.morningtider.spk.preflight.service.DependencyAvailabilityService;
 import jakarta.annotation.Resource;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -39,6 +42,9 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class ReleaseChannelServiceImpl implements ReleaseChannelService {
+
+    @Resource
+    private DependencyAvailabilityService availability;
 
     @Resource
     private DeviceService devices;
@@ -68,7 +74,6 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
     }
 
     @Override
-    @Transactional(readOnly = true)
     public ChannelPlanDto preview(ChannelUpdateDto input, String actor) {
         Batch batch = plan(input, actor);
         return new ChannelPlanDto(batch.fingerprint(),
@@ -252,6 +257,14 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
             }
             next.setVersion(file.item().getVersion());
             access.catalog(next, file, snapshot, access.address("preview"), "");
+            if (input.action() != Action.ROTATE) {
+                DependencyAvailabilityDto report = availability.inspect(device.id(),
+                    next.getArtifactId());
+                if (!report.canPublish()) return new Decision(device,
+                    before,
+                    before,
+                    SpkReleaseDependencies.describe(report));
+            }
             return new Decision(device, before, next, null);
         } catch (ChannelException | ArtifactException blocked) {
             return new Decision(device, before, before, blocked.getMessage());

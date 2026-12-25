@@ -8810,6 +8810,16 @@ class DsmPublishingFlowTest {
     @Test
     @Transactional
     void buildMatrixLoopsThroughTwoWorkerRecipesAndPublishesTheVerifiedSet() throws Exception {
+        publishArchitectureLoop(false);
+    }
+
+    @Test
+    @Transactional
+    void explicitMatrixRequiresCompleteSetAndPreventsManualEarlyRelease() throws Exception {
+        publishArchitectureLoop(true);
+    }
+
+    private void publishArchitectureLoop(boolean atomic) throws Exception {
         MockHttpSession session = login();
         Cookie token = csrfCookie();
         String root = "/api/admin/upstream/projects";
@@ -8827,7 +8837,9 @@ class DsmPublishingFlowTest {
         String recipes = "/api/admin/builds/projects/" + project + "/pipelines";
         List<String> builds = new ArrayList<>();
         List<String> packs = new ArrayList<>();
-        List<String> architectures = List.of("geminilake", "armv8");
+        List<String> architectures = atomic
+            ? List.of("x86_64", "arm64")
+            : List.of("geminilake", "armv8");
         for (String architecture : architectures) {
             builds.add(approveSplitRecipe(recipes,
                     """
@@ -8872,6 +8884,11 @@ class DsmPublishingFlowTest {
             "approval":{"mode":"AUTO","packageId":"canvas-matrix-spk"}}},
           {"id":"publish","kind":"PUBLISH","after":["approve"],"conditions":{"approve":"TRUE"}}]}
         """.formatted(builds.get(0), builds.get(1), packs.get(0), packs.get(1));
+        if (atomic) graph = graph
+            .replace("\"kind\":\"FOR_EACH\"",
+                "\"kind\":\"FOR_EACH\",\"value\":\"SPK_MATRIX\"")
+            .replace("geminilake", "x86_64")
+            .replace("armv8", "arm64");
         mvc.perform(put(root + "/" + project + "/workflow")
                 .session(session)
                 .cookie(token)
@@ -8945,6 +8962,10 @@ class DsmPublishingFlowTest {
                     packageStore.find(ids.getLast(), false).getArch());
                 assertEquals("DRAFT",
                     packageStore.find(ids.getLast(), false).getState());
+                if (atomic) {
+                    assertThrows(UpstreamException.class, () ->
+                        packageStore.state(ids.getLast(), "APPROVED", "admin"));
+                }
                 wakeWorkflow(parent, "matrix");
                 workflowService.executeNext();
             }
@@ -8953,6 +8974,28 @@ class DsmPublishingFlowTest {
             UpstreamWorkflowDto.Run completed = workflowService.readRun(project,
                 parent);
             assertEquals("SUCCEEDED", completed.state());
+            if (atomic) {
+                for (int i = 0; i < 2; i++) {
+                    assertEquals(ids.get(i),
+                        completed
+                            .nodes()
+                            .getFirst()
+                            .outputs()
+                            .get("targets")
+                            .get(i)
+                            .path("artifactId")
+                            .asText());
+                    assertEquals(architectures.get(i),
+                        completed
+                            .nodes()
+                            .getFirst()
+                            .outputs()
+                            .get("targets")
+                            .get(i)
+                            .path("architecture")
+                            .asText());
+                }
+            }
             assertEquals(ids.get(0),
                 completed
                     .nodes()
@@ -10103,6 +10146,12 @@ class DsmPublishingFlowTest {
     @Test
     @Transactional
     void scheduledReleaseRecoversAndPublishesOnlyOnce() throws Exception {
+        for (String id : List.of("ffmpeg8", "Node.js_v22", "python314")) {
+            String version = "ffmpeg8".equals(id) ? "8.1.2-3" : "1.0-1";
+            SpkArtifactDto dependency = packageStore.upload(new MockMultipartFile("file", spk(version, id)));
+            packageStore.state(dependency.getId(), "APPROVED", "admin");
+            packageStore.state(dependency.getId(), "PUBLISHED", "admin");
+        }
         MockHttpSession session = login();
         Cookie token = csrfCookie();
         GitCredentialDto apiCredential = gitCredentialService.save(null,

@@ -11,6 +11,7 @@ import com.morningtider.spk.artifact.service.SpkSourceService;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowApproval;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
+import com.morningtider.spk.upstream.component.WorkflowMatrix;
 import com.morningtider.spk.upstream.component.WorkflowPublication;
 import com.morningtider.spk.upstream.component.WorkflowPublication.DeviceGate;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Approval;
@@ -43,6 +44,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Component
 class WorkflowReviews {
+
+    @Resource
+    private WorkflowMatrix matrix;
 
     @Resource
     private WorkflowAcceptance acceptance;
@@ -416,6 +420,7 @@ class WorkflowReviews {
         List<DeviceGate> gates) {
         transactions.executeWithoutResult(status -> {
             if (runs.cancellation(runId) != null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
+            matrix.authorize(runId, artifacts, false);
             publication.requireEvidence(runId, gates);
             for (String id : artifacts) {
                 SpkArtifactDto item = packages.find(id, false);

@@ -479,6 +479,175 @@ class WorkflowAcceptanceTest {
         session.clearCache();
     }
 
+    private ArrayNode matrixGraph() throws Exception {
+        for (String arch : List.of("x86_64", "arm64")) {
+            jdbc.update("""
+                INSERT INTO spk_build_pipeline_revisions(id,project_id,template,image,work_directory,artifact_path,package_info,service_script,approved_by,schema_version)
+                VALUES(?,?,'application','','','','','','admin',4)
+                """,
+                "app-" + arch,
+                project);
+            jdbc.update("""
+                INSERT INTO spk_build_pipeline_revisions(id,project_id,template,image,work_directory,artifact_path,package_info,service_script,approved_by,schema_version)
+                VALUES(?,?,'package','','','',?,'','admin',4)
+                """,
+                "pack-" + arch,
+                project,
+                "package=\"fixture\"\nversion=\"1.0-1\"\narch=\"" +
+                    arch +
+                    "\"\nos_min_ver=\"7.0-40000\"\n");
+        }
+        ArrayNode graph = (ArrayNode) json.readTree("""
+            [
+              {"id":"matrix","kind":"FOR_EACH","value":"SPK_MATRIX","after":[],"call":{
+                "argument":["x86_64","arm64"],"concurrency":2,"steps":[
+                  {"id":"build","kind":"BUILD_APPLICATION","after":[],"settings":{"variants":[
+                    {"architecture":"x86_64","revision":"app-x86_64"},{"architecture":"arm64","revision":"app-arm64"}]}},
+                  {"id":"pack","kind":"PACKAGE_SPK","after":["build"],"settings":{"variants":[
+                    {"architecture":"x86_64","revision":"pack-x86_64"},{"architecture":"arm64","revision":"pack-arm64"}]},
+                    "values":{"inputs":[{"name":"application","type":"ARCHIVE","binding":{"stepId":"build","output":"archive"}}],"outputs":[]}},
+                  {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["pack"]}
+                ]}},
+              {"id":"x86","kind":"DEVICE_ACCEPTANCE","input":"matrix","after":["matrix"],"targetArchitecture":"x86_64"},
+              {"id":"arm","kind":"DEVICE_ACCEPTANCE","input":"matrix","after":["matrix"],"targetArchitecture":"arm64"},
+              {"id":"approval","kind":"APPROVAL","after":["matrix","x86","arm"],"input":"matrix"},
+              {"id":"publish","kind":"PUBLISH","after":["approval"]}
+            ]
+            """);
+        ((ObjectNode) graph.get(1)).put("value", POLICY);
+        ((ObjectNode) graph.get(2)).put("value",
+            POLICY.replace("test-nas", "arm-nas"));
+        return graph;
+    }
+
+    // 使用两个成功子运行的快照，独立覆盖父级实机验收与晋级。完整构建路径由 DsmPublishingFlowTest 验证。
+    private String checkedMatrix() throws Exception {
+        workflow.save(project, draft(matrixGraph()), "admin");
+        run = workflow
+            .startForEvent(project, UUID.randomUUID().toString())
+            .id();
+        workflow.executeNext();
+        String second = packages
+            .upload(file("1.0-1", "arm64"), "admin")
+            .getId();
+        List<String> children = node("matrix").children();
+        assertEquals(2, children.size());
+        for (int index = 0; index < 2; index++) {
+            String child = children.get(index);
+            String id = index == 0 ? artifact.getId() : second;
+            jdbc.update("UPDATE upstream_workflow_runs SET state='SUCCEEDED' WHERE id=?",
+                child);
+            jdbc.update("""
+                INSERT INTO upstream_workflow_runtime(run_id,nodes_json) VALUES(?,json_object('verify',
+                 json_object('state','SUCCEEDED','artifactId',?,'log',json_array())))
+                """,
+                child,
+                id);
+            jdbc.update("""
+                INSERT INTO spk_matrix_requirements(artifact_id,project_id,architecture,targets_json)
+                VALUES(?,?,?,'["arm64","x86_64"]')
+                """,
+                id,
+                project,
+                index == 0 ? "x86_64" : "arm64");
+            jdbc.update("INSERT INTO spk_acceptance_requirements(artifact_id,run_id) VALUES (?,?)",
+                id,
+                run);
+        }
+        wake("matrix");
+        assertEquals("SUCCEEDED", node("matrix").state());
+        return second;
+    }
+
+    @Test
+    void matrixGatesCollectTwoIndependentDeviceResultsAndPublishOneVersion() throws Exception {
+        String second = checkedMatrix();
+        queue.state = "PASSED";
+        workflow.executeNext();
+        workflow.executeNext();
+        assertEquals(artifact.getId(), node("x86").artifactId());
+        assertEquals(second, node("arm").artifactId());
+        workflow.executeNext();
+        assertEquals("WAITING", node("approval").state());
+        approve();
+        assertEquals("APPROVED", packages.find(second, false).getState());
+        workflow.executeNext();
+        assertEquals("SUCCEEDED", node("publish").state());
+        assertEquals(2, packages.publishedVersions("fixture").size());
+        assertTrue(queue.checks.containsAll(queue.jobs));
+    }
+
+    @Test
+    void failedArmCheckBlocksBothArchitectures() throws Exception {
+        String second = checkedMatrix();
+        queue.state = "PASSED";
+        workflow.executeNext();
+        queue.state = "FAILED";
+        workflow.executeNext();
+        assertEquals("FAILED", node("arm").state());
+        assertEquals("FAILED", workflow.readRun(project, run).state());
+        assertEquals(0, node("approval").attempts());
+        assertEquals(0, node("publish").attempts());
+        for (String id : List.of(artifact.getId(), second)) {
+            assertEquals("DRAFT", packages.find(id, false).getState());
+            assertThrows(UpstreamException.class, () ->
+                packages.state(id, "APPROVED", "admin"));
+        }
+    }
+
+    @Test
+    void retryKeepsTheVerifiedChildAndReplacesOnlyFailedTargets() throws Exception {
+        workflow.save(project, draft(matrixGraph()), "admin");
+        run = workflow
+            .startForEvent(project, UUID.randomUUID().toString())
+            .id();
+        workflow.executeNext();
+        List<String> before = node("matrix").children();
+        jdbc.update("UPDATE upstream_workflow_runs SET state='SUCCEEDED' WHERE id=?",
+            before.getFirst());
+        jdbc.update("UPDATE upstream_workflow_runs SET state='FAILED' WHERE id=?",
+            before.getLast());
+        wake("matrix");
+        assertEquals("FAILED", workflow.readRun(project, run).state());
+        workflow.retry(project, run, "matrix");
+        workflow.executeNext();
+        List<String> after = node("matrix").children();
+        assertEquals(before.getFirst(), after.getFirst());
+        assertTrue(!before.getLast().equals(after.getLast()));
+    }
+
+    @Test
+    void changedChildVersionBeforeApprovalBlocksTheWholeSet() throws Exception {
+        String arm = checkedMatrix();
+        queue.state = "PASSED";
+        for (int i = 0; i < 3; i++) workflow.executeNext();
+        jdbc.update("UPDATE spk_artifacts SET version='1.0-2' WHERE id=?", arm);
+        session.clearCache();
+        assertThrows(UpstreamException.class, this::approve);
+        assertEquals("DRAFT",
+            packages.find(artifact.getId(), false).getState());
+        assertEquals("DRAFT", packages.find(arm, false).getState());
+    }
+
+    @Test
+    void incompleteMatrixCoverageAndArchitectureConflictsAreRejected() throws Exception {
+        ArrayNode graph = matrixGraph();
+        ArrayNode partial = graph.deepCopy();
+        partial.remove(2);
+        ((ObjectNode) partial.get(2))
+            .putArray("after")
+            .add("matrix")
+            .add("x86");
+        assertEquals(UpstreamErrorCode.WORKFLOW_MATRIX_INVALID.getCode(),
+            assertThrows(UpstreamException.class, () ->
+                workflow.previewDraft(project, draft(partial))).getErrorCode());
+        jdbc.update("UPDATE spk_build_pipeline_revisions SET package_info=replace(package_info,'arm64','x86_64') WHERE id='pack-arm64'");
+        session.clearCache();
+        assertEquals(UpstreamErrorCode.WORKFLOW_MATRIX_INVALID.getCode(),
+            assertThrows(UpstreamException.class, () ->
+                workflow.previewDraft(project, draft(graph))).getErrorCode());
+    }
+
     @TestConfiguration
     static class Configuration {
 
@@ -505,7 +674,8 @@ class WorkflowAcceptanceTest {
 
         @Override
         public void validate(String policy) {
-            if (!POLICY.equals(policy)) throw new AcceptanceException(AcceptanceErrorCode.POLICY);
+            if (!POLICY.equals(policy) &&
+                !POLICY.replace("test-nas", "arm-nas").equals(policy)) throw new AcceptanceException(AcceptanceErrorCode.POLICY);
             validated = policy;
         }
 

@@ -1,6 +1,7 @@
 package com.morningtider.spk.upstream.component;
 
 import com.morningtider.spk.acceptance.service.AcceptanceService;
+import com.morningtider.spk.artifact.component.SpkReleaseDependencies;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkSourceService;
@@ -19,7 +20,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class WorkflowPublication {
 
     @Resource
+    private WorkflowMatrix matrix;
+
+    @Resource
     private AcceptanceService acceptance;
+
+    @Resource
+    private SpkReleaseDependencies releaseDependencies;
 
     @Resource
     private SpkSourceService sourcePolicy;
@@ -66,10 +73,16 @@ public class WorkflowPublication {
         if (ids.isEmpty() || approvals.isEmpty()) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_STATE);
         }
+        for (String id : ids) {
+            String problem = releaseDependencies.prepare(packages.find(id, false),
+                runId);
+            if (problem != null) return problem;
+        }
         return transactions.execute(status -> {
             if (runs.cancellation(runId) != null) {
                 throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
             }
+            matrix.authorize(runId, ids, true);
             requireEvidence(runId, gates);
             for (String id : ids) {
                 String failure = publishOne(runId, id, approvals);

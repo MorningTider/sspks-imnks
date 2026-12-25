@@ -52,3 +52,5 @@
 | `POST /terminal/close` | 主动关闭本人的终端 |
 | `GET /terminal/history` | 查询最近 30 条审计，活动连接排在前面 |
 | `POST /terminal/revoke/{auditId}` | 管理员撤销交互授权 |
+
+如需核对设备缺少哪些依赖、从哪个可见源安装以及公开发布会不会被拦截，参见[发布前依赖检查](dependency-availability.md)。

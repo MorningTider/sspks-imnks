@@ -60,10 +60,14 @@ import WorkflowResourceFields from "../components/WorkflowResourceFields.vue";
 import WorkflowEnvironmentFields from "../components/WorkflowEnvironmentFields.vue";
 import WorkflowApprovalFields from "../components/WorkflowApprovalFields.vue";
 import WorkflowAcceptanceFields from "../components/WorkflowAcceptanceFields.vue";
+import WorkflowMatrixResults from "../components/WorkflowMatrixResults.vue";
+import { matrixError } from "../utils/spkMatrix";
 import AdminAcceptancePage from "./AdminAcceptancePage.vue";
 import {
     acceptanceError,
     defaultPolicy,
+    isSpkMatrix,
+    matrixArchitectures,
     simpleApproval,
 } from "../utils/acceptance";
 import WorkflowNotificationFields from "../components/WorkflowNotificationFields.vue";
@@ -739,11 +743,7 @@ const loopCall = computed<WorkflowCall | undefined>(() =>
     loopDraft.value
         ? {
               projectId: null,
-              argument: loopDraft.value.body.some(
-                  (step) => step.kind === "PACKAGE_SPK",
-              )
-                  ? ["geminilake", "armv8"]
-                  : [],
+              argument: [],
               steps: loopDraft.value.body,
           }
         : (selectedLoop.value?.call ?? undefined),
@@ -1361,26 +1361,59 @@ function addApprovalNotification(approval: WorkflowStep) {
 }
 
 const followingApproval = computed(() =>
-    simpleApproval(configuration.value?.steps ?? [], selectedStep.value),
+    simpleApproval(
+        configuration.value?.steps ?? [],
+        selectedLoop.value ?? selectedStep.value,
+    ),
 );
 function insertAcceptance() {
     const steps = configuration.value?.steps;
-    const verified = selectedStep.value;
+    const verified = selectedLoop.value ?? selectedStep.value;
     const approval = followingApproval.value;
     if (!steps || !verified || !approval || busy.value || selectedRun.value)
         return;
-    const acceptance = newNode("DEVICE_ACCEPTANCE", [verified]);
-    acceptance.input = verified.id;
+    const matrix = isSpkMatrix(verified);
+    if (matrix) {
+        const issue = matrixError(verified, steps);
+        if (issue) {
+            error.value = issue;
+            return;
+        }
+    }
+    const architectures = matrix ? matrixArchitectures(verified) : [null];
+    const gates = architectures.map((architecture) => {
+        const acceptance = newNode("DEVICE_ACCEPTANCE", [verified]);
+        acceptance.input = verified.id;
+        if (architecture) {
+            acceptance.name = "实机验收 · " + architecture;
+            acceptance.targetArchitecture = architecture;
+        }
+        return acceptance;
+    });
     if (steps.some((step) => step.position)) {
         preservePositions();
-        acceptance.position = graph.value?.suggestedPosition();
+        const position = graph.value?.suggestedPosition();
+        if (position)
+            gates.forEach((gate, index) => {
+                gate.position = { x: position.x, y: position.y + 130 * index };
+            });
     }
-    approval.after = [acceptance.id];
-    if (approval.input === verified.id) approval.input = acceptance.id;
-    steps.splice(steps.indexOf(approval), 0, acceptance);
-    selectNode(acceptance.id);
-    notice.value = "已在审批前插入实机验收，请选择测试设备和验收方式后保存。";
-    void nextTick(() => graph.value?.reveal(acceptance.id));
+    if (matrix) {
+        // 逐个等待验收，审批输入仍引用矩阵整组制品。
+        approval.after = [verified.id, ...gates.map((node) => node.id)];
+        approval.input = verified.id;
+    } else {
+        approval.after = [gates[0].id];
+        if (approval.input === verified.id) approval.input = gates[0].id;
+    }
+    steps.splice(steps.indexOf(approval), 0, ...gates);
+    selectNode(gates[0].id);
+    notice.value = matrix
+        ? "已按架构插入 " +
+          gates.length +
+          " 个验收节点，请分别选择测试设备与验收方式。整组通过后才能审批。"
+        : "已在审批前插入实机验收，请选择测试设备和验收方式后保存。";
+    void nextTick(() => graph.value?.reveal(gates[0].id));
 }
 
 function dropNode(key: string, clientX: number, clientY: number) {
@@ -1417,8 +1450,11 @@ function clearInvalidInputs(steps: WorkflowStep[]) {
             (!dependsOn(step, step.input, steps) ||
                 (step.kind === "DEVICE_ACCEPTANCE" &&
                     !step.after.includes(step.input)))
-        )
+        ) {
             step.input = null;
+            if (step.kind === "DEVICE_ACCEPTANCE")
+                step.targetArchitecture = null;
+        }
     }
 }
 
@@ -1448,10 +1484,12 @@ function connectNodes(
     target.after.push(from);
     if (
         target.kind === "DEVICE_ACCEPTANCE" &&
-        source.kind === "VERIFY_SPK" &&
+        (source.kind === "VERIFY_SPK" || isSpkMatrix(source)) &&
         !target.input
-    )
+    ) {
         target.input = from;
+        target.targetArchitecture = null;
+    }
     if (target.kind === "PACKAGE_SPK" && !target.values?.inputs.length) {
         bindApplicationArchive(source, target);
     }
@@ -1598,7 +1636,7 @@ function workflowPorts(steps: WorkflowStep[]) {
     );
 }
 
-function applyLoop(mode: LoopMode, call: WorkflowCall) {
+function applyLoop(mode: LoopMode, call: WorkflowCall, matrix = false) {
     const current = configuration.value;
     if (!current || selectedRun.value) return;
     const scope = loopDraft.value;
@@ -1611,10 +1649,13 @@ function applyLoop(mode: LoopMode, call: WorkflowCall) {
             mode,
             call,
             scope.ids,
+            matrix,
         );
         selectLink({ from: scope.entry.id, to: scope.entry.id });
         notice.value = "已创建循环，请保存流水线。";
     } else if (selectedLoop.value) {
+        if (matrix || isSpkMatrix(selectedLoop.value))
+            selectedLoop.value.value = matrix ? "SPK_MATRIX" : "";
         selectedLoop.value.kind = mode === "LIST" ? "FOR_EACH" : "REPEAT";
         selectedLoop.value.call = call;
         notice.value = "已更新循环，请保存流水线。";
@@ -2137,9 +2178,10 @@ function applyTemplate() {
             ? (() => {
                   const loop = newNode("FOR_EACH", detect ? [detect] : []);
                   loop.name = "按架构构建与校验";
+                  loop.value = "SPK_MATRIX";
                   loop.call = {
                       projectId: null,
-                      argument: ["geminilake", "armv8"],
+                      argument: [],
                       concurrency: 2,
                       steps: [build, pack, verify],
                   };
@@ -2352,6 +2394,11 @@ function saveConfiguration() {
             throw new Error("请为条件判断选择输出并填写比较值。");
         }
         for (const step of configuration.value.steps) {
+            const matrixIssue = matrixError(step, configuration.value.steps);
+            if (matrixIssue) {
+                selectNode(step.id);
+                throw new Error("「" + nodeTitle(step) + "」" + matrixIssue);
+            }
             if (step.kind === "DEVICE_ACCEPTANCE") {
                 const issue = acceptanceError(step, configuration.value.steps);
                 if (issue) {
@@ -3077,7 +3124,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                                     }}
                                 </option>
                                 <option v-if="!independent" value="matrix">
-                                    双架构构建
+                                    多架构构建与整批发布
                                 </option>
                             </select>
                             <button
@@ -3255,8 +3302,11 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     :outputs="loopPorts"
                     :inputs="loopInputs"
                     :closed="Boolean(selectedLoop)"
+                    :matrix="isSpkMatrix(selectedLoop)"
+                    :can-insert="Boolean(followingApproval)"
                     :readonly="Boolean(selectedRun) || busy"
                     @apply="applyLoop"
+                    @insert-acceptance="insertAcceptance"
                     @expand="loopPreviewOpen = true"
                     @cancel="cancelLoop"
                 />
@@ -3454,6 +3504,21 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                         :class="{ error: selectedNodeRun.state === 'FAILED' }"
                     >
                         {{ selectedNodeRun.message }}
+                    </p>
+                    <WorkflowMatrixResults
+                        v-if="isSpkMatrix(selectedStep)"
+                        :matrix="selectedStep"
+                        :run="selectedRun"
+                        @open="openRelatedRun"
+                        @inspect="selectNode"
+                    />
+                    <p
+                        v-if="
+                            selectedStep.kind === 'DEVICE_ACCEPTANCE' &&
+                            selectedStep.targetArchitecture
+                        "
+                    >
+                        矩阵验收架构 · {{ selectedStep.targetArchitecture }}
                     </p>
                     <AdminAcceptancePage
                         v-if="selectedStep.kind === 'DEVICE_ACCEPTANCE'"

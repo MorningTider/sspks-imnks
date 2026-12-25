@@ -5,6 +5,8 @@ import type { WorkflowStep } from "../api/upstreamWorkflow";
 import {
     acceptanceError,
     defaultPolicy,
+    isSpkMatrix,
+    matrixArchitectures,
     readPolicy,
     testTargets,
     verificationInputs,
@@ -29,6 +31,10 @@ const members = computed(() =>
     ),
 );
 const sources = computed(() => verificationInputs(step.value, props.steps));
+const selectedSource = computed(() =>
+    sources.value.find((source) => source.id === step.value.input),
+);
+const architectures = computed(() => matrixArchitectures(selectedSource.value));
 const issue = computed(() => acceptanceError(step.value, props.steps));
 const dataPaths = ref(policy.value?.dataPaths.join("\n") ?? "");
 
@@ -72,6 +78,16 @@ function changeScope() {
     delete policy.value.groupName;
     delete policy.value.deviceId;
 }
+function changeSource() {
+    step.value.targetArchitecture = null;
+}
+watch(
+    () => step.value.targetArchitecture,
+    (next, previous) => {
+        if (previous && step.value.name === "实机验收 · " + previous)
+            step.value.name = next ? "实机验收 · " + next : null;
+    },
+);
 function changeMode() {
     if (policy.value?.mode === "INSTALL") {
         delete policy.value.baseline;
@@ -105,23 +121,45 @@ onMounted(load);
 <template>
     <section class="acceptance-fields">
         <p class="hint">
-            接在「校验套件」之后、审批之前。使用已入库的单个
+            接在「校验套件」或多架构矩阵之后、审批之前。每个节点只验收一个
             SPK。每台测试机须由管理员独立授权，全部验收通过后才能发布。
         </p>
         <template v-if="policy">
             <label
                 >候选 SPK 来源
-                <select v-model="step.input">
-                    <option :value="null" disabled>选择已连接的校验节点</option>
+                <select v-model="step.input" @change="changeSource">
+                    <option :value="null" disabled>
+                        选择已连接的校验节点或矩阵
+                    </option>
                     <option
                         v-for="source in sources"
                         :key="source.id"
                         :value="source.id"
                     >
-                        {{ source.name || "校验套件" }} ·
+                        {{
+                            source.name ||
+                            (isSpkMatrix(source) ? "多架构矩阵" : "校验套件")
+                        }}
+                        ·
                         {{ source.id.slice(0, 8) }}
                     </option>
                 </select>
+            </label>
+            <label v-if="isSpkMatrix(selectedSource)">
+                验收架构
+                <select v-model="step.targetArchitecture">
+                    <option :value="null" disabled>选择一个矩阵架构</option>
+                    <option
+                        v-for="arch in architectures"
+                        :key="arch"
+                        :value="arch"
+                    >
+                        {{ arch }}
+                    </option>
+                </select>
+                <small
+                    >各架构至少配置一个节点。请选用能安装该制品的测试设备。</small
+                >
             </label>
             <label
                 >验收范围
@@ -170,6 +208,11 @@ onMounted(load);
                         :value="device.id"
                     >
                         {{ device.name }} · {{ device.host }}
+                        {{
+                            device.snapshot?.architecture
+                                ? " · " + device.snapshot.architecture
+                                : ""
+                        }}
                     </option>
                 </select>
             </label>
@@ -183,6 +226,11 @@ onMounted(load);
             >
                 <li v-for="device in members" :key="device.id">
                     {{ device.name }} · {{ device.host }}
+                    {{
+                        device.snapshot?.architecture
+                            ? " · " + device.snapshot.architecture
+                            : ""
+                    }}
                 </li>
             </ul>
             <p v-if="error" role="alert" class="error">{{ error }}</p>

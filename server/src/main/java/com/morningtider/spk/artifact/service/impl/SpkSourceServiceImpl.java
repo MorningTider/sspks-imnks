@@ -13,6 +13,7 @@ import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.mapper.SpkSourceMapper;
 import com.morningtider.spk.artifact.service.SpkSourceService;
+import com.morningtider.spk.upstream.component.WorkflowMatrix;
 import jakarta.annotation.Resource;
 import java.util.HashSet;
 import java.util.List;
@@ -20,6 +21,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,6 +41,11 @@ public class SpkSourceServiceImpl implements SpkSourceService {
     private boolean workflowOnly = true;
 
     @Resource
+    @Lazy
+    private WorkflowMatrix matrix;
+
+    @Resource
+    @Lazy
     private SpkAcceptanceRelease acceptanceRelease;
 
     @Resource
@@ -176,6 +183,7 @@ public class SpkSourceServiceImpl implements SpkSourceService {
             checkOriginal(policy, artifact, row.getProjectId());
         }
         sources.record(row);
+        matrix.bind(row);
         acceptanceRelease.bindBuild(row);
     }
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { validArchitecture } from "../utils/dsmTarget";
 import { readInfoField } from "../utils/packageInfo";
+import { matrixCallError } from "../utils/spkMatrix";
 import { computed, ref } from "vue";
 import type { PipelineRevision } from "../api/buildTasks";
 import type { WorkflowCall, WorkflowValuePort } from "../api/upstreamWorkflow";
@@ -16,12 +17,15 @@ const props = defineProps<{
     inputs: LoopPort[];
     path: string[];
     revisions?: PipelineRevision[];
+    matrix?: boolean;
+    canInsert?: boolean;
     closed?: boolean;
     readonly?: boolean;
 }>();
 
 const emit = defineEmits<{
-    apply: [mode: LoopMode, call: WorkflowCall];
+    apply: [mode: LoopMode, call: WorkflowCall, matrix: boolean];
+    insertAcceptance: [];
     cancel: [];
     expand: [];
 }>();
@@ -33,6 +37,22 @@ const builds = computed(() =>
     ),
 );
 const releaseLoop = computed(() => builds.value.length > 0);
+const matrix = ref(Boolean(props.matrix));
+function packageArchitectures(revision: PipelineRevision) {
+    return readInfoField(revision.packageInfo ?? "", "arch")
+        .toLowerCase()
+        .split(/\s+/);
+}
+const declaredTargets = computed(() =>
+    Array.from(
+        new Set(
+            (props.revisions ?? [])
+                .filter((item) => item.template === "package")
+                .flatMap(packageArchitectures)
+                .filter(validArchitecture),
+        ),
+    ),
+);
 // 与架构修订一样，只有应用循环属性时才写回节点设置。
 const packages = ref(
     builds.value
@@ -76,17 +96,29 @@ const recipes = ref<Record<string, string>>(
 );
 
 function revisionOptions(kind: string, architecture: string) {
-    return (props.revisions ?? []).filter((item) =>
-        kind === "BUILD_APPLICATION"
-            ? item.template !== "package" && item.schemaVersion >= 4
-            : item.template === "package" &&
-              readInfoField(item.packageInfo ?? "", "arch")
-                  .toLowerCase()
-                  .split(/\s+/)
-                  .some(
-                      (value) => value === architecture || value === "noarch",
-                  ),
-    );
+    return (props.revisions ?? []).filter((item) => {
+        if (kind === "BUILD_APPLICATION")
+            return item.template !== "package" && item.schemaVersion >= 4;
+        if (item.template !== "package") return false;
+        const targets = packageArchitectures(item);
+        // 芯片名也能匹配声明通用 CPU 的套件。矩阵需排除会覆盖全组的 noarch。
+        return matrix.value
+            ? targets.some(validArchitecture) && !targets.includes("noarch")
+            : targets.includes(architecture) || targets.includes("noarch");
+    });
+}
+function addTarget(target: string) {
+    if (architectures.value.includes(target)) return;
+    if (
+        list.value.trim() &&
+        !/^\[\s*\]$/.test(list.value.trim()) &&
+        !architectures.value.length
+    ) {
+        error.value = "请先修正当前架构列表。";
+        return;
+    }
+    list.value = JSON.stringify([...architectures.value, target], null, 2);
+    error.value = "";
 }
 
 const possibleOutputs = computed(() =>
@@ -116,7 +148,33 @@ function portBinding(port?: LoopPort) {
     return port ? { stepId: port.stepId, output: port.name } : null;
 }
 
-function apply() {
+function matrixRecipeError(call: WorkflowCall) {
+    if (!props.revisions) return "";
+    const pack = call.steps?.find((node) => node.kind === "PACKAGE_SPK");
+    const packages = new Set<string>();
+    const versions = new Set<string>();
+    const declarations = new Set<string>();
+    for (const variant of pack?.settings?.variants ?? []) {
+        const revision = props.revisions.find(
+            ({ id }) => id === variant.revision,
+        );
+        if (!revision?.packageInfo || revision.template !== "package")
+            return variant.architecture + " 尚未选择有效的组包修订。";
+        packages.add(readInfoField(revision.packageInfo, "package"));
+        versions.add(readInfoField(revision.packageInfo, "version"));
+        for (const arch of packageArchitectures(revision)) {
+            if (arch === "noarch" || declarations.has(arch))
+                return "组包修订的架构范围重叠，请核对 " + arch + "。";
+            declarations.add(arch);
+        }
+    }
+    if (packages.size !== 1 || packages.has(""))
+        return "整批发布的套件 ID 必须相同。";
+    if (!pack?.versionFromTag && (versions.size !== 1 || versions.has("")))
+        return "整批发布的固定版本号必须相同。";
+    return "";
+}
+function apply(insert = false) {
     error.value = "";
     const selectedInput = possibleInputs.value.find(
         (item) => bindingKey(item) === input.value,
@@ -185,24 +243,30 @@ function apply() {
             };
         });
     }
-    emit("apply", mode.value, {
+    const updated: WorkflowCall = {
         ...props.call,
         steps,
         projectId: null,
         input: mode.value === "LIST" ? portBinding(selectedInput) : null,
         argument: mode.value === "LIST" && !selectedInput ? argument : null,
-        output: portBinding(selectedOutput),
+        output: matrix.value ? null : portBinding(selectedOutput),
         concurrency: mode.value === "LIST" ? parallelism.value : 1,
         times: mode.value === "LIST" ? 1 : count.value,
         untilTrue: mode.value === "UNTIL",
-    });
+    };
+    if (matrix.value) {
+        error.value = matrixCallError(updated) || matrixRecipeError(updated);
+        if (error.value) return;
+    }
+    emit("apply", mode.value, updated, matrix.value);
+    if (insert && matrix.value) emit("insertAcceptance");
 }
 </script>
 
 <template>
     <h3>循环属性</h3>
     <p class="loop-path">{{ path.join(" → ") }}</p>
-    <form class="loop-fields" @submit.prevent="apply">
+    <form class="loop-fields" @submit.prevent="apply()">
         <fieldset :disabled="readonly">
             <label>
                 循环方式
@@ -217,6 +281,14 @@ function apply() {
                 </select>
             </label>
             <template v-if="mode === 'LIST'">
+                <label v-if="releaseLoop" class="matrix-toggle">
+                    <input type="checkbox" v-model="matrix" />
+                    多架构矩阵，整批审批发布
+                </label>
+                <small v-if="matrix"
+                    >填写 2 至 16 个不同的 DSM 架构。各包的 ID
+                    和版本须一致，支持的架构不能重叠。每轮单独构建并校验，任一失败都会阻止整批发布。</small
+                >
                 <label v-if="possibleInputs.length && !releaseLoop">
                     列表来源
                     <select v-model="input">
@@ -231,14 +303,38 @@ function apply() {
                     </select>
                 </label>
                 <label v-if="!input">
-                    列表（JSON）
+                    {{ releaseLoop ? "目标架构（JSON 数组）" : "列表（JSON）" }}
                     <textarea
                         v-model="list"
+                        :placeholder="
+                            releaseLoop
+                                ? '[&quot;x86_64&quot;, &quot;arm64&quot;]'
+                                : undefined
+                        "
                         rows="3"
                         spellcheck="false"
                         required
                     />
                 </label>
+                <div
+                    v-if="releaseLoop && declaredTargets.length && !readonly"
+                    class="loop-actions"
+                >
+                    <small>从组包配置添加</small>
+                    <button
+                        v-for="arch in declaredTargets"
+                        :key="arch"
+                        type="button"
+                        class="secondary"
+                        :disabled="
+                            architectures.includes(arch) ||
+                            (matrix && architectures.length >= 16)
+                        "
+                        @click="addTarget(arch)"
+                    >
+                        + {{ arch }}
+                    </button>
+                </div>
                 <label>
                     并发数
                     <input
@@ -294,6 +390,12 @@ function apply() {
                                 :value="item.id"
                             >
                                 {{ item.template }} · {{ item.id.slice(0, 8) }}
+                                {{
+                                    item.template === "package"
+                                        ? " · " +
+                                          packageArchitectures(item).join(" ")
+                                        : ""
+                                }}
                             </option>
                         </select>
                     </label>
@@ -301,6 +403,9 @@ function apply() {
                 <small
                     >每轮用当前架构校验套件。全部通过后，审批和发布接收这组
                     SPK。</small
+                >
+                <small v-if="matrix"
+                    >实机验收可选。直连单个审批节点时，应用循环属性后可为每个架构插入验收。启用后所有架构都须验收通过。</small
                 >
             </template>
             <label v-else>
@@ -331,6 +436,14 @@ function apply() {
         <div class="loop-actions">
             <button v-if="!readonly" type="submit">
                 {{ closed ? "应用循环属性" : "创建循环" }}
+            </button>
+            <button
+                v-if="!readonly && matrix && closed && canInsert"
+                type="button"
+                class="secondary"
+                @click="apply(true)"
+            >
+                应用并按架构插入实机验收
             </button>
             <button
                 v-if="closed"
@@ -369,6 +482,15 @@ function apply() {
     margin: 0;
     padding: 0;
     border: 0;
+}
+.loop-fields .matrix-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.matrix-toggle input[type="checkbox"] {
+    width: auto;
+    margin: 0;
 }
 .loop-variant {
     border: 1px solid #c5d9dd;

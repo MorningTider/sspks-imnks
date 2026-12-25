@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import DeviceAgentPanel from "../components/DeviceAgentPanel.vue";
 import DevicePreflightReport from "../components/DevicePreflightReport.vue";
+import DependencyAvailabilityDialog from "../components/DependencyAvailabilityDialog.vue";
 import DeviceEditor from "../components/DeviceEditor.vue";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import { confirmAdmin } from "../utils/adminConfirmation";
@@ -52,6 +53,7 @@ function useAgent(device: Device) {
     });
 }
 const candidates = ref<DeviceCandidate[]>([]);
+const dependencies = ref<InstanceType<typeof DependencyAvailabilityDialog>>();
 const checks = ref<PreflightReport[]>([]);
 const detail = ref<PreflightReport>();
 const viewing = ref(false);
@@ -217,6 +219,9 @@ function sync(device: Device) {
 function view(report: PreflightReport) {
     detail.value = report;
     viewing.value = true;
+}
+function analyze(device: Device, candidate: DeviceCandidate) {
+    return dependencies.value?.inspect(device, candidate);
 }
 function preflight(device: Device, candidate: DeviceCandidate) {
     const source = channel.value;
@@ -467,6 +472,10 @@ onUnmounted(() => window.clearInterval(timer));
                         </select>
                     </div>
                 </div>
+                <p v-if="rows.length" class="hint">
+                    分析依赖使用上次同步的清单，按需查询已启用的第三方目录，不会连接
+                    NAS 或下载安装包。
+                </p>
                 <div class="scroll" v-if="rows.length">
                     <table>
                         <thead>
@@ -515,25 +524,47 @@ onUnmounted(() => window.clearInterval(timer));
                                     ><span v-else>—</span>
                                 </td>
                                 <td>
-                                    <button
+                                    <div
                                         v-if="row.candidate"
-                                        class="secondary"
-                                        :disabled="
-                                            !!busy ||
-                                            !selected.enabled ||
-                                            !canCheck
-                                        "
-                                        @click="
-                                            preflight(selected, row.candidate)
-                                        "
+                                        class="row-actions"
                                     >
-                                        {{
-                                            row.current
-                                                ? "升级预检"
-                                                : "安装预检"
-                                        }}</button><span v-else
-                                        >无匹配版本</span
-                                    >
+                                        <button
+                                            type="button"
+                                            class="secondary"
+                                            :aria-label="row.name + ' 分析依赖'"
+                                            :disabled="
+                                                !!busy ||
+                                                !selected.enabled ||
+                                                selected.status !== 'ONLINE'
+                                            "
+                                            @click="
+                                                analyze(selected, row.candidate)
+                                            "
+                                        >
+                                            分析依赖
+                                        </button>
+                                        <button
+                                            class="secondary"
+                                            :disabled="
+                                                !!busy ||
+                                                !selected.enabled ||
+                                                !canCheck
+                                            "
+                                            @click="
+                                                preflight(
+                                                    selected,
+                                                    row.candidate,
+                                                )
+                                            "
+                                        >
+                                            {{
+                                                row.current
+                                                    ? "升级预检"
+                                                    : "安装预检"
+                                            }}
+                                        </button>
+                                    </div>
+                                    <span v-else>无匹配版本</span>
                                 </td>
                             </tr>
                         </tbody>
@@ -558,6 +589,7 @@ onUnmounted(() => window.clearInterval(timer));
         </template>
     </section>
     <DeviceEditor v-model="editor" :device="editing" @saved="saved" />
+    <DependencyAvailabilityDialog ref="dependencies" />
     <AdminFormDialog v-model="viewing" title="安装与升级预检" wide>
         <DevicePreflightReport
             v-if="detail"

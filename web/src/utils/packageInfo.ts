@@ -8,6 +8,7 @@ export function infoFieldOwner(key: string, attribution = false) {
         case "changelog":
             return "基础信息";
         case "install_dep_packages":
+        case "sspks_recommend_packages":
             return "从属套件";
         case "displayname":
         case "description":
