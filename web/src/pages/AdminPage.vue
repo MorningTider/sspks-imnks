@@ -31,10 +31,23 @@ const ProjectSpacePage = defineAsyncComponent(
 const DeviceSpacePage = defineAsyncComponent(
     () => import("./DeviceSpacePage.vue"),
 );
-const terminalDevice = ref("");
+const terminalDevice = ref(null);
 function openTerminal(deviceId) {
-    showSection("terminal");
-    terminalDevice.value = deviceId;
+    if (!deviceId || terminalDevice.value) return;
+    terminalDevice.value = {
+        id: deviceId,
+        scroll: window.scrollY,
+        source: document.activeElement,
+    };
+    window.scrollTo(0, 0);
+}
+async function returnToDevices() {
+    const origin = terminalDevice.value;
+    terminalDevice.value = null;
+    await nextTick();
+    if (origin?.source?.isConnected)
+        origin.source.focus({ preventScroll: true });
+    window.scrollTo(0, origin?.scroll ?? 0);
 }
 const AdminReleasesPage = defineAsyncComponent(
     () => import("./AdminReleasesPage.vue"),
@@ -150,7 +163,6 @@ const menuGroups = [
         items: [
             { id: "devices", label: "群晖服务器" },
             { id: "acceptance", label: "验收任务" },
-            { id: "terminal", label: "命令行" },
         ],
     },
     {
@@ -184,7 +196,7 @@ const memberMenu = [
 const memberTitle = computed(
     () =>
         memberMenu.find((item) => item.id === section.value)?.label ??
-        (section.value === "terminal" ? "测试机命令行" : "套件工作台"),
+        "套件工作台",
 );
 const activeGroup = computed(() =>
     menuGroups.find((group) =>
@@ -199,7 +211,7 @@ const activeTitle = computed(
 
 function showSection(id) {
     initialDraftId.value = "";
-    terminalDevice.value = "";
+    terminalDevice.value = null;
     menuVisible.value = false;
     initialBuildTrace.value = null;
     initialArtifactId.value = "";
@@ -234,7 +246,7 @@ function onRegistered(registeredUsername) {
 function resetSessionView(notice) {
     user.value = null;
     initialDraftId.value = "";
-    terminalDevice.value = "";
+    terminalDevice.value = null;
     password.value = "";
     section.value = "packages";
     initialArtifactId.value = "";
@@ -544,15 +556,27 @@ onMounted(() =>
                 :administrator="user.administrator"
                 @open-draft="openLibraryDraft"
             />
-            <DeviceSpacePage
-                v-else-if="!user.administrator && section === 'device-space'"
-                @open-terminal="openTerminal"
-            />
-            <AdminTerminalPage
-                v-else-if="!user.administrator && section === 'terminal'"
-                member
-                :initial-device-id="terminalDevice"
-            />
+            <template
+                v-else-if="
+                    section ===
+                    (user.administrator ? 'devices' : 'device-space')
+                "
+            >
+                <div v-if="user.administrator" v-show="!terminalDevice">
+                    <AdminDevicesPage @open-terminal="openTerminal" />
+                </div>
+                <DeviceSpacePage
+                    v-else-if="!terminalDevice"
+                    @open-terminal="openTerminal"
+                />
+                <AdminTerminalPage
+                    v-if="terminalDevice"
+                    :key="terminalDevice.id"
+                    :initial-device-id="terminalDevice.id"
+                    :member="!user.administrator"
+                    @back="returnToDevices"
+                />
+            </template>
             <section v-else-if="!user.administrator" class="card">
                 <h2>已登录</h2>
                 <p>{{ user.username }} · 普通用户</p>
@@ -575,14 +599,6 @@ onMounted(() =>
             <AdminReleasesPage v-else-if="section === 'releases'" />
             <AdminStoragePage v-else-if="section === 'storage'" />
             <AdminSigningPage v-else-if="section === 'signing'" />
-            <AdminDevicesPage
-                v-else-if="section === 'devices'"
-                @open-terminal="openTerminal"
-            />
-            <AdminTerminalPage
-                v-else-if="section === 'terminal'"
-                :initial-device-id="terminalDevice"
-            />
             <ExternalCatalogPanel v-else-if="section === 'sources'" />
             <AiProviderSettings v-else-if="section === 'ai'" />
             <AiMcpSettings v-else-if="section === 'ai-mcp'" />

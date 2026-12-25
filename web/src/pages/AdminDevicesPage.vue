@@ -249,10 +249,12 @@ onUnmounted(() => window.clearInterval(timer));
 </script>
 <template>
     <section class="card devices">
-        <div class="section-head">
+        <div class="section-head device-heading">
             <div>
-                <h2>设备连接</h2>
-                <p class="hint">只读采集，预检不会安装、升级或重启套件。</p>
+                <h2>服务器列表</h2>
+                <p v-if="devices.length" class="hint">
+                    共 {{ devices.length }} 台。同步清单和预检只读取设备信息。
+                </p>
             </div>
             <div class="row-actions">
                 <button class="secondary" :disabled="!!busy" @click="reload">
@@ -263,25 +265,73 @@ onUnmounted(() => window.clearInterval(timer));
         </div>
         <p v-if="error" role="alert" class="error">{{ error }}</p>
         <p v-if="busy" role="status">{{ busy }}…</p>
-        <p v-else-if="!devices.length && !error">
-            尚未添加群晖。可通过 SSH 或 NAS Agent 同步设备清单。
-        </p>
+        <div v-else-if="!devices.length && !error" class="devices-empty">
+            <svg
+                viewBox="0 0 24 24"
+                width="28"
+                height="28"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                aria-hidden="true"
+            >
+                <rect x="3" y="3" width="18" height="8" rx="2" />
+                <rect x="3" y="13" width="18" height="8" rx="2" />
+                <path d="M7 7h.5M7 17h.5M14 7h3M14 17h3" />
+            </svg>
+            <div>
+                <strong>尚未添加群晖服务器</strong>
+                <p class="hint">
+                    添加设备后，可通过 SSH 或 NAS Agent 同步套件清单。
+                </p>
+            </div>
+        </div>
         <div class="servers" v-if="devices.length">
-            <button
+            <div
                 v-for="device in devices"
                 :key="device.id"
-                class="server secondary"
-                :aria-pressed="selectedId === device.id"
-                :disabled="!!busy"
-                @click="select(device.id)"
+                class="server-entry"
+                :class="{ 'is-selected': selectedId === device.id }"
             >
-                <strong>{{ device.name }}</strong>
-                <span
-                    >{{ device.environment === "TEST" ? "测试" : "生产" }} ·
-                    {{ device.groupName || "未分组" }}</span
+                <button
+                    type="button"
+                    class="server secondary"
+                    :aria-pressed="selectedId === device.id"
+                    :disabled="!!busy"
+                    @click="select(device.id)"
                 >
-                <span>{{ statusText[device.status] }} · {{ device.host }}</span>
-            </button>
+                    <strong>{{ device.name }}</strong>
+                    <span>
+                        {{ device.environment === "TEST" ? "测试" : "生产" }} ·
+                        {{ device.groupName || "未分组" }}
+                    </span>
+                    <span
+                        >{{ statusText[device.status] }} ·
+                        {{ device.host }}</span
+                    >
+                </button>
+                <button
+                    type="button"
+                    class="secondary terminal-link"
+                    :aria-label="'打开 ' + device.name + ' 的命令行'"
+                    :disabled="!!busy"
+                    @click="openTerminal(device.id)"
+                >
+                    <svg
+                        width="16"
+                        height="16"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        aria-hidden="true"
+                    >
+                        <path d="m4 6 6 6-6 6M12 18h8" />
+                    </svg>
+                    命令行
+                </button>
+            </div>
         </div>
         <template v-if="selected">
             <div class="section-head">
@@ -316,18 +366,6 @@ onUnmounted(() => window.clearInterval(timer));
                         @click="sync(selected)"
                     >
                         同步清单
-                    </button>
-                    <button
-                        :disabled="
-                            !!busy ||
-                            !selected.enabled ||
-                            !selected.fingerprint ||
-                            !selected.credentialConfigured
-                        "
-                        class="secondary"
-                        @click="openTerminal(selected.id)"
-                    >
-                        命令行
                     </button>
                     <button
                         :disabled="!!busy"
@@ -603,6 +641,34 @@ onUnmounted(() => window.clearInterval(timer));
     overflow-wrap: anywhere;
     min-width: 0;
 }
+.devices .section-head,
+.devices .row-actions {
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.device-heading h2 {
+    margin: 0;
+}
+.devices-empty {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 22px;
+    margin-top: 16px;
+    border: 1px dashed #c8d9da;
+    border-radius: 9px;
+    background: #f7fbfb;
+    font-size: 15px;
+}
+.devices-empty svg {
+    flex-shrink: 0;
+    color: var(--admin-accent);
+}
+.devices .devices-empty p,
+.devices .device-heading p {
+    margin: 4px 0 0;
+}
 .devices h3,
 .devices p {
     margin: 8px 0;
@@ -623,17 +689,38 @@ dt {
     gap: 12px;
     margin: 18px 0;
 }
-.server {
-    text-align: left;
-    display: grid;
-    gap: 6px;
-    white-space: normal;
-    padding: 15px;
+.servers {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
 }
-.server[aria-pressed="true"] {
+.server-entry {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    border: 1px solid #c8dbdc;
+    border-radius: 9px;
+    background: #f6fafa;
+}
+.server-entry.is-selected {
+    border-color: #0b756e;
     background: #e7f6f3;
     box-shadow: inset 0 0 0 1px #0b756e;
-    border-color: #0b756e;
+}
+.server-entry .server {
+    text-align: left;
+    display: grid;
+    justify-content: stretch;
+    gap: 4px;
+    border-color: transparent;
+    background: transparent;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    padding: 12px;
+}
+.server-entry .server:hover {
+    background: #dcefed;
+}
+.terminal-link {
+    margin-right: 12px;
 }
 .facts,
 .identity {

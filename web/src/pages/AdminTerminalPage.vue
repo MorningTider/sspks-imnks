@@ -19,21 +19,27 @@ import {
 import { confirmAdmin } from "../utils/adminConfirmation";
 
 const props = defineProps<{ initialDeviceId: string; member?: boolean }>();
+const emit = defineEmits<{ back: [] }>();
 const scope = props.member ? "member" : "admin";
-const devices = ref<
-    (TerminalTarget & { enabled?: boolean; credentialConfigured?: boolean })[]
->([]);
-const selectedId = ref("");
-const selected = computed(() =>
-    devices.value.find((d) => d.id === selectedId.value),
-);
-const eligible = computed(
-    () =>
-        !!selected.value?.fingerprint &&
-        (props.member
-            ? selected.value.environment === "TEST"
-            : selected.value.enabled && selected.value.credentialConfigured),
-);
+// 组件按设备 ID 重建，异步连接、会话关闭和审计始终指向打开时的设备。
+const deviceId = props.initialDeviceId;
+const selected = ref<
+    TerminalTarget & { enabled?: boolean; credentialConfigured?: boolean }
+>();
+const blocked = computed(() => {
+    const device = selected.value;
+    if (!device) return "设备不可用。";
+    if (props.member)
+        return device.environment === "TEST" && device.fingerprint
+            ? ""
+            : "当前设备未获测试机命令行授权。";
+    if (!device.enabled) return "设备已停用，请先在服务器列表中启用。";
+    if (!device.credentialConfigured || !device.username)
+        return "尚未配置 SSH 连接，请返回服务器列表编辑账号和凭证。";
+    if (!device.fingerprint)
+        return "尚未信任 SSH 主机指纹，请返回服务器列表检测主机并核对指纹。";
+    return "";
+});
 const production = computed(() => selected.value?.environment === "PRODUCTION");
 const confirmed = ref("");
 const password = ref("");
@@ -68,42 +74,31 @@ function message(e: unknown) {
     return e instanceof Error ? e.message : "SSH 连接出现错误";
 }
 async function refreshHistory() {
-    if (props.member) return;
-    const id = selectedId.value;
+    if (props.member || !selected.value) return;
     historyError.value = "";
-    if (!id) return;
     try {
-        const result = await terminalHistory(id);
-        if (id === selectedId.value) history.value = result ?? [];
+        history.value = (await terminalHistory(deviceId)) ?? [];
     } catch (e) {
-        if (id === selectedId.value) historyError.value = message(e);
+        historyError.value = message(e);
     }
 }
-function selectDevice() {
+async function reload() {
+    if (connecting.value || connected.value) return;
+    connecting.value = true;
     reset();
+    selected.value = undefined;
     error.value = "";
     notice.value = "";
     password.value = "";
     confirmed.value = "";
     history.value = [];
-    void refreshHistory();
-}
-async function reload() {
-    connecting.value = true;
-    reset();
-    if (props.member) {
-        devices.value = [];
-        password.value = "";
-    }
     try {
-        devices.value = props.member
+        const choices = props.member
             ? terminalTargets(await myDevices())
             : await listDevices();
-        const requested = selectedId.value || props.initialDeviceId;
-        selectedId.value =
-            devices.value.find((d) => d.id === requested)?.id ??
-            (props.member && requested ? "" : (devices.value[0]?.id ?? ""));
-        selectDevice();
+        if (disposed) return;
+        selected.value = choices.find((d) => d.id === deviceId);
+        void refreshHistory();
     } catch (e) {
         error.value = message(e);
     } finally {
@@ -122,15 +117,14 @@ function reset() {
     host.value = "";
 }
 async function disconnect() {
-    const id = sessionId.value,
-        device = selectedId.value;
+    const id = sessionId.value;
     reset();
     if (!id) return;
     try {
-        await closeTerminal(device, id, scope);
+        await closeTerminal(deviceId, id, scope);
         notice.value = "已断开";
     } catch (e) {
-        if (props.member && authorizationDenied(e)) devices.value = [];
+        if (props.member && authorizationDenied(e)) selected.value = undefined;
         error.value = message(e);
     }
     if (!disposed) void refreshHistory();
@@ -148,7 +142,7 @@ async function checkAccess() {
             current !== selected.value
         )
             return;
-        const target = choices.find((d) => d.id === selectedId.value);
+        const target = choices.find((d) => d.id === deviceId);
         if (
             current &&
             (!target ||
@@ -159,14 +153,13 @@ async function checkAccess() {
         ) {
             reset();
             password.value = "";
-            selectedId.value = "";
+            selected.value = undefined;
             error.value = "设备授权或连接信息已变化，请重新选择测试机。";
         }
-        devices.value = choices;
     } catch (e) {
         if (authorizationDenied(e) && !connected.value && !connecting.value) {
             reset();
-            devices.value = [];
+            selected.value = undefined;
             password.value = "";
             error.value = message(e);
         }
@@ -200,7 +193,7 @@ async function transfer() {
     pending = pending.slice(end);
     try {
         const chunk = await exchangeTerminal(
-            selectedId.value,
+            deviceId,
             id,
             Math.min(600, terminal.cols),
             Math.min(300, terminal.rows),
@@ -227,7 +220,7 @@ async function transfer() {
     } catch (e) {
         if (id !== sessionId.value) return;
         // 服务端撤权时可能已销毁会话。重新读取授权后才能再次选择目标。
-        if (props.member) devices.value = [];
+        if (props.member) selected.value = undefined;
         error.value = message(e);
         void disconnect();
     } finally {
@@ -236,7 +229,13 @@ async function transfer() {
 }
 async function connect() {
     const device = selected.value;
-    if (!device || !eligible.value || connecting.value || connected.value)
+    if (
+        !device ||
+        blocked.value ||
+        !password.value ||
+        connecting.value ||
+        connected.value
+    )
         return;
     const approved = production.value && confirmed.value === device.host;
     if (production.value && !approved) return;
@@ -278,7 +277,7 @@ async function connect() {
         void transfer();
     } catch (e) {
         error.value = message(e);
-        if (props.member && authorizationDenied(e)) devices.value = [];
+        if (props.member && authorizationDenied(e)) selected.value = undefined;
         if (sessionId.value) await disconnect();
     } finally {
         connecting.value = false;
@@ -286,8 +285,7 @@ async function connect() {
     }
 }
 async function revoke(record: TerminalAudit) {
-    if (props.member) return;
-    const id = selectedId.value;
+    if (props.member || !selected.value) return;
     if (
         !(await confirmAdmin({
             title: "终止交互会话",
@@ -302,11 +300,9 @@ async function revoke(record: TerminalAudit) {
     )
         return;
     try {
-        await revokeTerminal(id, record.id);
-        if (id === selectedId.value) {
-            reset();
-            notice.value = "已撤销本次授权";
-        }
+        await revokeTerminal(deviceId, record.id);
+        reset();
+        notice.value = "已撤销本次授权";
         await refreshHistory();
     } catch (e) {
         historyError.value = message(e);
@@ -317,6 +313,9 @@ function date(value: number) {
 }
 function leave() {
     void disconnect();
+}
+function back() {
+    emit("back");
 }
 onMounted(() => {
     window.addEventListener("pagehide", leave);
@@ -331,37 +330,30 @@ onBeforeUnmount(() => {
 <template>
     <section class="card shell-page">
         <div class="section-head">
-            <label
-                >目标设备
-                <select
-                    v-model="selectedId"
+            <h2>命令行</h2>
+            <div class="row-actions">
+                <button
+                    type="button"
+                    class="secondary"
                     :disabled="connected || connecting"
-                    @change="selectDevice"
+                    @click="reload"
                 >
-                    <option v-if="member && !selectedId" value="">
-                        选择已授权设备
-                    </option>
-                    <option v-for="d in devices" :key="d.id" :value="d.id">
-                        {{ d.name }} ·
-                        {{ d.environment === "PRODUCTION" ? "生产" : "测试" }}
-                    </option>
-                </select>
-            </label>
-            <button
-                class="secondary"
-                :disabled="connected || connecting"
-                @click="reload"
-            >
-                刷新设备
-            </button>
+                    刷新设备
+                </button>
+                <button type="button" class="secondary" @click="back">
+                    {{ connected ? "断开并返回" : "返回"
+                    }}{{ member ? "我的设备" : "服务器列表" }}
+                </button>
+            </div>
         </div>
+        <p v-if="connecting && !selected" role="status">正在核对设备…</p>
         <p role="alert" v-if="error" class="error">{{ error }}</p>
         <p role="status" v-if="notice">{{ notice }}</p>
         <p v-if="!selected && !connecting && !error">
             {{
                 member
-                    ? "当前没有选中的授权设备。仅可连接管理员授权的测试机。"
-                    : "请先在「群晖服务器」添加设备并核对指纹。"
+                    ? "该测试机已移除或未获命令行授权，请返回我的设备。"
+                    : "该设备已移除或不可用，请返回服务器列表。"
             }}
         </p>
         <template v-if="selected">
@@ -375,7 +367,7 @@ onBeforeUnmount(() => {
                     connected ? "已连接" : connecting ? "连接中…" : "未连接"
                 }}</span>
             </div>
-            <p v-if="!eligible">请先启用设备、配置凭证并信任主机指纹。</p>
+            <p v-if="blocked" role="status">{{ blocked }}</p>
             <form v-else-if="!connected" @submit.prevent="connect">
                 <p>
                     Shell
@@ -532,7 +524,12 @@ onBeforeUnmount(() => {
     border: none;
     padding: 0;
 }
-.section-head {
+.section-head:first-child {
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+.section-head:not(:first-child) {
     margin-top: 20px;
 }
 .records {
