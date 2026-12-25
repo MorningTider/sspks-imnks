@@ -39,7 +39,9 @@ public class WorkflowLogSearchServiceImpl implements WorkflowLogSearchService {
     public ListPage<WorkflowLogMatch> search(LogFilter filter,
         int page,
         int size) {
-        if (filter.keyword() == null ||
+        if ((filter.suppressSecrets() &&
+                (filter.projectId() == null || filter.projectId().isBlank())) ||
+            filter.keyword() == null ||
             filter.keyword().isBlank() ||
             filter.keyword().length() > 240) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_LOG_SEARCH_INPUT);
@@ -60,13 +62,15 @@ public class WorkflowLogSearchServiceImpl implements WorkflowLogSearchService {
                             if (attempt == null) {
                                 snippet = codec.searchSnippet(null,
                                     content,
-                                    keyword);
+                                    keyword,
+                                    filter.suppressSecrets());
                             } else {
                                 if (!matches.containsKey(key)) {
                                     matches.put(key,
                                         codec.searchSnippet(attempt,
                                             content,
-                                            keyword));
+                                            keyword,
+                                            filter.suppressSecrets()));
                                 }
                                 snippet = matches.get(key);
                             }

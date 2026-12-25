@@ -12,6 +12,8 @@
             JOIN upstream_projects p ON p.id = r.project_id
             CROSS JOIN json_each(rt.nodes_json) node CROSS JOIN json_each(json_extract(node.value,'$.log')) line
             WHERE 1 = 1
+            <!-- 流程日志按数组元素检索。私钥可能跨越多个元素，外部查询整节点排除。 -->
+            <if test="filter.suppressSecrets">AND instr(upper(node.value), 'PRIVATE KEY-----') = 0</if>
             <if test="filter.source == 'BUILD'">AND 1 = 0</if>
             <if test="filter.projectId != null and filter.projectId != ''">AND r.project_id = #{filter.projectId}</if>
             UNION ALL

@@ -21,5 +21,23 @@ public interface WorkflowLogSearchMapper {
         String projectId,
         String source,
         Long from,
-        Long to) {}
+        Long to,
+        boolean suppressSecrets) {
+        /**
+         * 创建管理员在工作台使用的日志搜索条件。
+         *
+         * @param keyword 检索关键词
+         * @param projectId 限定项目，可为空
+         * @param source 日志来源
+         * @param from 起始时间
+         * @param to 截止时间
+         */
+        public LogFilter(String keyword,
+            String projectId,
+            String source,
+            Long from,
+            Long to) {
+            this(keyword, projectId, source, from, to, false);
+        }
+    }
 }

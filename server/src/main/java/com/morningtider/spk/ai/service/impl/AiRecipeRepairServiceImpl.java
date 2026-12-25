@@ -23,6 +23,7 @@ import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.support.BuildPackageInfo;
+import com.morningtider.spk.common.util.SensitiveText;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.service.UpstreamAnalysisService;
 import jakarta.annotation.Resource;
@@ -33,7 +34,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -43,7 +43,6 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
 
-    private static final Pattern SECRET = Pattern.compile("(?i)(?:--[a-z0-9_-]*(?:token|password|passwd|secret|api[_-]?key|cookie|credential)\\s+\\S+|(?:^|\\s)(?:-u|--user)\\s*\\S+:\\S+|\\b(?:bearer|basic)\\s+[a-z0-9_.+/=-]{6,}|(?:pass(?:word|wd)?|token|secret|api[_-]?key|authorization|cookie|credential)[\"']?\\s*[:=]\\s*\\S+|https?://[^/\\s]+@|(?:github_pat_|gh[pousr]_|sk-)[a-z0-9_-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY)");
     private static final Set<String> UNSUPPORTED = Set.of("buildkit-shell",
         "compose");
 
@@ -198,7 +197,7 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
     }
 
     private AiRecipeRepairRecordDto hideSensitiveHistory(AiRecipeRepairRecordDto item) {
-        if (!SECRET.matcher(item.changes()).find()) return item;
+        if (!SensitiveText.containsCredentials(item.changes())) return item;
         return new AiRecipeRepairRecordDto(item.id(),
             item.originalRevisionId(),
             item.startedAt(),
@@ -382,7 +381,7 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
     }
 
     private void requireClean(String value) {
-        if (value != null && SECRET.matcher(value).find()) throw new AiException(AiErrorCode.AI_REPLAY_SENSITIVE);
+        if (SensitiveText.containsCredentials(value)) throw new AiException(AiErrorCode.AI_REPLAY_SENSITIVE);
     }
 
     private void recordChange(ObjectNode changes,

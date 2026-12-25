@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
 import com.morningtider.spk.artifact.service.SpkArtifactDoService;
+import com.morningtider.spk.common.util.SensitiveText;
 import com.morningtider.spk.mcp.dto.McpAccessTokenDto;
 import com.morningtider.spk.mcp.service.McpToolService;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
@@ -61,7 +62,7 @@ public class McpToolServiceImpl implements McpToolService {
             64);
         ObjectNode logPage = tool(tools,
             "search_logs",
-            "在项目的流程日志和构建日志中搜索",
+            "搜索授权项目的流程和构建日志，省略含凭证的日志行",
             true,
             "keyword");
         textField(logPage, "keyword", "日志关键词", 240);
@@ -103,7 +104,7 @@ public class McpToolServiceImpl implements McpToolService {
         if (!args.isObject()) {
             throw new IllegalArgumentException("工具参数必须为对象");
         }
-        return switch (name) {
+        JsonNode result = switch (name) {
             case "get_project" -> project(projectId, token.triggerAllowed());
             case "list_runs" -> mapper.valueToTree(workflows.history(projectId,
                     null,
@@ -118,7 +119,8 @@ public class McpToolServiceImpl implements McpToolService {
                         projectId,
                         null,
                         null,
-                        null),
+                        null,
+                        true),
                     integer(args, "page", 1, 1000000),
                     integer(args, "pageSize", 20, 50)));
             case "get_artifact" -> artifact(projectId,
@@ -126,6 +128,24 @@ public class McpToolServiceImpl implements McpToolService {
             case START -> start(token, args);
             default -> throw new IllegalArgumentException("未知工具");
         };
+        return suppressCredentials(result);
+    }
+
+    // 运行摘要和其他自由文本可能重复旧日志中的凭证。两种 MCP 响应使用同一份结果。
+    private JsonNode suppressCredentials(JsonNode value) {
+        if (value instanceof ObjectNode object) {
+            object
+                .properties()
+                .forEach(entry ->
+                    entry.setValue(suppressCredentials(entry.getValue())));
+        } else if (value instanceof ArrayNode array) {
+            for (int i = 0; i < array.size(); i++) array.set(i,
+                suppressCredentials(array.get(i)));
+        } else if (value.isTextual() &&
+            SensitiveText.containsCredentials(value.textValue())) {
+            return mapper.getNodeFactory().textNode("[已隐藏敏感内容]");
+        }
+        return value;
     }
 
     private ObjectNode project(String projectId, boolean triggerAllowed) {

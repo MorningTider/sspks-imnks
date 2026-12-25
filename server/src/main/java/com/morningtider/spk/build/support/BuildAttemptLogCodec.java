@@ -10,6 +10,7 @@ import com.morningtider.spk.build.dto.BuildAttemptLogDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.common.util.SensitiveText;
 import jakarta.annotation.Resource;
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -223,13 +224,28 @@ public class BuildAttemptLogCodec {
         return Base64.getEncoder().encodeToString(file.getBytes());
     }
 
-    /** 从已保存的尝试中取得第一个匹配片段，优先搜索完整归档。 */
-    public String searchSnippet(String attempt, String stored, String keyword) {
+    /**
+     * 从已保存的尝试中取得第一个匹配片段，优先搜索完整归档。
+     *
+     * @param attempt 尝试 ID，流程节点日志为空
+     * @param stored 数据库中的日志
+     * @param keyword 查询关键词
+     * @param suppressSecrets 是否在匹配和截取前跳过含凭证的行
+     * @return 首个可见片段，无匹配时为空
+     */
+    public String searchSnippet(String attempt,
+        String stored,
+        String keyword,
+        boolean suppressSecrets) {
         String lowerKeyword = keyword.toLowerCase(Locale.ROOT);
-        if (attempt == null) return matchText(stored, lowerKeyword);
+        if (attempt == null) return matchText(stored,
+            lowerKeyword,
+            suppressSecrets);
         String prefix = "SPK build archive " + attempt + "\n";
         String preview = stored;
         if (stored.startsWith(prefix)) {
+            // 非法封装不能作为明文预览返回给外部工具。
+            if (suppressSecrets) preview = "";
             try {
                 JsonNode envelope = mapper.readTree(stored.substring(prefix.length()));
                 preview = envelope.path("preview").asText("");
@@ -237,24 +253,45 @@ public class BuildAttemptLogCodec {
                 try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(compressed))) {
                     byte[] bytes = gzip.readNBytes(ARCHIVE_LIMIT);
                     String match = matchText(new String(bytes, StandardCharsets.UTF_8),
-                        lowerKeyword);
-                    if (match != null) return match;
+                        lowerKeyword,
+                        suppressSecrets);
+                    // 阶段预览可能截掉长行开头的凭证名称，完整归档可用时不再搜索截断副本。
+                    if (match != null || suppressSecrets) return match;
                 }
             } catch (IOException | IllegalArgumentException invalidArchive) {
                 // 历史归档损坏时仍保留阶段预览的查询能力。
             }
         }
-        return matchText(decode(new BuildAttemptLogDto(attempt, preview, false)).output(),
-            lowerKeyword);
+        if (suppressSecrets && preview.startsWith("SPK build archive ")) return null;
+        String output = decode(new BuildAttemptLogDto(attempt, preview, false)).output();
+        if (suppressSecrets &&
+            preview.equals(output) &&
+            (preview.startsWith(LOG_PREFIX) ||
+                preview.startsWith(REPORT_PREFIX))) return null;
+        return matchText(output, lowerKeyword, suppressSecrets);
     }
 
-    private String matchText(String text, String keyword) {
+    private String matchText(String text,
+        String keyword,
+        boolean suppressSecrets) {
+        boolean privateKey = false;
         try (BufferedReader lines = new BufferedReader(new StringReader(text))) {
             for (String line = lines.readLine();
                 line != null;
                 line = lines.readLine()) {
+                if (suppressSecrets) {
+                    if (line.contains("-----BEGIN ") &&
+                        line.contains("PRIVATE KEY")) privateKey = true;
+                    if (privateKey) {
+                        if (line.contains("-----END ") &&
+                            line.contains("PRIVATE KEY")) privateKey = false;
+                        continue;
+                    }
+                }
                 int index = line.toLowerCase(Locale.ROOT).indexOf(keyword);
                 if (index >= 0) {
+                    if (suppressSecrets &&
+                        SensitiveText.containsCredentials(line)) continue;
                     int start = Math.min(line.length(),
                         Math.max(0, index - 120));
                     return line.substring(start,
