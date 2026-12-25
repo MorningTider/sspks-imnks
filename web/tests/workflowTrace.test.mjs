@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
     traceDiagram,
+    nodeFailureHint,
     traceNodeId,
     rejectedNode,
 } from "../src/utils/workflowTrace.ts";
@@ -23,6 +24,64 @@ function makeRun() {
         nextStep: 3,
     };
 }
+
+test("组包失败提示优先使用当前构建的静态校验阶段，兼容只有消息的旧记录", () => {
+    const node = { state: "FAILED", buildId: "current", message: "组包失败" };
+    const task = {
+        id: "current",
+        state: "FAILED",
+        failureStage: "validate-spk",
+    };
+    const hint = nodeFailureHint("PACKAGE_SPK", node, task);
+    assert.match(hint, /本次执行.*静态校验.*重试.*继续.*可能自动发布/);
+    assert.equal(
+        nodeFailureHint("PACKAGE_SPK", node, { ...task, id: "other" }),
+        "",
+    );
+    assert.equal(nodeFailureHint("BUILD_APPLICATION", node, task), "");
+    assert.equal(
+        nodeFailureHint("PACKAGE_SPK", { ...node, state: "SUCCEEDED" }, task),
+        "",
+    );
+    const legacy = { ...node, message: "组包失败 · 静态校验 SPK" };
+    assert.equal(nodeFailureHint("PACKAGE_SPK", legacy), hint);
+    assert.equal(
+        nodeFailureHint("PACKAGE_SPK", legacy, {
+            ...task,
+            failureStage: "prepare-toolchain",
+        }),
+        "",
+    );
+});
+
+test("仅发布节点的依赖阻断提示 DSM 运行依赖和重试风险", () => {
+    const node = {
+        state: "FAILED",
+        message: "发布失败 · 依赖未满足 · Runtime · 未找到可见的兼容版本",
+    };
+    const hint = nodeFailureHint("PUBLISH", node);
+    assert.match(
+        hint,
+        /本次发布.*DSM 运行依赖.*编译器.*套件源.*重试可能直接发布/,
+    );
+    assert.equal(
+        nodeFailureHint("PUBLISH", {
+            ...node,
+            message: "发布失败 · 必需依赖未满足，请查看依赖分析",
+        }),
+        hint,
+    );
+    assert.equal(
+        nodeFailureHint("PUBLISH", {
+            ...node,
+            message: "发布失败 · 需要人工审批",
+        }),
+        "",
+    );
+    assert.equal(nodeFailureHint("PUBLISH", { ...node, state: "RUNNING" }), "");
+    assert.equal(nodeFailureHint("VERIFY_SPK", node), "");
+    assert.equal(nodeFailureHint("PUBLISH", undefined), "");
+});
 
 test("审批拒绝走完分支时，定位被拒绝节点，审批通过则显示构建输出", () => {
     const run = makeRun();

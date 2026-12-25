@@ -39,6 +39,7 @@ public class DeviceSshClient {
     private static final int SETUP_TIMEOUT_SECONDS = 110;
     private static final String INVENTORY = script("inventory.sh");
     private static final String PATHS = script("paths.sh");
+    private static final String AGENT_PYTHON = script("agent_python.sh");
 
     @Resource
     private DeviceCredentials credentials;
@@ -97,7 +98,7 @@ public class DeviceSshClient {
     }
 
     /**
-     * 使用系统自带的 Python 隔离模式，从标准输入运行平台内置的 Agent 配置脚本。
+     * 选择 DSM 或 Python 套件提供的可用解释器，在隔离模式下从标准输入运行 Agent 配置脚本。
      *
      * @param row 已授权设备
      * @param input 配置脚本及本次配对参数
@@ -125,7 +126,7 @@ public class DeviceSshClient {
     {
         ChannelExec channel = (ChannelExec) session.openChannel("exec");
         try {
-            channel.setCommand("python3 -I -");
+            channel.setCommand(AGENT_PYTHON);
             channel.setInputStream(new ByteArrayInputStream(input));
             channel.setOutputStream(OutputStream.nullOutputStream());
             channel.setErrStream(OutputStream.nullOutputStream());

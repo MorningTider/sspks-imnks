@@ -115,6 +115,74 @@ test("构建环境显示来源和近期锁，摘要可筛选，预览仅查询�
     assert.match(await render(), /公共目录 · 22.2.0/);
 });
 
+test("构建环境的四个管理入口在本页按需打开，切回时保留预览", async (t) => {
+    requests(t, [{ ...overview, locks: [] }, approved]);
+    const { state, render } = await mount("pages/AdminBuildEnvironmentsPage");
+    await state.load();
+    assert.match(await render(), /仅预览、使用预设或手动指定镜像/);
+    state.platform.value = "linux/arm64";
+    state.template.value = "pnpm";
+    await state.preview();
+    for (const [name, title] of [
+        ["presets", "环境预设"],
+        ["images", "构建镜像缓存"],
+        ["dependencies", "构建依赖归档"],
+        ["storage", "容量概览"],
+    ]) {
+        state.selectPanel(name);
+        const html = await render();
+        assert.match(html, new RegExp("<h2[^>]*>" + title + "</h2>"));
+        assert.doesNotMatch(html, /构建工具匹配预览|系统设置|自动化与构建环境/);
+        assert.equal(html.match(/aria-pressed="true"/g)?.length, 1);
+    }
+    state.selectPanel("catalog");
+    assert.match(await render(), /公共目录 · 22.2.0/);
+    state.resetPreview();
+    assert.doesNotMatch(await render(), /公共目录 · 22.2.0/);
+});
+
+test("构建环境只编辑预设，保留原策略和修订校验", async (t) => {
+    const policy = {
+        revision: 4,
+        environments: [],
+        protectedIds: ["demo"],
+        runtime: { publisher: "", buildSeconds: 0 },
+        services: { zone: "" },
+    };
+    const calls = requests(t, [policy, null, { ...policy, revision: 5 }]);
+    const { state, render } = await mount(
+        "components/AutomationSettingsPanel",
+        { presetsOnly: true },
+    );
+    await state.load();
+    const html = await render();
+    assert.match(html, /添加环境/);
+    assert.match(html, /保存预设/);
+    assert.doesNotMatch(html, /队列与重试|发布保护|保留期限|历史修订/);
+    state.addEnvironment();
+    Object.assign(state.policy.value.environments[0], {
+        name: "demo",
+        image,
+        platform: "linux/amd64",
+    });
+    state.toolLists.value[0] = "node=22";
+    await state.save();
+    assert.equal(state.error.value, "");
+    const url = "/api/admin/platform/settings/automation";
+    assert.deepEqual(
+        calls.map(([path, method]) => [path, method]),
+        [
+            [url, "GET"],
+            [url, "PUT"],
+            [url, "GET"],
+        ],
+    );
+    const { environments, ...saved } = calls[1][2];
+    assert.deepEqual({ ...saved, environments: [] }, policy);
+    assert.deepEqual(environments[0].tools, { node: "22" });
+    assert.match(await render(), /预设已保存/);
+});
+
 test("预览拒绝跨架构的镜像锁，失败后可重试", async (t) => {
     requests(t, [
         overview,

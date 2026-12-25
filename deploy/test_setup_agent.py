@@ -17,7 +17,10 @@ import uuid
 
 
 HERE = Path(__file__).resolve().parent
-INSTALLER = (HERE.parent / "server/src/main/resources/device/setup_agent.py").read_text(encoding="utf-8")
+DEVICE = HERE.parent / "server/src/main/resources/device"
+INSTALLER = (DEVICE / "setup_agent.py").read_text(encoding="utf-8")
+# 仅将探测目录指向模拟的 DSM 文件树，真实系统的 python3 不能掩盖查找失败。
+BOOTSTRAP = (DEVICE / "agent_python.sh").read_text(encoding="utf-8").replace(" /", ' "$HOME"/')
 AGENT = (HERE / "sspks_agent.py").read_text(encoding="utf-8")
 INVENTORY = "DSM|synology_example|7.2-64570\nSPACE|1000\nPORTS|1\nPKG|example|Example|1.0-1|RUNNING|80\nEND\n"
 CODE = "pair_" + "q" * 43
@@ -44,6 +47,51 @@ if __name__ == "__main__":
 
 def digest(value):
     return hashlib.sha256(value.encode("ascii")).hexdigest()
+
+
+def add_interpreter(home, relative, script=None):
+    path = home / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if script is None:
+        path.symlink_to(sys.executable)
+    else:
+        path.write_text("#!/bin/sh\n" + script + "\n")
+        path.chmod(0o700)
+    return path
+
+
+def run_installer(home, script):
+    return subprocess.run(["/bin/sh", "-c", BOOTSTRAP], cwd=home, input=script.encode("utf-8"),
+                          env={"HOME": str(home), "PATH": str(home / "untrusted")},
+                          capture_output=True, timeout=12)
+
+
+class InterpreterProbeTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+
+    def test_missing_permission_version_and_runtime_are_distinct(self):
+        add_interpreter(self.home, "untrusted/python3")
+        add_interpreter(self.home, "usr/local/bin/python3.12-config.1")
+        add_interpreter(self.home, "var/packages/Python3Helper/target/bin/python3")
+        self.assertEqual(run_installer(self.home, "").returncode, 10)
+        old = add_interpreter(self.home, "usr/bin/python3", "exit 19")
+        old.chmod(0o600)
+        self.assertEqual(run_installer(self.home, "").returncode, 21)
+        old.chmod(0o700)
+        self.assertEqual(run_installer(self.home, "").returncode, 19)
+        add_interpreter(self.home, "usr/local/bin/python3.11", "exit 1")
+        self.assertEqual(run_installer(self.home, "").returncode, 20)
+
+    def test_fallback_preserves_stdin_and_isolates_user_environment(self):
+        add_interpreter(self.home, "usr/bin/python3", "read -r line\nexit 19")
+        add_interpreter(self.home, "usr/local/bin/python3.10", "exit 1")
+        add_interpreter(self.home, "var/packages/Python3.12/target/bin/python3.12")
+        result = run_installer(self.home, "import sys\nprint(sys.flags.isolated, sys.flags.no_site, sys.dont_write_bytecode)\n")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"1 1 True\n")
 
 
 class Platform(BaseHTTPRequestHandler):
@@ -93,6 +141,7 @@ class SetupAgentTest(unittest.TestCase):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
         self.home = Path(home.name).resolve()
+        add_interpreter(self.home, "var/packages/Python3.14/target/usr/local/bin/python3.14")
         self.device = str(uuid.uuid4())
         self.state = self.home / ".sspks-agent" / self.device
         self.server = HTTPServer(("127.0.0.1", 0), Platform)
@@ -115,9 +164,7 @@ class SetupAgentTest(unittest.TestCase):
         data.update(options)
         encoded = base64.b64encode(json.dumps(data).encode("utf-8")).decode("ascii")
         script = INSTALLER + "\ninstall('" + encoded + "')\n"
-        result = subprocess.run([sys.executable, "-I", "-"], cwd=self.home, input=script.encode("utf-8"),
-                                env={"HOME": str(self.home), "PATH": os.defpath},
-                                capture_output=True, timeout=12)
+        result = run_installer(self.home, script)
         # 避免断言失败时将潜在敏感内容写入测试日志。
         self.assertEqual(result.returncode, expected)
         self.assertEqual((len(result.stdout), len(result.stderr)), (0, 0))

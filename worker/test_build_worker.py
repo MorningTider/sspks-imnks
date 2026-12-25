@@ -923,6 +923,7 @@ class RepositorySpkValidationTest(unittest.TestCase):
         cases.update({
             "docker dependency": valid,
             "docker project": valid,
+            "invalid JSON": valid,
             "permitted docker project": valid,
             "container manager in PKG_DEPS": valid,
             "legacy docker in PKG_DEPS": valid,
@@ -948,6 +949,8 @@ class RepositorySpkValidationTest(unittest.TestCase):
                         write_entry(archive, "./package.tgz", content)
                         if case in {"docker project", "permitted docker project"}:
                             write_entry(archive, "./conf/resource", b'{"docker-project":{"projects":[]}}')
+                        if case == "invalid JSON":
+                            write_entry(archive, "./conf/resource", b'{"do-not-log": "secret" broken}')
                         if case in dependency_files:
                             write_entry(archive, "./conf/PKG_DEPS", dependency_files[case])
                     Path(command[5]).write_text("b" * 64)
@@ -970,6 +973,16 @@ class RepositorySpkValidationTest(unittest.TestCase):
                     self.assertIsNone(artifact)
                     self.assertEqual(result["failureStage"], "validate-spk")
                     self.assertNotIn("upload-spk", stages)
+                    log = (workspace / "validate-spk.log").read_text(encoding="utf-8")
+                    expected = {
+                        "docker dependency": "INFO",
+                        "docker project": "conf/resource",
+                        "invalid JSON": "conf/resource 的 JSON 格式无效",
+                        "no application file": "package.tgz 内没有常规应用文件",
+                    }
+                    detail = "conf/PKG_DEPS" if case in dependency_files else "归档损坏"
+                    self.assertIn(expected.get(case, detail), log)
+                    self.assertNotIn("do-not-log", log)
 
 
 class DependencyArchiveTest(unittest.TestCase):

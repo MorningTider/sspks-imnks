@@ -27,6 +27,7 @@ import javax.net.ssl.X509TrustManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
+import org.springframework.core.io.ClassPathResource;
 
 /**
  * 验证 NAS 配置来源、证书边界和 SSH 固定命令，全程使用本地模拟连接。
@@ -98,7 +99,7 @@ class DeviceAgentInstallerTest {
         String input = "python-input";
         assertEquals(17,
             ssh.installAgent(target, input.getBytes(StandardCharsets.UTF_8)));
-        verify(channel).setCommand("python3 -I -");
+        verify(channel).setCommand(new ClassPathResource("device/agent_python.sh").getContentAsString(StandardCharsets.UTF_8));
         ArgumentCaptor<InputStream> fromClient = ArgumentCaptor.forClass(InputStream.class);
         verify(channel).setInputStream(fromClient.capture());
         assertEquals(input,

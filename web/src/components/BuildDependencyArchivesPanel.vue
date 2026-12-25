@@ -99,7 +99,7 @@ onMounted(refresh);
 </script>
 
 <template>
-    <section class="panel">
+    <section class="card panel">
         <h2>构建依赖归档</h2>
         <p v-if="error" role="alert">{{ error }}</p>
         <p v-if="message" role="status">{{ message }}</p>

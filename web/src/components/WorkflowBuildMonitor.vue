@@ -69,6 +69,7 @@ const linesPerPage = 200;
 const error = ref("");
 const busy = ref(false);
 const task = computed(() => progress.value?.task ?? props.initialTask);
+defineExpose({ task });
 const active = computed(
     () =>
         !task.value ||

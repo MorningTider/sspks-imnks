@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import PlatformDateTime from "./PlatformDateTime.vue";
-import { computed, onMounted, ref, useTemplateRef, watch } from "vue";
+import {
+    computed,
+    onActivated,
+    onDeactivated,
+    onMounted,
+    ref,
+    useTemplateRef,
+    watch,
+} from "vue";
 import {
     importBuildImage,
     listBuildImages,
@@ -121,12 +129,23 @@ function submit() {
     return enqueue(image.value);
 }
 
+const visible = ref(true);
 onMounted(refresh);
-watch(pending, (active, _, onCleanup) => {
-    if (!active) return;
-    const timer = window.setInterval(() => void refresh(), 5000);
-    onCleanup(() => window.clearInterval(timer));
+onDeactivated(() => {
+    visible.value = false;
 });
+onActivated(() => {
+    if (!visible.value) void refresh();
+    visible.value = true;
+});
+watch(
+    () => visible.value && pending.value,
+    (active, _, onCleanup) => {
+        if (!active) return;
+        const timer = window.setInterval(() => void refresh(), 5000);
+        onCleanup(() => window.clearInterval(timer));
+    },
+);
 </script>
 
 <template>
@@ -142,7 +161,7 @@ watch(pending, (active, _, onCleanup) => {
                 刷新
             </button>
         </div>
-        <BuildEnvironmentStatus />
+        <BuildEnvironmentStatus :active="visible" />
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="loading && !settings" role="status">正在读取镜像缓存…</p>
         <template v-if="settings">

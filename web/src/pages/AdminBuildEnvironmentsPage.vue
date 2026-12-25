@@ -9,10 +9,23 @@ import {
 } from "../api/toolchainResolution";
 import { compactLock, toolsByTemplate } from "../utils/toolVersions";
 
-const emit = defineEmits<{
-    openSettings: [panel: "presets" | "images" | "dependencies"];
-    openStorage: [];
-}>();
+import AutomationSettingsPanel from "../components/AutomationSettingsPanel.vue";
+import BuildImagesPanel from "../components/BuildImagesPanel.vue";
+import BuildDependencyArchivesPanel from "../components/BuildDependencyArchivesPanel.vue";
+import AdminStoragePage from "./AdminStoragePage.vue";
+
+const panels = [
+    { id: "catalog", label: "工具目录" },
+    { id: "presets", label: "环境预设" },
+    { id: "images", label: "镜像缓存" },
+    { id: "dependencies", label: "依赖归档" },
+    { id: "storage", label: "资源与存储" },
+] as const;
+type PanelId = (typeof panels)[number]["id"];
+const activePanel = ref<PanelId>("catalog");
+function selectPanel(panel: PanelId) {
+    activePanel.value = panel;
+}
 const overview = ref<ToolchainOverview>();
 const template = ref("");
 const platform = ref<ToolchainPlatform>("linux/amd64");
@@ -44,14 +57,16 @@ watch(
     },
     { flush: "sync" },
 );
-watch(
-    [template, platform, constraints],
-    () => {
-        result.value = undefined;
-        previewError.value = "";
-    },
-    { deep: true, flush: "sync" },
-);
+let previewRevision = 0;
+function resetPreview() {
+    previewRevision++;
+    result.value = undefined;
+    previewError.value = "";
+}
+watch([template, platform, constraints], resetPreview, {
+    deep: true,
+    flush: "sync",
+});
 
 async function load() {
     if (loading.value || matching.value) return;
@@ -77,8 +92,8 @@ async function load() {
 async function preview() {
     if (loading.value || matching.value || !tools.value.length) return;
     matching.value = true;
-    result.value = undefined;
-    previewError.value = "";
+    resetPreview();
+    const revision = previewRevision;
     try {
         const rules = tools.value
             .filter((tool) => constraints.value[tool]?.trim())
@@ -87,12 +102,14 @@ async function preview() {
                 constraint: constraints.value[tool].trim(),
                 evidence: "preview",
             }));
-        result.value = await resolveToolchain(
+        const match = await resolveToolchain(
             template.value,
             platform.value,
             rules,
         );
+        if (revision === previewRevision) result.value = match;
     } catch (failure) {
+        if (revision !== previewRevision) return;
         previewError.value =
             failure instanceof Error
                 ? failure.message
@@ -104,40 +121,35 @@ async function preview() {
 onMounted(load);
 </script>
 <template>
-    <section class="card catalog">
-        <header class="bar">
-            <h2>工具目录</h2>
-            <div class="links">
-                <button
-                    class="secondary"
-                    type="button"
-                    @click="emit('openSettings', 'presets')"
-                >
-                    环境预设
-                </button>
-                <button
-                    class="secondary"
-                    type="button"
-                    @click="emit('openSettings', 'images')"
-                >
-                    镜像缓存
-                </button>
-                <button
-                    class="secondary"
-                    type="button"
-                    @click="emit('openSettings', 'dependencies')"
-                >
-                    依赖归档
-                </button>
-                <button
-                    class="secondary"
-                    type="button"
-                    @click="emit('openStorage')"
-                >
-                    资源与存储
-                </button>
-            </div>
-        </header>
+    <div class="environment-switch" role="group" aria-label="构建环境分区">
+        <button
+            v-for="panel in panels"
+            :key="panel.id"
+            type="button"
+            :aria-pressed="activePanel === panel.id"
+            :class="{ secondary: activePanel !== panel.id }"
+            @click="selectPanel(panel.id)"
+        >
+            {{ panel.label }}
+        </button>
+    </div>
+    <KeepAlive>
+        <AutomationSettingsPanel
+            v-if="activePanel === 'presets'"
+            presets-only
+            @saved="resetPreview"
+        />
+        <BuildImagesPanel v-else-if="activePanel === 'images'" />
+        <BuildDependencyArchivesPanel
+            v-else-if="activePanel === 'dependencies'"
+        />
+        <AdminStoragePage v-else-if="activePanel === 'storage'" />
+    </KeepAlive>
+    <section v-if="activePanel === 'catalog'" class="card catalog">
+        <h2>构建工具匹配预览</h2>
+        <p>
+            构建环境提供编译源码所需的工具和版本。在「上游资源」使用「自动接入」时，平台会根据项目声明和目标架构匹配环境。需要核对某个版本是否可用时，可在这里预览。
+        </p>
         <p v-if="loading" role="status">正在读取工具目录和版本锁…</p>
         <p v-else-if="error" class="error" role="alert">
             {{ error }}
@@ -145,11 +157,11 @@ onMounted(load);
         </p>
         <template v-else-if="overview">
             <p class="muted">
-                先匹配架构和工具版本一致的预设。{{
+                优先匹配环境预设。{{
                     overview.registries.length
-                        ? "没有匹配的预设时，查询 " +
+                        ? "支持自动匹配的模板还可查询 " +
                           overview.registries.join("、") +
-                          " 支持的镜像。"
+                          " 的镜像。"
                         : "公共目录未启用。"
                 }}
                 预览不会启动构建或修改流水线。
@@ -225,9 +237,9 @@ onMounted(load);
             </div>
         </template>
     </section>
-    <section class="card catalog" v-if="overview">
+    <section class="card catalog" v-if="activePanel === 'catalog' && overview">
         <header class="bar">
-            <h2>近期自动版本锁 · {{ locks.length }}</h2>
+            <h2>自动锁定的构建步骤 · {{ locks.length }}</h2>
             <div class="links">
                 <input
                     v-model="text"
@@ -246,11 +258,14 @@ onMounted(load);
             </div>
         </header>
         <p class="muted">
-            已保存的构建步骤按镜像摘要固定。新提交仍符合要求时沿用原版本，手动指定的镜像不参与自动更新。
+            最近 50
+            条记录显示每个步骤锁定的工具版本和镜像摘要。新提交仍符合要求时，平台会沿用原版本。
         </p>
         <p v-if="!locks.length" role="status">
             {{
-                text.trim() ? "没有匹配的版本锁。" : "暂无自动锁定的构建步骤。"
+                text.trim()
+                    ? "没有匹配的版本锁。"
+                    : "暂无记录。保存使用公共目录自动匹配的构建步骤后，才会生成版本锁。仅预览、使用预设或手动指定镜像都不会生成记录。"
             }}
         </p>
         <div v-else class="recent">
@@ -309,6 +324,10 @@ onMounted(load);
 .catalog p {
     margin: 0;
 }
+.environment-switch {
+    margin-bottom: 16px;
+}
+.environment-switch,
 .bar,
 .links,
 .versions {

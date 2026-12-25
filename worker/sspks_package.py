@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tarfile
+import zlib
 from pathlib import Path
 
 from sspks_upgrade import install_hooks
@@ -201,6 +202,10 @@ def select_linux_tools(payload, platform):
                 path.unlink()
 
 
+class SpkValidationError(ValueError):
+    """Static diagnostics contain only platform-defined labels, never archive data or arbitrary paths."""
+
+
 class RuntimeElfMismatch(ValueError):
     """Only fixed diagnostics and bounded, non-sensitive relative paths may reach build logs."""
 
@@ -229,6 +234,19 @@ def verify_runtime_elf(payload, entry, platform):
         raise RuntimeElfMismatch(platform, entry.name)
 
 
+def spk_validation_diagnostic(error):
+    """Expose only known validation failures. Other exception messages may contain untrusted data."""
+    if type(error) in (RuntimeElfMismatch, SpkValidationError):
+        return str(error)
+    if isinstance(error, (tarfile.TarError, EOFError, gzip.BadGzipFile, lzma.LZMAError, zlib.error)):
+        return "SPK 或 package.tgz 归档损坏、截断或压缩格式不受支持"
+    if isinstance(error, json.JSONDecodeError):
+        return "conf/resource 的 JSON 格式无效"
+    if isinstance(error, UnicodeDecodeError):
+        return "套件元数据不是有效的 UTF-8 文本"
+    return None
+
+
 def validate_spk(artifact, metadata=None, native=False):
     """Check the assembled archive and its payload without extracting or executing files."""
     with tarfile.open(artifact, "r:") as package:
@@ -245,14 +263,15 @@ def validate_spk(artifact, metadata=None, native=False):
             entries = [entry for entry in package.getmembers()
                        if posixpath.normpath(entry.name) == name]
             if len(entries) != 1 or not entries[0].isfile() or entries[0].size == 0:
-                raise ValueError(f"Invalid SPK entry: {name}")
+                label = name if name in ("INFO", "package.tgz", "scripts/start-stop-status") else "scripts/ 升级脚本"
+                raise SpkValidationError(f"{label} 缺失、重复、为空或不是常规文件")
             entries_by_name[name] = entries[0]
         if metadata is not None:
             validate_managed_metadata(package, entries_by_name, metadata)
         if native:
             info = entries_by_name["INFO"]
             if info.size > 65536:
-                raise ValueError("Invalid SPK entry: INFO")
+                raise SpkValidationError("INFO 超过 64 KiB 限制")
             require_native_dependencies(package.extractfile(info).read().decode("utf-8"))
             validate_native_configuration(package)
         with package.extractfile(entries_by_name["package.tgz"]) as compressed:
@@ -268,14 +287,14 @@ def validate_spk(artifact, metadata=None, native=False):
                     if target:
                         verify_runtime_elf(payload, entry, target)
                 if not contains_file:
-                    raise ValueError("SPK payload contains no regular application files")
+                    raise SpkValidationError("package.tgz 内没有常规应用文件")
                 while decoded.read(65536):
                     pass  # Check compression integrity after reaching the tar end marker.
 
 
 def require_native_dependencies(info):
     if re.search(r"(?im)^[ \t]*install_dep_packages[ \t]*=[^\r\n]*\b(?:Docker|ContainerManager)\b", info):
-        raise ValueError("A native SPK cannot depend on Docker or Container Manager")
+        raise SpkValidationError("原生套件的 INFO 声明了 Docker 或 Container Manager 依赖")
 
 
 def validate_native_configuration(package):
@@ -285,42 +304,51 @@ def validate_native_configuration(package):
         if name not in ("conf/resource", "conf/PKG_DEPS"):
             continue
         if name in configurations or not entry.isfile() or entry.size > 65536:
-            raise ValueError(f"Invalid DSM configuration: {name}")
+            raise SpkValidationError(f"{name} 重复、不是常规文件或超过 64 KiB")
         configurations[name] = entry
     resource = configurations.get("conf/resource")
     if resource is not None:
         declaration = json.load(package.extractfile(resource))
         if not isinstance(declaration, dict):
-            raise ValueError("Invalid DSM resource declaration")
+            raise SpkValidationError("conf/resource 顶层必须是 JSON 对象")
         if "docker-project" in declaration:
-            raise ValueError("A native SPK cannot declare a Docker project")
+            raise SpkValidationError("原生套件的 conf/resource 声明了 Docker 项目")
     dependencies = configurations.get("conf/PKG_DEPS")
     if dependencies is not None:
         content = package.extractfile(dependencies).read().decode("utf-8-sig")
         if re.search(r"(?im)^[ \t]*\[[ \t]*(?:Docker|ContainerManager)[ \t]*\]", content):
-            raise ValueError("A native SPK cannot declare Docker or Container Manager in conf/PKG_DEPS")
+            raise SpkValidationError("原生套件的 conf/PKG_DEPS 声明了 Docker 或 Container Manager 依赖")
 
 
 def validate_managed_metadata(package, entries, metadata):
     """Verify that platform-managed entries match the approved revision."""
     if package.extractfile(entries["INFO"]).read() != (metadata / "INFO").read_bytes():
-        raise ValueError("SPK INFO differs from the approved package metadata")
+        raise SpkValidationError("SPK 中的 INFO 与批准的组包配置不一致")
     for directory in ("conf", "WIZARD_UIFILES"):
         for path in sorted((metadata / directory).glob("*")):
-            entry = package.getmember(path.relative_to(metadata).as_posix())
+            try:
+                entry = package.getmember(path.relative_to(metadata).as_posix())
+            except KeyError as missing:
+                raise SpkValidationError(f"SPK 的 {directory} 缺少组包配置文件") from missing
             if not entry.isfile() or package.extractfile(entry).read() != path.read_bytes():
-                raise ValueError(f"SPK {directory} entry differs from the packaging input: {path.name}")
+                raise SpkValidationError(f"SPK 的 {directory} 与组包输入不一致")
     for name, _ in PACKAGE_ICONS:
         icon = metadata / name
-        if icon.is_file() and package.extractfile(name).read() != icon.read_bytes():
-            raise ValueError("SPK icon differs from the approved icon")
+        if not icon.is_file():
+            continue
+        try:
+            entry = package.getmember(name)
+        except KeyError as missing:
+            raise SpkValidationError("SPK 缺少已批准的套件图标") from missing
+        if not entry.isfile() or package.extractfile(entry).read() != icon.read_bytes():
+            raise SpkValidationError("SPK 图标与已批准的图标不一致")
     for name, entry in entries.items():
         if not name.startswith("scripts/"):
             continue
         approved = (metadata / name).read_bytes()
         if (not entry.mode & 0o111 or entry.size != len(approved)
                 or package.extractfile(entry).read() != approved):
-            raise ValueError(f"SPK script differs from the approved executable: {name}")
+            raise SpkValidationError("scripts/ 中的脚本没有执行权限或内容与批准版本不一致")
 
 
 def migration_sources(approved):

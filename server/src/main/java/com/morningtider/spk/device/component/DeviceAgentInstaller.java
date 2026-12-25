@@ -151,7 +151,10 @@ public class DeviceAgentInstaller {
 
     private static DeviceErrorCode error(int status) {
         return switch (status) {
-            case 10, 127 -> DeviceErrorCode.SETUP_PYTHON;
+            case 10 -> DeviceErrorCode.SETUP_PYTHON;
+            case 19 -> DeviceErrorCode.SETUP_PYTHON_VERSION;
+            case 20 -> DeviceErrorCode.SETUP_PYTHON_RUNTIME;
+            case 21, 126 -> DeviceErrorCode.SETUP_PYTHON_PERMISSION;
             case 11 -> DeviceErrorCode.SETUP_DIRECTORY;
             case 12 -> DeviceErrorCode.SETUP_IDENTITY;
             case 13 -> DeviceErrorCode.SETUP_TLS;

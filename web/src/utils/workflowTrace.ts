@@ -1,4 +1,6 @@
+import type { BuildTask } from "../api/buildTasks";
 import type {
+    WorkflowKind,
     WorkflowRun,
     WorkflowNodeRun,
     WorkflowStep,
@@ -13,6 +15,39 @@ export const workflowRunLabels: Record<WorkflowRun["state"], string> = {
     CANCELLED: "已取消",
     SUCCEEDED: "完成",
 };
+
+export function nodeFailureHint(
+    kind: WorkflowKind | undefined,
+    node: WorkflowNodeRun | undefined,
+    task?: Pick<BuildTask, "id" | "state" | "failureStage">,
+) {
+    if (node?.state !== "FAILED") return "";
+    if (kind === "PACKAGE_SPK") {
+        // 构建详情异步返回，旧记录可能只有节点消息。不要混用其他节点或旧尝试的阶段。
+        const stage =
+            task && task.id === node.buildId && task.state === "FAILED"
+                ? task.failureStage
+                : null;
+        if (
+            stage
+                ? stage === "validate-spk"
+                : node.message === "组包失败 · 静态校验 SPK"
+        ) {
+            return "本次执行在组包后的静态校验阶段失败。请先查看校验日志，核对可执行文件架构、SPK 结构和元数据。重试通过后流程会继续，可能自动发布。";
+        }
+    }
+    // 发布节点没有构建任务或单独的错误码，只匹配发布服务返回的依赖阻断消息。
+    if (
+        kind === "PUBLISH" &&
+        (node.message?.startsWith("发布失败 · 依赖未满足 · ") ||
+            node.message === "发布失败 · 必需依赖未满足，请查看依赖分析" ||
+            node.message ===
+                "发布失败 · 必需依赖缺失或无法核验，请检查目标架构、固件和可见套件源，详见依赖分析")
+    ) {
+        return "本次发布未通过 DSM 运行依赖检查。更换编译器无法补齐套件依赖，请核对目标架构、DSM 版本和可见套件源。重试可能直接发布并继续后续流程。";
+    }
+    return "";
+}
 
 export function rejectedNode(run: WorkflowRun, node: WorkflowNodeRun) {
     return (

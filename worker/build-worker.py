@@ -52,7 +52,7 @@ from sspks_core import (
     stage_log_report,
 )
 from sspks_package import (
-    RuntimeElfMismatch,
+    spk_validation_diagnostic,
     assemble_spk,
     local_application_payload,
     prepare_package_metadata,
@@ -567,8 +567,8 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
             if stage != "fetch-source":
                 phases.append(f"{stage}:{elapsed_millis()}")
         diagnostic = f"Build {task['id']} stage={stage} failed ({type(error).__name__})"
-        if stage == "validate-spk" and type(error) is RuntimeElfMismatch:
-            diagnostic += f" - {error}"
+        if stage == "validate-spk" and (reason := spk_validation_diagnostic(error)):
+            diagnostic += f" - {reason}"
         print(diagnostic, flush=True)
         record_build_output(f"\n{diagnostic}\n".encode())
         with suppress(OSError):

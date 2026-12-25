@@ -129,7 +129,6 @@ const showRegistration = ref(false);
 const section = ref(
     approvalLink ? "assigned-approval" : workflowLink ? "workflow" : "packages",
 );
-const settingsFocus = ref("");
 const workflowEditor = ref(false);
 const workflowWorkspace = computed(
     () =>
@@ -214,7 +213,6 @@ const activeTitle = computed(
 );
 
 function showSection(id) {
-    settingsFocus.value = "";
     initialDraftId.value = "";
     terminalDevice.value = null;
     menuVisible.value = false;
@@ -231,11 +229,6 @@ function showSection(id) {
     workflowEditor.value = false;
     section.value = id;
     error.value = "";
-}
-
-function openEnvironmentSettings(panel) {
-    showSection("settings");
-    settingsFocus.value = panel;
 }
 
 function openRegistration() {
@@ -601,13 +594,10 @@ onMounted(() =>
             <PlatformEventsPanel v-else-if="section === 'events'" />
             <PlatformSettingsPanel
                 v-else-if="section === 'settings'"
-                :focus="settingsFocus"
                 @open-build-history="showSection('build-history')"
             />
             <AdminBuildEnvironmentsPage
                 v-else-if="section === 'build-environments'"
-                @open-settings="openEnvironmentSettings"
-                @open-storage="showSection('storage')"
             />
             <WorkflowNotificationSettings
                 v-else-if="section === 'notifications'"

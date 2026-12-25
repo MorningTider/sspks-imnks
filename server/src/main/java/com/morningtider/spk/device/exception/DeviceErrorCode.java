@@ -75,7 +75,7 @@ public enum DeviceErrorCode implements ServiceCode {
         "请检查 SPK_AGENT_CA_FILE，文件只能包含 PEM 格式的公共证书"),
     SETUP_PYTHON("0100027",
         HttpStatus.BAD_GATEWAY,
-        "请确认 NAS 已安装 Python 3.9 或更高版本，且 SSH 账号能运行 python3"),
+        "在 DSM 系统和 Python 套件目录中未找到 Python 3。请检查套件是否已安装，以及 SSH 账号是否可以访问套件目录"),
     SETUP_DIRECTORY("0100028",
         HttpStatus.BAD_GATEWAY,
         "无法写入 Agent 目录，请检查 SSH 账号的家目录及权限"),
@@ -100,7 +100,16 @@ public enum DeviceErrorCode implements ServiceCode {
     SETUP_RUNNING("0100035", HttpStatus.CONFLICT, "Agent 已在运行，请刷新状态"),
     SETUP_FAILED("0100036",
         HttpStatus.BAD_GATEWAY,
-        "Agent 配置失败，请检查 SSH 连接和 NAS 运行环境");
+        "Agent 配置失败，请检查 SSH 连接和 NAS 运行环境"),
+    SETUP_PYTHON_VERSION("0100037",
+        HttpStatus.BAD_GATEWAY,
+        "可执行的 Python 版本过低。请在 DSM 套件中心安装或更新到 Python 3.8 或更高版本"),
+    SETUP_PYTHON_RUNTIME("0100038",
+        HttpStatus.BAD_GATEWAY,
+        "已找到 Python，但隔离运行检查失败。请检查 Python 套件、标准库、SSL 和 TLS 1.2 支持"),
+    SETUP_PYTHON_PERMISSION("0100039",
+        HttpStatus.BAD_GATEWAY,
+        "已找到 Python，但当前 SSH 账号没有执行权限。请检查套件目录和解释器的访问权限");
 
     private final String code;
     private final HttpStatus status;

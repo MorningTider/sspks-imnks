@@ -33,6 +33,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -476,6 +477,26 @@ class DeviceAgentApiTest {
         assertNull(inventory.get(id).snapshot());
         assertNull(records.selectById(id).getPairDigest());
         mvc.perform(setup(auth)).andExpect(status().isConflict());
+    }
+
+    @Test
+    void setupReportsInterpreterFailureWithoutLeavingUnusedPairing() throws Exception {
+        ObjectNode auth = confirmation();
+        Map<Integer, String> failures = Map.of(10,
+            "0100027",
+            19,
+            "0100037",
+            20,
+            "0100038",
+            21,
+            "0100039");
+        for (Map.Entry<Integer, String> failure : failures.entrySet()) {
+            ssh.hook = input -> failure.getKey();
+            mvc.perform(setup(auth))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.errorCode").value(failure.getValue()));
+            assertNull(records.selectById(id));
+        }
     }
 
     @Test

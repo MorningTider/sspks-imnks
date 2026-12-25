@@ -5,7 +5,7 @@ import { useTargetProfile } from "../utils/targetProfile";
 import { confirmAdmin } from "../utils/adminConfirmation";
 import WorkflowEvents from "../components/WorkflowEvents.vue";
 import WorkflowNodeList from "../components/WorkflowNodeList.vue";
-import { traceNodeId } from "../utils/workflowTrace";
+import { nodeFailureHint, traceNodeId } from "../utils/workflowTrace";
 import { formatDateTime } from "../utils/dateTime";
 import PlatformDateTime from "../components/PlatformDateTime.vue";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
@@ -807,6 +807,14 @@ const linkRunStatus = computed(() => {
 
 const selectedNodeRun = computed(() =>
     selectedRun.value?.nodes.find((node) => node.id === selectedId.value),
+);
+const buildMonitor = ref<InstanceType<typeof WorkflowBuildMonitor>>();
+const failureHint = computed(() =>
+    nodeFailureHint(
+        selectedStep.value?.kind,
+        selectedNodeRun.value,
+        buildMonitor.value?.task,
+    ),
 );
 const inspector = ref<HTMLElement>();
 watch(
@@ -3557,6 +3565,9 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     >
                         {{ selectedNodeRun.message }}
                     </p>
+                    <p v-if="failureHint" class="node-message">
+                        {{ failureHint }}
+                    </p>
                     <WorkflowMatrixResults
                         v-if="isSpkMatrix(selectedStep)"
                         :matrix="selectedStep"
@@ -3683,6 +3694,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     </fieldset>
                     <WorkflowBuildMonitor
                         v-if="selectedNodeRun?.buildId"
+                        ref="buildMonitor"
                         :key="selectedNodeRun.buildId"
                         :build-id="selectedNodeRun.buildId"
                     />

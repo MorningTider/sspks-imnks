@@ -88,7 +88,7 @@ def configure(data, directory, runner):
     # Keep the singleton lock across exec. Do not leave SSH streams or credentials attached.
     try:
         process = subprocess.Popen(
-            [sys.executable, "-I", str(program), "--state", str(directory), "run", "--reported"],
+            [sys.executable, "-I", "-S", "-B", str(program), "--state", str(directory), "run", "--reported"],
             cwd=directory, env={"PATH": os.defpath}, pass_fds=(runner,),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -106,8 +106,8 @@ def timeout(signum, frame):
 
 
 def install(encoded):
-    if sys.version_info < (3, 9):
-        raise SystemExit(10)
+    if sys.version_info < (3, 8):
+        raise SystemExit(19)
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(95)
     os.umask(0o077)
