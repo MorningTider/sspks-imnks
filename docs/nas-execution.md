@@ -50,3 +50,7 @@ sspks_test ALL=(root) NOPASSWD: /usr/local/sbin/sspks-acceptance ""
 ## 隔离验证
 
 运行 `mvn -f server/pom.xml -Dtest=NasAcceptanceExecutorTest test` 和 `(cd worker && python3 -m unittest test_nas_execution test_upgrade)`。测试使用内存 SSH 通道、暂存目录、模拟进程和 HTTP，实际执行生成的升级钩子。尚未在真实 DSM 上执行安装、重启和清理。上线前先选择可恢复的测试 NAS 分别演练成功、失败和中断路径。
+
+## 本地恢复演练的范围
+
+`worker/test_nas_execution.py` 使用临时 SQLite 数据库，在模拟升级中修改一行样本，确认验收和只读复核均阻断。生成的恢复助手将升级前的副本解包到私有暂存目录，测试核对数据库完整性和原记录，同时确认运行目录中的新值不受影响。升级副本和待处理标志都保留。切换到恢复后的数据、外部数据库恢复以及 DSM 上的实际重启仍需在测试设备验证。

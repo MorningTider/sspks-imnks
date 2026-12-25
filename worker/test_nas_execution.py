@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -44,7 +45,7 @@ class AcceptanceTest(unittest.TestCase):
                         policy=dict(mode="UPGRADE", restart=True, checkMenu=True, checkBackup=True,
                                     timeoutSeconds=180, baseline="1.0", dataPaths=["sample"],
                                     healthPort=8080, healthPath="/health"), review=False)
-        self.hook_policy = {"paths": ["sample"], "rules": {"attempts": 1}}
+        self.hook_policy = {"paths": ["sample"], "rules": {"attempts": 1, "lifecycle": {"allowRestore": True}}}
         self.build()
         self.actions = []
         self.active = False
@@ -154,6 +155,40 @@ class AcceptanceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             hooks.lifecycle(self.var, "Example", "2.0", True, "check", str(uuid.uuid4()))
         self.assertTrue(self.snapshots())
+
+    def test_failed_upgrade_restores_closed_sqlite_to_private_staging_and_rechecks_rows(self):
+        database = self.var / "sample"
+        database.unlink()
+
+        def sql(path, statement):
+            connection = sqlite3.connect(path)
+            try:
+                with connection:
+                    return connection.execute(statement).fetchall()
+            finally:
+                connection.close()
+
+        sql(database, "CREATE TABLE sentinel(id INTEGER PRIMARY KEY, value TEXT NOT NULL)")
+        sql(database, "INSERT INTO sentinel VALUES (7, 'private fixture')")
+        self.on_install = lambda: sql(database, "UPDATE sentinel SET value = 'changed'")
+        self.assertIn("BLOCKED DATA", self.request())
+        self.assertNotIn("retire", self.actions)
+        snapshot, = self.snapshots()
+        helper = self.base / "candidate/scripts/sspks-upgrade"
+        restore = [sys.executable, str(helper), "Example", "2.0", "1", "restore", snapshot.name]
+        env = dict(os.environ, SYNOPKG_PKGVAR=str(self.var))
+        staging = Path(subprocess.check_output(restore, text=True, env=env).strip())
+        self.assertEqual(staging.parent, snapshot.parent)
+        self.assertEqual(staging.stat().st_mode & 0o077, 0)
+        self.assertEqual(sql(staging / "sample", "PRAGMA integrity_check"), [("ok",)])
+        self.assertEqual(sql(staging / "sample", "SELECT * FROM sentinel"), [(7, "private fixture")])
+        self.assertEqual(sql(database, "SELECT * FROM sentinel"), [(7, "changed")])
+        self.assertTrue((self.var / hooks.HOLD).is_file())
+        self.assertTrue((self.var / hooks.PENDING).is_file())
+        self.job.update(review=True, bytes=0)
+        self.assertIn("BLOCKED DATA", self.request())
+        self.assertEqual(self.actions.count("install"), 1)
+        self.assertTrue(snapshot.exists())
 
     def test_health_failure_and_interrupted_connection_keep_snapshot(self):
         self.web_ok = False
