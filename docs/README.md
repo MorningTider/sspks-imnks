@@ -23,7 +23,7 @@
 | 构建与发布 | 多架构组包、运行依赖 | [多架构统一发布](multi-architecture.md) · [发布前依赖检查](dependency-availability.md) |
 | 设备管理 | 验收任务 | [流水线实机验收和审批](acceptance-workflow.md) · [隔离测试机执行器](nas-execution.md) |
 | 设备管理 | 群晖服务器、命令行 | [设备连接与同步](device-connection.md) · [只读 Agent](device-agent.md) · [预检和交互授权](device-preflight.md) |
-| 构建与上游 | 生成正式 SPK | [生命周期、健康检查和隔离恢复](lifecycle.md) |
+| 构建与上游 | 生成正式 SPK | [生命周期、健康检查与失败恢复](lifecycle.md) · [迁移已有组包修订](lifecycle-migration.md) |
 | 套件发布 | 第三方套件源 | [标准目录、JSON 和 HTML 解析](sources.md) · [健康检查](feed-health.md) |
 | 构建与上游 | 流水线模板、导入导出 | [复用模板和迁移配置](workflow-library.md) · [从 Git 导入与比较](workflow-git.md) |
 | 构建与上游 | 上游资源、流水线编排、待我审批 | [接入、连线和审批](spk-workflow/usage.md) |

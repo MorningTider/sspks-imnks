@@ -30,3 +30,14 @@ Worker 从所在系统读取宿主架构。声明 ARM64 目标时，Worker 和�
 构建容器使用指定目标的镜像变体，Worker 校验创建后的镜像 ID 和平台。服务端核对回传的镜像和阶段证据是否与任务目标一致。配置 BuildKit 时应为每台机器准备对应平台的构建器镜像。新生成的 Buildx 命令读取 `$SPK_WORKER_TARGET_PLATFORM`。已有自定义命令中的固定平台、工具链、基础镜像和依赖需要按目标核对，平台不会改写已审批的脚本。
 
 原生导出检查 ELF 入口、加载器和依赖库的架构。平台组包还会在读取 `package.tgz` 时核验原生可执行文件及共享库的 ELF 头。Compose 预载会核验镜像配置。嵌套压缩包里的二进制、安装后再下载的文件以及 DSM 实机运行结果，需要通过对应架构的设备验收确认。
+
+## 本机验证组包架构
+
+在仓库根目录运行[离线检查脚本](../deploy/verify_worker_architecture.py)。先准备与目标一致、可信的本地 Linux 镜像，镜像需要提供 `/bin/sh`、`uname`、`head`。下面分别指定已缓存的镜像，只有 ARM64 宿主可执行 ARM64 检查。
+
+```sh
+SPK_WORKER_TARGET_PLATFORM=linux/arm64 python3 -B deploy/verify_worker_architecture.py "$LOCAL_ARM64_IMAGE"
+SPK_WORKER_TARGET_PLATFORM=linux/amd64 python3 -B deploy/verify_worker_architecture.py "$LOCAL_AMD64_IMAGE"
+```
+
+脚本按本机镜像 ID 启动断网只读容器，不自动拉取镜像或挂载主机目录。它读取容器架构及其中的真实 ELF 程序，调用 Worker 的组包和校验逻辑，在临时目录生成并销毁测试 SPK。输出包含宿主、容器架构、镜像 ID 和包摘要。ARM64 主机还会尝试用另一目标校验同一包，预期 `foreignTargetRejected` 为 `true`。仅验证本机镜像和组包器，跨节点任务分配、实际应用的编译及 DSM 安装仍需另外验收。

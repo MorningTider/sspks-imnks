@@ -124,12 +124,12 @@ P1 包括 D01–D05 和 D07，P2 包括 D06、D08 和 D09。设备与终端的�
 
 ## 进行中与阻塞
 
-- C02 已用样例验证五份旧项目策略和一个通用样例，尚未改动线上项目修订或在测试 NAS 升级。
-- B08、B09 已在隔离环境模拟安装、升级、重启、健康与样本检查、延迟清理及断线复核。SQLite 样本变更后已验证原副本可恢复到隔离目录，未覆盖运行数据。失败和待复核任务会[记录运行告警](acceptance-workflow.md#接收实机验收告警)，已覆盖重复轮询及超时。真实 DSM 套件进程、主菜单可见性、数据库样本、恢复与外部通知送达仍需在[专用测试机](nas-execution.md)验证。升级失败保留现场，未启用强制回滚。
+- C02 已用[离线迁移工具](lifecycle-migration.md)对五份策略分别用原 ID 和替代 ID 生成新修订，在临时 JAR 和数据库上验证 10 组草稿均未继承审批且原修订不变。另有通用样例通过本地组包。尚未改动线上项目或在测试 NAS 升级。
+- B08、B09 已在隔离环境模拟安装、升级、重启、健康与样本检查、延迟清理及断线复核。SQLite 样本变更后已验证原副本可恢复到隔离目录，未覆盖运行数据。失败和待复核任务会[记录运行告警](acceptance-workflow.md#接收实机验收告警)，已覆盖重复轮询及超时。真实 DSM 套件进程、主菜单可见性、数据库样本、恢复与外部通知送达仍需在[专用测试机](nas-execution.md)验证。已在本机和隔离 Linux 容器验证[升级后首次启动失败时自动恢复](lifecycle.md#升级后首次启动失败时自动恢复)。该选项默认关闭，限已停机的单个独占目录，不降级 SPK。
 - C04 已在隔离环境串起[按设备验收候选包](publishing.md#按设备验收候选包)、临时源和回退影响预览。[验收源测试](../server/src/test/java/com/morningtider/spk/repository/DsmDeviceAcceptanceTest.java)、[回退预览测试](../server/src/test/java/com/morningtider/spk/device/DeviceSupplyTest.java)和[实机记录测试](../server/src/test/java/com/morningtider/spk/artifact/SpkRuntimeTargetTest.java)覆盖不同架构与固件、同型号设备独立供源、解绑后旧地址失效和版本不符拦截。Chrome 已验证从草稿预检到人工登记的页面流程。待在多台真实 NAS 上确认目录、安装与回退影响。
-- C05、C06 的调度与整组发布已用两种架构的模拟 Worker 验证。真实 ARM64 节点和不同型号 NAS 上的安装验收仍待进行。C08 仅使用有效目录和已知声明，未核实外部文件内容。
+- C05、C06 的调度与整组发布已用两种架构的模拟 Worker 验证。已在本地 ARM64 主机完成两种架构的[离线组包验证](worker-architecture.md#本机验证组包架构)。双节点完整流水线和不同型号 NAS 的安装仍待验证。C08 仅使用有效目录和已知声明，未核实外部文件内容。
 - A07 已通过[离线恢复演练](platform-backup.md)，没有执行生产切换。D04 的真实下载路径取决于部署网络，分流默认关闭。
-- A04–A05 的渠道订阅按设备和套件 ID 独立分配。令牌持有者能下载相应版本，无法仅凭链接校验物理设备。同一设备配置的其他源可能提供更高版本。D07 默认不主动请求第三方站点，需在公开源上启用计划。D08 不统计远端 Docker 缓存的实际占用。
+- A04–A05 的渠道订阅按设备和套件 ID 独立分配。令牌持有者能下载相应版本，无法仅凭链接校验物理设备。同一设备配置的其他源可能提供更高版本。D07 默认不主动请求第三方站点，需在公开源上启用计划。D08 支持 Worker 主动上报 Docker 用量，默认关闭，本轮只检查了本机引擎。
 - 使用本地版本升级前检查[来源限制](source-policy.md)，未保存过策略时默认只允许流水线构建。设备主密钥需要单独配置。工作台、服务端和 Worker 本轮尚未部署。
 
 ## 完成记录
@@ -152,8 +152,8 @@ P1 包括 D01–D05 和 D07，P2 包括 D06、D08 和 D09。设备与终端的�
 | B05 | [会话授权](device-preflight.md)。TerminalFlowTest 验证生产确认、管理员密码、会话隔离、登出、撤权后重新连接、修改设备和审计脱敏 | 当前仅管理员能使用，独立单次交互授权。终端授权不用于自动安装 |
 | C01 | [生命周期配置](lifecycle.md)。验证审批修订、旧配置兼容、原脚本保留和工作台窄栏预览。五份存量策略及一个通用样例分别按原 ID 与替代 ID 试组包，共 12 组 | 本地完成，未替换已发布包 |
 | C03 | [备份与隔离恢复](lifecycle.md)。Worker 升级测试覆盖备份、失败保留、再启动检查、成功清理、归属与恢复校验 | 临时目录测试通过，未操作 NAS |
-| C05 | [按架构分配 Worker](worker-architecture.md)。BuildArchitectureTest 与 test_worker_architecture.py 检查识别、领取、镜像和 ELF 校验 | 本机队列和样本通过，尚未完成 ARM64 真机构建 |
-| C06 | [多架构发布](multi-architecture.md)。WorkflowAcceptanceTest、DsmPublishingFlowTest 和 spkMatrix.test.mjs 覆盖独立校验、失败重试、绕过拦截和整批冲突回滚 | 临时库及模拟 Worker 通过，未在真实 ARM64 节点上构建 |
+| C05 | [按架构分配 Worker](worker-architecture.md)。BuildArchitectureTest 与 test_worker_architecture.py 检查识别、领取、镜像和 ELF 校验 | 本机队列与样本通过。ARM64 主机上的 Docker 分别运行 aarch64 和 x86_64 容器并组包，错误架构均被拒绝 |
+| C06 | [多架构发布](multi-architecture.md)。WorkflowAcceptanceTest、DsmPublishingFlowTest 和 spkMatrix.test.mjs 覆盖独立校验、失败重试、绕过拦截和整批冲突回滚 | 整批审批用模拟 Worker 完成。真实镜像分别离线组包，未在两台独立 Worker 上跑同一条流程 |
 | C07 | [运行依赖检查](device-preflight.md)。测试 PKG_DEPS 条件覆盖 INFO、依赖路径、循环、版本和机型不兼容，构建归档单独列示 | 本地候选与模拟设备通过。第三方可用性和发布拦截见 C08 |
 | A06 | [平台备份](platform-backup.md)。test_sspks_backup.py 使用临时 WAL、制品和加密配置验证在线备份、保留与失败通知。提供 systemd 定时器 | 本地 CLI 通过，未在主机启用定时器 |
 | C08 | [发布依赖](dependency-availability.md)。DependencyAvailabilityTest、ReleaseChannelTest、BuildPackageInfoTest 和 dependencyAvailability.test.mjs 验证设备与公开源隔离、目录时效、推荐依赖和发布拦截 | 使用临时库、模拟目录和设备清单，未请求实际第三方源 |
@@ -168,5 +168,5 @@ P1 包括 D01–D05 和 D07，P2 包括 D06、D08 和 D09。设备与终端的�
 | D05 | [独立签名和证书](artifact-signing.md)。SpkSigningTest、ReleaseChannelTest 和 signing.test.mjs 覆盖签发、换签、撤销、来源限制、内容被替换和旧链接拦截 | 临时数据库、Chrome 与真实本地 JAR 验证签发、导出和轮换，使用独立工具验签。[DSM 7 已移除原打包签名](https://help.synology.com/developer-guide/breaking_changes.html)，安装提示仍由 DSM 决定。未在线上启用 |
 | D06 | [项目成员和测试设备权限](project-access.md)。ProjectAccessTest、TerminalFlowTest、PlatformMcpAccessTest 和 memberSpace.test.mjs 验证跨项目拦截、自审限制、撤权和设备权限 | 本地 Chrome、Spring 和临时数据库联调管理员授权、只读成员登录与账号切换。MCP 令牌需独立撤销 |
 | D07 | [第三方源健康巡检](feed-health.md)。FeedHealthFlowTest 和 ExternalLinkProbeTest 验证轮换抽样、响应异常、失效恢复及重复项。浏览器验证默认关闭、间隔校验 | 使用模拟目录和下载响应，未请求实际第三方站点 |
-| D08 | [资源与存储](storage.md)。StorageApiTest 和 storage.test.mjs 验证权限、阈值、占用归属和清理预览。浏览器验证用量和未配置目录提示 | 使用临时卷。实际清理量按成功清理的制品大小核对，没有删除线上文件 |
-| D09 | [AI 修复试构建](recipe-replay.md)。DsmPublishingFlowTest 和 recipeReplay.test.mjs 验证同提交重放、阶段缺失、日志隔离、不同图标来源和审批条件 | 本地工作流和模拟 Worker 回传通过。支持范围见文档，未调用真实模型或发布 |
+| D08 | [资源与存储](storage.md)。StorageApiTest 和 storage.test.mjs 验证权限、阈值、占用归属和清理预览。浏览器验证用量和未配置目录提示 | 使用临时卷。本机 Docker 验证首次上报 READY 和重复请求 DEFERRED，未清理实际文件或开启线上采集 |
+| D09 | [AI 修复试构建](recipe-replay.md)。DsmPublishingFlowTest 和 recipeReplay.test.mjs 验证同提交重放、阶段缺失、日志隔离、不同图标来源和审批条件 | 已验证绑定 HTTPS Git 凭据的原生任务试构建及撤权拦截。临时库和模拟 Worker 通过，未使用真实私库或模型。容器、BuildKit 和独立脚本仍不支持 |
