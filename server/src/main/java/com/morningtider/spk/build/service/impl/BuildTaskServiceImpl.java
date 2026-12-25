@@ -847,6 +847,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public GitRepositoryAccessDto gitAccess(String id, String leaseId) {
         BuildTaskDo task = buildTaskMapper.findSnapshot(id);
         if (task == null ||
@@ -860,6 +861,13 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             return null;
         }
         String credential = task.getGitCredentialId();
+        if (credential != null && pipelineMapper.isReplay(id)) {
+            if (!pipelineMapper.replayGitAllowed(id)) throw new BuildException(BuildErrorCode.BUILD_REPLAY_GIT_CHANGED);
+            // 组包若仅使用已锁定的应用归档和本地图标，连受信任的 Worker 也不需要凭据。
+            if (pipelineMapper.findTaskArchive(id,
+                    BuildClaimDto.APPLICATION_INPUT) != null &&
+                !usesRepositoryIcon(id)) return null;
+        }
         if (credential != null ||
             !task.getRepository().startsWith("https://github.com/")) {
             httpsGitLookup.validate(task.getRepository(),
@@ -869,6 +877,15 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         return credential == null
             ? null
             : gitCredentials.resolve(credential, task.getRepository());
+    }
+
+    private boolean usesRepositoryIcon(String id) {
+        BuildPipelineDo revision = pipelineMapper.findTaskRevision(id);
+        String icon = revision == null ? null : revision.packageIcon();
+        return (icon != null &&
+            !icon.isBlank() &&
+            !icon.startsWith(BuildPipelineDo.PAYLOAD_ICON_PREFIX) &&
+            !icon.startsWith(BuildPipelineDo.UPLOADED_ICON_PREFIX));
     }
 
     @Override
@@ -1041,7 +1058,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             if (pipelineMapper.findTaskArchive(id,
                     BuildClaimDto.APPLICATION_INPUT) != null) {
                 if (!executed.contains("prepare-archive")) throw invalidTrace();
+                if (task.getGitCredentialId() != null &&
+                    usesRepositoryIcon(id) &&
+                    !executed.contains("prepare-icon")) throw invalidTrace();
             } else {
+                if (task.getGitCredentialId() != null &&
+                    !executed.contains("fetch-source")) throw invalidTrace();
                 int steps = pipelineMapper.findTaskStages(id).size();
                 if (steps == 0 && !executed.contains("build-spk")) throw invalidTrace();
                 for (int step = 1; step <= steps; step++) {

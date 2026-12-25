@@ -5,6 +5,42 @@
     <select id="isReplay" resultType="boolean">
         SELECT EXISTS (SELECT 1 FROM spk_build_replays WHERE task_id = #{taskId})
     </select>
+    <!-- t 是原任务或其试构建。仅检查引用，密文只经现有租约取凭据接口解密。 -->
+    <sql id="activeReplayGit">
+        EXISTS (
+            SELECT 1 FROM upstream_projects gp
+            JOIN upstream_project_credentials gb ON gb.project_id = gp.id
+            JOIN upstream_git_credentials gc ON gc.id = gb.credential_id
+            WHERE gp.id = t.project_id AND gp.repository = t.repository
+              AND gc.id = t.git_credential_id AND gc.enabled = 1
+              AND t.https_git_required = 1 AND t.source IN ('BRANCH', 'TAG')
+              AND gc.origin != 'https://api.github.com'
+              AND (instr(lower(t.repository), gc.origin || '/') = 1
+                   OR instr(lower(t.repository), gc.origin || ':443/') = 1)
+              AND NOT EXISTS (SELECT 1 FROM spk_build_task_archives source
+                  WHERE source.task_id = t.id AND source.input_name = 'sourceArchive')
+        )
+    </sql>
+    <sql id="replaySource">
+        EXISTS (
+            SELECT 1 FROM spk_ai_recipe_repairs a
+            JOIN spk_build_tasks original ON original.id = a.task_id
+            WHERE a.id = r.repair_id AND a.status = 'SUGGESTED'
+              AND original.pipeline_revision_id = a.revision_id
+              AND original.project_id = t.project_id AND original.repository = t.repository
+              AND original.state = 'FAILED' AND original.commit_sha = t.commit_sha
+              AND original.git_credential_id IS t.git_credential_id
+        )
+    </sql>
+    <select id="replayGitAllowed" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM spk_build_tasks t
+            LEFT JOIN spk_build_replays r ON r.task_id = t.id
+            WHERE t.id = #{taskId} AND <include refid="activeReplayGit"/>
+              AND ((r.task_id IS NULL AND t.state = 'FAILED')
+                OR (t.pipeline_revision_id = r.revision_id AND <include refid="replaySource"/>))
+        )
+    </select>
     <update id="attestReplay">
         UPDATE spk_build_replays SET result_sha256 = #{digest}
         WHERE task_id = #{taskId} AND result_sha256 IS NULL
@@ -13,11 +49,11 @@
         SELECT EXISTS (SELECT 1 FROM spk_build_replays r
             WHERE r.revision_id = #{revision}
               AND (r.result_sha256 IS NULL OR NOT EXISTS (
-                SELECT 1 FROM spk_ai_recipe_repairs a WHERE a.id = r.repair_id AND a.status='SUGGESTED')
-              OR NOT EXISTS (
                 SELECT 1 FROM spk_build_tasks t
                 WHERE t.id = r.task_id AND t.pipeline_revision_id = r.revision_id
-                AND t.state = 'SUCCEEDED' AND t.artifact_id IS NULL)))
+                AND t.state = 'SUCCEEDED' AND t.artifact_id IS NULL
+                AND <include refid="replaySource"/>
+                AND (t.git_credential_id IS NULL OR <include refid="activeReplayGit"/>))))
     </select>
     <insert id="insertRevision">
         INSERT INTO spk_build_pipeline_revisions (

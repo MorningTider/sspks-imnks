@@ -19,6 +19,8 @@ import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
 import com.morningtider.spk.build.entity.BuildTaskDo;
+import com.morningtider.spk.build.exception.BuildErrorCode;
+import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
 import com.morningtider.spk.build.service.BuildPipelineService;
@@ -45,6 +47,8 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
 
     private static final Set<String> UNSUPPORTED = Set.of("buildkit-shell",
         "compose");
+    private static final Set<String> AUTHENTICATED_REPLAY_FIELDS = Set.of("artifactPath",
+        "packageInfo");
 
     @Resource
     private BuildPipelineService drafts;
@@ -110,10 +114,23 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
             : applicationOnly
               ? "Only suggest template, workDirectory and artifactPath."
               : "";
+        if (task.getGitCredentialId() != null) {
+            if (!pipelines.replayGitAllowed(taskId)) throw new BuildException(BuildErrorCode.BUILD_REPLAY_GIT_CHANGED);
+            scope = packageOnly
+                ? "Only suggest packageInfo."
+                : applicationOnly
+                  ? "Only suggest artifactPath."
+                  : "Only suggest artifactPath and packageInfo.";
+            scope +=
+                " Return null for template, workDirectory and serviceScript.";
+        }
         Map<String, String> info = original.packageInfo().isBlank()
             ? Map.of()
             : BuildPackageInfo.inspect(original.packageInfo());
         UpstreamAnalysisDto observed = analysis.analyze(project, commit);
+        if (task.getGitCredentialId() != null) {
+            requireClean(json.valueToTree(observed).toString());
+        }
         String id = UUID.randomUUID().toString();
         if (repairs.reserve(id,
                 taskId,
@@ -209,7 +226,8 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
             item.failureStage(),
             item.digest(),
             item.requestedBy(),
-            item.approvedBy());
+            item.approvedBy(),
+            item.gitBinding());
     }
 
     @Override
@@ -235,11 +253,11 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
             original.approvedBy() == null ||
             !project.equals(original.projectId()) ||
             !original.id().equals(record.originalRevisionId()) ||
-            source.getGitCredentialId() != null ||
             !source.getImage().equals(original.image()) ||
             tasks.script(taskId) != null ||
             UNSUPPORTED.contains(original.template()) ||
             pipelines.isReplay(taskId)) throw invalid();
+        if ("STALE".equals(record.gitBinding())) throw new BuildException(BuildErrorCode.BUILD_REPLAY_GIT_CHANGED);
         JsonNode changes;
         try {
             changes = json.readTree(record.changes());
@@ -248,6 +266,15 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
         }
         if (!changes.isObject() || changes.isEmpty()) throw invalid();
         requireClean(record.changes());
+        // 保持原构建入口与命令不变。历史建议也必须符合本次的字段限制。
+        if (source.getGitCredentialId() != null &&
+            changes
+                .properties()
+                .stream()
+                .anyMatch(field ->
+                        !AUTHENTICATED_REPLAY_FIELDS.contains(field.getKey()))) {
+            throw new AiException(AiErrorCode.AI_REPLAY_GIT_SCOPE);
+        }
         boolean packageOnly =
             pipelines.findTaskArchive(taskId,
                 BuildClaimDto.APPLICATION_INPUT) != null;

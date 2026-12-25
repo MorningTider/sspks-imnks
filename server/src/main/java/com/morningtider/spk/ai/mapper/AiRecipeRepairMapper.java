@@ -46,7 +46,7 @@ public interface AiRecipeRepairMapper {
     int count(@Param("taskId") String taskId);
 
     /**
-     * 复用失败任务的固定提交与输入，不携带生产调度或凭证。
+     * 复用失败任务的固定提交与输入，仅复制仍获授权的 Git 凭证标识。
      *
      * @param original 原任务标识
      * @param taskId 试构建标识

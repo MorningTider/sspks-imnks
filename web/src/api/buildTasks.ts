@@ -334,6 +334,7 @@ export interface RecipeRepairRecord {
     digest: string | null;
     requestedBy: string | null;
     approvedBy: string | null;
+    gitBinding: "NONE" | "ACTIVE" | "STALE";
     changes: Record<string, { before: string | null; after: string }>;
 }
 

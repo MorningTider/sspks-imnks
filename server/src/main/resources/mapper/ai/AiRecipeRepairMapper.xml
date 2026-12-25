@@ -17,11 +17,12 @@
     </select>
     <insert id="enqueue">
         INSERT INTO spk_build_tasks(id,project_id,repository,source,ref_name,commit_sha,image,
-            state,queued_at,pipeline_revision_id,package_version,https_git_required)
+            state,queued_at,pipeline_revision_id,package_version,https_git_required,git_credential_id)
         SELECT #{taskId},project_id,repository,source,ref_name,commit_sha,image,
-            'QUEUED',#{queuedAt},#{revision},package_version,https_git_required
-        FROM spk_build_tasks
-        WHERE id = #{original} AND state = 'FAILED' AND git_credential_id IS NULL
+            'QUEUED',#{queuedAt},#{revision},package_version,https_git_required,git_credential_id
+        FROM spk_build_tasks t
+        WHERE id = #{original} AND state = 'FAILED'
+          AND (git_credential_id IS NULL OR <include refid="com.morningtider.spk.build.mapper.BuildPipelineMapper.activeReplayGit"/>)
     </insert>
     <insert id="copyInputs">
         INSERT INTO spk_build_task_archives(task_id,input_name,sha256)
@@ -40,7 +41,10 @@
             CASE WHEN b.id IS NULL AND x.task_id IS NOT NULL THEN 'DELETED'
                 WHEN b.state='RUNNING' AND b.lease_until &lt;= CAST(strftime('%s','now') AS INTEGER)*1000 THEN 'TIMED_OUT'
                 ELSE b.state END AS replayState, f.failure_stage AS failureStage,
-            x.result_sha256 AS digest, x.requested_by AS requestedBy, p.approved_by AS approvedBy
+            x.result_sha256 AS digest, x.requested_by AS requestedBy, p.approved_by AS approvedBy,
+            CASE WHEN t.git_credential_id IS NULL THEN 'NONE'
+                WHEN <include refid="com.morningtider.spk.build.mapper.BuildPipelineMapper.activeReplayGit"/>
+                THEN 'ACTIVE' ELSE 'STALE' END AS gitBinding
         FROM spk_ai_recipe_repairs r JOIN spk_build_tasks t ON t.id = r.task_id
         LEFT JOIN spk_build_replays x ON x.repair_id=r.id
         LEFT JOIN spk_build_tasks b ON b.id=x.task_id

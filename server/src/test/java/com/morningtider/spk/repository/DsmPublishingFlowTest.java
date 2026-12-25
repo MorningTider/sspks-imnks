@@ -147,6 +147,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream;
+import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
@@ -269,6 +270,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private BuildTaskMapper buildTasks;
+
+    @Resource
+    private SqlSession sqlSession;
 
     @Resource
     private BuildLogStream logStream;
@@ -4350,6 +4354,246 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data[1].failureStage").value("build-spk"))
             .andExpect(jsonPath("$.data[1].digest").doesNotExist());
+    }
+
+    @Test
+    @Transactional
+    void authenticatedReplayRechecksTheOriginalGrantAndNeverReturnsItInHistory() throws Exception {
+        MockHttpSession admin = login();
+        Cookie token = csrfCookie();
+        String credential = setupGitReplay(false);
+        String endpoint =
+            "/api/admin/upstream/projects/private-repair/recipe-repairs/failed-private";
+        String replay = endpoint + "/change/replay";
+        mvc.perform(authenticatedPost(endpoint + "/command/replay", admin, token))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0050030"));
+        jdbcTemplate.update("UPDATE upstream_git_credentials SET enabled=0 WHERE id=?",
+            credential);
+        sqlSession.clearCache();
+        mvc.perform(authenticatedPost(replay, admin, token))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040085"));
+        jdbcTemplate.update("UPDATE upstream_git_credentials SET enabled=1 WHERE id=?",
+            credential);
+        jdbcTemplate.update("UPDATE upstream_projects SET repository='https://github.com/fixture/changed' WHERE id='private-repair'");
+        sqlSession.clearCache();
+        mvc.perform(get(endpoint).session(admin)).andExpect(jsonPath("$.data[0].gitBinding").value("STALE"));
+        mvc.perform(authenticatedPost(replay, admin, token)).andExpect(status().isConflict());
+        jdbcTemplate.update("UPDATE upstream_projects SET repository='https://github.com/fixture/private' WHERE id='private-repair'");
+        sqlSession.clearCache();
+        String history = mvc
+            .perform(authenticatedPost(replay, admin, token))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].gitBinding").value("ACTIVE"))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+        assertFalse(history.contains(credential));
+        assertFalse(history.contains("fixture-git-secret"));
+        assertNull(buildTaskService.claim(true,
+                true,
+                16,
+                true,
+                false,
+                true,
+                true,
+                WorkerLease.LOCAL_ACCOUNT));
+        BuildClaimDto claim = buildTaskService.claim(true,
+            true,
+            16,
+            true,
+            true,
+            true,
+            true,
+            WorkerLease.LOCAL_ACCOUNT);
+        assertNotNull(claim);
+        String id = claim.task().id();
+        assertEquals("b".repeat(40), claim.task().commitSha());
+        assertEquals("output", claim.pipeline().artifactPath());
+        assertFalse(objectMapper.writeValueAsString(claim).contains(credential));
+        assertFalse(objectMapper
+                .writeValueAsString(claim)
+                .contains("fixture-git-secret"));
+        assertThrows(BuildException.class, () ->
+            buildTaskService.gitAccess(id, "invalid-lease"));
+        assertEquals("fixture-git-secret",
+            buildTaskService.gitAccess(id, claim.leaseId()).secret());
+        jdbcTemplate.update("DELETE FROM upstream_project_credentials WHERE project_id='private-repair'");
+        sqlSession.clearCache();
+        assertThrows(BuildException.class, () ->
+            buildTaskService.gitAccess(id, claim.leaseId()));
+        // 已取过源码的任务仍可结束，但项目解绑后不能凭此次结果批准修订。
+        MockMultipartFile file = new MockMultipartFile("file",
+            "repair.spk",
+            "application/octet-stream",
+            spkWithInfo(claim.pipeline().packageInfo()));
+        assertThrows(BuildException.class, () ->
+            buildTaskService.finish(id,
+                claim.leaseId(),
+                null,
+                null,
+                List.of("claimed:0",
+                    "build-spk:1",
+                    "assemble-spk:2",
+                    "validate-spk:3",
+                    "upload-spk:4"),
+                null,
+                null,
+                null,
+                null,
+                file));
+        BuildTaskDto done = buildTaskService.finish(id,
+            claim.leaseId(),
+            null,
+            null,
+            List.of("claimed:0",
+                "fetch-source:1",
+                "build-spk:2",
+                "assemble-spk:3",
+                "validate-spk:4",
+                "upload-spk:5"),
+            null,
+            null,
+            null,
+            null,
+            file);
+        assertEquals("SUCCEEDED", done.state());
+        assertNull(done.artifactId());
+        String approve =
+            "/api/admin/builds/projects/private-repair/pipelines/" +
+            claim.pipeline().id() +
+            "/approve";
+        mvc.perform(authenticatedPost(approve, admin, token)).andExpect(status().isConflict());
+        jdbcTemplate.update("INSERT INTO upstream_project_credentials VALUES('private-repair',?)",
+            credential);
+        sqlSession.clearCache();
+        mvc.perform(authenticatedPost(approve, admin, token)).andExpect(status().isOk());
+    }
+
+    @Test
+    @Transactional
+    void authenticatedReplayRejectsChangedCredentialsAndPreparedPublicSources() throws Exception {
+        MockHttpSession admin = login();
+        Cookie token = csrfCookie();
+        String credential = setupGitReplay(false);
+        String replay =
+            "/api/admin/upstream/projects/private-repair/recipe-repairs/failed-private/change/replay";
+        jdbcTemplate.update("INSERT INTO spk_build_task_archives VALUES('failed-private','sourceArchive',?)",
+            "c".repeat(64));
+        mvc.perform(authenticatedPost(replay, admin, token))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040085"));
+        jdbcTemplate.update("DELETE FROM spk_build_task_archives WHERE task_id='failed-private'");
+        String replacement = gitCredentialService
+            .save(null,
+                new GitCredentialDto(null,
+                    "other-replay",
+                    "https://github.com",
+                    "fixture",
+                    true),
+                "other-fixture-secret")
+            .id();
+        jdbcTemplate.update("UPDATE upstream_project_credentials SET credential_id=? WHERE project_id='private-repair'",
+            replacement);
+        sqlSession.clearCache();
+        mvc.perform(authenticatedPost(replay, admin, token))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040085"));
+        jdbcTemplate.update("UPDATE upstream_project_credentials SET credential_id=? WHERE project_id='private-repair'",
+            credential);
+        jdbcTemplate.update("UPDATE upstream_git_credentials SET origin='https://api.github.com' WHERE id=?",
+            credential);
+        sqlSession.clearCache();
+        mvc.perform(authenticatedPost(replay, admin, token))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0040085"));
+        assertEquals(0,
+            jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_build_replays WHERE repair_id='change'",
+                Integer.class));
+    }
+
+    @Test
+    @Transactional
+    void authenticatedPackageReplayDoesNotIssueCredentialsForArchiveOnlyInputs() throws Exception {
+        MockHttpSession admin = login();
+        Cookie token = csrfCookie();
+        setupGitReplay(true);
+        String path =
+            "/api/admin/upstream/projects/private-repair/recipe-repairs/failed-private/change/replay";
+        mvc.perform(authenticatedPost(path, admin, token)).andExpect(status().isOk());
+        BuildClaimDto claim = buildTaskService.claim(true,
+            true,
+            16,
+            true,
+            true,
+            true,
+            true,
+            WorkerLease.LOCAL_ACCOUNT);
+        assertNotNull(claim);
+        assertEquals("c".repeat(64), claim.applicationArchive());
+        assertTrue(claim.pipeline().packageInfo().contains("Updated description"));
+        assertNull(buildTaskService.gitAccess(claim.task().id(), claim.leaseId()));
+    }
+
+    private String setupGitReplay(boolean packageOnly) {
+        String credential = gitCredentialService
+            .save(null,
+                new GitCredentialDto(null,
+                    "git-repair",
+                    "https://github.com",
+                    "fixture",
+                    true),
+                "fixture-git-secret")
+            .id();
+        jdbcTemplate.update("""
+            INSERT INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch)
+            VALUES('private-repair','private','https://github.com/fixture/private','BRANCH','main','main')
+            """);
+        jdbcTemplate.update("INSERT INTO upstream_project_credentials VALUES('private-repair',?)",
+            credential);
+        String info = """
+        package="repair-fixture"
+        version="1.0-1"
+        arch="geminilake"
+        os_min_ver="7.0-40000"
+        description="Original description"
+        maintainer="Test"
+        """;
+        String image = "sha256:" + (packageOnly ? "0" : "d").repeat(64);
+        jdbcTemplate.update("""
+            INSERT INTO spk_build_pipeline_revisions
+                (id,project_id,template,image,work_directory,artifact_path,package_info,service_script,approved_by)
+            VALUES('approved-private','private-repair',?,?,'.',?,?,'#!/bin/sh','admin')
+            """,
+            packageOnly ? "package" : "python",
+            image,
+            packageOnly ? "." : "app",
+            info);
+        jdbcTemplate.update("""
+            INSERT INTO spk_build_tasks(id,project_id,repository,source,ref_name,commit_sha,image,state,queued_at,
+                pipeline_revision_id,https_git_required,git_credential_id)
+            VALUES('failed-private','private-repair','https://github.com/fixture/private','BRANCH','main',
+                ?,?,'FAILED',?,'approved-private',1,?)
+            """,
+            "b".repeat(40),
+            image,
+            Instant.now().toString(),
+            credential);
+        if (packageOnly) jdbcTemplate.update("INSERT INTO spk_build_task_archives VALUES('failed-private','@application-input',?)",
+            "c".repeat(64));
+        ObjectNode change = objectMapper.createObjectNode();
+        change
+            .putObject(packageOnly ? "packageInfo" : "artifactPath")
+            .put("after",
+                packageOnly ? info.replace("Original", "Updated") : "output");
+        jdbcTemplate.update("""
+            INSERT INTO spk_ai_recipe_repairs VALUES
+              ('change','failed-private','approved-private',1,'SUGGESTED',?),
+              ('command','failed-private','approved-private',0,'SUGGESTED','{"workDirectory":{"after":"other"}}')
+            """,
+            change.toString());
+        return credential;
     }
 
     @Test

@@ -200,9 +200,12 @@ public enum BuildErrorCode implements ServiceCode {
     BUILD_TARGET_INVALID("0040084",
         HttpStatus.BAD_REQUEST,
         "构建目标须属于同一 x86_64 或 ARM64 架构，应用构建与后续组包的目标须一致"),
+    BUILD_REPLAY_GIT_CHANGED("0040085",
+        HttpStatus.CONFLICT,
+        "试构建的原任务、仓库或 Git 凭据已失效，请核对原项目和凭据绑定"),
     BUILD_REPLAY_REQUIRED("0040077",
         HttpStatus.CONFLICT,
-        "此修复修订尚无成功的隔离试构建记录，无法审批"),
+        "此修复修订缺少有效的试构建证据，请检查试构建结果、原任务和 Git 凭据绑定"),
     BUILD_TIMEOUT_CONFIGURATION_INVALID("0040076",
         HttpStatus.INTERNAL_SERVER_ERROR,
         "构建时限 SPK_BUILD_TIMEOUT_SECONDS 须为 60 至 3600 秒");

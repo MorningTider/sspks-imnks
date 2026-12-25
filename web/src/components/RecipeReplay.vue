@@ -92,13 +92,30 @@ async function refresh(action?: () => Promise<unknown>) {
         }
     }
 }
+function blockedByGitScope(record: RecipeRepairRecord) {
+    return (
+        record.gitBinding === "ACTIVE" &&
+        Object.keys(record.changes).some(
+            (field) => field !== "packageInfo" && field !== "artifactPath",
+        )
+    );
+}
+function canSubmit(record: RecipeRepairRecord) {
+    return (
+        record.status === "SUGGESTED" &&
+        !record.replayId &&
+        record.gitBinding !== "STALE" &&
+        !blockedByGitScope(record)
+    );
+}
 function submit(record: RecipeRepairRecord) {
-    if (record.replayId || record.status !== "SUGGESTED") return;
+    if (!canSubmit(record)) return;
     return refresh(() => replayRecipe(props.project, props.taskId, record.id));
 }
 function passed(record: RecipeRepairRecord) {
     return (
         record.status === "SUGGESTED" &&
+        record.gitBinding !== "STALE" &&
         record.replayState === "SUCCEEDED" &&
         !!record.digest &&
         !!record.revisionId &&
@@ -160,6 +177,21 @@ onUnmounted(() => {
             <p>
                 原修订 <code>{{ record.originalRevisionId }}</code>
             </p>
+            <p
+                v-if="record.gitBinding === 'STALE' && !record.approvedBy"
+                role="alert"
+            >
+                原仓库或 Git 凭据绑定已失效。请核对项目设置和凭据状态后刷新。
+            </p>
+            <p v-else-if="blockedByGitScope(record)" role="alert">
+                建议超出了 Git
+                凭据允许的试构建范围。请重新生成建议，只修改产物路径或套件
+                INFO。
+            </p>
+            <p v-else-if="record.gitBinding === 'ACTIVE' && !record.replayId">
+                需要拉取源码时，Worker 将使用原项目绑定的 Git
+                凭据。试构建只允许修改产物路径或套件 INFO。
+            </p>
             <div v-for="(change, field) in record.changes" :key="field">
                 <h5>{{ fields[field] ?? field }}</h5>
                 <TraceCode
@@ -170,7 +202,7 @@ onUnmounted(() => {
                 <TraceCode :text="change.after" label="建议值" wrap />
             </div>
             <button
-                v-if="record.status === 'SUGGESTED' && !record.replayId"
+                v-if="canSubmit(record)"
                 type="button"
                 :disabled="busy"
                 @click="submit(record)"

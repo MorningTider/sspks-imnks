@@ -21,6 +21,14 @@ public interface BuildPipelineMapper {
     boolean isReplay(@Param("taskId") String taskId);
 
     /**
+     * 复核试构建和原任务的绑定，防止项目撤权后继续发出 Git 凭据。
+     *
+     * @param taskId 原失败任务或试构建任务标识
+     * @return 当前是否仍允许读取原任务仓库
+     */
+    boolean replayGitAllowed(@Param("taskId") String taskId);
+
+    /**
      * 记录通过服务端校验的试构建输出摘要。
      *
      * @param taskId 试构建标识
