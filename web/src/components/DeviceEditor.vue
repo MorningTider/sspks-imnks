@@ -215,6 +215,10 @@ async function submit() {
             >
                 离开原设备组后，按原组分配的渠道订阅会失效。
             </p>
+            <p class="span" role="status" v-if="device">
+                重新保存此设备将撤销成员的清单与命令行权限。如需继续使用，请在「系统管理
+                → 成员授权」重新授权。
+            </p>
             <button :disabled="saving">
                 {{ saving ? "保存中…" : "保存设备" }}
             </button>

@@ -2411,3 +2411,67 @@ INSERT OR REPLACE INTO spk_schema_comments (table_name,column_name,description) 
     ('spk_workflow_git_links','target_id','具体草稿或修订的标识'),
     ('spk_workflow_git_links','actor','首次登记来源的管理员'),
     ('spk_workflow_git_links','linked_at','首次关联时间，毫秒');
+
+-- 首次授予项目角色后持续执行成员权限，撤销最后一个成员不会恢复历史指派入口。
+CREATE TABLE IF NOT EXISTS spk_managed_projects (
+    project_id TEXT PRIMARY KEY REFERENCES upstream_projects(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS spk_project_members (
+    project_id TEXT NOT NULL REFERENCES spk_managed_projects(project_id) ON DELETE CASCADE,
+    username TEXT NOT NULL REFERENCES spk_admin_accounts(username) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK(role IN ('DEVELOPER','REVIEWER','VIEWER')),
+    PRIMARY KEY(project_id,username)
+);
+CREATE INDEX IF NOT EXISTS idx_spk_members_account ON spk_project_members(username,project_id);
+CREATE TABLE IF NOT EXISTS spk_device_members (
+    device_id TEXT NOT NULL REFERENCES spk_devices(id) ON DELETE CASCADE,
+    username TEXT NOT NULL REFERENCES spk_admin_accounts(username) ON DELETE CASCADE,
+    can_view INTEGER NOT NULL CHECK(can_view IN (0,1)),
+    can_terminal INTEGER NOT NULL CHECK(can_terminal IN (0,1)),
+    fingerprint TEXT,
+    CHECK(can_view = 1 OR can_terminal = 1),
+    CHECK(can_terminal = 0 OR fingerprint IS NOT NULL),
+    PRIMARY KEY(device_id,username)
+);
+CREATE TABLE IF NOT EXISTS spk_member_drafts (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    revision TEXT,
+    digest TEXT NOT NULL,
+    format TEXT NOT NULL CHECK(format IN ('JSON','YAML')),
+    content TEXT NOT NULL,
+    creator TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('PENDING','APPROVED','REJECTED')),
+    reviewer TEXT,
+    reviewed_at INTEGER,
+    note TEXT,
+    CHECK(creator <> reviewer)
+);
+CREATE INDEX IF NOT EXISTS idx_spk_member_drafts_project ON spk_member_drafts(project_id,created_at DESC);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_managed_projects','','已启用成员授权的项目'),
+    ('spk_managed_projects','project_id','纳管项目标识'),
+    ('spk_project_members','','项目成员及唯一角色'),
+    ('spk_project_members','project_id','授权项目标识'),
+    ('spk_project_members','username','成员登录名'),
+    ('spk_project_members','role','项目角色'),
+    ('spk_device_members','','按设备独立授权的清单与交互终端'),
+    ('spk_device_members','device_id','授权设备标识'),
+    ('spk_device_members','username','成员登录名'),
+    ('spk_device_members','can_view','允许查看脱敏设备清单'),
+    ('spk_device_members','can_terminal','允许连接受信任的测试设备终端'),
+    ('spk_device_members','fingerprint','授权时核对的测试设备主机指纹'),
+    ('spk_member_drafts','','成员提交审批的独立工作流声明'),
+    ('spk_member_drafts','id','草稿标识'),
+    ('spk_member_drafts','project_id','所属项目'),
+    ('spk_member_drafts','revision','提交时项目活动修订'),
+    ('spk_member_drafts','digest','规范声明摘要'),
+    ('spk_member_drafts','format','规范声明格式'),
+    ('spk_member_drafts','content','待重新绑定的工作流声明'),
+    ('spk_member_drafts','creator','提交人'),
+    ('spk_member_drafts','created_at','提交时间戳'),
+    ('spk_member_drafts','status','审核状态'),
+    ('spk_member_drafts','reviewer','审核人'),
+    ('spk_member_drafts','reviewed_at','审核时间戳'),
+    ('spk_member_drafts','note','审核意见');

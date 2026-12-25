@@ -8,6 +8,20 @@ interface CsrfToken {
     token: string;
 }
 
+class RequestFailure extends Error {
+    readonly status: number;
+    constructor(message: string, status: number) {
+        super(message);
+        this.status = status;
+    }
+}
+export function authorizationDenied(error: unknown) {
+    return (
+        error instanceof RequestFailure &&
+        (error.status === 401 || error.status === 403)
+    );
+}
+
 export async function request<T>(
     path: string,
     options: RequestInit = {},
@@ -22,8 +36,9 @@ export async function request<T>(
     const response = await fetch(path, { ...options, headers });
     if (!response.ok) {
         const body = await response.json().catch(() => null);
-        throw new Error(
+        throw new RequestFailure(
             body?.msg || body?.message || "请求失败：" + response.status,
+            response.status,
         );
     }
     if (

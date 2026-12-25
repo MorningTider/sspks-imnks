@@ -211,8 +211,15 @@ public class SecurityConfiguration {
                         "/favicon.ico")
                     .permitAll()
                     .requestMatchers("/api/account/me",
+                        "/api/account/project-space/**",
+                        "/api/account/device-space",
                         "/api/account/workflow-approvals/**")
                     .authenticated()
+                    .requestMatchers(HttpMethod.POST,
+                        "/api/account/device-space/{deviceId}/terminal/open",
+                        "/api/account/device-space/{deviceId}/terminal/exchange",
+                        "/api/account/device-space/{deviceId}/terminal/close")
+                    .hasRole("USER")
                     .anyRequest()
                     .hasRole("ADMIN"))
             .exceptionHandling(errors ->

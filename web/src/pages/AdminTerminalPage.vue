@@ -3,7 +3,10 @@ import { computed, nextTick, onMounted, onBeforeUnmount, ref } from "vue";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { listDevices, type Device } from "../api/devices";
+import { listDevices } from "../api/devices";
+import { myDevices } from "../api/memberSpace";
+import { terminalTargets, watchAccess } from "../utils/memberSpace";
+import { authorizationDenied } from "../api/request";
 import {
     openTerminal,
     exchangeTerminal,
@@ -11,20 +14,25 @@ import {
     terminalHistory,
     revokeTerminal,
     type TerminalAudit,
+    type TerminalTarget,
 } from "../api/deviceTerminal";
 import { confirmAdmin } from "../utils/adminConfirmation";
 
-const props = defineProps<{ initialDeviceId: string }>();
-const devices = ref<Device[]>([]);
+const props = defineProps<{ initialDeviceId: string; member?: boolean }>();
+const scope = props.member ? "member" : "admin";
+const devices = ref<
+    (TerminalTarget & { enabled?: boolean; credentialConfigured?: boolean })[]
+>([]);
 const selectedId = ref("");
 const selected = computed(() =>
     devices.value.find((d) => d.id === selectedId.value),
 );
 const eligible = computed(
     () =>
-        selected.value?.enabled &&
-        selected.value.credentialConfigured &&
-        selected.value.fingerprint,
+        !!selected.value?.fingerprint &&
+        (props.member
+            ? selected.value.environment === "TEST"
+            : selected.value.enabled && selected.value.credentialConfigured),
 );
 const production = computed(() => selected.value?.environment === "PRODUCTION");
 const confirmed = ref("");
@@ -60,6 +68,7 @@ function message(e: unknown) {
     return e instanceof Error ? e.message : "SSH 连接出现错误";
 }
 async function refreshHistory() {
+    if (props.member) return;
     const id = selectedId.value;
     historyError.value = "";
     if (!id) return;
@@ -81,14 +90,19 @@ function selectDevice() {
 }
 async function reload() {
     connecting.value = true;
+    reset();
+    if (props.member) {
+        devices.value = [];
+        password.value = "";
+    }
     try {
-        devices.value = await listDevices();
+        devices.value = props.member
+            ? terminalTargets(await myDevices())
+            : await listDevices();
+        const requested = selectedId.value || props.initialDeviceId;
         selectedId.value =
-            devices.value.find(
-                (d) => d.id === (selectedId.value || props.initialDeviceId),
-            )?.id ??
-            devices.value[0]?.id ??
-            "";
+            devices.value.find((d) => d.id === requested)?.id ??
+            (props.member && requested ? "" : (devices.value[0]?.id ?? ""));
         selectDevice();
     } catch (e) {
         error.value = message(e);
@@ -113,13 +127,52 @@ async function disconnect() {
     reset();
     if (!id) return;
     try {
-        await closeTerminal(device, id);
+        await closeTerminal(device, id, scope);
         notice.value = "已断开";
     } catch (e) {
+        if (props.member && authorizationDenied(e)) devices.value = [];
         error.value = message(e);
     }
     if (!disposed) void refreshHistory();
 }
+async function checkAccess() {
+    if (!props.member || connected.value || connecting.value || disposed)
+        return;
+    const current = selected.value;
+    try {
+        const choices = terminalTargets(await myDevices());
+        if (
+            connected.value ||
+            connecting.value ||
+            disposed ||
+            current !== selected.value
+        )
+            return;
+        const target = choices.find((d) => d.id === selectedId.value);
+        if (
+            current &&
+            (!target ||
+                target.host !== current.host ||
+                target.port !== current.port ||
+                target.username !== current.username ||
+                target.fingerprint !== current.fingerprint)
+        ) {
+            reset();
+            password.value = "";
+            selectedId.value = "";
+            error.value = "设备授权或连接信息已变化，请重新选择测试机。";
+        }
+        devices.value = choices;
+    } catch (e) {
+        if (authorizationDenied(e) && !connected.value && !connecting.value) {
+            reset();
+            devices.value = [];
+            password.value = "";
+            error.value = message(e);
+        }
+    }
+}
+if (props.member) watchAccess(checkAccess);
 function enqueue(input: string) {
     if (!sessionId.value) return;
     if (pending.length + input.length > 65536) {
@@ -152,6 +205,7 @@ async function transfer() {
             Math.min(600, terminal.cols),
             Math.min(300, terminal.rows),
             input,
+            scope,
         );
         if (id !== sessionId.value) return;
         if (!chunk) throw new Error("终端会话已结束");
@@ -172,6 +226,8 @@ async function transfer() {
             );
     } catch (e) {
         if (id !== sessionId.value) return;
+        // 服务端撤权时可能已销毁会话。重新读取授权后才能再次选择目标。
+        if (props.member) devices.value = [];
         error.value = message(e);
         void disconnect();
     } finally {
@@ -189,13 +245,13 @@ async function connect() {
     notice.value = "";
     reset();
     try {
-        const opening = openTerminal(device, password.value, approved);
+        const opening = openTerminal(device, password.value, approved, scope);
         password.value = "";
         confirmed.value = "";
         const connection = await opening;
         if (!connection) throw new Error("未能取得终端连接");
         if (disposed) {
-            await closeTerminal(device.id, connection.id);
+            await closeTerminal(device.id, connection.id, scope);
             return;
         }
         host.value = connection.host;
@@ -222,6 +278,7 @@ async function connect() {
         void transfer();
     } catch (e) {
         error.value = message(e);
+        if (props.member && authorizationDenied(e)) devices.value = [];
         if (sessionId.value) await disconnect();
     } finally {
         connecting.value = false;
@@ -229,6 +286,7 @@ async function connect() {
     }
 }
 async function revoke(record: TerminalAudit) {
+    if (props.member) return;
     const id = selectedId.value;
     if (
         !(await confirmAdmin({
@@ -280,6 +338,9 @@ onBeforeUnmount(() => {
                     :disabled="connected || connecting"
                     @change="selectDevice"
                 >
+                    <option v-if="member && !selectedId" value="">
+                        选择已授权设备
+                    </option>
                     <option v-for="d in devices" :key="d.id" :value="d.id">
                         {{ d.name }} ·
                         {{ d.environment === "PRODUCTION" ? "生产" : "测试" }}
@@ -297,7 +358,11 @@ onBeforeUnmount(() => {
         <p role="alert" v-if="error" class="error">{{ error }}</p>
         <p role="status" v-if="notice">{{ notice }}</p>
         <p v-if="!selected && !connecting && !error">
-            请先在「群晖服务器」添加设备并核对指纹。
+            {{
+                member
+                    ? "当前没有选中的授权设备。仅可连接管理员授权的测试机。"
+                    : "请先在「群晖服务器」添加设备并核对指纹。"
+            }}
         </p>
         <template v-if="selected">
             <div class="target" :class="{ production }">
@@ -320,7 +385,8 @@ onBeforeUnmount(() => {
                 <p class="fingerprint">SSH 指纹 {{ selected.fingerprint }}</p>
                 <div class="authorize">
                     <label
-                        >当前工作台管理员密码<input
+                        >{{ member ? "本人工作台密码" : "当前工作台管理员密码"
+                        }}<input
                             required
                             type="password"
                             autocomplete="current-password"
@@ -357,58 +423,65 @@ onBeforeUnmount(() => {
                 class="console"
                 aria-label="SSH 终端"
             ></div>
-            <div class="section-head">
-                <h3>最近会话</h3>
-                <button class="secondary" @click="refreshHistory">
-                    刷新记录
-                </button>
-            </div>
-            <p role="alert" v-if="historyError" class="error">
-                {{ historyError }}
-            </p>
-            <p v-else-if="!history.length">尚无会话记录。</p>
-            <div v-else class="records">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>操作人</th>
-                            <th>目标</th>
-                            <th>开始时间</th>
-                            <th>结束时间</th>
-                            <th>结果</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="record in history" :key="record.id">
-                            <td>{{ record.actor }}</td>
-                            <td>
-                                {{
-                                    record.environment === "PRODUCTION"
-                                        ? "生产"
-                                        : "测试"
-                                }}
-                                · {{ record.target }}
-                            </td>
-                            <td>{{ date(record.startedAt) }}</td>
-                            <td>
-                                {{
-                                    record.endedAt ? date(record.endedAt) : "—"
-                                }}
-                            </td>
-                            <td>
-                                {{ statuses[record.outcome] || record.outcome }}
-                                <button
-                                    v-if="!record.endedAt"
-                                    class="secondary"
-                                    @click="revoke(record)"
-                                >
-                                    撤销授权
-                                </button>
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
+            <template v-if="!member">
+                <div class="section-head">
+                    <h3>最近会话</h3>
+                    <button class="secondary" @click="refreshHistory">
+                        刷新记录
+                    </button>
+                </div>
+                <p role="alert" v-if="historyError" class="error">
+                    {{ historyError }}
+                </p>
+                <p v-else-if="!history.length">尚无会话记录。</p>
+                <div v-else class="records">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>操作人</th>
+                                <th>目标</th>
+                                <th>开始时间</th>
+                                <th>结束时间</th>
+                                <th>结果</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="record in history" :key="record.id">
+                                <td>{{ record.actor }}</td>
+                                <td>
+                                    {{
+                                        record.environment === "PRODUCTION"
+                                            ? "生产"
+                                            : "测试"
+                                    }}
+                                    · {{ record.target }}
+                                </td>
+                                <td>{{ date(record.startedAt) }}</td>
+                                <td>
+                                    {{
+                                        record.endedAt
+                                            ? date(record.endedAt)
+                                            : "—"
+                                    }}
+                                </td>
+                                <td>
+                                    {{
+                                        statuses[record.outcome] ||
+                                        record.outcome
+                                    }}
+                                    <button
+                                        v-if="!record.endedAt"
+                                        class="secondary"
+                                        @click="revoke(record)"
+                                    >
+                                        撤销授权
+                                    </button>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </template>
         </template>
     </section>
 </template>

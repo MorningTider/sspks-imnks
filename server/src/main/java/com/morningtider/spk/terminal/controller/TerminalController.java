@@ -13,13 +13,16 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 仅面向管理员。所有交互操作沿用工作台会话与 CSRF 校验，令牌不进入 URL。 */
+/** 成员仅开放明示授权的交互接口。所有交互操作沿用工作台会话与 CSRF 校验，令牌不进入 URL。 */
 @RestController
-@RequestMapping("/api/admin/devices/{deviceId}/terminal")
 public class TerminalController {
+
+    private static final String ADMIN =
+        "/api/admin/devices/{deviceId}/terminal";
+    private static final String MEMBER =
+        "/api/account/device-space/{deviceId}/terminal";
 
     @Resource
     private TerminalService terminals;
@@ -33,7 +36,7 @@ public class TerminalController {
      * @param actor 当前登录人
      * @return 已建立的连接
      */
-    @PostMapping("/open")
+    @PostMapping({ ADMIN + "/open", MEMBER + "/open" })
     public Result<TerminalVo> open(@PathVariable String deviceId,
         @RequestBody TerminalVo.Open request,
         HttpSession session,
@@ -60,7 +63,7 @@ public class TerminalController {
      * @param actor 当前登录人
      * @return 本轮字节与结束状态
      */
-    @PostMapping("/exchange")
+    @PostMapping({ ADMIN + "/exchange", MEMBER + "/exchange" })
     public Result<TerminalVo> exchange(@PathVariable String deviceId,
         @RequestBody TerminalVo.Input request,
         HttpSession session,
@@ -83,7 +86,7 @@ public class TerminalController {
      * @param actor 当前登录人
      * @return 断开结果
      */
-    @PostMapping("/close")
+    @PostMapping({ ADMIN + "/close", MEMBER + "/close" })
     public Result<Void> close(@PathVariable String deviceId,
         @RequestBody TerminalVo.Close request,
         HttpSession session,
@@ -100,7 +103,7 @@ public class TerminalController {
      * @param actor 当前管理员
      * @return 终止结果
      */
-    @PostMapping("/revoke/{auditId}")
+    @PostMapping(ADMIN + "/revoke/{auditId}")
     public Result<Void> revoke(@PathVariable String deviceId,
         @PathVariable String auditId,
         Principal actor) {
@@ -114,7 +117,7 @@ public class TerminalController {
      * @param deviceId 设备标识
      * @return 授权及断开摘要
      */
-    @GetMapping("/history")
+    @GetMapping(ADMIN + "/history")
     public Result<List<TerminalVo.Audit>> history(@PathVariable String deviceId) {
         return ResultUtils.success(terminals
                 .history(deviceId)

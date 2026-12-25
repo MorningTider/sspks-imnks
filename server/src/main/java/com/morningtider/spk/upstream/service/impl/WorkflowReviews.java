@@ -8,6 +8,7 @@ import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkRuntimeCheckService;
 import com.morningtider.spk.artifact.service.SpkSourceService;
+import com.morningtider.spk.projectaccess.mapper.MemberAccessMapper;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowApproval;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
@@ -47,6 +48,9 @@ class WorkflowReviews {
 
     @Resource
     private WorkflowMatrix matrix;
+
+    @Resource
+    private MemberAccessMapper members;
 
     @Resource
     private WorkflowAcceptance acceptance;
@@ -169,6 +173,9 @@ class WorkflowReviews {
         UpstreamWorkflowRunDo run = runs.selectById(runId);
         if (run == null || !projectId.equals(run.getProjectId())) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RUN_NOT_FOUND);
+        }
+        if (!members.canReviewAssigned(actor, projectId, run.getRevision())) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_FORBIDDEN);
         }
         List<Binding> graph = UpstreamWorkflowGraph.resolve(flowSnapshots.readSteps(run.getStepsJson()));
         if (runs.cancellation(runId) != null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_STATE);
@@ -326,6 +333,9 @@ class WorkflowReviews {
         UpstreamWorkflowRunDo run = runs.selectById(runId);
         if (run == null || !projectId.equals(run.getProjectId())) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RUN_NOT_FOUND);
+        }
+        if (!members.canReviewAssigned(actor, projectId, run.getRevision())) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_FORBIDDEN);
         }
         requireAssignedApproval(run,
             UpstreamWorkflowGraph.resolve(flowSnapshots.readSteps(run.getStepsJson())),

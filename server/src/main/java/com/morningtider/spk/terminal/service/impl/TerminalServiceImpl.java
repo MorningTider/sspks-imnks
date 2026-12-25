@@ -4,11 +4,12 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.jcraft.jsch.ChannelShell;
 import com.jcraft.jsch.JSchException;
 import com.jcraft.jsch.Session;
-import com.morningtider.spk.auth.mapper.AdminAccountMapper;
 import com.morningtider.spk.device.component.DeviceSshClient;
 import com.morningtider.spk.device.dto.DeviceConnectionChanged;
 import com.morningtider.spk.device.entity.DeviceDo;
 import com.morningtider.spk.device.mapper.DeviceMapper;
+import com.morningtider.spk.projectaccess.dto.MemberTerminalRevoked;
+import com.morningtider.spk.projectaccess.mapper.MemberAccessMapper;
 import com.morningtider.spk.terminal.dto.TerminalDto;
 import com.morningtider.spk.terminal.dto.TerminalDto.Authorization;
 import com.morningtider.spk.terminal.entity.TerminalAuditDo;
@@ -62,13 +63,14 @@ public class TerminalServiceImpl implements TerminalService {
     private AuthenticationManager accountAuthenticationManager;
 
     @Resource
-    private AdminAccountMapper accounts;
+    private MemberAccessMapper members;
 
     @Override
     public TerminalDto open(HttpSession session,
         String actor,
         String deviceId,
         Authorization authorization) {
+        if (!administrator(actor) && !members.terminal(actor, deviceId)) throw new TerminalException(TerminalErrorCode.DENIED);
         DeviceDo target = devices.selectById(deviceId);
         if (target == null) throw new TerminalException(TerminalErrorCode.DENIED);
         TerminalAuditDo entry = new TerminalAuditDo();
@@ -136,16 +138,17 @@ public class TerminalServiceImpl implements TerminalService {
                 confirmed
                     .getAuthorities()
                     .stream()
-                    .anyMatch(role -> "ROLE_ADMIN".equals(role.getAuthority())));
+                    .anyMatch(role ->
+                            "ROLE_ADMIN".equals(role.getAuthority()) ||
+                            ("ROLE_USER".equals(role.getAuthority()) &&
+                                members.terminal(actor, target.getId()))));
         } catch (AuthenticationException failure) {
             return false;
         }
     }
 
     private boolean administrator(String actor) {
-        String role = accounts.findRole(actor);
-        return (accounts.selectById(actor) != null &&
-            (role == null || "ADMIN".equals(role)));
+        return "ADMIN".equals(members.account(actor));
     }
 
     @Override
@@ -248,6 +251,20 @@ public class TerminalServiceImpl implements TerminalService {
         if (connection != null) connection.end("REVOKED");
     }
 
+    /**
+     * 在撤权事务中立即断开该成员的连接，并记录结束原因。
+     *
+     * @param event 成员终端权限撤销事件
+     */
+    @EventListener
+    public void revoked(MemberTerminalRevoked event) {
+        Connection connection = active.get(event.deviceId());
+        if (connection != null &&
+            event.username().equals(connection.entry.getActor())) {
+            connection.end("REVOKED");
+        }
+    }
+
     /** 浏览器异常关闭、管理员撤权和空闲超时均由服务端处理。 */
     @Scheduled(fixedDelay = 5000)
     public void expire() {
@@ -342,7 +359,8 @@ public class TerminalServiceImpl implements TerminalService {
             DeviceDo current = devices.selectById(target.getId());
             if (current == null ||
                 !current.isEnabled() ||
-                !administrator(entry.getActor()) ||
+                (!administrator(entry.getActor()) &&
+                    !members.terminal(entry.getActor(), target.getId())) ||
                 !Objects.equals(current.getUsername(), target.getUsername()) ||
                 !Objects.equals(current.getEnvironment(),
                     target.getEnvironment()) ||

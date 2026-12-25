@@ -4,7 +4,7 @@ import com.morningtider.spk.terminal.dto.TerminalDto;
 import jakarta.servlet.http.HttpSession;
 import java.util.List;
 
-/** 管理员在工作台登录会话中按设备授权的交互式 SSH 终端。 */
+/** 按设备和账号单独授权的工作台交互式 SSH 终端。 */
 public interface TerminalService {
     /** 建立独占设备会话，生产目标需额外确认。 */
     TerminalDto open(HttpSession session,

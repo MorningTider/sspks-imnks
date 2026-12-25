@@ -11,7 +11,7 @@ import org.springframework.http.HttpStatus;
 public enum TerminalErrorCode implements ServiceCode {
     DENIED("0110001",
         HttpStatus.FORBIDDEN,
-        "请用当前管理员密码授权，确认设备身份与环境后重试"),
+        "请检查终端权限、当前账号密码和设备身份后重试"),
     CLOSED("0110002", HttpStatus.CONFLICT, "连接已结束或授权失效，请重新连接"),
     INVALID("0110003",
         HttpStatus.BAD_REQUEST,

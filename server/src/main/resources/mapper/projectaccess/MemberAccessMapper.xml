@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.projectaccess.mapper.MemberAccessMapper">
+    <select id="accounts" resultType="string">
+        SELECT a.username FROM spk_admin_accounts a JOIN spk_account_roles r USING(username)
+        WHERE r.account_role='USER' ORDER BY a.username
+    </select>
+    <select id="account" resultType="string">
+        SELECT COALESCE(r.account_role,'ADMIN') FROM spk_admin_accounts a
+        LEFT JOIN spk_account_roles r USING(username) WHERE a.username=#{actor}
+    </select>
+    <select id="projects" resultType="com.morningtider.spk.projectaccess.dto.ProjectAccessDto$Project">
+        SELECT p.id AS project_id,p.name,p.source,w.revision,
+            CASE WHEN #{actor} IS NULL THEN 'ADMIN' ELSE m.role END AS role,
+            x.project_id IS NOT NULL AS managed
+        FROM upstream_projects p
+        LEFT JOIN upstream_workflows w ON w.project_id=p.id
+        LEFT JOIN spk_managed_projects x ON x.project_id=p.id
+        LEFT JOIN spk_project_members m ON m.project_id=p.id AND m.username=#{actor}
+        WHERE (#{actor} IS NULL OR m.role IS NOT NULL)
+        <if test="id != null"> AND p.id=#{id}</if>
+        ORDER BY p.name,p.id
+    </select>
+    <select id="members" resultType="com.morningtider.spk.projectaccess.dto.ProjectAccessDto$Member">
+        SELECT project_id,username,role FROM spk_project_members ORDER BY project_id,username
+    </select>
+    <insert id="manage">
+        INSERT OR IGNORE INTO spk_managed_projects(project_id) VALUES (#{id})
+    </insert>
+    <insert id="assign">
+        INSERT INTO spk_project_members(project_id,username,role) VALUES (#{projectId},#{username},#{role})
+        ON CONFLICT(project_id,username) DO UPDATE SET role=excluded.role
+    </insert>
+    <delete id="withdraw">
+        DELETE FROM spk_project_members WHERE project_id=#{projectId} AND username=#{username}
+    </delete>
+    <sql id="terminalEligible">
+        g.can_terminal=1 AND d.environment='TEST' AND d.enabled=1 AND d.ciphertext IS NOT NULL
+        AND d.fingerprint=g.fingerprint AND d.username!=''
+    </sql>
+    <select id="grants" resultType="com.morningtider.spk.projectaccess.dto.ProjectAccessDto$Grant">
+        SELECT g.device_id,g.username,g.can_view AS view,(<include refid="terminalEligible"/>) AS terminal
+        FROM spk_device_members g JOIN spk_devices d ON d.id=g.device_id
+        <if test="actor != null"> WHERE g.username=#{actor}</if>
+        ORDER BY g.device_id,g.username
+    </select>
+    <select id="terminal" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM spk_device_members g
+            JOIN spk_devices d ON d.id=g.device_id JOIN spk_admin_accounts a ON a.username=g.username
+            JOIN spk_account_roles r ON r.username=g.username AND r.account_role='USER'
+            WHERE g.username=#{actor} AND g.device_id=#{id} AND d.error IS NULL AND <include refid="terminalEligible"/>)
+    </select>
+    <insert id="grant">
+        INSERT INTO spk_device_members(device_id,username,can_view,can_terminal,fingerprint)
+        VALUES (#{g.deviceId},#{g.username},#{g.view},#{g.terminal},#{fingerprint})
+        ON CONFLICT(device_id,username) DO UPDATE SET
+            can_view=excluded.can_view, can_terminal=excluded.can_terminal, fingerprint=excluded.fingerprint
+    </insert>
+    <delete id="revoke">
+        DELETE FROM spk_device_members WHERE device_id=#{id}
+        <if test="actor != null">AND username=#{actor}</if>
+    </delete>
+    <select id="runs" resultType="com.morningtider.spk.projectaccess.dto.ProjectAccessDto$Run">
+        SELECT id,revision,state,created_at FROM upstream_workflow_runs WHERE project_id=#{id}
+        ORDER BY created_at DESC,id DESC LIMIT 20
+    </select>
+    <select id="drafts" resultType="com.morningtider.spk.projectaccess.dto.ProjectAccessDto$Draft">
+        SELECT id,project_id,revision,digest,creator,status,created_at,reviewer,reviewed_at,note
+        FROM spk_member_drafts WHERE project_id=#{id}
+        <if test="draftId != null">AND id=#{draftId}</if>
+        ORDER BY created_at DESC,id DESC
+    </select>
+    <select id="body" resultType="com.morningtider.spk.projectaccess.entity.MemberDraftDo">
+        SELECT id,project_id,revision,digest,format,content,creator,created_at
+        FROM spk_member_drafts WHERE project_id=#{id} AND id=#{draftId}
+    </select>
+    <insert id="submit">
+        INSERT INTO spk_member_drafts(id,project_id,revision,digest,format,content,creator,created_at,status)
+        SELECT #{id},#{projectId},#{revision},#{digest},#{format},#{content},#{creator},#{createdAt},'PENDING'
+        WHERE (SELECT revision FROM upstream_workflows WHERE project_id=#{projectId}) IS #{revision}
+    </insert>
+    <update id="review">
+        UPDATE spk_member_drafts SET status=#{draft.status},reviewer=#{draft.reviewer},
+            reviewed_at=#{draft.reviewedAt},note=#{draft.note}
+        WHERE id=#{draft.id} AND project_id=#{draft.projectId} AND revision IS #{draft.revision}
+            AND digest=#{draft.digest} AND creator!=#{draft.reviewer} AND status='PENDING'
+            AND revision IS (SELECT revision FROM upstream_workflows WHERE project_id=#{draft.projectId})
+    </update>
+    <!-- 与审批列表共享。未纳管项目继续按已有指派规则，管理员仍需满足原指派规则。 -->
+    <sql id="approvalScope">
+        (NOT EXISTS(SELECT 1 FROM spk_managed_projects g WHERE g.project_id=r.project_id)
+          OR EXISTS(SELECT 1 FROM spk_admin_accounts a
+            LEFT JOIN spk_account_roles ar USING(username)
+            WHERE a.username=#{actor} AND (COALESCE(ar.account_role,'ADMIN')='ADMIN'
+              OR (ar.account_role='USER' AND EXISTS(
+                SELECT 1 FROM spk_project_members m JOIN upstream_workflows w USING(project_id)
+                WHERE m.project_id=r.project_id AND m.username=#{actor} AND m.role='REVIEWER' AND w.revision=r.revision)))))
+    </sql>
+    <select id="canReviewAssigned" resultType="boolean">
+        SELECT <include refid="approvalScope"/> FROM (SELECT #{id} AS project_id,#{revision} AS revision) r
+    </select>
+</mapper>

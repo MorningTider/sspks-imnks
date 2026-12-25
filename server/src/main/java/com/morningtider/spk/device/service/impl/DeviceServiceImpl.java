@@ -28,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 按设备保存凭证与身份，只在完整采集成功时替换快照。SSH 期间不占用数据库事务。
@@ -69,6 +70,7 @@ public class DeviceServiceImpl implements DeviceService {
     }
 
     @Override
+    @Transactional
     public DeviceDto save(String id, DeviceInputDto input) {
         DeviceDo row = id == null ? new DeviceDo() : find(id);
         if (id == null) row.setId(UUID.randomUUID().toString());

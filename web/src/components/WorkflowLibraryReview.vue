@@ -25,6 +25,7 @@ const props = defineProps<{
     projects: BuildProject[];
     template?: LibraryTemplate;
     git?: GitComparison;
+    reviewed?: { revision: string | null };
 }>();
 const emit = defineEmits<{
     openDraft: [draft: LibraryDraft];
@@ -89,6 +90,11 @@ function compare() {
         const result = await previewLibraryPlan(plan());
         if (!result || result.digest !== props.file.digest)
             throw new Error("预览摘要与所选文件不一致，请重新读取。");
+        if (
+            props.reviewed &&
+            (result.revision ?? null) !== (props.reviewed.revision ?? null)
+        )
+            throw new Error("项目当前修订与已审核草稿不一致，请重新提交审核。");
         preview.value = result;
     });
 }

@@ -22,6 +22,15 @@ import AdminSchedulesPage from "./AdminSchedulesPage.vue";
 const AdminTerminalPage = defineAsyncComponent(
     () => import("./AdminTerminalPage.vue"),
 );
+const AdminMemberAccessPage = defineAsyncComponent(
+    () => import("./AdminMemberAccessPage.vue"),
+);
+const ProjectSpacePage = defineAsyncComponent(
+    () => import("./ProjectSpacePage.vue"),
+);
+const DeviceSpacePage = defineAsyncComponent(
+    () => import("./DeviceSpacePage.vue"),
+);
 const terminalDevice = ref("");
 function openTerminal(deviceId) {
     showSection("terminal");
@@ -125,6 +134,7 @@ const menuGroups = [
             { id: "upstream", label: "上游资源" },
             { id: "workflow", label: "流水线编排" },
             { id: "workflow-library", label: "模板市场与迁移" },
+            { id: "project-space", label: "项目空间" },
             { id: "run-monitor", label: "运行监控" },
             { id: "workflow-logs", label: "日志检索" },
             { id: "approval-inbox", label: "待我审批" },
@@ -153,6 +163,7 @@ const menuGroups = [
         title: "系统管理",
         items: [
             { id: "account", label: "账号设置" },
+            { id: "member-access", label: "成员授权" },
             { id: "events", label: "平台事件" },
             { id: "audit", label: "账号审计" },
             { id: "notifications", label: "通知配置" },
@@ -161,6 +172,16 @@ const menuGroups = [
         ],
     },
 ];
+const memberMenu = [
+    { id: "project-space", label: "项目空间" },
+    { id: "approval-inbox", label: "待我审批" },
+    { id: "device-space", label: "我的设备" },
+];
+const memberTitle = computed(
+    () =>
+        memberMenu.find((item) => item.id === section.value)?.label ??
+        (section.value === "terminal" ? "测试机命令行" : "套件工作台"),
+);
 const activeGroup = computed(() =>
     menuGroups.find((group) =>
         group.items.some((item) => item.id === section.value),
@@ -208,6 +229,8 @@ function onRegistered(registeredUsername) {
 
 function resetSessionView(notice) {
     user.value = null;
+    initialDraftId.value = "";
+    terminalDevice.value = "";
     password.value = "";
     section.value = "packages";
     initialArtifactId.value = "";
@@ -311,6 +334,15 @@ async function run(fn) {
         busy.value = false;
     }
 }
+async function currentUser() {
+    user.value = await request("/api/account/me");
+    if (
+        user.value &&
+        !user.value.administrator &&
+        section.value !== "assigned-approval"
+    )
+        showSection("project-space");
+}
 function login() {
     loginNotice.value = "";
     run(async () => {
@@ -322,13 +354,13 @@ function login() {
             }),
         });
         password.value = "";
-        user.value = await request("/api/account/me");
+        await currentUser();
     });
 }
 onMounted(() =>
     run(async () => {
         try {
-            user.value = await request("/api/account/me");
+            await currentUser();
         } catch {
             user.value = null;
             registrationAvailable.value =
@@ -395,14 +427,14 @@ onMounted(() =>
             </nav>
             <nav v-else-if="user" class="admin-nav" aria-label="账号功能">
                 <button
+                    v-for="item in memberMenu"
+                    :key="item.id"
                     type="button"
                     class="nav-item"
-                    :aria-current="
-                        section === 'approval-inbox' ? 'page' : undefined
-                    "
-                    @click="showSection('approval-inbox')"
+                    :aria-current="section === item.id ? 'page' : undefined"
+                    @click="showSection(item.id)"
                 >
-                    待我审批
+                    {{ item.label }}
                 </button>
             </nav>
             <div class="sidebar-footer">
@@ -434,9 +466,7 @@ onMounted(() =>
                                   (section === "build-history"
                                       ? "构建任务记录"
                                       : "套件工作台")
-                                : section === "approval-inbox"
-                                  ? "待我审批"
-                                  : "套件工作台"
+                                : memberTitle
                         }}
                     </h1>
                 </div>
@@ -504,6 +534,21 @@ onMounted(() =>
                 v-else-if="section === 'approval-inbox'"
                 @open="openAssignedApproval"
             />
+            <ProjectSpacePage
+                v-else-if="section === 'project-space'"
+                :username="user.username"
+                :administrator="user.administrator"
+                @open-draft="openLibraryDraft"
+            />
+            <DeviceSpacePage
+                v-else-if="!user.administrator && section === 'device-space'"
+                @open-terminal="openTerminal"
+            />
+            <AdminTerminalPage
+                v-else-if="!user.administrator && section === 'terminal'"
+                member
+                :initial-device-id="terminalDevice"
+            />
             <section v-else-if="!user.administrator" class="card">
                 <h2>已登录</h2>
                 <p>{{ user.username }} · 普通用户</p>
@@ -514,6 +559,7 @@ onMounted(() =>
                 @changed="onPasswordChanged"
             />
             <AccountAuditPanel v-else-if="section === 'audit'" />
+            <AdminMemberAccessPage v-else-if="section === 'member-access'" />
             <PlatformEventsPanel v-else-if="section === 'events'" />
             <PlatformSettingsPanel
                 v-else-if="section === 'settings'"

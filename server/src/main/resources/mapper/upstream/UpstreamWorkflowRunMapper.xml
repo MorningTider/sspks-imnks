@@ -255,6 +255,7 @@
         AND NOT EXISTS (SELECT 1 FROM upstream_workflow_cancellations c WHERE c.run_id = r.id)
         AND json_extract(step.value, '$.kind') = 'APPROVAL'
         AND <include refid="approvalAssignee"/> COLLATE BINARY = #{actor}
+        AND <include refid="com.morningtider.spk.projectaccess.mapper.MemberAccessMapper.approvalScope"/>
         <if test="keyword != null and keyword != ''">
             AND instr(lower(p.name || ' ' || r.id || ' ' || coalesce(json_extract(step.value, '$.name'), slot.key) || ' ' ||
                 coalesce(json_extract(r.candidate_json, '$.candidate.ref'),
