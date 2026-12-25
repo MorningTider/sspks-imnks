@@ -15,7 +15,7 @@
 | 3　多架构构建与分批发布 | C05–C08、A04–A05 | 同一版本产出两种架构的包，按机型验证，先给测试组供源，异常时停止扩大范围 |
 | 4　复用、恢复和运营 | A06–A07、D06、D02、D01、D03–D05、D07–D09 | 从备份恢复平台，把流程迁移到另一实例，验证授权、签名、下载分流与故障处理 |
 
-**当前进度**　第一阶段 6/7 · 第二阶段 6/11 · 第三阶段 4/6 · 第四阶段 6/11 · 合计 22/35
+**当前进度**　第一阶段 6/7 · 第二阶段 8/11 · 第三阶段 4/6 · 第四阶段 6/11 · 合计 24/35
 
 ### 设备、预检与验收共用的数据
 
@@ -67,10 +67,10 @@
 ### 测试机上的自动验收
 
 - [x] **B06　可选的 NAS Agent。** 提供配对、心跳、能力上报、凭证轮换和解绑。SSH 与 Agent 共享设备标识。Agent 离线时显示可用能力，避免两个通道重复执行同一升级。
-- [ ] **B07　新增实机验收节点。** 流程选择测试机或测试组、候选 SPK、基准版本和超时。预检通过后才允许安装。同一设备上的冲突任务互斥。断线恢复先核对实际安装状态，取消和重试不重复执行已完成的升级。
+- [x] **B07　新增实机验收节点。** 流程选择测试机或测试组、候选 SPK、基准版本和超时。预检通过后才允许安装。同一设备上的冲突任务互斥。断线恢复先核对实际安装状态，取消和重试不重复执行已完成的升级。
 - [ ] **B08　验证首装与升级。** 在测试机上分别执行全新安装、旧版升级、停止和重启。校验包摘要、实际运行版本、进程、HTTP、依赖、权限、DSM 主菜单注册、配置和数据库样例数据。菜单实际可见性等无法自动确认的部分单列待复核，不推断为通过。
 - [ ] **B09　处理失败与备份。** 成功后按套件策略确认启动检查和升级副本清理，保留失败现场及脱敏日志，按恢复策略处理并通知负责人。演练启动失败、数据检查失败和中途断线。仅在有可用恢复方案时执行恢复，随后再验收。外部数据库单独验证备份恢复。
-- [ ] **B10　验收结果参与审批。** 记录设备、机型、DSM 构建号、原版本、目标版本、SHA-256、运行编号和各检查结果。审批只引用符合本次策略的证据。缺失、失败、过期或摘要不同须阻止自动放行或转人工。保留原有人工登记入口并区分证据来源。
+- [x] **B10　验收结果参与审批。** 记录设备、机型、DSM 构建号、原版本、目标版本、SHA-256、运行编号和各检查结果。审批只引用符合本次策略的证据。缺失、失败、过期或摘要不同须阻止自动放行或转人工。保留原有人工登记入口并区分证据来源。
 
 ```mermaid
 flowchart TD
@@ -125,7 +125,7 @@ P1 包括 D01–D05 和 D07，P2 包括 D06、D08 和 D09。设备与终端的�
 ## 进行中与阻塞
 
 - C02 已用样例验证五份旧项目策略和一个通用样例，尚未改动线上项目修订或在测试 NAS 升级。
-- 设备页支持 SSH、只读 Agent、预检和经授权的命令行。B07–B10 的自动安装、实机验收与发布审批联动尚未交付。真实升级需要隔离测试机、可恢复的测试数据和独立变更授权。
+- B08、B09 已在隔离环境模拟安装、升级、重启、健康与样本检查、延迟清理及断线复核。真实 DSM 套件进程、主菜单可见性、数据库样本、恢复与通知仍需在[专用测试机](nas-execution.md)验证。升级失败保留现场，未启用强制回滚。
 - C04 已在隔离环境串起[按设备验收候选包](publishing.md#按设备验收候选包)、临时源和回退影响预览。[验收源测试](../server/src/test/java/com/morningtider/spk/repository/DsmDeviceAcceptanceTest.java)、[回退预览测试](../server/src/test/java/com/morningtider/spk/device/DeviceSupplyTest.java)和[实机记录测试](../server/src/test/java/com/morningtider/spk/artifact/SpkRuntimeTargetTest.java)覆盖不同架构与固件、同型号设备独立供源、解绑后旧地址失效和版本不符拦截。Chrome 已验证从草稿预检到人工登记的页面流程。待在多台真实 NAS 上确认目录、安装与回退影响。
 - C05 的目标分配已有本地测试，尚需在真实 ARM64 节点验证。C06 的跨架构统一发布、C08 的第三方运行依赖与发布拦截仍需开发。
 - A07 已通过[离线恢复演练](platform-backup.md)，没有执行生产切换。D04 的真实下载路径取决于部署网络，分流默认关闭。
@@ -139,6 +139,8 @@ P1 包括 D01–D05 和 D07，P2 包括 D06、D08 和 D09。设备与终端的�
 | 编号 | 变更与验证证据 | 部署和实机状态 |
 | --- | --- | --- |
 | 准备 | 已核对[包的入库和发布](../server/src/main/java/com/morningtider/spk/artifact/service/impl/PackageStoreImpl.java)、[实机记录](../server/src/main/java/com/morningtider/spk/artifact/controller/SpkRuntimeCheckController.java)、[验收源](../server/src/main/java/com/morningtider/spk/repository/controller/DsmRepositoryController.java)和[升级脚本](../worker/sspks_upgrade.py)，写入四阶段清单 | 仅规划，不计入功能完成数 |
+| B07 | [流水线实机验收](acceptance-workflow.md)。AcceptanceFlowTest、NasAcceptanceExecutorTest 和 test_nas_execution.py 覆盖逐台授权、设备锁、预检阻断、取消、断线与服务重启后的只读复核 | 临时数据库、模拟 SSH 和套件执行器通过。真实 NAS 另记 B08、B09 |
+| B10 | [验收与放行](acceptance-workflow.md)。WorkflowAcceptanceTest、SpkSourcePolicyTest、AcceptanceFlowTest 和 acceptance.test.mjs 覆盖审批、发布、私有渠道、摘要与策略变化、证据过期、手工旁路和任务页面 | SQLite 完整流程通过，设备动作使用测试替身，人工登记与任务证据分开 |
 | C00 | [升级脚本测试](../worker/test_upgrade.py)、[服务端策略校验](../server/src/test/java/com/morningtider/spk/build/BuildUpgradePolicyTest.java)、[表单导入测试](../web/tests/upgradePolicy.test.mjs)。后端 302 项、前端 108 项、Worker 100 项全部通过。五份策略逐一导入并分别以原 ID 和新 ID 用临时样例组包，检查写入的策略与脚本，10 组通过 | 本地完成，未部署，未更改 NAS |
 | A01 | [安装包来源证据](source-policy.md)。SpkSourcePolicyTest 覆盖首次入库、相同文件重复提交、历史数据和手动或调度触发 | 本地 SQLite 和临时 SPK 通过 |
 | A02 | [流水线来源限制](source-policy.md)。验证审批、回退、重复上传限制、修订并发保存、默认只允许流水线的管理接口 | 本地完成，未更改线上策略 |
@@ -147,7 +149,7 @@ P1 包括 D01–D05 和 D07，P2 包括 D06、D08 和 D09。设备与终端的�
 | B02 | [指纹核对](device-connection.md)。JSch 与回环地址临时 SSH 服务确认首次探测和指纹错误时不发送密码，绑定后可认证 | 本机 SSH 通过，未接入生产群晖 |
 | B03 | [设备同步与对照](device-preflight.md)。DeviceApiTest、DsmInventoryTest、deviceInventory.test.mjs 验证异常快照、离线保留、端口归属与版本对照 | 合成固件和本机 SSH 通过，真实 DSM 权限与状态输出待复核 |
 | B04 | [命令行页面](device-preflight.md)。本机临时 SSH 连接和 Chrome 验证中文输入、连续响应、调整窗口、中断和断开。TerminalFlowTest 验证重新连接 | 仅在隔离环境验证，未向 NAS 发送命令 |
-| B05 | [会话授权](device-preflight.md)。TerminalFlowTest 验证生产确认、管理员密码、会话隔离、登出、撤权后重新连接、修改设备和审计脱敏 | 当前仅管理员能使用，独立单次交互授权。自动安装通道保持关闭 |
+| B05 | [会话授权](device-preflight.md)。TerminalFlowTest 验证生产确认、管理员密码、会话隔离、登出、撤权后重新连接、修改设备和审计脱敏 | 当前仅管理员能使用，独立单次交互授权。终端授权不用于自动安装 |
 | C01 | [生命周期配置](lifecycle.md)。验证审批修订、旧配置兼容、原脚本保留和工作台窄栏预览。五份存量策略及一个通用样例分别按原 ID 与替代 ID 试组包，共 12 组 | 本地完成，未替换已发布包 |
 | C03 | [备份与隔离恢复](lifecycle.md)。Worker 升级测试覆盖备份、失败保留、再启动检查、成功清理、归属与恢复校验 | 临时目录测试通过，未操作 NAS |
 | C05 | [按架构分配 Worker](worker-architecture.md)。BuildArchitectureTest 与 test_worker_architecture.py 检查识别、领取、镜像和 ELF 校验 | 本机队列和样本通过，尚未完成 ARM64 真机构建 |

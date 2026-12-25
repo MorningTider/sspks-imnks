@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.component;
 
+import com.morningtider.spk.acceptance.service.AcceptanceService;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkSourceService;
@@ -16,6 +17,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 /** 同批制品必须全部满足当前发布条件。任意一项失败即撤销本次事务。 */
 @Component
 public class WorkflowPublication {
+
+    @Resource
+    private AcceptanceService acceptance;
 
     @Resource
     private SpkSourceService sourcePolicy;
@@ -43,6 +47,22 @@ public class WorkflowPublication {
     public String publish(String runId,
         List<String> ids,
         List<Approval> approvals) {
+        return publish(runId, ids, approvals, List.of());
+    }
+
+    /**
+     * 按运行快照复核实机验收和审批，放行与发布在同一事务中完成。
+     *
+     * @param runId 运行标识
+     * @param ids 待发布的制品标识
+     * @param approvals 关联的审批规则
+     * @param gates 本次运行要求的自动验收
+     * @return 阻塞原因，成功时为空
+     */
+    public String publish(String runId,
+        List<String> ids,
+        List<Approval> approvals,
+        List<DeviceGate> gates) {
         if (ids.isEmpty() || approvals.isEmpty()) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_STATE);
         }
@@ -50,6 +70,7 @@ public class WorkflowPublication {
             if (runs.cancellation(runId) != null) {
                 throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
             }
+            requireEvidence(runId, gates);
             for (String id : ids) {
                 String failure = publishOne(runId, id, approvals);
                 if (failure != null) {
@@ -60,6 +81,24 @@ public class WorkflowPublication {
             return null;
         });
     }
+
+    /**
+     * 自动、人工审批以及发布均须校验对应运行和策略下的新鲜证据。
+     *
+     * @param runId 运行标识
+     * @param gates 必须通过的实机验收节点
+     */
+    public void requireEvidence(String runId, List<DeviceGate> gates) {
+        for (DeviceGate gate : gates) {
+            acceptance.requirePassed(runId,
+                gate.nodeId(),
+                gate.artifactId(),
+                gate.policy());
+        }
+    }
+
+    /** 一项与本次制品绑定的实机验收要求。 */
+    public record DeviceGate(String nodeId, String artifactId, String policy) {}
 
     private String publishOne(String runId,
         String id,
@@ -76,7 +115,8 @@ public class WorkflowPublication {
         if (!published &&
             packages.automaticPublicationPaused(item.getPackageId())) return "该套件已暂停自动发布。";
         return packages.publishReviewed(packages.verifyFile(id),
-            "upstream-workflow")
+            "upstream-workflow",
+            runId)
             ? null
             : "套件版本未递增、架构存在冲突或审批状态已变更。";
     }

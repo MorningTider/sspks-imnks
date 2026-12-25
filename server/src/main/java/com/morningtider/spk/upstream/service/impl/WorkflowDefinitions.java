@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.TextNode;
+import com.morningtider.spk.acceptance.service.AcceptanceService;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.DsmCompatibility;
 import com.morningtider.spk.artifact.support.DsmTarget;
@@ -82,6 +83,9 @@ class WorkflowDefinitions {
     private static final int MAX_PARALLEL = 16;
 
     private static final int MAX_CHILD_RUNS = 512;
+
+    @Resource
+    private AcceptanceService acceptance;
 
     @Resource
     private UpstreamWorkflowMapper workflows;
@@ -989,6 +993,10 @@ class WorkflowDefinitions {
                                       BuildClaimDto.SOURCE_ARCHIVE_INPUT.equals(input.name()))
                             : detectionId != null &&
                               node.ancestors().contains(detectionId)));
+                case DEVICE_ACCEPTANCE -> {
+                    acceptance.validate(value);
+                    yield !inline && step.targetArchitecture() == null;
+                }
                 case VERIFY_SPK -> (value.isEmpty() ||
                     DsmCompatibility.supportedMinimum(value)) &&
                     DsmTarget.workflow(step.targetArchitecture(),

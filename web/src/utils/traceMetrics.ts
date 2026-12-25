@@ -86,6 +86,7 @@ const stepFailures: Record<string, string> = {
     BUILD_SPK: "构建失败",
     PACKAGE_SPK: "组包失败",
     VERIFY_SPK: "校验失败",
+    DEVICE_ACCEPTANCE: "实机验收失败",
     CHECK_PACKAGE: "校验失败",
     PUBLISH: "发布失败",
     SCRIPT: "脚本失败",

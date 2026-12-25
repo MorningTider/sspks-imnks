@@ -12,6 +12,7 @@ import com.morningtider.spk.upstream.component.UpstreamWorkflowApproval;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
 import com.morningtider.spk.upstream.component.WorkflowPublication;
+import com.morningtider.spk.upstream.component.WorkflowPublication.DeviceGate;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Approval;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalArtifact;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
@@ -42,6 +43,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Component
 class WorkflowReviews {
+
+    @Resource
+    private WorkflowAcceptance acceptance;
 
     @Resource
     private WorkflowPublication publication;
@@ -123,9 +127,16 @@ class WorkflowReviews {
                     throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_STATE);
                 }
             }
+            Binding approval = graph
+                .stream()
+                .filter(node -> node.step().id().equals(nodeId))
+                .findFirst()
+                .orElseThrow();
+            List<String> ids = flowSnapshots.artifactIds(slot);
             approveArtifacts(run.getId(),
-                flowSnapshots.artifactIds(slot),
-                actor);
+                ids,
+                actor,
+                acceptance.required(graph, approval, nodes, ids));
         }
         nodes.put(nodeId,
             slot.review(decision, actor).withIncoming(slot.incoming()));
@@ -284,7 +295,8 @@ class WorkflowReviews {
                 artifact.getSha256(),
                 true,
                 staticChecks,
-                physical);
+                physical,
+                acceptance.summaries(id, graph, results));
         } catch (ArtifactException missing) {
             if (!ArtifactErrorCode.SPK_NOT_FOUND.getCode().equals(missing.getErrorCode())) throw missing;
             return new ApprovalArtifact(id,
@@ -296,6 +308,7 @@ class WorkflowReviews {
                 null,
                 null,
                 false,
+                List.of(),
                 List.of(),
                 List.of());
         }
@@ -329,11 +342,19 @@ class WorkflowReviews {
     }
 
     Slot approval(UpstreamWorkflowRunDo run,
-        Step step,
-        List<String> artifacts,
+        List<Binding> graph,
+        Binding node,
+        Map<String, Slot> nodes,
         Slot slot) {
+        Step step = node.step();
         if (step.workflowApproval()) return slot.waitForReview();
+        List<String> artifacts = flowSnapshots.artifactIds(nodes.get(node.draft()));
         if (artifacts.isEmpty()) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_STATE);
+        List<DeviceGate> gates = acceptance.required(graph,
+            node,
+            nodes,
+            artifacts);
+        publication.requireEvidence(run.getId(), gates);
         Slot review = flowSnapshots.withArtifacts(slot.waitForReview(artifacts.getFirst(),
                 "等待该安装包通过发布审批。",
                 System.currentTimeMillis() + Duration.ofSeconds(20).toMillis()),
@@ -353,6 +374,7 @@ class WorkflowReviews {
                 .stream()
                 .allMatch(item ->
                     List.of("APPROVED", "PUBLISHED").contains(item.getState()))) {
+            approveArtifacts(run.getId(), artifacts, "发布审批", gates);
             return review.review(new ApprovalDecision(true, "安装包审批记录已存在。"),
                 "发布审批");
         }
@@ -381,7 +403,7 @@ class WorkflowReviews {
             if (!outcome.approved()) return review.review(outcome, actor);
             decisions.add(artifact.getArch() + " · " + outcome.note());
         }
-        approveArtifacts(run.getId(), artifacts, actor);
+        approveArtifacts(run.getId(), artifacts, actor, gates);
         String evidence = String.join("\n", decisions);
         return review.review(new ApprovalDecision(true,
                 evidence.substring(0, Math.min(1500, evidence.length()))),
@@ -390,14 +412,15 @@ class WorkflowReviews {
 
     private void approveArtifacts(String runId,
         List<String> artifacts,
-        String actor) {
+        String actor,
+        List<DeviceGate> gates) {
         transactions.executeWithoutResult(status -> {
+            if (runs.cancellation(runId) != null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
+            publication.requireEvidence(runId, gates);
             for (String id : artifacts) {
                 SpkArtifactDto item = packages.find(id, false);
                 sourcePolicy.requireAllowed(item, runId);
-                if (!"PUBLISHED".equals(item.getState())) packages.state(id,
-                    "APPROVED",
-                    actor);
+                if (!"PUBLISHED".equals(item.getState())) packages.approveFromWorkflow(id, actor, runId);
             }
         });
     }
@@ -417,7 +440,10 @@ class WorkflowReviews {
                     Boolean.TRUE.equals(nodes.get(before.step().id()).decision()))
             .map(binding -> flowSnapshots.approvalConfiguration(binding.step()))
             .toList();
-        String failure = publication.publish(run.getId(), artifacts, policies);
+        String failure = publication.publish(run.getId(),
+            artifacts,
+            policies,
+            acceptance.required(graph, node, nodes, artifacts));
         return flowSnapshots.withArtifacts(slot.result(failure == null ? "SUCCEEDED" : "FAILED",
                 artifacts.getFirst(),
                 null,

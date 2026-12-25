@@ -26,6 +26,20 @@
         VALUES (#{artifactId}, #{initial}, #{kind}, #{triggerKind}, #{projectId}, #{revision}, #{runId},
                 #{taskId}, #{buildRevisionId}, #{sourceRef}, #{recordedAt})
     </insert>
+    <insert id="rememberAcceptance">
+        INSERT INTO spk_acceptance_requirements(artifact_id,run_id) VALUES (#{id},#{runId})
+        ON CONFLICT(artifact_id) DO NOTHING
+    </insert>
+    <select id="requiresAcceptance" resultType="boolean">
+        SELECT (EXISTS (SELECT 1 FROM spk_acceptance_requirements WHERE artifact_id=#{id})
+              OR EXISTS (SELECT 1 FROM spk_acceptance_tasks WHERE artifact_id=#{id}))
+          AND NOT EXISTS (SELECT 1 FROM spk_publication_events WHERE artifact_id=#{id}
+              AND (previous_state='PUBLISHED' OR new_state='PUBLISHED'))
+    </select>
+    <select id="latestAcceptance" resultType="string">
+        SELECT run_id FROM spk_acceptance_tasks WHERE artifact_id=#{id}
+        ORDER BY created_at DESC, rowid DESC LIMIT 1
+    </select>
     <select id="original" resultType="com.morningtider.spk.artifact.entity.SpkOriginDo">
         SELECT * FROM spk_artifact_origins WHERE artifact_id=#{id} AND initial=1
     </select>

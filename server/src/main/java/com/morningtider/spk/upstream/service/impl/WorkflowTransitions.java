@@ -25,6 +25,9 @@ import org.springframework.stereotype.Component;
 class WorkflowTransitions {
 
     @Resource
+    private WorkflowAcceptance acceptance;
+
+    @Resource
     private WorkflowSnapshots flowSnapshots;
 
     List<Binding> runnable(List<Binding> graph, Map<String, Slot> nodes) {
@@ -34,6 +37,7 @@ class WorkflowTransitions {
                 Slot slot = nodes.get(node.step().id());
                 return (List.of("PENDING", "WAITING").contains(slot.state()) &&
                     dependenciesReady(node.step(), nodes) &&
+                    !acceptance.pending(node, graph, nodes) &&
                     !publicationBlocked(graph, node, nodes) &&
                     (node.step().kind().generic() ||
                         graph

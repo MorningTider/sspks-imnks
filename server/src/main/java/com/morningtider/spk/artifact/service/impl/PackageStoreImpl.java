@@ -1,6 +1,7 @@
 package com.morningtider.spk.artifact.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.morningtider.spk.artifact.component.SpkAcceptanceRelease;
 import com.morningtider.spk.artifact.dto.PreparedSpk;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkArtifactPageDto;
@@ -83,6 +84,9 @@ import org.sqlite.SQLiteConnection;
 public class PackageStoreImpl implements PackageStore {
 
     private static final Logger LOG = LoggerFactory.getLogger(PackageStoreImpl.class);
+
+    @Resource
+    private SpkAcceptanceRelease acceptanceRelease;
 
     @Resource
     private JdbcTemplate jdbc;
@@ -669,9 +673,23 @@ public class PackageStoreImpl implements PackageStore {
      */
     @Override
     public void state(String id, String state, String actor) {
+        changeState(id, state, actor, null);
+    }
+
+    @Override
+    public void approveFromWorkflow(String id, String actor, String runId) {
+        changeState(id, "APPROVED", actor, runId);
+    }
+
+    private void changeState(String id,
+        String state,
+        String actor,
+        String runId) {
         SpkArtifactDto artifact = find(id, false);
         requireTransition(artifact, state);
         if (state.equals(artifact.getState())) {
+            if (runId != null) acceptanceRelease.requireWorkflow(artifact,
+                runId);
             return;
         }
         SpkFileVerification verification = List.of("APPROVED",
@@ -683,7 +701,7 @@ public class PackageStoreImpl implements PackageStore {
             if (verification != null) {
                 requireVerification(current, verification);
             }
-            transition(current, state, actor);
+            transition(current, state, actor, runId);
         });
     }
 
@@ -756,7 +774,8 @@ public class PackageStoreImpl implements PackageStore {
 
     @Override
     public boolean publishReviewed(SpkFileVerification verification,
-        String actor) {
+        String actor,
+        String runId) {
         return Boolean.TRUE.equals(transactionTemplate.execute(status -> {
                 SpkArtifactDto artifact = find(verification.id(), false);
                 if ("PUBLISHED".equals(artifact.getState())) {
@@ -769,7 +788,7 @@ public class PackageStoreImpl implements PackageStore {
                     return false;
                 }
                 requireVerification(artifact, verification);
-                transition(artifact, "PUBLISHED", actor);
+                transition(artifact, "PUBLISHED", actor, runId);
                 return true;
             }));
     }
@@ -900,7 +919,17 @@ public class PackageStoreImpl implements PackageStore {
     private void transition(SpkArtifactDto artifact,
         String state,
         String actor) {
+        transition(artifact, state, actor, null);
+    }
+
+    private void transition(SpkArtifactDto artifact,
+        String state,
+        String actor,
+        String runId) {
         requireTransition(artifact, state);
+        if ("APPROVED".equals(state) || "PUBLISHED".equals(state)) {
+            acceptanceRelease.requireWorkflow(artifact, runId);
+        }
         String id = artifact.getId();
         String previous = artifact.getState();
         if (previous.equals(state)) {

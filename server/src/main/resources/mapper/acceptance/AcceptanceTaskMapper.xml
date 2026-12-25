@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.acceptance.mapper.AcceptanceTaskMapper">
+    <select id="batch" resultType="com.morningtider.spk.acceptance.entity.AcceptanceTaskDo">
+        SELECT * FROM spk_acceptance_tasks WHERE run_id=#{runId} AND node_id=#{nodeId} ORDER BY device_id
+    </select>
+    <select id="recent" resultType="com.morningtider.spk.acceptance.entity.AcceptanceTaskDo">
+        SELECT * FROM spk_acceptance_tasks
+        <if test="runId != null">WHERE run_id=#{runId}</if>
+        ORDER BY created_at DESC, id DESC
+        <if test="runId == null">LIMIT 100</if>
+    </select>
+    <select id="next" resultType="com.morningtider.spk.acceptance.entity.AcceptanceTaskDo">
+        SELECT t.* FROM spk_acceptance_tasks t
+        WHERE t.state='QUEUED' AND t.deadline &gt; #{now}
+          AND NOT EXISTS (SELECT 1 FROM spk_acceptance_tasks b WHERE b.run_id=t.run_id
+            AND b.node_id=t.node_id AND (b.state NOT IN ('QUEUED','PREFLIGHT','INSTALLING','PASSED') OR b.cancel_requested=1))
+          AND NOT EXISTS (SELECT 1 FROM spk_acceptance_tasks a WHERE a.device_key=t.device_key
+            AND a.state IN ('PREFLIGHT','INSTALLING','RECONCILING'))
+        ORDER BY t.authorized_at, t.id LIMIT 1
+    </select>
+    <update id="advance">
+        UPDATE spk_acceptance_tasks SET state=#{state},message=#{message},actor=#{actor},revision=revision+1,
+            authorized_at=#{authorizedAt},started_at=#{startedAt},completed_at=#{completedAt},deadline=#{deadline},
+            checks_json=#{checksJson},model=#{model},architecture=#{architecture},dsm_version=#{dsmVersion},
+            installed_version=#{installedVersion}
+        WHERE id=#{id} AND revision=#{revision} AND (cancel_requested=0 OR #{state} IN ('REVIEW','CANCELLED'))
+    </update>
+    <update id="cancel">
+        UPDATE spk_acceptance_tasks SET
+            state=CASE WHEN state IN ('QUEUED','AWAITING_AUTH') THEN 'CANCELLED' ELSE state END,
+            message=CASE WHEN state IN ('QUEUED','AWAITING_AUTH') THEN '验收授权已撤销' ELSE '正在停止，已提交的变更需复核' END,
+            completed_at=CASE WHEN state IN ('QUEUED','AWAITING_AUTH') THEN #{now} ELSE NULL END,
+            cancel_requested=1,revision=revision+1
+        WHERE state IN ('AWAITING_AUTH','QUEUED','PREFLIGHT','INSTALLING','RECONCILING') AND cancel_requested=0
+          AND (#{runId} IS NOT NULL OR #{deviceId} IS NOT NULL)
+        <if test="runId != null">AND run_id=#{runId}</if>
+        <if test="nodeId != null">AND node_id=#{nodeId}</if>
+        <if test="deviceId != null">AND device_id=#{deviceId}</if>
+    </update>
+    <update id="expire">
+        UPDATE spk_acceptance_tasks SET state='FAILED',message='授权或排队超时，未执行安装',completed_at=#{now},revision=revision+1
+        WHERE state IN ('AWAITING_AUTH','QUEUED') AND deadline &lt;= #{now}
+    </update>
+    <update id="recover">
+        UPDATE spk_acceptance_tasks SET
+            state=CASE WHEN state='PREFLIGHT' THEN 'FAILED' ELSE 'RECONCILING' END,
+            message=CASE WHEN state='PREFLIGHT' THEN '服务重启，预检中止' ELSE '服务重启，仅复核变更现场' END,
+            completed_at=CASE WHEN state='PREFLIGHT' THEN #{now} ELSE NULL END,revision=revision+1
+        WHERE state IN ('PREFLIGHT','INSTALLING','RECONCILING')
+    </update>
+</mapper>

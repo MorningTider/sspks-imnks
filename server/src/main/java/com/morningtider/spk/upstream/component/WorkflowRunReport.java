@@ -107,6 +107,7 @@ public class WorkflowRunReport {
                             "PREPARE_NPM",
                             "PREPARE_UV",
                             "ENVIRONMENT" -> "准备构建环境失败";
+                        case "DEVICE_ACCEPTANCE" -> "实机验收失败";
                         case "APPROVAL" -> "审批失败";
                         case "SCRIPT" -> "脚本失败";
                         case "PUBLISH" -> "发布失败";
@@ -116,9 +117,11 @@ public class WorkflowRunReport {
                         default -> "节点失败";
                     };
                     case 6 -> "已发布";
-                    case 5 -> "APPROVAL".equals(kind)
-                        ? "等待审批"
-                        : "节点等待中";
+                    case 5 -> switch (kind) {
+                        case "APPROVAL" -> "等待审批";
+                        case "DEVICE_ACCEPTANCE" -> "等待实机验收";
+                        default -> "节点等待中";
+                    };
                     case 4 -> "审批通过";
                     case 3 -> "已生成草稿";
                     case 2 -> "已生成应用归档";

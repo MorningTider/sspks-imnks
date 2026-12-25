@@ -103,6 +103,9 @@ public enum ArtifactErrorCode implements ServiceCode {
     SPK_RUNTIME_CHECK_MISMATCH("0010033",
         HttpStatus.CONFLICT,
         "设备或固件不兼容，或指定套件版本未在设备上运行，无法登记通过"),
+    SPK_ACCEPTANCE_REQUIRED("0010034",
+        HttpStatus.CONFLICT,
+        "此制品须经实机验收流水线审批和发布，请在同一项目运行含验收节点的流程"),
     SPK_DELETE_INELIGIBLE("0010024",
         HttpStatus.CONFLICT,
         "安装包仍被流水线、验收源或渠道订阅引用，或当前状态不允许删除。请先下架已发布版本并撤销相关引用");

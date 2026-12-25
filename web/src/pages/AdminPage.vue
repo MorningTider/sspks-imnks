@@ -36,6 +36,9 @@ const AdminStoragePage = defineAsyncComponent(
 const AdminDevicesPage = defineAsyncComponent(
     () => import("./AdminDevicesPage.vue"),
 );
+const AdminAcceptancePage = defineAsyncComponent(
+    () => import("./AdminAcceptancePage.vue"),
+);
 const AdminWorkflowPage = defineAsyncComponent(
     () => import("./AdminWorkflowPage.vue"),
 );
@@ -128,6 +131,7 @@ const menuGroups = [
         title: "设备管理",
         items: [
             { id: "devices", label: "群晖服务器" },
+            { id: "acceptance", label: "验收任务" },
             { id: "terminal", label: "命令行" },
         ],
     },
@@ -259,9 +263,11 @@ function openMonitoredRun(projectId, runId, nodeId = "", keyword = "") {
         label:
             section.value === "schedules"
                 ? "返回执行记录"
-                : section.value === "workflow-logs"
-                  ? "返回日志检索"
-                  : "返回运行监控",
+                : section.value === "acceptance"
+                  ? "返回验收任务"
+                  : section.value === "workflow-logs"
+                    ? "返回日志检索"
+                    : "返回运行监控",
     };
     window.scrollTo(0, 0);
 }
@@ -528,12 +534,19 @@ onMounted(() =>
                 v-else-if="
                     [
                         'workflow',
+                        'acceptance',
                         'schedules',
                         'run-monitor',
                         'workflow-logs',
                     ].includes(section)
                 "
             >
+                <div v-if="section === 'acceptance'" v-show="!listTrace">
+                    <AdminAcceptancePage
+                        :active="!listTrace"
+                        @track="openMonitoredRun"
+                    />
+                </div>
                 <div v-if="section === 'run-monitor'" v-show="!listTrace">
                     <AdminWorkflowMonitorPage
                         :active="!listTrace"

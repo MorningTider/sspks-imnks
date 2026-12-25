@@ -19,6 +19,14 @@ const physicalResults: Record<string, string> = {
     FAILED: "失败",
     INCOMPLETE: "未完成",
 };
+const deviceResults: Record<string, string> = {
+    SUCCEEDED: "已通过",
+    FAILED: "失败",
+    WAITING: "等待中",
+    PENDING: "待执行",
+    SKIPPED: "已跳过",
+    RUNNING: "执行中",
+};
 const error = ref("");
 const note = ref("");
 const busy = ref(false);
@@ -143,7 +151,34 @@ onMounted(refresh);
                             </li>
                         </ul>
                         <p v-else>本次运行没有与此安装包关联的静态校验记录。</p>
-                        <h5>实机验证</h5>
+                        <h5>流水线实机验收</h5>
+                        <template v-if="artifact.deviceChecks?.length">
+                            <ul>
+                                <li
+                                    v-for="check in artifact.deviceChecks"
+                                    :key="check.nodeId"
+                                >
+                                    {{ check.node || check.nodeId }} ·
+                                    {{
+                                        deviceResults[check.state] ??
+                                        check.state
+                                    }}
+                                    <template v-if="check.checkedAt">
+                                        ·
+                                        <PlatformDateTime
+                                            :value="check.checkedAt"
+                                    /></template>
+                                    <p v-if="check.message">
+                                        {{ check.message }}
+                                    </p>
+                                </li>
+                            </ul>
+                            <p>
+                                以上为运行时记录，审批通过前会重新核对验收证据。
+                            </p>
+                        </template>
+                        <p v-else>本次运行未关联流水线实机验收记录。</p>
+                        <h5>人工实机验证</h5>
                         <ul v-if="artifact.runtimeChecks.length">
                             <li
                                 v-for="(check, index) in artifact.runtimeChecks"
@@ -159,7 +194,7 @@ onMounted(refresh);
                                 · <PlatformDateTime :value="check.checkedAt" />
                             </li>
                         </ul>
-                        <p v-else>该安装包暂无实机验证记录。</p>
+                        <p v-else>该安装包暂无人工实机验证记录。</p>
                     </template>
                 </article>
             </section>

@@ -44,6 +44,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 class WorkflowExecution {
 
     @Resource
+    private WorkflowAcceptance acceptance;
+
+    @Resource
     private PlatformSettingsService settingsService;
 
     @Resource
@@ -319,6 +322,7 @@ class WorkflowExecution {
                 BUILD_APPLICATION,
                 PACKAGE_SPK,
                 SCRIPT -> flowBuilding.build(run, step, nodes, slot);
+            case DEVICE_ACCEPTANCE -> acceptance.tick(run, node, nodes, slot);
             case VERIFY_SPK -> {
                 Path file = flowResources.packageFile(run, input, artifactId);
                 SpkInspector.PackageInfo info = SpkInspector.inspectForStorage(file);
@@ -386,8 +390,9 @@ class WorkflowExecution {
                     "安装包标识匹配。");
             }
             case APPROVAL -> flowReviews.approval(run,
-                step,
-                flowSnapshots.artifactIds(nodes.get(node.draft())),
+                graph,
+                node,
+                nodes,
                 slot);
             case PUBLISH -> flowReviews.publish(run, graph, node, nodes, slot);
             case DETECT -> throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);

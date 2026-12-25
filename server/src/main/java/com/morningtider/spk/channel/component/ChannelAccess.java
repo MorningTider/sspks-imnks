@@ -1,5 +1,6 @@
 package com.morningtider.spk.channel.component;
 
+import com.morningtider.spk.artifact.component.SpkAcceptanceRelease;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkSourceService;
@@ -32,6 +33,9 @@ import org.springframework.stereotype.Component;
 public class ChannelAccess {
 
     private static final SecureRandom RANDOM = new SecureRandom();
+
+    @Resource
+    private SpkAcceptanceRelease acceptanceRelease;
 
     @Resource
     private ReleaseChannelMapper subscriptions;
@@ -124,6 +128,7 @@ public class ChannelAccess {
             throw new ChannelException(ChannelErrorCode.INELIGIBLE);
         }
         sources.requireAllowed(item, null);
+        acceptanceRelease.requireChannel(item);
         return new Verified(item, packages.verificationFile(id));
     }
 

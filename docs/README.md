@@ -20,6 +20,7 @@
 | 套件发布 | 安装包列表、发布审批、上传安装包 | [发布状态、验收、回退和保留策略](publishing.md) |
 | 套件发布 | 发布渠道 | [按设备或组分配渠道与回退](release-channels.md) |
 | 套件发布 | 安装包来源策略、版本详情 | [来源与白名单](source-policy.md) · [比较两个 SPK](artifact-diff.md) |
+| 设备管理 | 验收任务 | [流水线实机验收和审批](acceptance-workflow.md) · [隔离测试机执行器](nas-execution.md) |
 | 设备管理 | 群晖服务器、命令行 | [设备连接与同步](device-connection.md) · [只读 Agent](device-agent.md) · [预检和交互授权](device-preflight.md) |
 | 构建与上游 | 生成正式 SPK | [生命周期、健康检查和隔离恢复](lifecycle.md) |
 | 套件发布 | 第三方套件源 | [标准目录、JSON 和 HTML 解析](sources.md) · [健康检查](feed-health.md) |

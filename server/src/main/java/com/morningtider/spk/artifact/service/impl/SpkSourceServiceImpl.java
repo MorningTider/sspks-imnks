@@ -2,6 +2,7 @@ package com.morningtider.spk.artifact.service.impl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.artifact.component.SpkAcceptanceRelease;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkOriginInput;
 import com.morningtider.spk.artifact.dto.SpkOriginSnapshot;
@@ -36,6 +37,9 @@ public class SpkSourceServiceImpl implements SpkSourceService {
     /** 仅在管理员尚未保存过策略时采用。 */
     @Value("${SPK_DEFAULT_WORKFLOW_ONLY:true}")
     private boolean workflowOnly = true;
+
+    @Resource
+    private SpkAcceptanceRelease acceptanceRelease;
 
     @Resource
     private SpkSourceMapper sources;
@@ -172,6 +176,7 @@ public class SpkSourceServiceImpl implements SpkSourceService {
             checkOriginal(policy, artifact, row.getProjectId());
         }
         sources.record(row);
+        acceptanceRelease.bindBuild(row);
     }
 
     @Override

@@ -73,6 +73,7 @@ public record UpstreamWorkflowDto(boolean scheduled,
         BUILD_SPK,
         BUILD_APPLICATION,
         PACKAGE_SPK,
+        DEVICE_ACCEPTANCE,
         VERIFY_SPK,
         IMPORT_SPK,
         APPROVAL,
@@ -717,7 +718,15 @@ public record UpstreamWorkflowDto(boolean scheduled,
         String sha256,
         boolean available,
         List<ApprovalStaticCheck> staticChecks,
-        List<ApprovalRuntimeCheck> runtimeChecks) {}
+        List<ApprovalRuntimeCheck> runtimeChecks,
+        List<ApprovalDeviceCheck> deviceChecks) {}
+
+    /** 本次运行中与指定制品关联的自动化验收摘要。 */
+    public record ApprovalDeviceCheck(String nodeId,
+        String node,
+        String state,
+        Long checkedAt,
+        String message) {}
 
     /** 本次流程中的目标兼容性检查。 */
     public record ApprovalStaticCheck(String node,

@@ -178,6 +178,15 @@ public interface PackageStore {
     void state(String id, String state, String actor);
 
     /**
+     * 依据当前运行审批草稿，受实机验收约束的制品须重新验证本次运行的证据。
+     *
+     * @param id 制品标识
+     * @param actor 审批操作者
+     * @param runId 当前流水线运行
+     */
+    void approveFromWorkflow(String id, String actor, String runId);
+
+    /**
      * 仅在同一摘要的最新实机记录通过后自动发布。
      *
      * @param id 安装包标识
@@ -213,7 +222,22 @@ public interface PackageStore {
      * @param actor 发布操作者
      * @return 套件已发布时返回真
      */
-    boolean publishReviewed(SpkFileVerification verification, String actor);
+    default boolean publishReviewed(SpkFileVerification verification,
+        String actor) {
+        return publishReviewed(verification, actor, null);
+    }
+
+    /**
+     * 在发布事务中校验实机验收约束与制品文件。
+     *
+     * @param verification 当前文件快照
+     * @param actor 发布操作者
+     * @param runId 当前流水线运行
+     * @return 套件已发布时返回真
+     */
+    boolean publishReviewed(SpkFileVerification verification,
+        String actor,
+        String runId);
 
     /** 查询套件是否因供源回退而暂停自动发布。 */
     boolean automaticPublicationPaused(String packageId);

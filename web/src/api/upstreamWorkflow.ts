@@ -22,6 +22,7 @@ export type WorkflowKind =
     | "BUILD_APPLICATION"
     | "PACKAGE_SPK"
     | "VERIFY_SPK"
+    | "DEVICE_ACCEPTANCE"
     | "IMPORT_SPK"
     | "APPROVAL"
     | "PUBLISH"
@@ -303,6 +304,13 @@ interface AssignedApprovalArtifact {
         targetDsm?: string | null;
         state: string;
         checkedAt?: number | null;
+    }[];
+    deviceChecks?: {
+        nodeId: string;
+        node: string;
+        state: string;
+        checkedAt: number | null;
+        message: string | null;
     }[];
     runtimeChecks: {
         firmware: string;

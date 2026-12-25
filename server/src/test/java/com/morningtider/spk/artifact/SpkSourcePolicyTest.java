@@ -244,6 +244,47 @@ class SpkSourcePolicyTest {
             packages.state(old.getId(), "PUBLISHED", "admin"));
     }
 
+    @Test
+    void gateOnAnotherDraftDoesNotChangeThisBuildsReleaseRules() throws Exception {
+        workflow("separate", "MANUAL");
+        jdbc.update("""
+            UPDATE upstream_workflow_runs SET build_id='separate',steps_json='[
+                {"id":"node","kind":"BUILD_SPK","after":[]},
+                {"id":"other","kind":"BUILD_SPK","after":[]},
+                {"id":"verify","kind":"VERIFY_SPK","after":["other"]},
+                {"id":"nas","kind":"DEVICE_ACCEPTANCE","after":["verify"],"input":"verify"}
+            ]' WHERE id='run-separate'
+            """);
+        SpkArtifactDto draft = build("separate", file("5.0"));
+        publish(draft);
+        assertEquals("PUBLISHED",
+            packages.find(draft.getId(), false).getState());
+    }
+
+    @Test
+    void gatedBuildCannotPublishBeforeItsFirstPollOrByDeletingRunHistory() throws Exception {
+        workflow("bound", "MANUAL");
+        jdbc.update("""
+            UPDATE upstream_workflow_runs SET steps_json='[
+                {"id":"node","kind":"BUILD_SPK","after":[]},
+                {"id":"verify","kind":"VERIFY_SPK","after":["node"]},
+                {"id":"nas","kind":"DEVICE_ACCEPTANCE","after":["verify"],"input":"verify"}
+            ]' WHERE id='run-bound'
+            """);
+        MockMultipartFile input = file("5.0");
+        SpkArtifactDto draft = build("bound", input);
+        assertThrows(ArtifactException.class, () ->
+            packages.state(draft.getId(), "APPROVED", "admin"));
+        jdbc.update("DELETE FROM upstream_workflow_runs WHERE id='run-bound'");
+        assertThrows(ArtifactException.class, () ->
+            packages.state(draft.getId(), "APPROVED", "admin"));
+        workflow("another", "MANUAL");
+        build("another", input);
+        assertThrows(ArtifactException.class, () ->
+            packages.approveFromWorkflow(draft.getId(), "admin", "run-another"));
+        assertEquals("DRAFT", packages.find(draft.getId(), false).getState());
+    }
+
     private void publish(SpkArtifactDto item) {
         packages.state(item.getId(), "APPROVED", "admin");
         packages.state(item.getId(), "PUBLISHED", "admin");

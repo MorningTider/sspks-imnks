@@ -59,6 +59,13 @@ import WorkflowSpkInput from "../components/WorkflowSpkInput.vue";
 import WorkflowResourceFields from "../components/WorkflowResourceFields.vue";
 import WorkflowEnvironmentFields from "../components/WorkflowEnvironmentFields.vue";
 import WorkflowApprovalFields from "../components/WorkflowApprovalFields.vue";
+import WorkflowAcceptanceFields from "../components/WorkflowAcceptanceFields.vue";
+import AdminAcceptancePage from "./AdminAcceptancePage.vue";
+import {
+    acceptanceError,
+    defaultPolicy,
+    simpleApproval,
+} from "../utils/acceptance";
 import WorkflowNotificationFields from "../components/WorkflowNotificationFields.vue";
 import { configurableOutputs, detectsGit } from "../utils/workflowResources";
 import {
@@ -246,6 +253,12 @@ const nodeTypes: Record<
         output: "目标 DSM 兼容性与摘要校验结果",
         color: "blue",
     },
+    DEVICE_ACCEPTANCE: {
+        name: "实机验收",
+        input: "已入库并通过静态校验的单个 SPK",
+        output: "测试设备安装或升级验收通过的 SPK",
+        color: "amber",
+    },
     IMPORT_SPK: {
         name: "草稿入库",
         input: "已校验的 SPK",
@@ -425,6 +438,7 @@ const nodeGroups: Record<WorkflowKind, string> = {
     BUILD_APPLICATION: "build",
     PACKAGE_SPK: "build",
     VERIFY_SPK: "spk",
+    DEVICE_ACCEPTANCE: "spk",
     IMPORT_SPK: "spk",
     APPROVAL: "spk",
     PUBLISH: "spk",
@@ -1088,6 +1102,8 @@ function defaultValue(kind: WorkflowKind) {
                 : "GIT";
         case "VERIFY_SPK":
             return defaultTarget.value?.firmware ?? "";
+        case "DEVICE_ACCEPTANCE":
+            return JSON.stringify(defaultPolicy());
         case "BUILD_APPLICATION":
             return (
                 approvedRevisions.value.find(
@@ -1206,7 +1222,10 @@ async function cancelSelectedRun() {
         !(await confirmAdmin({
             title: "取消本次运行",
             message:
-                "本次运行及其未完成的子流程和构建任务将停止，已经生成的产物和日志会保留。",
+                "本次运行及其未完成的子流程和构建任务将停止，已经生成的产物和日志会保留。" +
+                (run.steps.some((step) => step.kind === "DEVICE_ACCEPTANCE")
+                    ? "已经发出的设备安装或升级无法撤销，请核对设备状态。"
+                    : ""),
             confirmLabel: "确认取消",
         }))
     )
@@ -1341,6 +1360,29 @@ function addApprovalNotification(approval: WorkflowStep) {
     notice.value = "请选择通知渠道和接收人，再保存流水线。";
 }
 
+const followingApproval = computed(() =>
+    simpleApproval(configuration.value?.steps ?? [], selectedStep.value),
+);
+function insertAcceptance() {
+    const steps = configuration.value?.steps;
+    const verified = selectedStep.value;
+    const approval = followingApproval.value;
+    if (!steps || !verified || !approval || busy.value || selectedRun.value)
+        return;
+    const acceptance = newNode("DEVICE_ACCEPTANCE", [verified]);
+    acceptance.input = verified.id;
+    if (steps.some((step) => step.position)) {
+        preservePositions();
+        acceptance.position = graph.value?.suggestedPosition();
+    }
+    approval.after = [acceptance.id];
+    if (approval.input === verified.id) approval.input = acceptance.id;
+    steps.splice(steps.indexOf(approval), 0, acceptance);
+    selectNode(acceptance.id);
+    notice.value = "已在审批前插入实机验收，请选择测试设备和验收方式后保存。";
+    void nextTick(() => graph.value?.reveal(acceptance.id));
+}
+
 function dropNode(key: string, clientX: number, clientY: number) {
     const position = graph.value?.dropPosition(clientX, clientY);
     if (position) addNode(key, position);
@@ -1370,7 +1412,12 @@ function resetLayout() {
 
 function clearInvalidInputs(steps: WorkflowStep[]) {
     for (const step of steps) {
-        if (step.input && !dependsOn(step, step.input, steps))
+        if (
+            step.input &&
+            (!dependsOn(step, step.input, steps) ||
+                (step.kind === "DEVICE_ACCEPTANCE" &&
+                    !step.after.includes(step.input)))
+        )
             step.input = null;
     }
 }
@@ -1399,6 +1446,12 @@ function connectNodes(
     error.value = "";
     preservePositions();
     target.after.push(from);
+    if (
+        target.kind === "DEVICE_ACCEPTANCE" &&
+        source.kind === "VERIFY_SPK" &&
+        !target.input
+    )
+        target.input = from;
     if (target.kind === "PACKAGE_SPK" && !target.values?.inputs.length) {
         bindApplicationArchive(source, target);
     }
@@ -1814,6 +1867,7 @@ function removeInputBindings(step: WorkflowStep, predecessor: string) {
 
 function hasInputBinding(step: WorkflowStep, predecessor: string): boolean {
     return Boolean(
+        (step.kind === "DEVICE_ACCEPTANCE" && step.input === predecessor) ||
         step.decision?.source.stepId === predecessor ||
         step.call?.input?.stepId === predecessor ||
         step.action?.input?.stepId === predecessor ||
@@ -2110,6 +2164,11 @@ function stepStatus(index: number) {
     if (!node) return "";
     if (node.state === "PENDING") return "待执行";
     if (node.state === "STALE") return "待重新下载";
+    if (
+        visibleSteps.value[index]?.kind === "DEVICE_ACCEPTANCE" &&
+        node.state === "WAITING"
+    )
+        return "等待设备验收";
     if (node.state === "SKIPPED") return "已跳过";
     if (
         ["GATE", "APPROVAL"].includes(visibleSteps.value[index]?.kind) &&
@@ -2293,6 +2352,19 @@ function saveConfiguration() {
             throw new Error("请为条件判断选择输出并填写比较值。");
         }
         for (const step of configuration.value.steps) {
+            if (step.kind === "DEVICE_ACCEPTANCE") {
+                const issue = acceptanceError(step, configuration.value.steps);
+                if (issue) {
+                    selectNode(step.id);
+                    propertyTab.value = "details";
+                    throw new Error(
+                        "「" +
+                            (step.name || nodeTypes.DEVICE_ACCEPTANCE.name) +
+                            "」" +
+                            issue,
+                    );
+                }
+            }
             if (step.kind === "SCRIPT") {
                 const unboundValue = step.values?.inputs.find(
                     (port) => !port.binding && port.literal === undefined,
@@ -2422,6 +2494,7 @@ function submitDecision(approved: boolean) {
 }
 
 function retryRun() {
+    if (selectedStep.value?.kind === "DEVICE_ACCEPTANCE") return;
     return operation(async () => {
         await retryWorkflow(projectId.value, runId.value, selectedId.value);
         await refreshRun(projectId.value);
@@ -3363,7 +3436,10 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                                 :value="selectedNodeRun.completedAt"
                         /></span>
                         <button
-                            v-if="selectedNodeRun?.state === 'FAILED'"
+                            v-if="
+                                selectedNodeRun?.state === 'FAILED' &&
+                                selectedStep.kind !== 'DEVICE_ACCEPTANCE'
+                            "
                             :disabled="busy || selectedRun.state === 'RUNNING'"
                             type="button"
                             class="secondary"
@@ -3379,6 +3455,12 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     >
                         {{ selectedNodeRun.message }}
                     </p>
+                    <AdminAcceptancePage
+                        v-if="selectedStep.kind === 'DEVICE_ACCEPTANCE'"
+                        :key="selectedRun.id + '/' + selectedStep.id"
+                        :run-id="selectedRun.id"
+                        :node-id="selectedStep.id"
+                    />
                     <WorkflowEvents
                         v-if="
                             selectedNodeRun &&
@@ -3642,6 +3724,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                             v-if="
                                 inputChoices.length &&
                                 ![
+                                    'DEVICE_ACCEPTANCE',
                                     'DETECT',
                                     'DOWNLOAD_SPK',
                                     'DISCOVER_SPK',
@@ -4053,6 +4136,14 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                             :key="selectedStep.id"
                             v-model="configuration.steps[selectedRunIndex]"
                         />
+                        <WorkflowAcceptanceFields
+                            v-else-if="
+                                selectedStep.kind === 'DEVICE_ACCEPTANCE'
+                            "
+                            :key="selectedStep.id"
+                            v-model="configuration.steps[selectedRunIndex]"
+                            :steps="configuration.steps"
+                        />
                         <template v-else-if="selectedStep.kind === 'APPROVAL'">
                             <WorkflowApprovalFields
                                 :key="selectedStep.id"
@@ -4115,6 +4206,15 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                                 发布前检查 SPK
                                 结构和套件声明。校验通过不代表已在设备上安装测试。
                             </p>
+                            <button
+                                v-if="followingApproval"
+                                type="button"
+                                class="secondary"
+                                :disabled="busy"
+                                @click="insertAcceptance"
+                            >
+                                在审批前插入实机验收
+                            </button>
                             <label
                                 >校验目标
                                 <select v-model="verificationTarget">

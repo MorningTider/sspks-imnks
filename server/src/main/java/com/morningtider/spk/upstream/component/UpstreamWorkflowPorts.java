@@ -45,6 +45,7 @@ public final class UpstreamWorkflowPorts {
             Kind.BUILD_APPLICATION,
             Kind.PACKAGE_SPK,
             Kind.VERIFY_SPK,
+            Kind.DEVICE_ACCEPTANCE,
             Kind.APPROVAL,
             Kind.PUBLISH,
             Kind.CALL,
@@ -136,6 +137,7 @@ public final class UpstreamWorkflowPorts {
             case
                 BUILD_SPK,
                 IMPORT_SPK,
+                DEVICE_ACCEPTANCE,
                 VERIFY_SPK,
                 CHECK_PACKAGE,
                 PUBLISH -> new Contract(kind,

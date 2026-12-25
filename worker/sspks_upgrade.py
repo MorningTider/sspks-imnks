@@ -14,6 +14,7 @@ import tempfile
 import time
 
 PENDING = ".sspks-upgrade-pending"
+HOLD = ".sspks-acceptance"
 MANAGED = ".sspks-snapshots"
 POLICY = None
 IDENTIFIER = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
@@ -264,7 +265,7 @@ def snapshot_record(item, package):
     return record
 
 
-def retire_snapshot(state, package, version):
+def current_snapshot(state, package, version):
     directory = managed_directory(state)
     receipt = directory / "current"
     if receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 256:
@@ -276,6 +277,11 @@ def retire_snapshot(state, package, version):
     record = snapshot_record(item, package)
     if not record or record.get("version") != version:
         raise ValueError("快照与当前套件版本不符，保留副本。")
+    return item, receipt
+
+
+def retire_snapshot(state, package, version):
+    item, receipt = current_snapshot(state, package, version)
     item.unlink()
     item.with_suffix(".json").unlink()
     receipt.unlink()
@@ -350,7 +356,11 @@ def install_hooks(metadata, cleanup, policy=None):
     helper = scripts / "sspks-upgrade"
     if helper.exists() or helper.is_symlink():
         raise ValueError("Reserved upgrade script name")
-    helper.write_text(Path(__file__).read_text().replace("POLICY = None", "POLICY = " + repr(policy), 1))
+    protection = "NONE"
+    if policy["paths"] or rules.get("scriptBackup"):
+        protection = "RETAIN" if cleanup is False else "CLEANUP"
+    body = Path(__file__).read_text().replace("POLICY = None", "POLICY = " + repr(policy), 1)
+    helper.write_text(body + "\n# SSPKS-ACCEPTANCE-V1 " + protection + "\n")
     helper.chmod(0o755)
     hooks = ["preupgrade", "postupgrade", "start-stop-status"]
     config = rules.get("lifecycle") or {}
@@ -582,7 +592,20 @@ def wait_for_service(version, stopping=False):
     raise ValueError("服务尚未就绪，保留升级备份。")
 
 
-def lifecycle(state, package, version, cleanup, action):
+def acceptance_owner(state, package, version):
+    marker = state / HOLD
+    if not marker.is_symlink() and not marker.exists():
+        return None
+    if marker.is_symlink() or not marker.is_file() or marker.stat().st_size > 320:
+        raise ValueError("测试机验收标记无效，保留副本。")
+    prefix = package + "/" + version + "/"
+    value = marker.read_text()
+    if not value.startswith(prefix) or not re.fullmatch(r"[a-f0-9-]{36}", value[len(prefix):]):
+        raise ValueError("存在未完成的设备验收，请先核对测试机现场。")
+    return value[len(prefix):]
+
+
+def lifecycle(state, package, version, cleanup, action, approval=None):
     rules = POLICY.get("rules") or {}
     config = rules.get("lifecycle") or {}
     spec = rules.get("scriptBackup")
@@ -592,6 +615,8 @@ def lifecycle(state, package, version, cleanup, action):
     if action in ("preinst", "preupgrade"):
         preflight(state, rules, action == "preupgrade")
     if action == "preupgrade":
+        if acceptance_owner(state, package, version) and (pending.exists() or pending.is_symlink()):
+            raise ValueError("已有待验收的升级副本。")
         if pending.is_file() or pending.is_symlink():
             pending.unlink()
         if POLICY["paths"]:
@@ -618,16 +643,28 @@ def lifecycle(state, package, version, cleanup, action):
     elif action == "check":
         can_retire = (cleanup and pending.is_file() and not pending.is_symlink()
                       and pending.read_text() == package + "/" + version)
+        owner = acceptance_owner(state, package, version) if can_retire or approval else None
+        if approval is not None and (not can_retire or not owner or owner != approval):
+            raise ValueError("测试机验收任务不匹配，保留副本。")
         if can_retire or config.get("verifyStart"):
             wait_for_service(version)
-        if not can_retire:
+        if not can_retire or (owner is not None and approval is None):
             return
         persistent_directories(state, config, action)
+        if approval and POLICY["paths"]:
+            current_snapshot(state, package, version)
+        if approval and spec:
+            receipt = script_record(state, version)
+            if (receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 65536
+                    or not json.loads(receipt.read_text()).get("identity")):
+                raise ValueError("未确认本次脚本副本，保留升级备份。")
         if spec:
             retire_script(state, version, spec)
         if POLICY["paths"]:
             retire_snapshot(state, package, version)
         pending.unlink()
+        if approval:
+            (state / HOLD).unlink()
 
 
 if __name__ == "__main__":
@@ -640,6 +677,10 @@ if __name__ == "__main__":
             if not config.get("allowRestore") or len(args) != 1:
                 raise ValueError("请启用隔离恢复并指定单个快照文件名。")
             print(restore_snapshot(Path(root), name, args[0]))
+        elif phase == "accept":
+            if len(args) != 1:
+                raise ValueError("缺少设备验收任务编号。")
+            lifecycle(Path(root), name, revision, enabled == "1", "check", args[0])
         else:
             lifecycle(Path(root), name, revision, enabled == "1", phase)
     except (OSError, ValueError, KeyError, tarfile.TarError) as error:

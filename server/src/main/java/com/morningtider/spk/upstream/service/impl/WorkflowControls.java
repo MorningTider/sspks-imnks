@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.service.impl;
 
+import com.morningtider.spk.acceptance.service.AcceptanceService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowGraph.Binding;
@@ -24,6 +25,9 @@ import org.springframework.stereotype.Component;
  */
 @Component
 class WorkflowControls {
+
+    @Resource
+    private AcceptanceService acceptance;
 
     @Resource
     private UpstreamWorkflowRunMapper runs;
@@ -54,11 +58,13 @@ class WorkflowControls {
         }
         long now = System.currentTimeMillis();
         runs.requestCancellation(runId, actor, now);
+        acceptance.cancel(runId);
         runs.dropApprovalNotifications(runId, now);
         return flowQueries.toRun(run);
     }
 
     void closeCancellation(UpstreamWorkflowRunDo run, long now) {
+        acceptance.cancel(run.getId());
         Map<String, Slot> slots = flowStateStore.nodes(run,
             UpstreamWorkflowGraph.resolve(flowSnapshots.readSteps(run.getStepsJson())));
         Set<String> buildIds = slots
@@ -114,6 +120,9 @@ class WorkflowControls {
             .findFirst()
             .orElseThrow(() ->
                 new UpstreamException(UpstreamErrorCode.WORKFLOW_RETRY_STATE));
+        if (failed.step().kind() == Kind.DEVICE_ACCEPTANCE) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_ACCEPTANCE_RESTART);
+        }
         Slot previous = nodes.get(failed.step().id());
         if (graph
                 .stream()

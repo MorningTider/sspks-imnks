@@ -2216,3 +2216,84 @@ INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) V
     ('spk_release_subscriptions','actor','最近一次更新的操作人'),
     ('spk_release_subscriptions','updated_at','最近更新时间，Unix 毫秒'),
     ('spk_release_subscriptions','revision','防止重复应用已过期预览的修订标识');
+
+CREATE TABLE IF NOT EXISTS spk_acceptance_tasks (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    package_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    device_name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    model TEXT,
+    architecture TEXT,
+    dsm_version TEXT,
+    installed_version TEXT,
+    state TEXT NOT NULL,
+    message TEXT NOT NULL,
+    actor TEXT,
+    created_at INTEGER NOT NULL,
+    authorized_at INTEGER,
+    started_at INTEGER,
+    completed_at INTEGER,
+    deadline INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    policy_json TEXT NOT NULL,
+    checks_json TEXT NOT NULL,
+    device_key TEXT NOT NULL,
+    identity_hash TEXT NOT NULL,
+    target_count INTEGER NOT NULL,
+    cancel_requested INTEGER NOT NULL,
+    UNIQUE(run_id,node_id,device_id),
+    UNIQUE(run_id,node_id,device_key)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS spk_acceptance_locked ON spk_acceptance_tasks(device_key)
+    WHERE state IN ('PREFLIGHT','INSTALLING','RECONCILING');
+CREATE INDEX IF NOT EXISTS spk_acceptance_due ON spk_acceptance_tasks(state,deadline);
+CREATE INDEX IF NOT EXISTS spk_acceptance_recent ON spk_acceptance_tasks(created_at);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_acceptance_tasks','','流水线实机验收的按次授权、设备锁和证据'),
+    ('spk_acceptance_tasks','id','验收任务及远端收据标识'),
+    ('spk_acceptance_tasks','project_id','项目标识'),
+    ('spk_acceptance_tasks','run_id','流程运行编号'),
+    ('spk_acceptance_tasks','node_id','流程节点标识'),
+    ('spk_acceptance_tasks','artifact_id','静态校验后的制品标识'),
+    ('spk_acceptance_tasks','package_id','套件标识'),
+    ('spk_acceptance_tasks','version','目标版本'),
+    ('spk_acceptance_tasks','sha256','候选文件摘要'),
+    ('spk_acceptance_tasks','device_id','授权设备标识'),
+    ('spk_acceptance_tasks','device_name','设备名称快照'),
+    ('spk_acceptance_tasks','host','待确认的设备地址'),
+    ('spk_acceptance_tasks','model','设备机型'),
+    ('spk_acceptance_tasks','architecture','设备架构'),
+    ('spk_acceptance_tasks','dsm_version','固件版本'),
+    ('spk_acceptance_tasks','installed_version','预检时原版本'),
+    ('spk_acceptance_tasks','state','验收状态'),
+    ('spk_acceptance_tasks','message','脱敏的进度或结论'),
+    ('spk_acceptance_tasks','actor','本次授权管理员'),
+    ('spk_acceptance_tasks','created_at','创建时间毫秒'),
+    ('spk_acceptance_tasks','authorized_at','本次授权时间毫秒'),
+    ('spk_acceptance_tasks','started_at','预检开始时间毫秒'),
+    ('spk_acceptance_tasks','completed_at','结束时间毫秒'),
+    ('spk_acceptance_tasks','deadline','当前等候授权或执行的截止时间毫秒'),
+    ('spk_acceptance_tasks','revision','状态乐观锁'),
+    ('spk_acceptance_tasks','policy_json','固定的本轮策略'),
+    ('spk_acceptance_tasks','checks_json','脱敏的各项证据'),
+    ('spk_acceptance_tasks','device_key','用于设备互斥的主机指纹'),
+    ('spk_acceptance_tasks','identity_hash','设备配置摘要'),
+    ('spk_acceptance_tasks','target_count','本轮冻结的目标数'),
+    ('spk_acceptance_tasks','cancel_requested','运行中请求停止后保留锁直至执行线程退出');
+
+CREATE INDEX IF NOT EXISTS spk_acceptance_by_artifact ON spk_acceptance_tasks(artifact_id,created_at);
+CREATE TABLE IF NOT EXISTS spk_acceptance_requirements (
+    artifact_id TEXT PRIMARY KEY REFERENCES spk_artifacts(id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL
+);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_acceptance_requirements','','首次受实机验收约束的制品'),
+    ('spk_acceptance_requirements','artifact_id','关联制品'),
+    ('spk_acceptance_requirements','run_id','首次受约束的运行');

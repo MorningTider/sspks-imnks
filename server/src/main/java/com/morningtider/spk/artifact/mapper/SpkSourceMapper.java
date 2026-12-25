@@ -34,6 +34,31 @@ public interface SpkSourceMapper {
     void record(SpkOriginDo origin);
 
     /**
+     * 原子记住首次需要实机验收的制品，后续运行和删除运行历史不能解除限制。
+     *
+     * @param id 制品标识
+     * @param runId 流程标识
+     */
+    void rememberAcceptance(@Param("id") String id,
+        @Param("runId") String runId);
+
+    /**
+     * 判断尚未公开的制品是否已经受实机门禁约束。
+     *
+     * @param id 制品标识
+     * @return 首次发布必须经过实机验收
+     */
+    boolean requiresAcceptance(String id);
+
+    /**
+     * 按任务首次创建时间定位最近一轮实机验收，禁止跳过新失败而复用旧成功。
+     *
+     * @param id 制品标识
+     * @return 最近运行标识
+     */
+    String latestAcceptance(String id);
+
+    /**
      * 读取具有发布资格的原始证据。
      *
      * @param id 制品标识

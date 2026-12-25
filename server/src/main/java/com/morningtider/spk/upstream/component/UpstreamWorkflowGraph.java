@@ -162,6 +162,10 @@ public final class UpstreamWorkflowGraph {
                 .stream()
                 .filter(node -> before.contains(node.step().id()))
                 .toList();
+            if (step.kind() == Kind.DEVICE_ACCEPTANCE &&
+                (step.input() == null || !step.after().contains(step.input()))) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_ACCEPTANCE_GRAPH);
+            }
             String source = chooseSource(step, predecessors);
             List<Binding> sameProduct = predecessors
                 .stream()
@@ -215,6 +219,26 @@ public final class UpstreamWorkflowGraph {
                     predecessors
                         .stream()
                         .anyMatch(node -> node.step().kind() == Kind.DETECT);
+                case DEVICE_ACCEPTANCE -> {
+                    Binding verifiedInput = graph.get(step.input());
+                    if (draft == null ||
+                        verifiedInput == null ||
+                        !step.after().contains(step.input()) ||
+                        verifiedInput.step().kind() != Kind.VERIFY_SPK ||
+                        !draft.equals(verifiedInput.draft()) ||
+                        step
+                            .conditions()
+                            .getOrDefault(step.input(), Outcome.SUCCEEDED) !=
+                            Outcome.SUCCEEDED ||
+                        (step.routing() != null &&
+                            step
+                                .routing()
+                                .predicates()
+                                .containsKey(step.input()))) {
+                        throw new UpstreamException(UpstreamErrorCode.WORKFLOW_ACCEPTANCE_GRAPH);
+                    }
+                    yield true;
+                }
                 case VERIFY_SPK, CHECK_PACKAGE -> source != null &&
                     graph.get(source).step().loopVerification() == null;
                 case IMPORT_SPK -> verified &&
@@ -238,7 +262,30 @@ public final class UpstreamWorkflowGraph {
             ordered.add(node);
             remaining.remove(step);
         }
+        validateAcceptance(ordered, graph);
         return List.copyOf(ordered);
+    }
+
+    private static void validateAcceptance(List<Binding> ordered,
+        Map<String, Binding> graph) {
+        for (Binding gate : ordered) {
+            if (gate.step().kind() != Kind.DEVICE_ACCEPTANCE) continue;
+            Step draft = graph.get(gate.draft()).step();
+            for (Binding review : ordered) {
+                if (review.draft() == null ||
+                    (review.step().kind() != Kind.APPROVAL &&
+                        review.step().kind() != Kind.PUBLISH)) continue;
+                Step other = graph.get(review.draft()).step();
+                boolean same =
+                    gate.draft().equals(review.draft()) ||
+                    (draft.kind() == Kind.USE_SPK &&
+                        other.kind() == Kind.USE_SPK &&
+                        Objects.equals(draft.value(), other.value()));
+                if (same && !review.ancestors().contains(gate.step().id())) {
+                    throw new UpstreamException(UpstreamErrorCode.WORKFLOW_ACCEPTANCE_GRAPH);
+                }
+            }
+        }
     }
 
     private static String chooseSource(Step step, List<Binding> predecessors) {
