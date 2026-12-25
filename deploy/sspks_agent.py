@@ -291,6 +291,7 @@ def main():
     actions.add_parser("recover")
     run = actions.add_parser("run")
     run.add_argument("--once", action="store_true")
+    run.add_argument("--reported", action="store_true", help=argparse.SUPPRESS)
     test = actions.add_parser("accept-test", help="仅在独立授权的测试机上启动，绝不在生产机启用")
     test.add_argument("--device", required=True)
     test.add_argument("--once", action="store_true")
@@ -314,6 +315,8 @@ def main():
                 return
             time.sleep(3)
     if args.action == "run":
+        if args.reported:
+            time.sleep(60)
         while True:
             try:
                 report(args.state)

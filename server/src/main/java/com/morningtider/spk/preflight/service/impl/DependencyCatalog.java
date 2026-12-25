@@ -15,11 +15,15 @@ import com.morningtider.spk.device.dto.DevicePackageDto;
 import com.morningtider.spk.preflight.service.impl.DependencyFeedCache.Directory;
 import com.morningtider.spk.preflight.service.impl.DependencyFeedCache.Entry;
 import com.morningtider.spk.preflight.service.impl.PackageRequirements.Rule;
+import com.morningtider.spk.source.component.SynologyDownloadCenter.Lookup;
+import com.morningtider.spk.source.component.SynologyDownloadCenter.Match;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -105,6 +109,9 @@ final class DependencyCatalog {
     private final DeviceDto device;
     private final String firmware;
     private final Directory external;
+    private final Lookup synology;
+    private final Map<String, Match> checked = new HashMap<>();
+    private Set<String> reserved;
     private final Map<String, String> installed = new HashMap<>();
     private final Map<String, SpkArtifactDto> stable = new HashMap<>();
     private final Map<String, Offers> offers = new HashMap<>();
@@ -122,6 +129,7 @@ final class DependencyCatalog {
         String firmware,
         List<SpkArtifactDto> published,
         Directory external,
+        Lookup synology,
         Set<String> warnings) {
         this.store = store;
         this.access = access;
@@ -129,6 +137,7 @@ final class DependencyCatalog {
         this.device = device;
         this.firmware = firmware;
         this.external = external;
+        this.synology = synology;
         this.warnings = warnings;
         this.stale =
             device != null &&
@@ -145,6 +154,56 @@ final class DependencyCatalog {
 
     Offers offers(String id) {
         return offers.computeIfAbsent(id, this::load);
+    }
+
+    /** 仅为尚无公开来源的必需项查询群晖，已装版本满足时不探测外网。 */
+    Offers required(String id, List<Rule> constraints) {
+        Offers existing = offers(id);
+        if (existing.stable() != null ||
+            existing.pin() != null ||
+            existing.external() != null ||
+            existing
+                .choices()
+                .stream()
+                .anyMatch(c ->
+                    constraints
+                        .stream()
+                        .allMatch(rule -> existing.acceptable(c, rule)))) return existing;
+        Match match = checked.computeIfAbsent(id, this::discover);
+        if (match.version() == null) return existing;
+        Entry official = new Entry("群晖下载中心", match.version(), Map.of());
+        List<Candidate> choices = new ArrayList<>(existing.choices());
+        choices.add(new Candidate("SYNOLOGY", match.version(), null, official));
+        Offers combined = new Offers(existing.installed(),
+            null,
+            null,
+            null,
+            official,
+            existing.stale(),
+            List.copyOf(choices));
+        offers.put(id, combined);
+        return combined;
+    }
+
+    private Match discover(String id) {
+        if (reserved == null) {
+            reserved = new HashSet<>();
+            for (String name : store.reservedPackageIds())
+                reserved.add(name.toLowerCase(Locale.ROOT));
+            for (String name : external.items().keySet())
+                reserved.add(name.toLowerCase(Locale.ROOT));
+        }
+        if (reserved.contains(id.toLowerCase(Locale.ROOT))) return new Match(null,
+            "该 ID 受平台保护，请先提供兼容的正式版本");
+        return synology.find(id);
+    }
+
+    String missing(String id) {
+        Offers current = offers(id);
+        Match match = checked.get(id);
+        if (match == null) return current.missing();
+        if (match.problem() != null) return (current.missing() + "，" + match.problem());
+        return "群晖官方版本 " + match.version() + " 不满足依赖约束或需要降级";
     }
 
     private Offers load(String id) {

@@ -9,6 +9,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /** 无人值守策略。环境按值复制到配方，避免影响已审批修订。 */
@@ -91,5 +92,36 @@ public record AutomationSettings(@Min(1) @Max(10080) int queueMinutes,
         @Min(64) @Max(1024) Integer memoryMiB,
         @Min(16) @Max(128) Integer pids,
         @Min(8) @Max(256) Integer tmpMiB,
-        @Min(1) @Max(512) Integer fileMiB) {}
+        @Min(1) @Max(512) Integer fileMiB,
+        @Size(max = 20)
+        Map<
+            @Pattern(regexp = "[a-z][a-z0-9_-]{0,24}") String,
+            @NotNull @Pattern(regexp = "[0-9]{1,8}([.][0-9]{1,8}){0,3}") String
+        > tools,
+        @Pattern(regexp = "linux/(arm64|amd64)|") String platform) {
+        /** 已有环境不自动推测包含的工具版本。 */
+        public Environment(String name,
+            String executor,
+            String image,
+            String dependency,
+            Integer timeoutSeconds,
+            Integer cpuPercent,
+            Integer memoryMiB,
+            Integer pids,
+            Integer tmpMiB,
+            Integer fileMiB) {
+            this(name,
+                executor,
+                image,
+                dependency,
+                timeoutSeconds,
+                cpuPercent,
+                memoryMiB,
+                pids,
+                tmpMiB,
+                fileMiB,
+                null,
+                null);
+        }
+    }
 }

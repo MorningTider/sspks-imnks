@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import { h } from "vue";
@@ -55,7 +56,7 @@ function requests(t, responses) {
                     "application/json",
                 );
         }
-        const next = responses.shift();
+        const next = await responses.shift();
         return next instanceof Response ? next : Response.json({ data: next });
     });
     return calls;
@@ -96,11 +97,14 @@ test("顶栏只保留统一接入，同仓库忽略大小写和 .git/，打开�
     });
     const html = await render();
     assert.doesNotMatch(html, /仅检测新版本|启用检测/);
-    assert.match(html, /接入并自动发布/);
+    assert.match(html, /自动接入/);
+    assert.match(html, /自动匹配已同步的群晖/);
+    assert.match(html, /原生优先.*立即构建、校验并自动发布/);
     state.quickUrl.value = "https://GitHub.com/Owner/EXAMPLE.git/";
     await Promise.all([state.connectRepository(), state.connectRepository()]);
     assert.deepEqual(calls, [[path, "GET", undefined]]);
     assert.deepEqual(state.setupProject.value, project);
+    assert.equal(state.setupArchitecture.value, "auto");
     assert.equal(state.quick.value, false);
     state.editWorkflow();
     assert.deepEqual(opened, [["workflow", project.id]]);
@@ -185,7 +189,7 @@ function analysis() {
                 },
             ],
         },
-        { firmware: "7.2.1-69057" },
+        { firmware: "7.2.1-69057", architecture: "x86_64" },
         {
             commitSha: candidate.commitSha,
             buildLocations: [{ workDirectory: ".", templates: ["go"] }],
@@ -555,6 +559,7 @@ test("普通仓库自动探测未命中正式版和标签时保留分支接入�
         ],
     );
     assert.equal(calls[5][2].source, "BRANCH");
+    assert.equal(calls[5][2].deploymentPolicy, "NATIVE_PREFERRED");
     assert.equal(calls[5][2].refName, "master");
     assert.equal(state.quick.value, true);
 });
@@ -598,4 +603,318 @@ test("项目选择 API 身份不影响正式发行与标签，也不会当成 Gi
     state.credentialChoice.value = "git";
     assert.equal(state.githubCredentialId.value, "");
     assert.equal(state.useGitHubRelease.value, false);
+});
+
+const goTools = [{ tool: "go", constraint: ">=1.21", evidence: "go.mod" }];
+const resolution = {
+    template: "go",
+    platform: "linux/amd64",
+    image: "example.invalid/go@sha256:" + "b".repeat(64),
+    tag: "1.22",
+    lock: "linux/amd64;go=1.22.0",
+    versions: { go: "1.22.0" },
+    source: "registry",
+    environment: null,
+};
+const armResolution = {
+    ...resolution,
+    platform: "linux/arm64",
+    image: "example.invalid/go@sha256:" + "c".repeat(64),
+    lock: "linux/arm64;go=1.22.0",
+};
+function sourceTools() {
+    const inputs = analysis();
+    inputs[2].buildLocations[0].tools = goTools;
+    return inputs;
+}
+
+test("只输入仓库地址，匹配群晖 ARM64，按正式版本与原生优先策略初始化", async (t) => {
+    const inputs = sourceTools();
+    inputs[1].architecture = "armv8";
+    const current = { ...candidate, ref: "v1.2.3", assets: [] };
+    const created = { ...project, deploymentPolicy: "NATIVE_PREFERRED" };
+    const calls = requests(t, [
+        [], current, created, { items: [created], total: 1, page: 1, pageSize: 20 },
+        empty, current, ...inputs, armResolution, enabled,
+    ]);
+    const page = await form(Projects, {});
+    page.state.quickUrl.value = project.repository;
+    await page.state.connectRepository();
+    assert.equal(calls[2][2].deploymentPolicy, "NATIVE_PREFERRED");
+    assert.equal(calls[2][2].source, "RELEASE");
+    const { state } = await form(Automation, {
+        project: page.state.setupProject.value,
+        architecture: page.state.setupArchitecture.value,
+        quick: page.state.quick.value,
+    });
+    await state.load(page.state.quick.value);
+    assert.equal(calls.at(-2)[2].platform, "linux/arm64");
+    assert.equal(calls.at(-1)[0], setupPath);
+    assert.match(calls.at(-1)[2].recipe.packageInfo, /^arch="armv8"$/m);
+    assert.equal(calls.at(-1)[2].recipe.stages[0].toolchainLock, armResolution.lock);
+});
+
+test("没有唯一可用架构时等待明确选择，不默认 x86 或直接发布", async (t) => {
+    const inputs = sourceTools();
+    inputs[1].architecture = null;
+    const calls = requests(t, [
+        empty, tagCandidate, inputs[0], inputs[1], ...inputs, armResolution, enabled,
+    ]);
+    const { state, render } = await form(Automation, { project: tag, quick: true });
+    await state.load(true);
+    assert.match(await render(), /没有唯一可用的目标架构/);
+    await state.initialize();
+    assert.equal(calls.length, 4);
+    await state.chooseTarget({ target: { value: "armv8" } });
+    assert.equal(calls.at(-1)[2].platform, "linux/arm64");
+    assert.equal(calls.filter(([url]) => url === setupPath).length, 0);
+    await state.initialize();
+    assert.match(calls.at(-1)[2].recipe.packageInfo, /^arch="armv8"$/m);
+});
+
+test("原生优先遇到 Compose 清单仍展示唯一原生入口，等待核对服务依赖", async (t) => {
+    const inputs = sourceTools();
+    inputs[2].composeFiles = ["compose.yaml"];
+    const calls = requests(t, [empty, tagCandidate, ...inputs, resolution, enabled]);
+    const { state, render } = await form(Automation, {
+        project: { ...tag, deploymentPolicy: "NATIVE_PREFERRED" },
+        quick: true,
+    });
+    await state.load(true);
+    assert.match(await render(), /此原生配方不包含清单中的服务/);
+    assert.equal(calls.filter(([url]) => url === setupPath).length, 0);
+    await state.initialize();
+    assert.equal(calls.at(-1)[2].recipe.stages[0].autoToolchain, "go");
+});
+
+test("自动接入按目录和目标架构解析工具版本，固定镜像和版本锁", async (t) => {
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...sourceTools(),
+        resolution,
+        enabled,
+    ]);
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
+    await state.load(true);
+    assert.deepEqual(calls[5], [
+        "/api/admin/toolchains/resolve",
+        "POST",
+        { template: "go", platform: "linux/amd64", tools: goTools },
+    ]);
+    assert.match(await render(), /go.mod/);
+    assert.match(await render(), /go 1.22.0/);
+    const [url, , body] = calls.at(-1);
+    assert.equal(url, setupPath);
+    assert.equal(body.fallback, null);
+    assert.equal(body.recipe.stages[0].image, resolution.image);
+    assert.equal(body.recipe.stages[0].autoToolchain, "go");
+    assert.equal(body.recipe.stages[0].toolchainLock, resolution.lock);
+});
+
+test("匹配固定预设时不附加自动标记", async (t) => {
+    const inputs = sourceTools();
+    const environment = inputs[0].environments[0];
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...inputs,
+        { ...resolution, environment, image: environment.image, lock: null },
+        enabled,
+    ]);
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
+    await state.load(true);
+    assert.match(await render(), /匹配预设 go/);
+    const stage = calls.at(-1)[2].recipe.stages[0];
+    assert.equal(stage.image, environment.image);
+    assert.equal("autoToolchain" in stage, false);
+    assert.equal("toolchainLock" in stage, false);
+});
+
+test("顶栏选择 ARM64 后源码快速接入的解析平台、预览、INFO、镜像和锁一致", async (t) => {
+    const calls = requests(t, [
+        [tag],
+        empty,
+        tagCandidate,
+        ...sourceTools(),
+        armResolution,
+        enabled,
+    ]);
+    const page = await form(Projects, {});
+    assert.match(await page.render(), /源码目标架构/);
+    page.state.quickMode.value = "release";
+    assert.doesNotMatch(await page.render(), /源码目标架构/);
+    page.state.quickMode.value = "auto";
+    page.state.quickArchitecture.value = "armv8";
+    page.state.quickUrl.value = tag.repository;
+    await page.state.connectRepository();
+    assert.equal(page.state.setupArchitecture.value, "armv8");
+    const { state, render } = await form(Automation, {
+        project: tag,
+        architecture: page.state.setupArchitecture.value,
+        quick: true,
+    });
+    await state.load(true);
+    assert.equal(calls.at(-2)[2].platform, "linux/arm64");
+    const [url, , body] = calls.at(-1);
+    assert.equal(url, setupPath);
+    assert.match(body.recipe.packageInfo, /^arch="armv8"$/m);
+    assert.equal(body.recipe.stages[0].image, armResolution.image);
+    assert.equal(body.recipe.stages[0].toolchainLock, armResolution.lock);
+    const html = await render();
+    assert.match(html, /value="armv8"[^>]*selected/);
+    assert.match(html, /arch=&quot;armv8&quot;/);
+    assert.match(html, /linux\/arm64/);
+});
+
+test("源码切换架构撤销确认，延迟的成功与失败都不能覆盖最新解析", async (t) => {
+    const oldArm = Promise.withResolvers();
+    const oldIntel = Promise.withResolvers();
+    const calls = requests(t, [
+        monitor,
+        tagCandidate,
+        ...sourceTools(),
+        resolution,
+        oldArm.promise,
+        oldIntel.promise,
+        armResolution,
+        enabled,
+    ]);
+    const { state, render } = await form(Automation, { project: tag });
+    await state.load();
+    state.confirmed.value = true;
+    const first = state.changeArchitecture({ target: { value: "armv8" } });
+    await setImmediate();
+    assert.equal(state.matched.value, undefined);
+    assert.equal(state.confirmed.value, false);
+    assert.match(await render(), /正在匹配 armv8/);
+    await state.initialize();
+    assert.equal(calls.at(-1)[0], "/api/admin/toolchains/resolve");
+    const second = state.changeArchitecture({ target: { value: "x86_64" } });
+    await setImmediate();
+    await state.changeArchitecture({ target: { value: "armv8" } });
+    oldIntel.resolve(resolution);
+    oldArm.resolve(Response.json({ msg: "早期请求失败" }, { status: 503 }));
+    await Promise.all([first, second]);
+    assert.equal(state.matched.value.image, armResolution.image);
+    assert.equal(state.matchError.value, "");
+    assert.equal(state.localEnvironment.value, undefined);
+    assert.equal(state.resolving.value, false);
+    await state.initialize();
+    assert.equal(calls.filter(([url]) => url === setupPath).length, 0);
+    state.confirmed.value = true;
+    await state.initialize();
+    const { recipe } = calls.at(-1)[2];
+    assert.match(recipe.packageInfo, /^arch="armv8"$/m);
+    assert.equal(recipe.stages[0].toolchainLock, armResolution.lock);
+    assert.equal(calls.filter(([url]) => url.includes("/analysis?")).length, 1);
+});
+
+test("手动固定镜像后不切换架构，恢复自动匹配后允许按新目标重新解析", async (t) => {
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...sourceTools(),
+        resolution,
+        armResolution,
+        enabled,
+    ]);
+    const { state, render } = await form(Automation, { project: tag });
+    await state.load();
+    state.pinImage();
+    await state.changeArchitecture({ target: { value: "armv8" } });
+    assert.equal(calls.length, 6);
+    assert.equal(state.architecture.value, "x86_64");
+    assert.equal(state.localEnvironment.value.image, resolution.image);
+    assert.match(await render(), /已固定镜像/);
+    state.selectMatched();
+    await state.changeArchitecture({ target: { value: "armv8" } });
+    state.pinImage();
+    await state.initialize();
+    const { recipe } = calls.at(-1)[2];
+    assert.match(recipe.packageInfo, /^arch="armv8"$/m);
+    assert.equal(recipe.stages[0].image, armResolution.image);
+    assert.equal("autoToolchain" in recipe.stages[0], false);
+});
+
+test("成品 SPK 和固定配方保留原架构，目标不一致时不会自动发布", async (t) => {
+    const calls = requests(t, [empty, candidate, ...analysis(), enabled]);
+    const { state, render } = await form(Automation, {
+        project,
+        architecture: "armv8",
+    });
+    await state.load(true);
+    assert.doesNotMatch(await render(), /目标架构/);
+    await state.switchSource();
+    assert.match(await render(), /此配方固定使用 x86_64/);
+    await state.initialize();
+    assert.equal(calls.length, 5);
+    state.acceptFixedTarget();
+    await state.initialize();
+    assert.match(calls.at(-1)[2].recipe.packageInfo, /^arch="x86_64"$/m);
+});
+
+test("无法匹配时禁止自动提交现有预设，允许用户显式固定镜像", async (t) => {
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...sourceTools(),
+        Response.json({ msg: "无法匹配" }, { status: 409 }),
+        enabled,
+    ]);
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
+    await state.load(true);
+    assert.equal(calls.length, 6);
+    assert.match(await render(), /项目构建镜像/);
+    assert.equal(state.localEnvironment.value.image, "");
+    state.localEnvironment.value.image = resolution.image;
+    await state.initialize();
+    const stage = calls.at(-1)[2].recipe.stages[0];
+    assert.equal(stage.image, resolution.image);
+    assert.equal("autoToolchain" in stage, false);
+    assert.equal("toolchainLock" in stage, false);
+});
+
+test("多模板时等待明确选择，只发送所选模板要求", async (t) => {
+    const inputs = sourceTools();
+    inputs[2].buildLocations[0].templates = ["go", "gradle"];
+    inputs[2].buildLocations[0].tools = [
+        ...goTools,
+        { tool: "jdk", constraint: "21", evidence: "build.gradle" },
+    ];
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...inputs,
+        ...inputs,
+        resolution,
+    ]);
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
+    await state.load(true);
+    assert.equal(calls.length, 5);
+    assert.match(await render(), /构建目录与模板/);
+    assert.match(await render(), /jdk 21/);
+    await state.chooseTemplate({ target: { value: "0" } });
+    assert.deepEqual(calls.at(-1), [
+        "/api/admin/toolchains/resolve",
+        "POST",
+        { template: "go", platform: "linux/amd64", tools: goTools },
+    ]);
+    assert.equal(state.item.value.template, "go");
+    state.pinImage();
+    assert.equal(state.localEnvironment.value.image, resolution.image);
+    state.selectMatched();
+    assert.equal(state.localEnvironment.value, undefined);
 });

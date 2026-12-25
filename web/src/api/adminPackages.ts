@@ -1,6 +1,7 @@
 import { requestPage } from "../utils/adminPage";
 import { request } from "./request";
 import type { RuntimeCheck } from "./runtimeChecks";
+import type { LegacyEvidence } from "./spkSources";
 
 const path = "/api/admin/packages";
 
@@ -42,6 +43,7 @@ export interface AdminArtifact {
     maintainer: string | null;
     description: string | null;
     sources?: string[];
+    legacy_evidence?: LegacyEvidence;
     public_release_blocked: boolean;
 }
 

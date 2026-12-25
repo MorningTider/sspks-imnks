@@ -46,6 +46,7 @@ public class BuildImageServiceImpl implements BuildImageService {
             ")*@sha256:[0-9a-f]{64}");
     private static final Set<String> FAILURES = Set.of("PULL_FAILED",
         "PULL_TIMEOUT",
+        "REGISTRY_UNAVAILABLE",
         "REGISTRY_AUTH",
         "WRONG_PLATFORM",
         "VERIFY_FAILED",

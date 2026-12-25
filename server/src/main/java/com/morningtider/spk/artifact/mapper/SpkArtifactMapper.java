@@ -58,7 +58,8 @@ public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
     /**
      * 一次查询管理列表所需的安装包来源。
      *
-     * @return 去重后的安装包与来源类型
+     * @param ids 当前页面的制品标识，查询全部时为空值
+     * @return 各安装包的首次来源，缺少首次记录时附带历史关联
      */
     List<Source> sources(@Param("ids") List<String> ids);
 
@@ -103,7 +104,11 @@ public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
 
     record VersionCount(String packageId, long versionCount) {}
 
-    record Source(String artifactId, String kind) {}
+    record Source(String artifactId,
+        String kind,
+        boolean manualUpload,
+        String taskId,
+        String commitSha) {}
 
     /**
      * 查询该套件公开发布过的历史版本，包含已撤下版本。

@@ -5,8 +5,25 @@ export const sourceLabels = {
     BUILD: "平台构建",
     UPSTREAM: "上游成品",
     EXTERNAL: "第三方套件源",
-    UNKNOWN: "历史来源不明",
+    UNKNOWN: "未记录来源",
 };
+
+export interface LegacyEvidence {
+    manualUpload: boolean;
+    taskId: string | null;
+    commitSha: string | null;
+}
+
+export function sourceLabel(kind?: string, evidence?: LegacyEvidence) {
+    if (kind && kind !== "UNKNOWN")
+        return (
+            sourceLabels[kind as keyof typeof sourceLabels] ??
+            sourceLabels.UNKNOWN
+        );
+    if (evidence?.manualUpload) return "历史手动上传记录";
+    if (evidence?.taskId) return "历史构建关联";
+    return sourceLabels.UNKNOWN;
+}
 
 export type WorkflowProduct = "BUILD" | "UPSTREAM" | "EXTERNAL";
 
@@ -39,6 +56,7 @@ export interface OriginRecord {
 export interface OriginHistory {
     known: boolean;
     events: OriginRecord[];
+    legacyEvidence?: LegacyEvidence;
 }
 
 const packages = "/api/admin/packages/";

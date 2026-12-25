@@ -14,6 +14,7 @@ import {
     type BuildAttemptLog,
 } from "../api/buildTasks";
 import { compareSteps, changedLog } from "../utils/traceMetrics";
+import { versionLockLabel } from "../utils/toolVersions";
 import { formatDateTime, formatElapsedTime } from "../utils/dateTime";
 const props = defineProps<{
     selected: { project: string; run: WorkflowRunSummary }[];
@@ -54,6 +55,40 @@ function dependencies(revision: PipelineRevision) {
         step.inputSteps,
     ]);
 }
+function toolchainChanges(
+    previous: PipelineRevision,
+    current: PipelineRevision,
+) {
+    const labels = (revision: PipelineRevision) =>
+        new Map(
+            revision.stages.map((step, index) => [
+                step.stepKey || String(index + 1),
+                step.autoToolchain
+                    ? step.autoToolchain +
+                      " · " +
+                      versionLockLabel(step.toolchainLock)
+                    : "固定镜像",
+            ]),
+        );
+    const before = labels(previous);
+    const after = labels(current);
+    const output: string[] = [];
+    for (const key of new Set([...before.keys(), ...after.keys()])) {
+        const left = before.get(key),
+            right = after.get(key);
+        if ((!left || left === "固定镜像") && (!right || right === "固定镜像"))
+            continue;
+        output.push(
+            "工具链 " +
+                key +
+                " · " +
+                (left === right
+                    ? left + "（未变）"
+                    : (left ?? "无") + " → " + (right ?? "无")),
+        );
+    }
+    return output;
+}
 async function showDiff(id: string) {
     const row = rows.value.find((item) => item.id === id);
     const a = row?.before?.buildId,
@@ -86,6 +121,7 @@ async function showDiff(id: string) {
                     (two?.slice(0, 8) ?? "—"),
             );
         if (previous && current) {
+            recipes.value.push(...toolchainChanges(previous, current));
             recipes.value.push(
                 JSON.stringify(dependencies(previous)) ===
                     JSON.stringify(dependencies(current))

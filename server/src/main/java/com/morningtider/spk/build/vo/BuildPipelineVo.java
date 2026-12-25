@@ -67,7 +67,9 @@ public record BuildPipelineVo(String id,
                         stage.memoryMiB(),
                         stage.pids(),
                         stage.tmpMiB(),
-                        stage.fileMiB()))
+                        stage.fileMiB(),
+                        stage.autoToolchain(),
+                        stage.toolchainLock()))
                 .toList(),
             revision.packageIconSource(),
             revision.payloadIconPath(),

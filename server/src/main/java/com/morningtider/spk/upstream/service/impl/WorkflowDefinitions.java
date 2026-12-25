@@ -336,6 +336,7 @@ class WorkflowDefinitions {
         String secondary = null;
         String pattern = null;
         String packageId;
+        String verificationArchitecture = null;
         if (setup.release() != null) {
             if (setup.recipe() != null || setup.fallback() != null) {
                 throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
@@ -364,7 +365,15 @@ class WorkflowDefinitions {
                     setup.fallback(),
                     actor).id();
             }
-            packageId = BuildPackageInfo.inspect(primary.packageInfo()).get("package");
+            Map<String, String> info = BuildPackageInfo.inspect(primary.packageInfo());
+            packageId = info.get("package");
+            // 新源码配方按确认的单一架构校验。成品和带机型限制的配方沿用原有机型检查。
+            String arch = info.get("arch");
+            if (SpkArchitecture.validTarget(arch) &&
+                info.getOrDefault("model", "").isBlank() &&
+                info.getOrDefault("exclude_model", "").isBlank()) {
+                verificationArchitecture = arch;
+            }
         }
         if (settingsService.lockedPackages().contains(packageId) ||
             settingsService.automation().protectedIds().contains(packageId) ||
@@ -410,7 +419,7 @@ class WorkflowDefinitions {
                     step.name(),
                     step.after(),
                     null,
-                    null,
+                    kind == Kind.VERIFY_SPK ? verificationArchitecture : null,
                     null,
                     null,
                     kind == Kind.PUBLISH

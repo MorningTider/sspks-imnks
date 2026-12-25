@@ -16,6 +16,7 @@ const failureStages: Record<string, string> = {
     "source-auth": "源码访问授权失败",
     "fetch-source": "拉取源码",
     "prepare-workspace": "准备独立工作区",
+    "prepare-toolchain": "准备并核验工具链",
     "check-image": "检查构建镜像",
     "prepare-icon": "准备 SPK 图标",
     "render-icon": "从构建产物生成 SPK 图标",

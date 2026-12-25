@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { readAutomation, type Environment } from "../api/automation";
+import {
+    resolveToolchain,
+    type ToolchainResolution,
+} from "../api/toolchainResolution";
 import {
     latestBuildCandidate,
     stageLimits,
@@ -15,7 +19,12 @@ import {
     type ReleaseSetup,
 } from "../api/upstreamWorkflow";
 import { calendarLabel } from "../utils/workflowCalendar";
-import { readTargetProfile } from "../utils/targetProfile";
+import { readInfoField, writeInfoField } from "../utils/packageInfo";
+import { fixedImage, platformForArchitecture } from "../utils/toolVersions";
+import {
+    readTargetProfile,
+    type TargetArchitecture,
+} from "../utils/targetProfile";
 import {
     analyzeCandidate,
     type RecipeCandidate,
@@ -39,9 +48,10 @@ const props = withDefaults(
         quick?: boolean;
         minute?: number;
         mode?: "auto" | "source" | "release";
+        architecture?: "auto" | TargetArchitecture;
         project: UpstreamProject;
     }>(),
-    { mode: "auto" },
+    { mode: "auto", architecture: "auto" },
 );
 const emit = defineEmits<{ close: []; saved: []; configure: [] }>();
 const open = ref(true);
@@ -78,14 +88,16 @@ const prefix = computed(() =>
 );
 const item = ref<RecipeCandidate>();
 const reason = ref("");
+const alternatives = ref<RecipeCandidate[]>([]);
+const matched = ref<ToolchainResolution>();
+const matchError = ref("");
 const presets = ref<Environment[]>([]);
 const localEnvironment = ref<Environment>();
-const fixedImage = /^(?:[a-z0-9][a-z0-9./:_-]*@)?sha256:[0-9a-f]{64}$/;
 const preset = ref("");
 const fallback = ref("");
 const recoverCold = ref(true);
 const recovery = computed(() => {
-    if (!item.value || !preset.value) return;
+    if (!item.value || !preset.value || item.value.tools?.length) return;
     if (!recoverCold.value)
         return fallback.value
             ? {
@@ -97,17 +109,151 @@ const recovery = computed(() => {
     return recoveryPlan(item.value.command, preset.value, fallback.value);
 });
 const start = ref("");
-const info = ref("");
-const options = computed(() =>
-    presets.value.filter(
-        (env) => env.executor === item.value?.executor && !env.dependency,
-    ),
+const architecture = ref(props.architecture);
+const needsArchitecture = ref(false);
+const suggestedInfo = ref("");
+const info = computed(() =>
+    item.value?.tools?.length
+        ? writeInfoField(suggestedInfo.value, "arch", architecture.value)
+        : suggestedInfo.value,
 );
+const targetPlatform = computed(() =>
+    platformForArchitecture(readInfoField(info.value, "arch")),
+);
+const fixedTargetMismatch = computed(
+    () =>
+        !!item.value &&
+        !item.value.tools?.length &&
+        readInfoField(info.value, "arch") !== architecture.value,
+);
+const resolving = ref(false);
+// 同一架构可被连续选中，用请求序号区分已过期的匹配结果。
+let resolutionId = 0;
+function clearEnvironment() {
+    resolutionId++;
+    resolving.value = false;
+    preset.value = "";
+    matched.value = undefined;
+    matchError.value = "";
+    fallback.value = "";
+    localEnvironment.value = undefined;
+    confirmed.value = false;
+}
+const options = computed(() =>
+    item.value?.tools?.length
+        ? matched.value?.environment
+            ? [matched.value.environment]
+            : []
+        : presets.value.filter(
+              (env) =>
+                  env.executor === item.value?.executor &&
+                  !env.dependency &&
+                  (!env.platform || env.platform === targetPlatform.value),
+          ),
+);
+function pinImage() {
+    if (!item.value) return;
+    confirmed.value = false;
+    fallback.value = "";
+    localEnvironment.value = {
+        name: "项目构建环境",
+        executor: item.value.executor,
+        image: matched.value?.image ?? "",
+        dependency: null,
+        platform: targetPlatform.value,
+    };
+    preset.value = localEnvironment.value.name;
+}
+function selectMatched() {
+    if (!matched.value) return;
+    confirmed.value = false;
+    localEnvironment.value = undefined;
+    preset.value = matched.value?.environment?.name ?? "平台自动匹配";
+}
+async function selectEnvironment(recipe: RecipeCandidate) {
+    clearEnvironment();
+    if (!recipe.tools?.length) {
+        if (!options.value.length) pinImage();
+        else
+            preset.value =
+                options.value.length === 1 ? options.value[0].name : "";
+        return;
+    }
+    const current = resolutionId;
+    resolving.value = true;
+    try {
+        const match = await resolveToolchain(
+            recipe.template,
+            targetPlatform.value,
+            recipe.tools,
+        );
+        if (current !== resolutionId) return;
+        if (
+            match.environment &&
+            match.environment.executor !== recipe.executor
+        ) {
+            throw new Error("工具链与执行器或镜像摘要不一致。");
+        }
+        matched.value = match;
+        selectMatched();
+    } catch (e) {
+        if (current !== resolutionId) return;
+        matchError.value =
+            e instanceof Error ? e.message : "未找到符合要求的构建环境。";
+        pinImage();
+    } finally {
+        if (current === resolutionId) resolving.value = false;
+    }
+}
+async function changeArchitecture(event: Event) {
+    const target = (event.target as HTMLSelectElement).value;
+    const recipe = item.value;
+    if (
+        busy.value ||
+        !recipe?.tools?.length ||
+        releaseMode.value ||
+        localEnvironment.value?.image ||
+        target === architecture.value ||
+        (target !== "x86_64" && target !== "armv8")
+    )
+        return;
+    architecture.value = target;
+    error.value = "";
+    await selectEnvironment(recipe);
+}
+async function chooseTarget(event: Event) {
+    const target = (event.target as HTMLSelectElement).value;
+    if (
+        busy.value ||
+        !needsArchitecture.value ||
+        (target !== "x86_64" && target !== "armv8")
+    )
+        return;
+    architecture.value = target;
+    await analyze();
+}
+function acceptFixedTarget() {
+    if (!fixedTargetMismatch.value || busy.value || releaseMode.value) return;
+    architecture.value = "x86_64";
+    confirmed.value = false;
+}
+async function chooseTemplate(event: Event) {
+    const index = (event.target as HTMLSelectElement).value;
+    if (index === "") return;
+    const recipe = alternatives.value[Number(index)];
+    if (recipe) await analyze(false, recipe);
+}
 watch(open, (value) => {
-    if (!value) emit("close");
+    if (!value) {
+        clearEnvironment();
+        emit("close");
+    }
 });
+onBeforeUnmount(() => resolutionId++);
 watch([executable, parameters, files], () => {
+    clearEnvironment();
     item.value = undefined;
+    alternatives.value = [];
     confirmed.value = false;
     error.value = "";
 });
@@ -124,10 +270,12 @@ watch(
 
 async function load(quick = false) {
     if (busy.value) return;
+    clearEnvironment();
     busy.value = true;
     blocked.value = false;
     error.value = "";
     item.value = undefined;
+    alternatives.value = [];
     confirmed.value = false;
     expectedRevision.value = undefined;
     commit.value = "";
@@ -199,14 +347,15 @@ async function load(quick = false) {
 }
 
 function switchSource() {
-    if (!canSwitchSource.value) return;
+    if (busy.value || !canSwitchSource.value) return;
     if (releaseMode.value) return analyze();
+    clearEnvironment();
     item.value = undefined;
     error.value = "";
     releaseMode.value = true;
 }
 
-async function analyze(quick = false) {
+async function analyze(quick = false, chosen?: RecipeCandidate) {
     if (
         busy.value ||
         !commit.value ||
@@ -217,10 +366,11 @@ async function analyze(quick = false) {
     releaseMode.value = false;
     confirmed.value = false;
     busy.value = true;
+    needsArchitecture.value = false;
     error.value = "";
     item.value = undefined;
-    fallback.value = "";
-    localEnvironment.value = undefined;
+    clearEnvironment();
+    alternatives.value = [];
     try {
         const input = parseInputs(
             executable.value,
@@ -232,16 +382,45 @@ async function analyze(quick = false) {
             readTargetProfile(),
         ]);
         if (!policy || !target) throw new Error("未取得目标 DSM 或平台设置。");
+        if (architecture.value === "auto") {
+            if (
+                target.architecture !== "x86_64" &&
+                target.architecture !== "armv8"
+            ) {
+                needsArchitecture.value = true;
+                return;
+            }
+            architecture.value = target.architecture;
+        }
         const result = await analyzeCandidate(
             props.project.id,
             commit.value,
             input,
         );
-        const selected = chooseRecipe(
+        let selected = chooseRecipe(
             result.items,
             result.composeFiles,
             result.truncated,
         );
+        // 只提示独立的原生候选。不能将 Compose 中的服务、卷或外部依赖视作已满足。
+        const reviewCompose =
+            !selected.item &&
+            !result.truncated &&
+            result.composeFiles.length > 0 &&
+            props.project.deploymentPolicy !== "CONTAINER_ALLOWED";
+        if (reviewCompose) {
+            const native = chooseRecipe(
+                result.items.filter((entry) => !entry.compose),
+                [],
+                false,
+            );
+            if (native.item && native.item.workDirectory === ".") {
+                selected = {
+                    item: native.item,
+                    reason: "存在 Compose 清单。此原生配方不包含清单中的服务、端口和挂载，请核对运行依赖后再启用。",
+                };
+            }
+        }
         const entry = result.items.find((i) => i.runtime && !i.launch);
         if (
             entry &&
@@ -250,7 +429,25 @@ async function analyze(quick = false) {
             !selected.item?.compose
         )
             throw new Error(entry.hint);
-        const recipe = selected.item;
+        if (
+            !selected.item &&
+            !result.truncated &&
+            !result.composeFiles.length
+        ) {
+            alternatives.value = result.items.filter(
+                (entry) =>
+                    !entry.incomplete &&
+                    !entry.optional &&
+                    !!entry.tools?.length,
+            );
+        }
+        const recipe = chosen
+            ? alternatives.value.find(
+                  (entry) =>
+                      entry.workDirectory === chosen.workDirectory &&
+                      entry.template === chosen.template,
+              )
+            : selected.item;
         if (!recipe)
             throw new Error(
                 [
@@ -265,6 +462,7 @@ async function analyze(quick = false) {
                 recipe.command.endsWith(" " + row.digest),
         );
         adapt.value =
+            !reviewCompose &&
             manifest?.adaptationDigest &&
             /^[a-f0-9]{64}$/.test(manifest.adaptationDigest) &&
             (recipe.manifest ||
@@ -276,15 +474,7 @@ async function analyze(quick = false) {
                 : "";
         presets.value = policy.environments;
         item.value = recipe;
-        reason.value = selected.reason;
-        preset.value =
-            options.value.length === 1 || quick
-                ? (options.value[0]?.name ?? "")
-                : "";
-        if (quick)
-            fallback.value =
-                options.value.find((o) => o.image !== options.value[0]?.image)
-                    ?.name ?? "";
+        reason.value = chosen ? "手动选择构建目录和模板。" : selected.reason;
         start.value =
             recipe.launch ?? (recipe.template === "go" ? "./dist/app" : "");
         const base = suggestInfo(
@@ -303,7 +493,7 @@ async function analyze(quick = false) {
             throw new Error(
                 "上游版本不是可用的数字版本，请在编排中设置版本规则。",
             );
-        info.value = withRuntimeDependency(base, recipe.dependency);
+        suggestedInfo.value = withRuntimeDependency(base, recipe.dependency);
         if (
             policy.protectedIds.some((name) =>
                 info.value.includes('package="' + name + '"'),
@@ -312,30 +502,54 @@ async function analyze(quick = false) {
             throw new Error(
                 "此套件已启用发布保护，请在编排中配置对应的审批策略。",
             );
-        if (!options.value.length) {
-            localEnvironment.value = {
-                name: "项目构建环境",
-                executor: recipe.executor,
-                image: "",
-                dependency: null,
-            };
-            preset.value = localEnvironment.value.name;
-        }
+        await selectEnvironment(recipe);
+        if (reviewCompose) quick = false;
     } catch (e) {
         item.value = undefined;
         error.value = e instanceof Error ? e.message : "分析失败。";
     } finally {
         busy.value = false;
     }
-    if (quick && item.value && !localEnvironment.value) await initialize();
+    if (
+        quick &&
+        !fixedTargetMismatch.value &&
+        item.value &&
+        preset.value &&
+        !localEnvironment.value &&
+        (item.value.compose || start.value.trim())
+    )
+        await initialize();
 }
 function draft(name: string, override?: string): PipelineDraft {
     const selected = item.value!;
-    const env =
-        options.value.find((option) => option.name === name) ??
-        localEnvironment.value;
+    const automatic =
+        !localEnvironment.value && matched.value && !matched.value.environment
+            ? matched.value
+            : undefined;
+    const env: Environment | undefined =
+        localEnvironment.value ??
+        (automatic
+            ? {
+                  name,
+                  executor: selected.executor,
+                  image: automatic.image,
+                  dependency: null,
+              }
+            : options.value.find((option) => option.name === name));
     if (!env || !fixedImage.test(env.image))
         throw new Error("请填写固定镜像摘要或包含摘要的镜像地址。");
+    const platform = targetPlatform.value;
+    if (
+        resolving.value ||
+        fixedTargetMismatch.value ||
+        (env.platform && env.platform !== platform) ||
+        (!localEnvironment.value &&
+            matched.value &&
+            (matched.value.platform !== platform ||
+                matched.value.template !== selected.template)) ||
+        (automatic && !automatic.lock?.startsWith(platform + ";"))
+    )
+        throw new Error("当前构建环境与套件架构不一致，请重新匹配。");
     const main: PipelineStage = {
         stepKey: "app",
         name: "构建应用",
@@ -347,6 +561,13 @@ function draft(name: string, override?: string): PipelineDraft {
                 ? "\n" + adapt.value
                 : ""),
         image: env.image,
+        ...(automatic
+            ? {
+                  autoToolchain: selected.template,
+                  toolchainLock: automatic.lock,
+              }
+            : {}),
+        ...(env.dependency ? { dependencyArchiveSha256: env.dependency } : {}),
         workDirectory: selected.workDirectory,
         artifactPath: selected.artifactPath,
         inputSteps: [],
@@ -388,6 +609,7 @@ function draft(name: string, override?: string): PipelineDraft {
 async function initialize(release?: ReleaseSetup) {
     if (
         busy.value ||
+        resolving.value ||
         blocked.value ||
         !commit.value ||
         releaseMode.value !== !!release
@@ -395,7 +617,9 @@ async function initialize(release?: ReleaseSetup) {
         return;
     if (
         !release &&
-        (!item.value || (expectedRevision.value && !confirmed.value))
+        (!item.value ||
+            fixedTargetMismatch.value ||
+            (expectedRevision.value && !confirmed.value))
     )
         return;
     busy.value = true;
@@ -490,6 +714,14 @@ onMounted(() => load(props.quick));
                 @submit.prevent="initialize()"
             >
                 <fieldset :disabled="busy">
+                    <label v-if="needsArchitecture">
+                        已同步的群晖没有唯一可用的目标架构，请选择源码目标架构
+                        <select @change="chooseTarget" required>
+                            <option value="">选择目标架构</option>
+                            <option value="x86_64">x86_64 · Intel / AMD</option>
+                            <option value="armv8">armv8 · ARM64</option>
+                        </select>
+                    </label>
                     <RecipeInputFields
                         v-model:executable="executable"
                         v-model:parameters="parameters"
@@ -498,6 +730,30 @@ onMounted(() => load(props.quick));
                     <button type="button" class="secondary" @click="analyze()">
                         重新分析
                     </button>
+                    <label v-if="alternatives.length"
+                        >构建目录与模板
+                        <select @change="chooseTemplate">
+                            <option value="">请选择构建入口</option>
+                            <option
+                                v-for="(entry, index) in alternatives"
+                                :key="entry.workDirectory + entry.template"
+                                :selected="entry === item"
+                                :value="index"
+                            >
+                                {{ entry.workDirectory }} · {{ entry.template }}
+                                {{
+                                    entry.tools
+                                        ?.map(
+                                            (tool) =>
+                                                tool.tool +
+                                                " " +
+                                                tool.constraint,
+                                        )
+                                        .join("、")
+                                }}
+                            </option>
+                        </select>
+                    </label>
                     <template v-if="item">
                         <strong
                             >{{ version }} · {{ commit.slice(0, 8) }} ·
@@ -519,17 +775,129 @@ onMounted(() => load(props.quick));
                             >
                         </p>
                         <p>{{ reason }} {{ item.hint }}</p>
+                        <div
+                            v-if="fixedTargetMismatch"
+                            class="error"
+                            role="alert"
+                        >
+                            <p>
+                                此配方固定使用 x86_64，无法按所选 armv8
+                                构建。请更换配方或确认使用 x86_64。
+                            </p>
+                            <button
+                                type="button"
+                                class="secondary"
+                                @click="acceptFixedTarget"
+                            >
+                                改用 x86_64
+                            </button>
+                        </div>
                         <p v-if="adapt">
                             新提交会重新分析入口、端口和挂载目标。权限或数据来源变化时停止自动适配。
                         </p>
                         <p v-if="item.convert">
                             指定的只读文件和持久目录初始内容会随包分发。未指定的相对目录须为空，将转成命名卷。
                         </p>
+                        <section
+                            class="tool-requirements"
+                            v-if="item.tools?.length"
+                        >
+                            <strong>构建工具 · {{ item.workDirectory }}</strong>
+                            <label
+                                >目标架构
+                                <select
+                                    :disabled="!!localEnvironment?.image"
+                                    @change="changeArchitecture"
+                                >
+                                    <option
+                                        value="x86_64"
+                                        :selected="architecture === 'x86_64'"
+                                    >
+                                        x86_64 · Intel / AMD
+                                    </option>
+                                    <option
+                                        value="armv8"
+                                        :selected="architecture === 'armv8'"
+                                    >
+                                        armv8 · ARM64
+                                    </option>
+                                </select>
+                            </label>
+                            <small v-if="localEnvironment?.image" class="muted"
+                                >已固定镜像。请先恢复匹配结果或清空镜像地址，再切换架构。</small
+                            >
+                            <p v-if="resolving" role="status">
+                                正在匹配 {{ architecture }} 构建环境…
+                            </p>
+                            <ul>
+                                <li
+                                    v-for="tool in item.tools"
+                                    :key="
+                                        tool.tool +
+                                        tool.constraint +
+                                        tool.evidence
+                                    "
+                                >
+                                    <code
+                                        >{{ tool.tool }}
+                                        {{
+                                            tool.constraint === "*"
+                                                ? "未限制版本"
+                                                : tool.constraint === "?"
+                                                  ? "请核对声明"
+                                                  : tool.constraint
+                                        }}</code
+                                    >
+                                    <span class="muted">{{
+                                        tool.evidence
+                                    }}</span>
+                                </li>
+                            </ul>
+                            <p v-if="matchError" role="alert" class="error">
+                                {{ matchError }}
+                            </p>
+                            <template v-if="matched && !localEnvironment">
+                                <strong
+                                    >{{
+                                        matched.environment
+                                            ? "匹配预设 " +
+                                              matched.environment.name
+                                            : "自动匹配"
+                                    }}
+                                    · {{ matched.platform }}</strong
+                                >
+                                <p>
+                                    {{
+                                        Object.entries(matched.versions)
+                                            .map(
+                                                ([name, version]) =>
+                                                    name + " " + version,
+                                            )
+                                            .join("、")
+                                    }}
+                                </p>
+                                <p>{{ matched.source }} {{ matched.tag }}</p>
+                                <code>{{ matched.image }}</code>
+                                <button
+                                    class="secondary"
+                                    type="button"
+                                    @click="pinImage"
+                                >
+                                    手动固定镜像
+                                </button>
+                            </template>
+                            <button
+                                v-else-if="matched"
+                                class="secondary"
+                                type="button"
+                                @click="selectMatched"
+                            >
+                                恢复匹配结果
+                            </button>
+                        </section>
                         <template v-if="localEnvironment">
                             <p>
-                                没有匹配的
-                                {{ item.executor }}
-                                环境。填写的镜像和额度仅保存在本项目配方中，不修改全局预设。
+                                手动固定镜像后，后续提交将沿用此摘要。请自行核对工具版本和目标架构。
                             </p>
                             <label
                                 >项目构建镜像 · {{ item.executor }}
@@ -556,7 +924,7 @@ onMounted(() => load(props.quick));
                             </small>
                             <StageLimitsEditor :value="localEnvironment" />
                         </template>
-                        <label v-else
+                        <label v-else-if="!matched && !resolving"
                             >主构建环境 · {{ item.executor }}
                             <select v-model="preset" required>
                                 <option value="">选择固定镜像环境</option>
@@ -569,7 +937,7 @@ onMounted(() => load(props.quick));
                                 </option>
                             </select>
                         </label>
-                        <label v-if="options.length > 1"
+                        <label v-if="!matched && options.length > 1"
                             >备用构建环境
                             <select v-model="fallback">
                                 <option value="">沿用主环境</option>
@@ -622,6 +990,8 @@ onMounted(() => load(props.quick));
                             type="submit"
                             :disabled="
                                 !preset ||
+                                resolving ||
+                                fixedTargetMismatch ||
                                 (!!expectedRevision && !confirmed) ||
                                 (!!localEnvironment &&
                                     !fixedImage.test(localEnvironment.image))
@@ -665,6 +1035,24 @@ onMounted(() => load(props.quick));
 .automation p {
     margin: 0;
     overflow-wrap: anywhere;
+}
+.tool-requirements {
+    display: grid;
+    gap: 8px;
+    border: 1px solid #d5e4e5;
+    padding: 12px 14px;
+    border-radius: 8px;
+    overflow-wrap: anywhere;
+}
+.tool-requirements ul {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+.tool-requirements li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
 }
 .setup pre {
     white-space: pre-wrap;

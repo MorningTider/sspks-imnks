@@ -116,7 +116,7 @@
           <if test="!spkVersionOverride">AND (t.pipeline_revision_id IS NULL OR t.package_version IS NULL)</if>
           AND (r.id IS NULL OR r.schema_version &lt;= #{pipelineSchemaVersion})
           <!-- 15 表示支持步骤额度的普通节点，14 和 16 才具备 BuildKit。 -->
-          <if test="pipelineSchemaVersion == 15">AND (r.id IS NULL OR r.schema_version != 14)</if>
+          <if test="pipelineSchemaVersion == 15 or pipelineSchemaVersion == 17">AND (r.id IS NULL OR r.schema_version NOT IN (14,16))</if>
           <if test="pipelineSchemaVersion &lt; 11">
               AND NOT EXISTS (
                   SELECT 1 FROM spk_build_task_archives a

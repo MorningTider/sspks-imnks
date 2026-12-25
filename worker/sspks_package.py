@@ -12,6 +12,8 @@ import os
 import posixpath
 import re
 import shutil
+import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -24,6 +26,7 @@ from sspks_core import (
     MAX_ICON_BYTES,
     MAX_ICON_EDGE,
     PACKAGE_ICONS,
+    require_active_attempt,
     worker_target_platform,
     run_build_command,
 )
@@ -98,6 +101,121 @@ def write_package_icon_variants(image_bytes, metadata):
                 canvas.quantize(method=Image.Quantize.FASTOCTREE).save(destination, "PNG", optimize=True)
 
 
+# Linux ELF class and e_machine. Aliases identify the same architecture, not
+# interchangeable copies when both spellings are present in a directory.
+TOOL_ARCH = {
+    "32bit": (1, 3), "arm": (1, 40),
+    "64bit": (2, 62), "x64": (2, 62), "amd64": (2, 62), "x86_64": (2, 62),
+    "arm64": (2, 183), "aarch64": (2, 183),
+}
+TOOL_NAME = re.compile(r"([A-Za-z0-9_][A-Za-z0-9_.-]*)-linux-(" + "|".join(TOOL_ARCH) + ")")
+NATIVE_TARGET = {"linux/amd64": TOOL_ARCH["amd64"], "linux/arm64": TOOL_ARCH["arm64"]}
+
+
+def is_linux_tool(path, architecture, linked):
+    """Recognize executable ELF files without running them or trusting their names."""
+    elf_class, machine = architecture
+    header = struct.Struct("<16sHHIQQQIHHHHHH" if elf_class == 2 else "<16sHHIIIIIHHHHHH")
+    segment = struct.Struct("<IIQQQQQQ" if elf_class == 2 else "<IIIIIIII")
+    status = path.lstat()
+    if (not stat.S_ISREG(status.st_mode) or status.st_nlink != 1 or status.st_ino in linked
+            or not status.st_mode & stat.S_IXUSR or status.st_size < header.size):
+        return False
+    with path.open("rb") as binary:
+        ident, kind, cpu, version, entry, start, _, _, size, stride, count, *_ = header.unpack(binary.read(header.size))
+        if (ident[:7] != b"\x7fELF" + bytes((elf_class, 1, 1)) or ident[7] not in (0, 3)
+                or cpu != machine or version != 1 or kind not in (2, 3) or not entry
+                or size != header.size or start < size or stride != segment.size
+                or not 1 <= count <= 512 or start + stride * count > status.st_size):
+            return False
+        binary.seek(start)
+        executable = False
+        pie = False
+        for fields in segment.iter_unpack(binary.read(stride * count)):
+            if elf_class == 2:
+                tag, flags, offset, address, _, length, memory, _ = fields
+            else:
+                tag, offset, address, _, length, memory, flags, _ = fields
+            if offset + length > status.st_size:
+                return False
+            if tag == 1 and flags & 1 and length <= memory and address <= entry < address + length:
+                executable = True
+            # ET_DYN alone also describes shared libraries. Only a declared
+            # DF_1_PIE executable is unambiguous enough to remove.
+            if kind == 3 and tag == 2:
+                dynamic = struct.Struct("<QQ" if elf_class == 2 else "<II")
+                if length > 65536 or length % dynamic.size:
+                    return False
+                binary.seek(offset)
+                for key, value in dynamic.iter_unpack(binary.read(length)):
+                    if key == 0:
+                        break
+                    if key == 0x6ffffffb and value & 0x08000000:
+                        pie = True
+        return executable and (kind == 2 or pie)
+
+
+def select_linux_tools(payload, platform):
+    """Only prune unambiguous sibling executables in the disposable native staging tree."""
+    if payload.is_symlink() or platform not in NATIVE_TARGET:
+        return
+    target = NATIVE_TARGET[platform]
+    groups = {}
+    linked = set()
+    root = payload.resolve()
+    directories = [root]
+    while directories:
+        require_active_attempt()
+        folder = directories.pop()
+        with os.scandir(folder) as entries:
+            for item in entries:
+                if item.is_symlink():
+                    try:
+                        destination = Path(item.path).resolve()
+                        if not destination.is_relative_to(root):
+                            return
+                        # Different spellings can name the same file on the build host.
+                        linked.add(destination.stat().st_ino)
+                    except FileNotFoundError:
+                        pass  # A dangling symlink cannot name an existing tool.
+                    except (OSError, RuntimeError):
+                        return  # Unknown link destination: leave the payload untouched.
+                elif item.is_dir(follow_symlinks=False):
+                    directories.append(Path(item.path))
+                match = TOOL_NAME.fullmatch(item.name)
+                if match and not re.search(r"\.(?:so|dll|dylib)[.-]", item.name, re.IGNORECASE):
+                    groups.setdefault((folder, match[1]), []).append((TOOL_ARCH[match[2]], Path(item.path)))
+
+    for (folder, _), tools in groups.items():
+        require_active_attempt()
+        variants = dict(tools)
+        if len(variants) < 2 or target not in variants or len(variants) != len(tools):
+            continue
+        if linked and any(parent.stat().st_ino in linked for parent in (folder, *folder.parents)
+                          if parent.is_relative_to(root)):
+            continue
+        if not all(is_linux_tool(path, arch, linked) for arch, path in tools):
+            continue
+        for arch, path in tools:
+            if arch != target:
+                path.unlink()
+
+
+class RuntimeElfMismatch(ValueError):
+    """Only fixed diagnostics and bounded, non-sensitive relative paths may reach build logs."""
+
+    def __init__(self, platform, name):
+        path = name.removeprefix("./")
+        if (len(path) > 180 or not all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*", part)
+                                      for part in path.split("/"))
+                or re.search(r"password|passwd|secret|token|credential|authorization|bearer|private|session|"
+                             r"(?:api|access)[-_]?key|id_rsa|gh[porsu]_|github_pat|glpat-|(?:^|[/._-])sk-|"
+                             r"(?:AKIA|ASIA)[A-Z0-9]{16}|[A-Za-z0-9]{32,}", path, re.IGNORECASE)):
+            path = "[path omitted]"
+        target = platform if platform in NATIVE_TARGET else "Worker target"
+        super().__init__(f"ELF architecture mismatch (expected {target}) in {path}")
+
+
 def verify_runtime_elf(payload, entry, platform):
     """Check native executable and library headers as the outer package is streamed."""
     if not entry.isfile() or not (entry.mode & 0o111 or re.search(r"\.so(?:\.|$)", entry.name)):
@@ -106,9 +224,9 @@ def verify_runtime_elf(payload, entry, platform):
         header = binary.read(20)
     if not header.startswith(b"\x7fELF"):
         return
-    machine = 183 if platform == "linux/arm64" else 62
-    if header[4:7] != b"\x02\x01\x01" or int.from_bytes(header[18:20], "little") != machine:
-        raise ValueError(f"Native executable or library does not match {platform}")
+    _, machine = NATIVE_TARGET[platform]
+    if len(header) != 20 or header[4:7] != b"\x02\x01\x01" or int.from_bytes(header[18:20], "little") != machine:
+        raise RuntimeElfMismatch(platform, entry.name)
 
 
 def validate_spk(artifact, metadata=None, native=False):
@@ -495,6 +613,8 @@ def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, 
         paths = [name for stage in pipeline.get("stages", [])
                  for name in re.findall(r" --persist-data ([^\s]+)(?=\s|$)", stage.get("command") or "")]
         configure_compose_project(payload, metadata, pipeline["artifactPath"], environment, paths)
+    elif artifact.parent.resolve() in payload.resolve().parents:
+        select_linux_tools(payload, worker_target_platform())
     configure_menu(payload, metadata)
     install_hooks(metadata, pipeline.get("cleanupAfterUpgrade"), pipeline.get("upgradePolicy"))
     run_build_command(

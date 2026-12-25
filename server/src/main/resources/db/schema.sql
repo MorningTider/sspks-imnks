@@ -709,6 +709,17 @@ CREATE TABLE IF NOT EXISTS spk_build_stage_dependencies (
         ON DELETE CASCADE
 );
 
+-- 自动构建步骤锁定工具版本，镜像摘要由步骤表保存。
+CREATE TABLE IF NOT EXISTS spk_build_stage_toolchains (
+    revision_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    template TEXT NOT NULL,
+    toolchain_lock TEXT NOT NULL,
+    PRIMARY KEY (revision_id, position),
+    FOREIGN KEY (revision_id, position) REFERENCES spk_build_pipeline_stages(revision_id, position)
+        ON DELETE CASCADE
+);
+
 -- 已审批构建步骤声明可从工作流接收的命名归档。
 CREATE TABLE IF NOT EXISTS spk_build_stage_archive_inputs (
     revision_id TEXT NOT NULL,
@@ -1289,6 +1300,11 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_build_stage_dependencies', 'revision_id', '所属流水线修订标识'),
     ('spk_build_stage_dependencies', 'position', '对应步骤的执行位置'),
     ('spk_build_stage_dependencies', 'sha256', '依赖归档文件的 SHA-256 摘要'),
+    ('spk_build_stage_toolchains', '', '自动工具链的已审批版本与目标平台'),
+    ('spk_build_stage_toolchains', 'revision_id', '构建修订'),
+    ('spk_build_stage_toolchains', 'position', '步骤位置'),
+    ('spk_build_stage_toolchains', 'template', '解析工具链的模板'),
+    ('spk_build_stage_toolchains', 'toolchain_lock', '目标平台及锁定工具版本'),
     ('spk_build_stage_archive_inputs', '', '已审批步骤的命名依赖归档输入。'),
     ('spk_build_stage_archive_inputs', 'revision_id', '所属构建修订'),
     ('spk_build_stage_archive_inputs', 'position', '构建步骤位置'),

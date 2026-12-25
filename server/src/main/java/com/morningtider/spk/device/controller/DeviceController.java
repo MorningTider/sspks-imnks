@@ -21,7 +21,9 @@ import com.morningtider.spk.device.vo.DeviceSnapshotVo;
 import com.morningtider.spk.device.vo.DeviceSupplyVo;
 import com.morningtider.spk.device.vo.DeviceTrustRequest;
 import com.morningtider.spk.device.vo.DeviceVo;
+import com.morningtider.spk.terminal.vo.TerminalVo;
 import jakarta.annotation.Resource;
+import java.security.Principal;
 import java.util.List;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -33,7 +35,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 供管理员配置 NAS 和触发只读采集。所有响应只映射脱敏数据。
+ * 供管理员配置 NAS、部署 Agent 和触发只读采集。所有响应只映射脱敏数据。
  */
 @RestController
 @RequestMapping("/api/admin/devices")
@@ -72,7 +74,25 @@ public class DeviceController {
      */
     @GetMapping("/{id}/agent")
     public Result<DeviceAgentStatusVo> agentStatus(@PathVariable String id) {
-        DeviceAgentStatusDto a = agents.status(id);
+        return agentView(agents.status(id));
+    }
+
+    /**
+     * 管理员重新认证后，通过 SSH 配置或重启本机采集程序。
+     *
+     * @param id 设备标识
+     * @param request 目标设备与本次授权
+     * @param actor 当前工作台账号
+     * @return 收到新快照后的 Agent 状态
+     */
+    @PostMapping("/{id}/agent/setup")
+    public Result<DeviceAgentStatusVo> agentSetup(@PathVariable String id,
+        @RequestBody TerminalVo.Open request,
+        Principal actor) {
+        return agentView(agents.setup(id, actor.getName(), request.authorization()));
+    }
+
+    private Result<DeviceAgentStatusVo> agentView(DeviceAgentStatusDto a) {
         return ResultUtils.success(new DeviceAgentStatusVo(a.paired(),
                 a.online(),
                 a.capabilities(),

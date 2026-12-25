@@ -5,17 +5,25 @@ import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.service.BuildPipelineService;
+import com.morningtider.spk.build.toolchain.ToolchainCatalog;
+import com.morningtider.spk.build.toolchain.ToolchainCatalog.Resolution;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.Container;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.FlowCall;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Settings;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Variant;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.service.UpstreamAnalysisService;
 import jakarta.annotation.Resource;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
@@ -40,6 +48,181 @@ class WorkflowAdaptation {
     @Resource
     private WorkflowSnapshots snapshots;
 
+    @Resource
+    private ToolchainCatalog tools;
+
+    /** 只重算声明了自动工具链的修订，同一运行中的构建和组包共享同一份新锁。 */
+    String adaptTools(String project, String commit, String original) {
+        if (commit == null) return original;
+        List<Step> steps = snapshots.readSteps(original);
+        Set<String> ids = new LinkedHashSet<>();
+        collectBuildRevisions(steps, ids);
+        Map<String, String> replacements = new LinkedHashMap<>();
+        UpstreamAnalysisDto report = null;
+        for (String id : ids) {
+            BuildPipelineDo revision = revisions.findRevision(project, id);
+            if (revision == null ||
+                revision.approvedBy() == null ||
+                !Integer.valueOf(BuildPipelineDto.AUTOMATIC_TOOLS).equals(revision.schemaVersion())) continue;
+            if (report == null) {
+                report = analysis.preview(project, commit, List.of());
+                if (report.analysisTruncated() ||
+                    !commit.equals(report.commitSha())) throw changed();
+            }
+            BuildPipelineDto base = BuildPipelineDto.from(revision,
+                revisions.findStages(id));
+            BuildPipelineDto next = relock(base, report);
+            if (next != base) replacements.put(id, save(project, next, id));
+        }
+        if (replacements.isEmpty()) return original;
+        return snapshots.write(rebindTools(project, steps, replacements));
+    }
+
+    /** 内联循环使用父项目的固定提交，其他项目的调用保留其独立快照。 */
+    private void collectBuildRevisions(List<Step> steps, Set<String> ids) {
+        for (Step step : steps) {
+            FlowCall call = step.call();
+            if (call != null && call.projectId() == null) collectBuildRevisions(call.steps(),
+                ids);
+            if (step.kind() != Kind.BUILD_APPLICATION &&
+                step.kind() != Kind.BUILD_SPK) continue;
+            Settings settings = step.settings();
+            if (settings != null && !settings.variants().isEmpty()) {
+                for (Variant variant : settings.variants())
+                    ids.add(variant.revision());
+            } else if (step.value() != null) {
+                ids.add(step.value());
+            }
+            if (settings != null && settings.fallbackRevision() != null) ids.add(settings.fallbackRevision());
+        }
+    }
+
+    private List<Step> rebindTools(String project,
+        List<Step> steps,
+        Map<String, String> replacements) {
+        List<Step> result = new ArrayList<>();
+        for (Step step : steps) {
+            FlowCall call = step.call();
+            if (call != null && call.projectId() == null) {
+                List<Step> children = rebindTools(project,
+                    call.steps(),
+                    replacements);
+                if (!children.equals(call.steps())) {
+                    String revision = snapshots.runId(project,
+                        snapshots.write(children));
+                    FlowCall updated = new FlowCall(null,
+                        revision,
+                        call.input(),
+                        call.argument(),
+                        call.output(),
+                        call.concurrency(),
+                        call.times(),
+                        call.untilTrue(),
+                        children);
+                    step = rebind(step, step.value(), step.settings(), updated);
+                }
+            } else if (step.kind() == Kind.BUILD_APPLICATION ||
+                step.kind() == Kind.BUILD_SPK ||
+                step.kind() == Kind.PACKAGE_SPK) {
+                String id = replacements.getOrDefault(step.value(),
+                    step.value());
+                Settings settings = step.settings();
+                if (settings != null &&
+                    (!settings.variants().isEmpty() ||
+                        settings.fallbackRevision() != null)) {
+                    List<Variant> variants = settings
+                        .variants()
+                        .stream()
+                        .map(item ->
+                            new Variant(item.architecture(),
+                                replacements.getOrDefault(item.revision(),
+                                    item.revision())))
+                        .toList();
+                    String fallback = replacements.getOrDefault(settings.fallbackRevision(),
+                        settings.fallbackRevision());
+                    settings = new Settings(settings.dependencies(),
+                        settings.confirmed(),
+                        settings.approval(),
+                        settings.checks(),
+                        settings.notifications(),
+                        variants,
+                        settings.useCatalogDownloadToken(),
+                        settings.resource(),
+                        settings.incrementRevision(),
+                        fallback,
+                        settings.changelogMode());
+                }
+                step = rebind(step, id, settings);
+            }
+            result.add(step);
+        }
+        return result;
+    }
+
+    BuildPipelineDto relock(BuildPipelineDto base, UpstreamAnalysisDto report) {
+        List<BuildPipelineStageDto> stages = new ArrayList<>();
+        for (BuildPipelineStageDto old : base.stages()) {
+            if (old.autoToolchain() == null) {
+                stages.add(old);
+                continue;
+            }
+            List<UpstreamAnalysisDto.BuildLocation> locations = report
+                .buildLocations()
+                .stream()
+                .filter(location ->
+                        old.workDirectory().equals(location.workDirectory()) &&
+                        location.templates().contains(old.autoToolchain()))
+                .toList();
+            if (locations.size() != 1) throw changed();
+            Resolution selected = tools.recheck(old,
+                locations.getFirst().tools());
+            stages.add(new BuildPipelineStageDto(old.name(),
+                    selected.image(),
+                    old.workDirectory(),
+                    old.command(),
+                    old.artifactPath(),
+                    old.executor(),
+                    old.stepKey(),
+                    old.inputSteps(),
+                    old.dependencyArchiveSha256(),
+                    old.dependencyInput(),
+                    old.timeoutSeconds(),
+                    old.cpuPercent(),
+                    old.memoryMiB(),
+                    old.pids(),
+                    old.tmpMiB(),
+                    old.fileMiB(),
+                    old.autoToolchain(),
+                    selected.lock()));
+        }
+        if (stages.equals(base.stages())) return base;
+        BuildPipelineStageDto output = stages
+            .stream()
+            .filter(stage -> base.packageStep().equals(stage.stepKey()))
+            .findFirst()
+            .orElseThrow(WorkflowAdaptation::changed);
+        String info = base.packageInfoSource();
+        return new BuildPipelineDto(null,
+            base.projectId(),
+            info.isEmpty() ? "application" : base.template(),
+            output.image(),
+            base.workDirectory(),
+            base.artifactPath(),
+            info,
+            base.serviceScript(),
+            null,
+            base.preUpgrade(),
+            base.postUpgrade(),
+            base.cleanupAfterUpgrade(),
+            base.upgradePolicy(),
+            base.packageStep(),
+            base.schemaVersion(),
+            stages,
+            null,
+            base.payloadIconPath(),
+            info);
+    }
+
     String adapt(String project, String commit, String original) {
         if (commit == null || !original.contains("BUILD_APPLICATION")) return original;
         List<Step> steps = snapshots.readSteps(original);
@@ -49,7 +232,13 @@ class WorkflowAdaptation {
             !steps.get(1).value().equals(steps.get(2).value())) return original;
         Step build = steps.get(1);
         BuildPipelineDto base = revision(project, build.value());
-        if (base == null || base.stages().isEmpty()) return original;
+        if (base == null ||
+            base.stages().isEmpty() ||
+            base.stages().getFirst().command() == null ||
+            base
+                .stages()
+                .stream()
+                .anyMatch(stage -> stage.autoToolchain() != null)) return original;
         String command = base.stages().getFirst().command();
         Matcher plan = PLAN.matcher(command);
         if (!plan.matches() || commit.equals(plan.group(5))) return original;
@@ -107,6 +296,13 @@ class WorkflowAdaptation {
     }
 
     private Step rebind(Step step, String id, Settings settings) {
+        return rebind(step, id, settings, step.call());
+    }
+
+    private Step rebind(Step step,
+        String id,
+        Settings settings,
+        FlowCall call) {
         return new Step(step.kind(),
             id,
             step.versionFromTag(),
@@ -121,7 +317,7 @@ class WorkflowAdaptation {
             step.files(),
             step.values(),
             step.decision(),
-            step.call(),
+            call,
             step.action(),
             step.routing(),
             settings);

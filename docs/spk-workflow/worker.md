@@ -16,7 +16,7 @@
 
 ## 同机 HTTP Worker
 
-1. 在专用 Linux 构建账号下准备无根 Docker、Git、Bash 和 Python。建议使用 Python 3.12 或 3.13 并安装 Pillow。先验证 `python3 -c 'import tarfile, PIL.Image; assert hasattr(tarfile, "data_filter")'` 和 `docker info`。
+1. 在专用 Linux 构建账号下准备无根 Docker、Git、Bash 和 Python。建议使用 Python 3.12 或 3.13 并安装 Pillow 和 packaging。先验证 `python3 -c 'import tarfile, PIL.Image; assert hasattr(tarfile, "data_filter")'` 和 `docker info`。
 2. 为平台设置 `SPK_WORKER_PASSWORD`，值为独立生成的 64 位小写十六进制字符串。空值禁用本机账号 `spk-worker`。在执行端将同一凭证存入 `/etc/sspks-worker-password`，由 root 持有，权限 `0600`。systemd 通过 `LoadCredential` 提供给执行端。凭证与管理员账号分开使用。
 3. 从同批发布包安装 [worker 目录](../../worker/)里的入口、`sspks_*.py`、`sspks_*.sh` 和两张默认图标至 `/opt/sspks-platform/`。保留脚本执行权限。安装上表的服务与定时器，创建 `sspks-worker` 专用账号。
 4. 在 `/etc/sspks-worker.env` 设置 `DOCKER_HOST=unix:///run/user/<实际 UID>/docker.sock` 和 `XDG_RUNTIME_DIR=/run/user/<实际 UID>`。本机 API 端口默认 8090，可用 `SPK_WORKER_API_PORT` 修改。按需配置[镜像](#构建镜像缓存)和[依赖目录](#构建依赖缓存)。
@@ -26,7 +26,7 @@
 
 ### 领取能力
 
-[执行端入口](../../worker/build-worker.py)会检查运行环境。具备托管模板基础条件、缺少 Pillow 时，声明的配方版本为 5。安装 Pillow 后普通步骤支持到 15。隔离 BuildKit 还需显式配置和预检，通过后支持到 16。配方版本只是其中一个条件，还要检查任务执行器、镜像、缓存和资源限制。
+[执行端入口](../../worker/build-worker.py)会检查运行环境。具备托管模板基础条件、缺少 Pillow 时，声明的配方版本为 5。安装 Pillow 后普通步骤支持到 17，包含[自动工具链与依赖准备](../automatic-build.md)。隔离 BuildKit 还需显式配置和预检，通过后能力值为 18。配方版本只是其中一个条件，还要检查任务执行器、镜像、缓存和资源限制。
 
 ## 注册远程 Worker
 

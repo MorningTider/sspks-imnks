@@ -11,6 +11,21 @@ import org.springframework.http.HttpStatus;
 @Getter
 @AllArgsConstructor
 public enum BuildErrorCode implements ServiceCode {
+    TOOLCHAIN_CONFLICT("0040090",
+        HttpStatus.CONFLICT,
+        "工具版本要求互相冲突，请核对同一工具的锁定版本和范围声明"),
+    TOOLCHAIN_AMBIGUOUS("0040089",
+        HttpStatus.CONFLICT,
+        "有多个满足条件的固定环境，请明确选择或调整预设"),
+    TOOLCHAIN_REQUIREMENT("0040086",
+        HttpStatus.BAD_REQUEST,
+        "工具或版本约束不完整，请核对构建目录、模板和目标架构"),
+    TOOLCHAIN_UNAVAILABLE("0040087",
+        HttpStatus.CONFLICT,
+        "可信目录未找到同时满足工具版本与目标架构的稳定镜像，已保留原锁定版本"),
+    TOOLCHAIN_CATALOG("0040088",
+        HttpStatus.BAD_GATEWAY,
+        "可信工具目录暂时不可用，请核对网络、代理与镜像源授权"),
     BUILD_INPUT("0040001",
         HttpStatus.BAD_REQUEST,
         "请提供已保存的项目、完整提交和固定镜像摘要"),

@@ -2,12 +2,17 @@
 import AutomationSettingsPanel from "./AutomationSettingsPanel.vue";
 import GitFetchSettingsPanel from "./GitFetchSettingsPanel.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
-import { onMounted, ref } from "vue";
+import { nextTick, onMounted, ref } from "vue";
 import { request } from "../api/request";
 import BuildDependencyArchivesPanel from "./BuildDependencyArchivesPanel.vue";
 import BuildImagesPanel from "./BuildImagesPanel.vue";
 
 const emit = defineEmits<{ openBuildHistory: [] }>();
+const props = defineProps<{
+    focus?: "presets" | "images" | "dependencies" | "";
+}>();
+const images = ref<InstanceType<typeof BuildImagesPanel>>();
+const dependencies = ref<InstanceType<typeof BuildDependencyArchivesPanel>>();
 
 interface PlatformSettings {
     publicBaseUrl: string;
@@ -119,7 +124,17 @@ async function load() {
     }
 }
 
-onMounted(load);
+onMounted(async () => {
+    await load();
+    await nextTick();
+    const target =
+        props.focus === "images"
+            ? images.value
+            : props.focus === "dependencies"
+              ? dependencies.value
+              : undefined;
+    target?.$el.scrollIntoView({ block: "start" });
+});
 </script>
 
 <template>
@@ -187,9 +202,12 @@ onMounted(load);
             修改部署配置后重启服务生效。
         </p>
     </section>
-    <AutomationSettingsPanel @saved="load" />
+    <AutomationSettingsPanel
+        @saved="load"
+        :focus-environments="focus === 'presets'"
+    />
     <GitFetchSettingsPanel />
-    <BuildImagesPanel />
+    <BuildImagesPanel ref="images" />
     <section class="card">
         <button
             type="button"
@@ -199,7 +217,7 @@ onMounted(load);
             查看全部构建任务记录
         </button>
     </section>
-    <BuildDependencyArchivesPanel />
+    <BuildDependencyArchivesPanel ref="dependencies" />
     <section class="card">
         <h2>草稿保留预览</h2>
         <form class="retention-form" @submit.prevent="previewRetention">

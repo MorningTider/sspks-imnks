@@ -9959,6 +9959,7 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.calendar.minute").value(40))
             .andExpect(jsonPath("$.data.steps.length()").value(4))
             .andExpect(jsonPath("$.data.steps[0].value").value("PROJECT_RELEASE"))
+            .andExpect(jsonPath("$.data.steps[1].targetArchitecture").doesNotExist())
             .andExpect(jsonPath("$.data.steps[0].values.inputs[0].literal").value(OFFICIAL_PATTERN));
         assertEquals(1, workflowService.recent(project).size());
         assertNoSetupRecipes(project);
@@ -10087,7 +10088,7 @@ class DsmPublishingFlowTest {
         {"commitSha":"%s","expectedRevision":"%s","startNow":true,"recipe":%s}
         """.formatted(OFFICIAL_COMMIT,
             monitor.revision(),
-            SOURCE_MONITOR_RECIPE);
+            SOURCE_MONITOR_RECIPE.replace("x86_64", "armv8"));
         mvc.perform(authenticatedPost("/api/admin/upstream/projects/" +
                     project +
                     "/workflow/initialize",
@@ -10102,6 +10103,7 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.steps[1].kind").value("BUILD_APPLICATION"))
             .andExpect(jsonPath("$.data.steps[2].kind").value("PACKAGE_SPK"))
             .andExpect(jsonPath("$.data.steps[3].kind").value("VERIFY_SPK"))
+            .andExpect(jsonPath("$.data.steps[3].targetArchitecture").value("armv8"))
             .andExpect(jsonPath("$.data.steps[4].settings.approval.mode").value("AUTO"))
             .andExpect(jsonPath("$.data.steps[5].kind").value("PUBLISH"));
         UpstreamWorkflowDto config = workflowService.configuration(project);

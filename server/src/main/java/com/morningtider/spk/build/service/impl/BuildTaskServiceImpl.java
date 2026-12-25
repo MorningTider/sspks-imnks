@@ -44,6 +44,7 @@ import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.BuildAttemptLogCodec;
 import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.build.support.WorkerLease;
+import com.morningtider.spk.build.toolchain.ToolchainCatalog;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
 import com.morningtider.spk.platform.dto.RuntimePolicy.ExecutionBudget;
@@ -103,6 +104,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     private int buildTimeoutSeconds = 900;
 
     // SQLite 只允许一个有效的构建租约。阶段快照由下一次心跳重报。
+
+    @Resource
+    private ToolchainCatalog toolchains;
 
     @Resource
     private BuildQueueExpiry queueExpiry;
@@ -413,6 +417,20 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             revision == null || revision.packageInfo().isBlank()
                 ? Objects.requireNonNullElse(applicationTarget, "linux/amd64")
                 : SpkArchitecture.buildPlatform(architecture(revision));
+        if (revision != null &&
+            Integer.valueOf(BuildPipelineDto.AUTOMATIC_TOOLS).equals(revision.schemaVersion())) {
+            toolchains.requirePublic();
+            if (pipelineMapper
+                    .findStages(revision.id())
+                    .stream()
+                    .anyMatch(stage ->
+                            stage.autoToolchain() != null &&
+                            !stage
+                                .toolchainLock()
+                                .startsWith(targetPlatform + ";"))) {
+                throw new BuildException(BuildErrorCode.BUILD_TARGET_INVALID);
+            }
+        }
         if (targetPlatform == null ||
             (applicationTarget != null &&
                 !applicationTarget.equals(targetPlatform))) {
@@ -1025,7 +1043,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         if (failureStage != null &&
             (file != null ||
-                !failureStage.matches("fetch-source|source-transient|source-auth|prepare-workspace|prepare-archive|prepare-icon|archive-application|custom-stage-(?:[1-9]|1[0-2])|check-image|build-spk|render-icon|assemble-spk|validate-spk|read-recipe-digest|upload-spk|upload-archive|report-script"))) {
+                !failureStage.matches("fetch-source|source-transient|source-auth|prepare-workspace|prepare-archive|prepare-icon|archive-application|custom-stage-(?:[1-9]|1[0-2])|prepare-toolchain|check-image|build-spk|render-icon|assemble-spk|validate-spk|read-recipe-digest|upload-spk|upload-archive|report-script"))) {
             throw new BuildException(BuildErrorCode.BUILD_FAILURE_STAGE_INVALID);
         }
         if ((actualImageId != null &&
@@ -1348,7 +1366,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 "source-auth",
                 "prepare-workspace",
                 "prepare-archive",
-                "prepare-icon"));
+                "prepare-icon",
+                "prepare-toolchain"));
         for (int index = 1; index <= BuildPipelineDto.MAX_STEPS; index++) {
             phases.add(STEP_PREFIX + index);
         }

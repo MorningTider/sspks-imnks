@@ -19,6 +19,15 @@ public interface DeviceAgentMapper extends BaseMapper<DeviceAgentDo> {
     int issue(DeviceAgentDo row);
 
     /**
+     * 仅撤销本次配置签发且未被消费的配对码。
+     *
+     * @param id 设备标识
+     * @param digest 本次配对码摘要
+     * @return 受影响行数
+     */
+    int cancelIssue(@Param("id") String id, @Param("digest") String digest);
+
+    /**
      * 一次性消费配对码。
      *
      * @param row 配对码摘要、目标令牌摘要及当前时间

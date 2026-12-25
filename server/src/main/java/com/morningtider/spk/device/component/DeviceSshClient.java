@@ -29,12 +29,14 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 
 /**
- * 对每个连接单独执行 SSH 身份核验。采集只允许随平台分发的两段脚本，执行时不申请终端。
+ * 对每个连接单独执行 SSH 身份核验。只读采集和 Agent 配置使用固定命令，不申请终端。
  */
 @Component
 public class DeviceSshClient {
 
     private static final int MAX_OUTPUT = 2 * 1024 * 1024;
+    // 包括主备地址尝试和首次上报，预留时间在默认 120 秒反代超时前返回。
+    private static final int SETUP_TIMEOUT_SECONDS = 110;
     private static final String INVENTORY = script("inventory.sh");
     private static final String PATHS = script("paths.sh");
 
@@ -94,13 +96,56 @@ public class DeviceSshClient {
             read(openTrustedSession(row), row.getTimeoutSeconds(), request));
     }
 
+    /**
+     * 使用系统自带的 Python 隔离模式，从标准输入运行平台内置的 Agent 配置脚本。
+     *
+     * @param row 已授权设备
+     * @param input 配置脚本及本次配对参数
+     * @return 远端退出码，不采信远端输出
+     */
+    public int installAgent(DeviceDo row, byte[] input) {
+        try {
+            return timed(SETUP_TIMEOUT_SECONDS, () -> {
+                Session session = openTrustedSession(row);
+                try {
+                    return runInstaller(session,
+                        row.getTimeoutSeconds(),
+                        input);
+                } finally {
+                    session.disconnect();
+                }
+            });
+        } catch (JSchException | IOException failure) {
+            throw new DeviceException(DeviceErrorCode.SETUP_FAILED, failure);
+        }
+    }
+
+    private int runInstaller(Session session, int timeout, byte[] input)
+        throws JSchException, InterruptedException
+    {
+        ChannelExec channel = (ChannelExec) session.openChannel("exec");
+        try {
+            channel.setCommand("python3 -I -");
+            channel.setInputStream(new ByteArrayInputStream(input));
+            channel.setOutputStream(OutputStream.nullOutputStream());
+            channel.setErrStream(OutputStream.nullOutputStream());
+            channel.connect(timeout * 1000);
+            while (!channel.isClosed() && channel.getExitStatus() < 0)
+                Thread.sleep(50);
+            return channel.getExitStatus();
+        } finally {
+            channel.disconnect();
+        }
+    }
+
     private Connection connect(DeviceDo row, boolean probe) {
         if (!row.isEnabled()) throw new DeviceException(DeviceErrorCode.DISABLED);
         if (!probe && row.getFingerprint() == null) throw new DeviceException(DeviceErrorCode.UNTRUSTED);
         try {
             return attempt(row, row.getHost(), probe);
         } catch (DeviceException failure) {
-            if (!canFallback(failure) ||
+            if (Thread.currentThread().isInterrupted() ||
+                !canFallback(failure) ||
                 row.getFallbackHost() == null ||
                 row.getFallbackHost().isEmpty()) throw failure;
             return attempt(row, row.getFallbackHost(), probe);

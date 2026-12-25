@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.jcraft.jsch.ChannelShell;
 import com.jcraft.jsch.JSchException;
 import com.jcraft.jsch.Session;
+import com.morningtider.spk.device.component.DeviceSshAuthorization;
 import com.morningtider.spk.device.component.DeviceSshClient;
 import com.morningtider.spk.device.dto.DeviceConnectionChanged;
 import com.morningtider.spk.device.entity.DeviceDo;
@@ -35,10 +36,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
-import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.AuthenticationException;
 import org.springframework.stereotype.Service;
 
 /** 授权与一个浏览器会话、一个账号和指定设备绑定，服务器不落盘保存终端正文。 */
@@ -60,7 +57,7 @@ public class TerminalServiceImpl implements TerminalService {
     private TerminalAuditMapper audit;
 
     @Resource
-    private AuthenticationManager accountAuthenticationManager;
+    private DeviceSshAuthorization sshAuthorization;
 
     @Resource
     private MemberAccessMapper members;
@@ -84,7 +81,10 @@ public class TerminalServiceImpl implements TerminalService {
                 target.getPort());
         entry.setEnvironment(target.getEnvironment());
         entry.setStartedAt(System.currentTimeMillis());
-        boolean allowed = authorized(actor, target, authorization);
+        boolean allowed = sshAuthorization.authorized(actor,
+            target,
+            authorization,
+            true);
         entry.setOutcome(allowed ? "OPEN" : "DENIED");
         if (!allowed) entry.setEndedAt(entry.getStartedAt());
         audit.insert(entry);
@@ -110,40 +110,6 @@ public class TerminalServiceImpl implements TerminalService {
         } catch (RuntimeException failure) {
             connection.end("FAILED");
             throw failure;
-        }
-    }
-
-    private boolean authorized(String actor,
-        DeviceDo target,
-        Authorization authorization) {
-        if (authorization == null ||
-            authorization.password() == null ||
-            authorization.password().isEmpty() ||
-            !target.isEnabled() ||
-            target.getCiphertext() == null ||
-            target.getFingerprint() == null ||
-            !target.getFingerprint().equals(authorization.fingerprint()) ||
-            !target.getHost().equals(authorization.host()) ||
-            target.getPort() != authorization.port() ||
-            !target.getUsername().equals(authorization.username()) ||
-            !target.getEnvironment().equals(authorization.environment()) ||
-            (!"TEST".equals(target.getEnvironment()) &&
-                !authorization.productionConfirmed())) return false;
-        try {
-            Authentication confirmed =
-                accountAuthenticationManager.authenticate(UsernamePasswordAuthenticationToken.unauthenticated(actor,
-                        authorization.password()));
-            return (confirmed.isAuthenticated() &&
-                actor.equals(confirmed.getName()) &&
-                confirmed
-                    .getAuthorities()
-                    .stream()
-                    .anyMatch(role ->
-                            "ROLE_ADMIN".equals(role.getAuthority()) ||
-                            ("ROLE_USER".equals(role.getAuthority()) &&
-                                members.terminal(actor, target.getId()))));
-        } catch (AuthenticationException failure) {
-            return false;
         }
     }
 

@@ -163,14 +163,20 @@ public class PlatformController {
         boolean canEncrypt,
         List<Registration> managed) {}
 
-    /** 新建静态校验节点及供源预览采用的固件。 */
+    /**
+     * 读取静态校验默认值和根据设备快照推断的构建架构。
+     *
+     * @return 静态校验配置与可选的架构建议
+     */
     @GetMapping("/admin/platform/settings/target")
     public Result<Target> target() {
-        return ResultUtils.success(new Target("DS920+", platformSettingsService.acceptanceFirmware()));
+        return ResultUtils.success(new Target("DS920+",
+                platformSettingsService.acceptanceFirmware(),
+                platformSettingsService.targetArchitecture()));
     }
 
-    /** 当前支持的首期目标档案。 */
-    public record Target(String model, String firmware) {}
+    /** 静态校验的兼容机型不参与新项目架构推断。 */
+    public record Target(String model, String firmware, String architecture) {}
 
     /** 当前仍需处理的异常。 */
     @GetMapping("/admin/platform/settings/warnings")

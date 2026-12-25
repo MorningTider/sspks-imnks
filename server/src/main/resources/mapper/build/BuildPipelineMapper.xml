@@ -158,6 +158,16 @@
         SET approved_by = #{actor}
         WHERE project_id = #{projectId} AND id = #{id} AND approved_by IS NULL
     </update>
+    <select id="recentToolchains" resultType="com.morningtider.spk.build.toolchain.ToolchainCatalog$Pin">
+        SELECT tc.revision_id,tc.position,s.name,s.image,tc.template,tc.toolchain_lock AS lock
+        FROM spk_build_stage_toolchains tc JOIN spk_build_pipeline_stages s
+          ON tc.revision_id=s.revision_id AND tc.position=s.position
+        ORDER BY tc.rowid DESC LIMIT 50
+    </select>
+    <insert id="insertToolchain">
+        INSERT INTO spk_build_stage_toolchains(revision_id, position, template, toolchain_lock)
+        VALUES (#{revision}, #{position}, #{stage.autoToolchain}, #{stage.toolchainLock})
+    </insert>
     <insert id="insertStage">
         INSERT INTO spk_build_pipeline_stages
             (revision_id, position, name, image, work_directory, command, artifact_path, executor, step_key, input_steps)
@@ -207,6 +217,8 @@
             <arg name="pids" column="pids" javaType="java.lang.Integer"/>
             <arg name="tmpMiB" column="tmp_mib" javaType="java.lang.Integer"/>
             <arg name="fileMiB" column="file_mib" javaType="java.lang.Integer"/>
+            <arg name="autoToolchain" column="auto_toolchain" javaType="java.lang.String"/>
+            <arg name="toolchainLock" column="toolchain_lock" javaType="java.lang.String"/>
         </constructor>
     </resultMap>
     <!-- 支持测试的修订以空归档路径标识 Bash 测试步骤。 -->
@@ -221,9 +233,10 @@
         SELECT step.name, step.image, step.work_directory, step.command, step.artifact_path,
                <include refid="stageExecutor"/> AS executor, step.step_key, step.input_steps,
                dependency.sha256 AS dependency_archive_sha256, archive_input.input_name AS dependency_input,
-               lim.timeout_seconds, lim.cpu_percent, lim.memory_mib, lim.pids, lim.tmp_mib, lim.file_mib
+               lim.timeout_seconds, lim.cpu_percent, lim.memory_mib, lim.pids, lim.tmp_mib, lim.file_mib, tc.template AS auto_toolchain, tc.toolchain_lock
         FROM spk_build_pipeline_stages step
         JOIN spk_build_pipeline_revisions revision ON revision.id = step.revision_id
+        LEFT JOIN spk_build_stage_toolchains tc ON tc.revision_id=step.revision_id AND tc.position=step.position
         LEFT JOIN spk_build_step_limits lim ON lim.revision_id=step.revision_id AND lim.position=step.position
         LEFT JOIN spk_build_stage_dependencies dependency
             ON dependency.revision_id = step.revision_id AND dependency.position = step.position
@@ -236,10 +249,11 @@
                <include refid="stageExecutor"/> AS executor, step.step_key, step.input_steps,
                COALESCE(dependency.sha256, bound.sha256) AS dependency_archive_sha256,
                NULL AS dependency_input,
-               lim.timeout_seconds, lim.cpu_percent, lim.memory_mib, lim.pids, lim.tmp_mib, lim.file_mib
+               lim.timeout_seconds, lim.cpu_percent, lim.memory_mib, lim.pids, lim.tmp_mib, lim.file_mib, tc.template AS auto_toolchain, tc.toolchain_lock
         FROM spk_build_tasks task
         JOIN spk_build_pipeline_revisions revision ON revision.id = task.pipeline_revision_id
         JOIN spk_build_pipeline_stages step ON step.revision_id = revision.id
+        LEFT JOIN spk_build_stage_toolchains tc ON tc.revision_id=step.revision_id AND tc.position=step.position
         LEFT JOIN spk_build_step_limits lim ON lim.revision_id=step.revision_id AND lim.position=step.position
         LEFT JOIN spk_build_stage_dependencies dependency
             ON dependency.revision_id = step.revision_id AND dependency.position = step.position

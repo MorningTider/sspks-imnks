@@ -203,7 +203,7 @@ def import_offline_image(image, workspace):
         return {"failure": "WORKER_ERROR"}
 
 
-def prepare_image(image, workspace=None):
+def prepare_image(image, workspace=None, *, timeout=240):
     """Prepare a scoped registry digest or approved offline image."""
     if re.fullmatch(r"sha256:[a-f0-9]{64}", image):
         return import_offline_image(image, workspace)
@@ -214,12 +214,15 @@ def prepare_image(image, workspace=None):
         if not inspected:
             pulled = subprocess.run(
                 ["docker", "pull", "--platform", worker_target_platform(), image],
-                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=240,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=timeout,
             )
             if pulled.returncode != 0:
                 response = pulled.stderr.lower()
                 if any(word in response for word in ("unauthorized", "authentication required", "denied")):
                     return {"failure": "REGISTRY_AUTH"}
+                if any(word in response for word in ("429", "too many requests", "timeout", "timed out",
+                                                       "connection reset", "service unavailable", "bad gateway")):
+                    return {"failure": "REGISTRY_UNAVAILABLE"}
                 return {"failure": "PULL_FAILED"}
             inspected = inspect_cached_image(image)
         if not inspected:

@@ -129,6 +129,113 @@ build_custom() {
     esac
 }
 
+# Only automatic mounts carry the marker. Legacy archive layouts remain untouched.
+automatic_cache() {
+    [[ -n ${SPK_TOOLCHAIN_LOCK:-} && -f /dependency-cache/.sspks-auto-v1 && ! -L /dependency-cache/.sspks-auto-v1 ]] || return 0
+    read -r automatic_tool < /dependency-cache/.sspks-auto-v1
+    case "$automatic_tool" in
+        npm|pnpm|yarn)
+            export COREPACK_ENABLE_NETWORK=0
+            if [[ "$automatic_tool" == yarn ]]; then
+                printf '%s\n' 'yarn-offline-mirror "/dependency-cache/mirror"' > "$HOME/.yarnrc"
+            fi
+            ;;
+        python|pip)
+            export PIP_NO_INDEX=1 PIP_FIND_LINKS=/dependency-cache PIP_DISABLE_PIP_VERSION_CHECK=1
+            ;;
+        dotnet)
+            export RestoreSources=/dependency-cache/nuget DOTNET_CLI_TELEMETRY_OPTOUT=1
+            ;;
+        go)
+            export GOPROXY=file:///dependency-cache/go GOTOOLCHAIN=local GOVCS='*:off'
+            export GOMODCACHE GOCACHE
+            GOMODCACHE=$(mktemp -d /output/go-modules.XXXXXXXX)
+            GOCACHE=$(mktemp -d /output/go-build.XXXXXXXX)
+            ;;
+        cargo)
+            export CARGO_HOME
+            CARGO_HOME=$(mktemp -d /output/cargo.XXXXXXXX)
+            cat > "$CARGO_HOME/config.toml" <<'CARGO'
+[net]
+offline = true
+[source.crates-io]
+replace-with = "sspks"
+[source.sspks]
+directory = "/dependency-cache/vendor"
+CARGO
+            ;;
+        gradle)
+            export GRADLE_USER_HOME
+            GRADLE_USER_HOME=$(mktemp -d /output/gradle.XXXXXXXX)
+            mkdir "$GRADLE_USER_HOME/init.d"
+            cat > "$GRADLE_USER_HOME/init.d/sspks.gradle" <<'GRADLE'
+beforeSettings { settings ->
+    settings.pluginManagement.repositories.maven { url = new URI("file:///dependency-cache/") }
+    settings.dependencyResolutionManagement.repositories.maven { url = new URI("file:///dependency-cache/") }
+}
+settingsEvaluated { settings ->
+    if (settings.dependencyResolutionManagement.repositoriesMode.get().name() == "PREFER_PROJECT") {
+        allprojects {
+            repositories.maven { url = new URI("file:///dependency-cache/") }
+        }
+    }
+}
+beforeProject { project ->
+    project.buildscript.repositories.maven { url = new URI("file:///dependency-cache/") }
+}
+GRADLE
+            ;;
+    esac
+}
+
+# pnpm uses registry metadata for supply-chain checks. Serve only validated entries on
+# container loopback, with Docker's network still set to none. No registry proxy or redirects.
+install_locked_pnpm() (
+    mirror=$(mktemp -d /output/pnpm.XXXXXXXX)
+    node - "$mirror/port" <<'NODE' &
+const fs = require('node:fs');
+const http = require('node:http');
+const root = '/dependency-cache';
+const packages = JSON.parse(fs.readFileSync(root + '/registry.json', 'utf8'));
+const archives = new Map();
+const server = http.createServer((req, res) => {
+    let path;
+    try { path = decodeURIComponent(req.url); } catch { return res.writeHead(400).end(); }
+    if (req.method !== 'GET') return res.writeHead(405).end();
+    if (archives.has(path)) {
+        const file = archives.get(path);
+        res.writeHead(200, {'Content-Type': 'application/octet-stream', 'Content-Length': fs.statSync(file).size});
+        return fs.createReadStream(file).pipe(res);
+    }
+    const key = path.slice(1);
+    if (!Object.hasOwn(packages, key)) return res.writeHead(404).end();
+    res.writeHead(200, {'Content-Type': 'application/json'}).end(JSON.stringify(packages[key]));
+});
+server.listen(0, '127.0.0.1', () => {
+    const port = String(server.address().port);
+    for (const pkg of Object.values(packages)) {
+        for (const release of Object.values(pkg.versions)) {
+            const path = release.dist.tarball;
+            if (!path.startsWith('/') || path.includes('..')) throw Error('Invalid dependency path.');
+            archives.set(path, root + '/registry' + path);
+            release.dist.tarball = 'http://127.0.0.1:' + port + path;
+        }
+    }
+    fs.writeFileSync(process.argv[2], port);
+});
+NODE
+    server=$!
+    trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
+    for ((n=0; n<100; n++)); do
+        if [[ -s "$mirror/port" ]]; then break; fi
+        sleep 0.05
+    done
+    port=$(cat "$mirror/port")
+    [[ "$port" =~ ^[0-9]+$ ]] || exit 2
+    export npm_config_registry="http://127.0.0.1:$port/" pnpm_config_registry="http://127.0.0.1:$port/"
+    pnpm install --frozen-lockfile --registry="$npm_config_registry" --store-dir "$mirror/store" --config.fetch-retries=0
+)
+
 build_maven() {
     arguments=(--batch-mode --offline)
     if [[ -d /dependency-cache ]]; then
@@ -149,6 +256,11 @@ build_npm() {
 }
 
 build_pnpm() {
+    if [[ ${automatic_tool:-} == pnpm ]]; then
+        install_locked_pnpm
+        pnpm run "$node_script"
+        return
+    fi
     arguments=(--offline --frozen-lockfile)
     if [[ -d /dependency-cache ]]; then
         prepare_cache
@@ -159,13 +271,20 @@ build_pnpm() {
 }
 
 build_python() {
-    arguments=(--no-index --no-build-isolation)
+    arguments=(--no-index)
+    if [[ ${automatic_tool:-} == python && -f /dependency-cache/.sspks-python.sha256 ]]; then
+        # pip bootstraps the declared backend from the verified local wheelhouse only.
+        export PIP_CONFIG_FILE=/dev/null PIP_ONLY_BINARY=:all:
+    else
+        arguments+=(--no-build-isolation)
+    fi
     if [[ -d /dependency-cache ]]; then
         arguments+=(--find-links /dependency-cache)
     fi
     python3 -m pip wheel "${arguments[@]}" --wheel-dir "$artifact" .
 }
 
+automatic_cache
 case "$template" in
     compose)
         build_compose

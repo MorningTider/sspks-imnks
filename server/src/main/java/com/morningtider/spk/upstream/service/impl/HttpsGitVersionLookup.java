@@ -50,7 +50,40 @@ public class HttpsGitVersionLookup {
         "docker/docker-compose.yaml",
         "docker/docker-compose.yml");
 
-    private static final List<String> BUILD_FILES = java.util.stream.Stream.of(List.of("pom.xml",
+    private static final List<String> TOOL_FILES = List.of(".tool-versions",
+        ".node-version",
+        ".nvmrc",
+        ".python-version",
+        ".java-version",
+        ".go-version",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+        "global.json",
+        "composer.json",
+        "composer.lock",
+        "npm-shrinkwrap.json",
+        "requirements.lock",
+        "poetry.lock",
+        "gradle/wrapper/gradle-wrapper.properties",
+        ".mvn/wrapper/maven-wrapper.properties");
+
+    private static final List<String> MANIFESTS = List.of("compose.yaml",
+        "compose.yml",
+        "docker-compose.yaml",
+        "docker-compose.yml",
+        "package.json",
+        "Dockerfile",
+        "Containerfile",
+        "Cargo.toml",
+        "go.mod",
+        "pom.xml",
+        "requirements.txt",
+        "pyproject.toml",
+        "build.gradle",
+        "build.gradle.kts",
+        "CMakeLists.txt");
+
+    private static final List<String> BUILD_FILES = Stream.of(List.of("pom.xml",
             "mvnw",
             "package.json",
             "package-lock.json",
@@ -69,6 +102,7 @@ public class HttpsGitVersionLookup {
             "go.mod",
             "Cargo.toml",
             ".spk/build.sh"),
+        TOOL_FILES,
         CONTAINER_BUILD_FILES,
         COMPOSE_FILES)
         .flatMap(List::stream)
@@ -81,6 +115,7 @@ public class HttpsGitVersionLookup {
         "package.json",
         "package-lock.json",
         "pnpm-lock.yaml",
+        "yarn.lock",
         "pyproject.toml",
         "setup.py",
         "requirements.txt",
@@ -319,74 +354,7 @@ public class HttpsGitVersionLookup {
             Path directory = Files.createTempDirectory("sspks-git-analysis-");
             try {
                 fetchFixedCommit(directory, repository, commit, access);
-                List<String> arguments = new ArrayList<>(List.of("ls-tree", "--full-tree", "-z", commit, "--"));
-                arguments.addAll(BUILD_FILES);
-                Path output = directory.resolve("build-files");
-                requireSuccess(runGit(directory,
-                        null,
-                        output,
-                        arguments.toArray(String[]::new)));
-                List<String> names = Arrays.stream(Files.readString(output).split("\\x00"))
-                    .filter(entry ->
-                            entry.startsWith("100644 blob ") ||
-                            entry.startsWith("100755 blob "))
-                    .map(entry -> entry.substring(entry.indexOf('\t') + 1))
-                    .filter(BUILD_FILES::contains)
-                    .toList();
-                Map<String, String> manifests = new HashMap<>();
-                for (String name : List.of("compose.yaml",
-                    "compose.yml",
-                    "docker-compose.yaml",
-                    "docker-compose.yml",
-                    "package.json",
-                    "Dockerfile",
-                    "Containerfile",
-                    "Cargo.toml",
-                    "go.mod",
-                    "pom.xml",
-                    "requirements.txt",
-                    "pyproject.toml")) {
-                    if (names.contains(name)) {
-                        String contents = readManifest(directory,
-                            commit,
-                            name,
-                            output,
-                            access);
-                        if (contents != null) manifests.put(name, contents);
-                    }
-                }
-                NestedBuildFiles nested = readNestedBuildFiles(directory,
-                    commit);
-                // 每个文件都来自同一提交的普通 blob。限制子目录读取次数与总量。
-                for (String path : nested
-                    .names()
-                    .stream()
-                    .filter(path ->
-                        List.of("compose.yaml",
-                            "compose.yml",
-                            "docker-compose.yaml",
-                            "docker-compose.yml",
-                            "package.json",
-                            "pom.xml",
-                            "requirements.txt",
-                            "pyproject.toml",
-                            "Cargo.toml",
-                            "go.mod",
-                            "Dockerfile",
-                            "Containerfile").contains(path.substring(path.lastIndexOf('/') + 1)))
-                    .limit(24)
-                    .toList()) {
-                    String contents = readManifest(directory,
-                        commit,
-                        path,
-                        output,
-                        access);
-                    if (contents != null) manifests.put(path, contents);
-                }
-                return new BuildFiles(names,
-                    Map.copyOf(manifests),
-                    nested.names(),
-                    nested.truncated());
+                return inspectCommit(directory, commit, access);
             } finally {
                 deleteTemporaryRepository(directory);
             }
@@ -396,6 +364,56 @@ public class HttpsGitVersionLookup {
             Thread.currentThread().interrupt();
             throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
         }
+    }
+
+    BuildFiles inspectCommit(Path directory,
+        String commit,
+        GitRepositoryAccessDto access) throws IOException, InterruptedException {
+        List<String> arguments = new ArrayList<>(List.of("ls-tree", "--full-tree", "-z", commit, "--"));
+        arguments.addAll(BUILD_FILES);
+        Path output = directory.resolve("build-files");
+        requireSuccess(runGit(directory, null, output, arguments.toArray(String[]::new)));
+        List<String> names = Arrays.stream(Files.readString(output).split("\\x00"))
+            .filter(entry ->
+                    entry.startsWith("100644 blob ") ||
+                    entry.startsWith("100755 blob "))
+            .map(entry -> entry.substring(entry.indexOf('\t') + 1))
+            .filter(BUILD_FILES::contains)
+            .toList();
+        Map<String, String> manifests = new HashMap<>();
+        NestedBuildFiles nested = readNestedBuildFiles(directory, commit);
+        List<String> roots = new ArrayList<>(names);
+        nested
+            .names()
+            .stream()
+            .filter(name -> !name.contains("/"))
+            .forEach(roots::add);
+        List<String> children = nested
+            .names()
+            .stream()
+            .filter(name -> name.contains("/"))
+            .toList();
+        List<String> requested = children
+            .stream()
+            .filter(name -> !roots.contains(name))
+            .filter(HttpsGitVersionLookup::manifest)
+            .toList();
+        boolean incomplete = nested.truncated() || requested.size() > 24;
+        // 只读同一提交中的普通文件。子目录仍有独立的文件计数上限。
+        for (String path : Stream.concat(roots.stream().filter(HttpsGitVersionLookup::manifest),
+            requested.stream().limit(24)).toList()) {
+            String contents = readManifest(directory,
+                commit,
+                path,
+                output,
+                access);
+            if (contents != null) manifests.put(path, contents);
+            else incomplete = true;
+        }
+        return new BuildFiles(List.copyOf(roots),
+            Map.copyOf(manifests),
+            children,
+            incomplete);
     }
 
     private NestedBuildFiles readNestedBuildFiles(Path directory, String commit)
@@ -444,12 +462,27 @@ public class HttpsGitVersionLookup {
         }
     }
 
+    private static boolean toolFile(String path) {
+        return TOOL_FILES.stream().anyMatch(file -> path.equals(file) || path.endsWith("/" + file));
+    }
+
+    private static boolean manifest(String path) {
+        String file = path.substring(path.lastIndexOf('/') + 1);
+        return (MANIFESTS.contains(file) ||
+            (toolFile(path) &&
+                !file.endsWith(".lock") &&
+                !file.equals("npm-shrinkwrap.json")));
+    }
+
     private boolean nestedTemplateFile(String name) {
         int separator = name.lastIndexOf('/');
-        return (separator >= 0 &&
-            name.length() <= 512 &&
-            BUILD_PATH.matcher(name).matches() &&
-            TEMPLATE_FILES.contains(name.substring(separator + 1)));
+        if (name.length() > 512) return false;
+        if (separator < 0) return name.matches("[A-Za-z0-9_.-]+\\.csproj");
+        String file = name.substring(separator + 1);
+        return (BUILD_PATH.matcher(name).matches() &&
+            (TEMPLATE_FILES.contains(file) ||
+                toolFile(name) ||
+                file.endsWith(".csproj")));
     }
 
     /**

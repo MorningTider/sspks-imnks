@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.vo;
 
+import com.morningtider.spk.build.toolchain.ToolRequirement;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import java.util.List;
 
@@ -40,7 +41,8 @@ public record UpstreamAnalysisVo(String commitSha,
                         location.dependencies(),
                         location.entries(),
                         location.outputs(),
-                        location.checks()))
+                        location.checks(),
+                        location.tools()))
                 .toList(),
             result.containerManifest(),
             result.containerBuildFiles(),
@@ -130,5 +132,10 @@ public record UpstreamAnalysisVo(String commitSha,
         List<String> dependencies,
         List<String> entries,
         List<String> outputs,
-        List<String> checks) {}
+        List<String> checks,
+        List<ToolRequirement> tools) {
+        public BuildLocation {
+            tools = tools == null ? List.of() : List.copyOf(tools);
+        }
+    }
 }

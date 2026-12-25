@@ -3,6 +3,7 @@ package com.morningtider.spk.build.mapper;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
 import com.morningtider.spk.build.entity.BuildRecipeVersionDo;
+import com.morningtider.spk.build.toolchain.ToolchainCatalog.Pin;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -12,6 +13,9 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface BuildPipelineMapper {
+    /** 返回最近的自动环境锁，按插入顺序排列。 */
+    List<Pin> recentToolchains();
+
     /**
      * 识别无发布权限的试构建。
      *
@@ -138,6 +142,10 @@ public interface BuildPipelineMapper {
      * @param position 执行顺序
      * @param stage 阶段配置
      */
+    void insertToolchain(@Param("revision") String revision,
+        @Param("position") int position,
+        @Param("stage") BuildPipelineStageDto stage);
+    /** 写入执行步骤。 */
     void insertStage(@Param("revision") String revision,
         @Param("position") int position,
         @Param("stage") BuildPipelineStageDto stage);

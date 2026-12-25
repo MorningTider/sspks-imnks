@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -16,19 +18,30 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.acceptance.execution.AgentBridge;
 import com.morningtider.spk.device.component.AgentCredential;
+import com.morningtider.spk.device.component.DeviceSshClient;
 import com.morningtider.spk.device.entity.DeviceAgentDo;
 import com.morningtider.spk.device.entity.DeviceDo;
+import com.morningtider.spk.device.exception.DeviceException;
 import com.morningtider.spk.device.mapper.DeviceAgentMapper;
 import com.morningtider.spk.device.mapper.DeviceMapper;
+import com.morningtider.spk.device.service.DeviceAgentService;
 import com.morningtider.spk.device.service.DeviceService;
+import com.morningtider.spk.terminal.vo.TerminalVo;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.Cookie;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.Base64;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -359,5 +372,204 @@ class DeviceAgentApiTest {
         devices.replaceRevision(row);
         response(auth(delete(admin)));
         assertNull(inventory.get(id).snapshot());
+    }
+
+    private static final String PIN = "SHA256:" + "D".repeat(43);
+
+    @Resource
+    private FakeSsh ssh;
+
+    @Resource
+    private DeviceAgentService agents;
+
+    private ObjectNode confirmation() {
+        DeviceDo target = devices.selectById(id);
+        target.setUsername("nas-user");
+        target.setCiphertext("test-ciphertext");
+        target.setFingerprint(PIN);
+        devices.updateById(target);
+        return json
+            .createObjectNode()
+            .put("username", target.getUsername())
+            .put("host", target.getHost())
+            .put("port", target.getPort())
+            .put("environment", target.getEnvironment())
+            .put("fingerprint", PIN)
+            .put("password", "local-agent-test")
+            .put("productionConfirmed", true);
+    }
+
+    private MockHttpServletRequestBuilder setup(ObjectNode confirmation) {
+        return auth(post(admin + "/setup"))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(confirmation.toString());
+    }
+
+    private String code(byte[] input) throws Exception {
+        String text = new String(input, StandardCharsets.UTF_8);
+        assertFalse(text.contains("local-agent-test"));
+        assertFalse(text.contains("test-ciphertext"));
+        String prefix =
+            new ClassPathResource("device/setup_agent.py").getContentAsString(StandardCharsets.UTF_8) + "\ninstall('";
+        assertTrue(text.startsWith(prefix));
+        assertTrue(text.endsWith("')\n"));
+        JsonNode payload = json.readTree(Base64.getDecoder().decode(text.substring(prefix.length(), text.length() - 3)));
+        assertEquals(6, payload.size());
+        assertEquals(id, payload.get("device").asText());
+        assertEquals("https://agent.example", payload.get("url").asText());
+        assertEquals("", payload.get("ca").asText());
+        assertEquals(new ClassPathResource("device/sspks_agent.py").getContentAsString(StandardCharsets.UTF_8),
+            payload.get("agent").asText());
+        assertEquals(new ClassPathResource("device/inventory.sh").getContentAsString(StandardCharsets.UTF_8),
+            payload.get("inventory").asText());
+        return payload.get("code").asText();
+    }
+
+    @Test
+    void setupRequiresFreshAdministratorAuthorizationAndConfirmedTarget() throws Exception {
+        ObjectNode auth = confirmation();
+        ssh.hook = input -> {
+            throw new AssertionError("授权失败不可连接设备");
+        };
+        mvc.perform(setup(auth.deepCopy().put("url", "https://client.example"))).andExpect(status().isBadRequest());
+        mvc.perform(setup(auth.deepCopy().put("password", "wrong"))).andExpect(status().isForbidden());
+        mvc.perform(setup(auth.deepCopy().put("productionConfirmed", false))).andExpect(status().isForbidden());
+        mvc.perform(setup(auth.deepCopy().put("fingerprint", "untrusted"))).andExpect(status().isForbidden());
+        mvc.perform(setup(auth.deepCopy().put("host", "other.example"))).andExpect(status().isForbidden());
+        mvc.perform(post(admin + "/setup")
+                .session(session)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(auth.toString())).andExpect(status().isForbidden());
+        assertNull(records.selectById(id));
+    }
+
+    @Test
+    void setupRequiresNewSnapshotAndCannotOverwriteConcurrentPairing() throws Exception {
+        ObjectNode auth = confirmation();
+        String previous = issue();
+        ssh.hook = input -> {
+            String value = code(input);
+            assertTrue(value.startsWith("pair_"));
+            assertFalse(previous.equals(value));
+            assertThrows(DeviceException.class, () -> agents.issue(id));
+            assertThrows(DeviceException.class, () ->
+                agents.setup(id,
+                    "admin",
+                    json
+                        .treeToValue(auth, TerminalVo.Open.class)
+                        .authorization()));
+            agents.pair(id,
+                AgentCredential.digest(value),
+                AgentCredential.digest(TOKEN));
+            agents.report(id,
+                AgentCredential.digest(TOKEN),
+                List.of("heartbeat", "inventory-v1"),
+                System.currentTimeMillis(),
+                SAMPLE);
+            return 0;
+        };
+        JsonNode state = response(setup(auth));
+        assertTrue(state.get("paired").asBoolean());
+        assertTrue(state.get("online").asBoolean());
+        assertFalse(state.get("snapshotAt").isNull());
+        assertFalse(state.toString().contains("pair_"));
+        assertNull(inventory.get(id).snapshot());
+        assertNull(records.selectById(id).getPairDigest());
+        mvc.perform(setup(auth)).andExpect(status().isConflict());
+    }
+
+    @Test
+    void setupCleansOnlyUnconsumedPairingAndNeverAcceptsHeartbeatAlone() throws Exception {
+        ObjectNode auth = confirmation();
+        ssh.hook = input -> 13;
+        mvc.perform(setup(auth))
+            .andExpect(status().isBadGateway())
+            .andExpect(jsonPath("$.errorCode").value("0100030"));
+        assertNull(records.selectById(id));
+        ssh.hook = input -> {
+            agents.pair(id,
+                AgentCredential.digest(code(input)),
+                AgentCredential.digest(TOKEN));
+            agents.report(id,
+                AgentCredential.digest(TOKEN),
+                List.of("heartbeat"),
+                null,
+                null);
+            return 0;
+        };
+        mvc.perform(setup(auth))
+            .andExpect(status().isBadGateway())
+            .andExpect(jsonPath("$.errorCode").value("0100033"));
+        assertEquals(AgentCredential.digest(TOKEN),
+            records.selectById(id).getTokenDigest());
+    }
+
+    @Test
+    void offlineRestartPreservesIdentityAndRejectsReusedSnapshots() throws Exception {
+        ObjectNode auth = confirmation();
+        response(send(agent + "/pair", issue(), key(TOKEN)));
+        response(send(agent + "/report",
+                TOKEN,
+                sample(System.currentTimeMillis() - 10000)));
+        DeviceAgentDo old = records.selectById(id);
+        old.setLastSeenAt(System.currentTimeMillis() - 200000);
+        records.updateById(old);
+        ssh.hook = input -> {
+            assertEquals("", code(input));
+            agents.report(id,
+                AgentCredential.digest(TOKEN),
+                List.of("heartbeat"),
+                null,
+                null);
+            return 0;
+        };
+        mvc.perform(setup(auth))
+            .andExpect(status().isBadGateway())
+            .andExpect(jsonPath("$.errorCode").value("0100033"));
+        records.updateById(old);
+        ssh.hook = input -> {
+            assertEquals("", code(input));
+            agents.report(id,
+                AgentCredential.digest(TOKEN),
+                List.of("heartbeat", "inventory-v1"),
+                System.currentTimeMillis(),
+                SAMPLE);
+            return 0;
+        };
+        JsonNode state = response(setup(auth));
+        assertTrue(state.get("snapshotAt").asLong() > old.getSnapshotAt());
+        assertEquals(old.getPairedAt().longValue(),
+            state.get("pairedAt").asLong());
+        assertEquals(old.getTokenDigest(),
+            records.selectById(id).getTokenDigest());
+    }
+
+    @TestConfiguration
+    static class LocalConfig {
+
+        @Bean
+        @Primary
+        FakeSsh ssh() {
+            return new FakeSsh();
+        }
+    }
+
+    @FunctionalInterface
+    interface InstallHook {
+        int run(byte[] input) throws Exception;
+    }
+
+    static class FakeSsh extends DeviceSshClient {
+
+        InstallHook hook;
+
+        @Override
+        public int installAgent(DeviceDo row, byte[] input) {
+            try {
+                return hook.run(input);
+            } catch (Exception failure) {
+                throw new AssertionError(failure);
+            }
+        }
     }
 }

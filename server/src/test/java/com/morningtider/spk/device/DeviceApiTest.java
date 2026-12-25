@@ -180,6 +180,58 @@ class DeviceApiTest {
     }
 
     @Test
+    void targetRequiresOneKnownFamilyAcrossEnabledSnapshots() throws Exception {
+        assertNull(targetArchitecture());
+        DeviceDo first = records.selectById(create("192.0.2.1"));
+        assertNull(targetArchitecture());
+        snapshot(first, "geminilake");
+        assertEquals("x86_64", targetArchitecture());
+        DeviceDo second = records.selectById(create("192.0.2.2"));
+        assertNull(targetArchitecture());
+        snapshot(second, "v1000");
+        assertEquals("x86_64", targetArchitecture());
+        snapshot(second, "rtd1619b");
+        assertNull(targetArchitecture());
+        snapshot(first, "aarch64");
+        assertEquals("armv8", targetArchitecture());
+        for (String invalid : List.of("unknown",
+            "noarch",
+            "x86_64 armv8",
+            "armv7")) {
+            snapshot(first, invalid);
+            assertNull(targetArchitecture());
+        }
+        first.setEnabled(false);
+        records.updateById(first);
+        assertEquals("armv8", targetArchitecture());
+        second.setError("offline");
+        records.updateById(second);
+        assertNull(targetArchitecture());
+    }
+
+    private void snapshot(DeviceDo row, String arch) {
+        row.setLastSyncAt(System.currentTimeMillis());
+        row.setSnapshotJson(json.createObjectNode().put("architecture", arch).toString());
+        records.updateById(row);
+    }
+
+    private String targetArchitecture() throws Exception {
+        String reply = mvc
+            .perform(get("/api/admin/platform/settings/target").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.firmware").isString())
+            .andExpect(jsonPath("$.data.model").isString())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+        return json
+            .readTree(reply)
+            .get("data")
+            .path("architecture")
+            .textValue();
+    }
+
+    @Test
     void credentialsAreBoundToDeviceAndExplicitlyRotated() throws Exception {
         mvc.perform(get(BASE)).andExpect(status().isUnauthorized());
         mvc.perform(post(BASE).session(session)).andExpect(status().isForbidden());

@@ -1,0 +1,371 @@
+package com.morningtider.spk.upstream.service.impl;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.morningtider.spk.build.dto.BuildPipelineDto;
+import com.morningtider.spk.build.dto.BuildPipelineStageDto;
+import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.mapper.BuildPipelineMapper;
+import com.morningtider.spk.build.service.BuildPipelineService;
+import com.morningtider.spk.build.toolchain.ToolRequirement;
+import com.morningtider.spk.build.toolchain.ToolchainCatalog;
+import com.morningtider.spk.build.toolchain.ToolchainCatalog.Resolution;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.BuildLocation;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.FlowCall;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Settings;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Variant;
+import com.morningtider.spk.upstream.service.UpstreamAnalysisService;
+import jakarta.annotation.Resource;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.annotation.Transactional;
+
+/** 真实 SQLite 修订、工作流快照及 Mapper 读写，外部目录与 Git 使用隔离数据。 */
+@SpringBootTest(properties = {
+        "platform.admin-password=local-trial-test",
+        "platform.repository-base-url=https://repo.example/",
+        "platform.upstream.workflow-runner.enabled=false",
+        "platform.upstream.check-cron=-",
+    })
+@Transactional
+class AutomaticToolchainFlowTest {
+
+    private static final String IMAGE =
+        "docker.io/library/node@sha256:" + "a".repeat(64);
+    private static final String LOCK = "linux/amd64;node=22.12.0";
+    private static final String COMMIT = "c".repeat(40);
+    private static final String INFO = """
+    package="fixture"
+    version="2.0-1"
+    arch="geminilake"
+    os_min_ver="7.0-40000"
+    description="Fixture"
+    maintainer="SPK Platform"
+    """;
+
+    @TempDir
+    static Path storage;
+
+    @Resource
+    private JdbcTemplate db;
+
+    @Resource
+    private BuildPipelineService pipelines;
+
+    @Resource
+    private BuildPipelineMapper mapper;
+
+    @Resource
+    private WorkflowAdaptation adaptation;
+
+    @Resource
+    private WorkflowSnapshots snapshots;
+
+    @MockitoBean
+    private UpstreamAnalysisService analysis;
+
+    @MockitoBean
+    private ToolchainCatalog tools;
+
+    @DynamicPropertySource
+    static void configure(DynamicPropertyRegistry properties) {
+        properties.add("spring.datasource.url",
+            () -> "jdbc:sqlite:" + storage.resolve("tools.db"));
+        properties.add("platform.storage", () ->
+            storage.resolve("spks").toString());
+    }
+
+    @BeforeEach
+    void project() {
+        db.update("""
+            INSERT INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch,deployment_policy)
+            VALUES('p','Repository','https://github.com/team/repo','BRANCH','main','main','CONTAINER_ALLOWED')
+            """);
+    }
+
+    private BuildPipelineDto save(String template, String lock) {
+        BuildPipelineStageDto step = new BuildPipelineStageDto("compile",
+            IMAGE,
+            ".",
+            "build",
+            "dist",
+            "npm",
+            "app",
+            List.of(),
+            null,
+            null,
+            300,
+            null,
+            null,
+            null,
+            null,
+            null,
+            template,
+            lock);
+        String info =
+            lock != null && lock.startsWith("linux/arm64;")
+                ? INFO.replace("geminilake", "armv8")
+                : INFO;
+        BuildPipelineDto draft = new BuildPipelineDto(null,
+            "p",
+            "npm",
+            IMAGE,
+            ".",
+            "dist",
+            info,
+            "#!/bin/sh\nexit 0",
+            null,
+            null,
+            null,
+            null,
+            null,
+            "app",
+            null,
+            List.of(step),
+            null,
+            null,
+            null);
+        BuildPipelineDto saved = pipelines.create("p", draft);
+        return pipelines.approve("p", saved.id(), "tester");
+    }
+
+    private List<ToolRequirement> analyzeCommit() {
+        List<ToolRequirement> rules = List.of(new ToolRequirement("node", "23", "package.json"));
+        BuildLocation location = new BuildLocation(".",
+            List.of("npm"),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            rules);
+        UpstreamAnalysisDto report = new UpstreamAnalysisDto(COMMIT,
+            List.of(),
+            List.of("npm"),
+            List.of(location),
+            false,
+            List.of(),
+            List.of(),
+            false,
+            List.of(),
+            false,
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            false);
+        when(analysis.preview("p", COMMIT, List.of())).thenReturn(report);
+        return rules;
+    }
+
+    private Resolution resolve(BuildPipelineDto base,
+        List<ToolRequirement> rules) {
+        String platform = base
+            .stages()
+            .getFirst()
+            .toolchainLock()
+            .split(";")[0];
+        String nextImage = "docker.io/library/node@sha256:" + "b".repeat(64);
+        Resolution result = new Resolution("npm",
+            platform,
+            nextImage,
+            platform + ";node=23.1.0",
+            "23.1.0",
+            Map.of("node", "23.1.0"),
+            "REGISTRY",
+            null);
+        when(tools.recheck(base.stages().getFirst(), rules)).thenReturn(result);
+        return result;
+    }
+
+    @Test
+    void updatesOnlyTheRunAndKeepsBothApprovalRecords() {
+        BuildPipelineDto base = save("npm", LOCK);
+        assertEquals(17, base.schemaVersion());
+        assertEquals(LOCK, mapper.recentToolchains().getFirst().lock());
+        Resolution expected = resolve(base, analyzeCommit());
+        String original = snapshots.write(List.of(new Step(Kind.BUILD_APPLICATION, base.id()),
+                new Step(Kind.PACKAGE_SPK, base.id())));
+        List<Step> next = snapshots.readSteps(adaptation.adaptTools("p", COMMIT, original));
+        String id = next.getFirst().value();
+        assertNotEquals(base.id(), id);
+        assertEquals(id, next.getLast().value());
+        assertEquals("auto:" + base.id(),
+            mapper.findRevision("p", id).approvedBy());
+        assertEquals("tester",
+            mapper.findRevision("p", base.id()).approvedBy());
+        assertEquals(LOCK,
+            mapper.findStages(base.id()).getFirst().toolchainLock());
+        assertEquals(expected.lock(),
+            mapper.findStages(id).getFirst().toolchainLock());
+        assertEquals(expected.image(), mapper.findRevision("p", id).image());
+        assertEquals(300, mapper.findStages(id).getFirst().timeoutSeconds());
+    }
+
+    private Step recipe(Kind kind,
+        String id,
+        List<Variant> variants,
+        String fallback) {
+        Settings settings = new Settings(null,
+            null,
+            null,
+            null,
+            null,
+            variants,
+            null,
+            null,
+            null,
+            fallback);
+        return new Step(kind,
+            id,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            settings);
+    }
+
+    private Step loop(String project, List<Step> children) {
+        FlowCall call = new FlowCall(project,
+            "original",
+            null,
+            JsonNodeFactory.instance.arrayNode().add("geminilake").add("armv8"),
+            null,
+            2,
+            null,
+            false,
+            children);
+        return new Step(Kind.FOR_EACH,
+            "SPK_MATRIX",
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            call,
+            null);
+    }
+
+    @Test
+    void relocksFallbackEvenWhenPrimaryIsManual() {
+        BuildPipelineDto primary = save(null, null);
+        BuildPipelineDto fallback = save("npm", LOCK);
+        Resolution expected = resolve(fallback, analyzeCommit());
+        Step build = recipe(Kind.BUILD_APPLICATION,
+            primary.id(),
+            null,
+            fallback.id());
+        String original = snapshots.write(List.of(build, new Step(Kind.PACKAGE_SPK, primary.id())));
+        List<Step> result = snapshots.readSteps(adaptation.adaptTools("p", COMMIT, original));
+        String id = result.getFirst().settings().fallbackRevision();
+        assertNotEquals(fallback.id(), id);
+        assertEquals(expected.lock(),
+            mapper.findStages(id).getFirst().toolchainLock());
+        assertEquals(primary.id(), result.getFirst().value());
+        assertEquals(primary.id(), result.getLast().value());
+        assertEquals(LOCK,
+            mapper.findStages(fallback.id()).getFirst().toolchainLock());
+    }
+
+    @Test
+    void inlineVariantsShareOneAnalysisAndRebindBothStepsWithoutChangingExternalCalls() {
+        BuildPipelineDto intel = save("npm", LOCK);
+        BuildPipelineDto arm = save("npm", LOCK.replace("amd64", "arm64"));
+        List<ToolRequirement> rules = analyzeCommit();
+        Resolution intelLock = resolve(intel, rules);
+        Resolution armLock = resolve(arm, rules);
+        List<Variant> variants = List.of(new Variant("geminilake", intel.id()),
+            new Variant("armv8", arm.id()));
+        List<Step> children = List.of(recipe(Kind.BUILD_APPLICATION, "", variants, null),
+            recipe(Kind.PACKAGE_SPK, "", variants, null),
+            new Step(Kind.VERIFY_SPK, "7.0-40000"));
+        Step external = loop("other", children);
+        String original = snapshots.write(List.of(loop(null, children), external));
+        List<Step> result = snapshots.readSteps(adaptation.adaptTools("p", COMMIT, original));
+        FlowCall call = result.getFirst().call();
+        assertEquals(snapshots.runId("p", snapshots.write(call.steps())),
+            call.revision());
+        assertEquals(external.call().argument(), call.argument());
+        assertEquals(2, call.concurrency());
+        List<Variant> next = call.steps().getFirst().settings().variants();
+        assertEquals(next, call.steps().get(1).settings().variants());
+        assertEquals("geminilake", next.getFirst().architecture());
+        assertEquals("armv8", next.getLast().architecture());
+        assertEquals(intelLock.lock(),
+            mapper
+                .findStages(next.getFirst().revision())
+                .getFirst()
+                .toolchainLock());
+        assertEquals(armLock.lock(),
+            mapper
+                .findStages(next.getLast().revision())
+                .getFirst()
+                .toolchainLock());
+        assertEquals(snapshots.readSteps(original).getLast(), result.getLast());
+        verify(analysis).preview("p", COMMIT, List.of());
+        verify(tools).recheck(intel.stages().getFirst(), rules);
+        verify(tools).recheck(arm.stages().getFirst(), rules);
+    }
+
+    @Test
+    void manualVariantsAndExternalCallsDoNotFetchGit() {
+        BuildPipelineDto manual = save(null, null);
+        BuildPipelineDto external = save("npm", LOCK);
+        List<Variant> variants = List.of(new Variant("geminilake", manual.id()));
+        String original = snapshots.write(List.of(loop(null,
+                    List.of(recipe(Kind.BUILD_APPLICATION,
+                            external.id(),
+                            variants,
+                            null))),
+                loop("other",
+                    List.of(new Step(Kind.BUILD_APPLICATION, external.id())))));
+        assertEquals(original, adaptation.adaptTools("p", COMMIT, original));
+        verifyNoInteractions(analysis, tools);
+    }
+
+    @Test
+    void ignoresManualImagesAndRejectsPartialPins() {
+        BuildPipelineDto manual = save(null, null);
+        String original = snapshots.write(List.of(new Step(Kind.BUILD_SPK, manual.id())));
+        assertEquals(original, adaptation.adaptTools("p", COMMIT, original));
+        verifyNoInteractions(analysis, tools);
+        assertThrows(BuildException.class, () -> save(null, LOCK));
+        assertThrows(BuildException.class, () ->
+            save("npm", "linux/amd64;python=3.12"));
+    }
+}

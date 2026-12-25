@@ -2,6 +2,7 @@
 import { onMounted, ref } from "vue";
 import {
     getOrigins,
+    sourceLabel,
     sourceLabels,
     type OriginHistory,
 } from "../api/spkSources";
@@ -42,7 +43,23 @@ onMounted(load);
         </p>
         <p v-else-if="!data" role="status">正在读取来源…</p>
         <template v-else>
-            <p v-if="!data.known">历史来源不明。该版本缺少首次入库证据。</p>
+            <template v-if="!data.known">
+                <article v-if="data.legacyEvidence">
+                    <strong>{{
+                        sourceLabel("UNKNOWN", data.legacyEvidence)
+                    }}</strong>
+                    <span v-if="data.legacyEvidence.taskId"
+                        >关联成功构建任务 {{ data.legacyEvidence.taskId }}</span
+                    >
+                    <span v-if="data.legacyEvidence.commitSha"
+                        >提交 {{ data.legacyEvidence.commitSha }}</span
+                    >
+                    <span
+                        >该版本缺少首次入库凭据。历史记录仅供追溯，无法用于受限发布。</span
+                    >
+                </article>
+                <p v-else>{{ sourceLabels.UNKNOWN }}</p>
+            </template>
             <small v-if="data.events.length"
                 >发布资格以首次入库为准。最多展示 25 条记录。</small
             >

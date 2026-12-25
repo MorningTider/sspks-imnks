@@ -122,6 +122,8 @@ export interface PipelineStage extends StageLimits {
     artifactPath: string;
     dependencyArchiveSha256?: string | null;
     dependencyInput?: string | null;
+    autoToolchain?: string | null;
+    toolchainLock?: string | null;
 }
 
 export interface RecipeSuggestion {

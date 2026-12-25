@@ -1,3 +1,4 @@
+import { toolsByTemplate } from "./toolVersions";
 import type { StepExecutor } from "../api/buildTasks";
 import {
     containerCandidates,
@@ -5,9 +6,11 @@ import {
     type RecipeInputs,
 } from "./containerRecipes";
 import { request } from "../api/request";
+import type { ToolRequirement } from "../api/toolchainResolution";
 
 export interface RecipeCandidate {
     template: string;
+    tools?: ToolRequirement[];
     dependency?: string;
     runtime?: string;
     workDirectory: string;
@@ -29,6 +32,7 @@ interface RepositoryLayout {
     buildLocations: {
         workDirectory: string;
         templates: string[];
+        tools?: ToolRequirement[];
         dependencies?: string[];
         entries?: string[];
         outputs?: string[];
@@ -46,10 +50,28 @@ const choices: Record<string, [StepExecutor, string, string, string]> = {
     maven: ["maven", "", "target", "确认 target 中需要打包的 JAR 文件。"],
     npm: ["npm", "", "dist", "确认 package.json 中的 build 脚本和输出目录。"],
     pnpm: ["pnpm", "", "dist", "确认冻结锁文件和离线依赖。"],
+    yarn: [
+        "shell",
+        "yarn install --offline --frozen-lockfile && yarn run build",
+        "dist",
+        "需准备与 Yarn 版本兼容的离线缓存。",
+    ],
+    dotnet: [
+        "shell",
+        "dotnet restore --locked-mode && dotnet build --no-restore --configuration Release --output dist",
+        "dist",
+        "需准备离线 NuGet 依赖，并确认启动入口。",
+    ],
+    composer: [
+        "shell",
+        "COMPOSER_DISABLE_NETWORK=1 composer install --no-interaction --no-dev --no-scripts --no-plugins",
+        "vendor",
+        "请核对离线依赖和应用源码的组包目录。",
+    ],
     python: ["python", "", "dist", "构建 wheel，运行时与服务入口需另行配置。"],
     pip: [
         "shell",
-        "python3 -m pip wheel --no-index --find-links=/dependency-cache -r requirements.txt -w wheelhouse",
+        'source=requirements.txt\nif [ -f requirements.lock ]; then source=requirements.lock; fi\npython3 -m pip wheel --no-index --find-links=/dependency-cache -r "$source" -w wheelhouse',
         "wheelhouse",
         "仅生成依赖包。还需要应用载荷和启动入口。",
     ],
@@ -61,7 +83,7 @@ const choices: Record<string, [StepExecutor, string, string, string]> = {
     ],
     go: [
         "shell",
-        "GOPROXY=off go build -mod=readonly -o dist/app .",
+        'GOPROXY="${GOPROXY:-off}" go build -mod=readonly -o dist/app .',
         "dist",
         "默认当前目录为单个 main 包，使用离线模块缓存。",
     ],
@@ -86,6 +108,7 @@ export function candidates(
         ({
             workDirectory,
             templates,
+            tools,
             entries,
             outputs,
             checks,
@@ -98,6 +121,9 @@ export function candidates(
                 return [
                     {
                         template,
+                        tools: tools?.filter((tool) =>
+                            toolsByTemplate[template].includes(tool.tool),
+                        ),
                         executor,
                         workDirectory,
                         artifactPath,

@@ -3,6 +3,8 @@ package com.morningtider.spk.device.service.impl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.device.component.AgentCredential;
+import com.morningtider.spk.device.component.DeviceAgentInstaller;
+import com.morningtider.spk.device.component.DeviceSshAuthorization;
 import com.morningtider.spk.device.component.DsmInventory;
 import com.morningtider.spk.device.dto.DeviceAgentPairDto;
 import com.morningtider.spk.device.dto.DeviceAgentRevoked;
@@ -10,16 +12,20 @@ import com.morningtider.spk.device.dto.DeviceAgentStatusDto;
 import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.device.entity.DeviceAgentDo;
+import com.morningtider.spk.device.entity.DeviceDo;
 import com.morningtider.spk.device.exception.DeviceErrorCode;
 import com.morningtider.spk.device.exception.DeviceException;
 import com.morningtider.spk.device.mapper.DeviceAgentMapper;
+import com.morningtider.spk.device.mapper.DeviceMapper;
 import com.morningtider.spk.device.service.DeviceAgentService;
 import com.morningtider.spk.device.service.DeviceService;
+import com.morningtider.spk.terminal.dto.TerminalDto.Authorization;
 import jakarta.annotation.Resource;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,6 +42,17 @@ public class DeviceAgentServiceImpl implements DeviceAgentService {
         "packages",
         "tcp-listeners",
         "volume-space");
+
+    private final Set<String> configuring = ConcurrentHashMap.newKeySet();
+
+    @Resource
+    private DeviceMapper targets;
+
+    @Resource
+    private DeviceSshAuthorization sshAuthorization;
+
+    @Resource
+    private DeviceAgentInstaller installer;
 
     @Resource
     private DeviceAgentMapper records;
@@ -78,7 +95,55 @@ public class DeviceAgentServiceImpl implements DeviceAgentService {
     }
 
     @Override
+    public DeviceAgentStatusDto setup(String id,
+        String actor,
+        Authorization authorization) {
+        DeviceDo target = targets.selectById(id);
+        if (!sshAuthorization.authorized(actor, target, authorization, false)) throw new DeviceException(DeviceErrorCode.SETUP_DENIED);
+        if (!configuring.add(id)) throw new DeviceException(DeviceErrorCode.SETUP_BUSY);
+        try {
+            DeviceAgentStatusDto before = status(id);
+            if (before.online()) throw new DeviceException(DeviceErrorCode.SETUP_RUNNING);
+            DeviceAgentInstaller.Source source = installer.prepare();
+            DeviceDo current = targets.selectById(id);
+            if (current == null || current.getRevision() != target.getRevision()) throw new DeviceException(DeviceErrorCode.CHANGED);
+            // 回调需要独立消耗配对码和写入快照，等待 SSH 时不得持有数据库事务。
+            String code = before.paired() ? "" : issueCode(id).code();
+            try {
+                long started = System.currentTimeMillis();
+                installer.install(target, source, code);
+                DeviceAgentStatusDto after = status(id);
+                if (!after.paired() ||
+                    !after.online() ||
+                    after.lastSeenAt() < started ||
+                    after.snapshotAt() == null ||
+                    (before.snapshotAt() != null &&
+                        after.snapshotAt() <= before.snapshotAt()) ||
+                    (before.paired() &&
+                        !Objects.equals(before.pairedAt(), after.pairedAt()))) {
+                    throw new DeviceException(DeviceErrorCode.SETUP_REPORT);
+                }
+                return after;
+            } finally {
+                if (!code.isEmpty()) records.cancelIssue(id,
+                    AgentCredential.digest(code));
+            }
+        } finally {
+            configuring.remove(id);
+        }
+    }
+
+    @Override
     public DeviceAgentPairDto issue(String id) {
+        if (!configuring.add(id)) throw new DeviceException(DeviceErrorCode.SETUP_BUSY);
+        try {
+            return issueCode(id);
+        } finally {
+            configuring.remove(id);
+        }
+    }
+
+    private DeviceAgentPairDto issueCode(String id) {
         if (!devices.get(id).enabled()) throw new DeviceException(DeviceErrorCode.DISABLED);
         String value = AgentCredential.issue();
         DeviceAgentDo row = new DeviceAgentDo();

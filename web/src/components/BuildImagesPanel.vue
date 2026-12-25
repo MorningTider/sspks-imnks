@@ -32,6 +32,7 @@ const states: Record<BuildImage["state"], string> = {
 };
 const failures: Record<string, string> = {
     REGISTRY_AUTH: "仓库拒绝访问，请检查构建节点的仓库凭证。",
+    REGISTRY_UNAVAILABLE: "镜像仓库暂时无法访问或请求受限，请稍后重试。",
     PULL_FAILED: "镜像下载失败，请检查仓库连接与摘要。",
     PULL_TIMEOUT: "镜像准备超时。",
     ARCHIVE_MISSING: "执行节点找不到镜像归档。",

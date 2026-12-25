@@ -2,6 +2,7 @@ package com.morningtider.spk.artifact;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -13,6 +14,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.morningtider.spk.artifact.dto.PreparedSpk;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkLegacyEvidence;
 import com.morningtider.spk.artifact.dto.SpkOriginInput;
 import com.morningtider.spk.artifact.dto.SpkOriginSnapshot;
 import com.morningtider.spk.artifact.dto.SpkSourcePolicy;
@@ -30,6 +32,7 @@ import java.util.List;
 import java.util.zip.GZIPOutputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -74,6 +77,9 @@ class SpkSourcePolicyTest {
 
     @Resource
     private JdbcTemplate jdbc;
+
+    @Resource
+    private SqlSession session;
 
     @Resource
     private PackageStore packages;
@@ -171,7 +177,72 @@ class SpkSourcePolicyTest {
         mvc.perform(get("/api/admin/packages/" + built.getId() + "/origins").with(user("admin").roles("ADMIN")))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.known").value(true))
+            .andExpect(jsonPath("$.data.legacyEvidence").doesNotExist())
             .andExpect(jsonPath("$.data.events[0].taskId").value("job"));
+    }
+
+    @Test
+    void legacyBuildIsTraceableOnlyWhileLinkedAndCannotQualifyForRestrictedRelease() throws Exception {
+        workflow("job", "CRON");
+        workflow("prior", "MANUAL");
+        SpkArtifactDto item = build("job", file("1.0"));
+        jdbc.update("UPDATE spk_build_tasks SET artifact_id=?, queued_at=CASE id WHEN 'prior' THEN '1' ELSE '2' END",
+            item.getId());
+        assertNull(packages.adminArtifact(item.getId()).getLegacyEvidence());
+        jdbc.update("DELETE FROM spk_artifact_origins");
+        session.clearCache();
+        SpkArtifactDto listed = packages
+            .pageForAdmin(1, 10, "", false, "fixture", "", "", false)
+            .items()
+            .getFirst();
+        assertEquals(List.of("UNKNOWN"), listed.getSources());
+        assertEquals(new SpkLegacyEvidence(false, "job", "abc"),
+            listed.getLegacyEvidence());
+        assertEquals(0,
+            packages
+                .pageForAdmin(1, 10, "", false, "fixture", "", "", true)
+                .total());
+        mvc.perform(get("/api/admin/packages/" + item.getId()).with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.sources[0]").value("UNKNOWN"))
+            .andExpect(jsonPath("$.data.legacy_evidence.taskId").value("job"));
+        mvc.perform(get("/api/admin/packages/" + item.getId() + "/origins").with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.known").value(false))
+            .andExpect(jsonPath("$.data.events").isEmpty())
+            .andExpect(jsonPath("$.data.legacyEvidence.taskId").value("job"))
+            .andExpect(jsonPath("$.data.legacyEvidence.commitSha").value("abc"));
+        sources.save(new SpkSourcePolicy(0L, true, true, List.of()), "admin");
+        assertThrows(ArtifactException.class, () ->
+            sources.requireAllowed(listed, "run-job"));
+        assertTrue(sources.history(item.getId()).isEmpty());
+        jdbc.update("UPDATE spk_build_tasks SET state='FAILED' WHERE id='job'");
+        assertEquals("prior",
+            packages.listForAdmin().getFirst().getLegacyEvidence().taskId());
+        jdbc.update("UPDATE spk_build_tasks SET artifact_id=NULL WHERE id='prior'");
+        session.clearCache();
+        assertNull(packages.adminArtifact(item.getId()).getLegacyEvidence());
+    }
+
+    @Test
+    void legacyManualMarkerRemainsVisibleAlongsideALaterBuild() throws Exception {
+        workflow("job", "MANUAL");
+        SpkArtifactDto item = packages.upload(file("1.0"));
+        jdbc.update("UPDATE spk_build_tasks SET artifact_id=?", item.getId());
+        assertNull(packages.adminArtifact(item.getId()).getLegacyEvidence());
+        jdbc.update("DELETE FROM spk_artifact_origins");
+        session.clearCache();
+        SpkArtifactDto listed = packages
+            .pageForAdmin(1, 10, "", false, "fixture", "", "", true)
+            .items()
+            .getFirst();
+        assertEquals(List.of("UNKNOWN"), listed.getSources());
+        assertEquals(new SpkLegacyEvidence(true, "job", "abc"),
+            listed.getLegacyEvidence());
+        jdbc.update("UPDATE spk_build_tasks SET artifact_id=NULL");
+        session.clearCache();
+        assertEquals(new SpkLegacyEvidence(true, null, null),
+            packages.versionsForAdmin("fixture").getFirst().getLegacyEvidence());
     }
 
     @Test

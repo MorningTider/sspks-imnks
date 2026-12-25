@@ -21,6 +21,13 @@ public interface PlatformSettingsService {
     /** 当前静态兼容性目标，不决定是否强制实机验证。 */
     String acceptanceFirmware();
 
+    /**
+     * 根据已启用 NAS 的本地清单为新项目推荐构建架构。
+     *
+     * @return 所有设备均匹配的构建架构，数据不全或架构不唯一时返回 null
+     */
+    String targetArchitecture();
+
     /** 查询既往修订。 */
     AutomationSettings history(long revision);
 

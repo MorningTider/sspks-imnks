@@ -12,7 +12,8 @@ export interface DependencyChoice {
     channelVersion: string | null;
     externalName: string | null;
     externalVersion: string | null;
-    selectedSource: "INSTALLED" | "STABLE" | "CHANNEL" | "EXTERNAL" | null;
+    selectedSource:
+        "INSTALLED" | "STABLE" | "CHANNEL" | "EXTERNAL" | "SYNOLOGY" | null;
     selectedVersion: string | null;
     verdict: "PASS" | "BLOCKED" | "WARNING";
     reason: string;

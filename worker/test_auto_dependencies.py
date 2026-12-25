@@ -1,0 +1,664 @@
+"""Pinned trees and synthetic public registries only. No public network or project scripts."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import tarfile
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import sspks_auto_dependencies as auto
+from sspks_core import DependencyArchiveError, BuildLeaseRevoked
+
+
+REAL_FETCH = auto.fetch
+
+
+def sri(data):
+    return "sha512-" + base64.b64encode(hashlib.sha512(data).digest()).decode()
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def pack(files):
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        for path, value in files.items():
+            info = tarfile.TarInfo(path)
+            info.size = len(value)
+            archive.addfile(info, io.BytesIO(value))
+    return stream.getvalue()
+
+
+def h1(file, data):
+    digest = hashlib.sha256(f"{sha(data)}  {file}\n".encode()).digest()
+    return "h1:" + base64.b64encode(digest).decode()
+
+
+class AutoDependenciesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.workspace = self.home / "attempt"
+        self.workspace.mkdir()
+        self.env = {"PATH": os.environ["PATH"], "HOME": str(self.home),
+                    "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+                    "SPK_WORKER_TARGET_PLATFORM": "linux/amd64"}
+        self.git("init", "--template=", "-q")
+        self.content = {}
+        self.requests = []
+        self.index = 0
+        fetcher = patch.object(auto, "fetch", self.fetch)
+        fetcher.start()
+        self.addCleanup(fetcher.stop)
+        self.tarball = pack({"package/package.json": b'{"name":"example","version":"1.0.0"}'})
+        self.resource = "/example/-/example-1.0.0.tgz"
+        self.content[(auto.NPM, self.resource)] = self.tarball
+        self.package = {"name": "sample", "version": "1.0.0", "dependencies": {"example": "1.0.0"}}
+
+    def git(self, *args, data=None):
+        return subprocess.check_output(["git", *args], input=data, cwd=self.workspace, env=self.env, stderr=subprocess.DEVNULL).decode().strip()
+
+    def add(self, path, contents, mode="100644"):
+        blob = self.git("hash-object", "-w", "--stdin", data=contents.encode())
+        self.git("update-index", "--add", "--cacheinfo", f"{mode},{blob},src/{path}")
+        self.tree = self.git("write-tree")
+
+    def fetch(self, host, resource, deadline, limit, write):
+        auto.public_path(host, resource)
+        self.requests.append((host, resource))
+        content = self.content[(host, resource)]
+        self.assertLessEqual(len(content), limit)
+        write(content)
+
+    def stage(self, tool, **options):
+        self.index += 1
+        step = {"workDirectory": "src", "autoToolchain": tool, **options}
+        return auto.stage_auto_dependencies(self.workspace, self.index, step, "0" * 40,
+                                            {**self.env, "SPK_WORKER_VERIFIED_TREE": self.tree},
+                                            time.monotonic() + 20, self.workspace / "log")
+
+    def npm(self, url=None, digest=None, mode="100644"):
+        spec = {"version": "1.0.0", "resolved": url or "https://" + auto.NPM + self.resource,
+                "integrity": digest or sri(self.tarball)}
+        lock = {"lockfileVersion": 3, "packages": {"": self.package, "node_modules/example": spec}}
+        self.add("package-lock.json", json.dumps(lock), mode)
+        return lock
+
+    def test_npm_uses_pinned_tree_and_rechecks_cache(self):
+        lock = self.npm()
+        (self.workspace / "src").mkdir()
+        (self.workspace / "src/package-lock.json").write_text("bad mutable copy")
+        cache = self.stage("npm")
+        path = next((cache / "_cacache").rglob("?" * 124))
+        self.assertEqual(path.read_bytes(), self.tarball)
+        self.stage("npm")
+        self.assertEqual(len(self.requests), 1)
+        next((self.home / "auto-dependencies").iterdir()).write_bytes(b"changed")
+        self.stage("npm")
+        self.assertEqual(len(self.requests), 2)
+        if shutil.which("npm"):
+            (self.home / "package.json").write_text(json.dumps(self.package))
+            (self.home / "package-lock.json").write_text(json.dumps(lock))
+            subprocess.run(["npm", "ci", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", "--cache", str(cache)],
+                           cwd=self.home, env=self.env, check=True, timeout=15, stdout=subprocess.DEVNULL)
+            self.assertTrue((self.home / "node_modules/example/package.json").exists())
+
+    def test_cache_is_isolated_by_project_and_target(self):
+        self.npm()
+        for project, target in (("first", "linux/amd64"), ("second", "linux/amd64"),
+                                ("first", "linux/arm64"), ("first", "linux/amd64")):
+            self.env.update(SPK_PROJECT_SCOPE=project, SPK_WORKER_TARGET_PLATFORM=target)
+            self.stage("npm")
+        self.assertEqual(len(self.requests), 3)
+
+    def test_unsafe_urls_symlinks_and_noncanonical_paths_are_rejected_before_fetch(self):
+        for url in ["http://registry.npmjs.org" + self.resource, "https://registry.npmjs.org@localhost" + self.resource,
+                    "https://registry.npmjs.org/../secret", "https://127.0.0.1" + self.resource,
+                    "https://registry.npmjs.org" + self.resource + "?key=PRIVATE"]:
+            self.npm(url)
+            with self.assertRaises(DependencyArchiveError) as error:
+                self.stage("npm")
+            self.assertNotIn("PRIVATE", str(error.exception))
+        self.npm(mode="120000")
+        with self.assertRaises(DependencyArchiveError):
+            self.stage("npm")
+        self.npm()
+        with self.assertRaises(DependencyArchiveError):
+            self.stage("npm", workDirectory="../src")
+        self.assertEqual(self.requests, [])
+
+    def test_corruption_budget_cancellation_and_retry_do_not_publish_partial_cache(self):
+        self.npm(digest=sri(b"different"))
+        with self.assertRaisesRegex(DependencyArchiveError, "checksum mismatch"):
+            self.stage("npm")
+        self.assertFalse(list((self.home / "auto-dependencies").iterdir()))
+        self.assertFalse(list(self.workspace.glob("stage-*-dependencies")))
+        self.npm()
+        with patch.object(auto, "minimum_workspace_bytes", return_value=10**20), self.assertRaises(DependencyArchiveError):
+            self.stage("npm")
+        with patch.object(auto, "require_active_attempt", side_effect=BuildLeaseRevoked), self.assertRaises(BuildLeaseRevoked):
+            self.stage("npm")
+        with patch.object(auto, "fetch", side_effect=auto.DependencyFetchUnavailable), self.assertRaises(auto.DependencyFetchUnavailable):
+            self.stage("npm")
+        self.assertFalse(list(self.workspace.glob("auto-deps-*")))
+
+    def test_missing_lock_and_ineligible_tools(self):
+        self.add("package.json", "{}")
+        for tool in ("npm", "pnpm", "gradle", "python", "cargo", "dotnet", "maven", "untrusted"):
+            with self.assertRaises(DependencyArchiveError):
+                self.stage(tool)
+        self.add("composer.lock", '{"packages":[{"dist":{"type":"zip","url":"https://localhost"}}]}')
+        with self.assertRaisesRegex(DependencyArchiveError, "SHA-256"):
+            self.stage("composer")
+        self.add("CMakeLists.txt", "project(example)")
+        self.assertIsNone(self.stage("cmake"))
+        self.add("CMakeLists.txt", "include(FetchContent)")
+        with self.assertRaises(DependencyArchiveError):
+            self.stage("cmake")
+        self.assertEqual(self.requests, [])
+
+    def test_pnpm_metadata_and_yarn_mirror(self):
+        self.pnpm()
+        root = self.stage("pnpm")
+        self.assertEqual((root / ("registry" + self.resource)).read_bytes(), self.tarball)
+        doc = json.loads((root / "registry.json").read_text())
+        self.assertEqual(doc["example"]["versions"]["1.0.0"]["dist"]["integrity"], sri(self.tarball))
+        self.add("yarn.lock", '# yarn lockfile v1\nexample@1.0.0:\n  version "1.0.0"\n'
+                 f'  resolved "https://registry.yarnpkg.com{self.resource}#{"a" * 40}"\n  integrity {sri(self.tarball)}\n')
+        self.assertEqual((self.stage("yarn") / "mirror/example-1.0.0.tgz").read_bytes(), self.tarball)
+        self.content[(auto.NPM, "/example")] = b'{"versions":{"1.0.0":{"dist":{"integrity":"bad"}}},"time":{"1.0.0":"invalid"}}'
+        with self.assertRaises(DependencyArchiveError):
+            self.stage("pnpm")
+
+    def pnpm(self):
+        lock = f"""lockfileVersion: '9.0'
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+  .:
+    dependencies:
+      example:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+
+  example@1.0.0:
+    resolution: {{integrity: {sri(self.tarball)}}}
+
+snapshots:
+  example@1.0.0: {{}}
+"""
+        self.add("pnpm-lock.yaml", lock)
+        self.content[(auto.NPM, "/example")] = json.dumps({
+            "versions": {"1.0.0": {"dist": {"integrity": sri(self.tarball)}}},
+            "time": {"1.0.0": "2022-03-01T00:00:00.000Z"},
+        }).encode()
+        return lock
+
+    @unittest.skipUnless(os.environ.get("SSPKS_TEST_PNPM"), "Set SSPKS_TEST_PNPM to a local pnpm binary for loopback test")
+    def test_install_on_container_loopback(self):
+        lock = self.pnpm()
+        directory = self.stage("pnpm")
+        (self.home / "package.json").write_text(json.dumps(self.package))
+        (self.home / "pnpm-lock.yaml").write_text(lock)
+        (self.home / "pnpm").symlink_to(Path(os.environ["SSPKS_TEST_PNPM"]).resolve())
+        script = Path(__file__).with_name("build-application.sh").read_text()
+        block = script[script.index("install_locked_pnpm()"):script.index("build_maven()")]
+        block = block.replace("/dependency-cache", str(directory)).replace("/output/", str(self.home) + "/")
+        env = {**self.env, "CI": "true", "COREPACK_ENABLE_NETWORK": "0", "PATH": str(self.home) + ":" + self.env["PATH"],
+               "HTTPS_PROXY":"http://127.0.0.1:1", "NO_PROXY":"127.0.0.1"}
+        with subprocess.Popen(["bash", "-eu", "-c", block + "\ninstall_locked_pnpm"], env=env, cwd=self.home,
+                              start_new_session=True) as process:
+            try:
+                self.assertEqual(process.wait(timeout=12), 0)
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGTERM)
+        self.assertTrue((self.home / "node_modules/example/package.json").exists())
+
+    def test_uv_and_hashed_requirements_select_linux_wheels(self):
+        filename = "demo-1.0-py3-none-any.whl"
+        path = "/packages/aa/bb/" + "c" * 60 + "/" + filename
+        wheel = b"wheel"
+        url = "https://" + auto.WHEELS + path
+        self.content[(auto.WHEELS, path)] = wheel
+        self.add("uv.lock", f'''version=1
+[[package]]
+name="demo"
+version="1.0"
+source={{registry="https://pypi.org/simple"}}
+wheels=[{{url="{url}",hash="sha256:{sha(wheel)}",size={len(wheel)}}}]
+''')
+        self.assertEqual((self.stage("python") / filename).read_bytes(), wheel)
+        self.add("requirements.txt", f"demo==1.0 --hash=sha256:{sha(wheel)}\n")
+        self.content[("pypi.org", "/pypi/demo/1.0/json")] = json.dumps({"urls": [
+            {"url": url, "digests": {"sha256": sha(wheel)}, "packagetype": "bdist_wheel"}]}).encode()
+        self.assertEqual((self.stage("pip") / filename).read_bytes(), wheel)
+        self.add("requirements.txt", "demo>=1.0")
+        with self.assertRaisesRegex(DependencyArchiveError, "exact requirements"):
+            self.stage("pip")
+
+    def test_jvm_and_nuget_layouts(self):
+        jar = "org/example/demo/1.0/demo-1.0.jar"
+        self.content[(auto.CENTRAL, "/maven2/" + jar)] = b"demo"
+        self.add(".mvn/dependencies.sha256", sha(b"demo") + "  " + jar)
+        self.assertEqual((self.stage("maven") / jar).read_bytes(), b"demo")
+        self.add("gradle/verification-metadata.xml",
+                 '<verification-metadata><components><component group="org.example" name="demo" version="1.0">'
+                 f'<artifact name="demo-1.0.jar"><sha256 value="{sha(b"demo")}"/></artifact>'
+                 '</component></components></verification-metadata>')
+        self.assertEqual((self.stage("gradle") / jar).read_bytes(), b"demo")
+        self.add("packages.lock.json", json.dumps({"version": 1, "dependencies": {"net8.0": {
+            "Demo": {"type": "Direct", "resolved": "1.0.0", "contentHash": sri(b"nuget")[7:]}}}}))
+        self.content[("api.nuget.org", "/v3-flatcontainer/demo/1.0.0/demo.1.0.0.nupkg")] = b"nuget"
+        self.assertEqual((self.stage("dotnet") / "nuget/demo.1.0.0.nupkg").read_bytes(), b"nuget")
+
+    def test_cargo_vendor_and_traversal(self):
+        for file in ("demo-1.0.0/Cargo.toml", "demo-1.0.0/../bad"):
+            archive = pack({file: b"example"})
+            self.add("Cargo.lock", f'''version=4
+[[package]]
+name="demo"
+version="1.0.0"
+source="registry+https://github.com/rust-lang/crates.io-index"
+checksum="{sha(archive)}"
+''')
+            self.content[("static.crates.io", "/crates/demo/demo-1.0.0.crate")] = archive
+            if ".." in file:
+                with self.assertRaisesRegex(DependencyArchiveError, "Unsafe crate"):
+                    self.stage("cargo")
+            else:
+                root = self.stage("cargo") / "vendor/demo-1.0.0"
+                self.assertEqual(json.loads((root / ".cargo-checksum.json").read_text())["files"]["Cargo.toml"], sha(b"example"))
+
+    def test_go_hash_and_module_proxy(self):
+        stream = io.BytesIO()
+        name = "example.org/Demo@v1.0.0/demo.go"
+        with zipfile.ZipFile(stream, mode="w") as archive:
+            archive.writestr(name, b"example")
+        self.content[(auto.GO, "/example.org/!demo/@v/v1.0.0.zip")] = stream.getvalue()
+        self.content[(auto.GO, "/example.org/!demo/@v/v1.0.0.mod")] = b"module"
+        self.add("go.sum", f"example.org/Demo v1.0.0 {h1(name, b'example')}\n"
+                 f"example.org/Demo v1.0.0/go.mod {h1('go.mod', b'module')}\n")
+        root = self.stage("go") / "go/example.org/!demo/@v"
+        self.assertEqual((root / "v1.0.0.zip").read_bytes(), stream.getvalue())
+        self.assertEqual(json.loads((root / "v1.0.0.info").read_text())["Version"], "v1.0.0")
+
+    def central(self, path, value):
+        for origin in (auto.CENTRAL, auto.CENTRAL_MIRROR):
+            self.content[origin, "/maven2/" + path] = value
+
+    def artifact(self, name, version="1.0", body=""):
+        prefix = f"org/example/{name}/{version}/{name}-{version}"
+        pom = (f'<project xmlns="http://maven.apache.org/POM/4.0.0"><groupId>org.example</groupId>'
+               f"<artifactId>{name}</artifactId><version>{version}</version>{body}</project>")
+        self.central(prefix + ".pom", pom.encode())
+        self.central(prefix + ".jar", name.encode())
+        return prefix
+
+    def test_maven_static_pom_includes_parent_bom_transitive_and_default_plugins(self):
+        bindings = b"""<component-set><components><component>
+        <role-hint>jar</role-hint>
+        <configuration><lifecycles><lifecycle><phases>
+        <compile>org.example:compiler:1.0:compile</compile>
+        <deploy>org.example:unused:1.0:deploy</deploy>
+        </phases></lifecycle></lifecycles></configuration>
+        </component></components></component-set>"""
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as jar:
+            jar.writestr("META-INF/plexus/default-bindings.xml", bindings)
+        self.central("org/apache/maven/maven-core/3.9.9/maven-core-3.9.9.jar", archive.getvalue())
+        parent = self.artifact("parent", body="""<packaging>pom</packaging><properties>
+            <bom.version>1.0</bom.version></properties>""")
+        bom = self.artifact("bom", body="""<packaging>pom</packaging>
+            <dependencyManagement><dependencies><dependency>
+            <groupId>org.example</groupId><artifactId>main</artifactId><version>2.0</version>
+            </dependency></dependencies></dependencyManagement>""")
+        main = self.artifact("main", "2.0", body="""<dependencies><dependency>
+            <groupId>org.example</groupId><artifactId>child</artifactId><version>1.0</version>
+            </dependency><dependency>
+            <groupId>org.example</groupId><artifactId>testlib</artifactId><version>1.0</version><scope>test</scope>
+            </dependency></dependencies>""")
+        child = self.artifact("child")
+        compiler = self.artifact("compiler", body="""<dependencyManagement><dependencies><dependency>
+            <groupId>org.example</groupId><artifactId>testlib</artifactId><version>1.0</version><scope>test</scope>
+            </dependency></dependencies></dependencyManagement><dependencies><dependency>
+            <groupId>org.example</groupId><artifactId>testlib</artifactId>
+            </dependency></dependencies>""")
+        self.add("pom.xml", """<project>
+            <parent><groupId>org.example</groupId><artifactId>parent</artifactId><version>1.0</version></parent>
+            <repositories><repository><url>https://localhost/ignored/</url></repository></repositories>
+            <dependencyManagement><dependencies><dependency>
+            <groupId>org.example</groupId><artifactId>bom</artifactId><version>${bom.version}</version>
+            <type>pom</type><scope>import</scope>
+            </dependency></dependencies></dependencyManagement>
+            <dependencies><dependency><groupId>org.example</groupId><artifactId>main</artifactId>
+            </dependency></dependencies></project>""")
+        cache = self.stage("maven", toolchainLock="linux/amd64;maven=3.9.9;jdk=21")
+        for path in (main, child, compiler):
+            self.assertTrue((cache / (path + ".jar")).is_file())
+        for path in (bom, parent):
+            self.assertTrue((cache / (path + ".pom")).is_file())
+            self.assertFalse((cache / (path + ".jar")).exists())
+        checksums = (cache / ".sspks-central.sha256").read_text()
+        self.assertIn(sha(b"main") + "  " + main + ".jar", checksums)
+        self.assertEqual({request[0] for request in self.requests}, {auto.CENTRAL, auto.CENTRAL_MIRROR})
+
+    def test_gradle_locks_verify_against_both_origins_before_mount(self):
+        item = self.artifact("demo")
+        self.add("gradle.lockfile", "# Gradle dependency locks\norg.example:demo:1.0=compile,runtime\nempty=tests\n")
+        self.content[auto.CENTRAL_MIRROR, "/maven2/" + item + ".jar"] = b"different"
+        with self.assertRaisesRegex(DependencyArchiveError, "checksum mismatch"):
+            self.stage("gradle")
+        self.assertFalse(list(self.workspace.glob("stage-*-dependencies")))
+        self.central(item + ".jar", b"demo")
+        self.assertEqual((self.stage("gradle") / (item + ".jar")).read_bytes(), b"demo")
+
+    def test_maven_dynamic_versions_extensions_and_dtd_fail_closed(self):
+        for document in ("<!DOCTYPE foo><project/>", "<project><build><extensions/></build></project>",
+                         """<project><dependencies><dependency><groupId>org.example</groupId>
+                            <artifactId>demo</artifactId><version>1-SNAPSHOT</version></dependency>
+                            </dependencies></project>"""):
+            self.add("pom.xml", document)
+            with self.assertRaises(DependencyArchiveError):
+                self.stage("maven")
+        self.assertEqual(self.requests, [])
+
+    def test_limit_redirect_and_transient_errors(self):
+        with patch.object(auto.http.client, "HTTPSConnection") as client:
+            response = client.return_value.getresponse.return_value.__enter__.return_value
+            deadline = time.monotonic() + 5
+            for status in (301, 302, 403, 404, 429, 503):
+                response.status = status
+                with self.assertRaises(DependencyArchiveError) as raised:
+                    REAL_FETCH(auto.NPM, self.resource, deadline, 1024, self.fail)
+                self.assertEqual(isinstance(raised.exception, auto.DependencyFetchUnavailable), status in (429, 503))
+            response.status = 200
+            response.getheader.side_effect = ["identity", "1025"]
+            with self.assertRaisesRegex(DependencyArchiveError, "size exceeds"):
+                REAL_FETCH(auto.NPM, self.resource, deadline, 1024, self.fail)
+            response.getheader.side_effect = ["identity", "4"]
+            response.read1.side_effect = [b"body", b""]
+            with self.assertRaisesRegex(DependencyArchiveError, "temporary dependency") as error:
+                REAL_FETCH(auto.NPM, self.resource, deadline, 1024, unittest.mock.Mock(side_effect=OSError))
+            self.assertNotIsInstance(error.exception, auto.DependencyFetchUnavailable)
+
+    @unittest.skipUnless(os.environ.get("SSPKS_TEST_GRADLE"), "Set SSPKS_TEST_GRADLE to a local Gradle binary")
+    def test_gradle_resolves_synthetic_dependency_offline(self):
+        self.artifact("demo", body="<modelVersion>4.0.0</modelVersion>")
+        self.add("gradle.lockfile", "org.example:demo:1.0=demo\n")
+        directory = self.stage("gradle")
+        script = Path(__file__).with_name("build-application.sh").read_text()
+        block = script[script.index("automatic_cache()"):script.index("install_locked_pnpm()")]
+        block = block.replace("/dependency-cache", str(directory)).replace("/output/", str(self.home) + "/")
+        (self.home / "settings.gradle").write_text("rootProject.name = 'sample'\n")
+        (self.home / "build.gradle").write_text("""
+configurations { demo }
+dependencies { demo "org.example:demo:1.0" }
+tasks.register("verify") {
+    def files = configurations.demo
+    doLast { assert files.singleFile.text == "demo" }
+}""")
+        env = {**self.env, "SPK_TOOLCHAIN_LOCK": "linux/amd64;gradle=9;jdk=21"}
+        if os.environ.get("JAVA_HOME"):
+            env["JAVA_HOME"] = os.environ["JAVA_HOME"]
+        subprocess.run(["bash", "-eu", "-c", block + '\nautomatic_cache\nexec "$1" --offline --no-daemon verify',
+                        "test", os.environ["SSPKS_TEST_GRADLE"]], env=env, cwd=self.home, timeout=75, check=True)
+
+    def test_pnpm_all_documents_filtered_by_target_and_conflicts_blocked(self):
+        app = self.pnpm()
+        manager = ("---\nlockfileVersion: '9.0'\npackages:\n  'tool@1.0':\n"
+                   f"    resolution: {{integrity: {sri(b'tool')}}}\n    cpu: [arm64]\n    os: [linux]\n")
+        lock = manager + "---\n" + app
+        self.assertEqual(len(auto.pnpm_packages(lock)), 2)
+        self.add("pnpm-lock.yaml", lock)
+        root = self.stage("pnpm")
+        self.assertEqual(set(json.loads((root / "registry.json").read_text())), {"example"})
+        self.content[auto.NPM, "/tool"] = json.dumps({
+            "versions": {"1.0": {"dist": {"integrity": sri(b"tool")}}},
+            "time": {"1.0": "2022-03-01T00:00:00.000Z"}}).encode()
+        self.content[auto.NPM, "/tool/-/tool-1.0.tgz"] = b"tool"
+        self.env["SPK_WORKER_TARGET_PLATFORM"] = "linux/arm64"
+        root = self.stage("pnpm")
+        self.assertEqual(set(json.loads((root / "registry.json").read_text())), {"tool", "example"})
+        self.add("pnpm-lock.yaml", lock + manager.replace(sri(b"tool"), sri(b"other")))
+        self.requests.clear()
+        with self.assertRaisesRegex(DependencyArchiveError, "Conflicting pnpm"):
+            self.stage("pnpm")
+        self.assertFalse(self.requests)
+
+    def test_http_connect_proxy_keeps_tls_origin_and_reuses_connections_within_stage(self):
+        deadline = time.monotonic() + 10
+        with patch.dict(os.environ, {"SPK_TOOLCHAIN_HTTPS_PROXY": "http://127.0.0.1:7890"}), \
+                patch.object(auto.http.client, "HTTPSConnection") as client:
+            response = client.return_value.getresponse.return_value.__enter__.return_value
+            encoded = auto.gzip.compress(b'{"data":1}')
+            response.status = 200
+            response.getheader.side_effect = ["gzip", str(len(encoded)), "identity", "3"]
+            response.read1.side_effect = [encoded, b"", b"abc", b""]
+            result = bytearray()
+            with auto.registry_connections():
+                self.assertEqual(REAL_FETCH(auto.NPM, "/demo", deadline, 100, result.extend), len(encoded))
+                REAL_FETCH(auto.NPM, self.resource, deadline, 100, result.extend)
+                client.return_value.close.assert_not_called()
+            self.assertEqual(result, b'{"data":1}abc')
+            self.assertEqual(client.call_count, 1)
+            self.assertEqual(client.call_args.args, ("127.0.0.1", 7890))
+            self.assertTrue(client.call_args.kwargs["context"].check_hostname)
+            client.return_value.set_tunnel.assert_called_once_with(auto.NPM, 443)
+            client.return_value.close.assert_called_once()
+            with self.assertRaises(DependencyArchiveError):
+                REAL_FETCH("private.invalid", self.resource, deadline, 100, self.fail)
+            self.assertEqual(client.call_count, 1)
+
+    def test_invalid_or_authenticated_proxy_does_not_open_a_connection(self):
+        with patch.object(auto.http.client, "HTTPSConnection") as client:
+            for url in ("http://user:PRIVATE@proxy.test", "https://proxy.test", "http://proxy.test:65536",
+                        "http://proxy.test:0", "http://proxy.test/path", "http://proxy.test?PRIVATE",
+                        "http://proxy.test\n", "http://[no-address]", "http://proxy..invalid"):
+                with patch.dict(os.environ, {"SPK_TOOLCHAIN_HTTPS_PROXY": url}):
+                    with self.assertRaises(DependencyArchiveError) as raised:
+                        REAL_FETCH(auto.NPM, self.resource, time.monotonic() + 5, 10, self.fail)
+                    self.assertNotIn("PRIVATE", str(raised.exception))
+            client.assert_not_called()
+
+    def test_npm_compressed_metadata_cannot_exceed_expansion_limit(self):
+        with patch.object(auto, "MAX_METADATA", 100), patch.object(auto.http.client, "HTTPSConnection") as client:
+            response = client.return_value.getresponse.return_value.__enter__.return_value
+            encoded = auto.gzip.compress(b"a" * 1024)
+            response.status = 200
+            response.getheader.side_effect = ["gzip", str(len(encoded))]
+            response.read1.side_effect = [encoded, b""]
+            with self.assertRaisesRegex(DependencyArchiveError, "Oversized"):
+                REAL_FETCH(auto.NPM, "/demo", time.monotonic() + 5, 100, self.fail)
+
+    def test_python_wheels_match_abi_and_target_architecture(self):
+        filenames = [
+            "demo-1.0-cp311-cp311-manylinux_2_17_x86_64.whl",
+            "demo-1.0-cp312-cp312-manylinux_2_17_x86_64.whl",
+            "demo-1.0-cp311-abi3-manylinux_2_17_aarch64.whl",
+            "demo-1.0-cp312-cp312-win_amd64.whl",
+        ]
+        wheels = []
+        for name in filenames:
+            path = "/packages/aa/bb/" + "c" * 60 + "/" + name
+            self.content[(auto.WHEELS, path)] = name.encode()
+            wheels.append('{url="https://' + auto.WHEELS + path + '",hash="sha256:' + sha(name.encode()) + '"}')
+        self.add("uv.lock", 'version=1\n[[package]]\nname="demo"\nversion="1.0"\n'
+                 'source={registry="https://pypi.org/simple"}\nwheels=[' + ",".join(wheels) + ']')
+        for target, selected in (("linux/amd64", 1), ("linux/arm64", 2)):
+            self.env["SPK_WORKER_TARGET_PLATFORM"] = target
+            directory = self.stage("python", toolchainLock=target + ";python=3.12.1")
+            self.assertEqual([p.name for p in directory.glob("*.whl")], [filenames[selected]])
+
+    def test_cache_cannot_be_a_symlink_or_overwrite_existing_legacy_inputs(self):
+        self.npm()
+        (self.home / "auto-dependencies").symlink_to(self.workspace, target_is_directory=True)
+        with self.assertRaisesRegex(DependencyArchiveError, "private Worker"):
+            self.stage("npm")
+        with self.assertRaisesRegex(DependencyArchiveError, "fixed archive"):
+            self.stage("npm", dependencyArchiveSha256="a" * 64)
+        with self.assertRaisesRegex(DependencyArchiveError, "BuildKit"):
+            self.stage("npm", executor="buildkit-shell")
+        self.assertEqual(self.requests, [])
+
+    def pypi(self, name, version, payload, dependencies=(), requires_python=">=3.9", yanked=False):
+        filename = f"{name.replace('-', '_')}-{version}-py3-none-any.whl"
+        path = "/packages/aa/bb/" + "c" * 60 + "/" + filename
+        self.content[auto.WHEELS, path] = payload
+        item = {"packagetype": "bdist_wheel", "url": "https://" + auto.WHEELS + path,
+                "size": len(payload), "digests": {"sha256": sha(payload)},
+                "requires_python": requires_python, "yanked": yanked}
+        project = "pypi.org", f"/pypi/{name}/json"
+        releases = json.loads(self.content.get(project, b'{"releases":{}}'))
+        releases["releases"][version] = [item]
+        self.content[project] = json.dumps(releases).encode()
+        self.content["pypi.org", f"/pypi/{name}/{version}/json"] = json.dumps({
+            "info": {"name": name, "version": version, "requires_dist": dependencies,
+                     "yanked": yanked, "requires_python": requires_python}, "urls": [item]}).encode()
+        return filename
+
+    def python_stage(self):
+        return self.stage("python", toolchainLock="linux/amd64;python=3.12.10")
+
+    def test_pyproject_resolves_backend_runtime_and_transitive_for_locked_python(self):
+        self.add("pyproject.toml", """[build-system]
+requires = ["setuptools>=70.1,<80", "wheel"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "sample"
+version = "1"
+dependencies = ["demo[client]==2.1", "unused==2; sys_platform == 'win32'"]
+""")
+        expected = {
+            self.pypi("setuptools", "75.1", b"build"),
+            self.pypi("wheel", "1.0", b"wheel"),
+            self.pypi("demo", "2.1", b"demo", ["lib>=2,<3; extra == 'client'", "docs; extra == 'docs'"]),
+            self.pypi("lib", "2.1", b"lib"),
+        }
+        self.pypi("setuptools", "79.1", b"withdrawn", yanked=True)
+        self.pypi("setuptools", "78.2", b"newer", requires_python=">=3.13")
+        self.pypi("setuptools", "76.0rc1", b"preview")
+        self.pypi("setuptools", "80.0", b"too new")
+        directory = self.python_stage()
+        self.assertEqual({p.name for p in directory.glob("*.whl")}, expected)
+        self.assertNotIn(("pypi.org", "/pypi/demo/json"), self.requests)
+        self.assertIn(sha(b"build"), (directory / ".sspks-python.sha256").read_text())
+
+    def test_pyproject_keeps_existing_uv_runtime_and_prepares_unlocked_build_backend(self):
+        self.add("pyproject.toml", """[build-system]
+requires = ["backend==2.0"]
+build-backend = "backend"
+[project]
+name = "sample"
+dependencies = ["demo>=1.0"]
+""")
+        self.pypi("backend", "2.0", b"backend")
+        filename = self.pypi("demo", "1.0", b"demo")
+        url = json.loads(self.content["pypi.org", "/pypi/demo/1.0/json"])["urls"][0]["url"]
+        self.add("uv.lock", f'''version=1
+[[package]]
+name="demo"
+version="1.0"
+source={{registry="https://pypi.org/simple"}}
+wheels=[{{url="{url}",hash="sha256:{sha(b'demo')}"}}]
+''')
+        directory = self.python_stage()
+        self.assertEqual((directory / filename).read_bytes(), b"demo")
+        self.assertTrue((directory / "backend-2.0-py3-none-any.whl").exists())
+        self.assertFalse(any("/pypi/demo" in path for _, path in self.requests))
+        self.add("pyproject.toml", '[project]\ndependencies=["demo==2.0"]\n')
+        with self.assertRaisesRegex(DependencyArchiveError, "lock does not satisfy"):
+            self.python_stage()
+
+    def test_pyproject_blocks_unverified_links_dynamic_inputs_and_wrong_digest(self):
+        for document in ('[build-system]\nrequires=["tool @ https://private.invalid/tool.whl"]',
+                         '[build-system]\nrequires=["demo"]\nbackend-path=["."]',
+                         '[project]\ndynamic=["dependencies"]',
+                         '[project]\nrequires-python=">=3.13"',
+                         '[project]\ndependencies=["unlocked"]'):
+            self.add("pyproject.toml", document)
+            with self.assertRaises(DependencyArchiveError) as raised:
+                self.python_stage()
+            self.assertNotIn("private.invalid", str(raised.exception))
+        self.assertFalse(self.requests)
+        self.pypi("backend", "1.0", b"good")
+        path = next(key for key in self.content if key[0] == auto.WHEELS)
+        self.content[path] = b"evil"
+        self.add("pyproject.toml", '[build-system]\nrequires=["backend==1.0"]')
+        with self.assertRaisesRegex(DependencyArchiveError, "checksum mismatch"):
+            self.python_stage()
+        self.assertFalse(list(self.workspace.glob("stage-*-dependencies")))
+
+    def test_gradle_accepts_only_simple_dependency_free_build_scripts_without_a_lock(self):
+        self.add("settings.gradle", 'rootProject.name = "example"')
+        for script in ("plugins { id 'java' }\ngroup = 'org.example'\nversion = '1.0'\nrepositories { mavenCentral() }",
+                       'plugins { id("java-library") }\n dependencies { }', 'apply plugin: "java"'):
+            self.add("build.gradle", script)
+            self.assertIsNone(self.stage("gradle"))
+        for script in ('plugins { id("third.party") version "1" }', 'dependencies { implementation("example:lib:1") }',
+                       'apply from: "external.gradle"', 'def variable = "unknown"'):
+            self.add("build.gradle", script)
+            with self.assertRaisesRegex(DependencyArchiveError, "dependency lock"):
+                self.stage("gradle")
+        self.add("build.gradle", "plugins { java }")
+        self.add("settings.gradle", 'include(":module")')
+        with self.assertRaisesRegex(DependencyArchiveError, "dependency lock"):
+            self.stage("gradle")
+        self.assertFalse(self.requests)
+
+    def test_pip_build_isolation_installs_a_synthetic_backend_from_the_mount(self):
+        import importlib.util
+        import sys
+
+        if not importlib.util.find_spec("pip"):
+            self.skipTest("pip is required for the offline build integration")
+        # Only the test's own backend runs here. There is no checkout or package downloaded from a registry.
+        backend = r'''
+import pathlib
+import zipfile
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    target = pathlib.Path(wheel_directory) / "sample-1.0-py3-none-any.whl"
+    with zipfile.ZipFile(target, "w") as output:
+        output.writestr("sample-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+        output.writestr("sample-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: sample\nVersion: 1.0\n")
+        output.writestr("sample-1.0.dist-info/RECORD", "")
+    return target.name
+'''
+        archive = io.BytesIO()
+        directory = "sample_backend-1.0.dist-info/"
+        with zipfile.ZipFile(archive, "w") as wheel:
+            wheel.writestr("sample_backend.py", backend)
+            wheel.writestr(directory + "METADATA", "Metadata-Version: 2.1\nName: sample-backend\nVersion: 1.0\n")
+            wheel.writestr(directory + "WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+            wheel.writestr(directory + "RECORD", "\n".join(path + ",," for path in wheel.namelist()))
+        self.pypi("sample-backend", "1.0", archive.getvalue())
+        project = '[build-system]\nrequires=["sample-backend==1.0"]\nbuild-backend="sample_backend"\n'
+        self.add("pyproject.toml", project)
+        cache = self.python_stage()
+        (self.home / "pyproject.toml").write_text(project)
+        script = Path(__file__).with_name("build-application.sh").read_text().replace("/dependency-cache", str(cache))
+        env = {**self.env, "SPK_TOOLCHAIN_LOCK": "linux/amd64;python=3.12.10", "PYTHONNOUSERSITE": "1",
+               "PATH": str(Path(sys.executable).parent) + ":" + self.env["PATH"]}
+        subprocess.run(["bash", "-eu", "-c", script, "test", "python", "dist", "payload"], env=env, cwd=self.home,
+                       timeout=45, check=True, stdout=subprocess.DEVNULL)
+        self.assertTrue((self.home / "payload/dist/sample-1.0-py3-none-any.whl").exists())
+        self.assertFalse(any(p.name.startswith("sample_backend") for p in (self.home / "payload/dist").iterdir()))

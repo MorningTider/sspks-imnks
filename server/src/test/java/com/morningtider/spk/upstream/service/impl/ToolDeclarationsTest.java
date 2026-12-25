@@ -1,0 +1,299 @@
+package com.morningtider.spk.upstream.service.impl;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.exception.BuildErrorCode;
+import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.toolchain.ToolRequirement;
+import com.morningtider.spk.build.toolchain.ToolVersions;
+import com.morningtider.spk.build.toolchain.ToolchainCatalog;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.BuildLocation;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.test.util.ReflectionTestUtils;
+
+/** 构建工具要求必须来自固定提交，并保留来源及各工具间的边界。 */
+class ToolDeclarationsTest {
+
+    private final UpstreamAnalysisServiceImpl service =
+        new UpstreamAnalysisServiceImpl();
+
+    ToolDeclarationsTest() {
+        ReflectionTestUtils.setField(service,
+            "objectMapper",
+            new ObjectMapper());
+    }
+
+    @Test
+    void matchesStableNumericVersionsWithoutLexicalSorting() {
+        assertTrue(ToolVersions.compare("v3.10.0", "3.9.99") > 0);
+        assertEquals(0, ToolVersions.compare("1", "1.0.0"));
+        for (String constraint : List.of("3.10",
+            "3.x",
+            "3.10.*",
+            ">=3.9,<4",
+            ">= 4 || >=3 <3.11",
+            "[3.10, 4)",
+            "(,3.11)",
+            "3.9 - 3.10",
+            "^3.9.1",
+            "~3.10",
+            "~=3.10.2",
+            "!=3.9.*")) {
+            assertTrue(ToolVersions.matches("3.10.9", constraint), constraint);
+        }
+        for (String constraint : List.of(">3.10.9",
+            "<=3.10.8",
+            ">=4 || <3.10",
+            "[2,3.10)",
+            "^2.9.1",
+            "~3.9",
+            "~=3.9.9",
+            "!=3.10.*",
+            "==3.10",
+            "3 || unknown",
+            "")) {
+            assertFalse(ToolVersions.matches("3.10.9", constraint), constraint);
+            assertFalse(ToolVersions.matches("3.10.9-rc1", constraint));
+        }
+        assertFalse(ToolVersions.matches("3.10.9-rc1", "*"));
+        assertFalse(ToolVersions.matches("0.2", "^0.1.1"));
+        assertFalse(ToolVersions.matches("3.10", ">=3 ||"));
+        assertFalse(ToolVersions.matches("3.10", "?"));
+    }
+
+    @Test
+    void conflictsAreReportedBeforeContactingAnyCatalog() {
+        List<ToolRequirement> rules = List.of(new ToolRequirement("node",
+                ">=18 <20 || >=22",
+                "package.json engines.node"),
+            new ToolRequirement("node", "20.x", ".nvmrc"));
+        assertEquals(Set.of("node"), ToolVersions.conflicts(rules));
+        ToolchainCatalog catalog = new ToolchainCatalog();
+        BuildException error = assertThrows(BuildException.class, () ->
+            catalog.resolve(new ToolchainCatalog.Query("npm", "linux/amd64", rules)));
+        assertEquals(BuildErrorCode.TOOLCHAIN_CONFLICT.getCode(),
+            error.getErrorCode());
+        assertEquals(Set.of("python", "jdk"),
+            ToolVersions.conflicts(List.of(new ToolRequirement("python",
+                        ">=3.10,<3.11,!=3.10.*",
+                        "pyproject.toml"),
+                    new ToolRequirement("jdk", "[17,21)", "pom.xml"),
+                    new ToolRequirement("jdk", "21", ".java-version"),
+                    new ToolRequirement("node", "^20.1 || ^22", "package.json"),
+                    new ToolRequirement("node", "22.1.0", ".node-version"))));
+        assertTrue(ToolVersions.conflicts(List.of(new ToolRequirement("node", "^20.1 || ^22", "package.json"),
+                    new ToolRequirement("node",
+                        ">=20 <23",
+                        "package.json engines.node"),
+                    new ToolRequirement("node", "!=20.*", ".nvmrc"),
+                    new ToolRequirement("node", "22.1.0", ".node-version"))).isEmpty());
+    }
+
+    @Test
+    void recognizesDependencyLocksWithoutRequiringAnUnrelatedExecutable() {
+        Map<String, String> files = Map.of("go.mod",
+            "module example\ngo 1.21",
+            "pyproject.toml",
+            "[project]\nrequires-python='~=3.11'",
+            "uv.lock",
+            "",
+            "package.json",
+            "{\"scripts\":{\"build\":\"hidden\"}}",
+            "npm-shrinkwrap.json",
+            "");
+        BuildLocation location = service
+            .buildLocations(new HttpsGitVersionLookup.BuildFiles(List.copyOf(files.keySet()),
+                    files,
+                    List.of(),
+                    false))
+            .getFirst();
+        assertTrue(location.checks().isEmpty());
+        assertTrue(location.templates().containsAll(List.of("npm", "python", "go")));
+        assertEquals(List.of("python ~=3.11", "pip *"),
+            constraints(location, "python"));
+        assertEquals(List.of("pip"),
+            UpstreamAnalysisServiceImpl.templates(List.of("requirements.lock")));
+    }
+
+    @Test
+    void readsOnlyRegularFilesInFixedGitTree(@TempDir Path repository) throws Exception {
+        git(repository, "init", "--quiet", "--template=");
+        Files.writeString(repository.resolve(".nvmrc"), "v22");
+        Files.writeString(repository.resolve("global.json"),
+            "{\"sdk\":{\"version\":\"9.0.100\"}}");
+        Path ui = Files.createDirectories(repository.resolve("app/ui"));
+        Files.writeString(ui.resolve("package.json"),
+            """
+            {"engines":{"node":">=20 <23"},"packageManager":"pnpm@9.1.2+sha512.aa","scripts":{"build":"hidden"}}
+            """);
+        Files.createFile(ui.resolve("package-lock.json"));
+        Files.createFile(ui.resolve("pnpm-lock.yaml"));
+        Files.createSymbolicLink(ui.resolve(".nvmrc"), Path.of("package.json"));
+        Files.createFile(repository.resolve("app/Backend.csproj"));
+        git(repository, "add", ".");
+        git(repository,
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "--no-gpg-sign",
+            "-qm",
+            "fixed");
+        String commit = git(repository, "rev-parse", "HEAD");
+        Files.writeString(repository.resolve(".nvmrc"), "wrong");
+        HttpsGitVersionLookup lookup = new HttpsGitVersionLookup();
+        ReflectionTestUtils.setField(lookup, "httpsProxy", "");
+        ReflectionTestUtils.setField(lookup, "caFile", "");
+        HttpsGitVersionLookup.BuildFiles files = lookup.inspectCommit(repository,
+            commit,
+            null);
+        assertFalse(files.nestedScanTruncated());
+        assertFalse(files.nestedNames().contains("app/ui/.nvmrc"));
+        List<BuildLocation> found = service.buildLocations(files);
+        BuildLocation node = found
+            .stream()
+            .filter(entry -> entry.workDirectory().equals("app/ui"))
+            .findFirst()
+            .orElseThrow();
+        assertEquals(List.of("pnpm"), node.templates());
+        assertEquals(List.of("v22", ">=20 <23", "9.1.2"),
+            ToolRequirement.forTemplate("pnpm", node.tools())
+                .stream()
+                .map(ToolRequirement::constraint)
+                .toList());
+        assertTrue(found
+                .stream()
+                .filter(entry -> entry.workDirectory().equals("app"))
+                .anyMatch(entry ->
+                    entry
+                        .tools()
+                        .contains(new ToolRequirement("dotnet",
+                                "9.0.100",
+                                "global.json sdk.version"))));
+        assertFalse(found.toString().contains("hidden"));
+    }
+
+    private String git(Path repository, String... args) throws Exception {
+        List<String> command = new ArrayList<>(List.of("/usr/bin/git", "-c", "core.hooksPath=/dev/null"));
+        command.addAll(List.of(args));
+        Process process = new ProcessBuilder(command)
+            .directory(repository.toFile())
+            .redirectErrorStream(true)
+            .start();
+        String response = new String(process.getInputStream().readAllBytes()).strip();
+        assertEquals(0, process.waitFor(), response);
+        return response;
+    }
+
+    @Test
+    void readsCompilerPluginsAndDoesNotImportUnrelatedPins() {
+        Map<String, String> manifests = Map.of(".tool-versions",
+            "nodejs 23\ndotnet 8.0",
+            "service/pom.xml",
+            """
+            <project>
+                <properties><java.release>21</java.release></properties>
+                <build><plugins><plugin>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <configuration><release>${java.release}</release></configuration>
+                </plugin></plugins></build>
+            </project>
+            """);
+        BuildLocation location = service
+            .buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of(".tool-versions"),
+                    manifests,
+                    List.of("service/pom.xml"),
+                    false))
+            .getFirst();
+        assertEquals(List.of("jdk 21", "maven *"),
+            constraints(location, "maven"));
+        assertEquals(2, location.tools().size());
+    }
+
+    @Test
+    void separatesLanguagesAndKeepsAllConstraints() {
+        Map<String, String> files = Map.ofEntries(Map.entry(".tool-versions", "gcc 13.1\nclang 14\nnodejs 18"),
+            Map.entry("go.mod", "module sample\ngo 1.21.0\ntoolchain go1.22.3"),
+            Map.entry("pyproject.toml",
+                "[project]\nrequires-python='>=3.9,<4'\n[tool.uv]\nrequired-version='>=0.6'"),
+            Map.entry("Cargo.toml", "[package]\nrust-version='1.78'"),
+            Map.entry("rust-toolchain.toml", "[toolchain]\nchannel='1.80.1'"),
+            Map.entry("CMakeLists.txt",
+                "cmake_minimum_required(VERSION 3.25...3.29)"),
+            Map.entry("composer.json",
+                "{\"require\":{\"php\":\"^8.1\",\"composer/composer\":\"^2\"}}"),
+            Map.entry("pom.xml",
+                "<project><properties><java.version>21</java.version><maven.compiler.release>${java.version}</maven.compiler.release></properties></project>"),
+            Map.entry(".mvn/wrapper/maven-wrapper.properties",
+                "distributionUrl=https://hidden/apache-maven-3.9.8-bin.zip"),
+            Map.entry("build.gradle.kts",
+                "languageVersion.set(JavaLanguageVersion.of(21))"),
+            Map.entry("gradle/wrapper/gradle-wrapper.properties",
+                "distributionUrl=https://hidden/gradle-8.9-all.zip"));
+        BuildLocation location = service
+            .buildLocations(new HttpsGitVersionLookup.BuildFiles(List.copyOf(files.keySet()),
+                    files,
+                    List.of(),
+                    false))
+            .getFirst();
+        assertEquals(List.of("go >=1.21.0", "go 1.22.3"),
+            constraints(location, "go"));
+        assertEquals(List.of("python >=3.9,<4", "uv >=0.6", "pip *"),
+            constraints(location, "python"));
+        assertEquals(List.of("rust >=1.78", "rust 1.80.1", "cargo *"),
+            constraints(location, "cargo"));
+        assertEquals(List.of("gcc 13.1", "clang 14", "cmake >=3.25"),
+            constraints(location, "cmake"));
+        assertEquals(List.of("php ^8.1", "composer ^2"),
+            constraints(location, "composer"));
+        assertTrue(constraints(location, "maven").containsAll(List.of("jdk 21", "maven 3.9.8")));
+        assertTrue(constraints(location, "gradle").containsAll(List.of("jdk 21", "gradle 8.9")));
+        assertFalse(location.toString().contains("hidden"));
+    }
+
+    private List<String> constraints(BuildLocation location, String template) {
+        return ToolRequirement.forTemplate(template, location.tools())
+            .stream()
+            .map(item -> item.tool() + " " + item.constraint())
+            .toList();
+    }
+
+    @Test
+    void rejectsExpressionsAndExternalEntitiesWithoutRevealingValues() {
+        Map<String, String> files = Map.of("pom.xml",
+            "<!DOCTYPE project [<!ENTITY x SYSTEM 'file:///hidden'>]><project>&x;</project>",
+            "package.json",
+            "{\"engines\":{\"node\":\"$hidden\"},\"packageManager\":\"yarn@3\"}",
+            "package-lock.json",
+            "",
+            "go.mod",
+            "go 1.21\ngo 1.22");
+        BuildLocation location = service
+            .buildLocations(new HttpsGitVersionLookup.BuildFiles(List.copyOf(files.keySet()),
+                    files,
+                    List.of(),
+                    false))
+            .getFirst();
+        assertFalse(location.templates().contains("npm"));
+        assertTrue(location
+                .checks()
+                .stream()
+                .anyMatch(s -> s.contains("packageManager")));
+        assertFalse(location.toString().contains("hidden"));
+        assertTrue(constraints(location, "maven").contains("jdk ?"));
+        assertTrue(constraints(location, "npm").contains("node ?"));
+        assertTrue(constraints(location, "go").contains("go ?"));
+    }
+}

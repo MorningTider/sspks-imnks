@@ -2,7 +2,7 @@
 import StageLimitsEditor from "./StageLimitsEditor.vue";
 import ServicePolicyFields from "./ServicePolicyFields.vue";
 import MirrorRegistry from "./MirrorRegistry.vue";
-import { computed, ref, onMounted } from "vue";
+import { computed, nextTick, ref, onMounted } from "vue";
 import {
     readAutomation,
     automationUrl,
@@ -11,7 +11,12 @@ import {
 } from "../api/automation";
 import { request } from "../api/request";
 import { confirmAdmin } from "../utils/adminConfirmation";
+import { fixedImage, parseToolVersions } from "../utils/toolVersions";
 
+const props = defineProps<{ focusEnvironments?: boolean }>();
+const environmentPanel = ref<HTMLDetailsElement>();
+const environmentError = ref("");
+const toolLists = ref<string[]>([]);
 const policy = ref<Automation | null>(null);
 const limits = ref<Limits | null>(null);
 const locked = ref<string[]>([]);
@@ -76,8 +81,50 @@ const executors = [
 ];
 const baseline = ref("");
 function apply(value: Automation) {
+    environmentError.value = "";
+    for (const env of value.environments) env.platform ??= "";
     policy.value = value;
     ids.value = value.protectedIds.join("\n");
+    toolLists.value = value.environments.map((env) =>
+        Object.entries(env.tools ?? {})
+            .map(([name, version]) => name + "=" + version)
+            .join("\n"),
+    );
+}
+function addEnvironment() {
+    if (!policy.value || policy.value.environments.length >= 50) return;
+    policy.value.environments.push({
+        name: "",
+        image: "",
+        executor: "shell",
+        dependency: "",
+        platform: "",
+        tools: null,
+    });
+    toolLists.value.push("");
+}
+function removeEnvironment(index: number) {
+    policy.value?.environments.splice(index, 1);
+    toolLists.value.splice(index, 1);
+}
+function validateEnvironment(index: number) {
+    const env = policy.value!.environments[index];
+    if (
+        !env.name ||
+        policy.value!.environments.some(
+            (other, i) => i !== index && other.name === env.name,
+        )
+    ) {
+        throw new Error("请填写唯一的环境名称。");
+    }
+    if (!fixedImage.test(env.image))
+        throw new Error("请填写固定镜像及完整的 SHA-256 摘要。");
+    if (env.platform && !["linux/amd64", "linux/arm64"].includes(env.platform))
+        throw new Error("请选择支持的目标架构。");
+    const tools = parseToolVersions(toolLists.value[index]);
+    if (tools && !env.platform)
+        throw new Error("填写工具版本后，请指定镜像的目标架构。");
+    return tools;
 }
 async function load() {
     busy.value = true;
@@ -139,7 +186,25 @@ function addRoute() {
 async function save() {
     const data = policy.value;
     if (!data || busy.value) return;
-    error.value = message.value = "";
+    environmentError.value = error.value = message.value = "";
+    for (let index = 0; index < data.environments.length; index++) {
+        try {
+            data.environments[index].tools = validateEnvironment(index);
+        } catch (failure) {
+            environmentError.value =
+                "构建环境 " +
+                (index + 1) +
+                " · " +
+                (failure instanceof Error
+                    ? failure.message
+                    : "请核对工具版本。");
+            if (environmentPanel.value) {
+                environmentPanel.value.open = true;
+                environmentPanel.value.scrollIntoView({ block: "start" });
+            }
+            return;
+        }
+    }
     data.protectedIds = Array.from(
         new Set(ids.value.split(/[\s,，]+/).filter(Boolean)),
     );
@@ -181,7 +246,13 @@ async function save() {
         busy.value = false;
     }
 }
-onMounted(load);
+onMounted(async () => {
+    await load();
+    if (props.focusEnvironments) {
+        await nextTick();
+        environmentPanel.value?.scrollIntoView({ block: "start" });
+    }
+});
 </script>
 
 <template>
@@ -382,12 +453,15 @@ onMounted(load);
                         /></label>
                     </div>
                 </details>
-                <details>
+                <details ref="environmentPanel" :open="focusEnvironments">
                     <summary>
                         构建环境 · {{ policy.environments.length }}
                     </summary>
                     <p>
-                        配方选用预设时会复制镜像和依赖摘要。保存后的修改不影响已有配方。
+                        登记架构和镜像内实际安装的工具版本后，自动接入可匹配此环境。预设按摘要固定，修改预设不会变更已有配方。
+                    </p>
+                    <p v-if="environmentError" class="error" role="alert">
+                        {{ environmentError }}
                     </p>
                     <div
                         v-for="(env, i) in policy.environments"
@@ -408,6 +482,18 @@ onMounted(load);
                             </select></label
                         >
                         <label
+                            >目标架构
+                            <select v-model="env.platform">
+                                <option value="">不参与自动匹配</option>
+                                <option value="linux/amd64">
+                                    x86_64 · linux/amd64
+                                </option>
+                                <option value="linux/arm64">
+                                    ARM64 · linux/arm64
+                                </option>
+                            </select>
+                        </label>
+                        <label
                             >固定镜像<input
                                 v-model.trim="env.image"
                                 placeholder="镜像地址@sha256:…"
@@ -419,25 +505,25 @@ onMounted(load);
                                 pattern="[a-f0-9]{64}"
                                 placeholder="可选"
                         /></label>
+                        <label class="tool-list"
+                            >工具版本（每行一项）
+                            <textarea
+                                v-model="toolLists[i]"
+                                rows="3"
+                                spellcheck="false"
+                                maxlength="1250"
+                                placeholder="工具名=准确版本号"
+                            ></textarea>
+                        </label>
                         <StageLimitsEditor :value="env" />
-                        <button
-                            type="button"
-                            @click="policy.environments.splice(i, 1)"
-                        >
+                        <button type="button" @click="removeEnvironment(i)">
                             移除环境
                         </button>
                     </div>
                     <button
                         type="button"
                         :disabled="policy.environments.length >= 50"
-                        @click="
-                            policy.environments.push({
-                                name: '',
-                                image: '',
-                                executor: 'shell',
-                                dependency: '',
-                            })
-                        "
+                        @click="addEnvironment"
                     >
                         添加环境
                     </button>
@@ -551,6 +637,13 @@ summary {
     min-width: 0;
     display: grid;
     gap: 6px;
+}
+.tool-list {
+    grid-column: 1/-1;
+}
+.tool-list textarea {
+    font-family: monospace;
+    resize: vertical;
 }
 .fields label:has(input[type="checkbox"]) {
     display: flex;

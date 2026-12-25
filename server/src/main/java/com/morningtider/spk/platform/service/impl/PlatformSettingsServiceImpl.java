@@ -3,8 +3,10 @@ package com.morningtider.spk.platform.service.impl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.support.Ds920Compatibility;
+import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.device.mapper.DeviceMapper;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
 import com.morningtider.spk.platform.dto.OperationalWarning;
@@ -55,6 +57,9 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
     private AutomationSettingsMapper automationSettings;
 
     @Resource
+    private DeviceMapper devices;
+
+    @Resource
     private GitCredentialService gitCredentials;
 
     @Resource
@@ -91,6 +96,20 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
         if (deploymentFirmware.startsWith("7.") &&
             Ds920Compatibility.supportedMinimum(deploymentFirmware)) return deploymentFirmware;
         return Ds920Compatibility.ACCEPTANCE_FIRMWARE;
+    }
+
+    @Override
+    public String targetArchitecture() {
+        String target = null;
+        for (String architecture : devices.enabledArchitectures()) {
+            if (!SpkArchitecture.validTarget(architecture)) return null;
+            String platform = SpkArchitecture.buildPlatform(architecture);
+            if (platform == null || (target != null && !platform.equals(target))) return null;
+            target = platform;
+        }
+        if ("linux/amd64".equals(target)) return "x86_64";
+        if ("linux/arm64".equals(target)) return "armv8";
+        return null;
     }
 
     @Override

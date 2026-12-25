@@ -26,4 +26,11 @@ public interface DeviceMapper extends BaseMapper<DeviceDo> {
      * @return 待同步的标识
      */
     List<String> due(@Param("now") long now);
+
+    /**
+     * 仅读取已启用设备的架构，不加载套件清单或连接凭证。
+     *
+     * @return 去重后的架构代号，空串表示有设备尚未同步或上次同步失败
+     */
+    List<String> enabledArchitectures();
 }

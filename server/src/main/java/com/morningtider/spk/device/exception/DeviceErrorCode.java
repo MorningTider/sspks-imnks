@@ -6,7 +6,7 @@ import lombok.Getter;
 import org.springframework.http.HttpStatus;
 
 /**
- * 设备管理与只读 SSH 连接错误码。
+ * 设备管理与 SSH 连接错误码。
  */
 @Getter
 @AllArgsConstructor
@@ -30,7 +30,7 @@ public enum DeviceErrorCode implements ServiceCode {
     MISMATCH("0100009",
         HttpStatus.CONFLICT,
         "SSH 主机身份不匹配，已阻止认证。请核对设备地址及指纹"),
-    TIMEOUT("0100010", HttpStatus.GATEWAY_TIMEOUT, "SSH 连接或只读采集超时"),
+    TIMEOUT("0100010", HttpStatus.GATEWAY_TIMEOUT, "SSH 连接或执行超时"),
     INVALID_PATH("0100011",
         HttpStatus.BAD_REQUEST,
         "套件 ID 或相对数据路径无效"),
@@ -60,7 +60,47 @@ public enum DeviceErrorCode implements ServiceCode {
         "Agent 上报的机型与已登记设备不一致"),
     NO_SNAPSHOT("0100022",
         HttpStatus.CONFLICT,
-        "请先同步设备机型、架构和 DSM 版本");
+        "请先同步设备机型、架构和 DSM 版本"),
+    SETUP_DENIED("0100023",
+        HttpStatus.FORBIDDEN,
+        "请核对管理员密码、SSH 账号、主机指纹及生产环境授权"),
+    SETUP_BUSY("0100024",
+        HttpStatus.CONFLICT,
+        "该设备正在配置 Agent，请稍后再试"),
+    SETUP_URL("0100025",
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "请将 SPK_AGENT_PUBLIC_URL 设置为 NAS 可访问的 HTTPS 服务根地址"),
+    SETUP_CA("0100026",
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "请检查 SPK_AGENT_CA_FILE，文件只能包含 PEM 格式的公共证书"),
+    SETUP_PYTHON("0100027",
+        HttpStatus.BAD_GATEWAY,
+        "请确认 NAS 已安装 Python 3.9 或更高版本，且 SSH 账号能运行 python3"),
+    SETUP_DIRECTORY("0100028",
+        HttpStatus.BAD_GATEWAY,
+        "无法写入 Agent 目录，请检查 SSH 账号的家目录及权限"),
+    SETUP_IDENTITY("0100029",
+        HttpStatus.CONFLICT,
+        "NAS 存在其他配对或缺少匹配的凭证，请核对本机 Agent 状态"),
+    SETUP_TLS("0100030",
+        HttpStatus.BAD_GATEWAY,
+        "NAS 无法验证平台 HTTPS 证书，请检查证书链、域名和系统时间"),
+    SETUP_NETWORK("0100031",
+        HttpStatus.BAD_GATEWAY,
+        "NAS 无法访问平台，请检查 Agent 回连地址及网络"),
+    SETUP_PAIR("0100032",
+        HttpStatus.BAD_GATEWAY,
+        "Agent 配对失败，请检查设备状态和平台 HTTPS 反向代理"),
+    SETUP_REPORT("0100033",
+        HttpStatus.BAD_GATEWAY,
+        "未收到 Agent 的新清单，请检查采集权限、系统时间及平台连接"),
+    SETUP_START("0100034",
+        HttpStatus.BAD_GATEWAY,
+        "无法启动 Agent 后台进程，请检查 NAS 运行环境"),
+    SETUP_RUNNING("0100035", HttpStatus.CONFLICT, "Agent 已在运行，请刷新状态"),
+    SETUP_FAILED("0100036",
+        HttpStatus.BAD_GATEWAY,
+        "Agent 配置失败，请检查 SSH 连接和 NAS 运行环境");
 
     private final String code;
     private final HttpStatus status;

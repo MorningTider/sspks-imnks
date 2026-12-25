@@ -52,6 +52,7 @@ from sspks_core import (
     stage_log_report,
 )
 from sspks_package import (
+    RuntimeElfMismatch,
     assemble_spk,
     local_application_payload,
     prepare_package_metadata,
@@ -62,6 +63,7 @@ from sspks_package import (
 from sspks_dependencies import (
     stage_dependency_directory,
 )
+from sspks_toolchain import prepare_tools
 from sspks_steps import (
     STEP_EXECUTORS,
     check_pipeline_images,
@@ -243,7 +245,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         executors = {stage.get("executor", "shell") for stage in stages}
         step_pipeline = schema_version in (
             STEP_PIPELINE_SCHEMA_VERSION, PIPELINE_SCHEMA_VERSION, TEST_PIPELINE_SCHEMA_VERSION,
-            DEPENDENCY_ARCHIVE_SCHEMA_VERSION, NODE_SCRIPT_SCHEMA_VERSION, PAYLOAD_ICON_SCHEMA_VERSION, BUILDKIT_SCHEMA_VERSION, 15, 16,
+            DEPENDENCY_ARCHIVE_SCHEMA_VERSION, NODE_SCRIPT_SCHEMA_VERSION, PAYLOAD_ICON_SCHEMA_VERSION, BUILDKIT_SCHEMA_VERSION, 15, 16, 17,
         )
         payload_icon = package_icon is not None and package_icon.startswith("payload:")
         if ("buildkit-shell" in executors) != (schema_version in (BUILDKIT_SCHEMA_VERSION, 16)):
@@ -282,6 +284,11 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             if package_icon and not payload_icon:
                 log_stage("prepare-icon")
                 write_package_icons(package_icon, workspace, commit, environment, metadata)
+        automatic = any(stage.get("autoToolchain") or stage.get("toolchainLock") for stage in stages)
+        if automatic != (schema_version == 17):
+            raise ValueError("Automatic toolchains require pipeline schema 17")
+        if automatic:
+            prepare_tools(stages, workspace, log_stage, deadline, replay=task.get("replay"))
         if stages:
             check_pipeline_images([stage["image"] for stage in stages] + [task["image"]],
                                   environment, workspace, log_stage)
@@ -381,8 +388,8 @@ def worker_schema_version():
             print("BuildKit capability check unavailable; claiming ordinary jobs only", flush=True)
         else:
             if probe.returncode == 0:
-                return 16  # BuildKit and per-step limits
-    return 15  # ordinary steps only; the queue excludes schema 14
+                return 18  # BuildKit and automatic toolchains
+    return 17  # ordinary steps only; the queue excludes BuildKit schemas
 
 
 def main():
@@ -423,7 +430,7 @@ def worker_capacity(schema):
     capacity = {"hostArchitecture": host_architecture(), "targetPlatform": worker_target_platform(),
                 "executionVersion": 1, "buildLimit": limits["buildSeconds"],
                 "clientLimit": limits["clientGiB"], "builderLimit": limits["builderGiB"]}
-    if schema == 16:
+    if schema in (16, 18):
         capacity["snapshotter"] = os.environ.get("SPK_BUILDKIT_SNAPSHOTTER") or "native"
         capacity["controlledNetwork"] = (os.environ.get("SPK_BUILDKIT_NETWORK") or "none") != "none"
     return capacity
@@ -560,6 +567,8 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
             if stage != "fetch-source":
                 phases.append(f"{stage}:{elapsed_millis()}")
         diagnostic = f"Build {task['id']} stage={stage} failed ({type(error).__name__})"
+        if stage == "validate-spk" and type(error) is RuntimeElfMismatch:
+            diagnostic += f" - {error}"
         print(diagnostic, flush=True)
         record_build_output(f"\n{diagnostic}\n".encode())
         with suppress(OSError):

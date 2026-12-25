@@ -1,5 +1,6 @@
 package com.morningtider.spk.artifact.controller;
 
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkOriginSnapshot;
 import com.morningtider.spk.artifact.dto.SpkSourcePolicy;
 import com.morningtider.spk.artifact.service.PackageStore;
@@ -66,9 +67,11 @@ public class SpkSourceController {
      */
     @GetMapping("/{id}/origins")
     public Result<SpkOriginVo> history(@PathVariable String id) {
-        packages.find(id, false);
+        SpkArtifactDto artifact = packages.adminArtifact(id);
         List<SpkOriginSnapshot> history = sources.history(id);
-        return ResultUtils.success(new SpkOriginVo(history.stream().anyMatch(SpkOriginSnapshot::initial),
-                history));
+        boolean known = history.stream().anyMatch(SpkOriginSnapshot::initial);
+        return ResultUtils.success(new SpkOriginVo(known,
+                history,
+                known ? null : artifact.getLegacyEvidence()));
     }
 }

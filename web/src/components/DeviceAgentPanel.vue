@@ -4,12 +4,14 @@ import {
     agentStatus,
     pairAgent,
     detachAgent,
+    setupAgent,
     type DeviceAgent,
     type Device,
     type PairCode,
 } from "../api/devices";
 import { canUseAgent } from "../utils/deviceInventory";
 import { confirmAdmin } from "../utils/adminConfirmation";
+import AdminFormDialog from "./AdminFormDialog.vue";
 
 const props = defineProps<{ device: Device; blocked: boolean }>();
 const emit = defineEmits<{
@@ -22,7 +24,21 @@ const ticket = ref<PairCode>();
 const problem = ref("");
 const working = ref(false);
 const expanded = ref(false);
+const setupOpen = ref(false);
+const setupPassword = ref("");
+const setupFailure = ref("");
+const notice = ref("");
 const now = ref(Date.now());
+const canSetup = computed(
+    () =>
+        !!agent.value &&
+        !agent.value.online &&
+        !problem.value &&
+        props.device.enabled &&
+        props.device.credentialConfigured &&
+        !!props.device.username &&
+        !!props.device.fingerprint,
+);
 const ready = computed(
     () =>
         props.device.enabled &&
@@ -64,8 +80,16 @@ let poll: number;
 watch(ready, (value) => emit("available", props.device.id, value), {
     immediate: true,
 });
+watch(
+    () => props.device,
+    () => {
+        closeSetup();
+        notice.value = "";
+    },
+    { flush: "sync" },
+);
 async function run(action: () => Promise<void>) {
-    if (working.value || disposed) return;
+    if (working.value || disposed || setupOpen.value) return;
     working.value = true;
     try {
         await action();
@@ -78,16 +102,91 @@ async function run(action: () => Promise<void>) {
         working.value = false;
     }
 }
-async function refresh() {
-    const result = await agentStatus(props.device.id);
+function setStatus(result: DeviceAgent) {
     if (disposed) return;
+    if (
+        result.paired !== agent.value?.paired ||
+        result.online !== agent.value?.online
+    )
+        notice.value = "";
     agent.value = result;
     now.value = Date.now();
+    problem.value = "";
     if (result.paired || result.expiresAt !== ticket.value?.expiresAt)
         ticket.value = undefined;
 }
+async function refresh() {
+    setStatus(await agentStatus(props.device.id));
+}
 function reload() {
+    if (!working.value && !setupOpen.value) notice.value = "";
     return run(refresh);
+}
+function openSetup() {
+    if (disposed || working.value || props.blocked || !canSetup.value) return;
+    notice.value = "";
+    setupOpen.value = true;
+}
+function closeSetup() {
+    setupOpen.value = false;
+    setupPassword.value = "";
+    setupFailure.value = "";
+}
+// 响应丢失时 NAS 上可能已启动，仅查询状态，不重发写入请求。
+async function checkAfterFailure(target: Device, reason: string) {
+    const wasPaired = agent.value?.paired;
+    const current = await agentStatus(target.id).catch(() => null);
+    if (disposed || props.device !== target) return;
+    if (!current) {
+        closeSetup();
+        problem.value = "无法确认配置结果，请先刷新状态，再决定是否重试。";
+        return;
+    }
+    setStatus(current);
+    if (current.online || current.paired !== wasPaired) {
+        closeSetup();
+        notice.value = current.online
+            ? "未收到配置确认。Agent 已在线，请核对状态后采用快照。"
+            : "配对状态已变更。" + reason;
+        return;
+    }
+    setupFailure.value = reason;
+}
+async function confirmSetup() {
+    if (
+        !setupOpen.value ||
+        !setupPassword.value ||
+        !canSetup.value ||
+        props.blocked ||
+        working.value ||
+        disposed
+    )
+        return;
+    const target = props.device;
+    const password = setupPassword.value;
+    setupPassword.value = "";
+    setupFailure.value = "";
+    working.value = true;
+    try {
+        const status = await setupAgent(target, password);
+        if (disposed || props.device !== target) return;
+        setStatus(status);
+        closeSetup();
+        expanded.value = false;
+        if (ready.value && !props.blocked) emit("sync", target);
+        else notice.value = "配置已完成。快照可用后请选择「采用 Agent 快照」。";
+    } catch (error) {
+        if (disposed || props.device !== target) return;
+        const reason =
+            error instanceof Error &&
+            !(error instanceof TypeError) &&
+            !error.message.includes(password)
+                ? error.message
+                : "无法确认配置结果，请检查 NAS 上的启动状态后重试。";
+        await checkAfterFailure(target, reason);
+    } finally {
+        working.value = false;
+    }
 }
 function toggle() {
     expanded.value = !expanded.value;
@@ -148,13 +247,15 @@ onMounted(() => {
         if (
             !document.hidden &&
             !props.blocked &&
+            !setupOpen.value &&
             (expanded.value || agent.value?.paired)
         )
-            void reload();
+            void run(refresh);
     }, 15000);
 });
 onUnmounted(() => {
     disposed = true;
+    closeSetup();
     ticket.value = undefined;
     window.clearInterval(clock);
     window.clearInterval(poll);
@@ -162,7 +263,7 @@ onUnmounted(() => {
 </script>
 <template>
     <section class="agent-panel">
-        <div class="agent-row">
+        <div class="agent-row summary">
             <button
                 class="toggle secondary"
                 :aria-expanded="expanded"
@@ -171,22 +272,50 @@ onUnmounted(() => {
             >
                 <span aria-hidden="true">{{ expanded ? "▾" : "▸" }}</span> NAS
                 Agent
+                <span class="toggle-label">{{
+                    agent?.paired ? "详情" : "手动配对"
+                }}</span>
             </button>
             <strong :class="{ ok: ready }">{{ state }}</strong>
             <span v-if="agent?.paired"
                 >上次心跳 {{ time(agent.lastSeenAt) }}</span
             >
-            <span v-else>可选 · 由 NAS 主动上报只读清单</span>
-            <button
-                v-if="agent?.paired"
-                class="secondary"
-                :disabled="blocked || working || !ready"
-                @click="emit('sync', device)"
-            >
-                采用 Agent 快照
-            </button>
+            <span v-else>可选 · NAS 每分钟上报只读清单</span>
+            <div class="agent-row actions">
+                <button
+                    class="secondary"
+                    :disabled="working || blocked"
+                    :aria-busy="working && !setupOpen"
+                    @click="reload"
+                >
+                    刷新状态
+                </button>
+                <button
+                    v-if="canSetup"
+                    :disabled="blocked || working"
+                    @click="openSetup"
+                >
+                    {{ agent?.paired ? "重新启动" : "一键配置" }}
+                </button>
+                <button
+                    v-else-if="agent?.paired"
+                    :disabled="blocked || working || !ready"
+                    @click="emit('sync', device)"
+                >
+                    采用 Agent 快照
+                </button>
+            </div>
         </div>
         <p v-if="problem" role="alert" class="error">{{ problem }}</p>
+        <p v-else-if="notice" role="status">{{ notice }}</p>
+        <p v-else-if="agent?.paired && !agent.online">
+            <template v-if="canSetup"
+                >仅一键配置的 Agent 可在此重新启动。</template
+            >手动配对的 Agent 请在 NAS 上启动。
+        </p>
+        <p v-else-if="agent && !agent.paired && device.enabled && !canSetup">
+            配置 SSH 并信任主机指纹后可一键配置，也可展开「手动配对」。
+        </p>
         <div v-if="expanded" class="details">
             <p>
                 设备 ID <code>{{ device.id }}</code>
@@ -216,7 +345,7 @@ onUnmounted(() => {
                     地址，执行以下命令，再按提示输入配对码。
                 </p>
                 <code class="line">{{ command }}</code>
-                <p v-if="pending && ticket">
+                <p v-if="pending && ticket && !setupOpen">
                     一次性配对码
                     <code class="pair-secret">{{ ticket.code }}</code>
                 </p>
@@ -241,13 +370,6 @@ onUnmounted(() => {
                     {{ pending ? "重新生成配对码" : "生成配对码" }}
                 </button>
                 <button
-                    class="secondary"
-                    :disabled="working || blocked"
-                    @click="reload"
-                >
-                    刷新状态
-                </button>
-                <button
                     v-if="agent?.paired || pending"
                     class="secondary danger"
                     :disabled="working || blocked"
@@ -257,6 +379,77 @@ onUnmounted(() => {
                 </button>
             </div>
         </div>
+        <AdminFormDialog
+            v-if="setupOpen"
+            :model-value="setupOpen"
+            @update:model-value="closeSetup"
+            compact
+            :busy="working"
+            :title="agent?.paired ? '重新启动 NAS Agent' : '一键配置 NAS Agent'"
+        >
+            <form class="setup" @submit.prevent="confirmSetup">
+                <div
+                    class="target"
+                    :class="{ production: device.environment === 'PRODUCTION' }"
+                >
+                    <strong
+                        >{{
+                            device.environment === "PRODUCTION"
+                                ? "生产"
+                                : "测试"
+                        }}
+                        · {{ device.name }}</strong
+                    >
+                    <code
+                        >{{ device.username }}@{{ device.host }} ·
+                        {{ device.port }}</code
+                    >
+                </div>
+                <p v-if="agent?.paired">
+                    通过已信任的 SSH 连接重新启动
+                    <code>~/.sspks-agent/{{ device.id }}/</code>
+                    中的 Agent。手动配对的客户端请在 NAS 上启动。
+                </p>
+                <p v-else>
+                    通过已信任的 SSH 连接将 Agent 写入该账号的
+                    <code>~/.sspks-agent/{{ device.id }}/</code>
+                    并启动。NAS 重启后，可在此点击「重新启动」。
+                    <strong v-if="pending">未使用的配对码将失效。</strong>
+                </p>
+                <p>
+                    Agent
+                    以普通用户身份每分钟上报只读清单，不安装套件、不提权。启动成功后将采用新快照。
+                </p>
+                <label>
+                    当前工作台管理员密码
+                    <input
+                        v-model="setupPassword"
+                        type="password"
+                        required
+                        autofocus
+                        autocomplete="current-password"
+                        :disabled="working"
+                    />
+                </label>
+                <p v-if="setupFailure" class="error" role="alert">
+                    {{ setupFailure }}
+                </p>
+                <button
+                    type="submit"
+                    :disabled="
+                        working || blocked || !setupPassword || !canSetup
+                    "
+                >
+                    {{
+                        working
+                            ? "正在连接并等待新快照…"
+                            : agent?.paired
+                              ? "确认重新启动"
+                              : "确认配置并启动"
+                    }}
+                </button>
+            </form>
+        </AdminFormDialog>
     </section>
 </template>
 <style scoped>
@@ -279,6 +472,43 @@ onUnmounted(() => {
 }
 .agent-row button {
     min-height: 32px;
+}
+.summary {
+    gap: 6px 12px;
+}
+.actions {
+    margin-left: auto;
+    gap: 8px;
+}
+.toggle-label {
+    font-weight: normal;
+    margin-left: 6px;
+}
+.setup {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+.setup p {
+    margin: 0;
+}
+.setup label {
+    display: grid;
+    gap: 6px;
+}
+.target {
+    display: grid;
+    gap: 4px;
+    border-radius: 8px;
+    padding: 10px 14px;
+    background: #e7f5f3;
+    color: #115a54;
+}
+.target.production {
+    background: #fff2df;
+    color: #884408;
 }
 .toggle.secondary {
     padding: 0;

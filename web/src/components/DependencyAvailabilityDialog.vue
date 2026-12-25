@@ -43,6 +43,7 @@ const sources = {
     STABLE: "正式源",
     CHANNEL: "订阅渠道",
     EXTERNAL: "第三方源",
+    SYNOLOGY: "群晖官方",
 };
 
 function inspect(device: Device, candidate: CandidateIdentity) {
@@ -307,7 +308,7 @@ defineExpose({ inspect });
                                     <th scope="col">已安装</th>
                                     <th scope="col">正式源</th>
                                     <th scope="col">订阅渠道</th>
-                                    <th scope="col">第三方源</th>
+                                    <th scope="col">外部目录</th>
                                     <th scope="col">采用版本</th>
                                     <th scope="col">结论与原因</th>
                                 </tr>
@@ -368,7 +369,7 @@ defineExpose({ inspect });
                         </table>
                     </div>
                     <p class="hint">
-                        推荐依赖缺失只提醒。第三方版本来自目录，平台没有下载或安装这些套件。
+                        推荐依赖缺失只提醒。第三方和群晖官方版本来自公开目录，平台未下载或安装这些套件。
                     </p>
                 </template>
             </template>

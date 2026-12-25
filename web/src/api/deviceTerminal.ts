@@ -13,15 +13,6 @@ export interface TerminalMessage {
     output: string;
     ended: boolean;
 }
-export interface TerminalAudit {
-    id: string;
-    actor: string;
-    target: string;
-    environment: string;
-    startedAt: number;
-    endedAt: number | null;
-    outcome: string;
-}
 function url(device: string, path: string, scope: Scope = "admin") {
     const root =
         scope === "member"
@@ -73,7 +64,3 @@ export const exchangeTerminal = (
     send<TerminalMessage>(device, "exchange", { id, cols, rows, input }, scope);
 export const closeTerminal = (device: string, id: string, scope?: Scope) =>
     send<void>(device, "close", { id }, scope);
-export const revokeTerminal = (device: string, auditId: string) =>
-    send<void>(device, "revoke/" + encodeURIComponent(auditId), {});
-export const terminalHistory = (device: string) =>
-    request<TerminalAudit[]>(url(device, "history"));

@@ -253,8 +253,8 @@ onMounted(() => void action("正在检查供源", () => readState(props.device))
             </button>
         </div>
         <p>
-            分析依赖使用上次同步的清单，按需查询已启用的第三方目录，不会连接 NAS
-            或下载安装包。
+            分析依赖使用上次同步的清单，按需查询已启用的第三方目录和群晖下载中心，不会连接
+            NAS 或下载安装包。
         </p>
         <p v-if="error" role="alert" class="error">{{ error }}</p>
         <p v-if="busy" role="status">{{ message }}…</p>

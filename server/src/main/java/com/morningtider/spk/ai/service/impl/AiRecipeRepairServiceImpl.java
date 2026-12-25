@@ -562,7 +562,9 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
                     stage.memoryMiB(),
                     stage.pids(),
                     stage.tmpMiB(),
-                    stage.fileMiB()));
+                    stage.fileMiB(),
+                    stage.autoToolchain(),
+                    stage.toolchainLock()));
         }
         return new BuildPipelineDto(null,
             base.projectId(),

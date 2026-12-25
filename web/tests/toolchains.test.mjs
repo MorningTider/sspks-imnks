@@ -1,0 +1,255 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+import { h } from "vue";
+import { renderToString } from "vue/server-renderer";
+import {
+    parseToolVersions,
+    platformForArchitecture,
+} from "../src/utils/toolVersions.ts";
+
+const vite = await createServer({
+    root: fileURLToPath(new URL("../", import.meta.url)),
+    server: { middlewareMode: true, hmr: false, watch: null, ws: false },
+    optimizeDeps: { noDiscovery: true },
+});
+after(() => vite.close());
+async function mount(name, props = {}) {
+    const { default: Panel } = await vite.ssrLoadModule(
+        "/src/" + name + ".vue",
+    );
+    let state;
+    const wrapper = {
+        ...Panel,
+        setup(input, context) {
+            state ??= Panel.setup(input, context);
+            return state;
+        },
+    };
+    const render = () => renderToString(h(wrapper, props));
+    await render();
+    return { state, render };
+}
+function requests(t, responses) {
+    const calls = [];
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (url === "/api/public/csrf")
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "test" },
+            });
+        calls.push([
+            url,
+            options.method ?? "GET",
+            options.body && JSON.parse(options.body),
+        ]);
+        const next = responses.shift();
+        return next instanceof Response ? next : Response.json({ data: next });
+    });
+    return calls;
+}
+
+const image = "docker.io/library/node@sha256:" + "a".repeat(64);
+const lock = "linux/arm64;node=22.2.0;pnpm=9.2.0;sha512=" + "e".repeat(128);
+const approved = {
+    template: "pnpm",
+    platform: "linux/arm64",
+    image,
+    tag: "22.2.0",
+    lock,
+    versions: { node: "22.2.0", pnpm: "9.2.0" },
+    source: "REGISTRY",
+    environment: null,
+};
+const overview = {
+    templates: ["pnpm", "go", "dotnet"],
+    automaticTemplates: ["go", "pnpm"],
+    registries: ["docker.io"],
+    locks: [
+        {
+            name: "前端构建",
+            position: 1,
+            revisionId: "revision",
+            template: "pnpm",
+            image,
+            lock,
+        },
+    ],
+};
+
+test("构建环境显示来源和近期锁，摘要可筛选，预览仅查询目标版本要求", async (t) => {
+    const calls = requests(t, [overview, approved]);
+    const { state, render } = await mount("pages/AdminBuildEnvironmentsPage");
+    await state.load();
+    const content = await render();
+    assert.match(content, /镜像缓存/);
+    assert.match(content, /环境预设/);
+    assert.match(content, /依赖归档/);
+    assert.match(content, /资源与存储/);
+    assert.match(content, /dotnet · 仅预设/);
+    assert.match(content, /pnpm 9.2.0/);
+    assert.match(content, /前端构建/);
+    assert.doesNotMatch(content, /e{128}/);
+    state.text.value = "another";
+    assert.match(await render(), /没有匹配的版本锁/);
+    state.text.value = "sha256:";
+    assert.match(await render(), /前端构建/);
+    state.platform.value = "linux/arm64";
+    state.template.value = "pnpm";
+    state.constraints.value.node = ">=22";
+    await Promise.all([state.preview(), state.preview()]);
+    assert.deepEqual(calls, [
+        ["/api/admin/toolchains", "GET", undefined],
+        [
+            "/api/admin/toolchains/resolve",
+            "POST",
+            {
+                template: "pnpm",
+                platform: "linux/arm64",
+                tools: [
+                    { tool: "node", constraint: ">=22", evidence: "preview" },
+                ],
+            },
+        ],
+    ]);
+    assert.match(await render(), /公共目录 · 22.2.0/);
+});
+
+test("预览拒绝跨架构的镜像锁，失败后可重试", async (t) => {
+    requests(t, [
+        overview,
+        { ...approved, lock: "linux/amd64;node=22" },
+        Response.json({ msg: "目录暂不可用" }, { status: 503 }),
+        approved,
+    ]);
+    const { state, render } = await mount("pages/AdminBuildEnvironmentsPage");
+    await state.load();
+    state.template.value = "pnpm";
+    state.platform.value = "linux/arm64";
+    await state.preview();
+    assert.match(await render(), /当前构建目标不符/);
+    await state.preview();
+    assert.match(await render(), /目录暂不可用/);
+    await state.preview();
+    assert.equal(state.previewError.value, "");
+    assert.equal(state.result.value.image, image);
+});
+
+test("预设只接受每个工具单一的稳定数字版本和明确架构", async () => {
+    assert.deepEqual(parseToolVersions("go = 1.20\n\nrust=1.73.1"), {
+        go: "1.20",
+        rust: "1.73.1",
+    });
+    assert.equal(parseToolVersions(""), null);
+    for (const value of [
+        "java=>=21",
+        "node=1.2.3-rc",
+        "npm=latest",
+        "npm=1;foo=1",
+        "go=1\ngo=2",
+        "a.b=2",
+        "__proto__=1",
+        Array.from({ length: 21 }, (_, i) => "go" + i + "=1").join("\n"),
+    ]) {
+        assert.throws(() => parseToolVersions(value));
+    }
+    assert.equal(platformForArchitecture("armv8"), "linux/arm64");
+    assert.throws(() => platformForArchitecture("x86_64 armv8"));
+    const { state } = await mount("components/AutomationSettingsPanel");
+    state.apply({
+        protectedIds: [],
+        environments: [
+            {
+                name: "A",
+                image,
+                executor: "pnpm",
+                tools: { node: "22.2.0" },
+                platform: "linux/arm64",
+            },
+        ],
+    });
+    assert.deepEqual(state.validateEnvironment(0), { node: "22.2.0" });
+    state.addEnvironment();
+    state.removeEnvironment(0);
+    assert.deepEqual(state.toolLists.value, [""]);
+    Object.assign(state.policy.value.environments[0], { name: "B", image });
+    state.toolLists.value[0] = "node=22";
+    assert.throws(() => state.validateEnvironment(0), /架构/);
+    state.policy.value.environments[0].platform = "linux/amd64";
+    assert.deepEqual(state.validateEnvironment(0), { node: "22" });
+});
+
+test("编辑器保留版本锁与完整校验值，显式改用固定镜像后不再自动更新", async (t) => {
+    const calls = requests(t, [
+        approved,
+        { id: "saved" },
+        [],
+        { id: "manual" },
+        [],
+    ]);
+    const { state } = await mount("components/BuildTaskPanel", {
+        mode: "submit",
+        applicationOnly: true,
+    });
+    state.selected.value = "project";
+    const item = {
+        executor: "pnpm",
+        workDirectory: "web",
+        artifactPath: "dist",
+        command: "",
+        template: "pnpm",
+        tools: [{ tool: "node", constraint: "22", evidence: ".nvmrc" }],
+    };
+    state.detected.value = [item];
+    state.toolchainTarget.value = "linux/arm64";
+    const step = state.draft.value.stages[0];
+    await state.useLayout(step, state.detected.value[0]);
+    assert.equal(step.autoToolchain, "pnpm");
+    assert.equal(step.toolchainLock, lock);
+    assert.equal(step.image, image);
+    const [copy] = state.editableSteps({
+        stages: [step],
+        packageStep: step.stepKey,
+    });
+    assert.equal(copy.toolchainLock, lock);
+    await state.saveRevision();
+    assert.equal(calls[1][2].stages[0].toolchainLock, lock);
+    state.fixImage(step);
+    assert.equal(step.image, image);
+    assert.equal(step.autoToolchain, undefined);
+    assert.equal(step.toolchainLock, undefined);
+    await state.matchTools(step, item);
+    await state.saveRevision();
+    assert.equal(calls.length, 5);
+    assert.equal("autoToolchain" in calls[3][2].stages[0], false);
+    assert.equal("toolchainLock" in calls[3][2].stages[0], false);
+});
+
+test("运行对比显示模板、架构、工具变化，摘要不撑开面板", async () => {
+    const { state } = await mount("components/WorkflowComparison", {
+        selected: [],
+        modelValue: false,
+    });
+    const before = {
+        stages: [
+            { stepKey: "app", autoToolchain: "pnpm", toolchainLock: lock },
+        ],
+    };
+    const changed = {
+        stages: [
+            {
+                stepKey: "app",
+                autoToolchain: "pnpm",
+                toolchainLock: lock.replace("22.2.0", "22.3.0"),
+            },
+        ],
+    };
+    const result = state.toolchainChanges(before, changed)[0];
+    assert.match(result, /pnpm · linux\/arm64 · node 22.2.0/);
+    assert.match(result, /→ .*node 22.3.0/);
+    assert.doesNotMatch(result, /e{128}/);
+    assert.match(
+        state.toolchainChanges(before, { stages: [{ stepKey: "app" }] })[0],
+        /固定镜像/,
+    );
+});

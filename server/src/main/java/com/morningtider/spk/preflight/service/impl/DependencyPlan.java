@@ -59,8 +59,8 @@ final class DependencyPlan {
         }
         if (plan.pending.isEmpty()) return plan.report();
         String id = plan.pending.keySet().iterator().next();
-        Offers offers = catalog.offers(id);
         List<Rule> constraints = plan.pending.get(id);
+        Offers offers = catalog.required(id, constraints);
         Result first = null;
         try {
             for (Candidate option : offers.choices()) {
@@ -203,7 +203,7 @@ final class DependencyPlan {
                 choice != null && available.acceptable(choice, rule);
             String reason =
                 choice == null
-                    ? available.missing()
+                    ? catalog.missing(id)
                     : !matches
                       ? "与其他依赖路径的版本要求冲突"
                       : choice.installed()
@@ -223,7 +223,9 @@ final class DependencyPlan {
             if (choice.installed() && choice.file() == null) {
                 warnings.add(id + " 已安装，无同版本本地 SPK，无法展开其内部依赖。");
             }
-            if (choice.external() != null) {
+            if ("SYNOLOGY".equals(choice.source())) {
+                warnings.add("群晖官方依赖已核对机型、DSM 和下载响应，安装时由 DSM 获取。目录未披露的下级依赖仍需实机确认。");
+            } else if (choice.external() != null) {
                 warnings.add("第三方依赖仅核对实时目录及其公开声明，未下载或执行外部 SPK。");
             }
             walk(id, catalog.expand(choice));

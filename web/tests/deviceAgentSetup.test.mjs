@@ -1,0 +1,291 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+import { h } from "vue";
+import { renderToString } from "vue/server-renderer";
+
+const server = await createServer({
+    root: fileURLToPath(new URL("../", import.meta.url)),
+    server: { middlewareMode: true, hmr: false, watch: null, ws: false },
+    optimizeDeps: { noDiscovery: true },
+});
+after(() => server.close());
+const { default: component } = await server.ssrLoadModule(
+    "/src/components/DeviceAgentPanel.vue",
+);
+
+const device = {
+    id: "a+b",
+    name: "示例设备",
+    enabled: true,
+    environment: "PRODUCTION",
+    username: "demo",
+    host: "nas.invalid",
+    port: 1022,
+    credentialConfigured: true,
+    fingerprint: "trusted",
+};
+const url = "/api/admin/devices/a%2Bb/agent";
+const waiting = { paired: false, online: false, capabilities: [] };
+const offline = { ...waiting, paired: true };
+const active = () => ({
+    ...offline,
+    online: true,
+    lastSeenAt: Date.now(),
+    snapshotAt: Date.now(),
+});
+async function panel(
+    t,
+    { initial = waiting, target = device, post, blocked = false } = {},
+) {
+    globalThis.location = new URL("https://platform.invalid");
+    t.after(() => {
+        delete globalThis.location;
+    });
+    const requests = [];
+    const status = { current: initial };
+    t.mock.method(globalThis, "fetch", async (path, { method, body }) => {
+        if (path === "/api/public/csrf")
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "test" },
+            });
+        requests.push({ path, method, body: body && JSON.parse(body) });
+        if (method === "POST") return post(status);
+        assert.equal(path, url);
+        if (status.current instanceof Error) throw status.current;
+        return Response.json({ data: status.current });
+    });
+    const onSync = t.mock.fn();
+    let state;
+    const wrapper = {
+        ...component,
+        setup(p, ctx) {
+            state ??= component.setup(p, ctx);
+            return state;
+        },
+    };
+    const render = () =>
+        renderToString(h(wrapper, { device: target, blocked, onSync }));
+    await render();
+    await state.reload();
+    return { state, render, requests, onSync, status };
+}
+
+test("一键配置须管理员显式确认，双击只发起一次，成功后采用当前设备新快照", async (t) => {
+    const result = Promise.withResolvers();
+    const { state, requests, render, onSync } = await panel(t, {
+        initial: { ...waiting, expiresAt: Date.now() + 60000 },
+        post: () => result.promise,
+    });
+    const summary = await render();
+    assert.match(summary, />\s*一键配置\s*<\/button>/);
+    assert.doesNotMatch(summary, /sspks_agent.py|type="password"/);
+    state.openSetup();
+    await state.confirmSetup();
+    assert.deepEqual(
+        requests.map((r) => r.method),
+        ["GET"],
+    );
+    const dialog = await render();
+    assert.match(dialog, /生产 · 示例设备/);
+    assert.match(dialog, /demo@nas.invalid · 1022/);
+    assert.match(dialog, /~\/.sspks-agent\/a\+b\//);
+    assert.match(dialog, /未使用的配对码将失效/);
+    assert.match(dialog, /当前工作台管理员密码/);
+    assert.match(dialog, /确认配置并启动/);
+    assert.equal(dialog.match(/<input\b/g).length, 1);
+    assert.match(dialog, /type="password"/);
+
+    state.setupPassword.value = "test";
+    const submit = state.confirmSetup();
+    assert.equal(state.setupPassword.value, "");
+    assert.equal(state.working.value, true);
+    await state.confirmSetup();
+    await state.reload();
+    result.resolve(Response.json({ data: active() }));
+    await submit;
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[1], {
+        method: "POST",
+        path: url + "/setup",
+        body: {
+            environment: "PRODUCTION",
+            productionConfirmed: true,
+            fingerprint: "trusted",
+            username: "demo",
+            host: device.host,
+            port: 1022,
+            password: "test",
+        },
+    });
+    assert.equal(onSync.mock.callCount(), 1);
+    assert.equal(onSync.mock.calls[0].arguments[0].id, device.id);
+    const online = await render();
+    assert.match(online, /采用 Agent 快照/);
+    assert.doesNotMatch(online, /一键配置|重新启动|type="password"/);
+});
+
+test("未信任 SSH、未启用、忙碌、在线均不会触发写入，手动配对仍可用", async (t) => {
+    const { state, requests, render, status } = await panel(t, {
+        target: { ...device, credentialConfigured: false, fingerprint: null },
+        post: () =>
+            Response.json({
+                data: { code: "code", expiresAt: Date.now() + 60000 },
+            }),
+    });
+    state.openSetup();
+    assert.equal(state.setupOpen.value, false);
+    state.expanded.value = true;
+    assert.match(await render(), /生成配对码/);
+    await state.pair();
+    assert.equal(requests.at(-1).path, url + "/pair");
+    assert.match(await render(), /一次性配对码/);
+    state.toggle();
+    assert.equal(state.ticket.value, undefined);
+    status.current = active();
+    await state.reload();
+    state.expanded.value = true;
+    assert.match(await render(), /解除配对/);
+    for (const fixture of [
+        { target: { ...device, fingerprint: null } },
+        { target: { ...device, enabled: false } },
+        { initial: active() },
+        { blocked: true },
+    ]) {
+        const view = await panel(t, fixture);
+        view.state.openSetup();
+        assert.equal(view.state.setupOpen.value, false);
+        assert.deepEqual(
+            view.requests.map((r) => r.method),
+            ["GET"],
+        );
+    }
+});
+
+test("测试设备仅在离线时可重新启动，明确提示手动配对客户端需自行启动", async (t) => {
+    const { state, requests, render, onSync } = await panel(t, {
+        initial: offline,
+        target: {
+            ...device,
+            environment: "TEST",
+            lastSyncAt: Date.now() + 5000,
+        },
+        post: () => Response.json({ data: active() }),
+    });
+    assert.match(await render(), />\s*重新启动\s*<\/button>/);
+    state.openSetup();
+    const dialog = await render();
+    assert.match(dialog, /测试 · 示例设备/);
+    assert.match(dialog, /手动配对的客户端请在 NAS 上启动/);
+    state.setupPassword.value = "test";
+    await state.confirmSetup();
+    assert.equal(requests.at(-1).body.productionConfirmed, false);
+    assert.equal(onSync.mock.callCount(), 0);
+    assert.match(await render(), /等待新快照/);
+});
+
+test("失败后重新读取状态并允许重新授权，不回显密钥或重复发送密码", async (t) => {
+    let attempt = 0;
+    const { state, requests, render, onSync } = await panel(t, {
+        post: () =>
+            ++attempt === 1
+                ? Response.json(
+                      { msg: "不要回显 mock-secret" },
+                      { status: 403 },
+                  )
+                : Response.json({ data: active() }),
+    });
+    state.openSetup();
+    state.setupPassword.value = "mock-secret";
+    await state.confirmSetup();
+    assert.equal(state.setupPassword.value, "");
+    assert.equal(state.working.value, false);
+    assert.doesNotMatch(await render(), /mock-secret/);
+    assert.match(await render(), /重试/);
+    await state.confirmSetup();
+    assert.deepEqual(
+        requests.map((r) => r.method),
+        ["GET", "POST", "GET"],
+    );
+    state.setupPassword.value = "test";
+    await state.confirmSetup();
+    assert.equal(onSync.mock.callCount(), 1);
+});
+
+test("配置响应丢失后仅查询状态，在线也不自动采纳未确认的快照", async (t) => {
+    const { state, requests, render, onSync } = await panel(t, {
+        post: (status) => {
+            status.current = active();
+            throw new TypeError("lost");
+        },
+    });
+    state.openSetup();
+    state.setupPassword.value = "test";
+    await state.confirmSetup();
+    assert.deepEqual(
+        requests.map((r) => r.method),
+        ["GET", "POST", "GET"],
+    );
+    assert.equal(onSync.mock.callCount(), 0);
+    assert.match(await render(), /Agent 已在线/);
+    state.openSetup();
+    assert.equal(state.setupOpen.value, false);
+});
+
+test("配置与状态查询都断线时，需先刷新状态才可再授权", async (t) => {
+    const { state, status, requests, render } = await panel(t, {
+        post: (status) => {
+            status.current = new TypeError("offline");
+            throw status.current;
+        },
+    });
+    state.openSetup();
+    state.setupPassword.value = "test";
+    await state.confirmSetup();
+    assert.match(await render(), /请先刷新状态/);
+    state.openSetup();
+    assert.equal(state.setupOpen.value, false);
+    status.current = waiting;
+    await state.reload();
+    state.openSetup();
+    assert.equal(state.setupOpen.value, true);
+    assert.deepEqual(
+        requests.map((r) => r.method),
+        ["GET", "POST", "GET", "GET"],
+    );
+});
+
+test("取消授权立即清空工作台密码，重新打开不会沿用或发出写请求", async (t) => {
+    const { state, requests } = await panel(t);
+    state.openSetup();
+    state.setupPassword.value = "test";
+    state.closeSetup();
+    state.openSetup();
+    assert.equal(state.setupPassword.value, "");
+    await state.confirmSetup();
+    assert.deepEqual(
+        requests.map((r) => r.method),
+        ["GET"],
+    );
+});
+
+test("已配对但启动失败时保留诊断，后续只提供重新启动", async (t) => {
+    const { state, render, onSync } = await panel(t, {
+        post: (status) => {
+            status.current = offline;
+            return Response.json(
+                { msg: "未收到 Agent 的新清单" },
+                { status: 502 },
+            );
+        },
+    });
+    state.openSetup();
+    state.setupPassword.value = "test";
+    await state.confirmSetup();
+    const html = await render();
+    assert.match(html, /未收到 Agent 的新清单/);
+    assert.match(html, />\s*重新启动\s*<\/button>/);
+    assert.doesNotMatch(html, /type="password"|>\s*一键配置\s*<\/button>/);
+    assert.equal(onSync.mock.callCount(), 0);
+});

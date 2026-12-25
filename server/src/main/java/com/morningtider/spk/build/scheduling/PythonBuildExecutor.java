@@ -56,6 +56,9 @@ public class PythonBuildExecutor implements BuildExecutor {
         "SPK_GIT_HTTPS_PROXY",
         "SPK_GIT_CA_FILE",
         "SPK_WORKER_TARGET_PLATFORM",
+        "SPK_TOOLCHAIN_PUBLIC_ENABLED",
+        "SPK_TOOLCHAIN_HTTPS_PROXY",
+        "SPK_BUILD_IMAGE_REGISTRIES",
         "SPK_WORKER_DEPENDENCY_ROOT",
         "SPK_BUILD_DEPENDENCY_ARCHIVES",
         "SPK_BUILD_IMAGE_ARCHIVES",
@@ -208,6 +211,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                     case "13" -> 13;
                     case "15" -> 15;
                     case "16" -> 16;
+                    case "17" -> 17;
+                    case "18" -> 18;
                     case "14" -> 14;
                     case "0" -> 0;
                     default -> throw new IOException("本机构建预检格式无效");

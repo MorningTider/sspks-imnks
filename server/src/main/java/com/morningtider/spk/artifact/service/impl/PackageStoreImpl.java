@@ -9,6 +9,7 @@ import com.morningtider.spk.artifact.dto.SpkArtifactPageDto;
 import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
 import com.morningtider.spk.artifact.dto.SpkDsmPresentationDto;
 import com.morningtider.spk.artifact.dto.SpkFileVerification;
+import com.morningtider.spk.artifact.dto.SpkLegacyEvidence;
 import com.morningtider.spk.artifact.dto.SpkOriginInput;
 import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
@@ -386,7 +387,9 @@ public class PackageStoreImpl implements PackageStore {
 
     @Override
     public List<SpkArtifactDto> versionsForAdmin(String packageId) {
-        return list(false, packageId);
+        List<SpkArtifactDto> versions = list(false, packageId);
+        return withSources(versions,
+            versions.stream().map(SpkArtifactDto::getId).toList());
     }
 
     private List<SpkArtifactDto> withSources(List<SpkArtifactDto> artifacts,
@@ -394,14 +397,24 @@ public class PackageStoreImpl implements PackageStore {
         if (artifacts.isEmpty()) {
             return artifacts;
         }
-        Map<String, List<String>> sources = artifactMapper
+        Map<String, SpkArtifactMapper.Source> sources = artifactMapper
             .sources(ids)
             .stream()
-            .collect(Collectors.groupingBy(SpkArtifactMapper.Source::artifactId,
-                    Collectors.mapping(SpkArtifactMapper.Source::kind,
-                        Collectors.toList())));
+            .collect(Collectors.toMap(SpkArtifactMapper.Source::artifactId,
+                    source -> source));
         for (SpkArtifactDto artifact : artifacts) {
-            artifact.setSources(sources.getOrDefault(artifact.getId(), List.of("UNKNOWN")));
+            SpkArtifactMapper.Source source = sources.get(artifact.getId());
+            if (source != null && source.kind() != null) {
+                artifact.setSources(List.of(source.kind()));
+                continue;
+            }
+            artifact.setSources(List.of("UNKNOWN"));
+            if (source != null &&
+                (source.manualUpload() || source.taskId() != null)) {
+                artifact.setLegacyEvidence(new SpkLegacyEvidence(source.manualUpload(),
+                        source.taskId(),
+                        source.commitSha()));
+            }
         }
         return artifacts;
     }

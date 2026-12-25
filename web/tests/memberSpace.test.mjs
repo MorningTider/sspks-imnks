@@ -212,12 +212,99 @@ test("撤权后刷新清空成员可见设备，不因未获查看权而渲染�
     });
     const { state, render } = await mount("pages/DeviceSpacePage");
     await state.load();
+    const list = await render();
+    assert.match(list, /测试机 · 测试/);
+    assert.doesNotMatch(
+        list,
+        /打开命令行|套件清单|仅清单可见|example\.invalid/,
+    );
+    state.select(device.deviceId);
     const html = await render();
     assert.match(html, /打开命令行/);
+    assert.match(html, /返回我的设备/);
     assert.doesNotMatch(html, /仅清单可见|example\.invalid/);
     visible = false;
     await state.load();
-    assert.doesNotMatch(await render(), /打开命令行|测试机 · 测试/);
+    assert.doesNotMatch(
+        await render(),
+        /打开命令行|测试机 · 测试|返回我的设备/,
+    );
+    visible = true;
+    await state.load();
+    assert.doesNotMatch(await render(), /打开命令行|返回我的设备/);
+});
+
+test("成员设备详情按授权隔离，套件弹窗搜索全部页面，刷新与撤权不残留旧数据", async (t) => {
+    const packages = Array.from({ length: 55 }, (_, i) => ({
+        name: "程序" + (i + 1),
+        packageId: "PKG-" + (i + 1),
+        version: "1.0",
+        status: "RUNNING",
+    }));
+    const first = {
+        ...device,
+        view: true,
+        terminal: false,
+        packages,
+        status: "ONLINE",
+        lastSyncAt: Date.now(),
+    };
+    const second = { ...device, deviceId: "second", name: "另一台" };
+    const opened = [];
+    const calls = api(t, () => [first, second]);
+    const { state, render } = await mount("pages/DeviceSpacePage", {
+        onOpenTerminal: (id) => opened.push(id),
+    });
+    await state.load();
+    assert.doesNotMatch(
+        await render(),
+        /命令行|套件清单|程序55|刷新授权与清单/,
+    );
+    state.select(first.deviceId);
+    state.openTerminal();
+    assert.deepEqual(opened, []);
+    assert.match(await render(), /套件清单 · 55/);
+    assert.doesNotMatch(await render(), /程序1|另一台|打开命令行/);
+    state.openInventory();
+    const initial = await render();
+    assert.match(initial, /第 1 \/ 6 页/);
+    assert.match(initial, /程序10/);
+    assert.doesNotMatch(initial, /程序11/);
+    state.page.value = 6;
+    assert.match(await render(), /程序55/);
+    assert.equal(state.rows.value.length, 5);
+    state.keyword.value = "pkg-52";
+    assert.match(await render(), /程序52/);
+    assert.doesNotMatch(await render(), /程序55/);
+    state.keyword.value = "程序31";
+    assert.match(await render(), /PKG-31/);
+    state.keyword.value = "none";
+    assert.match(await render(), /没有匹配/);
+    state.keyword.value = "";
+    state.page.value = 6;
+    first.packages = packages.slice(0, 1);
+    await state.load();
+    assert.equal(state.page.value, 1);
+    assert.match(await render(), /程序1/);
+    first.view = false;
+    first.terminal = true;
+    await state.load();
+    assert.equal(state.inventoryOpen.value, false);
+    assert.equal(state.selected.value, undefined);
+    assert.doesNotMatch(await render(), /程序1|打开命令行|返回我的设备/);
+    state.select(second.deviceId);
+    state.openTerminal();
+    assert.deepEqual(opened, [second.deviceId]);
+    state.back();
+    state.openTerminal();
+    assert.deepEqual(opened, [second.deviceId]);
+    assert.ok(
+        calls.every(
+            (call) =>
+                call.url === "/api/account/device-space" &&
+                call.method === "GET",
+        ),
+    );
 });
 test("只读成员无草稿正文入口，拒绝越权查看或底层调用，撤权后清空项目", async (t) => {
     const item = { ...project, role: "VIEWER" };

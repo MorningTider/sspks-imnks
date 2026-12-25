@@ -193,6 +193,27 @@ test("仅主动分析时读取目录，并发点击只发送一次，展示顺�
     assert.match(filtered, /订阅版本满足/);
 });
 
+test("公开目录标出群晖官方来源，与第三方供源区分", async (t) => {
+    mockFetch(t, () =>
+        Response.json({
+            data: {
+                ...report,
+                items: [
+                    {
+                        ...base,
+                        selectedSource: "SYNOLOGY",
+                        externalName: "群晖下载中心",
+                    },
+                    { ...base, selectedSource: "EXTERNAL" },
+                ],
+            },
+        }),
+    );
+    const { state, render } = await view();
+    await state.inspect(device, candidate);
+    assert.match(await render(), /群晖下载中心.*群晖官方.*社区源.*第三方源/s);
+});
+
 test("过期清单、冲突和目录警告明确标注，阻断时绝不展示安装顺序", async (t) => {
     mockFetch(t, () =>
         Response.json({
@@ -252,6 +273,8 @@ test("候选列表和草稿详情共享分析入口，不随清单展示请求�
     page.state.devices.value = [device];
     page.state.selectedId.value = device.id;
     page.state.candidates.value = [{ ...candidate, name: "示例" }];
+    assert.doesNotMatch(await page.render(), /示例 分析依赖/);
+    page.state.inventoryOpen.value = true;
     assert.match(await page.render(), /示例 分析依赖/);
     const panel = await view("/src/components/DeviceAcceptancePanel.vue", {
         ...candidate,
@@ -324,4 +347,43 @@ test("测试机可下载基线与目标清单，生产设备不显示导出入�
     assert.match(screen, /计划 SHA-256\s+[a-f0-9]{64}/);
     await state.inspect({...device,environment:"PRODUCTION"},candidate);
     assert.doesNotMatch(await render(),/生成测试计划|回退包/);
+});
+
+test("服务器列表进入详情才可操作，清单十条一页且独立筛选", async () => {
+    const page = await view("/src/pages/AdminDevicesPage.vue");
+    page.state.devices.value = [{ ...device, name: "测试主机" }];
+    const list = await page.render();
+    assert.match(list, /添加服务器/);
+    assert.match(list, /测试主机/);
+    assert.doesNotMatch(
+        list,
+        /同步清单|检测主机|SSH 指纹|命令行|查看 测试主机 的套件清单/,
+    );
+    const packages = Array.from({ length: 55 }, (_, i) => ({
+        packageId: "item-" + i,
+        name: "项目" + i,
+        version: "1",
+        status: "RUNNING",
+        ports: [],
+    }));
+    const { state } = await view("/src/components/DeviceInventoryTable.vue", {
+        channel: "SSH",
+        device: { ...device, snapshot: { packages } },
+        candidates: [{ ...candidate, name: "候选" }],
+        checks: [],
+        agentReady: false,
+        busy: false,
+        stale: false,
+    });
+    assert.equal(state.visibleRows.value.length, 10);
+    assert.equal(state.pageCount.value, 6);
+    state.page.value = 6;
+    assert.equal(state.visibleRows.value.length, 6);
+    state.page.value = 1;
+    state.filter.value = "available";
+    assert.equal(state.visibleRows.value[0].packageId, "sample");
+    state.filter.value = "installed";
+    state.keyword.value = "ITEM-53";
+    assert.equal(state.visibleRows.value.length, 1);
+    assert.equal(state.visibleRows.value[0].packageId, "item-53");
 });

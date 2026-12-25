@@ -1,5 +1,7 @@
 # SSPKS 使用手册
 
+[自动构建七阶段计划与设备、发布问题跟踪](automatic-build.md)
+
 [项目首页](../README.md) · [快速开始](quickstart.md) · [故障排查](troubleshooting.md) · [开发计划与进度](roadmap.md) · [历史资料](archive/README.md)
 
 > 首次启用来源策略时，默认只允许流水线构建。已有实例升级前请检查直接导入、手工上传和回退流程，详见[来源策略](source-policy.md)。
@@ -22,7 +24,7 @@
 | 套件发布 | 安装包来源策略、版本详情 | [来源与白名单](source-policy.md) · [比较两个 SPK](artifact-diff.md) |
 | 构建与发布 | 多架构组包、运行依赖 | [多架构统一发布](multi-architecture.md) · [发布前依赖检查](dependency-availability.md) · [测试机安装计划和回退](test-plan.md) |
 | 设备管理 | 验收任务 | [流水线实机验收和审批](acceptance-workflow.md) · [隔离测试机执行器](nas-execution.md) · [菜单可见性](menu-verification.md) |
-| 设备管理 | 群晖服务器（每台设备可打开命令行） | [设备连接与同步](device-connection.md) · [Agent 上报与测试验收](device-agent.md) · [预检和交互授权](device-preflight.md) |
+| 设备管理 | 群晖服务器 → 服务器详情 | [设备连接与同步](device-connection.md) · [Agent 一键配置与手动配对](device-agent.md) · [套件清单、预检和命令行](device-preflight.md) |
 | 构建与上游 | 生成正式 SPK | [生命周期、健康检查与失败恢复](lifecycle.md) · [迁移已有组包修订](lifecycle-migration.md) |
 | 套件发布 | 第三方套件源 | [标准目录、JSON 和 HTML 解析](sources.md) · [健康检查](feed-health.md) |
 | 构建与上游 | 流水线模板、导入导出 | [复用模板和迁移配置](workflow-library.md) · [Git 导入、同步与冲突处理](workflow-git.md) |

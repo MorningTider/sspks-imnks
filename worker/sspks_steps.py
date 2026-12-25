@@ -27,6 +27,7 @@ from sspks_core import (
     require_active_attempt,
     run_build_command,
 )
+from sspks_toolchain import prepare_inputs
 from sspks_dependencies import (
     dependency_log,
     stage_dependency_directory,
@@ -227,6 +228,8 @@ def execute_step(executor, step, workspace, commit, metadata, environment,
             raise
         stage_environment["SPK_WORKER_STAGE_DEPENDENCIES"] = str(directory)
         dependency_log(log_path, f"Verified dependency archive SHA-256 {dependency}.")
+    elif step.get("autoToolchain"):
+        prepare_inputs(workspace, index, step, commit, stage_environment, deadline, log_path)
     test_only = step.get("executor") == TEST_STEP_EXECUTOR
     stage_environment["SPK_WORKER_PAYLOAD_ONLY"] = "1"
     if test_only:

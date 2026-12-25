@@ -20,4 +20,12 @@
             OR last_attempt_at + 60000 * sync_minutes &lt;= #{now})
         ORDER BY last_attempt_at, id
     </select>
+    <select id="enabledArchitectures" resultType="string">
+        SELECT DISTINCT CASE
+            WHEN last_sync_at IS NOT NULL AND error IS NULL AND json_valid(snapshot_json)
+            THEN coalesce(json_extract(snapshot_json, '$.architecture'), '')
+            ELSE ''
+        END
+        FROM spk_devices WHERE enabled = 1
+    </select>
 </mapper>

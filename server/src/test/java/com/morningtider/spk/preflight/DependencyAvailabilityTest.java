@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -29,6 +31,8 @@ import com.morningtider.spk.preflight.service.DependencyAvailabilityService;
 import com.morningtider.spk.repository.vo.DsmExternalPackageVo;
 import com.morningtider.spk.source.component.LiveDirectoryReader;
 import com.morningtider.spk.source.component.PublicFeedParser;
+import com.morningtider.spk.source.component.SynologyDownloadCenter;
+import com.morningtider.spk.source.component.SynologyDownloadCenter.Match;
 import jakarta.annotation.Resource;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -44,6 +48,7 @@ import java.util.zip.GZIPOutputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -96,6 +101,15 @@ class DependencyAvailabilityTest {
 
     @MockitoBean
     private LiveDirectoryReader reader;
+
+    @MockitoBean
+    private SynologyDownloadCenter center;
+
+    @BeforeEach
+    void noOfficialNetwork() {
+        when(center.lookup(any(), any(), anyBoolean())).thenReturn(id ->
+            new Match(null, "无匹配目录"));
+    }
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry properties) {
@@ -219,6 +233,47 @@ class DependencyAvailabilityTest {
         db.update("UPDATE spk_release_subscriptions SET paused=0 WHERE device_id='pinned'");
         expire("pinned");
         assertFalse(service.inspectCached("pinned", app.getId()).canPublish());
+    }
+
+    @Test
+    void publicDependencyUsesVerifiedOfficialDownloadsOnlyForUnclaimedRequiredItems() throws Exception {
+        source();
+        live("LIVE",
+            entry("PublicLib", "2.0", "SupportLib"),
+            entry("SupportLib", "1.2", ""));
+        SpkArtifactDto app = artifact("MediaFixture",
+            "1.0",
+            "install_dep_packages=\"OfficialRuntime>=3.1:PublicLib>=2.0\"\nsspks_recommend_packages=\"OptionalTools\"",
+            null);
+        when(center.lookup(NAS, DSM, true)).thenReturn(id -> {
+            assertEquals("OfficialRuntime", id);
+            return new Match("3.2-7", null);
+        });
+        DependencyAvailabilityDto fresh = service.evaluate(app.getId(),
+            DSM,
+            NAS);
+        assertTrue(fresh.canPublish(), fresh::toString);
+        assertEquals("SYNOLOGY", fresh.items().getFirst().selectedSource());
+        assertEquals("群晖下载中心", fresh.items().getFirst().externalName());
+        assertEquals(List.of("OfficialRuntime 3.2-7", "SupportLib 1.2", "PublicLib 2.0"),
+            fresh.installationOrder());
+        assertFalse(service.evaluateCached(app.getId(), DSM, NAS).canPublish());
+        when(center.lookup(NAS, DSM, true)).thenReturn(id ->
+            new Match("3.0-1", null));
+        DependencyAvailabilityDto outdated = service.evaluate(app.getId(),
+            DSM,
+            NAS);
+        assertFalse(outdated.canPublish());
+        assertTrue(outdated.items().getFirst().reason().contains("3.0-1"));
+        artifact("OfficialRuntime", "4.0", "", null);
+        when(center.lookup(NAS, DSM, true)).thenReturn(id -> {
+            throw new AssertionError("已保留或已有供源的 ID 不应请求群晖");
+        });
+        DependencyAvailabilityDto reserved = service.evaluate(app.getId(),
+            DSM,
+            NAS);
+        assertFalse(reserved.canPublish());
+        assertTrue(reserved.items().getFirst().reason().contains("受平台保护"));
     }
 
     @Test

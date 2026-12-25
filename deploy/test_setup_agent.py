@@ -1,0 +1,229 @@
+"""使用隔离 HOME、临时证书和回环 HTTPS 验证通过 SSH 标准输入发送的安装程序。"""
+import base64
+import fcntl
+import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import uuid
+
+
+HERE = Path(__file__).resolve().parent
+INSTALLER = (HERE.parent / "server/src/main/resources/device/setup_agent.py").read_text(encoding="utf-8")
+AGENT = (HERE / "sspks_agent.py").read_text(encoding="utf-8")
+INVENTORY = "DSM|synology_example|7.2-64570\nSPACE|1000\nPORTS|1\nPKG|example|Example|1.0-1|RUNNING|80\nEND\n"
+CODE = "pair_" + "q" * 43
+
+# 仅替换测试子进程的轮询等待。用私有目录的标志文件退出，不扫描进程或按名称发信号。
+# 即使测试进程意外中止，独立子进程也会在 15 秒后退出。
+TEST_CLOCK = """
+if __name__ == "__main__":
+    from pathlib import Path
+    import os, signal, time
+    signal.alarm(15)
+    _sleep = time.sleep
+    def wait_for_stop(seconds):
+        Path("test-ready").write_text(str(os.getpid()))
+        while not Path("test-stop").exists():
+            if Path("test-tick").exists():
+                Path("test-tick").unlink()
+                return
+            _sleep(0.02)
+        raise SystemExit(0)
+    time.sleep = wait_for_stop
+"""
+
+
+def digest(value):
+    return hashlib.sha256(value.encode("ascii")).hexdigest()
+
+
+class Platform(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        service = self.server
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        token = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        route = "/api/device-agent/" + service.device + "/"
+        operation = self.path.removeprefix(route)
+        service.requests.append((operation, body))
+        allowed = False
+        if operation == "pair" and token == CODE and service.digest is None and not service.reject_pair:
+            service.digest = body["nextDigest"]
+            allowed = True
+        elif operation == "report" and token.startswith("agent_") and digest(token) == service.digest:
+            allowed = not service.reject_report
+        self.send_response(200 if allowed else 403)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"code":"0"}' if allowed else b'{"msg":"private-test-detail"}')
+
+
+class SetupAgentTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        root = Path(temp.name)
+        config = root / "openssl.cnf"
+        config.write_text("[req]\nprompt=no\ndistinguished_name=name\nx509_extensions=ext\n"
+                          "[name]\nCN=localhost\n[ext]\nsubjectAltName=IP:127.0.0.1\n"
+                          "basicConstraints=critical,CA:TRUE\n")
+        cert = root / "public.pem"
+        key = root / "key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-sha256", "-config", str(config), "-keyout", str(key), "-out", str(cert)],
+                       env={"HOME": str(root), "PATH": os.environ.get("PATH", os.defpath)},
+                       check=True, capture_output=True, timeout=15)
+        cls.ca = cert.read_text(encoding="ascii")
+        cls.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        cls.tls.load_cert_chain(str(cert), str(key))
+
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.home = Path(home.name).resolve()
+        self.device = str(uuid.uuid4())
+        self.state = self.home / ".sspks-agent" / self.device
+        self.server = HTTPServer(("127.0.0.1", 0), Platform)
+        self.addCleanup(self.server.server_close)
+        self.server.socket = self.tls.wrap_socket(self.server.socket, server_side=True)
+        self.server.device = self.device
+        self.server.digest = None
+        self.server.requests = []
+        self.server.reject_pair = self.server.reject_report = False
+        worker = threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(self.stop_runner)
+
+    def install(self, expected=0, **options):
+        data = dict(device=self.device, url="https://127.0.0.1:" + str(self.server.server_port),
+                    ca=self.ca, code=CODE, agent=TEST_CLOCK + AGENT,
+                    inventory="cat <<'TEST'\n" + INVENTORY + "TEST\n")
+        data.update(options)
+        encoded = base64.b64encode(json.dumps(data).encode("utf-8")).decode("ascii")
+        script = INSTALLER + "\ninstall('" + encoded + "')\n"
+        result = subprocess.run([sys.executable, "-I", "-"], cwd=self.home, input=script.encode("utf-8"),
+                                env={"HOME": str(self.home), "PATH": os.defpath},
+                                capture_output=True, timeout=12)
+        # 避免断言失败时将潜在敏感内容写入测试日志。
+        self.assertEqual(result.returncode, expected)
+        self.assertEqual((len(result.stdout), len(result.stderr)), (0, 0))
+        if expected == 0:
+            self.wait_for((self.state / "test-ready").is_file, "后台进程未进入轮询")
+            self.assertTrue(self.running())
+
+    def wait_for(self, condition, message):
+        deadline = time.monotonic() + 3
+        while not condition():
+            if time.monotonic() >= deadline:
+                self.fail(message)
+            time.sleep(0.02)
+
+    def running(self):
+        runner = self.state / ".runner"
+        if not runner.is_file():
+            return False
+        with runner.open("rb") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+        return False
+
+    def stop_runner(self):
+        if not self.running():
+            return
+        stop = self.state / "test-stop"
+        stop.touch()
+        self.wait_for(lambda: not self.running(), "测试子进程未释放独占锁")
+        stop.unlink()
+        (self.state / "test-ready").unlink(missing_ok=True)
+
+    def test_pair_first_report_singleton_and_offline_restart(self):
+        self.install()
+        self.assertEqual([op for op, _ in self.server.requests], ["pair", "report"])
+        first = self.server.requests[1][1]
+        self.assertEqual(first["inventory"], INVENTORY)
+        self.assertIn("inventory-v1", first["capabilities"])
+        self.assertGreater(first["capturedAt"], 0)
+        stored = (self.state / "agent.json").read_text()
+        self.assertTrue(CODE not in stored)
+        self.assertEqual(digest(json.loads(stored)["token"]), self.server.digest)
+        self.assertEqual((self.state / "ca.pem").read_text(), self.ca)
+        self.assertFalse((self.state / "pending.json").exists())
+        for path in [self.state.parent, self.state, *self.state.iterdir()]:
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+        self.install(18, code="")
+        self.assertEqual(len(self.server.requests), 2)
+        self.stop_runner()
+        self.install(code="")
+        self.assertEqual([op for op, _ in self.server.requests], ["pair", "report", "report"])
+        self.assertEqual(self.server.requests[-1][1]["inventory"], INVENTORY)
+        self.assertTrue((self.state / "agent.json").read_text() == stored)
+        (self.state / "test-tick").touch()
+        self.wait_for(lambda: len(self.server.requests) >= 4, "后台进程未继续上报")
+        self.assertEqual(self.server.requests[3][0], "report")
+        self.assertEqual(self.server.requests[3][1]["inventory"], INVENTORY)
+
+    def test_untrusted_certificate_and_bad_inventory_do_not_pair(self):
+        self.install(13, ca="")
+        self.install(16, inventory="echo private-test-detail >&2\nexit 1\n")
+        self.assertEqual(self.server.requests, [])
+        self.assertFalse((self.state / "agent.json").exists())
+        self.assertFalse(self.running())
+
+    def test_no_credential_or_rejected_pair_cannot_start_runner(self):
+        self.install(12, code="")
+        self.server.reject_pair = True
+        self.install(15)
+        self.assertFalse((self.state / "pending.json").exists())
+        self.assertFalse((self.state / "agent.json").exists())
+        self.assertFalse(self.running())
+
+    def test_failure_after_pair_preserves_credential_and_allows_retry(self):
+        self.server.reject_report = True
+        self.install(16)
+        self.assertFalse(self.running())
+        self.assertTrue((self.state / "agent.json").is_file())
+        self.server.reject_report = False
+        self.install(code="")
+        self.assertEqual([op for op, _ in self.server.requests], ["pair", "report", "report"])
+
+    def test_early_exit_is_not_success_and_different_origin_cannot_reuse_identity(self):
+        disabled = 'if __name__ == "__main__": raise SystemExit(1)\n' + AGENT
+        self.install(17, agent=disabled)
+        self.assertFalse(self.running())
+        stored = (self.state / "agent.json").read_bytes()
+        self.install(12, code="", url="https://127.0.0.1:1")
+        self.assertTrue((self.state / "agent.json").read_bytes() == stored)
+        self.assertEqual([op for op, _ in self.server.requests], ["pair", "report"])
+
+    def test_rejects_shared_directory_and_symlink(self):
+        self.state.parent.mkdir(mode=0o700)
+        self.state.mkdir()
+        self.state.chmod(0o755)
+        self.install(11)
+        self.state.rmdir()
+        other = self.home / "elsewhere"
+        other.mkdir(mode=0o700)
+        self.state.symlink_to(other)
+        self.install(11)
+        self.assertEqual(list(other.iterdir()), [])
+        self.assertEqual(self.server.requests, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

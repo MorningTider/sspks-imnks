@@ -13,6 +13,7 @@ import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.service.BuildScriptSyntaxService;
 import com.morningtider.spk.build.support.BuildPackageInfo;
+import com.morningtider.spk.build.toolchain.ToolchainCatalog;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.ProjectPackageMetadata;
 import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
@@ -131,6 +132,13 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                 schemaVersion == BuildPipelineDto.BUILDKIT_SCHEMA_VERSION
                     ? BuildPipelineDto.LIMITED_BUILDKIT
                     : BuildPipelineDto.LIMITED_STEPS;
+        }
+        if (stages.stream().anyMatch(step -> step.autoToolchain() != null)) {
+            if (packageStep == null ||
+                stages
+                    .stream()
+                    .anyMatch(step -> "buildkit-shell".equals(step.executor()))) throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+            schemaVersion = BuildPipelineDto.AUTOMATIC_TOOLS;
         }
         String template =
             packageStep == null ? request.template() : packageStep.executor();
@@ -251,6 +259,9 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         for (int position = 0; position < stages.size(); position++) {
             BuildPipelineStageDto stage = stages.get(position);
             mapper.insertStage(revision.id(), position, stage);
+            if (stage.autoToolchain() != null) mapper.insertToolchain(revision.id(),
+                position,
+                stage);
             if (stage.hasLimits()) mapper.insertLimits(revision.id(),
                 position,
                 stage);
@@ -478,6 +489,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             !stage.name().isBlank() &&
             stage.name().length() <= 40 &&
             stage.name().matches("[\\p{L}\\p{M}\\p{N} _-]+") &&
+            ToolchainCatalog.validPin(stage) &&
             validImage(stage.image()) &&
             validPath(stage.workDirectory()));
     }

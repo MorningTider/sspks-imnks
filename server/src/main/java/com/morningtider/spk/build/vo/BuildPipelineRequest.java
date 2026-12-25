@@ -68,7 +68,9 @@ public record BuildPipelineRequest(String template,
                                     stage.memoryMiB(),
                                     stage.pids(),
                                     stage.tmpMiB(),
-                                    stage.fileMiB()))
+                                    stage.fileMiB(),
+                                    stage.autoToolchain(),
+                                    stage.toolchainLock()))
                       .toList(),
             null,
             payloadIconPath(),

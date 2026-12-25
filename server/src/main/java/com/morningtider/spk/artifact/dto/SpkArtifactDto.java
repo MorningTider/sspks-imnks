@@ -67,6 +67,7 @@ public class SpkArtifactDto {
     private String distributorUrl;
     private String description;
     private List<String> sources;
+    private SpkLegacyEvidence legacyEvidence;
     private boolean publicReleaseBlocked;
 
     /**

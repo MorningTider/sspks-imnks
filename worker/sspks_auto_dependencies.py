@@ -1,0 +1,1004 @@
+"""Stage digest-pinned public dependencies without running project code on the Worker."""
+from __future__ import annotations
+
+import base64
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+import gzip
+import hashlib
+import http.client
+import ipaddress
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import ssl
+import stat
+import subprocess
+import tarfile
+import tempfile
+import time
+from urllib.parse import urlsplit
+import xml.etree.ElementTree as ET
+import zipfile
+import zlib
+
+from sspks_core import COMMIT, DependencyArchiveError, require_active_attempt
+from sspks_dependencies import dependency_log
+from sspks_images import BoundedTarReader
+from sspks_maven import MavenResolver, xml
+from sspks_workspace import minimum_workspace_bytes
+
+
+class DependencyFetchUnavailable(DependencyArchiveError):
+    """A transient transport failure. Policy and integrity failures are not retryable."""
+
+
+MiB = 1024 ** 2
+MAX_LOCK = 12 * MiB
+MAX_METADATA = 32 * MiB
+MAX_BLOB = 128 * MiB
+MAX_TOTAL = 1024 * MiB
+MAX_CACHE = 2048 * MiB
+MAX_FILES = 4096
+MAX_ENTRIES = 60000
+NPM = "registry.npmjs.org"
+WHEELS = "files.pythonhosted.org"
+CENTRAL = "repo.maven.apache.org"
+CENTRAL_MIRROR = "maven-central.storage-download.googleapis.com"
+GO = "proxy.golang.org"
+PUBLIC = {NPM, WHEELS, CENTRAL, CENTRAL_MIRROR, GO, "pypi.org", "static.crates.io", "api.nuget.org"}
+NAME = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,179}"
+NPM_NAME = rf"(?:@{NAME}/)?{NAME}"
+VERSION = r"[0-9][a-zA-Z0-9.+_-]{0,119}"
+HEX = re.compile("[a-f0-9]{64}")
+
+
+def check(ok, reason):
+    if not ok:
+        raise DependencyArchiveError(reason)
+
+
+def remaining(deadline):
+    require_active_attempt()
+    seconds = deadline - time.monotonic()
+    check(seconds > 0, "Automatic dependency preparation exceeded the step deadline.")
+    return min(15, seconds)
+
+
+def read_lock(workspace, tree, directory, name, environment, deadline):
+    """Read only literal regular files from the pinned tree, never the mutable checkout."""
+    path = str(PurePosixPath(directory) / name)
+    env = {"PATH": environment["PATH"], "HOME": str(workspace), "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_LITERAL_PATHSPECS": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(workspace), "-c", "protocol.allow=never", *args],
+                                       stderr=subprocess.DEVNULL, env=env, timeout=remaining(deadline))
+
+    item = git("ls-tree", "-z", "-l", tree, "--", path)
+    if not item:
+        return None
+    head, _, actual = item.partition(b"\t")
+    check(actual == path.encode() + b"\0" and head.startswith((b"100644 blob ", b"100755 blob ")),
+          f"{name} must be a regular file in the pinned source tree.")
+    _, _, oid, size = head.split()
+    check(int(size) <= MAX_LOCK, f"{name} exceeds the lock file limit.")
+    body = git("cat-file", "blob", oid.decode("ascii"))
+    check(len(body) == int(size), "The locked source blob changed.")
+    return body.decode("utf-8")
+
+
+def toml(text):
+    try:
+        import tomllib
+    except ImportError as error:
+        raise DependencyArchiveError("TOML locks require Python 3.11 or newer on the Worker.") from error
+    return tomllib.loads(text)
+
+
+def integrity(value):
+    match = re.fullmatch(r"(sha256|sha384|sha512)-([A-Za-z0-9+/]+={0,2})", value)
+    check(match, "A dependency is missing a supported integrity digest.")
+    algorithm, encoded = match.groups()
+    raw = base64.b64decode(encoded, validate=True)
+    check(len(raw) == hashlib.new(algorithm).digest_size, "Invalid dependency digest length.")
+    return algorithm, raw.hex()
+
+
+@dataclass(frozen=True)
+class Blob:
+    path: str
+    origin: str
+    resource: str
+    digest: str
+    algorithm: str = "sha256"
+    size: int | None = None
+
+
+def public_path(origin, resource):
+    check(origin in PUBLIC and re.fullmatch(r"/[A-Za-z0-9!@+_./%-]{1,1000}", resource)
+          and not any(p in ("", ".", "..") for p in resource[1:].split("/"))
+          and "%" not in resource.replace("%2F", ""),
+          "Only canonical public registry paths are supported.")
+
+
+CONNECTIONS = ContextVar("dependency_connections", default=None)
+
+
+@contextmanager
+def registry_connections():
+    """Keep TLS connections only for this step and close them before invoking the build."""
+    clients = {}
+    token = CONNECTIONS.set(clients)
+    try:
+        yield
+    finally:
+        CONNECTIONS.reset(token)
+        for client in clients.values():
+            client.close()
+
+
+def https_client(origin, deadline):
+    """Only the Worker's optional HTTP CONNECT proxy may relay end-to-end TLS."""
+    address = os.environ.get("SPK_TOOLCHAIN_HTTPS_PROXY", "")
+    options = {"timeout": remaining(deadline), "context": ssl.create_default_context()}
+    if not address:
+        return http.client.HTTPSConnection(origin, **options)
+    message = "SPK_TOOLCHAIN_HTTPS_PROXY must be an HTTP proxy host and port without credentials."
+    try:
+        check(re.fullmatch(r"http://(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?/?", address), message)
+        proxy = urlsplit(address)
+        host, port = proxy.hostname, proxy.port
+        check(host and len(host) <= 253 and port != 0, message)
+        if ":" in host:
+            ipaddress.IPv6Address(host)
+        else:
+            check(all(re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                      for part in host.split(".")), message)
+    except ValueError:
+        raise DependencyArchiveError(message) from None
+    client = http.client.HTTPSConnection(host, port or 80, **options)
+    client.set_tunnel(origin, 443)
+    return client
+
+
+def fetch(origin, resource, deadline, limit, write):
+    """No credentials, project proxy configuration or redirects."""
+    public_path(origin, resource)
+    clients = CONNECTIONS.get()
+    client = clients.pop(origin, None) if clients is not None else None
+    if client is None:
+        client = https_client(origin, deadline)
+    metadata = origin == NPM and not resource.endswith(".tgz")
+    try:
+        client.timeout = remaining(deadline)
+        if client.sock:
+            client.sock.settimeout(client.timeout)
+        client.request("GET", resource, headers={"Accept-Encoding": "gzip" if metadata else "identity",
+                                                  "User-Agent": "SSPKS-Worker/1"})
+        with client.getresponse() as response:
+            if response.status in (408, 429, 500, 502, 503, 504):
+                raise DependencyFetchUnavailable(f"Temporary HTTP {response.status} from {origin}.")
+            encoding = response.getheader("Content-Encoding", "identity")
+            check(response.status == 200 and (encoding == "identity" or (metadata and encoding == "gzip")),
+                  f"Public registry {origin} rejected a pinned file (HTTP {response.status}). Redirects are blocked.")
+            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip" else None
+            expanded = 0
+            length = response.getheader("Content-Length")
+            if length is not None:
+                check(length.isdecimal() and 0 < int(length) <= limit, "Dependency size exceeds the limit.")
+            received = 0
+            while True:
+                timeout = remaining(deadline)
+                if client.sock:
+                    client.sock.settimeout(timeout)
+                chunk = response.read1(min(128 * 1024, limit - received + 1))
+                if not chunk:
+                    break
+                received += len(chunk)
+                check(received <= limit, "Dependency size exceeds the limit.")
+                if decoder:
+                    chunk = decoder.decompress(chunk, MAX_METADATA - expanded + 1)
+                    expanded += len(chunk)
+                    check(expanded <= MAX_METADATA and not decoder.unused_data, "Oversized or invalid npm metadata.")
+                try:
+                    write(chunk)
+                except OSError as error:
+                    raise DependencyArchiveError("Cannot write the temporary dependency file.") from error
+            if not received or (length and received != int(length)) or (decoder and not decoder.eof):
+                raise DependencyFetchUnavailable(f"Incomplete response from {origin}.")
+        if clients is not None and client.sock:
+            clients[origin] = client
+        return received
+    except ssl.SSLCertVerificationError as error:
+        raise DependencyArchiveError(f"Certificate verification failed for {origin}.") from error
+    except (OSError, http.client.HTTPException) as error:
+        raise DependencyFetchUnavailable(f"Cannot reach public registry {origin}.") from error
+    finally:
+        if clients is None or origin not in clients:
+            client.close()
+
+
+class Stage:
+    """One attempt owns the Worker lock. Cache entries are reverified before each mount."""
+
+    def __init__(self, directory, cache, deadline, namespace="tools"):
+        self.directory = directory
+        self.cache = cache
+        self.deadline = deadline
+        self.namespace = namespace
+        self.platform = "linux/amd64"
+        self.left = MAX_TOTAL
+        self.entries = MAX_ENTRIES
+        self.metadata_left = 4 * MAX_TOTAL
+        self.hits = 0
+        self.plan = {}
+        self.generated = {}
+        self.ready = set()
+        self.versions = {}
+        self.cache.mkdir(mode=0o700, exist_ok=True)
+        info = self.cache.lstat()
+        check(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077,
+              "Use a private Worker dependency cache.")
+        self.prune()
+
+    def prune(self):
+        size = 0
+        files = []
+        for entry in self.cache.iterdir():
+            remaining(self.deadline)
+            info = entry.lstat()
+            check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and HEX.fullmatch(entry.name),
+                  "Unsafe Worker dependency cache entry.")
+            files.append((info.st_mtime, entry, info.st_size))
+        for index, (_, entry, length) in enumerate(sorted(files, reverse=True)):
+            if size + length > MAX_CACHE or index >= MAX_ENTRIES:
+                entry.unlink()
+            else:
+                size += length
+
+    def add(self, blob):
+        public_path(blob.origin, blob.resource)
+        path = PurePosixPath(blob.path)
+        check(not path.is_absolute() and ".." not in path.parts and str(path) == blob.path,
+              "Invalid dependency destination.")
+        check(blob.size is None or (type(blob.size) is int and 0 < blob.size <= MAX_BLOB),
+              "Invalid locked dependency size.")
+        check(self.plan.setdefault(blob.path, blob) == blob, "Conflicting files in dependency lock.")
+        check(len(self.plan) <= MAX_FILES, "Too many locked dependency files.")
+
+    def budget(self):
+        remaining(self.deadline)
+        free = shutil.disk_usage(self.directory).free - minimum_workspace_bytes()
+        allowed = min(self.left, free)
+        check(allowed > 0, "Insufficient dependency budget or free space.")
+        return allowed
+
+    def metadata(self, host, path):
+        data = bytearray()
+        received = fetch(host, path, self.deadline, min(self.budget(), MAX_LOCK), data.extend)
+        self.left -= received or len(data)
+        self.metadata_left -= len(data)
+        check(self.metadata_left >= 0, "Registry metadata exceeds decompression budget.")
+        return json.loads(data)
+
+    def maven_file(self, path):
+        """Verify an immutable release against two public origins when no project checksum exists."""
+        remaining(self.deadline)
+        if path in self.ready:
+            return self.directory / path
+        check(re.fullmatch(rf"(?:{NAME}/){{3,}}{NAME}\.(?:jar|pom|aar)", path), "Invalid Maven Central path.")
+        digest = hashlib.sha256()
+
+        def compare(chunk):
+            digest.update(chunk)
+            self.left -= len(chunk)
+
+        resource = "/maven2/" + path
+        limit = 4 * MiB if path.endswith(".pom") else MAX_BLOB
+        fetch(CENTRAL_MIRROR, resource, self.deadline, min(limit, self.budget()), compare)
+        blob = Blob(path, CENTRAL, resource, digest.hexdigest())
+        self.add(blob)
+        self.materialize(blob)
+        self.ready.add(path)
+        return self.directory / path
+
+    def checksum(self, path, blob):
+        if blob.algorithm.startswith("go-"):
+            return go_hash(path, blob, self) == blob.digest
+        checksum = hashlib.new(blob.algorithm)
+        with path.open("rb") as source:
+            while chunk := source.read(256 * 1024):
+                remaining(self.deadline)
+                checksum.update(chunk)
+        return checksum.hexdigest() == blob.digest
+
+    def materialize(self, blob):
+        key = hashlib.sha256(f"{self.namespace}:{blob.algorithm}:{blob.digest}".encode("utf-8")).hexdigest()
+        entry = self.cache / key
+        limit = min(MAX_BLOB, self.budget())
+        if entry.exists():
+            check(entry.stat().st_size <= limit, "Cached dependency exceeds the step budget.")
+            if self.checksum(entry, blob):
+                self.hits += 1
+                os.utime(entry)
+            else:
+                entry.unlink()
+        if not entry.exists():
+            # The temporary file stays in the attempt, so interrupted fetches never become cache hits.
+            with tempfile.NamedTemporaryFile(dir=self.directory, delete=False) as stream:
+                temporary = Path(stream.name)
+                fetch(blob.origin, blob.resource, self.deadline, limit, stream.write)
+            check(self.checksum(temporary, blob), f"Dependency checksum mismatch from {blob.origin}.")
+            temporary.replace(entry)
+        size = entry.stat().st_size
+        check(0 < size <= self.budget() and (blob.size is None or size == blob.size),
+              "Dependency size differs from lock or exceeds available disk.")
+        self.left -= size
+        if blob.path.endswith(".crate"):
+            vendor_crate(entry, blob, self)
+            return
+        dest = self.directory / blob.path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with entry.open("rb") as source, dest.open("xb") as target:
+            while block := source.read(256 * 1024):
+                remaining(self.deadline)
+                target.write(block)
+
+    def finish(self, tool):
+        for blob in self.plan.values():
+            remaining(self.deadline)
+            if blob.path not in self.ready:
+                self.materialize(blob)
+        if self.ready:
+            self.generated[".sspks-central.sha256"] = "".join(
+                f"{self.plan[path].digest}  {path}\n" for path in sorted(self.ready))
+        for path, text in self.generated.items():
+            body = text.encode("utf-8")
+            check(len(body) <= self.budget(), "Generated dependency metadata exceeds the limit.")
+            self.left -= len(body)
+            output = self.directory / path
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with output.open("xb") as stream:
+                stream.write(body)
+        (self.directory / ".sspks-auto-v1").write_text(tool + "\n", encoding="ascii")
+        self.prune()
+
+
+def npm_tarball(url, *, yarn=False):
+    parsed = urlsplit(url)
+    hosts = {NPM, "registry.yarnpkg.com"} if yarn else {NPM}
+    match = re.fullmatch(rf"/({NPM_NAME})/-/({NAME}\.tgz)", parsed.path)
+    check(parsed.scheme == "https" and parsed.netloc in hosts and not parsed.query and match
+          and (not parsed.fragment or (yarn and re.fullmatch("[a-f0-9]{40}", parsed.fragment))),
+          "Only HTTPS tarballs from the public npm registry are allowed.")
+    return parsed.path, match[1], match[2]
+
+
+def npm_lock(stage, text):
+    lock = json.loads(text)
+    check(lock.get("lockfileVersion") in (2, 3) and isinstance(lock.get("packages"), dict)
+          and isinstance(lock["packages"].get(""), dict), "Use npm package-lock.json v2 or v3.")
+    for key, item in lock["packages"].items():
+        if "node_modules/" not in key or item.get("link") or item.get("inBundle"):
+            continue
+        path, _, _ = npm_tarball(item["resolved"])
+        algorithm, digest = integrity(item["integrity"])
+        cache = f"_cacache/content-v2/{algorithm}/{digest[:2]}/{digest[2:4]}/{digest[4:]}"
+        stage.add(Blob(cache, NPM, path, digest, algorithm))
+
+
+def yarn_lock(stage, text):
+    check("# yarn lockfile v1" in text, "Use a Yarn Classic v1 lock with strong integrity fields.")
+    package = None
+    for line in text.splitlines() + ["end:"]:
+        if not line.strip() or line.startswith("#"):
+            continue
+        if not line[0].isspace():
+            if package is not None:
+                path, name, filename = npm_tarball(package["resolved"], yarn=True)
+                algorithm, digest = integrity(package["integrity"])
+                scope = name.split("/")[0] + "-" if "/" in name else ""
+                stage.add(Blob("mirror/" + scope + filename, NPM, path, digest, algorithm))
+            package = {}
+        elif line.startswith(("  resolved ", "  integrity ")):
+            key, value = line.strip().split(" ", 1)
+            package[key] = value.strip('"')
+
+
+def pnpm_packages(text):
+    """Read all v9 documents, including separate package-manager and application maps."""
+    parsed = {}
+    check(text.strip() and "lockfileVersion:" in text, "Missing pnpm lock version.")
+    for document in re.split(r"^---[ \t]*\r?$", text, flags=re.M):
+        if not document.strip():
+            continue
+        check(re.search(r"^lockfileVersion: ['\"]?9\.0['\"]?\r?$", document, re.M), "Use a canonical pnpm v9 lock.")
+        current = None
+        packages = False
+        seen = False
+        for line in document.splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if not line.startswith(" "):
+                packages = line.startswith("packages:")
+                if packages:
+                    check(not seen and line.strip() in ("packages:", "packages: {}"), "Unexpected pnpm package map.")
+                    seen = True
+                continue
+            if not packages:
+                continue
+            if not line.startswith("    "):
+                key = re.fullmatch(rf"  ['\"]?({NPM_NAME})@({VERSION})['\"]?:", line)
+                check(key, "Unsupported pnpm package key. Use an offline archive for custom sources.")
+                current = parsed.setdefault(key.groups(), {})
+                check(len(parsed) <= MAX_FILES, "Too many locked pnpm packages.")
+                continue
+            if line.startswith("    resolution:"):
+                value = re.fullmatch(r"    resolution: \{integrity: ([^, }]+)\}", line)
+                check(current is not None and value, "Only standard pnpm tarballs with integrity are supported.")
+                integrity(value[1])
+                check(current.setdefault("integrity", value[1]) == value[1], "Conflicting pnpm package digests.")
+            if line.startswith(("    os:", "    cpu:")):
+                value = re.fullmatch(r"    (os|cpu): \[([a-zA-Z0-9_, !'\"-]+)\]", line)
+                check(current is not None and value, "Unsupported pnpm platform list.")
+                options = {part.strip(" '\"") for part in value[2].split(",")}
+                check(current.setdefault(value[1], options) == options, "Conflicting pnpm platform requirements.")
+        check(seen or ("resolution:" not in document and "dependencies:" not in document), "Missing pnpm package map.")
+    check(all("integrity" in data for data in parsed.values()), "Every pnpm package needs a public integrity digest.")
+    return parsed
+
+
+def pnpm_lock(stage, text):
+    versions = {}
+    cpu = {"linux/amd64": "x64", "linux/arm64": "arm64"}[stage.platform]
+    for (name, version), data in pnpm_packages(text).items():
+        def matches(key, actual):
+            options = data.get(key, set())
+            allowed = {v for v in options if not v.startswith("!")}
+            return "!" + actual not in options and (not allowed or actual in allowed or "any" in allowed)
+
+        if not matches("os", "linux") or not matches("cpu", cpu):
+            continue
+        sri = data["integrity"]
+        algorithm, digest = integrity(sri)
+        resource = f"/{name}/-/{name.split('/')[-1]}-{version}.tgz"
+        stage.add(Blob("registry" + resource, NPM, resource, digest, algorithm))
+        versions.setdefault(name, {})[version] = (sri, resource)
+    # Newer pnpm checks release age even with a frozen lock. Verify registry integrity first,
+    # then publish only the selected versions and timestamps on the isolated loopback mirror.
+    packages = {}
+    for name, selected in versions.items():
+        meta = stage.metadata(NPM, "/" + name.replace("/", "%2F"))
+        doc = {"name": name, "versions": {}, "time": {}, "dist-tags": {}}
+        for version, (sri, path) in selected.items():
+            release = meta["versions"][version]
+            date = meta["time"][version]
+            check(release["dist"]["integrity"] == sri and re.fullmatch(r"[0-9T:.+-]{19,32}Z", date),
+                  "pnpm registry metadata does not match the lock.")
+            doc["time"][version] = date
+            doc["versions"][version] = {"name": name, "version": version, "dist": {"integrity": sri, "tarball": path}}
+        packages[name] = doc
+    if packages:
+        stage.generated["registry.json"] = json.dumps(packages, separators=(",", ":"))
+
+
+def wheel_blob(stage, name, version, url, checksum, size, arch):
+    parsed = urlsplit(url)
+    match = re.fullmatch(r"/packages/[A-Fa-f0-9]{2}/[A-Fa-f0-9]{2}/[A-Fa-f0-9]{60}/([a-zA-Z0-9_+.\-]+\.whl)", parsed.path)
+    check(parsed.scheme == "https" and parsed.netloc == WHEELS and not parsed.query and not parsed.fragment
+          and match and HEX.fullmatch(checksum), "Use SHA-256 pinned PyPI wheel files only.")
+    filename = match[1]
+    parts = filename[:-4].split("-")
+    check(len(parts) in (5, 6) and re.sub("[-_.]+", "-", parts[0].lower()) == re.sub("[-_.]+", "-", name.lower())
+          and parts[1] == version, "Wheel name or version differs from lock.")
+    if not any(p == "any" or (p.startswith(("linux_", "manylinux", "musllinux")) and p.endswith("_" + arch))
+               for p in parts[-1].split(".")):
+        return None
+    target = stage.versions.get("python", "").split(".")
+    minor = int(target[1]) if len(target) >= 2 and target[0] == "3" else None
+
+    def compatible(tag):
+        if tag == "py3":
+            return True
+        match = re.fullmatch(r"(py|cp)3(\d{1,2})", tag)
+        return match and (minor is None or int(match[2]) == minor or
+                          (int(match[2]) <= minor and (match[1] == "py" or parts[-2] == "abi3")))
+
+    if minor is not None and not {"none", "abi3", f"cp3{minor}"}.intersection(parts[-2].split(".")):
+        return None
+    if not any(compatible(p) for p in parts[-3].split(".")):
+        return None
+    return Blob(filename, WHEELS, parsed.path, checksum, size=size)
+
+
+def wheel(stage, name, version, url, checksum, size, arch):
+    blob = wheel_blob(stage, name, version, url, checksum, size, arch)
+    if blob is None:
+        return False
+    stage.add(blob)
+    return True
+
+
+def python_lock(stage, filename, text, arch):
+    if filename == "uv.lock":
+        doc = toml(text)
+        check(doc["version"] == 1, "Use uv.lock v1 with pinned public wheels.")
+        for package in doc["package"]:
+            source = package["source"]
+            if any(key in source for key in ("virtual", "editable", "directory")):
+                continue
+            check(source.get("registry", "").rstrip("/") == "https://pypi.org/simple",
+                  "Only the public PyPI registry is supported.")
+            found = False
+            for artifact in package.get("wheels", []):
+                found |= wheel(stage, package["name"], package["version"], artifact["url"],
+                               artifact["hash"].removeprefix("sha256:"), artifact.get("size"), arch)
+            check(found, "No compatible Linux wheel in uv.lock. Use a prepared offline archive.")
+        return
+    for line in re.sub(r"\\\r?\n", " ", text).splitlines():
+        spec = line.partition("#")[0].strip()
+        if not spec:
+            continue
+        match = re.fullmatch(rf"({NAME})==({VERSION})((?:\s+--hash=sha256:[a-f0-9]{{64}})+)", spec)
+        check(match, "Use exact requirements with --hash=sha256 or provide uv.lock.")
+        name, version, hashes = match.groups()
+        allowed = set(re.findall(r"sha256:([a-f0-9]{64})", hashes))
+        files = stage.metadata("pypi.org", f"/pypi/{name}/{version}/json")["urls"]
+        found = False
+        for item in files:
+            sha = item["digests"]["sha256"]
+            if item.get("packagetype") == "bdist_wheel" and sha in allowed:
+                found |= wheel(stage, name, version, item["url"], sha, item.get("size"), arch)
+        check(found, "No matching SHA-256 pinned Linux wheel in the requested PyPI release.")
+
+
+class PythonResolver:
+    """Resolve declarative PEP 508 requirements for a Linux CPython target, never the Worker host."""
+
+    def __init__(self, stage):
+        try:
+            from packaging.requirements import Requirement
+            from packaging.specifiers import SpecifierSet
+            from packaging.version import Version
+        except ImportError:
+            try:
+                from pip._vendor.packaging.requirements import Requirement
+                from pip._vendor.packaging.specifiers import SpecifierSet
+                from pip._vendor.packaging.version import Version
+            except ImportError as error:
+                raise DependencyArchiveError("Install packaging on the Worker to resolve pyproject.toml.") from error
+        self.Requirement, self.SpecifierSet, self.Version = Requirement, SpecifierSet, Version
+        self.stage = stage
+        self.arch = {"linux/amd64": "x86_64", "linux/arm64": "aarch64"}[stage.platform]
+        target = stage.versions.get("python", "")
+        check(re.fullmatch(r"3\.\d{1,2}(?:\.\d{1,3})?", target), "Lock the Python minor version for pyproject.toml.")
+        full = target if target.count(".") == 2 else target + ".0"
+        self.environment = {
+            "implementation_name": "cpython", "implementation_version": full,
+            "os_name": "posix", "platform_machine": self.arch, "platform_python_implementation": "CPython",
+            "platform_system": "Linux", "platform_release": "", "platform_version": "", "sys_platform": "linux",
+            "python_full_version": full, "python_version": full.rsplit(".", 1)[0],
+        }
+        self.constraints = {}
+        self.extras = {}
+        self.selected = {}
+        self.queue = []
+        self.remaining = 4096
+        self.locked = {}
+        for filename in stage.plan:
+            name, version = filename.split("-")[:2]
+            self.locked.setdefault(self.normalize(name), set()).add(version)
+
+    @staticmethod
+    def normalize(name):
+        return re.sub("[-_.]+", "-", name.lower())
+
+    def compatible(self, requires_python):
+        check(requires_python is None or (isinstance(requires_python, str) and len(requires_python) <= 512),
+              "Invalid Python version requirement.")
+        return not requires_python or self.environment["python_full_version"] in self.SpecifierSet(requires_python)
+
+    def require(self, expression, extras=(), *, locked=False, explicit=False):
+        self.remaining -= 1
+        check(self.remaining >= 0 and isinstance(expression, str) and 0 < len(expression) <= 1024,
+              "Unsupported or excessive Python requirements.")
+        req = self.Requirement(expression)
+        check(not req.url and re.fullmatch(NAME, req.name), "Python dependencies must use public PyPI names, not links.")
+        if req.marker:
+            check(not re.search(r"\bplatform_(release|version)\b", str(req.marker)),
+                  "Kernel-specific Python markers need a prepared archive.")
+            if not any(req.marker.evaluate({**self.environment, "extra": extra}) for extra in ("", *extras)):
+                return
+        name = self.normalize(req.name)
+        if locked:
+            check(any(version in req.specifier for version in self.locked.get(name, ())),
+                  f"The Python lock does not satisfy {name}. Regenerate the lock for this target.")
+            return
+        if explicit:
+            check(any(item.operator in ("==", "~=", ">", ">=", "<", "<=") for item in req.specifier),
+                  f"Pin or constrain Python runtime dependency {name} or provide a lock.")
+        specs = self.constraints.setdefault(name, set())
+        specs.add(req.specifier)
+        check(len(self.constraints) <= 256 and len(specs) <= 64, "Too many Python dependency constraints.")
+        if name in self.selected:
+            check(self.selected[name][0] in req.specifier, f"Conflicting Python versions for {name}. Provide a lock.")
+        current = self.extras.setdefault(name, set())
+        if name not in self.selected or not current.issuperset(req.extras):
+            current.update(req.extras)
+            if name not in self.queue:
+                self.queue.append(name)
+
+    def candidates(self, name, version, files):
+        result = []
+        for item in files:
+            if item.get("packagetype") != "bdist_wheel" or item.get("yanked") or not self.compatible(item.get("requires_python")):
+                continue
+            blob = wheel_blob(self.stage, name, version, item["url"], item["digests"]["sha256"], item.get("size"), self.arch)
+            if blob and (name not in self.locked or blob.path in self.stage.plan):
+                result.append(blob)
+        return result
+
+    def choose(self, name):
+        specs = self.constraints[name]
+        exact = {spec.version for group in specs for spec in group if spec.operator == "==" and "*" not in spec.version}
+        releases = None
+        if name in self.locked:
+            versions = self.locked[name]
+        elif exact:
+            versions = exact
+        else:
+            releases = self.stage.metadata("pypi.org", f"/pypi/{name}/json")["releases"]
+            versions = releases.keys()
+        valid = []
+        for index, key in enumerate(versions):
+            if index % 128 == 0:
+                remaining(self.stage.deadline)
+            if not re.fullmatch(VERSION, key):
+                continue
+            try:
+                version = self.Version(key)
+            except ValueError:
+                continue
+            if not version.is_prerelease and not version.local and all(version in group for group in specs):
+                valid.append((version, key))
+        for _, key in sorted(valid, reverse=True):
+            remaining(self.stage.deadline)
+            if releases is not None and not self.candidates(name, key, releases[key]):
+                continue
+            return key
+        raise DependencyArchiveError(f"No compatible stable PyPI wheel for {name}. Check constraints and target Python.")
+
+    def resolve(self, text, *, locked):
+        doc = toml(text)
+        project = doc.get("project", {})
+        check(self.compatible(project.get("requires-python")), "The locked Python version does not satisfy requires-python.")
+        check("dependencies" not in project.get("dynamic", []),
+              "Dynamic Python dependencies require a prepared archive.")
+        check(locked or "poetry" not in doc.get("tool", {}) or "dependencies" in project,
+              "Supply a verified lock for Poetry-specific dependencies.")
+        build = doc.get("build-system", {"requires": ["setuptools>=40.8.0"]})
+        check(isinstance(build.get("requires"), list) and build.get("requires") and not build.get("backend-path"),
+              "Use static build-system.requires from PyPI.")
+        dependencies = project.get("dependencies", [])
+        check(isinstance(dependencies, list), "Expected a Python project dependency list.")
+        for expression in build["requires"]:
+            self.require(expression)
+        for expression in dependencies:
+            self.require(expression, locked=locked, explicit=True)
+        while self.queue:
+            remaining(self.stage.deadline)
+            name = self.queue.pop(0)
+            if name not in self.selected:
+                version = self.choose(name)
+                data = self.stage.metadata("pypi.org", f"/pypi/{name}/{version}/json")
+                info = data["info"]
+                check(self.normalize(info["name"]) == name and info["version"] == version and not info.get("yanked")
+                      and self.compatible(info.get("requires_python")), f"Invalid or incompatible PyPI release for {name}.")
+                candidates = self.candidates(name, version, data["urls"])
+                check(candidates, f"No compatible wheel for {name} in the selected PyPI release.")
+                for blob in candidates:
+                    if blob.path in self.stage.plan:
+                        check(self.stage.plan[blob.path].digest == blob.digest, f"PyPI digest differs from lock for {name}.")
+                    else:
+                        self.stage.add(blob)
+                deps = info.get("requires_dist") or []
+                check(isinstance(deps, list), "Invalid PyPI dependency metadata.")
+                self.selected[name] = (version, deps)
+                # Older setuptools requests wheel dynamically via get_requires_for_build_wheel.
+                if name == "setuptools" and self.Version(version) < self.Version("70.1"):
+                    self.require("wheel")
+            for expression in self.selected[name][1]:
+                self.require(expression, self.extras[name])
+        self.stage.generated[".sspks-python.sha256"] = "".join(
+            f"{blob.digest}  {blob.path}\n" for blob in sorted(self.stage.plan.values(), key=lambda item: item.path))
+
+
+def nuget_lock(stage, text):
+    doc = json.loads(text)
+    check(doc["version"] in (1, 2), "Unsupported NuGet lock version.")
+    for target in doc["dependencies"].values():
+        for name, package in target.items():
+            if package["type"].lower() == "project":
+                continue
+            version = package["resolved"].lower()
+            name = name.lower()
+            check(re.fullmatch(NAME, name) and re.fullmatch(VERSION, version), "Invalid NuGet package coordinates.")
+            _, sha = integrity("sha512-" + package["contentHash"])
+            file = f"{name}.{version}.nupkg"
+            stage.add(Blob("nuget/" + file, "api.nuget.org", f"/v3-flatcontainer/{name}/{version}/{file}", sha, "sha512"))
+
+
+def dependency_free_gradle(text, *, settings=False):
+    """Recognize a narrow literal subset of the Groovy and Kotlin DSLs. Never evaluate scripts."""
+    check(len(text) <= 128 * 1024, "Provide a lock for large Gradle scripts.")
+    core = r"(?:java|java-library|java-platform|application|base|groovy|scala|war|ear|distribution)"
+    value = r"""['"][a-zA-Z0-9_.+/-]+['"]"""
+    plugin = rf"""(?:id\s*(?:\(\s*)?['"](?:org\.gradle\.)?{core}['"]\s*\)?|{core}|`{core}`)"""
+    statements = {
+        "settings": rf"rootProject\.name\s*=\s*{value}",
+        "project": rf"""(?:(?:group|version|description)\s*(?:=\s*)?{value}|apply\s+plugin:\s*['"]{core}['"])""",
+        "plugins": plugin,
+        "repositories": r"mavenCentral\(\s*\)",
+        "dependencies": r"(?!)",
+        "application": rf"mainClass(?:Name)?\s*(?:=\s*|\.set\(\s*){value}\s*\)?",
+    }
+    section = "settings" if settings else "project"
+    script = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+    for token in re.split(r"[\n;]", script.replace("{", "{\n").replace("}", "\n}\n")):
+        line = token.strip()
+        if not line:
+            continue
+        if section == "project" and line.endswith("{") and line[:-1].strip() in (
+                "plugins", "repositories", "dependencies", "application"):
+            section = line[:-1].strip()
+        elif line == "}" and section not in ("settings", "project"):
+            section = "project"
+        else:
+            check(re.fullmatch(statements[section], line),
+                  "Gradle requires a dependency lock or checksums for external plugins, dependencies or dynamic scripts.")
+    check(section in ("project", "settings"), "Incomplete Gradle script. Provide verification metadata.")
+
+
+def jvm_lock(stage, filename, text):
+    def add(path, digest):
+        check(re.fullmatch(rf"(?:{NAME}/){{3,}}{NAME}\.(?:jar|pom|module|aar)", path)
+              and HEX.fullmatch(digest), "Expected a Maven Central relative path and SHA-256.")
+        stage.add(Blob(path, CENTRAL, "/maven2/" + path, digest))
+
+    if filename.endswith(".sha256"):
+        for line in text.splitlines():
+            if line.strip() and not line.startswith("#"):
+                sha, path = line.split()
+                add(path, sha)
+        return
+    root = xml(text)
+    check(root.tag == "verification-metadata", "Expected Gradle verification metadata.")
+    for component in root.findall("./{*}components/{*}component"):
+        group = component.attrib["group"].replace(".", "/")
+        module = component.attrib["name"]
+        version = component.attrib["version"]
+        for item in component.findall("./{*}artifact"):
+            artifact = item.attrib["name"]
+            sha = item.find("./{*}sha256")
+            check(sha is not None and artifact.startswith(module + "-" + version),
+                  "Every Gradle artifact needs SHA-256 verification metadata.")
+            add(f"{group}/{module}/{version}/{artifact}", sha.attrib["value"])
+    check(stage.plan, "Gradle verification metadata contains no pinned artifacts.")
+
+
+def go_lock(stage, text):
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        module, key, value = line.split()
+        version = key.removesuffix("/go.mod")
+        check(re.fullmatch(rf"{NAME}(?:/{NAME})*", module) and "." in module.split("/")[0]
+              and re.fullmatch("v" + VERSION, version) and value.startswith("h1:"),
+              "Go dependencies require a public module path, exact version and h1 checksum.")
+        _, checksum = integrity("sha256-" + value[3:])
+        escaped = re.sub("[A-Z]", lambda m: "!" + m[0].lower(), module + "/@v/" + version)
+        extension = ".mod" if key.endswith("/go.mod") else ".zip"
+        stage.add(Blob("go/" + escaped + extension, GO, "/" + escaped + extension, checksum, "go" + "-" + extension[1:]))
+        stage.generated["go/" + escaped + ".info"] = json.dumps({"Version": version})
+
+
+def go_hash(path, blob, stage):
+    """Compute the Go h1 digest over canonical file names and uncompressed file hashes."""
+    if blob.algorithm == "go-mod":
+        raw = hashlib.sha256()
+        with path.open("rb") as stream:
+            while block := stream.read(128 * 1024):
+                remaining(stage.deadline)
+                raw.update(block)
+        return hashlib.sha256(f"{raw.hexdigest()}  go.mod\n".encode()).hexdigest()
+    prefix = re.sub(r"!([a-z])", lambda m: m[1].upper(), blob.resource[1:-4]).replace("/@v/", "@") + "/"
+    checksum = hashlib.sha256()
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        check(0 < len(names) <= stage.entries and len(set(names)) == len(names), "Invalid Go module archive.")
+        stage.entries -= len(names)
+        for name in sorted(names):
+            remaining(stage.deadline)
+            info = archive.getinfo(name)
+            check(not info.flag_bits & 1 and info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                  and name.startswith(prefix) and ".." not in name.split("/") and not re.search(r"[\\\r\n]", name),
+                  "Unsafe Go module entry.")
+            digest = hashlib.sha256()
+            with archive.open(name) as source:
+                while block := source.read(128 * 1024):
+                    remaining(stage.deadline)
+                    stage.left -= len(block)
+                    check(stage.left >= 0, "Go module exceeds decompression budget.")
+                    digest.update(block)
+            checksum.update(f"{digest.hexdigest()}  {name}\n".encode("utf-8"))
+    return checksum.hexdigest()
+
+
+def cargo_lock(stage, text):
+    doc = toml(text)
+    check(doc["version"] in (3, 4), "Use Cargo.lock v3 or v4.")
+    for item in doc["package"]:
+        if "source" not in item:
+            continue
+        name, version = item["name"], item["version"]
+        check(item["source"] == "registry+https://github.com/rust-lang/crates.io-index"
+              and re.fullmatch(NAME, name) and re.fullmatch(VERSION, version) and HEX.fullmatch(item["checksum"]),
+              "Use crates.io packages pinned by SHA-256.")
+        filename = f"{name}-{version}.crate"
+        stage.add(Blob(filename, "static.crates.io", f"/crates/{name}/{filename}", item["checksum"]))
+
+
+def vendor_crate(path, blob, stage):
+    prefix = blob.path.removesuffix(".crate")
+    root = stage.directory / "vendor" / prefix
+    files = {}
+    # Stream only regular file contents and generate Cargo's directory-source checksums.
+    # Never copy permissions, links, devices or ownership from an upstream archive.
+    max_offset = stage.left + MAX_BLOB
+    with gzip.open(path, "rb") as compressed:
+        with tarfile.open(fileobj=BoundedTarReader(compressed), mode="r:") as archive:
+            for item in archive:
+                stage.entries -= 1
+                check(stage.entries >= 0 and archive.offset <= max_offset,
+                      "Crate exceeds expansion limits.")
+                remaining(stage.deadline)
+                parts = item.name.split("/")
+                check(parts[0] == prefix and not any(p in ("", ".", "..") for p in parts) and "\\" not in item.name,
+                      "Unsafe crate path.")
+                if item.isdir():
+                    continue
+                check(len(parts) > 1 and item.isreg() and not item.issparse() and 0 <= item.size <= stage.budget(),
+                      "Unsafe or oversized crate member.")
+                stage.left -= item.size
+                dest = root.joinpath(*parts[1:])
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                digest = hashlib.sha256()
+                with archive.extractfile(item) as content, dest.open("xb") as stream:
+                    while chunk := content.read(128 * 1024):
+                        remaining(stage.deadline)
+                        digest.update(chunk)
+                        stream.write(chunk)
+                files["/".join(parts[1:])] = digest.hexdigest()
+    check("Cargo.toml" in files, "Crate does not contain Cargo.toml.")
+    stage.generated[f"vendor/{prefix}/.cargo-checksum.json"] = json.dumps({"package": blob.digest, "files": files})
+
+
+LOCKS = {
+    "npm": ("npm-shrinkwrap.json", "package-lock.json"),
+    "pnpm": ("pnpm-lock.yaml",),
+    "yarn": ("yarn.lock",),
+    "maven": (".mvn/dependencies.sha256", "maven-lock.sha256", "pom.xml"),
+    "gradle": ("gradle/verification-metadata.xml", "gradle/dependencies.sha256", "gradle.lockfile", "build.gradle", "build.gradle.kts"),
+    "python": ("uv.lock", "requirements.lock", "requirements.txt", "pyproject.toml"),
+    "pip": ("requirements.lock", "requirements.txt", "uv.lock"),
+    "dotnet": ("packages.lock.json",),
+    "go": ("go.sum",),
+    "cargo": ("Cargo.lock",),
+    "composer": ("composer.lock",),
+    "cmake": ("CMakeLists.txt",),
+}
+
+
+def plan(stage, tool, filename, text, platform):
+    if tool in ("npm", "pnpm", "yarn", "dotnet", "cargo", "go"):
+        parser = {"npm": npm_lock, "pnpm": pnpm_lock, "yarn": yarn_lock, "dotnet": nuget_lock,
+                  "cargo": cargo_lock, "go": go_lock}[tool]
+        parser(stage, text)
+    elif filename == "pyproject.toml":
+        PythonResolver(stage).resolve(text, locked=False)
+    elif tool in ("python", "pip"):
+        check(platform in ("linux/amd64", "linux/arm64"), "Unsupported wheel target platform.")
+        python_lock(stage, filename, text, "x86_64" if platform == "linux/amd64" else "aarch64")
+    elif filename == "pom.xml":
+        MavenResolver(stage.maven_file).project(text, stage.versions.get("maven"))
+    elif filename in ("build.gradle", "build.gradle.kts"):
+        dependency_free_gradle(text)
+    elif filename == "gradle.lockfile":
+        MavenResolver(stage.maven_file).gradle(text)
+    elif tool in ("maven", "gradle"):
+        jvm_lock(stage, filename, text)
+    elif tool == "composer":
+        doc = json.loads(text)
+        check(not doc["packages"] and not doc.get("packages-dev"),
+              "Composer dist URLs do not guarantee SHA-256. Supply a verified offline archive.")
+    elif tool == "cmake":
+        check(not re.search(r"FetchContent|ExternalProject|CPMAddPackage|file\s*\(\s*DOWNLOAD", text, re.I),
+              "CMake project downloads cannot be verified. Supply a prepared offline archive.")
+
+
+def stage_auto_dependencies(workspace, index, step, commit, environment, deadline, log_path):
+    """Prepare a read-only /dependency-cache directory from the exact tree for one build step."""
+    tool = step.get("autoToolchain") or step.get("executor")
+    check(tool in LOCKS, "Unsupported automatic dependency manager. Supply an offline archive.")
+    check(step.get("executor") != "buildkit-shell", "BuildKit cannot use automatic project dependencies.")
+    check(not step.get("dependencyArchiveSha256") and environment.get("SPK_WORKER_EMPTY_SOURCE") != "1",
+          "Automatic dependencies require a Git source and cannot overwrite a fixed archive.")
+    tree = environment.get("SPK_WORKER_VERIFIED_TREE") or commit
+    directory = step.get("workDirectory", ".")
+    check(COMMIT.fullmatch(tree) and not PurePosixPath(directory).is_absolute()
+          and ".." not in PurePosixPath(directory).parts and "\0" not in directory and "\\" not in directory
+          and re.fullmatch(r"[0-9]+", str(index)), "Invalid automatic dependency source.")
+    destination = workspace / f"stage-{index}-dependencies"
+    check(not destination.exists() and not destination.is_symlink(), "Dependency mount already exists.")
+    filename = LOCKS[tool][0]
+    try:
+        for filename in LOCKS[tool]:
+            body = read_lock(workspace, tree, directory, filename, environment, deadline)
+            if body is not None:
+                break
+        else:
+            if tool == "go":
+                mod = read_lock(workspace, tree, directory, "go.mod", environment, deadline)
+                if mod and not re.search(r"^\s*(require|replace)\s", mod, re.M):
+                    dependency_log(log_path, "No remote dependencies declared by go.mod.")
+                    return None
+            raise DependencyArchiveError(f"Automatic {tool} requires {' or '.join(LOCKS[tool])} in the step directory.")
+        fingerprint = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        dependency_log(log_path, f"Automatic {tool}: {filename} SHA-256 {fingerprint}.")
+        with registry_connections(), tempfile.TemporaryDirectory(prefix="auto-deps-", dir=workspace) as tmp:
+            staged = Path(tmp) / "mount"
+            staged.mkdir()
+            platform = environment.get("SPK_WORKER_TARGET_PLATFORM", "linux/amd64")
+            project = environment.get("SPK_PROJECT_SCOPE") or tree
+            stage = Stage(staged, workspace.parent / "auto-dependencies", deadline, f"{project}:{platform}:{tool}")
+            stage.platform = platform
+            lock = step.get("toolchainLock") or ""
+            stage.versions = dict(field.split("=", 1) for field in lock.split(";")[1:])
+            plan(stage, tool, filename, body, platform)
+            if tool == "gradle" and filename in ("build.gradle", "build.gradle.kts"):
+                for other in ("settings.gradle", "settings.gradle.kts", "build.gradle.kts", "buildSrc"):
+                    if other == filename:
+                        continue
+                    extra = read_lock(workspace, tree, directory, other, environment, deadline)
+                    if extra is not None:
+                        check(other.startswith("settings."), "Provide a Gradle lock for multiple build scripts or buildSrc.")
+                        dependency_free_gradle(extra, settings=True)
+            if tool == "python" and filename != "pyproject.toml":
+                project_text = read_lock(workspace, tree, directory, "pyproject.toml", environment, deadline)
+                if project_text is not None:
+                    digest = hashlib.sha256(project_text.encode("utf-8")).hexdigest()
+                    dependency_log(log_path, f"Python build requirements: pyproject.toml SHA-256 {digest}.")
+                    PythonResolver(stage).resolve(project_text, locked=True)
+            remaining(deadline)
+            if not stage.plan:
+                dependency_log(log_path, f"No public {tool} downloads required. Build remains offline.")
+                return None
+            stage.finish(tool)
+            if ".sspks-python.sha256" in stage.generated:
+                checksum = hashlib.sha256(stage.generated[".sspks-python.sha256"].encode("utf-8")).hexdigest()
+                dependency_log(log_path, f"Python wheel manifest SHA-256 {checksum}.")
+            if stage.ready:
+                checksum = hashlib.sha256(stage.generated[".sspks-central.sha256"].encode("utf-8")).hexdigest()
+                dependency_log(log_path, f"Verified {len(stage.ready)} Central paths against both origins. Manifest SHA-256 {checksum}.")
+            staged.rename(destination)
+            dependency_log(log_path, f"Verified {len(stage.plan)} locked {tool} files, {stage.hits} cache hits.")
+            return destination
+    except DependencyArchiveError:
+        raise
+    except (KeyError, TypeError, AttributeError, IndexError, ValueError, RecursionError, ET.ParseError,
+            zipfile.BadZipFile, tarfile.TarError, EOFError, zlib.error, OSError, subprocess.SubprocessError) as error:
+        raise DependencyArchiveError(f"Cannot prepare {filename}. Check lock syntax, checksums and disk space.") from error

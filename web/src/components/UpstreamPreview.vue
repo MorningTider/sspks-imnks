@@ -2,6 +2,8 @@
 import ProjectAutomation from "./ProjectAutomation.vue";
 import UpstreamSpkPattern from "./UpstreamSpkPattern.vue";
 import ContainerInsights from "./ContainerInsights.vue";
+import type { ToolRequirement } from "../api/toolchainResolution";
+import type { TargetArchitecture } from "../utils/targetProfile";
 import type { ContainerInsight } from "../utils/containerRecipes";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { confirmAdmin } from "../utils/adminConfirmation";
@@ -40,6 +42,7 @@ interface RepositoryAnalysis {
     buildLocations?: {
         workDirectory: string;
         templates: string[];
+        tools?: ToolRequirement[];
         dependencies?: string[];
         entries?: string[];
         outputs?: string[];
@@ -76,8 +79,11 @@ const quickBusy = ref(false);
 const quick = ref(false);
 const setupMinute = ref<number>();
 type SetupMode = "auto" | "source" | "release";
+type SourceArchitecture = "auto" | TargetArchitecture;
 const quickMode = ref<SetupMode>("auto");
 const setupMode = ref<SetupMode>("auto");
+const quickArchitecture = ref<SourceArchitecture>("auto");
+const setupArchitecture = ref<SourceArchitecture>("auto");
 const sourceTrigger = ref<"LATEST_TAG" | "BRANCH" | "RELEASE">("LATEST_TAG");
 const tagFilter = ref("");
 const branchFilter = ref("main");
@@ -91,8 +97,13 @@ function repositoryUrl(url: string) {
         .replace(/\.git$/i, "");
 }
 
-function openAutomation(project: Project, mode: SetupMode = "auto") {
+function openAutomation(
+    project: Project,
+    mode: SetupMode = "auto",
+    architecture: SourceArchitecture = "auto",
+) {
     setupMode.value = mode;
+    setupArchitecture.value = architecture;
     quick.value = false;
     setupMinute.value = undefined;
     projectNotice.value = "";
@@ -113,6 +124,8 @@ async function connectRepository() {
     try {
         const repo = repositoryUrl(quickUrl.value);
         const mode = quickMode.value;
+        const architecture =
+            mode === "release" ? "auto" : quickArchitecture.value;
         const match =
             /^https:\/\/github\.com\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,109})$/.exec(
                 repo,
@@ -131,7 +144,8 @@ async function connectRepository() {
             throw new Error(
                 "该仓库已关联多个项目，请在目标项目行点击「自动接入」。",
             );
-        if (existing.length) return openAutomation(existing[0], mode);
+        if (existing.length)
+            return openAutomation(existing[0], mode, architecture);
         if (
             mode !== "auto" &&
             (!Number.isInteger(checkMinute.value) ||
@@ -193,8 +207,7 @@ async function connectRepository() {
                 refName,
                 releaseTagPrefix,
                 releaseAssetSuffix: "",
-                deploymentPolicy:
-                    mode === "auto" ? "CONTAINER_ALLOWED" : "NATIVE_PREFERRED",
+                deploymentPolicy: "NATIVE_PREFERRED",
                 packageMetadata: {
                     ...emptyPackageMetadata(),
                     developer: match[1],
@@ -205,9 +218,11 @@ async function connectRepository() {
         if (!project?.id) throw new Error("项目创建失败。");
         quick.value = mode === "auto";
         setupMode.value = mode;
+        setupArchitecture.value = architecture;
         setupMinute.value = mode === "auto" ? undefined : checkMinute.value;
         setupProject.value = project;
         quickUrl.value = "";
+        quickArchitecture.value = "auto";
         tagFilter.value = "";
         branchFilter.value = "main";
         await loadProjectPage();
@@ -869,6 +884,14 @@ onMounted(loadCredentials);
                     placeholder="https://github.com/owner/project"
                 />
             </label>
+            <label v-if="quickMode !== 'release'">
+                源码目标架构
+                <select v-model="quickArchitecture" :disabled="quickBusy">
+                    <option value="auto">自动匹配已同步的群晖</option>
+                    <option value="x86_64">x86_64 · Intel / AMD</option>
+                    <option value="armv8">armv8 · ARM64</option>
+                </select>
+            </label>
             <label v-if="quickMode === 'source'">
                 版本来源
                 <select v-model="sourceTrigger" :disabled="quickBusy">
@@ -909,7 +932,13 @@ onMounted(loadCredentials);
                 </label>
             </template>
             <button type="submit" :disabled="quickBusy || !!setupProject">
-                {{ quickBusy ? "正在接入…" : "接入并自动发布" }}
+                {{
+                    quickBusy
+                        ? "正在接入…"
+                        : quickMode === "auto"
+                          ? "自动接入"
+                          : "接入并配置"
+                }}
             </button>
         </form>
         <p class="muted">
@@ -922,7 +951,7 @@ onMounted(loadCredentials);
                 和再分发权限。</template
             >
             <template v-else
-                >仅接入可信且有权再分发的公开仓库。新项目匹配源码配方和环境后立即运行，发现成品
+                >仅接入可信且有权再分发的公开仓库。自动识别版本来源、构建环境与依赖，原生优先。新项目匹配成功后立即构建、校验并自动发布。发现成品
                 SPK 时先确认附件。</template
             >
             已有项目沿用原版本来源和检查时间。
@@ -975,6 +1004,7 @@ onMounted(loadCredentials);
             :project="setupProject"
             :quick="quick"
             :mode="setupMode"
+            :architecture="setupArchitecture"
             :minute="setupMinute"
             @configure="editWorkflow"
             @close="closeAutomation"
@@ -1410,6 +1440,23 @@ onMounted(loadCredentials);
                 >
                     <code>{{ location.workDirectory }}</code>
                     {{ location.templates.join("、") || "缺少可执行模板" }}
+                    <p v-if="location.tools?.length">构建工具</p>
+                    <ul v-if="location.tools?.length">
+                        <li
+                            v-for="tool in location.tools"
+                            :key="tool.tool + tool.evidence + tool.constraint"
+                        >
+                            <strong>{{ tool.tool }}</strong>
+                            {{
+                                tool.constraint === "*"
+                                    ? "未限制版本"
+                                    : tool.constraint === "?"
+                                      ? "请核对声明"
+                                      : tool.constraint
+                            }}
+                            <span class="muted"> · {{ tool.evidence }}</span>
+                        </li>
+                    </ul>
                     <p v-if="location.entries?.length">
                         入口候选 {{ location.entries.join("、") }}
                     </p>

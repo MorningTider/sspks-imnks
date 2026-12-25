@@ -16,6 +16,8 @@ import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -323,6 +325,19 @@ public class ExternalCatalogClient {
         int timeoutMillis) throws IOException {
         validateCatalogUri(uri);
         return read(uri, null, type, form, headers, timeoutMillis);
+    }
+
+    /** 仅从固定的群晖下载中心读取公开机型目录，沿用平台的代理、大小和超时限制。 */
+    byte[] synologyDirectory(String product,
+        String major,
+        String minor) throws IOException {
+        URI uri = URI.create("https://www.synology.com/api/support/findDownloadInfo?lang=en-us&product=" +
+                URLEncoder.encode(product, StandardCharsets.UTF_8) +
+                "&major=" +
+                URLEncoder.encode(major, StandardCharsets.UTF_8) +
+                "&minor=" +
+                URLEncoder.encode(minor, StandardCharsets.UTF_8));
+        return read(uri, null, "application/json", null, Map.of(), 4000);
     }
 
     private byte[] read(URI uri,

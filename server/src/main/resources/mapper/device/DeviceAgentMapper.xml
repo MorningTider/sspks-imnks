@@ -8,6 +8,10 @@
         ON CONFLICT(device_id) DO UPDATE SET pair_digest=excluded.pair_digest,expires_at=excluded.expires_at
         WHERE spk_device_agents.token_digest IS NULL
     </insert>
+    <delete id="cancelIssue">
+        DELETE FROM spk_device_agents
+        WHERE device_id=#{id} AND pair_digest=#{digest} AND token_digest IS NULL
+    </delete>
     <select id="valid" resultType="boolean">
         SELECT EXISTS(
             SELECT 1 FROM spk_device_agents a JOIN spk_devices d ON d.id=a.device_id

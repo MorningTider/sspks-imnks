@@ -346,6 +346,7 @@ class WorkflowBuilds {
                         case "prepare-archive" -> "读取应用归档，请检查上游产物绑定";
                         case "assemble-spk" -> "组装 SPK，请检查 INFO 和套件脚本";
                         case "validate-spk" -> "静态校验 SPK";
+                        case "prepare-toolchain" -> "准备工具链，请核对已锁定的版本、目标架构和可信目录";
                         case "check-image" -> "检查构建镜像，请核对镜像及架构";
                         case "source-transient" -> "源码传输中断或超时";
                         case "source-auth" -> "源码访问授权失败，请检查 Git 凭证及仓库权限";

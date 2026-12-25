@@ -19,6 +19,7 @@ import com.morningtider.spk.preflight.service.impl.DependencyCatalog.Declaration
 import com.morningtider.spk.preflight.service.impl.DependencyFeedCache.Directory;
 import com.morningtider.spk.preflight.service.impl.DependencyPlan.Result;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
+import com.morningtider.spk.source.component.SynologyDownloadCenter;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -61,6 +62,9 @@ public class DependencyAvailabilityServiceImpl
 
     @Resource
     private DependencyFeedCache feeds;
+
+    @Resource
+    private SynologyDownloadCenter synology;
 
     @Override
     public DependencyAvailabilityDto inspect(String deviceId,
@@ -165,6 +169,7 @@ public class DependencyAvailabilityServiceImpl
             firmware,
             published,
             external,
+            synology.lookup(target, firmware, refresh),
             warnings);
         Result result = new DependencyPlan(item.getPackageId(),
             item.getVersion(),

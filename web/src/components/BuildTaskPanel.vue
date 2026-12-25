@@ -18,6 +18,15 @@ import StageLimitsEditor from "./StageLimitsEditor.vue";
 import { useTargetProfile } from "../utils/targetProfile";
 import { readAutomation, type Environment } from "../api/automation";
 import {
+    resolveToolchain,
+    type ToolchainPlatform,
+} from "../api/toolchainResolution";
+import { readInfoField, writeInfoField } from "../utils/packageInfo";
+import {
+    platformForArchitecture,
+    versionLockLabel,
+} from "../utils/toolVersions";
+import {
     analyzeCandidate,
     type RecipeCandidate,
 } from "../utils/recipeCandidates";
@@ -136,7 +145,10 @@ function applyEnvironment(step: StepDraft, event: Event) {
     const input = event.target as HTMLSelectElement;
     const preset = presets.value.find((item) => item.name === input.value);
     input.value = "";
-    if (!preset) return;
+    if (!preset || step.autoToolchain) return;
+    copyEnvironment(step, preset);
+}
+function copyEnvironment(step: StepDraft, preset: Environment) {
     if (step.executor !== preset.executor) {
         step.executor = preset.executor;
         changeStepExecutor(step);
@@ -145,6 +157,12 @@ function applyEnvironment(step: StepDraft, event: Event) {
     step.image = preset.image;
     step.dependencyArchiveSha256 = preset.dependency || null;
     if (preset.dependency) step.dependencyInput = null;
+}
+function fixImage(step: StepDraft) {
+    delete step.autoToolchain;
+    delete step.toolchainLock;
+    notice.value =
+        "已保留当前镜像摘要，后续提交不再自动匹配工具。请确认镜像内已包含所需工具。";
 }
 
 function runsScript(executor: StepExecutor) {
@@ -543,6 +561,7 @@ function moveHistoryPage(offset: -1 | 1) {
 }
 
 function loadCandidate() {
+    toolchainTarget.value = "linux/amd64";
     commit.value = "";
     packageVersion.value = "";
     applicationVersion.value = "";
@@ -597,6 +616,10 @@ function loadCandidate() {
 }
 
 const detected = ref<RecipeCandidate[]>([]);
+const toolchainTarget = ref<ToolchainPlatform>("linux/amd64");
+const packageArch = computed(() =>
+    buildOnly.value ? "" : readInfoField(draft.value.packageInfo, "arch"),
+);
 const insights = ref<ContainerInsight[]>([]);
 function changeCache(step: StepDraft, event: Event) {
     step.command = withCache(
@@ -717,9 +740,55 @@ function analyzeLayout(step?: StepDraft) {
         if (step && choice.item) await selectLayout(step, choice.item);
     });
 }
+function useLayout(step: StepDraft, item: RecipeCandidate) {
+    return run(() => selectLayout(step, item));
+}
+async function matchTools(step: StepDraft, item: RecipeCandidate) {
+    if (
+        !item.tools?.length ||
+        item.incomplete ||
+        step.image ||
+        step.dependencyArchiveSha256 ||
+        step.dependencyInput
+    )
+        return;
+    const platform = packageArch.value
+        ? platformForArchitecture(packageArch.value)
+        : toolchainTarget.value;
+    const match = await resolveToolchain(item.template, platform, item.tools);
+    if (
+        !detected.value.includes(item) ||
+        !draft.value.stages.includes(step) ||
+        step.executor !== item.executor ||
+        step.workDirectory !== item.workDirectory ||
+        step.image
+    )
+        return;
+    if (match.environment) {
+        if (match.environment.executor !== step.executor)
+            throw new Error("预设与当前执行器不匹配，请手动指定镜像。");
+        copyEnvironment(step, match.environment);
+        notice.value =
+            "已套用固定预设 " + match.environment.name + "，请核对后保存修订。";
+    } else {
+        step.image = match.image;
+        step.autoToolchain = item.template;
+        step.toolchainLock = match.lock;
+        notice.value = "已按当前提交锁定工具版本，请核对后保存修订。";
+    }
+}
 async function selectLayout(step: StepDraft, item: RecipeCandidate) {
     if (item.runtime && !item.launch) {
         error.value = item.hint;
+        return;
+    }
+    if (
+        step.autoToolchain &&
+        (step.autoToolchain !== item.template ||
+            step.workDirectory !== item.workDirectory)
+    ) {
+        error.value =
+            "当前工具版本锁绑定了其他模板或目录。请先改用固定镜像，再调整构建入口。";
         return;
     }
     const existing = draft.value.stages.find(
@@ -768,7 +837,7 @@ async function selectLayout(step: StepDraft, item: RecipeCandidate) {
         step.name = item.compose
             ? "准备 Compose 服务"
             : "构建 " + item.template.replace(" · ", " ");
-    selectPreset(step);
+    if (!item.tools?.length) selectPreset(step);
     if (item.compose) linkCompose(step, item, existing);
     else if (item.launch && step.stepKey === draft.value.packageStep) {
         nativeStartCommand.value = item.launch;
@@ -790,6 +859,9 @@ async function selectLayout(step: StepDraft, item: RecipeCandidate) {
         !buildOnly.value &&
         (item.compose || step.stepKey === draft.value.packageStep)
     ) {
+        const useArm =
+            !draft.value.packageInfo.trim() &&
+            toolchainTarget.value === "linux/arm64";
         draft.value.packageInfo = withRuntimeDependency(
             suggestInfo(
                 draft.value.packageInfo,
@@ -801,7 +873,14 @@ async function selectLayout(step: StepDraft, item: RecipeCandidate) {
             ),
             item.dependency,
         );
+        if (useArm)
+            draft.value.packageInfo = writeInfoField(
+                draft.value.packageInfo,
+                "arch",
+                "armv8",
+            );
     }
+    await matchTools(step, item);
 }
 
 function applyCandidate(
@@ -975,6 +1054,16 @@ function applySuggestion() {
         return;
     const step = packageSource.value;
     if (step) {
+        if (
+            step.autoToolchain &&
+            (step.executor !== result.template ||
+                (result.workDirectory &&
+                    result.workDirectory !== step.workDirectory))
+        ) {
+            error.value =
+                "应用建议将改变工具版本锁绑定的步骤，请先改用固定镜像。";
+            return;
+        }
         if (result.template) {
             step.executor = result.template;
             step.command = "";
@@ -1782,6 +1871,10 @@ watch(
                         <p>
                             <code>{{ step.image }}</code>
                         </p>
+                        <p v-if="step.autoToolchain">
+                            自动工具链 · {{ step.autoToolchain }} ·
+                            {{ versionLockLabel(step.toolchainLock) }}
+                        </p>
                         <p v-if="step.dependencyInput">
                             工作流归档输入 {{ step.dependencyInput }}
                         </p>
@@ -2082,6 +2175,20 @@ watch(
                                 <p>
                                     只读分析固定提交。自动生成只更新当前草稿，不会直接执行或发布。
                                 </p>
+                                <label v-if="!packageArch"
+                                    >匹配工具的目标架构
+                                    <select v-model="toolchainTarget">
+                                        <option value="linux/amd64">
+                                            x86_64 · linux/amd64
+                                        </option>
+                                        <option value="linux/arm64">
+                                            ARM64 · linux/arm64
+                                        </option>
+                                    </select>
+                                </label>
+                                <small
+                                    >已有固定镜像会保留。清空镜像和依赖绑定后套用完整候选，按声明匹配工具。</small
+                                >
                                 <button
                                     type="button"
                                     class="secondary"
@@ -2119,7 +2226,7 @@ watch(
                                     <button
                                         type="button"
                                         class="secondary"
-                                        @click="selectLayout(step, item)"
+                                        @click="useLayout(step, item)"
                                     >
                                         {{
                                             item === recommended
@@ -2129,6 +2236,18 @@ watch(
                                         {{ item.template }}
                                     </button>
                                     <small>{{ item.hint }}</small>
+                                    <small v-if="item.tools?.length">
+                                        {{
+                                            item.tools
+                                                .map(
+                                                    (tool) =>
+                                                        tool.tool +
+                                                        " " +
+                                                        tool.constraint,
+                                                )
+                                                .join("、")
+                                        }}
+                                    </small>
                                     <small v-if="item.convert"
                                         >需要确认将空相对目录转换成命名卷。</small
                                     >
@@ -2143,7 +2262,26 @@ watch(
                             </details>
                             <p v-if="presetError">{{ presetError }}</p>
                             <StageLimitsEditor :value="step" />
-                            <label v-if="presets.length"
+                            <div v-if="step.autoToolchain" class="locked-tools">
+                                <strong
+                                    >自动工具链 ·
+                                    {{ step.autoToolchain }}</strong
+                                >
+                                <code>{{
+                                    versionLockLabel(step.toolchainLock)
+                                }}</code>
+                                <small
+                                    >新提交会复核版本。改用固定镜像将停止自动准备工具，请确认镜像内的工具齐全。</small
+                                >
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    @click="fixImage(step)"
+                                >
+                                    改用固定镜像
+                                </button>
+                            </div>
+                            <label v-else-if="presets.length"
                                 >套用构建环境
                                 <select
                                     @change="applyEnvironment(step, $event)"
@@ -2157,6 +2295,7 @@ watch(
                                         :value="item.name"
                                     >
                                         {{ item.name }} · {{ item.executor }}
+                                        {{ item.platform }}
                                     </option>
                                 </select>
                             </label>
@@ -2164,6 +2303,7 @@ watch(
                                 >执行器
                                 <select
                                     v-model="step.executor"
+                                    :disabled="!!step.autoToolchain"
                                     @change="changeStepExecutor(step)"
                                 >
                                     <option
@@ -2235,6 +2375,7 @@ watch(
                                         >固定构建镜像
                                         <input
                                             v-model.trim="step.image"
+                                            :readonly="!!step.autoToolchain"
                                             maxlength="512"
                                             required
                                         />
@@ -2243,6 +2384,7 @@ watch(
                                         >工作目录
                                         <input
                                             v-model.trim="step.workDirectory"
+                                            :readonly="!!step.autoToolchain"
                                             maxlength="512"
                                             required
                                         />
@@ -2253,7 +2395,10 @@ watch(
                                             v-model.trim="
                                                 step.dependencyArchiveSha256
                                             "
-                                            :disabled="!!step.dependencyInput"
+                                            :disabled="
+                                                !!step.autoToolchain ||
+                                                !!step.dependencyInput
+                                            "
                                             maxlength="64"
                                             pattern="[0-9a-f]{64}"
                                         />
@@ -2263,6 +2408,7 @@ watch(
                                         <input
                                             v-model.trim="step.dependencyInput"
                                             :disabled="
+                                                !!step.autoToolchain ||
                                                 !!step.dependencyArchiveSha256
                                             "
                                             maxlength="32"
@@ -2862,6 +3008,18 @@ watch(
 </template>
 
 <style scoped>
+.locked-tools {
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    border: 1px solid #c9e3e0;
+    border-radius: 8px;
+    background: #f3faf9;
+    overflow-wrap: anywhere;
+}
+.locked-tools button {
+    justify-self: start;
+}
 .build-output {
     max-height: 24rem;
     overflow: auto;

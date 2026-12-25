@@ -41,17 +41,10 @@ public class TerminalController {
         @RequestBody TerminalVo.Open request,
         HttpSession session,
         Principal actor) {
-        TerminalDto.Authorization authorization = new TerminalDto.Authorization(request.password(),
-            request.host(),
-            request.username(),
-            request.port(),
-            request.environment(),
-            request.fingerprint(),
-            request.productionConfirmed());
         return ResultUtils.success(view(terminals.open(session,
                     actor.getName(),
                     deviceId,
-                    authorization)));
+                    request.authorization())));
     }
 
     /**

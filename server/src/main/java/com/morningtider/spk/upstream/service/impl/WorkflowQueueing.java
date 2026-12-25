@@ -110,12 +110,17 @@ class WorkflowQueueing {
         run.setProjectId(workflow.getProjectId());
         run.setRevision(workflow.getRevision());
         String steps = workflow.getStepsJson();
-        if (entry == null &&
-            steps.contains("BUILD_APPLICATION") &&
+        if ((steps.contains("BUILD_APPLICATION") ||
+                steps.contains("BUILD_SPK")) &&
             runs.selectById(id) == null) {
-            steps = adaptation.adapt(workflow.getProjectId(),
+            steps = adaptation.adaptTools(workflow.getProjectId(),
                 pinned.commitSha(),
                 steps);
+            if (entry == null && steps.contains("BUILD_APPLICATION")) {
+                steps = adaptation.adapt(workflow.getProjectId(),
+                    pinned.commitSha(),
+                    steps);
+            }
         }
         run.setStepsJson(steps);
         run.setCandidateJson(flowSnapshots.write(new SourceSnapshot(pinned,

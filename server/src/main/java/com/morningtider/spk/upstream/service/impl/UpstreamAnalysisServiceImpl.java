@@ -3,6 +3,7 @@ package com.morningtider.spk.upstream.service.impl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.toolchain.ToolVersions;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisReportDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
@@ -185,8 +186,13 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
         }
         List<String> evidence = files.names();
-        List<String> templates = templates(evidence);
         List<UpstreamAnalysisDto.BuildLocation> buildLocations = buildLocations(files);
+        List<String> templates = buildLocations
+            .stream()
+            .filter(location -> ".".equals(location.workDirectory()))
+            .findFirst()
+            .map(UpstreamAnalysisDto.BuildLocation::templates)
+            .orElse(List.of());
         List<String> containerBuildFiles = Stream.concat(evidence.stream(),
             files.nestedNames().stream())
             .filter(name ->
@@ -214,6 +220,23 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             !unknowns.isEmpty() ||
             files.nestedScanTruncated() ||
             buildLocations.size() > MAX_BUILD_LOCATIONS;
+        for (UpstreamAnalysisDto.BuildLocation location : buildLocations) {
+            for (String tool : ToolVersions.conflicts(location.tools())) {
+                String declarations = String.join("、",
+                    location
+                        .tools()
+                        .stream()
+                        .filter(item -> item.tool().equals(tool))
+                        .map(item -> item.evidence() + " " + item.constraint())
+                        .toList());
+                unknowns.add(location.workDirectory() +
+                        " · " +
+                        tool +
+                        " 版本要求冲突（" +
+                        declarations +
+                        "）");
+            }
+        }
         if (!composeFiles.isEmpty() && !containersAllowed) unknowns.add("当前项目要求原生运行，Compose 只提供分析线索。");
         if (composeFiles.isEmpty() &&
             buildLocations.stream().noneMatch(l -> !l.templates().isEmpty())) {
@@ -225,8 +248,9 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         }
         if (evidence.contains("package.json") &&
             !templates.contains("npm") &&
-            !templates.contains("pnpm")) {
-            unknowns.add("未找到 npm 或 pnpm 锁文件，请确认包管理器和离线依赖。");
+            !templates.contains("pnpm") &&
+            !templates.contains("yarn")) {
+            unknowns.add("未找到 npm、pnpm 或 Yarn 锁文件，请确认包管理器和离线依赖。");
         }
         if (buildLocations.size() > 1 ||
             buildLocations
@@ -237,7 +261,9 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         if (templates.contains("pip")) unknowns.add("仅有依赖清单，需要配置应用入口和产物路径，并提供离线依赖。");
         if (templates.contains("buildkit")) unknowns.add("请确认 Dockerfile 的导出阶段和输出目录，并选择已授权的隔离 BuildKit 环境。");
         if (templates.contains("cargo") && !evidence.contains("Cargo.lock")) unknowns.add("缺少 Cargo.lock，无法按固定依赖离线构建。");
-        if (templates.contains("go") && !evidence.contains("go.sum")) unknowns.add("未发现 go.sum，请确认是否需要第三方依赖。");
+        if (templates.contains("go") &&
+            !evidence.contains("go.sum") &&
+            needsGoChecksum(files.manifests().get("go.mod"))) unknowns.add("未发现 go.sum，请确认是否需要第三方依赖。");
         if (!composeFiles.isEmpty()) {
             unknowns.add("若选择容器部署，请核对 Container Manager 依赖、固定镜像及持久卷。");
         }
@@ -302,11 +328,19 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         List<String> checks = new ArrayList<>();
         if (files.contains("package.json")) {
             if (!files.contains("pnpm-lock.yaml") &&
-                !files.contains("package-lock.json")) checks.add("缺少当前目录的锁文件，请检查工作区根目录");
+                !files.contains("package-lock.json") &&
+                !files.contains("npm-shrinkwrap.json") &&
+                !files.contains("yarn.lock")) checks.add("缺少当前目录的锁文件，请检查工作区根目录");
             try {
                 JsonNode node = objectMapper.readTree(manifests.getOrDefault(prefix + "package.json", ""));
                 if (node == null || !node.isObject()) checks.add("无法读取 package.json");
                 else {
+                    String manager = ToolDeclarations.packageManager(node);
+                    if (!manager.isEmpty()) {
+                        templates.removeIf(template ->
+                                List.of("npm", "pnpm", "yarn").contains(template) && !template.equals(manager));
+                        if (!templates.contains(manager)) checks.add("packageManager 与当前目录锁文件不匹配");
+                    }
                     if (!node.path("scripts").path("build").isTextual()) checks.add("缺少 build 脚本");
                     if (node.path("scripts").path("start").isTextual()) entries.add("scripts.start");
                     addPath(entries, node.path("main").asText(""));
@@ -345,7 +379,8 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
                 .filter(line -> line.matches("[A-Za-z0-9._/-]+\\s+v[0-9].*"))
                 .map(line -> line.split("\\s+")[0])
                 .forEach(name -> addPath(dependencies, name));
-            if (!files.contains("go.sum")) checks.add("缺少 go.sum，请核对外部依赖");
+            if (!files.contains("go.sum") &&
+                needsGoChecksum(manifests.get(prefix + "go.mod"))) checks.add("缺少 go.sum，请核对外部依赖");
         }
         for (String name : List.of("Dockerfile", "Containerfile")) {
             if (!files.contains(name)) continue;
@@ -365,7 +400,21 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             dependencies.stream().limit(64).toList(),
             entries.stream().limit(12).toList(),
             outputs.stream().limit(12).toList(),
-            checks);
+            checks,
+            ToolDeclarations.inspect(objectMapper,
+                folder,
+                templates,
+                files,
+                manifests));
+    }
+
+    private static boolean needsGoChecksum(String module) {
+        return (module == null ||
+            module.isBlank() ||
+            module
+                .lines()
+                .map(String::stripLeading)
+                .anyMatch(line -> line.matches("(?:require|replace)\\s.*")));
     }
 
     private static void addPath(TreeSet<String> values, String path) {
@@ -380,15 +429,21 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             templates.add("maven");
         }
         if (files.contains("package.json") &&
-            files.contains("package-lock.json")) {
+            (files.contains("package-lock.json") ||
+                files.contains("npm-shrinkwrap.json"))) {
             templates.add("npm");
         }
         if (files.contains("package.json") && files.contains("pnpm-lock.yaml")) {
             templates.add("pnpm");
         }
+        if (files.contains("package.json") && files.contains("yarn.lock")) templates.add("yarn");
+        if (files.contains("composer.json")) templates.add("composer");
+        if (files.contains("global.json") ||
+            files.stream().anyMatch(name -> name.endsWith(".csproj"))) templates.add("dotnet");
         if (files.contains("pyproject.toml") || files.contains("setup.py")) {
             templates.add("python");
-        } else if (files.contains("requirements.txt")) {
+        } else if (files.contains("requirements.txt") ||
+            files.contains("requirements.lock")) {
             templates.add("pip");
         }
         if (files.contains("Dockerfile") || files.contains("Containerfile")) templates.add("buildkit");
@@ -433,18 +488,7 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         }
         TreeSet<String> dependencies = new TreeSet<>();
         try {
-            DocumentBuilderFactory factory =
-                DocumentBuilderFactory.newInstance();
-            factory.setNamespaceAware(true);
-            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl",
-                true);
-            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
-            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
-            DocumentBuilder parser = factory.newDocumentBuilder();
-            parser.setErrorHandler(new DefaultHandler());
-            Element project = parser
-                .parse(new InputSource(new StringReader(manifest)))
-                .getDocumentElement();
+            Element project = parsePom(manifest);
             if (!"project".equals(project.getLocalName())) {
                 return List.of();
             }
@@ -470,7 +514,23 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         return dependencies.stream().limit(64).toList();
     }
 
-    private String directText(Element element, String name) {
+    static Element parsePom(String manifest)
+        throws IOException, SAXException, ParserConfigurationException
+    {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl",
+            true);
+        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        DocumentBuilder parser = factory.newDocumentBuilder();
+        parser.setErrorHandler(new DefaultHandler());
+        return parser
+            .parse(new InputSource(new StringReader(manifest)))
+            .getDocumentElement();
+    }
+
+    static String directText(Element element, String name) {
         for (Node child = element.getFirstChild();
             child != null;
             child = child.getNextSibling()) {

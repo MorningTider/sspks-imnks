@@ -31,7 +31,7 @@ def check_build_environment():
     if os.geteuid() == 0:
         raise PreflightFailure("ROOT_ACCOUNT", "Run the build worker under its dedicated non-root account")
     if not os.access(INSTALL_DIR / "build-spk.sh", os.X_OK) or not all(
-        (INSTALL_DIR / name).is_file() for name in ("sspks_inputs.sh", "sspks_containers.sh", "sspks_outputs.sh")
+        (INSTALL_DIR / name).is_file() for name in ("sspks_inputs.sh", "sspks_containers.sh", "sspks_outputs.sh", "sspks_tools.sh")
     ):
         raise PreflightFailure("BUILD_TOOLS_UNAVAILABLE", "The build script is missing or not executable")
     cache_root = os.environ.get("SPK_WORKER_DEPENDENCY_ROOT")

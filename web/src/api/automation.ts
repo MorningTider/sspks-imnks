@@ -6,6 +6,8 @@ export interface Environment extends StageLimits {
     executor: StepExecutor;
     image: string;
     dependency: string | null;
+    tools?: Record<string, string> | null;
+    platform?: string | null;
 }
 
 export interface MirrorRegistration {

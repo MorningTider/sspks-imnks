@@ -39,7 +39,6 @@ function openTerminal(deviceId) {
         scroll: window.scrollY,
         source: document.activeElement,
     };
-    window.scrollTo(0, 0);
 }
 async function returnToDevices() {
     const origin = terminalDevice.value;
@@ -54,6 +53,9 @@ const AdminReleasesPage = defineAsyncComponent(
 );
 const AdminStoragePage = defineAsyncComponent(
     () => import("./AdminStoragePage.vue"),
+);
+const AdminBuildEnvironmentsPage = defineAsyncComponent(
+    () => import("./AdminBuildEnvironmentsPage.vue"),
 );
 const AdminSigningPage = defineAsyncComponent(
     () => import("./AdminSigningPage.vue"),
@@ -127,6 +129,7 @@ const showRegistration = ref(false);
 const section = ref(
     approvalLink ? "assigned-approval" : workflowLink ? "workflow" : "packages",
 );
+const settingsFocus = ref("");
 const workflowEditor = ref(false);
 const workflowWorkspace = computed(
     () =>
@@ -148,6 +151,7 @@ const menuGroups = [
         title: "构建与上游",
         items: [
             { id: "upstream", label: "上游资源" },
+            { id: "build-environments", label: "构建环境" },
             { id: "workflow", label: "流水线编排" },
             { id: "workflow-library", label: "模板市场与迁移" },
             { id: "project-space", label: "项目空间" },
@@ -210,6 +214,7 @@ const activeTitle = computed(
 );
 
 function showSection(id) {
+    settingsFocus.value = "";
     initialDraftId.value = "";
     terminalDevice.value = null;
     menuVisible.value = false;
@@ -226,6 +231,11 @@ function showSection(id) {
     workflowEditor.value = false;
     section.value = id;
     error.value = "";
+}
+
+function openEnvironmentSettings(panel) {
+    showSection("settings");
+    settingsFocus.value = panel;
 }
 
 function openRegistration() {
@@ -397,6 +407,8 @@ onMounted(() =>
                 compact:
                     user &&
                     (workflowWorkspace ||
+                        section === 'devices' ||
+                        section === 'device-space' ||
                         section === 'schedules' ||
                         section === 'workflow-logs' ||
                         section === 'build-history'),
@@ -562,13 +574,11 @@ onMounted(() =>
                     (user.administrator ? 'devices' : 'device-space')
                 "
             >
-                <div v-if="user.administrator" v-show="!terminalDevice">
-                    <AdminDevicesPage @open-terminal="openTerminal" />
-                </div>
-                <DeviceSpacePage
-                    v-else-if="!terminalDevice"
+                <AdminDevicesPage
+                    v-if="user.administrator"
                     @open-terminal="openTerminal"
                 />
+                <DeviceSpacePage v-else @open-terminal="openTerminal" />
                 <AdminTerminalPage
                     v-if="terminalDevice"
                     :key="terminalDevice.id"
@@ -591,7 +601,13 @@ onMounted(() =>
             <PlatformEventsPanel v-else-if="section === 'events'" />
             <PlatformSettingsPanel
                 v-else-if="section === 'settings'"
+                :focus="settingsFocus"
                 @open-build-history="showSection('build-history')"
+            />
+            <AdminBuildEnvironmentsPage
+                v-else-if="section === 'build-environments'"
+                @open-settings="openEnvironmentSettings"
+                @open-storage="showSection('storage')"
             />
             <WorkflowNotificationSettings
                 v-else-if="section === 'notifications'"

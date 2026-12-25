@@ -2,15 +2,21 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.artifact.mapper.SpkArtifactMapper">
-    <sql id="sourceIds">
+    <select id="sources" resultType="com.morningtider.spk.artifact.mapper.SpkArtifactMapper$Source">
+        SELECT a.id AS artifactId, o.kind, a.manual_upload AS manualUpload,
+               b.id AS taskId, b.commit_sha AS commitSha
+        FROM spk_artifacts a
+        LEFT JOIN spk_artifact_origins o ON o.artifact_id = a.id AND o.initial = 1
+        <!-- 缺少首次记录时，按制品索引取最近入队的成功任务，仅供追溯。 -->
+        LEFT JOIN spk_build_tasks b ON b.id = CASE WHEN o.id IS NULL THEN (
+            SELECT t.id FROM spk_build_tasks t
+            WHERE t.artifact_id = a.id AND t.state = 'SUCCEEDED'
+            ORDER BY t.queued_at DESC, t.id DESC LIMIT 1
+        ) END
         <if test="ids != null">
-            AND artifact_id IN
+            WHERE a.id IN
             <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
         </if>
-    </sql>
-    <select id="sources" resultType="com.morningtider.spk.artifact.mapper.SpkArtifactMapper$Source">
-        SELECT artifact_id AS artifactId, kind
-        FROM spk_artifact_origins WHERE initial=1 <include refid="sourceIds"/>
     </select>
     <sql id="pendingPublication">
         state = 'APPROVED'

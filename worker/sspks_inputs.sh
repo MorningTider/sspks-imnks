@@ -130,6 +130,16 @@ prepare_step_inputs() {
         container_directory="/source${working_directory#"$job/source"}"
         entrypoint=/bin/bash
         build_command=(/build-application.sh "$6" "$8" /output/payload)
+        if [[ -n ${SPK_WORKER_TOOLCHAIN:-} ]]; then
+            template_options+=(--env "SPK_TOOLCHAIN_LOCK=$SPK_WORKER_TOOLCHAIN"
+                              --mount "type=bind,src=$script_dir/sspks_tools.sh,dst=/sspks-tools.sh,readonly")
+            if [[ -n ${SPK_WORKER_MANAGER:-} ]]; then
+                manager=$(resolve_worker_path "$SPK_WORKER_MANAGER")
+                [[ -f "$manager" && "$manager" == "$(resolve_worker_path "$checkout")/"* ]] || exit 2
+                template_options+=(--env "SPK_MANAGER_NATIVE=${SPK_WORKER_MANAGER_NATIVE:-0}" --mount "type=bind,src=$manager,dst=/sspks-manager.tgz,readonly")
+            fi
+            build_command=(/sspks-tools.sh "$6" "$8" /output/payload)
+        fi
     else
         if [[ ! -f "$job/source/.spk/build.sh" || -L "$job/source/.spk" || -L "$job/source/.spk/build.sh" ]]; then
             echo "The selected commit must provide .spk/build.sh." >&2

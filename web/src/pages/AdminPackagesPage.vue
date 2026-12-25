@@ -17,7 +17,7 @@ import {
     packageArchitectures,
 } from "../utils/packageArchitecture";
 import SpkSourcePolicyPanel from "../components/SpkSourcePolicyPanel.vue";
-import { sourceLabels } from "../api/spkSources";
+import { sourceLabel } from "../api/spkSources";
 import PackageVersionDialog from "../components/PackageVersionDialog.vue";
 import RepositoryRetentionPanel from "../components/RepositoryRetentionPanel.vue";
 import AdminPagination from "../components/AdminPagination.vue";
@@ -82,11 +82,6 @@ async function refresh(requestedPage = page.value) {
 function runtimeResult(id: string) {
     const result = data.value?.runtimeResults[id];
     return result ? runtimeResultLabels[result] : "待验证";
-}
-
-function artifactSource(item: AdminArtifact) {
-    const kind = item.sources?.[0] as keyof typeof sourceLabels | undefined;
-    return (kind && sourceLabels[kind]) || sourceLabels.UNKNOWN;
 }
 
 function openVersions(item: AdminArtifact, event: MouseEvent) {
@@ -443,7 +438,12 @@ function unlist(item: AdminArtifact) {
                                     : undefined
                             "
                         >
-                            {{ artifactSource(item) }}
+                            {{
+                                sourceLabel(
+                                    item.sources?.[0],
+                                    item.legacy_evidence,
+                                )
+                            }}
                         </td>
                         <td v-else-if="!manual" data-label="版本数">
                             {{ data?.versionCounts[item.package_id] }}

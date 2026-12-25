@@ -1,0 +1,175 @@
+package com.morningtider.spk.device.component;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.device.entity.DeviceDo;
+import com.morningtider.spk.device.exception.DeviceErrorCode;
+import com.morningtider.spk.device.exception.DeviceException;
+import jakarta.annotation.Resource;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
+import java.security.cert.CertificateFactory;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.stereotype.Component;
+
+/**
+ * 只向受信任的设备发送随平台分发的 Agent、公开证书和服务端设定的回连地址。
+ */
+@Component
+public class DeviceAgentInstaller {
+
+    private static final int MAX_CA_BYTES = 1024 * 1024;
+    private static final Pattern PEM = Pattern.compile("\\s*-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\\s]++)-----END CERTIFICATE-----\\s*");
+
+    @Value("${SPK_AGENT_PUBLIC_URL:${platform.repository-base-url:}}")
+    private String endpoint;
+
+    @Value("${SPK_AGENT_CA_FILE:}")
+    private String caFile;
+
+    @Resource
+    private DeviceSshClient ssh;
+
+    @Resource
+    private ObjectMapper json;
+
+    /**
+     * 签发配对码之前，检查服务端配置及内置文件。
+     *
+     * @return 可发送给设备的公开配置和脚本
+     */
+    public Source prepare() {
+        try {
+            return new Source(root(endpoint),
+                certificates(caFile),
+                script("setup_agent.py"),
+                script("sspks_agent.py"),
+                script("inventory.sh"));
+        } catch (IOException failure) {
+            throw new DeviceException(DeviceErrorCode.SETUP_FAILED, failure);
+        }
+    }
+
+    /**
+     * 一次性配对码只通过 SSH 标准输入传递，不经命令行或环境变量。
+     *
+     * @param target 已授权的设备
+     * @param source 服务端验证的配置和脚本
+     * @param code 本次配对码，已绑定时为空
+     */
+    public void install(DeviceDo target, Source source, String code) {
+        Map<String, String> config = Map.of("device",
+            target.getId(),
+            "url",
+            source.url(),
+            "ca",
+            source.ca(),
+            "code",
+            code,
+            "agent",
+            source.agent(),
+            "inventory",
+            source.inventory());
+        try {
+            String encoded = Base64.getEncoder().encodeToString(json.writeValueAsBytes(config));
+            byte[] input = (source.installer() +
+                "\ninstall('" +
+                encoded +
+                "')\n").getBytes(StandardCharsets.UTF_8);
+            int status = ssh.installAgent(target, input);
+            if (status != 0) throw new DeviceException(error(status));
+        } catch (JsonProcessingException failure) {
+            throw new DeviceException(DeviceErrorCode.SETUP_FAILED, failure);
+        }
+    }
+
+    private static String script(String name) throws IOException {
+        return new ClassPathResource("device/" + name).getContentAsString(StandardCharsets.UTF_8);
+    }
+
+    static String root(String value) {
+        try {
+            URI uri = new URI(value.trim());
+            if (!"https".equals(uri.getScheme()) ||
+                uri.getHost() == null ||
+                uri.getRawUserInfo() != null ||
+                uri.getRawQuery() != null ||
+                uri.getRawFragment() != null ||
+                uri.getPort() == 0 ||
+                uri.getPort() > 65535 ||
+                uri.getRawAuthority().endsWith(":") ||
+                uri.getRawAuthority().contains("%") ||
+                (!uri.getRawPath().isEmpty() && !"/".equals(uri.getRawPath()))) throw new DeviceException(DeviceErrorCode.SETUP_URL);
+            return "https://" + uri.getRawAuthority();
+        } catch (URISyntaxException failure) {
+            throw new DeviceException(DeviceErrorCode.SETUP_URL, failure);
+        }
+    }
+
+    static String certificates(String file) {
+        if (file.isBlank()) return "";
+        try {
+            Path path = Path.of(file);
+            if (!Files.isRegularFile(path)) throw new DeviceException(DeviceErrorCode.SETUP_CA);
+            byte[] bytes;
+            try (InputStream input = Files.newInputStream(path)) {
+                bytes = input.readNBytes(MAX_CA_BYTES + 1);
+            }
+            if (bytes.length == 0 || bytes.length > MAX_CA_BYTES) throw new DeviceException(DeviceErrorCode.SETUP_CA);
+            String text = new String(bytes, StandardCharsets.US_ASCII);
+            CertificateFactory factory = CertificateFactory.getInstance("X.509");
+            Matcher matcher = PEM.matcher(text);
+            int offset = 0;
+            while (offset < text.length()) {
+                if (!matcher.region(offset, text.length()).lookingAt()) throw new DeviceException(DeviceErrorCode.SETUP_CA);
+                byte[] der = Base64.getMimeDecoder().decode(matcher.group(1));
+                Certificate certificate = factory.generateCertificate(new ByteArrayInputStream(der));
+                if (!Arrays.equals(der, certificate.getEncoded())) throw new DeviceException(DeviceErrorCode.SETUP_CA);
+                offset = matcher.end();
+            }
+            return text;
+        } catch (IOException
+            | IllegalArgumentException
+            | CertificateException failure) {
+            throw new DeviceException(DeviceErrorCode.SETUP_CA, failure);
+        }
+    }
+
+    private static DeviceErrorCode error(int status) {
+        return switch (status) {
+            case 10, 127 -> DeviceErrorCode.SETUP_PYTHON;
+            case 11 -> DeviceErrorCode.SETUP_DIRECTORY;
+            case 12 -> DeviceErrorCode.SETUP_IDENTITY;
+            case 13 -> DeviceErrorCode.SETUP_TLS;
+            case 14 -> DeviceErrorCode.SETUP_NETWORK;
+            case 15 -> DeviceErrorCode.SETUP_PAIR;
+            case 16 -> DeviceErrorCode.SETUP_REPORT;
+            case 17 -> DeviceErrorCode.SETUP_START;
+            case 18 -> DeviceErrorCode.SETUP_RUNNING;
+            default -> DeviceErrorCode.SETUP_FAILED;
+        };
+    }
+
+    /**
+     * 已验证的公开配置及内置源文件，不含配对码。
+     */
+    public record Source(String url,
+        String ca,
+        String installer,
+        String agent,
+        String inventory) {}
+}

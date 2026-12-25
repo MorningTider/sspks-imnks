@@ -1,8 +1,10 @@
 package com.morningtider.spk.artifact.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkLegacyEvidence;
 import com.morningtider.spk.artifact.support.SpkVersion;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -75,6 +77,10 @@ public class SpkArtifactVo {
     private String distributorUrl;
     private String description;
     private List<String> sources;
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private SpkLegacyEvidence legacyEvidence;
+
     private boolean publicReleaseBlocked;
 
     /**

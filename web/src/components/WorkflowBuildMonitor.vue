@@ -655,6 +655,7 @@ onUnmounted(() => {
                 >
                     <button
                         type="button"
+                        class="secondary"
                         :aria-pressed="!phase"
                         @click="phase = ''"
                     >
@@ -664,6 +665,7 @@ onUnmounted(() => {
                         v-for="(item, i) in attemptPhases"
                         :key="item.position"
                         type="button"
+                        class="secondary"
                         :data-state="item.state"
                         :aria-pressed="phase === item.stage"
                         :title="item.stage"
@@ -1194,7 +1196,8 @@ onUnmounted(() => {
     gap: 6px;
     flex-wrap: wrap;
 }
-.stage-list button {
+.stage-list button.secondary,
+.stage-list button.secondary:hover {
     white-space: normal;
     display: grid;
     gap: 3px;
@@ -1210,16 +1213,16 @@ onUnmounted(() => {
 .stage-list button[data-state="SUCCEEDED"] span {
     color: #086242;
 }
-.stage-list button[data-state="FAILED"] {
+.stage-list button.secondary[data-state="FAILED"] {
     background: #fff0f0;
     color: #ac2536;
     border-color: #eda3a8;
 }
-.stage-list button[aria-pressed="true"] {
+.stage-list button.secondary[aria-pressed="true"] {
     box-shadow: inset 0 0 0 1px #0b756e;
     border-color: #0b756e;
 }
-.stage-list button:hover {
+.stage-list button.secondary:is(:hover, :focus-visible) {
     border-color: #12867b;
 }
 .markers {
