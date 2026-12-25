@@ -13,6 +13,32 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface BuildPipelineMapper {
     /**
+     * 识别无发布权限的试构建。
+     *
+     * @param taskId 任务标识
+     * @return 是否为试构建
+     */
+    boolean isReplay(@Param("taskId") String taskId);
+
+    /**
+     * 记录通过服务端校验的试构建输出摘要。
+     *
+     * @param taskId 试构建标识
+     * @param digest 输出摘要
+     * @return 变更行数
+     */
+    int attestReplay(@Param("taskId") String taskId,
+        @Param("digest") String digest);
+
+    /**
+     * 查找尚未验证成功的修复修订。
+     *
+     * @param revision 修订标识
+     * @return 是否应当阻止审批
+     */
+    boolean pendingReplay(@Param("revision") String revision);
+
+    /**
      * 保存新的流水线草稿。
      *
      * @param revision 新修订

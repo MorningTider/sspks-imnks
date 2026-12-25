@@ -9,4 +9,11 @@ public record AiRecipeRepairRecordDto(String id,
     String originalRevisionId,
     long startedAt,
     String status,
-    @JsonRawValue String changes) {}
+    @JsonRawValue String changes,
+    String replayId,
+    String revisionId,
+    String replayState,
+    String failureStage,
+    String digest,
+    String requestedBy,
+    String approvedBy) {}

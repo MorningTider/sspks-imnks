@@ -134,6 +134,7 @@ export interface RecipeSuggestion {
 }
 
 export interface RecipeRepair {
+    repairId: string;
     suggestion: RecipeSuggestion;
     originalRevisionId: string;
     changedFields: string[];
@@ -325,8 +326,33 @@ export interface RecipeRepairRecord {
     id: string;
     originalRevisionId: string;
     startedAt: number;
-    status: "RUNNING" | "FAILED" | "NO_CHANGES" | "SUGGESTED";
+    status: "RUNNING" | "FAILED" | "NO_CHANGES" | "SUGGESTED" | "REDACTED";
+    replayId: string | null;
+    revisionId: string | null;
+    replayState: BuildState | "DELETED" | null;
+    failureStage: string | null;
+    digest: string | null;
+    requestedBy: string | null;
+    approvedBy: string | null;
     changes: Record<string, { before: string | null; after: string }>;
+}
+
+export function replayRecipe(
+    project: string,
+    taskId: string,
+    repairId: string,
+) {
+    return request<RecipeRepairRecord[]>(
+        projectsPath +
+            "/" +
+            encodeURIComponent(project) +
+            "/recipe-repairs/" +
+            encodeURIComponent(taskId) +
+            "/" +
+            encodeURIComponent(repairId) +
+            "/replay",
+        { method: "POST" },
+    );
 }
 
 export function listRecipeRepairs(project: string, taskId: string) {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
+import RecipeReplay from "./RecipeReplay.vue";
 import TraceCode from "./TraceCode.vue";
 import { buildStates, phaseLabel } from "../utils/buildDisplay";
 import { formatElapsedTime } from "../utils/dateTime";
@@ -39,12 +40,6 @@ function staticCheckResult(attempt: BuildAttemptPhase[]) {
     return check.state ? buildStates[check.state] : "结果未记录";
 }
 
-const repairStatuses = {
-    RUNNING: "生成中",
-    FAILED: "生成失败",
-    NO_CHANGES: "无改动",
-    SUGGESTED: "已生成建议",
-};
 const attempts = computed(() => {
     const grouped = new Map<string, BuildAttemptPhase[]>();
     for (const phase of props.phases) {
@@ -287,30 +282,13 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
                 <TraceCode :text="attempt.log.output" label="构建输出预览" />
             </details>
         </details>
-        <section v-if="repairHistory.length" aria-label="AI 修复历史">
-            <h4>AI 修复历史</h4>
-            <details v-for="record in repairHistory" :key="record.id">
-                <summary>
-                    <PlatformDateTime :value="record.startedAt" /> ·
-                    {{ repairStatuses[record.status] }}
-                </summary>
-                <p>
-                    原流水线修订
-                    <code>{{ record.originalRevisionId }}</code>
-                </p>
-                <div v-for="(change, field) in record.changes" :key="field">
-                    <h5>{{ field }}</h5>
-                    <p>原值</p>
-                    <TraceCode
-                        :text="change.before ?? '未设置'"
-                        label="原值"
-                        wrap
-                    />
-                    <p>建议值</p>
-                    <TraceCode :text="change.after" label="建议值" wrap />
-                </div>
-            </details>
-        </section>
+        <RecipeReplay
+            v-if="repairHistory.length"
+            :key="task.id"
+            :project="task.projectId"
+            :task-id="task.id"
+            :history="repairHistory"
+        />
     </section>
 </template>
 

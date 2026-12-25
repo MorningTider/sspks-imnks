@@ -247,11 +247,11 @@ public class BuildWorkerController {
         @RequestParam(required = false) String phase,
         @RequestParam(required = false) String logTail,
         Principal principal) {
-        buildTaskService.heartbeat(id,
+        String visible = buildTaskService.heartbeat(id,
             WorkerLease.scope(principal.getName(), leaseId),
             phase,
             logTail);
-        if (phase != null) logStream.publish(id, phase, logTail, false);
+        if (phase != null) logStream.publish(id, phase, visible, false);
         environmentMonitor.active(principal.getName(), id);
         return ResultUtils.success();
     }

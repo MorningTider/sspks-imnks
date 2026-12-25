@@ -224,7 +224,7 @@ public class BuildDependencyArchiveServiceImpl
     public BuildDependencyArchiveDto upload(InputStream content,
         long size,
         String expectedSha256) {
-        return store(content, size, expectedSha256, false);
+        return store(content, size, expectedSha256, false, true);
     }
 
     @Override
@@ -237,13 +237,19 @@ public class BuildDependencyArchiveServiceImpl
     public BuildDependencyArchiveDto uploadApplication(InputStream content,
         long size,
         String expectedSha256) {
-        return store(content, size, expectedSha256, true);
+        return store(content, size, expectedSha256, true, true);
+    }
+
+    @Override
+    public String verifyApplication(InputStream content, long size) {
+        return store(content, size, null, true, false).sha256();
     }
 
     private synchronized BuildDependencyArchiveDto store(InputStream content,
         long size,
         String expectedSha256,
-        boolean application) {
+        boolean application,
+        boolean persist) {
         if (directory.isBlank()) {
             throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_STORAGE);
         }
@@ -267,6 +273,9 @@ public class BuildDependencyArchiveServiceImpl
                     throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_DIGEST_MISMATCH);
                 }
                 validateArchive(staged, application);
+                if (!persist) {
+                    return new BuildDependencyArchiveDto(sha256, size, null);
+                }
                 Path target = root.resolve(sha256 + SUFFIX);
                 Files.setPosixFilePermissions(staged,
                     PosixFilePermissions.fromString("rw-r-----"));

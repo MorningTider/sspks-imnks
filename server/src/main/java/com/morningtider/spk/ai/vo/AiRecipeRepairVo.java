@@ -8,4 +8,5 @@ import java.util.List;
 public record AiRecipeRepairVo(AiRecipeSuggestionVo suggestion,
     String originalRevisionId,
     List<String> changedFields,
-    int remaining) {}
+    int remaining,
+    String repairId) {}

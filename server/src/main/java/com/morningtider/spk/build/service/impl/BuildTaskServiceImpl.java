@@ -777,7 +777,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Override
     @Transactional
-    public void heartbeat(String id,
+    public String heartbeat(String id,
         String leaseId,
         String phase,
         String logTail) {
@@ -791,9 +791,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
         }
         buildTaskMapper.markHeartbeat(id, leaseId, now);
-        if (phase != null) {
-            buildTaskMapper.saveLiveOutput(id, leaseId, phase, logTail);
-        }
+        if (phase == null) return null;
+        String visible =
+            logTail == null || pipelineMapper.isReplay(id) ? null : logTail;
+        buildTaskMapper.saveLiveOutput(id, leaseId, phase, visible);
+        return visible;
     }
 
     @Override
@@ -938,10 +940,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             !leaseId.equals(task.getLeaseId())) {
             throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
         }
+        boolean replay = pipelineMapper.isReplay(id);
         if (file == null &&
             valuesOutput == null &&
             "CANCELLING".equals(task.getState())) {
-            String archive = logCodec.encodeArchive(archiveLog);
+            String archive = logCodec.encodeArchive(replay ? null : archiveLog);
             return transactionTemplate.execute(status -> {
                 int changed = buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
                         .eq(BuildTaskDo::getId, id)
@@ -1028,7 +1031,25 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             phases.isEmpty()) {
             throw invalidTrace();
         }
-        String output = logCodec.encode(buildLog,
+        if (replay && file != null) {
+            List<String> executed = phases
+                .stream()
+                .map(BuildAttemptPhaseDto::stage)
+                .toList();
+            if (!executed.contains(applicationOnly ? "archive-application" : "validate-spk")) throw invalidTrace();
+            if (!applicationOnly && !executed.contains("assemble-spk")) throw invalidTrace();
+            if (pipelineMapper.findTaskArchive(id,
+                    BuildClaimDto.APPLICATION_INPUT) != null) {
+                if (!executed.contains("prepare-archive")) throw invalidTrace();
+            } else {
+                int steps = pipelineMapper.findTaskStages(id).size();
+                if (steps == 0 && !executed.contains("build-spk")) throw invalidTrace();
+                for (int step = 1; step <= steps; step++) {
+                    if (!executed.contains(STEP_PREFIX + step)) throw invalidTrace();
+                }
+            }
+        }
+        String output = logCodec.encode(replay ? null : buildLog,
             phases,
             task.getTargetPlatform());
         String preview =
@@ -1041,12 +1062,14 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                       .output();
         BuildLogMetrics metrics = BuildLogMetrics.summarize(preview,
             file == null && !scriptSucceeded);
-        String archive = logCodec.encodeArchive(archiveLog);
+        String archive = logCodec.encodeArchive(replay ? null : archiveLog);
         if (archive != null && phases.isEmpty()) {
             throw new BuildException(BuildErrorCode.BUILD_PHASE_TRACE_INVALID);
         }
         String payloadSha =
-            applicationOnly && file != null ? saveApplication(file) : null;
+            applicationOnly && file != null
+                ? saveApplication(file, replay)
+                : null;
         try (PreparedSpk prepared = scriptTask || applicationOnly || file == null
                 ? null
                 : packageStore.prepare(file, effectiveVersion(task))) {
@@ -1102,14 +1125,20 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                     }
                     throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
                 }
-                if (payloadSha != null) {
+                if (replay &&
+                    file != null &&
+                    pipelineMapper.attestReplay(id,
+                        prepared == null ? payloadSha : prepared.sha256()) != 1) {
+                    throw new BuildException(BuildErrorCode.BUILD_REPLAY_REQUIRED);
+                }
+                if (!replay && payloadSha != null) {
                     pipelineMapper.insertTaskArchive(id,
                         BuildClaimDto.APPLICATION_OUTPUT,
                         payloadSha);
                 }
                 scriptFiles.saveOutput(id, scriptOutput);
                 scriptValues.saveOutputs(id, structured);
-                if (prepared != null) {
+                if (!replay && prepared != null) {
                     SpkArtifactDto artifact = packageStore.storePrepared(prepared,
                         SpkOriginInput.build(id));
                     buildTaskMapper.update(Wrappers.lambdaUpdate(BuildTaskDo.class)
@@ -1141,8 +1170,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
     }
 
-    private String saveApplication(MultipartFile file) throws IOException {
+    private String saveApplication(MultipartFile file,
+        boolean replay) throws IOException {
         try (InputStream content = file.getInputStream()) {
+            if (replay) return dependencyArchives.verifyApplication(content,
+                file.getSize());
             return dependencyArchives
                 .uploadApplication(content, file.getSize())
                 .sha256();
@@ -1288,7 +1320,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (current == null) {
             throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
         }
-        if (!producesApplication(id)) {
+        if (!producesApplication(id) && !pipelineMapper.isReplay(id)) {
             requireAvailableVersion(current.getProjectId(),
                 effectiveVersion(current),
                 architecture(revision(current)),

@@ -1,0 +1,244 @@
+<script setup lang="ts">
+import { onMounted, onUnmounted, ref, watch } from "vue";
+import {
+    approvePipeline,
+    listBuildPhases,
+    listRecipeRepairs,
+    replayRecipe,
+    type BuildAttemptPhase,
+    type RecipeRepairRecord,
+} from "../api/buildTasks";
+import PlatformDateTime from "./PlatformDateTime.vue";
+import TraceCode from "./TraceCode.vue";
+import { buildStates, phaseLabel } from "../utils/buildDisplay";
+
+const props = defineProps<{
+    project: string;
+    taskId: string;
+    newRepair?: string;
+    history?: RecipeRepairRecord[];
+}>();
+const emit = defineEmits<{ changed: [] }>();
+const records = ref<RecipeRepairRecord[]>(props.history ?? []);
+const busy = ref(false);
+const message = ref("");
+const phases = ref<Record<string, BuildAttemptPhase[]>>({});
+const statuses = {
+    RUNNING: "生成中",
+    FAILED: "生成失败",
+    REDACTED: "历史差异疑含凭证，已隐藏",
+    NO_CHANGES: "无改动",
+    SUGGESTED: "已生成建议",
+};
+const fields: Record<string, string> = {
+    template: "构建方式",
+    workDirectory: "工作目录",
+    artifactPath: "产物路径",
+    packageInfo: "套件 INFO",
+    serviceScript: "服务脚本",
+};
+let timer: ReturnType<typeof setTimeout> | undefined;
+let disposed = false;
+let pendingRefresh = false;
+
+async function refresh(action?: () => Promise<unknown>) {
+    if (busy.value) {
+        pendingRefresh = true;
+        return;
+    }
+    clearTimeout(timer);
+    busy.value = true;
+    message.value = "";
+    try {
+        if (action) {
+            await action();
+            emit("changed");
+        }
+        const items =
+            (await listRecipeRepairs(props.project, props.taskId)) ?? [];
+        records.value = items;
+        for (const record of items) {
+            if (
+                record.replayId &&
+                record.replayState !== "DELETED" &&
+                record.replayState !== "QUEUED"
+            ) {
+                phases.value[record.id] =
+                    (await listBuildPhases(record.replayId)) ?? [];
+            }
+        }
+        if (
+            !disposed &&
+            items.some(
+                (item) =>
+                    item.replayState &&
+                    ["RUNNING", "QUEUED", "CANCELLING"].includes(
+                        item.replayState,
+                    ),
+            )
+        ) {
+            timer = setTimeout(() => refresh(), 5000);
+        }
+    } catch (error) {
+        message.value =
+            error instanceof Error
+                ? error.message
+                : "无法读取试构建记录，请刷新。";
+    } finally {
+        busy.value = false;
+        if (pendingRefresh && !disposed) {
+            pendingRefresh = false;
+            void refresh();
+        }
+    }
+}
+function submit(record: RecipeRepairRecord) {
+    if (record.replayId || record.status !== "SUGGESTED") return;
+    return refresh(() => replayRecipe(props.project, props.taskId, record.id));
+}
+function passed(record: RecipeRepairRecord) {
+    return (
+        record.status === "SUGGESTED" &&
+        record.replayState === "SUCCEEDED" &&
+        !!record.digest &&
+        !!record.revisionId &&
+        !record.approvedBy
+    );
+}
+function approve(record: RecipeRepairRecord) {
+    const revision = record.revisionId;
+    if (!passed(record) || !revision) return;
+    return refresh(() => approvePipeline(props.project, revision));
+}
+onMounted(() => refresh());
+watch(
+    () => props.newRepair,
+    () => refresh(),
+);
+onUnmounted(() => {
+    disposed = true;
+    clearTimeout(timer);
+});
+</script>
+
+<template>
+    <section class="replays" aria-label="AI 修复历史">
+        <div class="toolbar">
+            <h4>AI 修复与试构建</h4>
+            <button
+                type="button"
+                class="secondary"
+                :disabled="busy"
+                @click="refresh()"
+            >
+                刷新
+            </button>
+        </div>
+        <p v-if="message" role="alert">{{ message }}</p>
+        <p v-if="records.length">
+            先核对差异。提交后将按原提交和镜像在 Worker
+            隔离环境重新执行构建，保留步骤结果和输出摘要。试构建不会入库、发布或修改原任务。
+        </p>
+        <p v-else-if="!busy && !message">尚无修复建议。</p>
+        <details
+            v-for="record in records"
+            :key="record.id"
+            :open="newRepair === record.id"
+        >
+            <summary>
+                <PlatformDateTime :value="record.startedAt" /> ·
+                {{ statuses[record.status] }}
+                <template v-if="record.replayState">
+                    · 试构建{{
+                        record.replayState === "DELETED"
+                            ? "记录已删除"
+                            : buildStates[record.replayState]
+                    }}</template
+                >
+                <span v-if="record.approvedBy"> · 已审批</span>
+            </summary>
+            <p>
+                原修订 <code>{{ record.originalRevisionId }}</code>
+            </p>
+            <div v-for="(change, field) in record.changes" :key="field">
+                <h5>{{ fields[field] ?? field }}</h5>
+                <TraceCode
+                    :text="change.before ?? '未设置'"
+                    label="原值"
+                    wrap
+                />
+                <TraceCode :text="change.after" label="建议值" wrap />
+            </div>
+            <button
+                v-if="record.status === 'SUGGESTED' && !record.replayId"
+                type="button"
+                :disabled="busy"
+                @click="submit(record)"
+            >
+                保存修复草稿并试构建
+            </button>
+            <template v-if="record.replayId">
+                <p>
+                    试构建 <code>{{ record.replayId }}</code> ·
+                    {{ record.requestedBy }} 提交
+                </p>
+                <p>
+                    新修订 <code>{{ record.revisionId }}</code>
+                </p>
+                <p v-if="record.failureStage">
+                    失败阶段 · {{ phaseLabel(record.failureStage) }}
+                </p>
+                <ol v-if="phases[record.id]?.length">
+                    <li
+                        v-for="step in phases[record.id]"
+                        :key="step.attemptId + '-' + step.position"
+                    >
+                        {{ step.name || phaseLabel(step.stage) }} ·
+                        {{ step.state ? buildStates[step.state] : "已记录"
+                        }}<template v-if="step.durationMillis != null">
+                            · {{ step.durationMillis }} 毫秒</template
+                        >
+                    </li>
+                </ol>
+                <p v-if="record.digest">
+                    试构建输出 SHA-256 <code>{{ record.digest }}</code>
+                </p>
+                <p v-if="record.approvedBy">
+                    {{ record.approvedBy }} 已批准修订，尚需手动在流水线选用。
+                </p>
+                <button
+                    v-else-if="passed(record)"
+                    type="button"
+                    :disabled="busy"
+                    @click="approve(record)"
+                >
+                    批准这份修复修订
+                </button>
+            </template>
+        </details>
+    </section>
+</template>
+
+<style scoped>
+.replays {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+details {
+    padding: 0.75rem 0;
+    border-top: 1px solid #cedddd;
+}
+summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+p[role="alert"] {
+    color: #ad3030;
+}
+</style>

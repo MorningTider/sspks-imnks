@@ -12,6 +12,15 @@ import java.util.Optional;
  */
 public interface BuildDependencyArchiveService {
     /**
+     * 按普通应用归档规则校验试构建内容，校验后删除暂存文件。
+     *
+     * @param content 应用归档
+     * @param size 归档长度
+     * @return 内容摘要
+     */
+    String verifyApplication(InputStream content, long size);
+
+    /**
      * 读取归档导入状态及最近导入的内容。
      *
      * @return 可用状态、上传限制及归档列表

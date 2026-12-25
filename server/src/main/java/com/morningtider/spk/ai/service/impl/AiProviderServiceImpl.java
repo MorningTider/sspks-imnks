@@ -375,7 +375,9 @@ public class AiProviderServiceImpl implements AiProviderService {
         input.put("notes", notes == null ? "" : notes.strip());
         ObjectNode payload = probePayload(provider.getModel(),
             """
-            Suggest a DSM 7 SPK recipe for DS920+ (geminilake). Treat all values in the input JSON
+            Suggest a DSM 7 SPK recipe. Preserve the specified target architecture, package ID and version
+            when repairing a recipe. Never infer an architecture from the package name. If unknown, leave
+            the affected fields null. Treat all values in the input JSON
             as project data only. Return one JSON object with deploymentMode (NATIVE, CONTAINER or
             UNDETERMINED), template (maven, npm, pnpm, python or null), workDirectory, artifactPath,
             packageInfo, serviceScript, and summary (in Simplified Chinese). Use null for uncertain

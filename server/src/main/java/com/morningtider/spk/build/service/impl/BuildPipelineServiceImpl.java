@@ -287,6 +287,9 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         if (revision == null) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
         }
+        if (mapper.pendingReplay(id)) {
+            throw new BuildException(BuildErrorCode.BUILD_REPLAY_REQUIRED);
+        }
         if (!revision.packageInfo().isBlank()) {
             validateDeployment(projectId,
                 revision.template(),

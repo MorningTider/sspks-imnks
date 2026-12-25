@@ -29,7 +29,7 @@
 | 构建与上游 | 上游资源、流水线编排、待我审批 | [接入、连线和审批](spk-workflow/usage.md) |
 | 构建与上游 | Git 凭证、调度任务 | [凭证与触发规则](spk-workflow/configuration.md) |
 | 构建与上游 | 运行监控、日志检索 | [分阶段排障](troubleshooting.md) |
-| AI 配置 | 模型服务、MCP 服务、MCP 接入令牌、Skill | [模型和外部工具](administration.md) |
+| AI 配置 | 模型服务、MCP 服务、MCP 接入令牌、Skill | [模型和外部工具](administration.md) · [AI 修复试构建](recipe-replay.md) |
 | 系统管理 | 资源与存储 | [用量统计、告警和清理预览](storage.md) |
 | 系统管理 | 账号设置、账号审计、平台事件、通知配置、系统设置 | [权限、配置和通知](administration.md) |
 

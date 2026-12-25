@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { listWorkers } from "../api/buildEnvironment";
+import RecipeReplay from "./RecipeReplay.vue";
 import RecipeInputFields from "./RecipeInputFields.vue";
 import { chooseRecipe } from "../utils/recipeSelection";
 import ContainerInsights from "./ContainerInsights.vue";
@@ -669,6 +670,14 @@ function resetAnalysis() {
     detectionNotes.value = [];
 }
 watch([selected, commit], resetAnalysis, { flush: "sync" });
+watch(
+    failedTaskId,
+    () => {
+        suggestion.value = null;
+        repair.value = null;
+    },
+    { flush: "sync" },
+);
 function analyzeLayout(step?: StepDraft) {
     const id = selected.value;
     return run(async () => {
@@ -929,25 +938,28 @@ function refreshRecipeCalls() {
     });
 }
 
+async function refreshAfterReplay() {
+    const project = selected.value;
+    try {
+        const items = await listPipelines(project);
+        if (project === selected.value) revisions.value = items ?? [];
+    } catch (failure) {
+        error.value =
+            failure instanceof Error
+                ? failure.message
+                : "刷新修订失败，请重新打开项目。";
+    }
+}
+
 function applySuggestion() {
     const result = suggestion.value;
     if (
         !result ||
+        repair.value ||
         result.deploymentMode !== "NATIVE" ||
-        (!result.template && !repair.value)
+        !result.template
     )
         return;
-    if (repair.value) {
-        if (
-            !repair.value.changedFields.length ||
-            !revisions.value.some(
-                (item) => item.id === repair.value?.originalRevisionId,
-            )
-        )
-            return;
-        revisionId.value = repair.value.originalRevisionId;
-        copyRevision();
-    }
     const step = packageSource.value;
     if (step) {
         if (result.template) {
@@ -1654,7 +1666,8 @@ watch(
                         </p>
                         <button
                             v-if="
-                                (suggestion.template || repair) &&
+                                suggestion.template &&
+                                !repair &&
                                 suggestion.deploymentMode === 'NATIVE'
                             "
                             type="button"
@@ -1664,6 +1677,14 @@ watch(
                             带入新修订编辑区
                         </button>
                     </template>
+                    <RecipeReplay
+                        v-if="failedTaskId"
+                        :key="failedTaskId"
+                        :project="selected"
+                        :task-id="failedTaskId"
+                        :new-repair="repair?.repairId"
+                        @changed="refreshAfterReplay"
+                    />
                     <button
                         type="button"
                         class="secondary"

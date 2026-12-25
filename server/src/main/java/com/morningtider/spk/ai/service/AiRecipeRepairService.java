@@ -8,6 +8,20 @@ import java.util.List;
  * 按失败任务生成有限次数的配方修复建议。
  */
 public interface AiRecipeRepairService {
+    /**
+     * 以保存的差异创建不可变修复草稿和隔离校验任务。
+     *
+     * @param project 项目标识
+     * @param taskId 原失败任务
+     * @param repairId 建议标识
+     * @param actor 提交人
+     * @return 更新后的建议记录
+     */
+    List<AiRecipeRepairRecordDto> replay(String project,
+        String taskId,
+        String repairId,
+        String actor);
+
     List<AiRecipeRepairRecordDto> history(String project, String taskId);
 
     /**

@@ -325,7 +325,25 @@ public class UpstreamProjectController {
         return ResultUtils.success(new AiRecipeRepairVo(toSuggestionVo(result.suggestion()),
                 result.originalRevisionId(),
                 result.changedFields(),
-                result.remaining()));
+                result.remaining(),
+                result.repairId()));
+    }
+
+    /**
+     * 由管理员提交已核对的修复差异进行试构建。
+     *
+     * @param id 项目标识
+     * @param taskId 原失败任务
+     * @param repairId 建议标识
+     * @param principal 当前管理员
+     * @return 含试构建进展的历史
+     */
+    @PostMapping("/{id}/recipe-repairs/{taskId}/{repairId}/replay")
+    public Result<List<AiRecipeRepairRecordDto>> replay(@PathVariable String id,
+        @PathVariable String taskId,
+        @PathVariable String repairId,
+        Principal principal) {
+        return ResultUtils.success(aiRepairs.replay(id, taskId, repairId, principal.getName()));
     }
 
     @GetMapping("/{id}/recipe-repairs/{taskId}")

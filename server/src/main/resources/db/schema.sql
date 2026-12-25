@@ -352,6 +352,15 @@ CREATE TABLE IF NOT EXISTS spk_ai_recipe_repairs (
     changes TEXT
 );
 
+-- AI 修复试构建独立于生产任务与制品库，按不可变修订拦截审批。
+CREATE TABLE IF NOT EXISTS spk_build_replays (
+    revision_id TEXT PRIMARY KEY REFERENCES spk_build_pipeline_revisions(id) ON DELETE CASCADE,
+    repair_id TEXT NOT NULL UNIQUE,
+    task_id TEXT NOT NULL UNIQUE,
+    requested_by TEXT NOT NULL,
+    result_sha256 TEXT
+);
+
 -- 首个管理员注册占用标记。
 CREATE TABLE IF NOT EXISTS spk_admin_setup (
     id INTEGER PRIMARY KEY
@@ -1020,6 +1029,12 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_ai_recipe_policies', 'daily_calls', '每日允许的调用次数'),
     ('spk_ai_recipe_policies', 'max_output_tokens', '每次调用的最大输出令牌数'),
 
+    ('spk_build_replays', '', 'AI 修复试构建的未审批修订和校验凭据。'),
+    ('spk_build_replays', 'revision_id', '本次试构建产生的不可变修订'),
+    ('spk_build_replays', 'repair_id', '采用的 AI 修复建议'),
+    ('spk_build_replays', 'task_id', '与生产任务隔离的试构建标识'),
+    ('spk_build_replays', 'requested_by', '提交试构建的管理员'),
+    ('spk_build_replays', 'result_sha256', '试构建成功后校验的输出摘要，不保存输出文件'),
     ('spk_ai_recipe_repairs', '', '构建失败后的 AI 修复建议及字段差异。'),
     ('spk_ai_recipe_repairs', 'id', '修复建议记录标识'),
     ('spk_ai_recipe_repairs', 'task_id', '发生失败的构建任务标识'),

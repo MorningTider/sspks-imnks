@@ -4170,6 +4170,287 @@ class DsmPublishingFlowTest {
 
     @Test
     @Transactional
+    void replayIsPinnedUnpublishableAndRequiresEvidenceBeforeApproval() throws Exception {
+        MockHttpSession admin = login();
+        Cookie token = csrfCookie();
+        String project = "repair-test";
+        String base = "/api/admin/upstream/projects/" + project;
+        String revisions =
+            "/api/admin/builds/projects/" + project + "/pipelines";
+        String image = "sha256:" + "f".repeat(64);
+        String commit = "b".repeat(40);
+        jdbcTemplate.update("""
+            INSERT INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch)
+            VALUES('repair-test','repair','https://github.com/fixture/repair','BRANCH','main','main')
+            """);
+        String info = """
+        package="replay-fixture"
+        version="2.0-1"
+        arch="geminilake"
+        os_min_ver="7.0-40000"
+        description="Replay"
+        maintainer="SPK Platform"
+        """;
+        ObjectNode recipe = objectMapper
+            .createObjectNode()
+            .put("template", "python")
+            .put("image", image)
+            .put("workDirectory", ".")
+            .put("artifactPath", "app")
+            .put("serviceScript", "#!/bin/sh\nexit 0\n")
+            .put("packageInfo", info);
+        String pipeline = JsonPath.read(mvc
+                .perform(authenticatedPost(revisions, admin, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(recipe.toString()))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString(),
+            "$.data.id");
+        mvc.perform(authenticatedPost(revisions + "/" + pipeline + "/approve",
+                admin,
+                token)).andExpect(status().isOk());
+        jdbcTemplate.update("""
+            INSERT INTO spk_build_tasks(id,project_id,repository,source,ref_name,commit_sha,image,state,queued_at,pipeline_revision_id)
+            VALUES('broken','repair-test','https://github.com/fixture/repair','BRANCH','main',?,?,'FAILED',?,?)
+            """,
+            commit,
+            image,
+            Instant.now().toString(),
+            pipeline);
+        jdbcTemplate.update("""
+            INSERT INTO spk_ai_recipe_repairs(id,task_id,revision_id,started_at,status,changes)
+            VALUES('fix','broken',?,0,'SUGGESTED','{"artifactPath":{"before":"app","after":"output"}}')
+            """,
+            pipeline);
+        jdbcTemplate.update("""
+            INSERT INTO spk_ai_recipe_repairs(id,task_id,revision_id,started_at,status,changes)
+            VALUES('other','broken',?,-1,'SUGGESTED','{"workDirectory":{"before":".","after":"src"}}')
+            """,
+            pipeline);
+        String replay = base + "/recipe-repairs/broken/fix/replay";
+        mvc.perform(authenticatedPost(base + "/recipe-repair", admin, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper
+                        .createObjectNode()
+                        .put("taskId", "broken")
+                        .put("commitSha", commit)
+                        .put("excerpt",
+                            "Authorization: Bearer synthetic_fixture")
+                        .toString()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0050029"));
+        mvc.perform(authenticatedPost(replay.replace("repair-test", "other"),
+                admin,
+                token)).andExpect(status().isConflict());
+        mvc.perform(authenticatedPost(replay, admin, token).contentType(MediaType.APPLICATION_JSON))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].replayState").value("QUEUED"));
+        mvc.perform(authenticatedPost(replay, admin, token)).andExpect(status().isConflict());
+        BuildClaimDto claim = buildTaskService.claim(true,
+            true,
+            8,
+            true,
+            true,
+            true,
+            true,
+            WorkerLease.LOCAL_ACCOUNT);
+        assertNotNull(claim);
+        assertEquals(commit, claim.task().commitSha());
+        assertNull(buildTaskService.heartbeat(claim.task().id(),
+                claim.leaseId(),
+                "claimed",
+                "synthetic private build tail"));
+        assertNull(buildTaskService.progress(claim.task().id()).logTail());
+        assertEquals("output", claim.pipeline().artifactPath());
+        assertNull(claim.pipeline().approvedBy());
+        String approve = revisions + "/" + claim.pipeline().id() + "/approve";
+        mvc.perform(authenticatedPost(approve, admin, token)).andExpect(status().isConflict());
+        assertThrows(BuildException.class, () ->
+            buildTaskService.finish(claim.task().id(),
+                claim.leaseId(),
+                null,
+                null,
+                List.of("claimed:0", "upload-spk:2"),
+                null,
+                null,
+                null,
+                null,
+                new MockMultipartFile("file",
+                    "replay.spk",
+                    "application/octet-stream",
+                    spkWithInfo(claim.pipeline().packageInfo()))));
+        BuildTaskDto done = buildTaskService.finish(claim.task().id(),
+            claim.leaseId(),
+            null,
+            null,
+            List.of("claimed:0",
+                "fetch-source:1",
+                "build-spk:2",
+                "assemble-spk:3",
+                "validate-spk:4",
+                "upload-spk:5"),
+            null,
+            null,
+            null,
+            null,
+            new MockMultipartFile("file",
+                "replay.spk",
+                "application/octet-stream",
+                spkWithInfo(claim.pipeline().packageInfo())));
+        assertEquals("SUCCEEDED", done.state());
+        assertNull(done.artifactId());
+        assertEquals("FAILED", buildTasks.findSnapshot("broken").getState());
+        mvc.perform(get(base + "/recipe-repairs/broken").session(admin))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].digest").isNotEmpty())
+            .andExpect(jsonPath("$.data[0].approvedBy").doesNotExist());
+        mvc.perform(authenticatedPost(approve, admin, token)).andExpect(status().isOk());
+        mvc.perform(get(base + "/recipe-repairs/broken").session(admin))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].approvedBy").value("admin"));
+
+        MvcResult queued = mvc
+            .perform(authenticatedPost(replay.replace("/fix/", "/other/"),
+                    admin,
+                    token))
+            .andReturn();
+        assertEquals(200,
+            queued.getResponse().getStatus(),
+            queued.getResponse().getContentAsString());
+        BuildClaimDto other = buildTaskService.claim(true,
+            true,
+            8,
+            true,
+            true,
+            true,
+            true,
+            WorkerLease.LOCAL_ACCOUNT);
+        assertNotNull(other);
+        BuildTaskDto failed = buildTaskService.finish(other.task().id(),
+            other.leaseId(),
+            null,
+            "build-spk",
+            List.of("claimed:0", "fetch-source:1", "build-spk:2"),
+            null,
+            null,
+            new MockMultipartFile("buildLog",
+                "log",
+                "text/plain",
+                "synthetic fixture output".getBytes(StandardCharsets.UTF_8)),
+            null,
+            null);
+        assertEquals("FAILED", failed.state());
+        assertTrue(buildTaskService.logs(other.task().id()).isEmpty());
+        mvc.perform(authenticatedPost(revisions + "/" + other.pipeline().id() + "/approve",
+                admin,
+                token)).andExpect(status().isConflict());
+        mvc.perform(get(base + "/recipe-repairs/broken").session(admin))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[1].failureStage").value("build-spk"))
+            .andExpect(jsonPath("$.data[1].digest").doesNotExist());
+    }
+
+    @Test
+    @Transactional
+    void packagingReplayKeepsIconModeAndCannotValidateBuildOnlyChanges() throws Exception {
+        MockHttpSession admin = login();
+        Cookie token = csrfCookie();
+        String revisions = "/api/admin/builds/projects/icons/pipelines";
+        jdbcTemplate.update("""
+            INSERT INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch)
+            VALUES('icons','icons','https://github.com/fixture/icons','BRANCH','main','main')
+            """);
+        String info = """
+        package="icons-fixture"
+        version="1.3-1"
+        arch="armv8"
+        os_min_ver="7.0-40000"
+        description="Demo"
+        maintainer="Test"
+        """;
+        for (String source : List.of("ARCHIVE", "PAYLOAD")) {
+            ObjectNode recipe = objectMapper
+                .createObjectNode()
+                .put("template", "package")
+                .put("serviceScript", "#!/bin/sh")
+                .put("packageInfo", info);
+            if ("PAYLOAD".equals(source)) recipe.put("payloadIconPath",
+                "logo.png");
+            else recipe.putObject("packageIcon").put("mode", "ARCHIVE");
+            String revision = JsonPath.read(mvc
+                    .perform(authenticatedPost(revisions, admin, token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(recipe.toString()))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString(),
+                "$.data.id");
+            mvc.perform(authenticatedPost(revisions + "/" + revision + "/approve",
+                    admin,
+                    token)).andExpect(status().isOk());
+            jdbcTemplate.update("""
+                INSERT INTO spk_build_tasks(id,project_id,repository,source,ref_name,commit_sha,image,state,queued_at,pipeline_revision_id)
+                VALUES(?,'icons','https://github.com/fixture/icons','BRANCH','main',?,?,'FAILED',?,?)
+                """,
+                source,
+                "f".repeat(40),
+                "sha256:" + "0".repeat(64),
+                Instant.now().toString(),
+                revision);
+            buildTasks.saveTarget(source, "linux/arm64");
+            jdbcTemplate.update("INSERT INTO spk_build_task_archives VALUES(?,'@application-input',?)",
+                source,
+                "a".repeat(64));
+            for (String change : List.of("artifactPath",
+                "serviceScript",
+                "sensitive")) {
+                String value = switch (change) {
+                    case "serviceScript" -> "#!/bin/sh\nexit 0";
+                    case "artifactPath" -> "dist";
+                    default -> "tool --token synthetic_private_output";
+                };
+                ObjectNode changes = objectMapper.createObjectNode();
+                changes.putObject(change).put("after", value);
+                jdbcTemplate.update("INSERT INTO spk_ai_recipe_repairs VALUES(?,?,?,?,'SUGGESTED',?)",
+                    source + change,
+                    source,
+                    revision,
+                    0,
+                    changes.toString());
+            }
+            String endpoint =
+                "/api/admin/upstream/projects/icons/recipe-repairs/" + source;
+            mvc.perform(authenticatedPost(endpoint + "/" + source + "artifactPath/replay",
+                    admin,
+                    token)).andExpect(status().isConflict());
+            MvcResult result = mvc
+                .perform(authenticatedPost(endpoint + "/" + source + "serviceScript/replay",
+                        admin,
+                        token))
+                .andExpect(status().isOk())
+                .andReturn();
+            assertFalse(result
+                    .getResponse()
+                    .getContentAsString()
+                    .contains("synthetic_private_output"));
+            String icon = jdbcTemplate.queryForObject("""
+                SELECT p.package_icon FROM spk_build_replays r
+                JOIN spk_build_pipeline_revisions p ON p.id=r.revision_id
+                JOIN spk_build_targets t ON t.task_id=r.task_id
+                WHERE t.platform='linux/arm64' AND r.repair_id=?
+                """,
+                String.class,
+                source + "serviceScript");
+            assertEquals("PAYLOAD".equals(source) ? "payload:logo.png" : null,
+                icon);
+        }
+    }
+
+    @Test
+    @Transactional
     void switchingVersionSourceReusesCommitAndProtectsThePublishedVersion() throws Exception {
         MockHttpSession session = login();
         Cookie token = csrfCookie();

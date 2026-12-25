@@ -220,6 +220,7 @@
         SELECT task.id, task.project_id, task.pipeline_revision_id, task.package_version
         FROM spk_build_tasks task
         WHERE task.project_id = #{projectId} AND task.id != #{id}
+          AND NOT EXISTS (SELECT 1 FROM spk_build_replays r WHERE r.task_id = task.id)
           AND (task.pipeline_revision_id IS NOT NULL OR task.package_version IS NOT NULL)
           AND (task.state = 'QUEUED' OR (task.state IN ('RUNNING', 'CANCELLING') AND task.lease_until &gt; #{now}))
     </select>

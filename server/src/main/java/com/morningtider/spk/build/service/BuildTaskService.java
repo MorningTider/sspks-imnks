@@ -199,8 +199,16 @@ public interface BuildTaskService {
         heartbeat(id, leaseId, phase, null);
     }
 
-    /** 续约并保存当前有效尝试的日志尾部。 */
-    void heartbeat(String id, String leaseId, String phase, String logTail);
+    /**
+     * 续约并保存当前有效尝试的日志尾部，统一过滤试构建输出。
+     *
+     * @param id 任务标识
+     * @param leaseId 有效租约
+     * @param phase 当前执行阶段
+     * @param logTail 日志片段
+     * @return 可用于实时推送的日志，试构建始终返回空值
+     */
+    String heartbeat(String id, String leaseId, String phase, String logTail);
 
     /**
      * 查询构建状态和有效租约报告的阶段。

@@ -45,6 +45,50 @@ public interface AiRecipeRepairMapper {
      */
     int count(@Param("taskId") String taskId);
 
+    /**
+     * 复用失败任务的固定提交与输入，不携带生产调度或凭证。
+     *
+     * @param original 原任务标识
+     * @param taskId 试构建标识
+     * @param revision 新修订标识
+     * @param queuedAt 入队时间
+     * @return 新增行数
+     */
+    int enqueue(@Param("original") String original,
+        @Param("taskId") String taskId,
+        @Param("revision") String revision,
+        @Param("queuedAt") String queuedAt);
+
+    /**
+     * 复制原任务的输入归档摘要。
+     *
+     * @param original 原任务标识
+     * @param taskId 试构建标识
+     */
+    void copyInputs(@Param("original") String original,
+        @Param("taskId") String taskId);
+
+    /**
+     * 限制每条修复建议只能产生一次试构建。
+     *
+     * @param repair 建议标识
+     * @param taskId 试构建标识
+     * @param revision 新草稿标识
+     * @param actor 经办人
+     * @return 新增行数
+     */
+    int register(@Param("repair") String repair,
+        @Param("taskId") String taskId,
+        @Param("revision") String revision,
+        @Param("actor") String actor);
+
+    /**
+     * 查询原项目中的建议与对应的试构建进展。
+     *
+     * @param project 项目标识
+     * @param taskId 失败任务标识
+     * @return 建议及校验结果
+     */
     List<AiRecipeRepairRecordDto> list(@Param("project") String project,
         @Param("taskId") String taskId);
 }
