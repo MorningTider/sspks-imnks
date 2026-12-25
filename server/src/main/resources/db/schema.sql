@@ -2475,3 +2475,67 @@ INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) V
     ('spk_member_drafts','reviewer','审核人'),
     ('spk_member_drafts','reviewed_at','审核时间戳'),
     ('spk_member_drafts','note','审核意见');
+
+-- SSPKS 签发策略只能启用，轮换、私钥不可用及撤销不会取消签名要求。
+CREATE TABLE IF NOT EXISTS spk_signing_policy (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    initialized_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS spk_signing_certificates (
+    id TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL UNIQUE,
+    der BLOB NOT NULL,
+    subject TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('ACTIVE','RETIRED','REVOKED')),
+    ciphertext BLOB,
+    creator TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    retired_at INTEGER,
+    revoked_at INTEGER,
+    revoked_by TEXT,
+    reason TEXT,
+    CHECK((status='ACTIVE' AND ciphertext IS NOT NULL AND retired_at IS NULL)
+        OR (status IN ('RETIRED','REVOKED') AND ciphertext IS NULL AND retired_at IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_spk_signing_active ON spk_signing_certificates(status) WHERE status='ACTIVE';
+
+-- 保留换签历史。始终只使用最后一条进行供源校验，不能退回旧签名。
+CREATE TABLE IF NOT EXISTS spk_artifact_signatures (
+    seq INTEGER PRIMARY KEY,
+    artifact_id TEXT NOT NULL REFERENCES spk_artifacts(id) ON DELETE CASCADE,
+    certificate_id TEXT NOT NULL REFERENCES spk_signing_certificates(id),
+    fingerprint TEXT NOT NULL,
+    signed_at INTEGER NOT NULL,
+    signer TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    UNIQUE(artifact_id,certificate_id)
+);
+CREATE INDEX IF NOT EXISTS idx_spk_signing_latest ON spk_artifact_signatures(artifact_id,seq DESC);
+CREATE INDEX IF NOT EXISTS idx_spk_signing_cert ON spk_artifact_signatures(certificate_id);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_signing_policy','','SSPKS 独立签名强制策略'),
+    ('spk_signing_policy','id','单例策略标识'),
+    ('spk_signing_policy','initialized_at','首次启用时间戳'),
+    ('spk_signing_certificates','','SSPKS 自签证书及签发凭据'),
+    ('spk_signing_certificates','id','证书标识'),
+    ('spk_signing_certificates','fingerprint','证书 DER 的 SHA-256 指纹'),
+    ('spk_signing_certificates','der','公开证书二进制编码'),
+    ('spk_signing_certificates','subject','证书主题'),
+    ('spk_signing_certificates','status','生效、退役或撤销'),
+    ('spk_signing_certificates','ciphertext','仅当前证书持有的加密私钥'),
+    ('spk_signing_certificates','creator','签发管理员'),
+    ('spk_signing_certificates','created_at','证书创建时间戳'),
+    ('spk_signing_certificates','expires_at','有效期截止时间戳'),
+    ('spk_signing_certificates','retired_at','私钥退役时间戳'),
+    ('spk_signing_certificates','revoked_at','撤销时间戳'),
+    ('spk_signing_certificates','revoked_by','撤销管理员'),
+    ('spk_signing_certificates','reason','撤销原因'),
+    ('spk_artifact_signatures','','制品独立签名与换签历史'),
+    ('spk_artifact_signatures','seq','按签发顺序递增的序号'),
+    ('spk_artifact_signatures','artifact_id','不可变制品标识'),
+    ('spk_artifact_signatures','certificate_id','签发证书标识'),
+    ('spk_artifact_signatures','fingerprint','签发时固定的证书指纹'),
+    ('spk_artifact_signatures','signed_at','签发时间戳'),
+    ('spk_artifact_signatures','signer','确认签发的管理员或入库服务'),
+    ('spk_artifact_signatures','signature','清单 UTF-8 字节的 Ed25519 签名');

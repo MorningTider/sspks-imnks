@@ -22,6 +22,7 @@ import com.morningtider.spk.repository.component.DsmArtifactIndex;
 import com.morningtider.spk.repository.support.DsmSupplyPolicy;
 import com.morningtider.spk.repository.support.DsmSupplyPolicy.Candidate;
 import com.morningtider.spk.repository.support.DsmSupplyPolicy.Rollback;
+import com.morningtider.spk.signing.exception.SigningException;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -134,7 +135,7 @@ public class DeviceSupplyServiceImpl implements DeviceSupplyService {
             if (!SpkVersion.isNumeric(artifact.getVersion())) continue;
             try {
                 available.add(new Candidate(artifact,
-                        index.read(store.file(artifact.getId()),
+                        index.read(store.catalogFile(artifact.getId()),
                             artifact.getSha256(),
                             false)));
             } catch (ArtifactException failure) {
@@ -151,7 +152,7 @@ public class DeviceSupplyServiceImpl implements DeviceSupplyService {
             SpkFileVerification file = store.verifyFile(selected.getId());
             return new Candidate(selected,
                 index.read(file.file(), file.sha256(), false));
-        } catch (IOException ignored) {
+        } catch (IOException | SigningException ignored) {
             return null;
         } catch (ArtifactException error) {
             if (ArtifactErrorCode.SPK_STATE_CONFLICT.getCode().equals(error.getErrorCode()) ||
@@ -203,6 +204,8 @@ public class DeviceSupplyServiceImpl implements DeviceSupplyService {
                 sources.requireAllowed(candidate.artifact(), null);
             }
             return null;
+        } catch (SigningException blocked) {
+            return blocked.getMessage();
         } catch (ArtifactException error) {
             if (ArtifactErrorCode.SPK_SOURCE_BLOCKED.getCode().equals(error.getErrorCode())) {
                 return "所选制品或同版本候选不符合当前发布来源策略";

@@ -371,7 +371,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         List<Candidate> matches = new ArrayList<>();
         for (SpkArtifactDto artifact : published) {
             try {
-                Path file = packages.file(artifact.getId());
+                Path file = packages.catalogFile(artifact.getId());
                 Candidate candidate =
                     target == null
                         ? new Candidate(artifact,

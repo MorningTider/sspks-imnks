@@ -42,6 +42,9 @@ const AdminReleasesPage = defineAsyncComponent(
 const AdminStoragePage = defineAsyncComponent(
     () => import("./AdminStoragePage.vue"),
 );
+const AdminSigningPage = defineAsyncComponent(
+    () => import("./AdminSigningPage.vue"),
+);
 const AdminDevicesPage = defineAsyncComponent(
     () => import("./AdminDevicesPage.vue"),
 );
@@ -168,6 +171,7 @@ const menuGroups = [
             { id: "audit", label: "账号审计" },
             { id: "notifications", label: "通知配置" },
             { id: "storage", label: "资源与存储" },
+            { id: "signing", label: "套件签名" },
             { id: "settings", label: "系统设置" },
         ],
     },
@@ -570,6 +574,7 @@ onMounted(() =>
             />
             <AdminReleasesPage v-else-if="section === 'releases'" />
             <AdminStoragePage v-else-if="section === 'storage'" />
+            <AdminSigningPage v-else-if="section === 'signing'" />
             <AdminDevicesPage
                 v-else-if="section === 'devices'"
                 @open-terminal="openTerminal"

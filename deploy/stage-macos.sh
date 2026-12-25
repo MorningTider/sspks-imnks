@@ -15,6 +15,7 @@ cd "$(dirname "$0")/.."
 jars=(server/target/spk-platform-*.jar)
 [[ ${#jars[@]} == 1 && -s "${jars[0]}" && -s web/dist/index.html ]]
 cp "${jars[0]}" "$stage/runtime/platform.jar"
+cp deploy/sspks_backup.py "$stage/runtime/"
 cp deploy/upgrade-macos.sh deploy/Upgrade.command "$stage/"
 chmod 700 "$stage/Upgrade.command"
 cp -R web/dist/. "$stage/web/"

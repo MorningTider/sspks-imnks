@@ -27,6 +27,8 @@ import com.morningtider.spk.repository.component.DsmDownloadRouting;
 import com.morningtider.spk.repository.controller.DsmRepositoryController;
 import com.morningtider.spk.repository.service.DsmAcceptanceSourceService;
 import com.morningtider.spk.repository.service.impl.DsmRepositoryServiceImpl;
+import com.morningtider.spk.signing.component.SigningKeys;
+import com.morningtider.spk.signing.service.impl.SpkSigningServiceImpl;
 import com.morningtider.spk.source.dto.ExternalFeedResultDto;
 import com.morningtider.spk.source.service.ExternalFeedService;
 import com.morningtider.spk.storage.component.StorageMonitor;
@@ -293,6 +295,7 @@ public final class OfflineMvcDrill {
         "com.morningtider.spk.auth.mapper",
         "com.morningtider.spk.artifact.mapper",
         "com.morningtider.spk.channel.mapper",
+        "com.morningtider.spk.signing.mapper",
         "com.morningtider.spk.storage.mapper",
         "com.morningtider.spk.repository.mapper",
         "com.morningtider.spk.platform.mapper",
@@ -307,6 +310,8 @@ public final class OfflineMvcDrill {
         SpkArtifactPublicController.class,
         PackageStoreImpl.class,
         SpkArtifactDoServiceImpl.class,
+        SigningKeys.class,
+        SpkSigningServiceImpl.class,
         SpkSourceServiceImpl.class,
         PlatformSettingsServiceImpl.class,
         DsmArtifactIndex.class,

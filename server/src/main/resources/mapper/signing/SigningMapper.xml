@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.signing.mapper.SigningMapper">
+    <resultMap id="certificateRow" type="com.morningtider.spk.signing.entity.SigningCertificateDo">
+        <constructor>
+            <arg column="id" javaType="string"/>
+            <arg column="fingerprint" javaType="string"/>
+            <arg column="der" javaType="_byte[]" typeHandler="org.apache.ibatis.type.ByteArrayTypeHandler"/>
+            <arg column="subject" javaType="string"/>
+            <arg column="status" javaType="string"/>
+            <arg column="creator" javaType="string"/>
+            <arg column="created_at" javaType="_long"/>
+            <arg column="expires_at" javaType="_long"/>
+            <arg column="retired_at" javaType="long"/>
+            <arg column="revoked_at" javaType="long"/>
+            <arg column="revoked_by" javaType="string"/>
+            <arg column="reason" javaType="string"/>
+        </constructor>
+    </resultMap>
+    <resultMap id="secret" type="com.morningtider.spk.signing.entity.SigningCertificateDo$Sealed">
+        <constructor>
+            <arg column="ciphertext" javaType="_byte[]" typeHandler="org.apache.ibatis.type.ByteArrayTypeHandler"/>
+        </constructor>
+    </resultMap>
+    <select id="enabled" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM spk_signing_policy) OR EXISTS(SELECT 1 FROM spk_signing_certificates)
+    </select>
+    <insert id="initialize">
+        INSERT OR IGNORE INTO spk_signing_policy(id,initialized_at) VALUES (1,#{now})
+    </insert>
+    <sql id="certificateFields">
+        SELECT id,fingerprint,der,subject,status,creator,created_at,expires_at,retired_at,
+               revoked_at,revoked_by,reason FROM spk_signing_certificates
+    </sql>
+    <select id="active" resultMap="certificateRow">
+        <include refid="certificateFields"/> WHERE status='ACTIVE'
+    </select>
+    <select id="certificate" resultMap="certificateRow">
+        <include refid="certificateFields"/> WHERE id=#{id}
+    </select>
+    <select id="certificates" resultMap="certificateRow">
+        <include refid="certificateFields"/> ORDER BY created_at DESC,id
+    </select>
+    <select id="ciphertext" resultMap="secret">
+        SELECT ciphertext FROM spk_signing_certificates WHERE id=#{id} AND status='ACTIVE'
+    </select>
+    <insert id="insertCertificate">
+        INSERT INTO spk_signing_certificates(id,fingerprint,der,subject,status,creator,created_at,expires_at,ciphertext)
+        VALUES (#{c.id},#{c.fingerprint},#{c.der},#{c.subject},'ACTIVE',#{c.creator},#{c.createdAt},#{c.expiresAt},#{sealed})
+    </insert>
+    <update id="retire">
+        UPDATE spk_signing_certificates SET status='RETIRED',ciphertext=NULL,retired_at=#{now}
+        WHERE id=#{id} AND status='ACTIVE'
+    </update>
+    <update id="revoke">
+        UPDATE spk_signing_certificates SET status='REVOKED',revoked_at=#{now},revoked_by=#{actor},reason=#{reason}
+        WHERE id=#{id} AND status='RETIRED'
+    </update>
+    <sql id="materials">
+        SELECT a.id AS artifact_id,a.package_id,a.version,a.arch,a.size_bytes,a.sha256,
+            s.certificate_id,s.fingerprint,s.signed_at,s.signer,s.signature
+        FROM spk_artifacts a
+        LEFT JOIN spk_artifact_signatures s ON s.seq=(
+            SELECT MAX(latest.seq) FROM spk_artifact_signatures latest WHERE latest.artifact_id=a.id
+        )
+    </sql>
+    <select id="item" resultType="com.morningtider.spk.signing.entity.SigningItemDo">
+        <include refid="materials"/> WHERE a.id=#{id}
+    </select>
+    <select id="items" resultType="com.morningtider.spk.signing.entity.SigningItemDo">
+        <include refid="materials"/>
+        WHERE a.state NOT IN ('ARCHIVED','PURGING','PURGED','DELETING')
+        ORDER BY a.created_at DESC,a.id
+    </select>
+    <insert id="issue">
+        INSERT OR IGNORE INTO spk_artifact_signatures(artifact_id,certificate_id,fingerprint,signed_at,signer,signature)
+        SELECT a.id,c.id,c.fingerprint,#{item.signedAt},#{item.signer},#{signature}
+        FROM spk_artifacts a JOIN spk_signing_certificates c ON c.id=#{item.certificateId}
+        WHERE a.id=#{item.artifactId} AND a.sha256=#{item.sha256} AND a.size_bytes=#{item.sizeBytes}
+            AND a.package_id=#{item.packageId} AND a.version=#{item.version} AND a.arch=#{item.arch}
+            AND c.fingerprint=#{item.fingerprint} AND c.status='ACTIVE'
+            AND a.state NOT IN ('ARCHIVED','PURGING','PURGED','DELETING')
+    </insert>
+</mapper>

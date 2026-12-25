@@ -18,6 +18,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.dto.SpkSourcePolicy;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.mapper.SpkArtifactMapper;
@@ -27,6 +28,9 @@ import com.morningtider.spk.device.dto.DeviceAgentRevoked;
 import com.morningtider.spk.device.dto.DeviceConnectionChanged;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.repository.mapper.RepositoryRetentionMapper;
+import com.morningtider.spk.repository.service.DsmAcceptanceSourceService;
+import com.morningtider.spk.signing.exception.SigningException;
+import com.morningtider.spk.signing.service.SpkSigningService;
 import jakarta.annotation.Resource;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -52,6 +56,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestExecutionListeners;
 import org.springframework.test.context.support.DependencyInjectionTestExecutionListener;
+import org.springframework.test.context.transaction.TestTransaction;
 import org.springframework.test.context.transaction.TransactionalTestExecutionListener;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -108,6 +113,12 @@ class ReleaseChannelTest {
     private static final String ARM = "synology_rtd1619b_223";
 
     @Resource
+    private SpkSigningService signing;
+
+    @Resource
+    private DsmAcceptanceSourceService acceptance;
+
+    @Resource
     private PackageStore packages;
 
     @Resource
@@ -115,12 +126,130 @@ class ReleaseChannelTest {
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry properties) {
+        properties.add("SPK_SIGNING_MASTER_KEY", () -> "ab".repeat(32));
         properties.add("platform.storage", () ->
             storage.resolve("spks").toString());
         properties.add("SPK_BUILD_DEPENDENCY_ARCHIVES", () ->
             storage.resolve("dependencies").toString());
         properties.add("SPK_BUILD_IMAGE_ARCHIVES", () ->
             storage.resolve("images").toString());
+    }
+
+    @Test
+    void signingGatesOldLinksAndSnapshotsAcrossAllLocalSources() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        MockMultipartFile original = file("1.0-1", "x86_64");
+        SpkArtifactDto old = packages.upload(original, "admin");
+        String id = old.getId();
+        packages.state(id, "APPROVED", "admin");
+        packages.state(id, "PUBLISHED", "admin");
+        String trial = first(assign("alpha", "STABLE", old));
+        String lab = URI.create(acceptance.select("fixture", id, true).url()).getPath();
+        String direct = spk("/", old);
+        String icon = "/downloads/" + id + "/icon.png";
+        SpkArtifactDto legacyDraft = packages.upload(file("1.0-2", "x86_64"),
+            "admin");
+        SpkFileVerification previous = packages.verifyFile(id);
+        String cert = signing.initialize("admin", true).activeCertificateId();
+        assertTrue(packages.list(true).isEmpty());
+        assertTrue(packages.reservedPackageIds().contains("fixture"));
+        assertEquals(2, packages.listForAdmin().size());
+        assertThrows(SigningException.class, () ->
+            packages.upload(original, "admin"));
+        assertThrows(SigningException.class, () ->
+            packages.state(legacyDraft.getId(), "APPROVED", "admin"));
+        assertThrows(SigningException.class, () ->
+            packages.publishReviewed(previous, "admin", null));
+        List<String> links = List.of(direct,
+            icon,
+            spk(trial, old),
+            spk(lab, old));
+        for (String link : links)
+            mvc.perform(get(link)).andExpect(status().isNotFound());
+        signing.sign(packages.verifyUnsignedFile(id),
+            "admin",
+            cert,
+            old.getSha256(),
+            true);
+        for (String link : links)
+            mvc.perform(get(link)).andExpect(status().isOk());
+        mvc.perform(get(direct)).andExpect(content().bytes(original.getBytes()));
+        mvc.perform(get(icon)).andExpect(content().bytes(ICON));
+        SpkArtifactDto candidate = approved("1.0-3");
+        assertEquals(cert, signing.inspect(candidate.getId()).certificateId());
+        SpkFileVerification approval = packages.verifyFile(candidate.getId());
+        signing.rotate("admin", cert, true);
+        mvc.perform(get(direct)).andExpect(status().isOk());
+        SpkArtifactDto replacement = approved("2.0-1");
+        packages.state(replacement.getId(), "PUBLISHED", "admin");
+        signing.revoke("admin", cert, "测试撤销", true);
+        assertThrows(SigningException.class, () ->
+            packages.publish(approval, "admin"));
+        assertThrows(SigningException.class, () -> packages.verifyFile(id));
+        for (String link : links)
+            mvc.perform(get(link)).andExpect(status().isNotFound());
+        mvc.perform(catalog("/repository").servletPath("/repository")).andExpect(jsonPath("$.packages[0].version").value("2.0-1"));
+        mvc.perform(get(spk("/", replacement)).header("Range", "bytes=0-7")).andExpect(status().isPartialContent());
+    }
+
+    @Test
+    void signingFailureRollsBackTheNewPackageAndItsFile() throws Exception {
+        Path directory = storage.resolve("spks");
+        List<String> before = files(directory);
+        String cert = signing.initialize("admin", true).activeCertificateId();
+        SpkArtifactDto valid = approved("1.0-1");
+        jdbc.update("UPDATE spk_signing_certificates SET ciphertext = randomblob(64) WHERE id = ?",
+            cert);
+        session.clearCache();
+        // 已有制品只需公钥即可验签，损坏的签发密钥不能让新包无签名入库。
+        packages.verifyFile(valid.getId());
+        assertThrows(SigningException.class, () ->
+            packages.upload(file("1.0-2", "x86_64"), "admin"));
+        assertEquals(1, signing.overview().validCount());
+        TestTransaction.flagForRollback();
+        TestTransaction.end();
+        assertEquals(before, files(directory));
+        assertTrue(packages.listForAdmin().isEmpty());
+    }
+
+    private List<String> files(Path directory) {
+        String[] names = directory.toFile().list();
+        if (names == null) throw new AssertionError("无法读取测试制品目录");
+        return List.of(names).stream().sorted().toList();
+    }
+
+    @Test
+    void damagedBytesCannotBeServedFromACachedIndexOrReplacedByDuplicateUpload() throws Exception {
+        signing.initialize("admin", true);
+        SpkArtifactDto fallback = approved("1.0-1");
+        packages.state(fallback.getId(), "PUBLISHED", "admin");
+        MockMultipartFile original = file("1.0-2", "x86_64");
+        SpkArtifactDto next = packages.upload(original, "admin");
+        String id = next.getId();
+        packages.state(id, "APPROVED", "admin");
+        packages.state(id, "PUBLISHED", "admin");
+        mvc.perform(catalog("/repository").servletPath("/repository")).andExpect(jsonPath("$.packages[0].version").value("1.0-2"));
+        SpkFileVerification snapshot = packages.verifyFile(id);
+        Path index = snapshot.file().resolveSibling(id + ".spk.dsm-v1.json");
+        if (Files.exists(index)) {
+            Files.setLastModifiedTime(index,
+                snapshot.attributes().lastModifiedTime());
+            mvc.perform(catalog("/repository").servletPath("/repository")).andExpect(jsonPath("$.packages[0].version").value("1.0-2"));
+            assertEquals(snapshot.attributes().lastModifiedTime(),
+                Files.getLastModifiedTime(index));
+        }
+        byte[] modified = original.getBytes().clone();
+        modified[modified.length - 1] ^= 1;
+        Files.write(snapshot.file(), modified);
+        Files.setLastModifiedTime(snapshot.file(),
+            snapshot.attributes().lastModifiedTime());
+        assertThrows(ArtifactException.class, () ->
+            packages.upload(original, "admin"));
+        assertThrows(ArtifactException.class, () ->
+            packages.verifyUnsignedFile(id));
+        mvc.perform(get(spk("/", next)).header("Range", "bytes=0-1")).andExpect(status().isNotFound());
+        mvc.perform(get("/downloads/" + id + "/icon.png")).andExpect(status().isNotFound());
+        mvc.perform(catalog("/repository").servletPath("/repository")).andExpect(jsonPath("$.packages[0].version").value("1.0-1"));
     }
 
     @Test

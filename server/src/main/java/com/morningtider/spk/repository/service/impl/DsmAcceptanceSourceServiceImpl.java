@@ -16,6 +16,7 @@ import com.morningtider.spk.repository.mapper.DsmAcceptanceSourceMapper;
 import com.morningtider.spk.repository.service.DsmAcceptanceSourceService;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
 import com.morningtider.spk.repository.vo.DsmRepositoryVo;
+import com.morningtider.spk.signing.exception.SigningException;
 import jakarta.annotation.Resource;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -267,11 +268,14 @@ public class DsmAcceptanceSourceServiceImpl
         }
         try {
             sourcePolicy.requireAllowed(artifact, null);
+            return new Download(artifact,
+                packages.verificationFile(artifactId));
+        } catch (SigningException blocked) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
         } catch (ArtifactException rejected) {
             if (!ArtifactErrorCode.SPK_SOURCE_BLOCKED.getCode().equals(rejected.getErrorCode())) throw rejected;
             throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
         }
-        return new Download(artifact, packages.verificationFile(artifactId));
     }
 
     private boolean eligible(SpkArtifactDto artifact) {

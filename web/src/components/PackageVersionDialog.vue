@@ -2,6 +2,7 @@
 import { useTargetProfile } from "../utils/targetProfile";
 import SpkOriginHistory from "./SpkOriginHistory.vue";
 import SpkDiffPanel from "./SpkDiffPanel.vue";
+import ArtifactSignaturePanel from "./ArtifactSignaturePanel.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { computed, onMounted, ref } from "vue";
 import { formatDateTime } from "../utils/dateTime";
@@ -25,7 +26,9 @@ const emit = defineEmits(["close", "changed", "open-build", "delete-version"]);
 const versionDetails = ref(null);
 const history = ref(null);
 const error = ref("");
-const busy = ref(false);
+const working = ref(false);
+const signatureBusy = ref(false);
+const busy = computed(() => working.value || signatureBusy.value);
 const packageVersions = ref([]);
 const categoryInput = ref("");
 const offeredVersion = ref(null);
@@ -59,13 +62,13 @@ const dsmPresentationFacts = computed(() => {
 async function run(work) {
     if (busy.value) return;
     error.value = "";
-    busy.value = true;
+    working.value = true;
     try {
         await work();
     } catch (failure) {
         error.value = failure instanceof Error ? failure.message : "操作失败";
     } finally {
-        busy.value = false;
+        working.value = false;
     }
 }
 
@@ -485,6 +488,17 @@ function approveHistory() {
             <p v-if="error" class="error" role="alert">
                 {{ error }}
             </p>
+            <ArtifactSignaturePanel
+                v-if="
+                    !['ARCHIVED', 'PURGED', 'PURGING', 'DELETING'].includes(
+                        history.state,
+                    )
+                "
+                @pending="signatureBusy = $event"
+                :key="'signing-' + history.id"
+                :artifact-id="history.id"
+                :sha256="history.sha256"
+            />
             <SpkDiffPanel
                 :key="'diff-' + history.id"
                 :artifact="history.artifact"

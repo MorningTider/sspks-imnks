@@ -21,6 +21,7 @@ import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.device.service.DeviceService;
 import com.morningtider.spk.preflight.dto.DependencyAvailabilityDto;
 import com.morningtider.spk.preflight.service.DependencyAvailabilityService;
+import com.morningtider.spk.signing.exception.SigningException;
 import jakarta.annotation.Resource;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -266,7 +267,9 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
                     SpkReleaseDependencies.describe(report));
             }
             return new Decision(device, before, next, null);
-        } catch (ChannelException | ArtifactException blocked) {
+        } catch (ChannelException
+            | ArtifactException
+            | SigningException blocked) {
             return new Decision(device, before, before, blocked.getMessage());
         }
     }

@@ -2,8 +2,13 @@ package com.morningtider.spk.backup;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.morningtider.spk.backup.OfflineCredentialVerifier.Certificate;
 import com.morningtider.spk.backup.OfflineCredentialVerifier.Group;
 import com.morningtider.spk.backup.OfflineCredentialVerifier.Secret;
+import com.morningtider.spk.backup.OfflineCredentialVerifier.Signing;
+import com.morningtider.spk.signing.component.SigningKeys;
+import com.morningtider.spk.signing.component.SigningKeys.Generated;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.crypto.encrypt.Encryptors;
 
@@ -11,6 +16,26 @@ import org.springframework.security.crypto.encrypt.Encryptors;
  * 固定加密域与设备、镜像上下文必须与源记录匹配。
  */
 class OfflineCredentialVerifierTest {
+
+    @Test
+    void restoredSignerMustMatchTheRegisteredCertificate() {
+        String master = "aB".repeat(32);
+        SigningKeys keys = SigningKeys.offline(master);
+        Generated issuer = keys.create("fixture");
+        Generated other = keys.create("fixture");
+        Signing matching = new Signing(List.of(new Certificate(issuer.certificate(), issuer.sealed())),
+            List.of());
+        OfflineCredentialVerifier.verifySigning(matching, master);
+        assertThrows(RuntimeException.class, () ->
+            OfflineCredentialVerifier.verifySigning(matching,
+                master.toLowerCase()));
+        assertThrows(RuntimeException.class, () ->
+            OfflineCredentialVerifier.verifySigning(matching, null));
+        Signing swapped = new Signing(List.of(new Certificate(issuer.certificate(), other.sealed())),
+            List.of());
+        assertThrows(RuntimeException.class, () ->
+            OfflineCredentialVerifier.verifySigning(swapped, master));
+    }
 
     @Test
     void verifiesOriginalEncryptionDomain() {

@@ -13,6 +13,7 @@ import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.mapper.SpkSourceMapper;
 import com.morningtider.spk.artifact.service.SpkSourceService;
+import com.morningtider.spk.signing.service.SpkSigningService;
 import com.morningtider.spk.upstream.component.WorkflowMatrix;
 import jakarta.annotation.Resource;
 import java.util.HashSet;
@@ -39,6 +40,10 @@ public class SpkSourceServiceImpl implements SpkSourceService {
     /** 仅在管理员尚未保存过策略时采用。 */
     @Value("${SPK_DEFAULT_WORKFLOW_ONLY:true}")
     private boolean workflowOnly = true;
+
+    @Resource
+    @Lazy
+    private SpkSigningService signing;
 
     @Resource
     @Lazy
@@ -189,6 +194,12 @@ public class SpkSourceServiceImpl implements SpkSourceService {
 
     @Override
     public void requireAllowed(SpkArtifactDto artifact, String runId) {
+        requireOriginAllowed(artifact, runId);
+        signing.requireValid(artifact);
+    }
+
+    @Override
+    public void requireOriginAllowed(SpkArtifactDto artifact, String runId) {
         SpkSourcePolicy policy = current();
         if (policy.allowManualUpload() &&
             !policy.requireWorkflowBuild() &&

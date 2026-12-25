@@ -61,6 +61,15 @@ if [[ -e "$incoming/build-worker.py" || -e "$incoming/build-spk.sh" || ${#worker
     required_files+=("${worker_files[@]}")
     worker_update=true
 fi
+# 备份脚本按当前 JAR 的管道协议提交密文，与其他运行文件一并校验和回退。
+runtime_files=()
+if [[ "$worker_update" == true ]]; then
+    runtime_files+=("${worker_files[@]}")
+fi
+if [[ -f "$incoming/sspks_backup.py" ]]; then
+    required_files+=(sspks_backup.py)
+    runtime_files+=(sspks_backup.py)
+fi
 (
     cd "$incoming"
     for file in "${required_files[@]}"; do
@@ -68,6 +77,9 @@ fi
         awk -v expected="$file" '$2 == expected { found=1 } END { exit !found }' SHA256SUMS
     done
     sha256sum --strict -c SHA256SUMS
+    if [[ -f sspks_backup.py ]]; then
+        python3 -c 'import ast, pathlib; ast.parse(pathlib.Path("sspks_backup.py").read_text())'
+    fi
     grep -qxE '[0-9a-f]{40}' revision
     mkdir new-web
     tar -xzf web.tar.gz -C new-web
@@ -99,7 +111,7 @@ if systemctl is-active --quiet "$timer_unit"; then
     timer_was_active=true
 fi
 platform_stopped=false
-worker_swap_started=false
+runtime_swap_started=false
 revision_swapped=false
 timer_restored=false
 completed=false
@@ -120,8 +132,8 @@ finish() {
             fi
             mv "$rollback_dir/previous-web" web || rollback_ok=false
         fi
-        if [[ "$worker_swap_started" == true ]]; then
-            for file in "${worker_files[@]}"; do
+        if [[ "$runtime_swap_started" == true ]]; then
+            for file in "${runtime_files[@]}"; do
                 if [[ -f "$rollback_dir/previous-$file" ]]; then
                     mv -f "$rollback_dir/previous-$file" "$file" || rollback_ok=false
                 else
@@ -189,19 +201,19 @@ install -m 644 "$rollback_dir/incoming/platform.jar" "$rollback_dir/next.jar"
 mv -f "$rollback_dir/next.jar" platform.jar
 mv web "$rollback_dir/previous-web"
 mv "$incoming/new-web" web
-if [[ "$worker_update" == true ]]; then
-    for file in "${worker_files[@]}"; do
+if [[ ${#runtime_files[@]} -gt 0 ]]; then
+    for file in "${runtime_files[@]}"; do
         if [[ -f "$file" ]]; then
             cp -p "$file" "$rollback_dir/previous-$file"
         fi
-        if [[ "$file" == *.png ]]; then
+        if [[ "$file" == *.png || "$file" == sspks_backup.py ]]; then
             install -m 644 "$incoming/$file" "$rollback_dir/next-$file"
         else
             install -m 755 "$incoming/$file" "$rollback_dir/next-$file"
         fi
     done
-    worker_swap_started=true
-    for file in "${worker_files[@]}"; do
+    runtime_swap_started=true
+    for file in "${runtime_files[@]}"; do
         mv -f "$rollback_dir/next-$file" "$file"
     done
 fi

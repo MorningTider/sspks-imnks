@@ -17,6 +17,8 @@
 
 保存 NAS 的 SSH 凭证前，请单独设置 64 个十六进制字符的 [`SPK_DEVICE_MASTER_KEY`](device-connection.md#部署前准备)，与数据库备份分开保管。也可以仅部署[只读 Agent](device-agent.md) 并核对 HTTPS 反向代理。按网络选择下载入口需显式开启[内外网分流](download-routing.md)。上线前请核对[来源策略](source-policy.md)，并按[平台备份与恢复](platform-backup.md)进行恢复演练。
 
+启用[套件签名](artifact-signing.md)前，给平台和备份任务配置同一份独立的 `SPK_SIGNING_MASTER_KEY`，确认平台的 Java 运行目录包含 `keytool`。仅配置密钥不会启用签名。管理员确认启用后，历史未签名包会立即停止供源，需核实来源和摘要后补签，或重新构建。
+
 ## Docker Compose 部署
 
 在仓库根目录准备权限为 `0600` 的 `.env`。将下面两项改为实际值。初始化令牌是随机生成的 64 位小写十六进制字符串。

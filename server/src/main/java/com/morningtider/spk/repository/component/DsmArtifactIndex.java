@@ -6,6 +6,7 @@ import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -17,7 +18,7 @@ import java.util.Map;
 import org.springframework.stereotype.Component;
 
 /**
- * 保存 DSM 查询所需的 INFO 字段和 MD5，首次读取已有 SPK 时自动补建索引。
+ * 保存 DSM 查询所需的 INFO 字段和 MD5。摘要、文件身份或状态时间发生变化时重新校验。
  */
 @Component
 public class DsmArtifactIndex {
@@ -26,7 +27,7 @@ public class DsmArtifactIndex {
     private ObjectMapper objectMapper;
 
     /**
-     * 读取与当前文件匹配的索引。多个请求共享同一次索引构建。
+     * 读取与当前文件匹配的索引，无法核实文件身份时重新计算摘要。
      *
      * @param file 已发布 SPK 的本地路径
      * @param sha256 数据库记录的 SPK 摘要
@@ -50,14 +51,19 @@ public class DsmArtifactIndex {
         String sha256,
         boolean persist) throws IOException {
         BasicFileAttributes attributes = Files.readAttributes(file,
-            BasicFileAttributes.class);
+            BasicFileAttributes.class,
+            LinkOption.NOFOLLOW_LINKS);
+        if (!attributes.isRegularFile()) throw new IOException("SPK 不是常规文件");
+        String identity = identity(file, attributes);
         String modifiedAt = attributes.lastModifiedTime().toString();
         Path index = file.resolveSibling(file.getFileName() + ".dsm-v1.json");
-        if (Files.exists(index)) {
+        if (identity != null &&
+            Files.isRegularFile(index, LinkOption.NOFOLLOW_LINKS)) {
             try {
                 Entry entry = objectMapper.readValue(index.toFile(),
                     Entry.class);
                 if (entry != null &&
+                    identity.equals(entry.identity()) &&
                     sha256.equals(entry.sha256()) &&
                     modifiedAt.equals(entry.modifiedAt()) &&
                     entry.size() == attributes.size() &&
@@ -75,7 +81,8 @@ public class DsmArtifactIndex {
         Map<String, String> info = SpkInspector.inspect(file);
         MessageDigest md5 = digest("MD5");
         MessageDigest sha = digest("SHA-256");
-        try (DigestInputStream input = new DigestInputStream(new DigestInputStream(Files.newInputStream(file), sha),
+        try (DigestInputStream input = new DigestInputStream(new DigestInputStream(Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS),
+                    sha),
                 md5)) {
             input.transferTo(OutputStream.nullOutputStream());
         }
@@ -88,8 +95,18 @@ public class DsmArtifactIndex {
             attributes.size(),
             HexFormat.of().formatHex(md5.digest()),
             info,
-            SpkInspector.readIcon(file) != null);
-        if (!persist) return entry;
+            SpkInspector.readIcon(file) != null,
+            identity);
+        BasicFileAttributes now = Files.readAttributes(file,
+            BasicFileAttributes.class,
+            LinkOption.NOFOLLOW_LINKS);
+        if (!now.isRegularFile() ||
+            attributes.size() != now.size() ||
+            !attributes.lastModifiedTime().equals(now.lastModifiedTime()) ||
+            (identity != null && !identity.equals(identity(file, now)))) {
+            throw new IOException("读取期间 SPK 文件有变化");
+        }
+        if (!persist || identity == null) return entry;
         Path temporary = Files.createTempFile(index.getParent(),
             "dsm-index-",
             ".tmp");
@@ -103,6 +120,23 @@ public class DsmArtifactIndex {
             Files.deleteIfExists(temporary);
         }
         return entry;
+    }
+
+    // 仅凭 mtime 和大小无法发现同尺寸替换后恢复原时间的文件。
+    private String identity(Path file,
+        BasicFileAttributes attributes) throws IOException {
+        if (attributes.fileKey() == null) return null;
+        try {
+            Object changed = Files.getAttribute(file,
+                "unix:ctime",
+                LinkOption.NOFOLLOW_LINKS);
+            return changed == null
+                ? null
+                : attributes.fileKey() + "@" + changed;
+        } catch (UnsupportedOperationException
+            | IllegalArgumentException unsupported) {
+            return null;
+        }
     }
 
     /**
@@ -124,5 +158,6 @@ public class DsmArtifactIndex {
         long size,
         String md5,
         Map<String, String> info,
-        Boolean iconAvailable) {}
+        Boolean iconAvailable,
+        String identity) {}
 }

@@ -53,6 +53,14 @@ public interface SpkSourceService {
     void requireAllowed(SpkArtifactDto artifact, String runId);
 
     /**
+     * 仅在签发前核实首次入库来源，不能用于放行下载、审批或设备操作。
+     *
+     * @param artifact 待签发制品
+     * @param runId 关联运行，没有时传空
+     */
+    void requireOriginAllowed(SpkArtifactDto artifact, String runId);
+
+    /**
      * 限定来源的套件禁止由外部聚合目录替代。
      *
      * @return 套件标识集合

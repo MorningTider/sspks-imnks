@@ -212,6 +212,14 @@ public interface PackageStore {
     /** 读取并校验 SPK，返回发布提交时用于复查的文件快照。 */
     SpkFileVerification verifyFile(String id);
 
+    /**
+     * 供独立签名管理使用。复核当前文件状态、摘要与大小，不据此交付或发布。
+     *
+     * @param id 制品标识
+     * @return 签发或诊断前的文件快照
+     */
+    SpkFileVerification verifyUnsignedFile(String id);
+
     /** 在发布事务中复查已验证的文件并更新发布状态。 */
     void publish(SpkFileVerification verification, String actor);
 
@@ -256,6 +264,15 @@ public interface PackageStore {
      * @throws ServiceException 记录不存在或尚未发布时抛出
      */
     Path file(String id);
+
+    /**
+     * 仅供 DSM 索引器查询。复核公开状态和当前证书，内容校验由索引器完成。
+     * 下载必须使用 file 接口，以便在交付前重新核对文件。
+     *
+     * @param id 已发布安装包标识
+     * @return 索引读取路径
+     */
+    Path catalogFile(String id);
 
     /**
      * 校验并返回可供管理员进行实机测试的文件路径。

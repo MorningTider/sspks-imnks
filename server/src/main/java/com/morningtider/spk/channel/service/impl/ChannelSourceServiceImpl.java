@@ -13,6 +13,7 @@ import com.morningtider.spk.device.exception.DeviceException;
 import com.morningtider.spk.device.service.DeviceService;
 import com.morningtider.spk.repository.service.DsmAcceptanceSourceService.RequestTarget;
 import com.morningtider.spk.repository.vo.DsmRepositoryVo;
+import com.morningtider.spk.signing.exception.SigningException;
 import jakarta.annotation.Resource;
 import java.util.List;
 import org.springframework.stereotype.Service;
@@ -91,6 +92,7 @@ public class ChannelSourceServiceImpl implements ChannelSourceService {
                     language),
                 file);
         } catch (ArtifactException
+            | SigningException
             | DeviceException
             | ChannelException denied) {
             throw new ChannelException(ChannelErrorCode.DENIED);

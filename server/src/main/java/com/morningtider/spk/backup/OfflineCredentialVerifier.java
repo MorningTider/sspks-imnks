@@ -3,6 +3,10 @@ package com.morningtider.spk.backup;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.auth.config.SecurityConfiguration;
 import com.morningtider.spk.common.component.FileDownloadResponse;
+import com.morningtider.spk.signing.component.ArtifactManifest;
+import com.morningtider.spk.signing.component.SigningKeys;
+import com.morningtider.spk.signing.entity.SigningCertificateDo;
+import com.morningtider.spk.signing.entity.SigningItemDo;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -12,8 +16,12 @@ import java.nio.file.Path;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.cert.X509Certificate;
+import java.util.Base64;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -70,6 +78,41 @@ public final class OfflineCredentialVerifier {
                 throw new IllegalArgumentException();
             }
             decrypt(item, key);
+        }
+        if (request.signing() != null) verifySigning(request.signing(),
+            System.getenv("SPK_SIGNING_MASTER_KEY"));
+    }
+
+    // 恢复时保留已撤销的历史签名证据。允许供源的范围由接口演练按当前信任策略另行核实。
+    static void verifySigning(Signing signing, String masterKey) {
+        SigningKeys keys = SigningKeys.offline(masterKey);
+        Map<String, Issuer> issuers = new HashMap<>();
+        int active = 0;
+        for (Certificate entry : signing.certificates()) {
+            SigningCertificateDo row = entry.certificate();
+            X509Certificate x509 = keys.certificate(row);
+            if (issuers.put(row.id(), new Issuer(row, x509)) != null) throw new IllegalArgumentException();
+            if ("ACTIVE".equals(row.status())) {
+                active++;
+                byte[] proof = keys.sign(row, entry.sealed(), row.der());
+                if (!keys.verify(x509, row.der(), proof)) throw new IllegalArgumentException();
+            } else if (entry.sealed() != null) throw new IllegalArgumentException();
+        }
+        if (active != 1) throw new IllegalArgumentException();
+        for (SigningItemDo item : signing.history()) {
+            Issuer issuer = issuers.get(item.certificateId());
+            if (issuer == null ||
+                !issuer.row().fingerprint().equals(item.fingerprint()) ||
+                item.signedAt() < issuer.row().createdAt() ||
+                item.signedAt() < issuer.x509().getNotBefore().getTime() ||
+                item.signedAt() > issuer.row().expiresAt() ||
+                (issuer.row().retiredAt() != null &&
+                    item.signedAt() > issuer.row().retiredAt()) ||
+                !keys.verify(issuer.x509(),
+                    ArtifactManifest.bytes(item),
+                    Base64.getDecoder().decode(item.signature()))) {
+                throw new IllegalArgumentException();
+            }
         }
     }
 
@@ -136,9 +179,17 @@ public final class OfflineCredentialVerifier {
 
     record Download(String id, String sha256, long size) {}
 
+    record Signing(List<Certificate> certificates,
+        List<SigningItemDo> history) {}
+
+    record Certificate(SigningCertificateDo certificate, byte[] sealed) {}
+
+    private record Issuer(SigningCertificateDo row, X509Certificate x509) {}
+
     record Request(String admin,
         String adminHash,
         List<Secret> secrets,
         String storage,
-        List<Download> downloads) {}
+        List<Download> downloads,
+        Signing signing) {}
 }

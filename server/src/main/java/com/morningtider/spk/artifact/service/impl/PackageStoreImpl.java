@@ -35,6 +35,7 @@ import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
 import com.morningtider.spk.repository.component.DsmArtifactIndex;
 import com.morningtider.spk.repository.mapper.DsmAcceptanceSourceMapper;
+import com.morningtider.spk.signing.service.SpkSigningService;
 import com.morningtider.spk.upstream.component.WorkflowMatrix;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
@@ -44,6 +45,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -87,6 +89,10 @@ import org.sqlite.SQLiteConnection;
 public class PackageStoreImpl implements PackageStore {
 
     private static final Logger LOG = LoggerFactory.getLogger(PackageStoreImpl.class);
+
+    @Resource
+    @Lazy
+    private SpkSigningService signing;
 
     @Resource
     @Lazy
@@ -199,7 +205,7 @@ public class PackageStoreImpl implements PackageStore {
 
     private List<SpkArtifactDto> list(boolean publishedOnly, String packageId) {
         Set<String> excluded = protectedPackages();
-        return toArtifacts(artifactService
+        List<SpkArtifactDto> items = toArtifacts(artifactService
                 .lambdaQuery()
                 .eq(publishedOnly, SpkArtifactDo::getState, "PUBLISHED")
                 .eq(packageId != null, SpkArtifactDo::getPackageId, packageId)
@@ -209,6 +215,8 @@ public class PackageStoreImpl implements PackageStore {
                 .orderByDesc(SpkArtifactDo::getCreatedAt)
                 .orderByDesc(SpkArtifactDo::getId)
                 .list());
+        if (!publishedOnly || !signing.enabled()) return items;
+        return items.stream().filter(signing::available).toList();
     }
 
     private List<SpkArtifactDto> toArtifacts(List<SpkArtifactDo> rows) {
@@ -486,6 +494,8 @@ public class PackageStoreImpl implements PackageStore {
             }
             SpkArtifactDto duplicate = SpkArtifactDto.from(existing);
             sourcePolicy.record(duplicate, origin, false);
+            // 重复入库不能将未签名、已被替换或证书撤销的历史包重新签发。
+            if (signing.enabled()) verifyArtifactFile(duplicate);
             return duplicate;
         }
 
@@ -532,7 +542,13 @@ public class PackageStoreImpl implements PackageStore {
             throw new ArtifactException(ArtifactErrorCode.SPK_READ_FAILED,
                 exception);
         }
-        return find(artifact.getId(), false);
+        SpkArtifactDto saved = find(artifact.getId(), false);
+        if (signing.enabled()) {
+            SpkFileVerification snapshot = verifyContents(saved);
+            signing.signOnIngest(saved);
+            requireVerification(saved, snapshot);
+        }
+        return saved;
     }
 
     private String sha256(Path file)
@@ -560,6 +576,9 @@ public class PackageStoreImpl implements PackageStore {
             throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
         }
         SpkArtifactDto result = SpkArtifactDto.from(artifact);
+        if (published && !signing.available(result)) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
+        }
         result.setPublicReleaseBlocked(excluded.contains(artifact.getPackageId()));
         return result;
     }
@@ -801,6 +820,7 @@ public class PackageStoreImpl implements PackageStore {
         return Boolean.TRUE.equals(transactionTemplate.execute(status -> {
                 SpkArtifactDto artifact = find(verification.id(), false);
                 if ("PUBLISHED".equals(artifact.getState())) {
+                    requireVerification(artifact, verification);
                     sourcePolicy.requireAllowed(artifact, null);
                     return true;
                 }
@@ -871,21 +891,29 @@ public class PackageStoreImpl implements PackageStore {
 
     @Override
     public SpkFileVerification verifyFile(String id) {
-        return verifyAvailableArtifact(find(id, false));
+        return verifyArtifactFile(find(id, false));
     }
 
-    private SpkFileVerification verifyAvailableArtifact(SpkArtifactDto artifact) {
-        if (List.of("ARCHIVED", "PURGING", "PURGED", "DELETING").contains(artifact.getState())) {
-            throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
-        }
-        return verifyArtifactFile(artifact);
+    @Override
+    public SpkFileVerification verifyUnsignedFile(String id) {
+        return verifyContents(find(id, false));
     }
 
     private SpkFileVerification verifyArtifactFile(SpkArtifactDto artifact) {
+        SpkFileVerification snapshot = verifyContents(artifact);
+        signing.requireValid(artifact);
+        return snapshot;
+    }
+
+    private SpkFileVerification verifyContents(SpkArtifactDto artifact) {
+        if (List.of("ARCHIVED", "PURGING", "PURGED", "DELETING").contains(artifact.getState())) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_STATE_CONFLICT);
+        }
         Path path = storage.resolve(artifact.getId() + ".spk");
         try {
             BasicFileAttributes before = Files.readAttributes(path,
-                BasicFileAttributes.class);
+                BasicFileAttributes.class,
+                LinkOption.NOFOLLOW_LINKS);
             if (!before.isRegularFile() ||
                 before.size() != artifact.getSizeBytes() ||
                 !artifact.getSha256().equals(sha256(path))) {
@@ -895,7 +923,7 @@ public class PackageStoreImpl implements PackageStore {
                 path,
                 artifact.getSha256(),
                 before);
-            requireVerification(artifact, verification);
+            requireSnapshot(artifact, verification);
             return verification;
         } catch (IOException | NoSuchAlgorithmException exception) {
             throw new ArtifactException(ArtifactErrorCode.SPK_REVIEW_FILE_INVALID,
@@ -905,11 +933,23 @@ public class PackageStoreImpl implements PackageStore {
 
     private void requireVerification(SpkArtifactDto artifact,
         SpkFileVerification verification) {
+        requireSnapshot(artifact, verification);
+        signing.requireValid(artifact);
+    }
+
+    private void requireSnapshot(SpkArtifactDto artifact,
+        SpkFileVerification verification) {
         BasicFileAttributes before = verification.attributes();
         try {
             BasicFileAttributes now = Files.readAttributes(verification.file(),
-                BasicFileAttributes.class);
-            if (!artifact.getSha256().equals(verification.sha256()) ||
+                BasicFileAttributes.class,
+                LinkOption.NOFOLLOW_LINKS);
+            if (!now.isRegularFile() ||
+                !artifact.getId().equals(verification.id()) ||
+                !storage
+                    .resolve(artifact.getId() + ".spk")
+                    .equals(verification.file()) ||
+                !artifact.getSha256().equals(verification.sha256()) ||
                 artifact.getSizeBytes() != before.size() ||
                 now.size() != before.size() ||
                 !now.lastModifiedTime().equals(before.lastModifiedTime()) ||
@@ -1012,13 +1052,26 @@ public class PackageStoreImpl implements PackageStore {
             null, Instant.parse(event.getOccurredAt()).toEpochMilli()));
     }
 
+    @Override
+    public Path catalogFile(String id) {
+        SpkArtifactDto item = find(id, true);
+        return storage.resolve(item.getId() + ".spk");
+    }
+
     /**
      * 获取允许公开下载的文件路径。
      */
     @Override
     public Path file(String id) {
-        find(id, true);
-        return storage.resolve(id + ".spk");
+        SpkArtifactDto item = find(id, true);
+        if (!signing.enabled()) return storage.resolve(id + ".spk");
+        try {
+            return verifyContents(item).file();
+        } catch (ArtifactException unavailable) {
+            // 公开目录跳过损坏的单个包，管理员仍可核实具体原因。
+            throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND,
+                unavailable);
+        }
     }
 
     @Override
@@ -1038,7 +1091,7 @@ public class PackageStoreImpl implements PackageStore {
     @Override
     public SpkDsmPresentationDto dsmPresentation(String id) {
         SpkArtifactDto artifact = find(id, false);
-        SpkFileVerification verification = verifyAvailableArtifact(artifact);
+        SpkFileVerification verification = verifyArtifactFile(artifact);
         try {
             SpkInspector.PackageInfo info = SpkInspector.inspectPackageInfo(verification.file());
             SpkInspector.DsmConfiguration configuration =

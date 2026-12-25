@@ -188,7 +188,7 @@ class DsmRepositoryTest {
             }
 
             @Override
-            public Path file(String id) {
+            public Path catalogFile(String id) {
                 return directory.resolve(id);
             }
         };

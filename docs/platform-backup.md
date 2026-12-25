@@ -10,9 +10,18 @@
 - 公开地址、上游调度和部分运行参数采用环境变量白名单写入 settings.json。外部环境文件、主密钥、外部数据库、NAS 应用数据、镜像缓存和临时构建目录需单独管理。备份整体包含内部配置和账户信息，存放在受保护的加密卷并限制目录权限。
 - 密文使用平台自身的解密实现核对。按数据库实际用到的模块从受限环境载入 SPK_AI_MASTER_KEY、SPK_GIT_CREDENTIAL_MASTER_KEY、SPK_WEBHOOK_MASTER_KEY、SPK_DEPENDENCY_MASTER_KEY、SPK_EXTERNAL_SOURCE_MASTER_KEY 和 SPK_DEVICE_MASTER_KEY。镜像源沿用平台已有的 Git 主密钥回退设置。
 
+## 套件签名和恢复
+
+启用平台独立签名后，备份会保存签名策略、X.509 证书、活动证书的私钥密文和历次制品签名。单独保管对应的 `SPK_SIGNING_MASTER_KEY`，它是 64 位十六进制字符串，恢复时须保持原始大小写。主密钥不写入备份设置、报告、命令行或 MVC 演练进程。
+
+- `create`、`preview` 和 `drill` 复核证书指纹、签发身份及历史签名与制品元数据的绑定。离线校验器用恢复出的活动私钥签署证书字节，再用对应公钥验签。缺少或用错主密钥、私钥与证书不匹配、历史签名损坏都会使检查失败。未启用签名时无须提供该密钥。
+- 启用签名的备份报告包含 `counts.signingCertificates` 和 `counts.artifactSignatures`。后者包含换签历史。`counts.credentials` 包含一份活动私钥密文。请在完成证书轮换或撤销后重新备份。旧副本保留备份时的信任状态，生产恢复前须核对备份后发生的撤销记录和当前证书指纹。
+- 基础演练核对所有已发布文件的内容与摘要。已撤销证书的历史记录以及尚待补签的包仍可备份。接口演练只向测试机型提供当前策略允许下载的制品，并要求至少一个符合条件的本地包。
+- systemd 从 `/etc/sspks-platform.env` 为平台和备份服务加载主密钥。Compose 将该变量传入平台容器，镜像内的脚本位于 `/app/sspks_backup.py`。运行容器内的备份任务时需另行挂载受保护的独立备份目录。macOS 升级包附带 `runtime/sspks_backup.py`，为平台服务与备份任务分别配置同一主密钥。初始化和轮换证书需要运行 Java 的环境提供可执行的 `keytool`。
+
 ## 手动创建
 
-示例采用 systemd 安装布局。先按实际配置核对数据库、制品和依赖目录。备份目标须独立，权限为 0700。未引用依赖归档时可省略 --dependencies。
+示例采用 systemd 安装布局。先按实际配置核对数据库、制品和依赖目录。备份目标须独立，权限为 0700。未引用依赖归档时可省略 --dependencies。有引用且省略该选项时，脚本会读取平台环境的 `SPK_BUILD_DEPENDENCY_ARCHIVES`。
 
 ```sh
 python3 /opt/sspks-platform/sspks_backup.py create \

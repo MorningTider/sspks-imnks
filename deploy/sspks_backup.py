@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """SSPKS SQLite 在线备份、只读预览和离线恢复演练。"""
 import argparse
+import base64
 import contextlib
 import datetime as dt
 import fcntl
@@ -139,7 +140,39 @@ def expected(db):
     counts["artifacts"] = sum(name.endswith(".spk") for name in entries)
     counts["published"] = db.execute("SELECT COUNT(*) FROM spk_artifacts WHERE state='PUBLISHED'").fetchone()[0]
     counts["dependencies"] = len(entries) - counts["artifacts"]
+    if "spk_signing_policy" in tables and db.execute("SELECT 1 FROM spk_signing_policy").fetchone():
+        counts["signingCertificates"] = db.execute("SELECT count(*) FROM spk_signing_certificates").fetchone()[0]
+        counts["artifactSignatures"] = db.execute("SELECT count(*) FROM spk_artifact_signatures").fetchone()[0]
     return entries, counts, tables
+
+
+def signing_snapshot(db, tables):
+    """提取平台签名记录，私钥仅以密文通过匿名管道交给原版校验器。"""
+    names = {"spk_signing_policy", "spk_signing_certificates", "spk_artifact_signatures"}
+    if not (tables & names):
+        return None
+    require(names.issubset(tables), "签名数据表不完整")
+    if not db.execute("SELECT 1 FROM spk_signing_policy").fetchone():
+        require(not db.execute("SELECT 1 FROM spk_signing_certificates").fetchone()
+                and not db.execute("SELECT 1 FROM spk_artifact_signatures").fetchone(), "缺少套件签名策略")
+        return None
+    certificates = []
+    rows = db.execute("""SELECT id, fingerprint, der, subject, status, creator, created_at AS createdAt,
+                         expires_at AS expiresAt, retired_at AS retiredAt, revoked_at AS revokedAt,
+                         revoked_by AS revokedBy, reason, ciphertext FROM spk_signing_certificates""")
+    for row in rows:
+        entry = dict(zip((field[0] for field in rows.description), row))
+        sealed = entry.pop("ciphertext")
+        entry["der"] = base64.b64encode(entry["der"]).decode("ascii")
+        certificates.append({"certificate": entry,
+                             "sealed": None if sealed is None else base64.b64encode(sealed).decode("ascii")})
+    require(sum(c["certificate"]["status"] == "ACTIVE" for c in certificates) == 1, "缺少当前签发证书")
+    rows = db.execute("""SELECT s.artifact_id AS artifactId, a.package_id AS packageId, a.version, a.arch,
+                         a.size_bytes AS sizeBytes, a.sha256, s.certificate_id AS certificateId, s.fingerprint,
+                         s.signed_at AS signedAt, s.signer, s.signature
+                         FROM spk_artifact_signatures s JOIN spk_artifacts a ON s.artifact_id=a.id ORDER BY s.seq""")
+    columns = [field[0] for field in rows.description]
+    return {"certificates": certificates, "history": [dict(zip(columns, row)) for row in rows]}
 
 
 def validate_secrets(db, tables, jar, user, storage):
@@ -155,7 +188,8 @@ def validate_secrets(db, tables, jar, user, storage):
                             WHERE a.username=? AND COALESCE(r.account_role,'ADMIN')='ADMIN'""", (user,)).fetchone()
         require(row and row[0] and os.environ.get("SSPKS_DRILL_PASSWORD"), "缺少演练管理员账号或密码")
         admin = row[0]
-    if secrets or admin:
+    signing = signing_snapshot(db, tables)
+    if secrets or admin or signing:
         env = {key: value for key, value in os.environ.items()
                if (key.startswith("SPK_") and key.endswith("_MASTER_KEY"))
                or key in {"PATH", "JAVA_HOME", "SSPKS_DRILL_PASSWORD"}}
@@ -166,14 +200,17 @@ def validate_secrets(db, tables, jar, user, storage):
         if storage:
             downloads = [{"id": key, "sha256": digest, "size": size} for key, digest, size in
                          db.execute("SELECT id,sha256,size_bytes FROM spk_artifacts WHERE state='PUBLISHED'")]
-        body = json.dumps({"admin": user, "adminHash": admin, "secrets": secrets,
-                           "storage": str(storage) if storage else None, "downloads": downloads}).encode()
+        payload = {"admin": user, "adminHash": admin, "secrets": secrets,
+                   "storage": str(storage) if storage else None, "downloads": downloads}
+        if signing:
+            payload["signing"] = signing
+        body = json.dumps(payload).encode()
         with tempfile.TemporaryDirectory() as empty:
             result = subprocess.run(command, input=body, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                     env=env, cwd=empty, timeout=21600 if storage else 180, check=False)
         require(result.returncode == 0 and result.stdout.strip() == b"SSPKS_OK",
                 "离线校验失败，请检查 Java、平台版本、管理员凭证和各模块主密钥")
-    return len(secrets)
+    return len(secrets) + int(signing is not None)
 
 
 def entries_on_disk(root):
@@ -271,6 +308,10 @@ def create(args):
         db_snapshot(data, work / "platform.db")
         with database(work / "platform.db") as db:
             expected_files, counts, _ = expected(db)
+        if counts["dependencies"] and not args.dependencies and os.environ.get("SPK_BUILD_DEPENDENCY_ARCHIVES"):
+            dependencies = directory(Path(os.environ["SPK_BUILD_DEPENDENCY_ARCHIVES"]))
+            separate(dependencies, root)
+            stores["dependencies"] = dependencies
         settings = {k: os.environ[k] for k in SAFE_CONFIG if k in os.environ}
         require(not re.search(r"[@?#]", settings.get("SPK_PUBLIC_BASE_URL", "")), "公开地址包含凭证或参数")
         write_json(work / "settings.json", settings)
