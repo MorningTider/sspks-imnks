@@ -125,7 +125,7 @@ P1 包括 D01–D05 和 D07，P2 包括 D06、D08 和 D09。设备与终端的�
 ## 进行中与阻塞
 
 - C02 已用样例验证五份旧项目策略和一个通用样例，尚未改动线上项目修订或在测试 NAS 升级。
-- B08、B09 已在隔离环境模拟安装、升级、重启、健康与样本检查、延迟清理及断线复核。真实 DSM 套件进程、主菜单可见性、数据库样本、恢复与通知仍需在[专用测试机](nas-execution.md)验证。升级失败保留现场，未启用强制回滚。
+- B08、B09 已在隔离环境模拟安装、升级、重启、健康与样本检查、延迟清理及断线复核。失败和待复核任务会[记录运行告警](acceptance-workflow.md#接收实机验收告警)，已覆盖重复轮询及超时。真实 DSM 套件进程、主菜单可见性、数据库样本、恢复与外部通知送达仍需在[专用测试机](nas-execution.md)验证。升级失败保留现场，未启用强制回滚。
 - C04 已在隔离环境串起[按设备验收候选包](publishing.md#按设备验收候选包)、临时源和回退影响预览。[验收源测试](../server/src/test/java/com/morningtider/spk/repository/DsmDeviceAcceptanceTest.java)、[回退预览测试](../server/src/test/java/com/morningtider/spk/device/DeviceSupplyTest.java)和[实机记录测试](../server/src/test/java/com/morningtider/spk/artifact/SpkRuntimeTargetTest.java)覆盖不同架构与固件、同型号设备独立供源、解绑后旧地址失效和版本不符拦截。Chrome 已验证从草稿预检到人工登记的页面流程。待在多台真实 NAS 上确认目录、安装与回退影响。
 - C05、C06 的调度与整组发布已用两种架构的模拟 Worker 验证。真实 ARM64 节点和不同型号 NAS 上的安装验收仍待进行。C08 仅使用有效目录和已知声明，未核实外部文件内容。
 - A07 已通过[离线恢复演练](platform-backup.md)，没有执行生产切换。D04 的真实下载路径取决于部署网络，分流默认关闭。

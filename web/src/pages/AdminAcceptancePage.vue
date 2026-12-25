@@ -45,6 +45,7 @@ const filtered = computed(() => {
         (task) =>
             (!state.value || task.state === state.value) &&
             [
+                task.id,
                 task.deviceName,
                 task.host,
                 task.packageId,
@@ -146,7 +147,7 @@ onUnmounted(() => window.clearInterval(timer));
                 >搜索验收任务<input
                     v-model="keyword"
                     type="search"
-                    placeholder="设备、主机、套件、版本或运行编号"
+                    placeholder="任务编号、运行编号、设备、主机或套件版本"
             /></label>
             <label
                 >任务状态<select v-model="state">
@@ -206,7 +207,9 @@ onUnmounted(() => window.clearInterval(timer));
                     <tr v-for="task in filtered" :key="task.id">
                         <th scope="row">
                             {{ task.packageId }} {{ task.version
-                            }}<small :title="task.runId"
+                            }}<small :title="task.id"
+                                >任务 {{ task.id.slice(0, 8) }}</small
+                            ><small :title="task.runId"
                                 >运行 {{ task.runId.slice(0, 8) }}</small
                             >
                         </th>

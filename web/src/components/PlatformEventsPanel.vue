@@ -60,6 +60,8 @@ const outcomes: Record<string, string> = {
     REFERENCE_CHANGED: "引用已变化",
     NO_CANDIDATE: "暂无候选",
     RECOVERED: "恢复查询",
+    ACCEPTANCE_REVIEW: "实机验收中断或结果不一致，请复核",
+    ACCEPTANCE_FAILED: "实机验收失败，请查看验收任务",
     ALERT_OPEN: "告警触发",
     ALERT_RESOLVED: "告警解除",
     FAILED: "检测失败",

@@ -2267,11 +2267,18 @@ CREATE TABLE IF NOT EXISTS spk_acceptance_tasks (
     UNIQUE(run_id,node_id,device_id),
     UNIQUE(run_id,node_id,device_key)
 );
+-- 验收告警入队凭据，避免事件归档后重复发送。
+CREATE TABLE IF NOT EXISTS spk_acceptance_alerts (
+    task_id TEXT PRIMARY KEY REFERENCES spk_acceptance_tasks(id) ON DELETE CASCADE
+);
+
 CREATE UNIQUE INDEX IF NOT EXISTS spk_acceptance_locked ON spk_acceptance_tasks(device_key)
     WHERE state IN ('PREFLIGHT','INSTALLING','RECONCILING');
 CREATE INDEX IF NOT EXISTS spk_acceptance_due ON spk_acceptance_tasks(state,deadline);
 CREATE INDEX IF NOT EXISTS spk_acceptance_recent ON spk_acceptance_tasks(created_at);
 INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_acceptance_alerts','','失败或需复核的验收任务通知记录'),
+    ('spk_acceptance_alerts','task_id','已写入平台事件和通知队列的验收任务'),
     ('spk_acceptance_tasks','','流水线实机验收的按次授权、设备锁和证据'),
     ('spk_acceptance_tasks','id','验收任务及远端收据标识'),
     ('spk_acceptance_tasks','project_id','项目标识'),

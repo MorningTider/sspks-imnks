@@ -20,6 +20,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.acceptance.component.AcceptanceAlerts;
 import com.morningtider.spk.acceptance.component.AcceptanceQueue;
 import com.morningtider.spk.acceptance.component.AcceptanceRecords;
 import com.morningtider.spk.acceptance.dto.AcceptanceStatus;
@@ -121,6 +122,9 @@ class AcceptanceFlowTest {
 
     @Resource
     private AcceptanceAdminService admin;
+
+    @Resource
+    private AcceptanceAlerts alerts;
 
     @Resource
     private AcceptanceTaskMapper tasks;
@@ -463,6 +467,12 @@ class AcceptanceFlowTest {
         assertEquals("FAILED", tick().state());
         assertNull(queue.claim());
         verify(nas, never()).execute(any(), any());
+        alerts.report();
+        alerts.report();
+        assertEquals(1,
+            db.queryForObject("SELECT COUNT(*) FROM spk_platform_events WHERE category='OPERATIONS' AND outcome='ACCEPTANCE_REVIEW' AND subject_id=?",
+                Integer.class,
+                task().id()));
         verify(nas, times(1)).review(any());
         assertThrows(AcceptanceException.class, this::gate);
     }
@@ -511,6 +521,11 @@ class AcceptanceFlowTest {
         row.setDeadline(0);
         tasks.updateById(row);
         assertNull(queue.claim());
+        alerts.report();
+        assertEquals(1,
+            db.queryForObject("SELECT COUNT(*) FROM spk_platform_events WHERE category='OPERATIONS' AND outcome='ACCEPTANCE_FAILED' AND subject_id=?",
+                Integer.class,
+                task().id()));
         assertEquals("FAILED", task().state());
         run("next");
         service.tick("project", "next", "verify", artifact.getId(), policy);

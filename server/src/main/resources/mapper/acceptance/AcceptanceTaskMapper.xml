@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.acceptance.mapper.AcceptanceTaskMapper">
+    <select id="unreported" resultType="com.morningtider.spk.acceptance.entity.AcceptanceTaskDo">
+        SELECT t.id, t.state FROM spk_acceptance_tasks t
+        WHERE t.state IN ('REVIEW','FAILED') AND t.completed_at IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM spk_acceptance_alerts a WHERE a.task_id = t.id)
+        ORDER BY t.completed_at, t.id LIMIT 32
+    </select>
+    <insert id="markReported">
+        INSERT INTO spk_acceptance_alerts (task_id) VALUES (#{id}) ON CONFLICT(task_id) DO NOTHING
+    </insert>
     <select id="batch" resultType="com.morningtider.spk.acceptance.entity.AcceptanceTaskDo">
         SELECT * FROM spk_acceptance_tasks WHERE run_id=#{runId} AND node_id=#{nodeId} ORDER BY device_id
     </select>

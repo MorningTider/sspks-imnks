@@ -12,6 +12,21 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface AcceptanceTaskMapper extends BaseMapper<AcceptanceTaskDo> {
     /**
+     * 读取尚未入队的失败和待复核记录，不查询设备敏感字段。
+     *
+     * @return 任务号和终态
+     */
+    List<AcceptanceTaskDo> unreported();
+
+    /**
+     * 在事件写入事务中登记一次告警。
+     *
+     * @param id 验收任务号
+     * @return 是否首次登记
+     */
+    int markReported(@Param("id") String id);
+
+    /**
      * 查找冻结的整批任务。
      *
      * @param runId 运行

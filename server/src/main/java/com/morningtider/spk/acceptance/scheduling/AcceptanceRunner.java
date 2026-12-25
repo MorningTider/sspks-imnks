@@ -1,5 +1,6 @@
 package com.morningtider.spk.acceptance.scheduling;
 
+import com.morningtider.spk.acceptance.component.AcceptanceAlerts;
 import com.morningtider.spk.acceptance.component.AcceptanceQueue;
 import com.morningtider.spk.acceptance.entity.AcceptanceTaskDo;
 import jakarta.annotation.PostConstruct;
@@ -30,6 +31,9 @@ public class AcceptanceRunner {
     private boolean initialized;
 
     @Resource
+    private AcceptanceAlerts alerts;
+
+    @Resource
     private AcceptanceQueue queue;
 
     /**
@@ -37,7 +41,20 @@ public class AcceptanceRunner {
      */
     @PostConstruct
     public void start() {
+        executor.scheduleWithFixedDelay(this::notifyFailures,
+            10,
+            20,
+            TimeUnit.SECONDS);
         executor.scheduleWithFixedDelay(this::dispatch, 5, 3, TimeUnit.SECONDS);
+    }
+
+    private void notifyFailures() {
+        try {
+            alerts.report();
+        } catch (RuntimeException failure) {
+            log.warn("验收告警暂未入队，下轮重试 {}",
+                failure.getClass().getSimpleName());
+        }
     }
 
     private void dispatch() {
