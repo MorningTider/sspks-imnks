@@ -493,7 +493,7 @@ async function refresh(includeHistory = false) {
             const [stages, records, repairs] = await Promise.allSettled([
                 listBuildPhases(props.buildId),
                 listBuildLogs(props.buildId),
-                task.value?.pipelineRevisionId
+                task.value?.pipelineRevisionId || task.value?.scriptRepairable
                     ? listRecipeRepairs(task.value.projectId, props.buildId)
                     : Promise.resolve([]),
             ]);

@@ -37,6 +37,8 @@ public final class SpkInspector {
     private static final int PNG_IHDR = 0x49484452;
     private static final int MAX_ICON_BYTES = 256 * 1024;
     private static final int MAX_CONFIGURATION_BYTES = 65536;
+    private static final int MAX_UPGRADE_SCRIPT_BYTES = 1024 * 1024;
+    private static final String DATABASE_MARKER = "\n# SSPKS-DATABASE-V1\n";
     private static final String RESOURCE_PATH = "conf/resource";
     private static final String PACKAGE_DEPENDENCIES_PATH = "conf/PKG_DEPS";
     private static final Pattern CONTAINER_INFO_DEPENDENCY = Pattern.compile("^[ \\t]*install_dep_packages[ \\t]*=[^\\r\\n]*\\b(?:ContainerManager|Docker)\\b",
@@ -56,6 +58,42 @@ public final class SpkInspector {
      */
     public static boolean hasContainerInfoDependency(String info) {
         return CONTAINER_INFO_DEPENDENCY.matcher(info).find();
+    }
+
+    /**
+     * 按设备验收脚本的规则读取升级助手标记。调用方保留流的所有权，可复用同一文件发送套件。
+     *
+     * @param archive 已通过基础校验、位于起始位置的 SPK 归档
+     * @return 套件要求数据库样本验收时返回真
+     * @throws IOException 归档无法读取或升级助手存在歧义时抛出
+     */
+    public static boolean requiresDatabaseVerification(InputStream archive) throws IOException {
+        boolean found = false;
+        boolean required = false;
+        int entries = 0;
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(CloseShieldInputStream.wrap(archive))) {
+            TarArchiveEntry entry;
+            while ((entry = tar.getNextEntry()) != null) {
+                if (++entries > 10000) throw new InvalidSpkException("归档条目过多");
+                if (!"scripts/sspks-upgrade".equals(Path.of(entry.getName()).normalize().toString())) {
+                    continue;
+                }
+                if (found ||
+                    !entry.isFile() ||
+                    entry.isLink() ||
+                    entry.isSymbolicLink() ||
+                    entry.getSize() <= 0 ||
+                    entry.getSize() > MAX_UPGRADE_SCRIPT_BYTES) {
+                    throw new InvalidSpkException("套件升级助手无效或重复");
+                }
+                found = true;
+                byte[] content = tar.readNBytes((int) entry.getSize());
+                if (content.length != entry.getSize()) throw new InvalidSpkException("套件升级助手不完整");
+                required = new String(content,
+                    StandardCharsets.ISO_8859_1).contains(DATABASE_MARKER);
+            }
+        }
+        return required;
     }
 
     /**

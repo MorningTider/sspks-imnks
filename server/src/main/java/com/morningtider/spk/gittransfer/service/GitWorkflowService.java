@@ -2,12 +2,15 @@ package com.morningtider.spk.gittransfer.service;
 
 import com.morningtider.spk.gittransfer.dto.GitWorkflowDto.Bind;
 import com.morningtider.spk.gittransfer.dto.GitWorkflowDto.Comparison;
+import com.morningtider.spk.gittransfer.dto.GitWorkflowDto.Confirmation;
+import com.morningtider.spk.gittransfer.dto.GitWorkflowDto.Destination;
 import com.morningtider.spk.gittransfer.dto.GitWorkflowDto.Link;
 import com.morningtider.spk.gittransfer.dto.GitWorkflowDto.Source;
+import com.morningtider.spk.gittransfer.dto.GitWorkflowDto.Sync;
 import java.util.List;
 
 /**
- * 从已保存的 Git 仓库读取工作流文档并记录来源，不检出源码、不更改工作流。
+ * 从项目 Git 仓库同步流水线声明并登记来源，不检出源码、不自动修改活动工作流。
  */
 public interface GitWorkflowService {
     /**
@@ -36,4 +39,24 @@ public interface GitWorkflowService {
      * @return 最近的记录
      */
     List<Link> links(String projectId);
+
+    /**
+     * 对比分支头和已保存修订，检查上次确认之后的双边变更。
+     *
+     * @param projectId 仓库所属项目
+     * @param destination 固定分支和相对路径
+     * @param actor 本次操作人
+     * @return 同步状态和经脱敏的导出内容
+     */
+    Sync preview(String projectId, Destination destination, String actor);
+
+    /**
+     * 仅在管理员确认且预览仍有效时推送已保存的修订并登记来源。
+     *
+     * @param projectId 仓库所属项目
+     * @param confirmation 已确认的提交和本地修订
+     * @param actor 本次操作人
+     * @return 新提交与修订的关联
+     */
+    Link push(String projectId, Confirmation confirmation, String actor);
 }

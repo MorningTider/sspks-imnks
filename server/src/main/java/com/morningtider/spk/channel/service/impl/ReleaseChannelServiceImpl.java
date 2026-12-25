@@ -16,9 +16,11 @@ import com.morningtider.spk.channel.exception.ChannelErrorCode;
 import com.morningtider.spk.channel.exception.ChannelException;
 import com.morningtider.spk.channel.mapper.ReleaseChannelMapper;
 import com.morningtider.spk.channel.service.ReleaseChannelService;
+import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.device.service.DeviceService;
+import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.preflight.dto.DependencyAvailabilityDto;
 import com.morningtider.spk.preflight.service.DependencyAvailabilityService;
 import com.morningtider.spk.signing.exception.SigningException;
@@ -34,13 +36,16 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 预览和应用共用同一套目标解析和资格检查，批次内复用已校验文件。
  */
+@Slf4j
 @Service
 public class ReleaseChannelServiceImpl implements ReleaseChannelService {
 
@@ -58,6 +63,12 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
 
     @Resource
     private ObjectMapper json;
+
+    @Resource
+    private TransactionTemplate transactions;
+
+    @Resource
+    private PlatformEventService events;
 
     @Override
     @Transactional(readOnly = true)
@@ -94,6 +105,7 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
         if (!batch.allowed()) throw new ChannelException(ChannelErrorCode.BLOCKED);
         List<Change> result = new ArrayList<>();
         long now = System.currentTimeMillis();
+        String batchId = UUID.randomUUID().toString();
         for (Decision row : batch.rows()) {
             String address = null;
             ReleaseSubscriptionDo previous = row.before();
@@ -102,7 +114,15 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
             if (target == null) {
                 affected = subscriptions.revoke(previous);
             } else {
-                if (previous == null || input.action() == Action.ROTATE) {
+                if (input.action() == Action.ASSIGN &&
+                    !"OFF".equals(target.getPolicy())) {
+                    target.setBatchId(batchId);
+                    target.setStartedAt(now);
+                }
+                if (previous == null ||
+                    input.action() == Action.ROTATE ||
+                    input.action() == Action.BIND ||
+                    input.action() == Action.UNBIND) {
                     String token = access.token();
                     target.setTokenHash(access.digest(token));
                     address = access.address(token);
@@ -114,6 +134,11 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
                     previous == null ? null : previous.getRevision());
             }
             if (affected != 1) throw new ChannelException(ChannelErrorCode.STALE);
+            if (target != null) subscriptions.saveGuard(target);
+            events.record("PACKAGE",
+                input.packageId() + "/" + row.device().id(),
+                "CHANNEL_" + input.action(),
+                null);
             result.add(change(row, address));
         }
         return new ChannelPlanDto(batch.fingerprint(), true, result);
@@ -153,6 +178,7 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
                 .containsAll(groups)) {
             throw new ChannelException(ChannelErrorCode.STALE);
         }
+        validateGuard(input, targets);
         Map<String, ReleaseSubscriptionDo> old = subscriptions
             .list(input.packageId())
             .stream()
@@ -165,7 +191,12 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
             ReleaseSubscriptionDo before = old.get(device.id());
             boolean direct = ids.contains(device.id());
             if (before == null && input.action() != Action.ASSIGN && !direct) continue;
-            Decision decision = decide(input, device, before, direct, files);
+            Decision decision = decide(input,
+                device,
+                before,
+                direct,
+                files,
+                false);
             rows.add(decision);
             DeviceSnapshotDto snapshot = device.snapshot();
             ReleaseSubscriptionDo after = decision.after();
@@ -194,11 +225,46 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
         }
     }
 
+    private void validateGuard(ChannelUpdateDto input,
+        List<DeviceDto> targets) {
+        if (!Set.of("OFF", "PAUSE", "ROLLBACK").contains(input.policy()) ||
+            (!"OFF".equals(input.policy()) &&
+                input.action() != Action.ASSIGN) ||
+            input.failureThreshold() < 1 ||
+            input.failureThreshold() > Math.min(targets.size(), 512)) {
+            throw new ChannelException(ChannelErrorCode.GUARD);
+        }
+        boolean binding =
+            input.action() == Action.BIND || input.certificateSha256() != null;
+        if (binding || input.action() == Action.UNBIND) {
+            if (targets.size() != 1 ||
+                !input.groupNames().isEmpty() ||
+                !access.address("preview").startsWith("https://") ||
+                (binding &&
+                    (input.certificateSha256() == null ||
+                        (input.action() != Action.BIND &&
+                            input.action() != Action.ASSIGN) ||
+                        subscriptions.certificateTaken(targets.getFirst().id(),
+                            input.certificateSha256())))) {
+                throw new ChannelException(ChannelErrorCode.CERTIFICATE);
+            }
+        }
+    }
+
+    private void disarm(ReleaseSubscriptionDo pin) {
+        pin.setPolicy("OFF");
+        pin.setFailureThreshold(1);
+        pin.setBatchId(null);
+        pin.setStartedAt(0);
+        pin.setLastAction(null);
+    }
+
     private Decision decide(ChannelUpdateDto input,
         DeviceDto device,
         ReleaseSubscriptionDo before,
         boolean direct,
-        Map<String, Verified> files) {
+        Map<String, Verified> files,
+        boolean automatic) {
         if (before == null && input.action() != Action.ASSIGN) {
             return new Decision(device, null, null, "该设备尚未订阅此套件");
         }
@@ -209,6 +275,7 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
         ReleaseSubscriptionDo next = new ReleaseSubscriptionDo();
         if (before != null) BeanUtils.copyProperties(before, next);
         if (input.action() == Action.PAUSE) {
+            disarm(next);
             next.setPaused(true);
             return new Decision(device, before, next, null);
         }
@@ -217,7 +284,28 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
                 before == null
                     ? access.requireOnline(device)
                     : access.requireDevice(before, device);
+            if (input.action() == Action.BIND || input.action() == Action.UNBIND) {
+                if (input.action() == Action.UNBIND &&
+                    before.getCertificateSha256() == null) {
+                    return new Decision(device,
+                        before,
+                        before,
+                        "尚未绑定客户端证书");
+                }
+                next.setCertificateSha256(input.certificateSha256());
+                return new Decision(device, before, next, null);
+            }
             if (input.action() == Action.ASSIGN) {
+                if (input.certificateSha256() != null) {
+                    if (before != null) return new Decision(device,
+                        before,
+                        before,
+                        "已有订阅，请通过绑定证书操作更新");
+                    next.setCertificateSha256(input.certificateSha256());
+                }
+                disarm(next);
+                next.setPolicy(input.policy());
+                next.setFailureThreshold(input.failureThreshold());
                 next.setDeviceId(device.id());
                 next.setPackageId(input.packageId());
                 next.setModel(snapshot.model());
@@ -238,6 +326,7 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
                     before,
                     before,
                     "没有可回退的上一份订阅");
+                disarm(next);
                 next.setChannel(before.getPreviousChannel());
                 next.setArtifactId(before.getPreviousId());
                 next.setSha256(before.getPreviousSha256());
@@ -259,8 +348,10 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
             next.setVersion(file.item().getVersion());
             access.catalog(next, file, snapshot, access.address("preview"), "");
             if (input.action() != Action.ROTATE) {
-                DependencyAvailabilityDto report = availability.inspect(device.id(),
-                    next.getArtifactId());
+                DependencyAvailabilityDto report = automatic
+                    ? availability.inspectCached(device.id(),
+                          next.getArtifactId())
+                    : availability.inspect(device.id(), next.getArtifactId());
                 if (!report.canPublish()) return new Decision(device,
                     before,
                     before,
@@ -271,6 +362,79 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
             | ArtifactException
             | SigningException blocked) {
             return new Decision(device, before, before, blocked.getMessage());
+        }
+    }
+
+    @Override
+    public void guardReleases() {
+        for (String id : subscriptions.failingBatches(System.currentTimeMillis())) {
+            try {
+                transactions.executeWithoutResult(status -> protect(id, false));
+            } catch (RuntimeException error) {
+                // 事务内部的校验异常可能使整个事务只能回滚。在新事务复核批次后统一暂停。
+                log.warn("灰度回退未提交，将复核批次并暂停供源，批次 {}", id);
+                try {
+                    transactions.executeWithoutResult(status ->
+                        protect(id, true));
+                } catch (RuntimeException unavailable) {
+                    log.error("灰度保护未提交，下次继续检查，批次 {}", id);
+                }
+            }
+        }
+    }
+
+    private void protect(String id, boolean pauseOnly) {
+        long now = System.currentTimeMillis();
+        if (!subscriptions.failingBatches(now).contains(id)) return;
+        Map<String, Verified> files = new HashMap<>();
+        for (ReleaseSubscriptionDo current : subscriptions.batch(id)) {
+            ReleaseSubscriptionDo target = null;
+            boolean rollback = "ROLLBACK".equals(current.getPolicy());
+            if (rollback &&
+                !pauseOnly &&
+                current.getPreviousId() != null &&
+                !current.getArtifactId().equals(current.getPreviousId())) {
+                try {
+                    ChannelUpdateDto input = new ChannelUpdateDto(current.getPackageId(),
+                        Action.ROLLBACK,
+                        null,
+                        null,
+                        List.of(current.getDeviceId()),
+                        List.of(),
+                        null,
+                        "OFF",
+                        1,
+                        null);
+                    Decision result = decide(input,
+                        devices.get(current.getDeviceId()),
+                        current,
+                        true,
+                        files,
+                        true);
+                    if (result.problem() == null) target = result.after();
+                } catch (ServiceException blocked) {
+                    // 旧包、设备、签名或依赖无法验证时关闭该订阅。
+                    target = null;
+                }
+            }
+            if (target == null) {
+                target = new ReleaseSubscriptionDo();
+                BeanUtils.copyProperties(current, target);
+                disarm(target);
+                target.setPaused(true);
+                target.setLastAction(rollback ? "ROLLBACK_BLOCKED" : "PAUSED");
+            } else {
+                target.setLastAction("ROLLED_BACK");
+            }
+            target.setActor("系统 · 灰度保护");
+            target.setUpdatedAt(now);
+            target.setRevision(UUID.randomUUID().toString());
+            if (subscriptions.save(target, current.getRevision()) != 1) throw new ChannelException(ChannelErrorCode.STALE);
+            subscriptions.saveGuard(target);
+            events.record("PACKAGE",
+                current.getPackageId() + "/" + current.getDeviceId(),
+                "CHANNEL_AUTO_" + target.getLastAction(),
+                null);
         }
     }
 
@@ -298,7 +462,11 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
                   row.isPaused(),
                   row.getPreviousVersion(),
                   row.getUpdatedAt(),
-                  Objects.toString(row.getActor(), ""));
+                  Objects.toString(row.getActor(), ""),
+                  row.getPolicy(),
+                  row.getFailureThreshold(),
+                  row.getCertificateSha256(),
+                  row.getLastAction());
     }
 
     private record Batch(String fingerprint,

@@ -14,7 +14,7 @@ public enum AcceptanceErrorCode implements ServiceCode {
         "请检查验收设备、基准版本、时限及检查规则"),
     DEVICE("0170002",
         HttpStatus.CONFLICT,
-        "仅可使用已启用、已核对 SSH 指纹并配置凭证的测试设备，请核对设备组成员"),
+        "仅可使用已启用且已验证 SSH 身份或已单独授权 Agent 的测试设备"),
     STALE("0170003",
         HttpStatus.CONFLICT,
         "验收任务、设备或运行状态已变更，请刷新后重试"),
@@ -31,6 +31,9 @@ public enum AcceptanceErrorCode implements ServiceCode {
     STORAGE("0170008",
         HttpStatus.INTERNAL_SERVER_ERROR,
         "验收记录无法读取或保存"),
+    PLAN("0170010",
+        HttpStatus.CONFLICT,
+        "无法生成测试计划。请确认依赖可用、目标高于当前版本，新旧包都来自已审批的流水线且旧版只有一份兼容文件"),
     BUSY("0170009",
         HttpStatus.CONFLICT,
         "此设备正在执行另一项验收，当前任务将继续等待");

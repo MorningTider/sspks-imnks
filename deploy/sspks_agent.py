@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""群晖只读清单上报客户端。仅执行与程序一起安装的 inventory.sh。"""
+"""默认只读上报。隔离 TEST 设备可独立启动固定协议验收客户端。"""
 import argparse
 import contextlib
 import fcntl
@@ -43,7 +43,8 @@ def endpoint(config):
     return parsed
 
 
-def send(config, operation, body, token):
+@contextlib.contextmanager
+def request(config, operation, body, token):
     parsed = endpoint(config)
     if not re.fullmatch(r"(pair|agent)_[A-Za-z0-9_-]{43}", token):
         raise Invalid("配对码或令牌格式不正确")
@@ -62,11 +63,16 @@ def send(config, operation, body, token):
             raise Unauthorized("身份未通过验证，请检查设备是否启用、配对状态和 HTTPS 反代设置")
         if result.status != 200:
             raise Invalid("平台拒绝此次上报，请核对系统时钟、地址与协议")
+        yield result
+    finally:
+        connection.close()
+
+
+def send(config, operation, body, token):
+    with request(config, operation, body, token) as result:
         payload = json.loads(result.read(4096))
         if not isinstance(payload, dict) or payload.get("code") != "0":
             raise Invalid("平台响应无效")
-    finally:
-        connection.close()
 
 
 @contextlib.contextmanager
@@ -163,6 +169,115 @@ def report(directory):
         raise Invalid("本次仅发送心跳，请检查本机采集脚本和权限")
 
 
+def path_states(package, paths):
+    if (not isinstance(package, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", package)
+            or not isinstance(paths, list) or not 1 <= len(paths) <= 64
+            or any(not isinstance(p, str) or len(p) > 512 or not re.fullmatch(
+                r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*", p) for p in paths)):
+        raise Invalid("路径参数不符合协议")
+    script = SCRIPT.with_name("paths.sh")
+    info = script.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022:
+        raise Invalid("路径探针来源或权限异常")
+    result = subprocess.run(["/bin/sh", str(script), package, *paths], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60, check=True,
+                            env={"PATH": os.defpath, "LC_ALL": "C"})
+    lines = result.stdout.decode("ascii")
+    if len(lines.splitlines()) != len(paths) or not re.fullmatch(r"(?:[A-Z_]+\n)+", lines):
+        raise Invalid("路径采集失败")
+    return lines
+
+
+def forward(response, action, output, size, device):
+    if action == "HELLO":
+        line = response.readline(32769)
+        job = json.loads(line)
+        size = job["bytes"]
+        if (not line.endswith(b"\n") or len(line) > 32768 or response.read(1) or job["deviceId"] != device
+                or type(size) is not int or not 0 <= size <= 16 * 1024 ** 3):
+            raise Invalid("任务不匹配")
+        output.write(line)
+    elif action.startswith("ALLOW "):
+        if response.read(3) != b"OK\n":
+            raise Invalid("未获得本步许可")
+        if action != "ALLOW UPLOAD" and response.read(1):
+            raise Invalid("许可响应多出字节")
+        output.write(b"OK\n")
+        remaining = size if action == "ALLOW UPLOAD" else 0
+        while remaining:
+            block = response.read(min(remaining, 65536))
+            if not block:
+                raise Invalid("SPK 传输中断")
+            output.write(block)
+            remaining -= len(block)
+        if action == "ALLOW UPLOAD" and response.read(1):
+            raise Invalid("许可响应多出字节")
+    elif response.read(1):
+        raise Invalid("验收响应无效")
+    if output:
+        output.flush()
+    return size
+
+
+def relay(config, ticket, stream, output):
+    size = 0
+    lines = ""
+    sequence = 1
+    for _ in range(33):
+        line = stream.readline(98)
+        if not line.endswith(b"\n") or len(line) > 97:
+            raise Invalid("本机验收程序已中断，保留现场等待复核")
+        lines += line.decode("ascii")
+        message = line.decode("ascii").rstrip("\n")
+        action = "HELLO" if message.startswith("HELLO ") else message
+        if not (action in ("HELLO", "END") or action.startswith("ALLOW ")):
+            continue
+        payload = {"ticket": ticket, "sequence": sequence, "lines": lines}
+        with request(config, "acceptance", payload, config["token"]) as response:
+            size = forward(response, action, output, size, config["device"])
+        lines = ""
+        sequence += 1
+        if action == "END":
+            return
+    raise Invalid("验收报告超出限制")
+
+
+def accept_once(directory, expected):
+    with locked(directory):
+        config = read_state(directory / "agent.json")
+        if config["device"] != expected:
+            raise Invalid("配对设备已变更")
+        with request(config, "acceptance", {"sequence": 0}, config["token"]) as response:
+            raw = response.read(65537)
+        if not raw:
+            return
+        if len(raw) > 65536:
+            raise Invalid("验收请求超出限制")
+        offer = json.loads(raw)
+        ticket = offer["ticket"]
+        if not UUID.fullmatch(ticket):
+            raise Invalid("验收票据错误")
+        action = offer["action"]
+        if action == "EXECUTE":
+            with subprocess.Popen(["/usr/bin/sudo", "-n", "--", "/usr/local/sbin/sspks-acceptance"],
+                                  env={"PATH": os.defpath, "LC_ALL": "C"}, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+                relay(config, ticket, process.stdout, process.stdin)
+                if process.wait(timeout=10):
+                    raise Invalid("本机验收程序异常退出")
+            return
+        if action == "INVENTORY":
+            send(config, "report", collect(), config["token"])
+            lines = "REPORTED\n"
+        elif action == "PATHS":
+            lines = path_states(offer["packageId"], offer["paths"])
+        else:
+            raise Invalid("验收请求无效")
+        with request(config, "acceptance", {"ticket": ticket, "sequence": 1, "lines": lines},
+                     config["token"]) as response:
+            forward(response, "END", None, 0, config["device"])
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -176,7 +291,28 @@ def main():
     actions.add_parser("recover")
     run = actions.add_parser("run")
     run.add_argument("--once", action="store_true")
+    test = actions.add_parser("accept-test", help="仅在独立授权的测试机上启动，绝不在生产机启用")
+    test.add_argument("--device", required=True)
+    test.add_argument("--once", action="store_true")
     args = parser.parse_args()
+    if args.action == "accept-test":
+        if read_state(args.state / "agent.json")["device"] != args.device:
+            raise Invalid("验收设备标识不匹配")
+        while True:
+            try:
+                accept_once(args.state, args.device)
+            except (FileNotFoundError, ssl.SSLCertVerificationError):
+                raise
+            except (OSError, http.client.HTTPException):
+                if args.once:
+                    raise
+                # 丢弃当前票据。只允许从空轮询领取新任务或只读复核。
+                print("验收连接中断，等待新任务或只读复核", file=sys.stderr, flush=True)
+                time.sleep(10)
+                continue
+            if args.once:
+                return
+            time.sleep(3)
     if args.action == "run":
         while True:
             try:
@@ -214,6 +350,6 @@ if __name__ == "__main__":
     except Invalid as error:
         print(error, file=sys.stderr)
         sys.exit(1)
-    except (KeyError, TypeError, ValueError, OSError, EOFError, http.client.HTTPException):
+    except (KeyError, TypeError, ValueError, OSError, EOFError, http.client.HTTPException, subprocess.SubprocessError):
         print("连接或读取配置失败，请检查本地状态文件、网络与证书，若配对或轮换中断请运行 recover", file=sys.stderr)
         sys.exit(1)

@@ -417,3 +417,75 @@ test("导入草稿只在内存展示，过期修订和自动触发配置被拒�
         { url: root + "/drafts/draft%2Bid", method: "GET", body: undefined },
     ]);
 });
+
+test("分支同步仅在确认后提交固定快照，冲突只能读取为草稿", async (t) => {
+    const target = { branch: "main", path: ".sspks/pipeline.yaml" };
+    const preview = {
+        ...target,
+        projectId: repo.id,
+        repository: repo.repository,
+        digest: file.digest,
+        content: file.content,
+        parent: "c".repeat(40),
+        revision: "r1",
+        changeCount: 1,
+        changes: [{ path: "", kind: "ADDED" }],
+        ticket: "test-ticket",
+        state: "CREATE",
+    };
+    const sync = "/api/admin/workflow-git/repo";
+    const calls = api(t, (url) => {
+        if (url === sync + "/preview") return preview;
+        if (url === sync + "/push")
+            return {
+                ...target,
+                projectId: repo.id,
+                sourceProjectId: repo.id,
+                commit: "d".repeat(40),
+                projectRevision: "r1",
+                digest: file.digest,
+            };
+        assert.fail(url);
+    });
+    let pulled;
+    const { state, render } = await view(
+        "/src/components/WorkflowGitSync.vue",
+        {
+            project: repo,
+            onRead: (value) => (pulled = value),
+        },
+    );
+    state.branch.value = "main";
+    await state.preview();
+    assert.deepEqual(calls[0].body, target);
+    assert.match(await render(), /授权本次/);
+    await state.push();
+    assert.equal(calls.length, 1);
+    state.confirmed.value = true;
+    await state.push();
+    assert.deepEqual(calls[1].body, {
+        ...target,
+        expectedRevision: "r1",
+        parent: preview.parent,
+        digest: file.digest,
+        ticket: preview.ticket,
+        confirmWrite: true,
+    });
+    assert.match(await render(), /已写入 main/);
+    assert.equal(state.confirmed.value, false);
+    preview.state = "CONFLICT";
+    preview.remoteDigest = first.digest;
+    preview.ticket = null;
+    await state.preview();
+    assert.match(await render(), /已阻止推送/);
+    assert.doesNotMatch(await render(), /提交并推送/);
+    state.confirmed.value = true;
+    await state.push();
+    assert.equal(calls.length, 3);
+    state.pull();
+    assert.deepEqual(pulled, {
+        sourceProjectId: repo.id,
+        commit: preview.parent,
+        path: preview.path,
+    });
+});

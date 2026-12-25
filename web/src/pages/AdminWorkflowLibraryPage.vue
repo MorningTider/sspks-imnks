@@ -11,6 +11,7 @@ import {
     publishTemplate,
     readTemplate,
     type GitComparison,
+    type GitFile,
     type GitLink,
     type LibraryDraft,
     type LibraryTemplate,
@@ -24,6 +25,7 @@ import {
     templateChanges,
     templateGroups,
 } from "../utils/workflowLibrary";
+import WorkflowGitSync from "../components/WorkflowGitSync.vue";
 import PlatformDateTime from "../components/PlatformDateTime.vue";
 import WorkflowLibraryChanges from "../components/WorkflowLibraryChanges.vue";
 import WorkflowLibraryReview from "../components/WorkflowLibraryReview.vue";
@@ -34,6 +36,7 @@ const tabs = {
     market: "模板市场",
     file: "文件导入",
     git: "Git 导入",
+    sync: "Git 同步",
     export: "导出与发布模板",
     drafts: "草稿与关联",
 };
@@ -202,6 +205,14 @@ function inspect() {
         if (!result) throw new Error("未获取有效的配置文件。");
         file.value = result;
     });
+}
+function readSync(source: GitFile) {
+    if (locked.value || source.sourceProjectId !== projectId.value) return;
+    selectTab("git");
+    sourceId.value = source.sourceProjectId;
+    commit.value = source.commit;
+    path.value = source.path;
+    return compareGit();
 }
 function compareGit() {
     if (!project.value) return;
@@ -442,6 +453,21 @@ onMounted(initialize);
                             检查文件
                         </button>
                     </div>
+                </template>
+                <template v-else-if="tab === 'sync' && project">
+                    <WorkflowGitSync
+                        v-if="
+                            project.repository && project.source !== 'WORKSPACE'
+                        "
+                        :key="project.id"
+                        :project="project"
+                        @pending="reviewing = $event"
+                        @read="readSync"
+                    />
+                    <p v-else>
+                        此项目没有保存的 Git 仓库。可在「Git
+                        导入」中从其他项目拉取。
+                    </p>
                 </template>
                 <form
                     v-else-if="tab === 'git' && project"

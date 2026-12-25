@@ -632,7 +632,7 @@ public class HttpsGitVersionLookup {
 
     private record NestedBuildFiles(List<String> names, boolean truncated) {}
 
-    private void deleteTemporaryRepository(Path directory) throws IOException {
+    void deleteTemporaryRepository(Path directory) throws IOException {
         try (Stream<Path> paths = Files.walk(directory)) {
             for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
                 Files.delete(path);
@@ -640,13 +640,13 @@ public class HttpsGitVersionLookup {
         }
     }
 
-    private int runGit(Path directory,
+    int runGit(Path directory,
         GitRepositoryAccessDto access,
         String... arguments) throws IOException, InterruptedException {
         return runGit(directory, access, null, arguments);
     }
 
-    private int runGit(Path directory,
+    int runGit(Path directory,
         GitRepositoryAccessDto access,
         Path output,
         String... arguments) throws IOException, InterruptedException {
@@ -674,7 +674,7 @@ public class HttpsGitVersionLookup {
         }
     }
 
-    private void requireSuccess(int exitCode) {
+    void requireSuccess(int exitCode) {
         if (exitCode != 0) {
             throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
         }

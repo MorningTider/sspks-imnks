@@ -56,4 +56,10 @@ public class BuildTaskDo {
 
     @TableField(exist = false)
     private String actualImagePlatform;
+
+    @TableField(exist = false)
+    private boolean scriptRepairable;
+
+    @TableField(exist = false)
+    private boolean replay;
 }

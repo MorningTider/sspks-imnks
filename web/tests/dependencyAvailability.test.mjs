@@ -304,3 +304,24 @@ test("推荐项单独写入 INFO，与 DSM 必需依赖互不覆盖，空值可�
     assert.equal(readInfoField(updated, key), "");
     assert.equal(readInfoField(updated, "install_dep_packages"), "engine>=1.2");
 });
+
+test("测试机可下载基线与目标清单，生产设备不显示导出入口", async (t) => {
+    const plan = {
+        id: "fixture", deviceId: device.id, environment: "TEST", expiresAt: Date.now() + 60000,
+        steps: [{packageId:candidate.packageId, target:candidate,
+            baseline:{artifactId:"old",version:"0.9",sha256:"c".repeat(64)}}],
+    };
+    const answers=[report,plan,report];
+    const calls=mockFetch(t,()=> Response.json({data:answers.shift()}));
+    const { state, render } = await view();
+    await state.inspect({...device, environment:"TEST"},candidate);
+    assert.match(await render(),/生成测试计划/);
+    await state.preparePlan();
+    assert.match(calls.at(-1), /nas%2B1\/dependency-availability\/a%2F1\/test-plan$/);
+    const screen=await render();
+    assert.match(screen,/回退包 0.9/);
+    assert.match(screen,/a%2F1\/runtime-checks\/file/);
+    assert.match(screen, /计划 SHA-256\s+[a-f0-9]{64}/);
+    await state.inspect({...device,environment:"PRODUCTION"},candidate);
+    assert.doesNotMatch(await render(),/生成测试计划|回退包/);
+});

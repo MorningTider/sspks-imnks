@@ -4,6 +4,7 @@
 <mapper namespace="com.morningtider.spk.build.mapper.BuildPipelineMapper">
     <select id="isReplay" resultType="boolean">
         SELECT EXISTS (SELECT 1 FROM spk_build_replays WHERE task_id = #{taskId})
+            OR EXISTS (SELECT 1 FROM spk_script_replays WHERE task_id = #{taskId})
     </select>
     <!-- t 是原任务或其试构建。仅检查引用，密文只经现有租约取凭据接口解密。 -->
     <sql id="activeReplayGit">
@@ -41,6 +42,10 @@
                 OR (t.pipeline_revision_id = r.revision_id AND <include refid="replaySource"/>))
         )
     </select>
+    <update id="attestScript">
+        UPDATE spk_script_replays SET result_sha256 = #{digest}
+        WHERE task_id = #{taskId} AND result_sha256 IS NULL
+    </update>
     <update id="attestReplay">
         UPDATE spk_build_replays SET result_sha256 = #{digest}
         WHERE task_id = #{taskId} AND result_sha256 IS NULL

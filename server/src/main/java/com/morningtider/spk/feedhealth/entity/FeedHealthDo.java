@@ -13,6 +13,7 @@ public class FeedHealthDo {
     private String revision;
     private String model;
     private int intervalMinutes;
+    private int budgetMiB;
     private Long checkedAt;
     private String claim;
     private Long claimUntil;

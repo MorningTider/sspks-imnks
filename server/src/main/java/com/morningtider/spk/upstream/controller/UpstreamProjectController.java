@@ -346,6 +346,24 @@ public class UpstreamProjectController {
         return ResultUtils.success(aiRepairs.replay(id, taskId, repairId, principal.getName()));
     }
 
+    /**
+     * 登记对已通过独立脚本试构建的人工审批。
+     *
+     * @param id 项目标识
+     * @param taskId 原失败任务
+     * @param repairId 建议标识
+     * @param principal 审批管理员
+     * @return 操作结果
+     */
+    @PostMapping("/{id}/recipe-repairs/{taskId}/{repairId}/approve-script")
+    public Result<Void> approveScript(@PathVariable String id,
+        @PathVariable String taskId,
+        @PathVariable String repairId,
+        Principal principal) {
+        aiRepairs.approveScript(id, taskId, repairId, principal.getName());
+        return ResultUtils.success();
+    }
+
     @GetMapping("/{id}/recipe-repairs/{taskId}")
     public Result<List<AiRecipeRepairRecordDto>> recipeRepairHistory(@PathVariable String id,
         @PathVariable String taskId) {

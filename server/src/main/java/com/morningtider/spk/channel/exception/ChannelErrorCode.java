@@ -35,6 +35,12 @@ public enum ChannelErrorCode implements ServiceCode {
         HttpStatus.CONFLICT,
         "请先启用设备并成功同步 DSM 机型、架构和版本"),
     PRIVATE("0140010", HttpStatus.CONFLICT, "受保护的套件不能通过渠道订阅分发"),
+    GUARD("0140012",
+        HttpStatus.BAD_REQUEST,
+        "灰度异常阈值应在 1 和本批设备数之间，最多 512 台"),
+    CERTIFICATE("0140013",
+        HttpStatus.BAD_REQUEST,
+        "绑定需使用 HTTPS 订阅入口及单台设备独有的 TLS 客户端证书指纹"),
     UNSERIALIZABLE("0140011",
         HttpStatus.INTERNAL_SERVER_ERROR,
         "无法生成发布预览");

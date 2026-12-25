@@ -11,7 +11,10 @@ public record ChannelUpdateDto(String packageId,
     String artifactId,
     List<String> deviceIds,
     List<String> groupNames,
-    String fingerprint) {
+    String fingerprint,
+    String policy,
+    int failureThreshold,
+    String certificateSha256) {
     /** 订阅允许执行的管理动作。 */
     public enum Action {
         ASSIGN,
@@ -19,6 +22,8 @@ public record ChannelUpdateDto(String packageId,
         RESUME,
         ROLLBACK,
         ROTATE,
+        BIND,
+        UNBIND,
         REVOKE,
     }
 }

@@ -23,4 +23,10 @@
         SELECT * FROM spk_workflow_git_links WHERE project_id=#{projectId}
         ORDER BY linked_at DESC, rowid DESC LIMIT 20
     </select>
+    <select id="lastDigest" resultType="string">
+        SELECT digest FROM spk_workflow_git_links
+        WHERE project_id=#{projectId} AND source_project_id=#{projectId}
+            AND repository=#{repository} AND file_path=#{path} AND target_kind='REVISION'
+        ORDER BY linked_at DESC, rowid DESC LIMIT 1
+    </select>
 </mapper>

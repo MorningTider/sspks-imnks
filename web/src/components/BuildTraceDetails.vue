@@ -283,7 +283,13 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
             </details>
         </details>
         <RecipeReplay
-            v-if="repairHistory.length"
+            v-if="
+                repairHistory.length ||
+                (task.state === 'FAILED' &&
+                    !task.replay &&
+                    (task.pipelineRevisionId || task.scriptRepairable))
+            "
+            :failed-task="task"
             :key="task.id"
             :project="task.projectId"
             :task-id="task.id"

@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.service.impl.HttpsGitVersionLookup;
+import com.morningtider.spk.upstream.service.impl.WorkflowGitTransport;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
@@ -63,6 +64,7 @@ class WorkflowFileTest {
             "config",
             "uploadpack.allowAnySHA1InWant",
             "true");
+        git(repo.resolve("project.git"), "config", "http.receivepack", "true");
         SSLContext ssl = certificate();
         HttpsServer server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0),
             0);
@@ -121,9 +123,111 @@ class WorkflowFileTest {
                     1024));
             assertEquals(0, redirected.get());
             assertFalse(Files.exists(root.resolve(path)));
+            verifySync(reader,
+                repo.resolve("project.git"),
+                repository,
+                path,
+                login,
+                original);
         } finally {
             server.stop(0);
         }
+    }
+
+    private void verifySync(HttpsGitVersionLookup reader,
+        Path bare,
+        String repository,
+        String path,
+        GitRepositoryAccessDto login,
+        byte[] original) throws Exception {
+        WorkflowGitTransport transport = new WorkflowGitTransport();
+        ReflectionTestUtils.setField(transport, "git", reader);
+        String branch = git(bare, "symbolic-ref", "--short", "HEAD");
+        WorkflowGitTransport.Head head = transport.head(repository,
+            branch,
+            path,
+            login);
+        assertEquals(git(bare, "rev-parse", "HEAD"), head.commit());
+        assertEquals("{\"id\":\"changed\"}",
+            new String(head.file(), StandardCharsets.UTF_8));
+        for (String unsafe : new String[] {
+            "ci/pipeline.yaml",
+            ".sspks/../x.yaml",
+            ".sspks/w.ini",
+            ".github/workflows/run.yml",
+        }) {
+            assertThrows(UpstreamException.class, () ->
+                transport.head(repository, branch, unsafe, login));
+        }
+        for (String unsafe : new String[] {
+            "HEAD",
+            "main:other",
+            "--force",
+            "refs/heads/main",
+            "main..dev",
+        }) {
+            assertThrows(UpstreamException.class, () ->
+                transport.head(repository, unsafe, path, login));
+        }
+        assertThrows(UpstreamException.class, () ->
+            transport.push(repository,
+                branch,
+                path,
+                null,
+                head.commit(),
+                original,
+                () -> {}));
+        String pushed = transport.push(repository,
+            branch,
+            path,
+            login,
+            head.commit(),
+            original,
+            () -> {});
+        assertEquals(pushed, git(bare, "rev-parse", "HEAD"));
+        assertEquals(head.commit(), git(bare, "rev-parse", "HEAD^"));
+        assertEquals(path,
+            git(bare, "diff", "--name-only", head.commit(), pushed));
+        assertArrayEquals(original,
+            reader.workflowFile(repository, pushed, path, login, 1024));
+        assertThrows(UpstreamException.class, () ->
+            transport.push(repository,
+                branch,
+                path,
+                login,
+                head.commit(),
+                original,
+                () -> {}));
+        String missing = ".sspks/new.json";
+        assertEquals(null,
+            transport.head(repository, branch, missing, login).file());
+        String second = transport.push(repository,
+            branch,
+            missing,
+            login,
+            pushed,
+            original,
+            () -> {});
+        assertEquals(missing, git(bare, "diff", "--name-only", pushed, second));
+        assertEquals(second, git(bare, "rev-parse", "HEAD"));
+        // 模拟最后核对之后远程分支被删除，普通 push 会创建新分支，平台必须拦截。
+        git(bare, "branch", "temporary", second);
+        assertThrows(UpstreamException.class, () ->
+            transport.push(repository,
+                "temporary",
+                ".sspks/third.json",
+                login,
+                second,
+                original,
+                () -> {
+                    try {
+                        git(bare, "branch", "-D", "temporary");
+                    } catch (Exception error) {
+                        throw new IllegalStateException(error);
+                    }
+                }));
+        assertEquals("", git(bare, "branch", "--list", "temporary"));
+        assertEquals(second, git(bare, "rev-parse", "HEAD"));
     }
 
     private SSLContext certificate() throws Exception {

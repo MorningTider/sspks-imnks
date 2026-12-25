@@ -4,7 +4,10 @@
 <mapper namespace="com.morningtider.spk.channel.mapper.ReleaseChannelMapper">
     <sql id="pins">
         SELECT s.*, a.version, old.version AS previous_version
+            , g.certificate_sha256, COALESCE(g.policy,'OFF') AS policy, COALESCE(g.failure_threshold,1) AS failure_threshold
+            , g.batch_id, COALESCE(g.started_at,0) AS started_at, g.last_action
         FROM spk_release_subscriptions s
+        LEFT JOIN spk_release_guards g ON g.device_id=s.device_id AND g.package_id=s.package_id
         JOIN spk_artifacts a ON a.id = s.artifact_id
         LEFT JOIN spk_artifacts old ON old.id = s.previous_id
     </sql>
@@ -32,6 +35,42 @@
             updated_at=excluded.updated_at, revision=excluded.revision
         WHERE revision=#{prior}
     </insert>
+    <insert id="saveGuard">
+        INSERT INTO spk_release_guards(device_id,package_id,certificate_sha256,policy,failure_threshold,batch_id,started_at,last_action)
+        VALUES(#{deviceId},#{packageId},#{certificateSha256},#{policy},#{failureThreshold},#{batchId},#{startedAt},#{lastAction})
+        ON CONFLICT(device_id,package_id) DO UPDATE SET certificate_sha256=excluded.certificate_sha256,
+            policy=excluded.policy,failure_threshold=excluded.failure_threshold,batch_id=excluded.batch_id,
+            started_at=excluded.started_at,last_action=excluded.last_action
+    </insert>
+    <select id="certificateTaken" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM spk_release_guards WHERE device_id!=#{deviceId} AND certificate_sha256=#{hash})
+    </select>
+    <select id="batch" resultType="com.morningtider.spk.channel.entity.ReleaseSubscriptionDo">
+        <include refid="pins"/> WHERE g.batch_id=#{id} AND s.paused=0 ORDER BY s.device_id
+    </select>
+    <select id="failingBatches" resultType="string">
+        SELECT g.batch_id FROM spk_release_guards g
+        JOIN spk_release_subscriptions s USING(device_id,package_id)
+        JOIN spk_devices d ON d.id=s.device_id
+        JOIN spk_artifacts a ON a.id=s.artifact_id
+        WHERE g.batch_id IS NOT NULL AND g.policy!='OFF' AND s.paused=0
+        AND (
+            EXISTS(SELECT 1 FROM spk_acceptance_tasks t
+                WHERE t.device_id=s.device_id AND t.artifact_id=s.artifact_id AND t.sha256=s.sha256
+                  AND t.state IN ('FAILED','REVIEW') AND t.created_at >= g.started_at
+                  AND t.completed_at BETWEEN g.started_at AND #{now})
+            OR (d.enabled=1 AND d.error IS NULL AND d.last_sync_at > g.started_at
+                AND d.last_sync_at BETWEEN #{now}-300000 AND #{now}
+                AND json_extract(d.snapshot_json,'$.model')=s.model
+                AND json_extract(d.snapshot_json,'$.architecture')=s.architecture
+                AND EXISTS(SELECT 1 FROM json_each(d.snapshot_json,'$.packages') p
+                    WHERE json_extract(p.value,'$.packageId')=s.package_id
+                      AND json_extract(p.value,'$.version')=a.version
+                      AND json_extract(p.value,'$.status')='STOPPED'))
+        )
+        GROUP BY g.batch_id HAVING COUNT(DISTINCT s.device_id) >= MAX(g.failure_threshold)
+        ORDER BY MIN(g.started_at),g.batch_id
+    </select>
     <delete id="revoke">
         DELETE FROM spk_release_subscriptions WHERE device_id=#{deviceId} AND package_id=#{packageId}
           AND revision=#{revision}

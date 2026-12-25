@@ -55,8 +55,10 @@ export function testTargets(devices: Device[]) {
     const available = (device: Device) =>
         device.enabled &&
         device.environment === "TEST" &&
-        device.credentialConfigured &&
-        !!device.fingerprint?.trim();
+        (device.acceptanceChannel === "AGENT" ||
+            (device.acceptanceChannel !== "UNPAIRED" &&
+                device.credentialConfigured &&
+                !!device.fingerprint?.trim()));
     const eligible = devices.filter(available);
     const blocked = new Set(
         devices

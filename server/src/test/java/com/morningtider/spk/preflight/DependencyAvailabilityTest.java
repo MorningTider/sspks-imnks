@@ -116,6 +116,41 @@ class DependencyAvailabilityTest {
     }
 
     @Test
+    void planBindsOnlyApprovedBuildsWithExactRollbackAndRefusesProduction() throws Exception {
+        device("lab",
+            1000,
+            new DevicePackageDto("Existing",
+                "Existing",
+                "1.0",
+                "RUNNING",
+                List.of()));
+        SpkArtifactDto previous = artifact("Existing", "1.0", "", null);
+        stable("Base", "1.0", "");
+        stable("Existing", "2.0", "install_dep_packages=\"Base>=1.0\"");
+        SpkArtifactDto app = artifact("Application",
+            "1.0",
+            "install_dep_packages=\"Existing>=2.0\"",
+            null);
+        String url =
+            "/api/admin/devices/lab/dependency-availability/" +
+            app.getId() +
+            "/test-plan";
+        mvc.perform(post(url).with(user("admin").roles("ADMIN"))).andExpect(status().isForbidden());
+        mvc.perform(post(url).with(user("reader").roles("USER")).with(csrf())).andExpect(status().isForbidden());
+        mvc.perform(post(url).with(user("admin").roles("ADMIN")).with(csrf())).andExpect(status().isConflict());
+        db.update("UPDATE spk_artifact_origins SET kind='BUILD',run_id='test',build_revision_id='revision' WHERE initial=1 AND artifact_id IN (SELECT id FROM spk_artifacts WHERE package_id IN ('Existing','Base','Application'))");
+        mvc.perform(post(url).with(user("admin").roles("ADMIN")).with(csrf()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.steps.length()").value(3))
+            .andExpect(jsonPath("$.data.steps[0].packageId").value("Base"))
+            .andExpect(jsonPath("$.data.steps[1].target.version").value("2.0"))
+            .andExpect(jsonPath("$.data.steps[1].baseline.sha256").value(previous.getSha256()))
+            .andExpect(jsonPath("$.data.steps[2].target.artifactId").value(app.getId()));
+        db.update("UPDATE spk_devices SET environment='PRODUCTION' WHERE id='lab'");
+        mvc.perform(post(url).with(user("admin").roles("ADMIN")).with(csrf())).andExpect(status().isConflict());
+    }
+
+    @Test
     void deviceExpandsStableDependenciesButPublicScopeExcludesInstalledVersions() throws Exception {
         device("online",
             1000,

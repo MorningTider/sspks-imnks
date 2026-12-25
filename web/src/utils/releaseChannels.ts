@@ -19,16 +19,67 @@ export const changeLabels: Record<Change, string> = {
     RESUME: "恢复供源",
     ROLLBACK: "回退供源",
     ROTATE: "重置地址",
+    BIND: "绑定或更换证书",
+    UNBIND: "解除证书绑定",
     REVOKE: "撤销订阅",
 };
 export const changeHints: Record<Change, string> = {
     ASSIGN: "首次分配会生成专属地址。已订阅的设备保留原地址，供给版本将切换为本次选择。",
-    PAUSE: "暂停所选设备的套件目录和下载。恢复时可继续使用原地址。",
+    PAUSE: "暂停所选设备的套件目录和下载，退出当前灰度保护批次。恢复时可继续使用原地址。",
     RESUME: "重新开放所选订阅的目录和下载，平台会检查设备和套件是否仍然可用。",
     ROLLBACK: "切换到上次分配的渠道和版本。不会降级 NAS 上的应用或恢复数据库。",
     ROTATE: "立即作废旧地址。请在每台设备的套件中心替换为新地址。",
+    BIND: "仅选择一台设备。绑定或更换证书后将轮换地址，每次请求都须同时提供设备客户端证书。",
+    UNBIND: "仅选择一台设备。解除绑定后会轮换地址，持有新地址即可代表此设备请求套件。",
     REVOKE: "永久撤销所选设备的订阅地址。设备上的应用和数据保持原样。",
 };
+export function normalizeCertificate(value: string) {
+    return value.replaceAll(":", "").trim().toLowerCase();
+}
+
+export function validProtection(selection: ReleaseSelection, count: number) {
+    if (
+        selection.action === "BIND" ||
+        selection.action === "UNBIND" ||
+        selection.certificateSha256
+    ) {
+        if (
+            selection.groupNames.length ||
+            count !== 1 ||
+            selection.deviceIds.length !== 1
+        )
+            return false;
+        if (
+            selection.action !== "UNBIND" &&
+            !/^[a-f0-9]{64}$/.test(selection.certificateSha256 ?? "")
+        )
+            return false;
+    }
+    if (selection.policy && selection.policy !== "OFF") {
+        const threshold = selection.failureThreshold ?? 1;
+        return (
+            Number.isInteger(threshold) &&
+            threshold >= 1 &&
+            threshold <= Math.min(count, 512)
+        );
+    }
+    return true;
+}
+
+export function protectionSummary(pin?: Subscription | null) {
+    if (!pin) return "";
+    const results: Record<string, string> = {
+        PAUSED: "已自动暂停",
+        ROLLED_BACK: "已自动回退",
+        ROLLBACK_BLOCKED: "回退受阻，已暂停",
+    };
+    const policy =
+        pin.policy && pin.policy !== "OFF"
+            ? `${pin.failureThreshold} 台异常自动${pin.policy === "PAUSE" ? "暂停" : "回退"}`
+            : results[pin.lastAction ?? ""] || "手动处理";
+    return policy + (pin.certificateSha256 ? " · 已绑定证书" : " · 仅订阅地址");
+}
+
 export function choices(
     files: AdminArtifact[],
     packageId: string,

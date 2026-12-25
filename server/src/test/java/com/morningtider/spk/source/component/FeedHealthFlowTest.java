@@ -273,6 +273,85 @@ class FeedHealthFlowTest {
     }
 
     @Test
+    void fullDownloadsUseRemainingBudgetAndResumeWithoutStoringBodiesOrUrls() {
+        String id = source(ONE);
+        FeedHealthDto initial = health.get(id);
+        assertEquals(0, initial.budgetMiB());
+        assertThrows(FeedHealthException.class, () ->
+            health.save(id, initial.revision(), MODEL, 0, -1));
+        assertThrows(FeedHealthException.class, () ->
+            health.save(id, initial.revision(), MODEL, 0, 16385));
+        FeedHealthDto plan = health.save(id, initial.revision(), MODEL, 15, 1);
+        assertEquals(1, plan.budgetMiB());
+        entries =
+            PACKAGE +
+            "," +
+            PACKAGE.replace("Sample", "Tool").replace(":3,", ":1048576,") +
+            "," +
+            PACKAGE.replace("Sample", "denied");
+        health.runDue();
+        Report partial = health.get(id).report();
+        assertEquals(1, partial.download().attempted());
+        assertEquals(1, partial.download().verified());
+        assertEquals(3, partial.download().bytes());
+        assertEquals("BUDGET", partial.download().stop());
+        assertNull(partial.lastSuccessAt());
+        assertEquals(1, fake.requests);
+        fake.length = 1048576;
+        Report second = inspect(id);
+        assertEquals("COMPLETE", second.download().stop());
+        assertEquals(2, second.download().processed());
+        assertEquals("SIZE", second.failures().getFirst().reason());
+        assertEquals("Tool", second.failures().getFirst().packageId());
+        assertEquals(2, fake.requests);
+        String stored = db.queryForObject("SELECT report_json FROM spk_feed_health WHERE source_id=?",
+            String.class,
+            id);
+        assertFalse(stored.contains("one.example"));
+        assertFalse(stored.contains("90015098"));
+        assertEquals(0,
+            db.queryForObject("SELECT COUNT(*) FROM spk_artifacts",
+                Integer.class));
+        fake.length = -1;
+        entries = PACKAGE + "," + PACKAGE.replace("Sample", "Tool");
+        Report recovered = inspect(id);
+        assertEquals(2, recovered.download().verified());
+        assertFalse(recovered.alert());
+        assertEquals(4, fake.requests);
+        health.save(id, plan.revision(), MODEL, 0, 0);
+        assertNull(inspect(id).download());
+        assertEquals(5, fake.requests);
+    }
+
+    @Test
+    void fullDownloadsSkipOversizeStopOnRateLimitAndDiscardStaleSettings() {
+        String id = source(ONE);
+        health.save(id, health.get(id).revision(), MODEL, 15, 1);
+        entries =
+            PACKAGE.replace("Sample", "Big").replace(":3,", ":1048577,") +
+            "," +
+            PACKAGE +
+            "," +
+            PACKAGE.replace("Sample", "Tool");
+        fake.status = 429;
+        Report partial = inspect(id);
+        assertEquals("LIMITED", partial.download().stop());
+        assertEquals("OVERSIZE", partial.failures().getFirst().reason());
+        assertEquals(1, fake.requests);
+        fake.status = 200;
+        Report next = inspect(id);
+        assertEquals(3, next.download().processed());
+        assertEquals(1, next.download().verified());
+        assertEquals(2, next.failureCount());
+        assertEquals(2, fake.requests);
+        configure(id, true);
+        assertEquals(0, health.get(id).budgetMiB());
+        assertNull(health.get(id).report());
+        inspect(id);
+        assertEquals("HEAD_ONLY", health.get(id).report().sample());
+    }
+
+    @Test
     void runningLeaseProtectsSourceAndExpiresAfterInterruption() {
         String id = source(ONE);
         FeedHealthDto schedule = health.save(id,

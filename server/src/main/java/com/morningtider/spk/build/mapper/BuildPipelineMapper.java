@@ -251,4 +251,14 @@ public interface BuildPipelineMapper {
     void insertLimits(@Param("revision") String revision,
         @Param("position") int position,
         @Param("stage") BuildPipelineStageDto stage);
+
+    /**
+     * 仅为通过阶段检查的独立脚本试构建保存一次执行证据。
+     *
+     * @param taskId 试构建标识
+     * @param digest 固定输入和执行阶段的摘要
+     * @return 更新行数
+     */
+    int attestScript(@Param("taskId") String taskId,
+        @Param("digest") String digest);
 }

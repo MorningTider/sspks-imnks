@@ -37,6 +37,39 @@ public interface ReleaseChannelMapper {
         @Param("prior") String prior);
 
     /**
+     * 与订阅在同一事务保存保护策略。
+     *
+     * @param row 当前订阅及策略
+     */
+    void saveGuard(ReleaseSubscriptionDo row);
+
+    /**
+     * 检查证书是否已分配给其他设备。
+     *
+     * @param deviceId 当前设备
+     * @param hash 证书 SHA-256
+     * @return 是否已被其他设备使用
+     */
+    boolean certificateTaken(@Param("deviceId") String deviceId,
+        @Param("hash") String hash);
+
+    /**
+     * 找出实机验收失败或新快照显示目标版本停止，且达到异常设备数阈值的批次。
+     *
+     * @param now 当前毫秒时间
+     * @return 待处理的批次
+     */
+    List<String> failingBatches(@Param("now") long now);
+
+    /**
+     * 取得受保护批次中仍在供源的设备。
+     *
+     * @param id 保护批次
+     * @return 已分配订阅
+     */
+    List<ReleaseSubscriptionDo> batch(@Param("id") String id);
+
+    /**
      * 撤销仍处于预览版本的订阅。
      *
      * @param row 待撤销版本

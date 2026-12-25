@@ -31,6 +31,13 @@ public interface FeedHealthMapper {
         @Param("now") long now);
 
     /**
+     * 在同一事务保存完整下载限额。
+     *
+     * @param row 已更新的计划
+     */
+    void saveBudget(FeedHealthDo row);
+
+    /**
      * 将过期任务重新分配，限制手动连续请求。
      *
      * @param row 当前配置快照

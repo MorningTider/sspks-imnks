@@ -21,6 +21,9 @@ public enum FeedHealthErrorCode implements ServiceCode {
     BUSY("0160004",
         HttpStatus.CONFLICT,
         "此来源正在巡检或刚刚完成，请稍后刷新"),
+    BUDGET("0160006",
+        HttpStatus.BAD_REQUEST,
+        "完整下载预算为 1 至 16384 MiB，填 0 恢复抽样"),
     STORAGE("0160005", HttpStatus.INTERNAL_SERVER_ERROR, "无法读写巡检结果");
 
     private final String code;

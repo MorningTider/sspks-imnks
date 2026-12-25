@@ -7,7 +7,8 @@
         JOIN spk_external_feeds f ON f.source_id=h.source_id AND f.enabled=1 AND f.revision=h.feed_revision
     </sql>
     <select id="current" resultType="com.morningtider.spk.feedhealth.entity.FeedHealthDo">
-        SELECT h.* <include refid="active"/> WHERE h.source_id=#{id}
+        SELECT h.*, COALESCE(d.budget_mib,0) AS budget_mib <include refid="active"/>
+        LEFT JOIN spk_feed_download_plans d ON d.source_id=h.source_id WHERE h.source_id=#{id}
     </select>
     <insert id="configure">
         INSERT INTO spk_feed_health(source_id,feed_revision,revision,model,interval_minutes)
@@ -19,6 +20,10 @@
             checked_at=CASE WHEN model=excluded.model AND feed_revision=excluded.feed_revision THEN checked_at END,
             report_json=CASE WHEN model=excluded.model AND feed_revision=excluded.feed_revision THEN report_json END
         WHERE (revision=#{expected} AND <include refid="available"/>) OR feed_revision!=excluded.feed_revision
+    </insert>
+    <insert id="saveBudget">
+        INSERT INTO spk_feed_download_plans(source_id,budget_mib) VALUES(#{sourceId},#{budgetMiB})
+        ON CONFLICT(source_id) DO UPDATE SET budget_mib=excluded.budget_mib
     </insert>
     <sql id="available">
         (claim_until IS NULL OR claim_until &lt;= #{now})
@@ -42,7 +47,7 @@
     </update>
     <update id="finish">
         UPDATE spk_feed_health SET report_json=#{row.reportJson},checked_at=#{row.checkedAt},claim=NULL,claim_until=NULL
-        WHERE <include refid="matches"/> AND claim=#{token}
+        WHERE <include refid="matches"/> AND claim=#{token} AND claim_until &gt; #{row.checkedAt}
     </update>
     <select id="due" resultType="string">
         SELECT h.source_id <include refid="active"/>

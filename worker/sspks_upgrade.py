@@ -13,6 +13,8 @@ import tarfile
 import tempfile
 import time
 
+from sspks_database import Database, database_errors, validate_database
+
 PENDING = ".sspks-upgrade-pending"
 HOLD = ".sspks-acceptance"
 FIRST_START = ".sspks-recovery-ready"
@@ -24,7 +26,7 @@ IDENTIFIER = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
 RELATIVE = r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9_][A-Za-z0-9_.-]*|\*\.[A-Za-z0-9_-]+)"
 FIELD = r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
 RULE_KEYS = {"optionalPaths", "checkPorts", "conflictPackages", "migrationMarker", "usePackagePort",
-             "healthStatuses", "versionField", "versionMode", "attempts", "scriptBackup", "lifecycle"}
+             "healthStatuses", "versionField", "versionMode", "attempts", "scriptBackup", "lifecycle", "database"}
 VERSION = r"[0-9]+(?:[._-][0-9]+)+"
 
 
@@ -109,12 +111,16 @@ def validate_policy(policy):
         validate_script_backup(rules["scriptBackup"])
     if rules.get("lifecycle") is not None:
         config = rules["lifecycle"]
-        validate_lifecycle(config, paths)
+        validate_lifecycle(config, paths or rules.get("database"))
         if config.get("restoreOnStartFailure") and (not config.get("allowRestore") or not config.get("verifyStart")
-                or len(paths) != 1 or not valid_name(paths[0]) or optional or rules.get("scriptBackup")):
+                or len(paths) != 1 or not valid_name(paths[0]) or optional or rules.get("scriptBackup")
+                or rules.get("database")):
             raise ValueError("自动恢复需要隔离恢复、启动检查和单一顶层备份目录。")
+    if "database" in rules:
+        validate_database(rules["database"], (rules.get("lifecycle") or {}).get("allowRestore"), paths + optional)
     port, path = policy.get("healthPort"), policy.get("healthPath")
-    if not paths and not ports and not conflicts and not rules.get("scriptBackup") and not rules.get("lifecycle") and port is None:
+    if (not paths and not ports and not conflicts and not rules.get("scriptBackup")
+            and not rules.get("lifecycle") and not rules.get("database") and port is None):
         raise ValueError("Empty upgrade policy")
     if port is not None or path is not None:
         if not valid_port(port) or not valid_name(path, r"/[A-Za-z0-9_./~-]{0,199}") or path.startswith("//"):
@@ -596,9 +602,17 @@ def install_hooks(metadata, cleanup, policy=None):
     if helper.exists() or helper.is_symlink():
         raise ValueError("Reserved upgrade script name")
     protection = "NONE"
-    if policy["paths"] or rules.get("scriptBackup"):
+    if policy["paths"] or rules.get("scriptBackup") or rules.get("database"):
         protection = "RETAIN" if cleanup is False else "CLEANUP"
-    body = Path(__file__).read_text().replace("POLICY = None", "POLICY = " + repr(policy), 1)
+    database = rules.get("database")
+    module = Path(__file__).with_name("sspks_database.py").read_text() if database else ""
+    body = Path(__file__).read_text().replace(
+        "from sspks_database import Database, database_errors, validate_database", module, 1)
+    body = body.replace("POLICY = None", "POLICY = " + repr(policy), 1)
+    if database:
+        if database["engine"] == "SQLITE":
+            body += "\n# SSPKS-SQLITE-V1"
+        body += "\n# SSPKS-DATABASE-V1"
     helper.write_text(body + "\n# SSPKS-ACCEPTANCE-V1 " + protection + "\n")
     helper.chmod(0o755)
     hooks = ["preupgrade", "postupgrade", "start-stop-status"]
@@ -639,7 +653,7 @@ def install_hooks(metadata, cleanup, policy=None):
             body += call
             if config.get("verifyStop"):
                 body += 'if [ "$1" = stop ]; then\n    ' + command + 'stopped\nfi\n'
-            if config.get("verifyStart") and not config.get("restoreOnStartFailure"):
+            if (config.get("verifyStart") or database) and not config.get("restoreOnStartFailure"):
                 body += 'if [ "$1" = start ]; then\n    ' + command + 'check\nfi\n'
             elif not config.get("verifyStart") and cleanup is not False:
                 body += 'if [ "$1" = start ] && [ -f "$' + '{SYNOPKG_PKGVAR:?}/' + PENDING + '" ]; then\n'
@@ -852,6 +866,8 @@ def lifecycle(state, package, version, cleanup, action, approval=None, *, checke
     rules = POLICY.get("rules") or {}
     config = rules.get("lifecycle") or {}
     spec = rules.get("scriptBackup")
+    database = rules.get("database")
+    db = Database(state, package, version, database) if database and action in ("preupgrade", "check") else None
     pending = state / PENDING
     auto = config.get("restoreOnStartFailure")
     if action in ("preupgrade", "check") and (os.path.lexists(state / REVIEW) or os.path.lexists(state / FIRST_START)):
@@ -865,6 +881,9 @@ def lifecycle(state, package, version, cleanup, action, approval=None, *, checke
             raise ValueError("已有待验收的升级副本。")
         if auto:
             check_recovery_target(state, POLICY["paths"][0])
+        if db:
+            with database_errors():
+                db.backup()
         if pending.is_file() or pending.is_symlink():
             pending.unlink()
         if POLICY["paths"]:
@@ -885,19 +904,27 @@ def lifecycle(state, package, version, cleanup, action, approval=None, *, checke
         persistent_directories(state, config, action)
         if auto:
             save_first_start(state, package, version)
-        if cleanup:
+        if cleanup or database:
             with pending.open("x") as marker:
                 marker.write(package + "/" + version)
     elif action == "stopped" and config.get("verifyStop"):
         wait_for_service(version, stopping=True)
     elif action == "check":
-        can_retire = (cleanup and pending.is_file() and not pending.is_symlink()
-                      and pending.read_text() == package + "/" + version)
+        upgrading = (pending.is_file() and not pending.is_symlink()
+                     and pending.read_text() == package + "/" + version)
+        if db and os.path.lexists(pending) and not upgrading:
+            raise ValueError("数据库升级标记不匹配，保留副本。")
+        can_retire = cleanup and upgrading
         owner = acceptance_owner(state, package, version) if can_retire or approval else None
         if approval is not None and (not can_retire or not owner or owner != approval):
             raise ValueError("测试机验收任务不匹配，保留副本。")
-        if not checked and (can_retire or config.get("verifyStart")):
+        if not checked and (db or can_retire or config.get("verifyStart")):
             wait_for_service(version)
+        if db:
+            with database_errors():
+                verified = db.check(upgrading)
+            if upgrading and not cleanup:
+                pending.unlink()
         if not can_retire or (owner is not None and approval is None):
             return
         persistent_directories(state, config, action)
@@ -912,6 +939,9 @@ def lifecycle(state, package, version, cleanup, action, approval=None, *, checke
             retire_script(state, version, spec)
         if POLICY["paths"]:
             retire_snapshot(state, package, version)
+        if db:
+            with database_errors():
+                db.retire(verified)
         pending.unlink()
         if approval:
             (state / HOLD).unlink()
@@ -923,11 +953,27 @@ if __name__ == "__main__":
         name, revision, enabled, phase, *args = sys.argv[1:]
         root = os.environ.get("SYNOPKG_PKGVAR") or ("/var/packages/" + name + "/var")
         config = (POLICY.get("rules") or {}).get("lifecycle") or {}
-        if config.get("restoreOnStartFailure") and (phase == "guarded-start" or
+        if phase in ("verify-database", "backup-database") or (phase == "restore" and args[:1] == ["--database"]):
+            spec = (POLICY.get("rules") or {}).get("database")
+            if not spec:
+                sys.exit(3)
+            with database_errors():
+                db = Database(Path(root), name, revision, spec)
+                if phase == "verify-database" and args in ([], ["--upgrade"]):
+                    db.check(bool(args))
+                elif not config.get("allowRestore"):
+                    raise ValueError("当前组包修订未授权数据库隔离恢复。")
+                elif phase == "backup-database" and not args:
+                    print(db.backup(detached=True))
+                elif phase == "restore" and len(args) == 2:
+                    print(db.restore(args[1]))
+                else:
+                    raise ValueError("数据库操作参数无效。")
+        elif config.get("restoreOnStartFailure") and (phase == "guarded-start" or
                 (phase == "restore" and len(args) == 2 and args[0] == "--acknowledge")):
             recovery_action(Path(root), name, revision, enabled == "1", phase, args)
         elif phase == "restore":
-            if not config.get("allowRestore") or len(args) != 1:
+            if not config.get("allowRestore") or not POLICY["paths"] or len(args) != 1:
                 raise ValueError("请启用隔离恢复并指定单个快照文件名。")
             print(restore_snapshot(Path(root), name, args[0]))
         elif phase == "accept":

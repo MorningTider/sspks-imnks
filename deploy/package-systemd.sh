@@ -27,7 +27,7 @@ mvn -f "$source_dir/server/pom.xml" package
 jars=("$source_dir"/server/target/spk-platform-*.jar)
 [[ ${#jars[@]} == 1 && -s "${jars[0]}" ]]
 cp "${jars[0]}" "$release_dir/platform.jar"
-worker_files=(build-worker.py sspks_core.py sspks_package.py sspks_upgrade.py sspks_compose.py sspks_native.py sspks_recipe.py sspks_dependencies.py sspks_steps.py sspks_transport.py sspks_sources.py sspks_workspace.py sspks_images.py sspks_inputs.sh sspks_containers.sh sspks_outputs.sh build-spk.sh build-application.sh package-spk.py)
+worker_files=(build-worker.py sspks_core.py sspks_package.py sspks_upgrade.py sspks_database.py sspks_compose.py sspks_native.py sspks_recipe.py sspks_dependencies.py sspks_steps.py sspks_transport.py sspks_sources.py sspks_workspace.py sspks_images.py sspks_inputs.sh sspks_containers.sh sspks_outputs.sh build-spk.sh build-application.sh package-spk.py)
 worker_assets=(default-package-icon-64.png default-package-icon-256.png)
 deployment_files=(
     upgrade-systemd.sh
@@ -36,6 +36,11 @@ deployment_files=(
     sspks-build-worker.timer
     sspks_backup.py
     sspks_agent.py
+    sspks_recovery.py
+    sspks_test_plan.py
+    verify_dsm_menu.mjs
+    channel-device-mtls.conf
+    channel-gateway-mtls.conf
     sspks-backup.service
     sspks-backup.timer
     nginx-public-source.conf
@@ -54,8 +59,8 @@ done
 COPYFILE_DISABLE=1 tar --no-xattrs -czf "$release_dir/web.tar.gz" -C "$source_dir/web/dist" .
 printf '%s\n' "$revision" > "$release_dir/revision"
 
-cp "$source_dir/server/src/main/resources/device/inventory.sh" "$release_dir/"
-release_files=(platform.jar web.tar.gz revision inventory.sh "${worker_files[@]}" "${worker_assets[@]}" "${deployment_files[@]}")
+cp "$source_dir/server/src/main/resources/device/"{inventory,paths}.sh "$source_dir/server/src/main/resources/acceptance/execute.py" "$release_dir/"
+release_files=(platform.jar web.tar.gz revision inventory.sh paths.sh execute.py "${worker_files[@]}" "${worker_assets[@]}" "${deployment_files[@]}")
 archive="sspks-systemd-${revision:0:12}.tar.gz"
 (
     cd "$release_dir"

@@ -153,3 +153,46 @@ export function linkGitFile(file: GitComparison, draftId?: string) {
 export function listGitLinks(projectId: string) {
     return request<GitLink[]>(git(projectId) + "/links");
 }
+
+export interface GitSync {
+    projectId: string;
+    repository: string;
+    branch: string;
+    path: string;
+    parent: string;
+    revision: string | null;
+    remoteDigest: string | null;
+    digest: string | null;
+    content: string | null;
+    state:
+        | "EMPTY"
+        | "CREATE"
+        | "EQUAL"
+        | "PULL"
+        | "PUSH"
+        | "CONFLICT"
+        | "REMOVED"
+        | "UNLINKED";
+    changeCount: number;
+    changes: WorkflowChange[];
+    ticket: string | null;
+}
+export function previewGitSync(
+    projectId: string,
+    branch: string,
+    path: string,
+) {
+    return post<GitSync>(git(projectId) + "/preview", { branch, path });
+}
+export function pushGitSync(plan: GitSync, confirmWrite: boolean) {
+    const { projectId, branch, path, parent, revision, digest, ticket } = plan;
+    return post<GitLink>(git(projectId) + "/push", {
+        branch,
+        path,
+        parent,
+        expectedRevision: revision,
+        digest,
+        ticket,
+        confirmWrite,
+    });
+}

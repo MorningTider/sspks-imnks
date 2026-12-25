@@ -17,6 +17,11 @@ public interface ReleaseChannelService {
     List<ChannelPlanDto.Pin> list(String packageId);
 
     /**
+     * 按分配批次检查灰度异常，最多对每批当前订阅执行一次已授权供源保护。
+     */
+    void guardReleases();
+
+    /**
      * 展开设备组、校验权限与制品并给出影响范围。
      *
      * @param input 更新请求

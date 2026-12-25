@@ -39,4 +39,17 @@ public interface AiRecipeRepairService {
         String commit,
         String provider,
         String excerpt);
+
+    /**
+     * 复核通过的脚本试构建，只登记人工审批，不修改工作流或执行命令。
+     *
+     * @param project 项目标识
+     * @param taskId 原失败任务
+     * @param repairId 修复建议
+     * @param actor 操作人
+     */
+    void approveScript(String project,
+        String taskId,
+        String repairId,
+        String actor);
 }

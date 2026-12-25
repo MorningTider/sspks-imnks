@@ -80,5 +80,59 @@ class AgentTest(unittest.TestCase):
             execute.assert_not_called()
 
 
+class AcceptanceTransportTest(unittest.TestCase):
+    def test_flow_streams_only_permitted_file(self):
+        import contextlib
+        import io
+        responses = [b'{"deviceId":"test","bytes":5}\n', b'OK\nhello', b'OK\n', b'']
+        calls = []
+
+        @contextlib.contextmanager
+        def exchange(config, operation, payload, token):
+            calls.append((operation, payload["sequence"], payload["lines"]))
+            yield io.BytesIO(responses.pop(0))
+
+        wire = io.BytesIO(b'HELLO hash\nPASS BASELINE\nALLOW UPLOAD\nPASS SHA\nALLOW INSTALL\nPASS INSTALL\nEND\n')
+        output = io.BytesIO()
+        with patch.object(agent, "request", exchange):
+            agent.relay({"device": "test", "token": "fixture"}, "ticket", wire, output)
+        self.assertEqual(output.getvalue(), b'{"deviceId":"test","bytes":5}\nOK\nhelloOK\n')
+        self.assertEqual([c[1] for c in calls], [1, 2, 3, 4])
+        self.assertEqual(calls[-1][-1], "PASS INSTALL\nEND\n")
+
+    def test_invalid_paths_and_cross_device_job_never_reach_helper(self):
+        import io
+        for path in ("../admin", "/data", "-q", "data|sh", "a/../b", "a;echo"):
+            with self.assertRaises(agent.Invalid):
+                agent.path_states("App", [path])
+        output = io.BytesIO()
+        with self.assertRaises(agent.Invalid):
+            agent.forward(io.BytesIO(b'{"deviceId":"other","bytes":5}\n'), "HELLO", output, 0, "test")
+        self.assertFalse(output.getvalue())
+        with self.assertRaises(agent.Invalid):
+            agent.forward(io.BytesIO(b"OK\nshort"), "ALLOW UPLOAD", output, 10, "test")
+        with self.assertRaises(agent.Invalid):
+            agent.forward(io.BytesIO(b"ERR\n"), "ALLOW INSTALL", output, 0, "test")
+
+
+    def test_incomplete_response_cannot_grant_permission(self):
+        import io
+        for data in (b"OK", b"OK\nextra"):
+            sink = io.BytesIO()
+            with self.assertRaises(agent.Invalid):
+                agent.forward(io.BytesIO(data), "ALLOW CLEANUP", sink, 0, "test")
+            self.assertEqual(sink.getvalue(), b"")
+
+    def test_disconnect_drops_ticket_and_polls_again(self):
+        with patch.object(agent.sys, "argv", ["agent", "accept-test", "--device", "lab"]), \
+                patch.object(agent, "read_state", return_value={"device":"lab"}), \
+                patch.object(agent, "accept_once", side_effect=[TimeoutError(), agent.Unauthorized()]) as accept, \
+                patch.object(agent.time, "sleep") as delay, patch.object(agent.sys, "stderr"):
+            with self.assertRaises(agent.Unauthorized):
+                agent.main()
+            delay.assert_called_once_with(10)
+            self.assertEqual(accept.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

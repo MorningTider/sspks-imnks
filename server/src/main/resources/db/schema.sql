@@ -1029,6 +1029,12 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_ai_recipe_policies', 'daily_calls', '每日允许的调用次数'),
     ('spk_ai_recipe_policies', 'max_output_tokens', '每次调用的最大输出令牌数'),
 
+    ('spk_script_replays', '', '独立脚本试构建的审阅与证据，删除原任务不解除隔离。'),
+    ('spk_script_replays', 'task_id', '重放任务标识'),
+    ('spk_script_replays', 'repair_id', '已审核范围内的修复建议'),
+    ('spk_script_replays', 'requested_by', '提交独立脚本试构建的管理员'),
+    ('spk_script_replays', 'result_sha256', '校验通过的脚本固定输入和执行阶段摘要'),
+    ('spk_script_replays', 'approved_by', '审核已通过脚本修复建议的管理员'),
     ('spk_build_replays', '', 'AI 修复试构建的未审批修订和校验凭据。'),
     ('spk_build_replays', 'revision_id', '本次试构建产生的不可变修订'),
     ('spk_build_replays', 'repair_id', '采用的 AI 修复建议'),
@@ -2539,3 +2545,47 @@ INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) V
     ('spk_artifact_signatures','signed_at','签发时间戳'),
     ('spk_artifact_signatures','signer','确认签发的管理员或入库服务'),
     ('spk_artifact_signatures','signature','清单 UTF-8 字节的 Ed25519 签名');
+
+-- 按来源显式授权完整下载，默认关闭。与巡检计划同步更新。
+CREATE TABLE IF NOT EXISTS spk_feed_download_plans (
+    source_id TEXT PRIMARY KEY REFERENCES spk_feed_health(source_id) ON DELETE CASCADE,
+    budget_mib INTEGER NOT NULL CHECK(budget_mib BETWEEN 0 AND 16384)
+);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_feed_download_plans','','第三方公开源按次限额的完整下载计划'),
+    ('spk_feed_download_plans','source_id','绑定的巡检计划标识'),
+    ('spk_feed_download_plans','budget_mib','每次完整下载校验的 MiB 限额，零为轮换抽样');
+
+-- 订阅级客户端证书绑定和灰度异常处理，原有订阅没有配置时保持手动。
+CREATE TABLE IF NOT EXISTS spk_release_guards (
+    device_id TEXT NOT NULL,
+    package_id TEXT NOT NULL,
+    certificate_sha256 TEXT,
+    policy TEXT NOT NULL CHECK(policy IN ('OFF','PAUSE','ROLLBACK')),
+    failure_threshold INTEGER NOT NULL CHECK(failure_threshold BETWEEN 1 AND 512),
+    batch_id TEXT,
+    started_at INTEGER NOT NULL,
+    last_action TEXT,
+    PRIMARY KEY(device_id,package_id),
+    FOREIGN KEY(device_id,package_id) REFERENCES spk_release_subscriptions(device_id,package_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS spk_guard_batch ON spk_release_guards(batch_id);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_release_guards','','按设备和套件配置的证书校验及灰度保护'),
+    ('spk_release_guards','device_id','订阅设备标识'),
+    ('spk_release_guards','package_id','订阅套件标识'),
+    ('spk_release_guards','certificate_sha256','绑定的 TLS 客户端叶证书 SHA-256，空表示未启用'),
+    ('spk_release_guards','policy','异常达到阈值时暂停、回退或不自动处理'),
+    ('spk_release_guards','failure_threshold','同批次触发自动处理的异常设备数'),
+    ('spk_release_guards','batch_id','当前受保护的分配批次，处理后清空'),
+    ('spk_release_guards','started_at','当前保护批次开始的毫秒时间戳'),
+    ('spk_release_guards','last_action','最近一次自动处理结果');
+
+-- 独立脚本没有套件配方，试构建单独留存审阅记录。删除失败任务不能解除重放隔离。
+CREATE TABLE IF NOT EXISTS spk_script_replays (
+    task_id TEXT PRIMARY KEY,
+    repair_id TEXT NOT NULL UNIQUE,
+    requested_by TEXT NOT NULL,
+    result_sha256 TEXT,
+    approved_by TEXT
+);

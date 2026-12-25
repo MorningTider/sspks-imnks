@@ -1,8 +1,16 @@
 import { request } from "./request";
 
 export type Channel = "DEVELOPMENT" | "TEST" | "STABLE";
+export type GuardPolicy = "OFF" | "PAUSE" | "ROLLBACK";
 export type Change =
-    "ASSIGN" | "PAUSE" | "RESUME" | "ROLLBACK" | "ROTATE" | "REVOKE";
+    | "ASSIGN"
+    | "PAUSE"
+    | "RESUME"
+    | "ROLLBACK"
+    | "ROTATE"
+    | "REVOKE"
+    | "BIND"
+    | "UNBIND";
 export interface ReleaseSelection {
     packageId: string;
     action: Change;
@@ -10,6 +18,9 @@ export interface ReleaseSelection {
     artifactId?: string;
     deviceIds: string[];
     groupNames: string[];
+    certificateSha256?: string;
+    policy?: GuardPolicy;
+    failureThreshold?: number;
 }
 interface Target {
     deviceId: string;
@@ -25,6 +36,10 @@ export interface Subscription extends Target {
     previousVersion: string | null;
     updatedAt: number;
     actor: string;
+    certificateSha256: string | null;
+    policy: GuardPolicy;
+    failureThreshold: number;
+    lastAction: string | null;
 }
 export interface ChangeRow extends Target {
     before: Subscription | null;

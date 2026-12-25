@@ -3,6 +3,8 @@ package com.morningtider.spk.preflight.service;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.preflight.dto.PreflightDto;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 
 /** 设备供源对照和预检。所有设备操作均只读。 */
 public interface PreflightService {
@@ -40,6 +42,18 @@ public interface PreflightService {
      * @return 对应一次采集的预检报告
      */
     PreflightDto check(String deviceId, String artifactId, Channel channel);
+
+    /**
+     * 测试机已授权时使用本次只读路径探针。
+     *
+     * @param deviceId 测试设备
+     * @param artifactId 候选制品
+     * @param probe 本次授权的相对路径检查
+     * @return 升级报告
+     */
+    PreflightDto agentAcceptance(String deviceId,
+        String artifactId,
+        Function<List<String>, Map<String, String>> probe);
 
     /**
      * 读取已保存的设备历史报告。

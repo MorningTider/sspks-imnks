@@ -480,7 +480,8 @@ const repairableTasks = computed(() =>
             task.projectId === selected.value &&
             task.commitSha === commit.value &&
             task.state === "FAILED" &&
-            task.pipelineRevisionId,
+            !task.replay &&
+            (task.pipelineRevisionId || task.scriptRepairable),
     ),
 );
 const providerError = ref("");
@@ -823,6 +824,18 @@ async function loadPipelineOptions(id: string) {
     ]);
     fillRecipePolicy(policy);
     buildRecipes.value = recipes ?? [];
+    if (props.embedded && !props.compact) {
+        tasks.value = [];
+        try {
+            const history = await listBuildHistory(id, "FAILED", 1);
+            if (selected.value === id) tasks.value = history?.items ?? [];
+        } catch (failure) {
+            providerError.value =
+                failure instanceof Error
+                    ? failure.message
+                    : "无法读取失败任务。";
+        }
+    }
 }
 
 function openBuildForm(project: BuildProject) {
@@ -1619,10 +1632,15 @@ watch(
                                 :value="task.id"
                             >
                                 {{ task.id.slice(0, 8) }} ·
+                                {{ task.scriptRepairable ? "独立脚本 · " : "" }}
                                 {{ task.failureStage ?? "构建失败" }}
                             </option>
                         </select>
                     </label>
+                    <p v-if="failedTaskId">
+                        Compose 保留清单和依赖，BuildKit
+                        保留执行命令。独立脚本只允许调整工作目录，试构建不会替换原脚本。
+                    </p>
                     <p>
                         生成时向所选服务发送静态分析（含依赖名称）和填写的说明或日志。请先移除凭证等敏感信息。
                     </p>

@@ -45,4 +45,16 @@ public interface GitWorkflowMapper {
      * @return 最近二十条关联记录
      */
     List<GitWorkflowLinkDo> list(@Param("projectId") String projectId);
+
+    /**
+     * 同步只信任同项目、同仓库路径上经核验的正式修订，草稿不能作为写入基线。
+     *
+     * @param projectId 目标项目
+     * @param repository 项目仓库
+     * @param path 流水线文件路径
+     * @return 最近一次已核验的内容摘要
+     */
+    String lastDigest(@Param("projectId") String projectId,
+        @Param("repository") String repository,
+        @Param("path") String path);
 }

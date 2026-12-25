@@ -111,6 +111,47 @@ class BuildUpgradePolicyTest {
     }
 
     @Test
+    void storesDatabaseRulesWithoutConnectionSecrets() {
+        String rules = """
+        {"database":{"engine":"POSTGRESQL","name":"demo","profile":"origin","restoreProfile":"isolated",
+        "checks":[{"table":"records","minimumRows":1,"keyColumn":"id","keyValue":1,"valueColumn":"title"}]},
+        "lifecycle":{"allowRestore":true}}
+        """;
+        String sqlite = rules.replace("\"POSTGRESQL\",\"name\":\"demo\",\"profile\":\"origin\",\"restoreProfile\":\"isolated\"",
+            "\"SQLITE\",\"file\":\"data/live.db\"");
+        for (String json : List.of(rules,
+            rules.replace("POSTGRESQL", "MYSQL"),
+            sqlite)) {
+            BuildUpgradePolicyDto policy = BuildUpgradePolicyDto.restore("",
+                null,
+                null,
+                json);
+            assertEquals(policy,
+                BuildUpgradePolicyDto.restore("",
+                    null,
+                    null,
+                    policy.rulesJson()));
+        }
+        for (String path : List.of("data", "data/*.db", "data/live.db-wal")) {
+            assertThrows(BuildException.class, () ->
+                BuildUpgradePolicyDto.restore(path, null, null, sqlite));
+        }
+        for (String invalid : List.of(rules.replace("isolated", "origin"),
+            rules.replace("profile", "password"),
+            rules.replace("demo", "postgres://user@host/db"),
+            rules.replace("records", "records;"),
+            rules.replace("allowRestore", "verifyStart"),
+            rules.replace("\"keyValue\":1,", ""),
+            rules.replace("\"minimumRows\":1", "\"minimumRows\":-1"),
+            sqlite.replace("data/live.db", "../live.db"),
+            sqlite.replace("\"allowRestore\":true",
+                "\"allowRestore\":true,\"verifyStart\":true,\"restoreOnStartFailure\":true"))) {
+            assertThrows(BuildException.class, () ->
+                BuildUpgradePolicyDto.restore("settings", null, null, invalid));
+        }
+    }
+
+    @Test
     void rejectsUnknownOrUnsafeRules() {
         for (String rules : List.of("""
             {"checkPorts":[0]}

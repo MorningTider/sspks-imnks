@@ -34,20 +34,49 @@
         VALUES (#{revision},#{repair},#{taskId},#{actor})
         ON CONFLICT(repair_id) DO NOTHING
     </insert>
+    <insert id="registerScript">
+        INSERT INTO spk_script_replays(task_id,repair_id,requested_by)
+        SELECT #{taskId}, #{repair}, #{actor} FROM spk_ai_recipe_repairs a JOIN spk_build_tasks t ON t.id=a.task_id
+        WHERE a.id=#{repair} AND a.status='SUGGESTED' AND a.revision_id='script:' || t.id
+          AND <include refid="com.morningtider.spk.build.mapper.BuildTaskMapper.scriptRepairable"/>
+        ON CONFLICT(repair_id) DO NOTHING
+    </insert>
+    <update id="approveScript">
+        UPDATE spk_script_replays SET approved_by=#{actor}
+        WHERE repair_id=#{repair} AND approved_by IS NULL AND result_sha256 IS NOT NULL
+          AND EXISTS (
+              SELECT 1 FROM spk_ai_recipe_repairs a
+              JOIN spk_build_tasks t ON t.id=a.task_id
+              JOIN spk_build_tasks b ON b.id=spk_script_replays.task_id
+              JOIN spk_build_scripts src ON src.task_id=t.id
+              JOIN spk_build_scripts dest ON dest.task_id=b.id
+              WHERE a.id=#{repair} AND a.status='SUGGESTED' AND a.revision_id='script:' || t.id
+                AND t.project_id=#{project} AND t.id=#{original}
+                AND <include refid="com.morningtider.spk.build.mapper.BuildTaskMapper.scriptRepairable"/>
+                AND b.state='SUCCEEDED' AND b.artifact_id IS NULL AND b.pipeline_revision_id IS NULL
+                AND b.project_id=t.project_id AND b.repository=t.repository AND b.commit_sha=t.commit_sha
+                AND b.git_credential_id IS NULL AND b.image=t.image
+                AND src.command=dest.command AND src.image=dest.image
+                AND src.work_directory=json_extract(a.changes,'$.workDirectory.before')
+                AND dest.work_directory=json_extract(a.changes,'$.workDirectory.after')
+          )
+    </update>
     <select id="list" resultType="com.morningtider.spk.ai.dto.AiRecipeRepairRecordDto">
         SELECT r.id, r.revision_id AS originalRevisionId, r.started_at AS startedAt,
             r.status, COALESCE(r.changes, '{}') AS changes,
-            x.task_id AS replayId, x.revision_id AS revisionId,
-            CASE WHEN b.id IS NULL AND x.task_id IS NOT NULL THEN 'DELETED'
+            COALESCE(x.task_id,s.task_id) AS replayId, COALESCE(x.revision_id,'script:' || s.task_id) AS revisionId,
+            CASE WHEN b.id IS NULL AND COALESCE(x.task_id,s.task_id) IS NOT NULL THEN 'DELETED'
                 WHEN b.state='RUNNING' AND b.lease_until &lt;= CAST(strftime('%s','now') AS INTEGER)*1000 THEN 'TIMED_OUT'
                 ELSE b.state END AS replayState, f.failure_stage AS failureStage,
-            x.result_sha256 AS digest, x.requested_by AS requestedBy, p.approved_by AS approvedBy,
+            COALESCE(x.result_sha256,s.result_sha256) AS digest, COALESCE(x.requested_by,s.requested_by) AS requestedBy,
+            COALESCE(p.approved_by,s.approved_by) AS approvedBy,
             CASE WHEN t.git_credential_id IS NULL THEN 'NONE'
                 WHEN <include refid="com.morningtider.spk.build.mapper.BuildPipelineMapper.activeReplayGit"/>
                 THEN 'ACTIVE' ELSE 'STALE' END AS gitBinding
         FROM spk_ai_recipe_repairs r JOIN spk_build_tasks t ON t.id = r.task_id
         LEFT JOIN spk_build_replays x ON x.repair_id=r.id
-        LEFT JOIN spk_build_tasks b ON b.id=x.task_id
+        LEFT JOIN spk_script_replays s ON s.repair_id=r.id
+        LEFT JOIN spk_build_tasks b ON b.id=COALESCE(x.task_id,s.task_id)
         LEFT JOIN spk_build_failures f ON f.task_id = b.id AND f.lease_id = b.lease_id
         LEFT JOIN spk_build_pipeline_revisions p ON p.id=x.revision_id
         WHERE t.project_id = #{project} AND t.id = #{taskId}

@@ -128,6 +128,37 @@ class ExternalLinkProbeTest {
     }
 
     @Test
+    void fullDownloadStreamsLargeResponsesAndEnforcesAllowanceBeforeIo() {
+        int length = 1048577;
+        DsmExternalPackageVo item = sample(ALLOWED, length);
+        long timeout = 1000000000;
+        assertEquals("DEFERRED",
+            probe.verify(item, length - 1, timeout).reason());
+        assertEquals("DEFERRED", probe.verify(item, length, 0).reason());
+        assertEquals("BLOCKED",
+            probe
+                .verify(sample(ALLOWED + "?token=secret", 3), length, timeout)
+                .reason());
+        assertEquals(0, client.requests);
+        client.body = "a".repeat(length);
+        ExternalLinkProbe.Result checked = probe.verify(item,
+            length + 1,
+            timeout);
+        assertEquals("DIGEST", checked.reason());
+        assertEquals(length, checked.bytes());
+        assertEquals("GET", client.method);
+        assertTrue(client.disconnected);
+        client.body += "too long";
+        assertEquals("NEEDS_MARGIN",
+            probe.verify(item, length, timeout).reason());
+        ExternalLinkProbe.Result overflow = probe.verify(item,
+            length + 1,
+            timeout);
+        assertEquals("SIZE", overflow.reason());
+        assertEquals(length + 1, overflow.bytes());
+    }
+
+    @Test
     void headRejectsMismatchedSizeAndNeverFollowsRedirectsOrRetries() {
         DsmExternalPackageVo item = sample(ALLOWED, 1048577);
         assertEquals("HEAD_ONLY", probe.inspect(item));

@@ -41,7 +41,7 @@ public class DeviceAgentSecurity {
     private boolean directPeer;
 
     /**
-     * 只允许配对、心跳和换密三种受限请求，独立于管理员与 Worker 的权限。
+     * 允许配对、心跳、换密和单独受控的测试验收，独立于管理员与 Worker 的权限。
      *
      * @param http Spring Security 配置
      * @return 只读设备上报安全链
@@ -78,7 +78,9 @@ public class DeviceAgentSecurity {
                     .requestMatchers(paths.matcher(HttpMethod.POST,
                             "/api/device-agent/{id}/rotate"),
                         paths.matcher(HttpMethod.POST,
-                            "/api/device-agent/{id}/report"))
+                            "/api/device-agent/{id}/report"),
+                        paths.matcher(HttpMethod.POST,
+                            "/api/device-agent/{id}/acceptance"))
                     .access((authentication, context) ->
                         new AuthorizationDecision(authorized(context.getRequest(),
                                 context.getVariables().get("id"),

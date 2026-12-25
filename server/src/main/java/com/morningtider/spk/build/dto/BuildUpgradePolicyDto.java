@@ -10,6 +10,7 @@ import com.morningtider.spk.build.exception.BuildException;
 import java.util.List;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * 随组包修订审批的升级策略。未填写扩展规则时保持原有快照和 HTTP 检查行为。
@@ -22,6 +23,7 @@ public record BuildUpgradePolicyDto(List<String> paths,
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern PATH = Pattern.compile("(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9_][A-Za-z0-9_.-]*|\\*\\.[A-Za-z0-9_-]+)");
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}");
+    private static final Pattern DB_IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z_0-9]{0,62}");
     private static final Pattern FIELD = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*");
 
     /** 升级前的冲突检查、可选路径和就绪检查条件。 */
@@ -36,7 +38,29 @@ public record BuildUpgradePolicyDto(List<String> paths,
         String versionMode,
         Integer attempts,
         ScriptBackup scriptBackup,
-        Lifecycle lifecycle) implements ClosedFields {}
+        Lifecycle lifecycle,
+        Database database) implements ClosedFields {}
+
+    /**
+     * 数据库一致性备份和验收。连接配置名指向设备本地文件，不接收凭证、连接串或 SQL。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Database(String engine,
+        String file,
+        String name,
+        String profile,
+        String restoreProfile,
+        List<DatabaseCheck> checks) implements ClosedFields {}
+
+    /**
+     * 对比行数，并按需校验单条记录的存在性与指定列摘要。
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record DatabaseCheck(String table,
+        Integer minimumRows,
+        String keyColumn,
+        Integer keyValue,
+        String valueColumn) implements ClosedFields {}
 
     /**
      * 套件目录、空间、升级路径及启停、恢复和卸载约束。
@@ -184,6 +208,7 @@ public record BuildUpgradePolicyDto(List<String> paths,
                     (ports.isEmpty() &&
                         conflicts.isEmpty() &&
                         rules.scriptBackup() == null &&
+                        rules.database() == null &&
                         rules.lifecycle() == null &&
                         healthPort == null))) ||
             (marker != null &&
@@ -194,6 +219,8 @@ public record BuildUpgradePolicyDto(List<String> paths,
         }
         validateHealth();
         if (rules.lifecycle() != null) validateLifecycle(rules.lifecycle());
+        if (rules.database() != null) validateDatabase(rules.database(),
+            optional);
         if (rules.scriptBackup() != null) validateBackup(rules.scriptBackup());
     }
 
@@ -207,7 +234,8 @@ public record BuildUpgradePolicyDto(List<String> paths,
                 !matches(paths.getFirst(), NAME) ||
                 (rules.optionalPaths() != null &&
                     !rules.optionalPaths().isEmpty()) ||
-                rules.scriptBackup() != null)) {
+                rules.scriptBackup() != null ||
+                rules.database() != null)) {
             throw invalid();
         }
         if ((lifecycle.minimumFreeMiB() != null &&
@@ -218,7 +246,8 @@ public record BuildUpgradePolicyDto(List<String> paths,
             (Boolean.TRUE.equals(lifecycle.protectUninstall()) &&
                 directories.isEmpty()) ||
             (Boolean.TRUE.equals(lifecycle.allowRestore()) &&
-                paths.isEmpty()) ||
+                paths.isEmpty() &&
+                rules.database() == null) ||
             (directories.isEmpty() &&
                 lifecycle.minimumVersion() == null &&
                 lifecycle.minimumFreeMiB() == null &&
@@ -227,6 +256,66 @@ public record BuildUpgradePolicyDto(List<String> paths,
                 !Boolean.TRUE.equals(lifecycle.allowRestore()))) {
             throw invalid();
         }
+    }
+
+    private void validateDatabase(Database database, List<String> optional) {
+        if ("SQLITE".equals(database.engine())) {
+            String file = database.file();
+            if (!matches(file, PATH) ||
+                file.contains("*") ||
+                database.name() != null ||
+                database.profile() != null ||
+                database.restoreProfile() != null ||
+                Stream.concat(paths.stream(), optional.stream()).anyMatch(path -> snapshotIncludesDatabase(path, file))) {
+                throw invalid();
+            }
+        } else {
+            boolean restore =
+                rules.lifecycle() != null &&
+                Boolean.TRUE.equals(rules.lifecycle().allowRestore());
+            if (!("POSTGRESQL".equals(database.engine()) ||
+                    "MYSQL".equals(database.engine())) ||
+                database.file() != null ||
+                !matches(database.name(), DB_IDENTIFIER) ||
+                !matches(database.profile(), DB_IDENTIFIER) ||
+                (restore
+                    ? !matches(database.restoreProfile(), DB_IDENTIFIER) ||
+                      database.profile().equals(database.restoreProfile())
+                    : database.restoreProfile() != null)) {
+                throw invalid();
+            }
+        }
+        if (database.checks() == null ||
+            database.checks().isEmpty() ||
+            database.checks().size() > 16) {
+            throw invalid();
+        }
+        for (DatabaseCheck check : database.checks()) {
+            if (check == null ||
+                !matches(check.table(), DB_IDENTIFIER) ||
+                (check.minimumRows() != null && check.minimumRows() < 0) ||
+                (check.keyColumn() == null) != (check.keyValue() == null) ||
+                (check.keyColumn() != null &&
+                    (!matches(check.keyColumn(), DB_IDENTIFIER) ||
+                        check.keyValue() < 0)) ||
+                (check.valueColumn() != null &&
+                    (check.keyColumn() == null ||
+                        !matches(check.valueColumn(), DB_IDENTIFIER)))) {
+                throw invalid();
+            }
+        }
+    }
+
+    private static boolean snapshotIncludesDatabase(String path, String file) {
+        int star = path.indexOf('*');
+        String pattern =
+            star < 0
+                ? Pattern.quote(path)
+                : Pattern.quote(path.substring(0, star)) +
+                  "[^/]*" +
+                  Pattern.quote(path.substring(star + 1));
+        return Stream.of("", "-wal", "-shm", "-journal").anyMatch(suffix ->
+            (file + suffix).matches(pattern + "(?:/.*)?"));
     }
 
     private void validateHealth() {

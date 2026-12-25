@@ -91,4 +91,30 @@ public interface AiRecipeRepairMapper {
      */
     List<AiRecipeRepairRecordDto> list(@Param("project") String project,
         @Param("taskId") String taskId);
+
+    /**
+     * 登记一次脚本重放，原任务无配方修订。
+     *
+     * @param repair 建议标识
+     * @param taskId 新任务标识
+     * @param actor 管理员
+     * @return 插入行数
+     */
+    int registerScript(@Param("repair") String repair,
+        @Param("taskId") String taskId,
+        @Param("actor") String actor);
+
+    /**
+     * 校验原脚本与执行证据仍匹配后，保存一次人工审批记录。
+     *
+     * @param project 项目标识
+     * @param original 失败任务
+     * @param repair 修复建议
+     * @param actor 审批管理员
+     * @return 通过审批的记录数
+     */
+    int approveScript(@Param("project") String project,
+        @Param("original") String original,
+        @Param("repair") String repair,
+        @Param("actor") String actor);
 }

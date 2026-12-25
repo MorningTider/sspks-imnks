@@ -1,4 +1,4 @@
-# 可选的只读 NAS Agent
+# 可选的 NAS Agent
 
 当平台无法主动访问 NAS 的 SSH 端口时，可由 NAS 定期发起 HTTPS 请求，提交设备信息和套件清单。在“设备管理”登记已有 NAS 的主机名、环境与分组，SSH 用户名和凭证都可留空。每个 Agent 只绑定一个设备 ID。配对不授予 SSH、终端、安装或升级权限。
 
@@ -6,9 +6,9 @@
 
 - NAS 需要 Python 3.9 以上版本、可读取设备与套件信息的本机账号及 HTTPS 出站连接。Agent 只采集本机信息，不开放监听端口。令牌和轮换期间的临时凭证保存在运行账号的独立目录中。
 - 服务端支持直连 HTTPS。经 HTTPS 反向代理接入时，在平台服务设置 `SPK_AGENT_HTTPS_PROXY_IP` 为平台实际看到的单一可信代理 IP。代理须覆盖客户端提交的 `X-Forwarded-Proto` 为 `https`，保留 `Authorization` 和 `Content-Length`。只让该可信代理访问后端，禁用请求头和正文日志。不要把共享出口地址或任意外部地址设为可信代理。
-- [统一 HTTPS 配置](../deploy/nginx-platform-https.conf)仅向 Agent 开放配对、轮换和上报的 POST 路径。若 Nginx 与平台部署在同一主机并按示例通过回环地址连接，设 `SPK_AGENT_HTTPS_PROXY_IP=127.0.0.1`。后端需要保留实际连接地址，设 `SERVER_FORWARD_HEADERS_STRATEGY=none`，不要启用 Tomcat RemoteIpValve 改写地址或协议。无法核实连接来源时，仅拒绝 Agent 通信。
+- [统一 HTTPS 配置](../deploy/nginx-platform-https.conf)向 Agent 开放配对、轮换、上报和单独受控的验收 POST 路径。若 Nginx 与平台部署在同一主机并按示例通过回环地址连接，设 `SPK_AGENT_HTTPS_PROXY_IP=127.0.0.1`。后端需要保留实际连接地址，设 `SERVER_FORWARD_HEADERS_STRATEGY=none`，不要启用 Tomcat RemoteIpValve 改写地址或协议。无法核实连接来源时，仅拒绝 Agent 通信。
 - 客户端校验 TLS 证书和主机名，不跟随重定向。私有 CA 在配对时添加 `--ca /受信目录/ca.pem`。平台 URL 为 HTTPS 根地址，不包含工作台路径、用户名或参数。
-- 将同一发行包的 `sspks_agent.py` 和 `inventory.sh` 放在 NAS 同一目录。源码对应 `deploy/sspks_agent.py` 和 `server/src/main/resources/device/inventory.sh`。确保脚本由 root 或运行账号持有，组用户和其他用户不可写。客户端只执行该采集脚本，服务器无法通过响应下发命令。
+- 将同一发行包的 `sspks_agent.py` 和 `inventory.sh` 放在 NAS 同一目录。源码对应 `deploy/sspks_agent.py` 和 `server/src/main/resources/device/inventory.sh`。确保脚本由 root 或运行账号持有，组用户和其他用户不可写。默认上报客户端只执行该采集脚本，服务器无法通过响应下发命令。
 
 ## 配对、上报和轮换
 
@@ -32,6 +32,16 @@ python3 sspks_agent.py run
 - 平台与 SSH 采集共用清单解析器。上报正文不超过 2 MiB，采样时间须在过去三分钟内，设备时钟超前容差为 30 秒，未来时间最多记至服务端收到的时刻。机型与已登记快照不一致时会拒绝上报。
 - 上报只刷新独立缓存。管理员显式选择 Agent 同步或通过该通道预检时才使用其快照。较旧的 Agent 数据不能覆盖更新的 SSH 结果。有效期内多次预检可复用同一快照，保留原始采样时间。
 - 普通同步及周期同步继续使用 SSH。两个通道互不自动回退。Agent 无法按需检查任意套件数据路径，未验证的项目应视为未知。实际安装或升级仍需独立授权。
+
+## 仅对隔离测试机开启主动验收
+
+普通配对和 `run` 仍然只读。没有 SSH 入口的专用测试机可以主动接收一次授权任务。设备令牌持有者可以在授权期间取得候选 SPK 并提供验收证据，须像保护测试机管理员密钥一样保护该文件。不要将生产机加入名单。
+
+1. 在平台部署配置设置 `SPK_ACCEPTANCE_AGENT_DEVICES`，填写逗号分隔的 TEST 设备 ID，重启服务。保持单实例处理该通道的请求。移除配置后按原 SSH 流程重新授权。两种通道不会同时派发。
+2. 为专用测试账号完成配对。在采集脚本旁放置同版本的 [paths.sh](../server/src/main/resources/device/paths.sh)。按[测试执行器](nas-execution.md)部署相同的无参数执行器、独立设备 ID 和 sudo 规则。该模式无需开放 SSH 入站端口。执行器、脚本和上级目录必须由可信管理员维护。
+3. 在测试 NAS 以专用账号运行 `python3 sspks_agent.py accept-test --device 设备ID`。它每 3 秒主动轮询一次，使用独立的验收接口。保留常规上报，两者共享本机锁。服务端和 NAS 需同步时钟。
+4. 在流水线选择标注为 Agent 的测试机，运行并逐台授权。预检要求重新采集清单，路径核实仅使用本地固定探针。安装、启停和清理由同一验收协议逐步授权，最后重新采集核对版本和运行状态。心跳或已有快照不能代替本次采集。
+5. 轮换令牌、取消任务、撤权或断线会使未获许可的后续操作停止。已经开始的安装可能仍在进行，保留现场并按原任务只读复核。不要重发同一安装。验收时避免轮换，若客户端因网络问题退出，在确认现场后重启。
 
 ## 本地回归
 

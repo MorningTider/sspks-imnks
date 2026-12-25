@@ -4,6 +4,7 @@ export interface FeedHealth {
     revision: string;
     model: string;
     intervalMinutes: number;
+    budgetMiB: number;
     running: boolean;
     report: {
         checkedAt: number;
@@ -23,6 +24,13 @@ export interface FeedHealth {
         failureCount: number;
         failures: { packageId: string; version: string; reason: string }[];
         alert: boolean;
+        download: {
+            attempted: number;
+            verified: number;
+            bytes: number;
+            processed: number;
+            stop: string;
+        } | null;
     } | null;
 }
 
@@ -39,6 +47,7 @@ export function saveFeedHealth(
     revision: string,
     model: string,
     intervalMinutes: number,
+    budgetMiB: number,
 ) {
     return request<FeedHealth>(path(id), {
         method: "PUT",
@@ -46,6 +55,7 @@ export function saveFeedHealth(
             revision,
             model,
             intervalMinutes: String(intervalMinutes),
+            budgetMiB: String(budgetMiB),
         }),
     });
 }

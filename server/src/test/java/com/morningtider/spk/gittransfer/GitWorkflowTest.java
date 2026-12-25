@@ -24,7 +24,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.gittransfer.dto.GitWorkflowDto.Bind;
 import com.morningtider.spk.gittransfer.dto.GitWorkflowDto.Comparison;
+import com.morningtider.spk.gittransfer.dto.GitWorkflowDto.Confirmation;
+import com.morningtider.spk.gittransfer.dto.GitWorkflowDto.Destination;
 import com.morningtider.spk.gittransfer.dto.GitWorkflowDto.Source;
+import com.morningtider.spk.gittransfer.dto.GitWorkflowDto.Sync;
 import com.morningtider.spk.gittransfer.service.GitWorkflowService;
 import com.morningtider.spk.portable.component.WorkflowDifference;
 import com.morningtider.spk.portable.dto.TransferDto.Document;
@@ -35,6 +38,8 @@ import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.impl.HttpsGitVersionLookup;
+import com.morningtider.spk.upstream.service.impl.WorkflowGitTransport;
+import com.morningtider.spk.upstream.service.impl.WorkflowGitTransport.Head;
 import jakarta.annotation.Resource;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -105,6 +110,9 @@ class GitWorkflowTest {
 
     @MockitoBean
     private HttpsGitVersionLookup git;
+
+    @MockitoBean
+    private WorkflowGitTransport transport;
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry properties) {
@@ -347,6 +355,134 @@ class GitWorkflowTest {
         assertEquals(100, summary.changes().size());
         assertEquals("/a~0~1b", summary.changes().getFirst().path());
         assertEquals("CHANGED", summary.changes().getFirst().kind());
+    }
+
+    @Test
+    void administratorMustConfirmSameProjectSingleRevisionAndCannotSupplyBodyOrForce() throws Exception {
+        project("writer", URL);
+        workflow("writer");
+        credential("writer", "https://git.example");
+        portable();
+        when(transfer.export("writer", "YAML")).thenReturn(INCOMING);
+        when(transport.head(eq(URL), eq("main"), eq(PATH), any())).thenReturn(new Head(SHA, null));
+        String pushed = "d".repeat(40);
+        when(transport.push(eq(URL),
+                eq("main"),
+                eq(PATH),
+                any(),
+                eq(SHA),
+                any(),
+                any())).thenAnswer(call -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            assertEquals(INCOMING.content(),
+                new String((byte[]) call.getArgument(5), StandardCharsets.UTF_8));
+            call.<Runnable>getArgument(6).run();
+            return pushed;
+        });
+        ObjectNode target = json
+            .createObjectNode()
+            .put("branch", "main")
+            .put("path", PATH);
+        String result = mvc
+            .perform(request("writer/preview", target))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("CREATE"))
+            .andExpect(jsonPath("$.data.ticket").isString())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+        assertFalse(result.contains("test-only"));
+        ObjectNode push = target
+            .deepCopy()
+            .put("parent", SHA)
+            .put("expectedRevision", "r1")
+            .put("digest", DIGEST)
+            .put("ticket", json.readTree(result).at("/data/ticket").asText())
+            .put("confirmWrite", true);
+        mvc.perform(request("writer/push", push.deepCopy().put("force", true))).andExpect(status().isBadRequest());
+        mvc.perform(request("writer/push", push.deepCopy().put("content", "other"))).andExpect(status().isBadRequest());
+        mvc.perform(request("writer/push", push.deepCopy().put("confirmWrite", false))).andExpect(status().isConflict());
+        mvc.perform(request("writer/push", push.deepCopy().put("branch", "release"))).andExpect(status().isConflict());
+        mvc.perform(request("writer/push",
+                push.deepCopy().put("parent", "f".repeat(40)))).andExpect(status().isConflict());
+        mvc.perform(request("other/push", push)).andExpect(status().isConflict());
+        mvc.perform(request("writer/push", push).with(user("reader").roles("USER"))).andExpect(status().isForbidden());
+        mvc.perform(request("writer/push", push).with(user("other-user").roles("ADMIN"))).andExpect(status().isConflict());
+        mvc.perform(request("writer/push", push))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.commit").value(pushed));
+        mvc.perform(request("writer/push", push)).andExpect(status().isConflict());
+        assertEquals(1, service.links("writer").size());
+        verify(transport).push(eq(URL),
+            eq("main"),
+            eq(PATH),
+            any(),
+            eq(SHA),
+            any(),
+            any());
+    }
+
+    @Test
+    void comparesLastRevisionAndRejectsDivergenceRemovalAndConcurrentEdit() throws Exception {
+        project("sync", URL);
+        workflow("sync");
+        portable();
+        Destination target = new Destination("main", PATH);
+        when(transfer.export("sync", "YAML")).thenReturn(INCOMING);
+        when(transport.head(eq(URL), eq("main"), eq(PATH), any())).thenReturn(new Head(SHA, null));
+        assertEquals(null, service.preview("sync", target, "admin").ticket());
+        credential("sync", "https://git.example");
+        when(transport.head(eq(URL), eq("main"), eq(PATH), any())).thenReturn(new Head(SHA, RAW.getBytes(StandardCharsets.UTF_8)));
+        assertEquals("EQUAL", service.preview("sync", target, "admin").state());
+        String next = "d".repeat(64);
+        Document changed = new Document("YAML",
+            "steps: [1]",
+            next,
+            "WORKSPACE",
+            List.of());
+        when(transfer.export("sync", "YAML")).thenReturn(changed);
+        assertEquals("UNLINKED",
+            service.preview("sync", target, "admin").state());
+        db.update("""
+            INSERT INTO spk_workflow_git_links(project_id,source_project_id,repository,commit_sha,file_path,digest,target_kind,target_id,actor,linked_at)
+            VALUES('sync','sync',?,?,?,?, 'REVISION','r0','admin',1)
+            """,
+            URL,
+            SHA,
+            PATH,
+            DIGEST);
+        Sync allowed = service.preview("sync", target, "admin");
+        assertEquals("PUSH", allowed.state());
+        db.update("UPDATE upstream_workflows SET revision='r2' WHERE project_id='sync'");
+        assertThrows(UpstreamException.class, () ->
+            service.push("sync",
+                new Confirmation(target,
+                    SHA,
+                    "r1",
+                    next,
+                    allowed.ticket(),
+                    true),
+                "admin"));
+        when(transfer.inspect(RAW, "YAML")).thenReturn(new Document("YAML",
+                "steps: [2]",
+                "c".repeat(64),
+                "WORKSPACE",
+                List.of()));
+        Sync conflict = service.preview("sync", target, "admin");
+        assertEquals("CONFLICT", conflict.state());
+        assertEquals(null, conflict.ticket());
+        when(transfer.export("sync", "YAML")).thenReturn(INCOMING);
+        assertEquals("PULL", service.preview("sync", target, "admin").state());
+        when(transport.head(eq(URL), eq("main"), eq(PATH), any())).thenReturn(new Head(SHA, null));
+        assertEquals("REMOVED",
+            service.preview("sync", target, "admin").state());
+        verify(transport, never()).push(any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any());
     }
 
     private void project(String id, String repository) {

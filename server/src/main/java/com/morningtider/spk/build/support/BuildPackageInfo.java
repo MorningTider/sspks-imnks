@@ -14,6 +14,7 @@ import com.morningtider.spk.upstream.support.ProjectPackageMetadataValidator;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -270,6 +271,36 @@ public final class BuildPackageInfo {
             }
         }
         return "";
+    }
+
+    /**
+     * 用原声明为基础，仅从建议提取可展示字段。重写字段时沿用 INFO 转义，
+     * 防止另一行元数据、未知字段或脚本从模型输出进入修订。
+     *
+     * @param original 原审批声明
+     * @param proposed 模型返回的完整或局部展示信息
+     * @return 保留依赖、权限和入口的声明
+     */
+    public static String withPresentation(String original, String proposed) {
+        if (proposed == null || proposed.isBlank()) return original;
+        Map<String, String> before = inspect(original);
+        Map<String, String> fields = inspect(original + "\n" + proposed);
+        String result = original;
+        for (String key : List.of("description",
+            "description_chs",
+            "displayname",
+            "displayname_chs",
+            "maintainer",
+            "maintainer_url",
+            "changelog")) {
+            String value = fields.get(key);
+            if (value != null &&
+                !value.isBlank() &&
+                !value.equals(before.get(key))) {
+                result = withField(result, key, value);
+            }
+        }
+        return result;
     }
 
     private static String withField(String info, String key, String value) {

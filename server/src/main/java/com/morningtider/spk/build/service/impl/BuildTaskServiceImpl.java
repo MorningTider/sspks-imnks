@@ -59,10 +59,12 @@ import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -1001,7 +1003,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
         }
 
-        boolean scriptTask = buildTaskMapper.script(id) != null;
+        BuildScriptDto script = buildTaskMapper.script(id);
+        boolean scriptTask = script != null;
         boolean applicationOnly = producesApplication(id);
         if ((scriptSucceeded && (!scriptTask || failureStage != null)) ||
             (!scriptTask && valuesOutput != null)) {
@@ -1048,6 +1051,28 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             phases.isEmpty()) {
             throw invalidTrace();
         }
+        if (replay && scriptTask && (file != null || valuesOutput != null)) throw invalidTrace();
+        if (replay &&
+            scriptSucceeded &&
+            !phases
+                .stream()
+                .map(BuildAttemptPhaseDto::stage)
+                .toList()
+                .equals(List.of("claimed",
+                        "fetch-source",
+                        STEP_PREFIX + "1",
+                        "report-script",
+                        "attempt-succeeded"))) throw invalidTrace();
+        String scriptEvidence =
+            replay && scriptSucceeded
+                ? HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(String.join("\0",
+                              task.getCommitSha(),
+                              task.getTargetPlatform(),
+                              script.image(),
+                              script.workDirectory(),
+                              script.command(),
+                              String.join(",", phaseTrace)).getBytes(StandardCharsets.UTF_8)))
+                : null;
         if (replay && file != null) {
             List<String> executed = phases
                 .stream()
@@ -1158,8 +1183,14 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                         BuildClaimDto.APPLICATION_OUTPUT,
                         payloadSha);
                 }
-                scriptFiles.saveOutput(id, scriptOutput);
-                scriptValues.saveOutputs(id, structured);
+                if (scriptEvidence != null &&
+                    pipelineMapper.attestScript(id, scriptEvidence) != 1) {
+                    throw new BuildException(BuildErrorCode.BUILD_REPLAY_REQUIRED);
+                }
+                if (!replay) {
+                    scriptFiles.saveOutput(id, scriptOutput);
+                    scriptValues.saveOutputs(id, structured);
+                }
                 if (!replay && prepared != null) {
                     SpkArtifactDto artifact = packageStore.storePrepared(prepared,
                         SpkOriginInput.build(id));

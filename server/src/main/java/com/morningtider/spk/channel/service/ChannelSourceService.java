@@ -12,6 +12,7 @@ public interface ChannelSourceService {
      * 根据令牌、DSM 声明和设备快照生成目录。
      *
      * @param token 订阅凭据
+     * @param certificate 请求所属的已验证设备证书指纹，未提供时为空
      * @param target DSM 请求参数
      * @param language DSM 界面语言
      * @param updateChannel DSM 原生升级渠道
@@ -20,15 +21,20 @@ public interface ChannelSourceService {
     DsmRepositoryVo catalog(String token,
         RequestTarget target,
         String language,
-        String updateChannel);
+        String updateChannel,
+        String certificate);
 
     /**
      * 核对令牌、制品和下载参数，读取可下载的文件。
      *
      * @param token 订阅凭据
+     * @param certificate 请求所属的已验证设备证书指纹，未提供时为空
      * @param artifactId 请求的安装包
      * @param target DSM 可选参数
      * @return 已复核制品及文件
      */
-    Verified download(String token, String artifactId, RequestTarget target);
+    Verified download(String token,
+        String artifactId,
+        RequestTarget target,
+        String certificate);
 }

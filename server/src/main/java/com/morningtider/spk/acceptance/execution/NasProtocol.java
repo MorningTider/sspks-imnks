@@ -4,9 +4,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.acceptance.dto.AcceptancePolicy;
 import com.morningtider.spk.acceptance.dto.AcceptanceStatus.Check;
 import com.morningtider.spk.acceptance.execution.NasAcceptanceExecutor.Request;
+import com.morningtider.spk.artifact.support.SpkInspector;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -36,6 +39,7 @@ final class NasProtocol {
         RESTART("重新启动", "新进程正常运行"),
         HTTP("本机健康检查", "服务进程持有端口且返回 HTTP 2xx"),
         DATA("样本文件", "首装可读，升级前后内容一致"),
+        DATABASE("数据库样本", "按组包策略核对表、行数和记录摘要"),
         MENU("DSM 菜单注册", "DSM 注册链接与入口配置一致"),
         BACKUP("升级副本", "受管副本按策略清理且无待清理标记");
 
@@ -62,6 +66,7 @@ final class NasProtocol {
     private final Runnable permit;
     private final long deadline;
     private final Set<Item> passed = EnumSet.noneOf(Item.class);
+    private boolean requiresDatabase;
     private boolean uploaded;
     private boolean installing;
     private boolean starting;
@@ -127,6 +132,7 @@ final class NasProtocol {
                     case SERVICE, RESTART -> "未确认套件进程正常运行";
                     case HTTP -> "套件未独占端口或健康检查返回异常";
                     case DATA -> "样本缺失、不安全或内容发生变化";
+                    case DATABASE -> "数据库样本未通过校验，保留升级副本";
                     case BACKUP -> "清理未完成，请核对本次升级副本与验收标记";
                     default -> "检查未通过，已停止后续操作";
                 };
@@ -154,7 +160,9 @@ final class NasProtocol {
             case SERVICE -> passed.contains(Item.ACCOUNT);
             case STOP -> stopping;
             case RESTART -> restarting;
-            case HTTP, DATA, MENU -> passed.contains(Item.SERVICE) &&
+            case HTTP, DATA, DATABASE, MENU -> (item != Item.DATABASE ||
+                requiresDatabase) &&
+                passed.contains(Item.SERVICE) &&
                 (!request.policy().restart() || passed.contains(Item.RESTART));
             case BACKUP -> validated() &&
                 (!passed.contains(Item.HOLD) || cleaning);
@@ -179,6 +187,7 @@ final class NasProtocol {
                     passed.contains(Item.RESTART))) &&
             (policy.healthPort() == null || passed.contains(Item.HTTP)) &&
             (policy.dataPaths().isEmpty() || passed.contains(Item.DATA)) &&
+            (!requiresDatabase || passed.contains(Item.DATABASE)) &&
             (!policy.checkMenu() || passed.contains(Item.MENU)));
     }
 
@@ -232,8 +241,12 @@ final class NasProtocol {
         out.flush();
         switch (action) {
             case "UPLOAD" -> {
-                try (InputStream file = Files.newInputStream(request.spk(),
-                        LinkOption.NOFOLLOW_LINKS)) {
+                try (FileChannel channel = FileChannel.open(request.spk(),
+                        LinkOption.NOFOLLOW_LINKS);
+                    InputStream file = Channels.newInputStream(channel)) {
+                    requiresDatabase =
+                        SpkInspector.requiresDatabaseVerification(file);
+                    channel.position(0);
                     byte[] buffer = new byte[65536];
                     long remaining = size;
                     while (remaining > 0) {

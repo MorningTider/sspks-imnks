@@ -32,6 +32,22 @@ public interface FeedHealthService {
         int intervalMinutes);
 
     /**
+     * 更改巡检模式，正数预算代表显式授权完整下载。
+     *
+     * @param id 来源标识
+     * @param revision 计划修订
+     * @param model 完整机型标识
+     * @param intervalMinutes 间隔分钟数
+     * @param budgetMiB 每次完整下载预算，零为抽样，省略时保留已保存的值
+     * @return 保存后的计划
+     */
+    FeedHealthDto save(String id,
+        String revision,
+        String model,
+        int intervalMinutes,
+        Integer budgetMiB);
+
+    /**
      * 执行单次管理员复测。
      *
      * @param id 来源标识

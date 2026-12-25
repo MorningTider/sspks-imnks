@@ -24,8 +24,11 @@ import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.mapper.SpkArtifactMapper;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkSourceService;
+import com.morningtider.spk.channel.component.ChannelClientIdentity;
+import com.morningtider.spk.channel.service.ReleaseChannelService;
 import com.morningtider.spk.device.dto.DeviceAgentRevoked;
 import com.morningtider.spk.device.dto.DeviceConnectionChanged;
+import com.morningtider.spk.device.dto.DevicePackageDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.repository.mapper.RepositoryRetentionMapper;
 import com.morningtider.spk.repository.service.DsmAcceptanceSourceService;
@@ -35,10 +38,15 @@ import jakarta.annotation.Resource;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.cert.X509Certificate;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.zip.GZIPOutputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -58,6 +66,7 @@ import org.springframework.test.context.TestExecutionListeners;
 import org.springframework.test.context.support.DependencyInjectionTestExecutionListener;
 import org.springframework.test.context.transaction.TestTransaction;
 import org.springframework.test.context.transaction.TransactionalTestExecutionListener;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.annotation.Transactional;
@@ -117,6 +126,12 @@ class ReleaseChannelTest {
 
     @Resource
     private DsmAcceptanceSourceService acceptance;
+
+    @Resource
+    private ReleaseChannelService channels;
+
+    @Resource
+    private ChannelClientIdentity identity;
 
     @Resource
     private PackageStore packages;
@@ -533,6 +548,219 @@ class ReleaseChannelTest {
         request.put("fingerprint", ready.path("fingerprint").asText());
         mvc.perform(command("apply", request)).andExpect(status().isConflict());
         assertEquals(0, count());
+    }
+
+    private void sync(String id,
+        String version,
+        String status) throws Exception {
+        DevicePackageDto pkg = new DevicePackageDto("fixture",
+            "Demo",
+            version,
+            status,
+            List.of());
+        DeviceSnapshotDto snapshot = new DeviceSnapshotDto(INTEL,
+            "geminilake",
+            "7.2-69057",
+            100L,
+            List.of(),
+            List.of(pkg));
+        long now = System.currentTimeMillis();
+        jdbc.update("UPDATE spk_devices SET snapshot_json=?,last_sync_at=?,last_attempt_at=? WHERE id=?",
+            json.writeValueAsString(snapshot),
+            now,
+            now,
+            id);
+        session.clearCache();
+    }
+
+    @Test
+    void freshScopedAnomaliesRollBackGroupAndPauseTargetsWithoutHistory() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        device("beta", INTEL, "geminilake");
+        device("other", INTEL, "geminilake");
+        SpkArtifactDto old = approved("10.0-1");
+        SpkArtifactDto next = approved("10.0-2");
+        String address = first(assign("alpha", "TEST", old));
+        String other = first(assign("other", "TEST", next));
+        ObjectNode batch = assign("alpha", "TEST", next)
+            .put("policy", "ROLLBACK")
+            .put("failureThreshold", 2);
+        mvc.perform(command("preview", batch)).andExpect(status().isBadRequest());
+        batch.putArray("deviceIds").add("alpha").add("beta");
+        JsonNode result = apply(batch);
+        String beta = path(result.path("devices").get(1));
+        assertEquals(2,
+            result
+                .path("devices")
+                .get(0)
+                .path("after")
+                .path("failureThreshold")
+                .asInt());
+        jdbc.update("UPDATE spk_release_guards SET started_at=started_at-50");
+        sync("alpha", "10.0-2", "STOPPED");
+        sync("beta", "10.0-1", "STOPPED");
+        sync("other", "10.0-2", "STOPPED");
+        channels.guardReleases();
+        mvc.perform(get(spk(address, next))).andExpect(status().isOk());
+        sync("beta", "10.0-2", "STOPPED");
+        channels.guardReleases();
+        channels.guardReleases();
+        mvc.perform(get(spk(address, next))).andExpect(status().isNotFound());
+        mvc.perform(get(spk(address, old))).andExpect(status().isOk());
+        mvc.perform(get(spk(beta, next))).andExpect(status().isNotFound());
+        mvc.perform(get(spk(other, next))).andExpect(status().isOk());
+        assertEquals(List.of("CHANNEL_AUTO_ROLLED_BACK",
+                "CHANNEL_AUTO_ROLLBACK_BLOCKED"),
+            jdbc.queryForList("SELECT outcome FROM spk_platform_events WHERE outcome LIKE 'CHANNEL_AUTO_%' ORDER BY rowid",
+                String.class));
+        assertEquals(0,
+            jdbc.queryForObject("SELECT COUNT(*) FROM spk_release_guards WHERE batch_id IS NOT NULL",
+                Integer.class));
+    }
+
+    @Test
+    void pausedByFailedAcceptanceAndStalePreviewCannotReopen() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        SpkArtifactDto next = approved("11.0-2");
+        String address = first(assign("alpha", "TEST", next).put("policy", "PAUSE"));
+        ObjectNode original = action("alpha", "RESUME");
+        original.put("fingerprint",
+            preview(original).path("fingerprint").asText());
+        long now = System.currentTimeMillis();
+        jdbc.update("""
+            INSERT INTO spk_acceptance_tasks(id,project_id,run_id,node_id,artifact_id,package_id,version,sha256,device_id,device_name,host,
+                state,message,created_at,completed_at,deadline,revision,policy_json,checks_json,device_key,identity_hash,target_count,cancel_requested)
+            VALUES('a','p','r','n',?,'fixture','11.0-2',?,'alpha','alpha','nas.local','FAILED','failed',?,?,?,1,'{}','[]','key','id',1,0)
+            """,
+            next.getId(),
+            next.getSha256(),
+            now,
+            now,
+            now);
+        session.clearCache();
+        channels.guardReleases();
+        mvc.perform(catalog(address)).andExpect(jsonPath("$.packages").isEmpty());
+        mvc.perform(command("apply", original)).andExpect(status().isConflict());
+        assertEquals("PAUSED",
+            channels.list("fixture").getFirst().lastAction());
+        assertFalse(preview(action("alpha", "RESUME")).path("canApply").asBoolean());
+        channels.guardReleases();
+        assertTrue(channels.list("fixture").getFirst().paused());
+    }
+
+    @Test
+    void corruptedRollbackDigestFailsClosedAndOldSnapshotsDoNotTrigger() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        SpkArtifactDto old = approved("12.0-1");
+        SpkArtifactDto next = approved("12.0-2");
+        String address = first(assign("alpha", "TEST", old));
+        sync("alpha", "12.0-2", "STOPPED");
+        apply(assign("alpha", "TEST", next).put("policy", "ROLLBACK"));
+        channels.guardReleases();
+        mvc.perform(get(spk(address, next))).andExpect(status().isOk());
+        jdbc.update("UPDATE spk_release_subscriptions SET previous_sha256='invalid'");
+        jdbc.update("UPDATE spk_release_guards SET started_at=started_at-1000");
+        session.clearCache();
+        channels.guardReleases();
+        mvc.perform(get(spk(address, next))).andExpect(status().isNotFound());
+        assertEquals("ROLLBACK_BLOCKED",
+            channels.list("fixture").getFirst().lastAction());
+    }
+
+    private X509Certificate fixtureCertificate(String alias) throws Exception {
+        Path path = storage.resolve(alias + ".p12");
+        Process keytool = new ProcessBuilder(Path.of(System.getProperty("java.home"),
+                "bin",
+                "keytool").toString(),
+            "-genkeypair",
+            "-alias",
+            alias,
+            "-dname",
+            "CN=" + alias,
+            "-keyalg",
+            "EC",
+            "-ext",
+            "EKU=clientAuth",
+            "-keystore",
+            path.toString(),
+            "-storepass",
+            "test-only",
+            "-storetype",
+            "PKCS12").start();
+        assertEquals(0, keytool.waitFor());
+        return (X509Certificate) KeyStore.getInstance(path.toFile(),
+            "test-only".toCharArray()).getCertificate(alias);
+    }
+
+    private String fingerprint(X509Certificate certificate) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded()));
+    }
+
+    @Test
+    void certificateBindingCoversDirectoryRangeAndIconsAndAuthenticatesTheProxyItself() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        device("beta", INTEL, "geminilake");
+        SpkArtifactDto next = approved("13.0-2");
+        X509Certificate client = fixtureCertificate("client");
+        X509Certificate proxy = fixtureCertificate("proxy");
+        String hash = fingerprint(client);
+        String address = first(assign("alpha", "TEST", next).put("certificateSha256", hash));
+        mvc.perform(command("preview",
+                assign("beta", "TEST", next).put("certificateSha256", hash))).andExpect(status().isBadRequest());
+        String attr = "jakarta.servlet.request.X509Certificate";
+        String header = "X-SSPKS-Client-Cert";
+        String pem = URLEncoder.encode("-----BEGIN CERTIFICATE-----\n" +
+                Base64.getEncoder().encodeToString(client.getEncoded()) +
+                "\n-----END CERTIFICATE-----\n",
+            StandardCharsets.UTF_8);
+        X509Certificate[] direct = { client };
+        X509Certificate[] gateway = { proxy };
+        mvc.perform(catalog(address)).andExpect(status().isNotFound());
+        mvc.perform(get(spk(address, next)).secure(true).header(header, pem)).andExpect(status().isNotFound());
+        mvc.perform(get(address + "downloads/" + next.getId() + "/icon.png")).andExpect(status().isNotFound());
+        mvc.perform(get(spk(address, next)).requestAttr(attr, direct)).andExpect(status().isNotFound());
+        mvc.perform(get(spk(address, next)).secure(true).requestAttr(attr, gateway)).andExpect(status().isNotFound());
+        mvc.perform(catalog(address).secure(true).requestAttr(attr, direct)).andExpect(status().isOk());
+        mvc.perform(get(spk(address, next))
+                .secure(true)
+                .requestAttr(attr, direct)
+                .header("Range", "bytes=0-1")).andExpect(status().isPartialContent());
+        mvc.perform(get(address + "downloads/" + next.getId() + "/icon.png")
+                .secure(true)
+                .requestAttr(attr, direct)).andExpect(status().isOk());
+        mvc.perform(catalog(address)
+                .secure(true)
+                .requestAttr(attr, gateway)
+                .header(header, pem)).andExpect(status().isNotFound());
+        ReflectionTestUtils.setField(identity,
+            "proxyFingerprint",
+            fingerprint(proxy));
+        try {
+            mvc.perform(catalog(address)
+                    .secure(true)
+                    .requestAttr(attr, gateway)
+                    .header(header, pem, pem)).andExpect(status().isNotFound());
+            mvc.perform(catalog(address)
+                    .secure(true)
+                    .requestAttr(attr, gateway)
+                    .header(header, pem)).andExpect(status().isOk());
+            mvc.perform(catalog(address)
+                    .secure(true)
+                    .requestAttr(attr, gateway)
+                    .header(header, "broken")).andExpect(status().isNotFound());
+        } finally {
+            ReflectionTestUtils.setField(identity, "proxyFingerprint", "");
+        }
+        String newAddress = first(action("alpha", "UNBIND"));
+        mvc.perform(get(spk(address, next))).andExpect(status().isNotFound());
+        mvc.perform(get(spk(newAddress, next))).andExpect(status().isOk());
+        String bound = first(action("alpha", "BIND").put("certificateSha256", hash));
+        mvc.perform(get(spk(newAddress, next))).andExpect(status().isNotFound());
+        mvc.perform(get(spk(bound, next))).andExpect(status().isNotFound());
+        apply(action("alpha", "REVOKE"));
+        assertEquals(0,
+            jdbc.queryForObject("SELECT COUNT(*) FROM spk_release_guards",
+                Integer.class));
     }
 
     private int count() {

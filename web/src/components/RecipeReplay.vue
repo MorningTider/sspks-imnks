@@ -2,13 +2,16 @@
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import {
     approvePipeline,
+    approveScriptRepair,
     listBuildPhases,
     listRecipeRepairs,
     replayRecipe,
+    type BuildTask,
     type BuildAttemptPhase,
     type RecipeRepairRecord,
 } from "../api/buildTasks";
 import PlatformDateTime from "./PlatformDateTime.vue";
+import RecipeRepairRequest from "./RecipeRepairRequest.vue";
 import TraceCode from "./TraceCode.vue";
 import { buildStates, phaseLabel } from "../utils/buildDisplay";
 
@@ -17,10 +20,16 @@ const props = defineProps<{
     taskId: string;
     newRepair?: string;
     history?: RecipeRepairRecord[];
+    failedTask?: BuildTask;
 }>();
 const emit = defineEmits<{ changed: [] }>();
 const records = ref<RecipeRepairRecord[]>(props.history ?? []);
 const busy = ref(false);
+const generatedId = ref("");
+function generated(id: string) {
+    generatedId.value = id;
+    void refresh();
+}
 const message = ref("");
 const phases = ref<Record<string, BuildAttemptPhase[]>>({});
 const statuses = {
@@ -92,6 +101,9 @@ async function refresh(action?: () => Promise<unknown>) {
         }
     }
 }
+function isScript(record: RecipeRepairRecord) {
+    return record.originalRevisionId.startsWith("script:");
+}
 function blockedByGitScope(record: RecipeRepairRecord) {
     return (
         record.gitBinding === "ACTIVE" &&
@@ -125,6 +137,10 @@ function passed(record: RecipeRepairRecord) {
 function approve(record: RecipeRepairRecord) {
     const revision = record.revisionId;
     if (!passed(record) || !revision) return;
+    if (isScript(record))
+        return refresh(() =>
+            approveScriptRepair(props.project, props.taskId, record.id),
+        );
     return refresh(() => approvePipeline(props.project, revision));
 }
 onMounted(() => refresh());
@@ -151,6 +167,16 @@ onUnmounted(() => {
                 刷新
             </button>
         </div>
+        <RecipeRepairRequest
+            v-if="
+                failedTask &&
+                failedTask.state === 'FAILED' &&
+                !failedTask.replay &&
+                (failedTask.pipelineRevisionId || failedTask.scriptRepairable)
+            "
+            :task="failedTask"
+            @generated="generated"
+        />
         <p v-if="message" role="alert">{{ message }}</p>
         <p v-if="records.length">
             先核对差异。提交后将按原提交和镜像在 Worker
@@ -160,7 +186,7 @@ onUnmounted(() => {
         <details
             v-for="record in records"
             :key="record.id"
-            :open="newRepair === record.id"
+            :open="(generatedId || newRepair) === record.id"
         >
             <summary>
                 <PlatformDateTime :value="record.startedAt" /> ·
@@ -176,6 +202,9 @@ onUnmounted(() => {
             </summary>
             <p>
                 原修订 <code>{{ record.originalRevisionId }}</code>
+            </p>
+            <p v-if="isScript(record)">
+                仅调整工作目录，保留原命令和固定镜像。审批后请在流水线脚本节点中核对并应用目录。
             </p>
             <p
                 v-if="record.gitBinding === 'STALE' && !record.approvedBy"
@@ -233,9 +262,13 @@ onUnmounted(() => {
                     </li>
                 </ol>
                 <p v-if="record.digest">
-                    试构建输出 SHA-256 <code>{{ record.digest }}</code>
+                    {{ isScript(record) ? "脚本输入与阶段" : "试构建输出" }}
+                    SHA-256 <code>{{ record.digest }}</code>
                 </p>
-                <p v-if="record.approvedBy">
+                <p v-if="record.approvedBy && isScript(record)">
+                    {{ record.approvedBy }} 已批准目录调整，待应用到脚本节点。
+                </p>
+                <p v-else-if="record.approvedBy">
                     {{ record.approvedBy }} 已批准修订，尚需手动在流水线选用。
                 </p>
                 <button
@@ -244,7 +277,11 @@ onUnmounted(() => {
                     :disabled="busy"
                     @click="approve(record)"
                 >
-                    批准这份修复修订
+                    {{
+                        isScript(record)
+                            ? "批准脚本目录调整"
+                            : "批准这份修复修订"
+                    }}
                 </button>
             </template>
         </details>

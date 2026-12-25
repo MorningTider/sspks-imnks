@@ -15,6 +15,7 @@ import {
     type ReleaseSelection,
     type Channel,
     type Change,
+    type GuardPolicy,
     type Subscription,
 } from "../api/releaseChannels";
 import { stateLabel } from "../api/artifactState";
@@ -29,6 +30,9 @@ import {
     affectedDevices,
     sameTargets,
     readyToApply,
+    validProtection,
+    normalizeCertificate,
+    protectionSummary,
 } from "../utils/releaseChannels";
 
 const ids = ref<string[]>([]);
@@ -42,6 +46,9 @@ const query = ref("");
 const action = ref<Change>("ASSIGN");
 const channel = ref<Channel>("TEST");
 const artifactId = ref("");
+const policy = ref<GuardPolicy>("OFF");
+const threshold = ref<number | "">(1);
+const certificate = ref("");
 const busy = ref("");
 const error = ref("");
 const notice = ref("");
@@ -85,7 +92,17 @@ const selection = computed<ReleaseSelection>(() => ({
     packageId: packageId.value,
     action: action.value,
     ...(action.value === "ASSIGN"
-        ? { channel: channel.value, artifactId: artifactId.value }
+        ? {
+              channel: channel.value,
+              artifactId: artifactId.value,
+              policy: policy.value,
+              failureThreshold:
+                  policy.value === "OFF" ? 1 : Number(threshold.value),
+          }
+        : {}),
+    ...((action.value === "ASSIGN" && certificate.value) ||
+    action.value === "BIND"
+        ? { certificateSha256: normalizeCertificate(certificate.value) }
         : {}),
     deviceIds: scope.value.deviceIds,
     groupNames: scope.value.groupNames,
@@ -102,16 +119,22 @@ const ready = computed(
         loaded.value &&
         !!packageId.value &&
         !!targets.value.length &&
+        validProtection(selection.value, targets.value.length) &&
         (action.value !== "ASSIGN" || !!candidate.value),
 );
 const secrets = computed(
     () => plan.value?.devices.filter((row) => !!row.url) ?? [],
 );
-const dangerous = computed(() => ["ROTATE", "REVOKE"].includes(action.value));
+const dangerous = computed(() =>
+    ["ROTATE", "REVOKE", "BIND", "UNBIND"].includes(action.value),
+);
 
 function clearSelection() {
     selectedIds.value = [];
     selectedGroups.value = [];
+    certificate.value = "";
+    policy.value = "OFF";
+    threshold.value = 1;
 }
 function checkDevice(id: string) {
     selectedIds.value = selectedIds.value.includes(id)
@@ -306,6 +329,52 @@ onMounted(refresh);
                     </label>
                 </template>
             </div>
+            <div v-if="action === 'ASSIGN' || action === 'BIND'" class="fields">
+                <template v-if="action === 'ASSIGN'">
+                    <label
+                        >灰度异常处理
+                        <select v-model="policy" :disabled="!!busy">
+                            <option value="OFF">手动处理</option>
+                            <option value="PAUSE">暂停本批供源</option>
+                            <option value="ROLLBACK">回退本批供源</option>
+                        </select>
+                    </label>
+                    <label v-if="policy !== 'OFF'"
+                        >触发设备数
+                        <input
+                            type="number"
+                            min="1"
+                            :max="Math.min(512, targets.length || 512)"
+                            step="1"
+                            v-model.number="threshold"
+                            :disabled="!!busy"
+                        />
+                    </label>
+                </template>
+                <label
+                    >客户端证书 SHA-256{{
+                        action === "ASSIGN" ? "（单台首次分配可填）" : ""
+                    }}
+                    <input
+                        v-model.trim="certificate"
+                        maxlength="95"
+                        :disabled="!!busy"
+                        placeholder="十六进制证书指纹"
+                        autocomplete="off"
+                    />
+                </label>
+            </div>
+            <p v-if="action === 'ASSIGN' && policy !== 'OFF'" class="guidance">
+                本批设备在分配后出现验收失败、需复核，或新快照显示该版本停止运行时计入异常。达到阈值后处理整批订阅。无法安全回退时暂停供源，不会降级
+                NAS 上的套件。
+            </p>
+            <p v-if="action === 'ASSIGN'" class="guidance">
+                重新分配将覆盖所选设备的灰度策略，已绑定的证书保持不变。
+            </p>
+            <p v-if="action === 'BIND' || certificate" class="guidance">
+                使用前请确认设备已配置双向
+                TLS。普通套件中心未提供客户端证书时，需使用设备侧代理。
+            </p>
             <p class="guidance">
                 {{ changeHints[action] }}
                 <template v-if="action === 'ASSIGN'">{{
@@ -358,7 +427,7 @@ onMounted(refresh);
                         <th>设备与分组</th>
                         <th>机型与 DSM</th>
                         <th>当前订阅</th>
-                        <th>上个版本</th>
+                        <th>上个版本与保护策略</th>
                         <th>最近变更</th>
                     </tr>
                 </thead>
@@ -419,7 +488,17 @@ onMounted(refresh);
                                 }}</small
                             >
                         </td>
-                        <td>{{ pinById.get(d.id)?.previousVersion || "—" }}</td>
+                        <td>
+                            {{ pinById.get(d.id)?.previousVersion || "—" }}
+                            <small
+                                :title="
+                                    pinById.get(d.id)?.certificateSha256 ?? ''
+                                "
+                                >{{
+                                    protectionSummary(pinById.get(d.id))
+                                }}</small
+                            >
+                        </td>
                         <td>
                             {{ formatDateTime(pinById.get(d.id)?.updatedAt)
                             }}<small>{{ pinById.get(d.id)?.actor }}</small>
@@ -432,6 +511,14 @@ onMounted(refresh);
             请先在「设备管理 → 群晖服务器」登记设备并同步。
         </p>
         <p v-else-if="!available.length" class="empty">没有匹配的设备。</p>
+        <p
+            v-if="targets.length && !validProtection(selection, targets.length)"
+            role="alert"
+            class="error"
+        >
+            请检查异常设备数是否在已选范围内。证书操作仅支持直接勾选一台设备，绑定需填入
+            64 位 SHA-256 指纹。
+        </p>
         <div class="heading footer">
             <strong
                 >已选 {{ targets.length }} 台<span
@@ -492,7 +579,12 @@ onMounted(refresh);
                                 {{ row.deviceName
                                 }}<small>{{ row.groupName || "未分组" }}</small>
                             </td>
-                            <td>{{ offer(row.before) }}</td>
+                            <td>
+                                {{ offer(row.before)
+                                }}<small>{{
+                                    protectionSummary(row.before)
+                                }}</small>
+                            </td>
                             <td>
                                 {{ offer(row.after)
                                 }}<small
@@ -501,6 +593,12 @@ onMounted(refresh);
                                     >SHA-256
                                     {{ row.after.sha256?.slice(0, 12) }}</small
                                 >
+                                <small>{{
+                                    protectionSummary(row.after)
+                                }}</small>
+                                <small v-if="row.after?.certificateSha256">{{
+                                    row.after.certificateSha256
+                                }}</small>
                             </td>
                             <td :class="row.problem ? 'error' : 'ok'">
                                 {{
@@ -619,6 +717,7 @@ onMounted(refresh);
     font-weight: 600;
     min-width: 0;
 }
+.fields input,
 .fields select {
     font-weight: 400;
     min-width: 0;

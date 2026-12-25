@@ -116,3 +116,25 @@ test("自动恢复只接受单个顶层目录，预览显示切换范围和失�
         { rules: { lifecycle: { ...lifecycle, allowRestore: false } } },
     ]) assert.throws(() => parseUpgradePolicy(JSON.stringify({ ...policy, ...changes })));
 });
+
+test("数据库基线独立于文件快照并沿用隔离恢复开关", () => {
+    const checks = [{table:"records",keyColumn:"id",keyValue:1,valueColumn:"title"}];
+    const lifecycle = {allowRestore:true};
+    const database = {engine:"SQLITE",file:"db/data.db",checks};
+    const policy = {paths:[],rules:{database,lifecycle}};
+    const server = {engine:"POSTGRESQL",name:"demo",profile:"origin",restoreProfile:"isolated",checks};
+    for(const value of [database,server,{...server,engine:"MYSQL"}]) {
+        const input = {paths:[],rules:{database:value,lifecycle}};
+        assert.deepEqual(parseUpgradePolicy(JSON.stringify(input)),input);
+        const preview = lifecyclePreview(input,true);
+        assert.match(preview.hooks[0].action,/一致性备份/);
+        assert.match(preview.hooks.find(h=>h.name==="start-stop-status").action,/指定记录.*清理/);
+    }
+    for(const db of [
+        {...database,file:"../data.db"}, {...database,checks:[]}, {...server,profile:"isolated"},
+        {...server,password:"refused"}, {...server,checks:[{table:"records;"}]},
+        {...server,checks:[{table:"records",keyValue:"foo"}]},
+    ]) assert.throws(()=>parseUpgradePolicy(JSON.stringify({paths:[],rules:{database:db,lifecycle}})));
+    for(const paths of [["db"],["db/*.db"],["db/data.db-wal"]])
+        assert.throws(()=>parseUpgradePolicy(JSON.stringify({...policy,paths})));
+});

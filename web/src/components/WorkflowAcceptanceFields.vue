@@ -207,7 +207,12 @@ onMounted(load);
                         :key="device.id"
                         :value="device.id"
                     >
-                        {{ device.name }} · {{ device.host }}
+                        {{ device.name }} · {{ device.host }} ·
+                        {{
+                            device.acceptanceChannel === "AGENT"
+                                ? "Agent"
+                                : "SSH"
+                        }}
                         {{
                             device.snapshot?.architecture
                                 ? " · " + device.snapshot.architecture
@@ -225,7 +230,8 @@ onMounted(load);
                 aria-label="当前组成员"
             >
                 <li v-for="device in members" :key="device.id">
-                    {{ device.name }} · {{ device.host }}
+                    {{ device.name }} · {{ device.host }} ·
+                    {{ device.acceptanceChannel === "AGENT" ? "Agent" : "SSH" }}
                     {{
                         device.snapshot?.architecture
                             ? " · " + device.snapshot.architecture
@@ -235,8 +241,8 @@ onMounted(load);
             </ul>
             <p v-if="error" role="alert" class="error">{{ error }}</p>
             <p class="hint">
-                仅可选已启用、已配置 SSH
-                凭证并确认指纹的测试机。组内任一设备不合格则整组不可用。可在「设备管理」中配置。
+                仅显示已核对 SSH 指纹并保存凭证，或已单独启用 Agent
+                验收并完成配对的测试机。组内每台设备都需符合条件。执行前仍需逐台授权。
             </p>
             <button
                 type="button"

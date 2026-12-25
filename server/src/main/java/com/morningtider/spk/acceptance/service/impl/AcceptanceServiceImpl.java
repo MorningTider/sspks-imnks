@@ -9,6 +9,7 @@ import com.morningtider.spk.acceptance.dto.AcceptanceTaskDto;
 import com.morningtider.spk.acceptance.entity.AcceptanceTaskDo;
 import com.morningtider.spk.acceptance.exception.AcceptanceErrorCode;
 import com.morningtider.spk.acceptance.exception.AcceptanceException;
+import com.morningtider.spk.acceptance.execution.AgentBridge;
 import com.morningtider.spk.acceptance.mapper.AcceptanceTaskMapper;
 import com.morningtider.spk.acceptance.service.AcceptanceAdminService;
 import com.morningtider.spk.acceptance.service.AcceptanceService;
@@ -52,6 +53,9 @@ public class AcceptanceServiceImpl
 
     @Resource
     private AcceptanceGuard guard;
+
+    @Resource
+    private AgentBridge bridge;
 
     @Resource
     private DeviceService devices;
@@ -149,7 +153,7 @@ public class AcceptanceServiceImpl
         row.setDeviceId(device.getId());
         row.setDeviceName(device.getName());
         row.setHost(device.getHost());
-        row.setDeviceKey(device.getFingerprint());
+        row.setDeviceKey(guard.key(device));
         row.setIdentityHash(guard.identity(device));
         row.setTargetCount(count);
         row.setCreatedAt(System.currentTimeMillis());
@@ -226,7 +230,7 @@ public class AcceptanceServiceImpl
             DeviceDto device = devices.get(row.getDeviceId());
             DeviceSnapshotDto snapshot = device.snapshot();
             if (snapshot == null ||
-                !"SSH".equals(snapshot.source()) ||
+                !(bridge.selected(row.getDeviceId()) ? "AGENT" : "SSH").equals(snapshot.source()) ||
                 !Objects.equals(row.getModel(), snapshot.model()) ||
                 !Objects.equals(row.getArchitecture(),
                     snapshot.architecture()) ||

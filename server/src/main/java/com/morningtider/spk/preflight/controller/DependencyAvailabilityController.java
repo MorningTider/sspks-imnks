@@ -2,7 +2,9 @@ package com.morningtider.spk.preflight.controller;
 
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.preflight.dto.TestPlanDto;
 import com.morningtider.spk.preflight.service.DependencyAvailabilityService;
+import com.morningtider.spk.preflight.service.TestPlanService;
 import com.morningtider.spk.preflight.vo.DependencyAvailabilityVo;
 import jakarta.annotation.Resource;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -19,6 +21,22 @@ public class DependencyAvailabilityController {
 
     @Resource
     private DependencyAvailabilityService availability;
+
+    @Resource
+    private TestPlanService plans;
+
+    /**
+     * 生成隔离测试机安装清单。下载不代表授权设备执行。
+     *
+     * @param deviceId 测试设备
+     * @param artifactId 候选制品
+     * @return 含回退版本的限时清单
+     */
+    @PostMapping("/{artifactId}/test-plan")
+    public Result<TestPlanDto> prepare(@PathVariable String deviceId,
+        @PathVariable String artifactId) {
+        return ResultUtils.success(plans.prepare(deviceId, artifactId));
+    }
 
     /**
      * 读取设备已同步清单与实际可见目录，不调用 NAS 或安装任何套件。

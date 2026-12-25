@@ -15,7 +15,9 @@ cd "$(dirname "$0")/.."
 jars=(server/target/spk-platform-*.jar)
 [[ ${#jars[@]} == 1 && -s "${jars[0]}" && -s web/dist/index.html ]]
 cp "${jars[0]}" "$stage/runtime/platform.jar"
-cp deploy/sspks_backup.py "$stage/runtime/"
+cp deploy/{sspks_backup,sspks_recovery}.py "$stage/runtime/"
+mkdir "$stage/nas-tools"
+cp deploy/{sspks_agent.py,sspks_test_plan.py,verify_dsm_menu.mjs,channel-*-mtls.conf} server/src/main/resources/device/{inventory,paths}.sh server/src/main/resources/acceptance/execute.py "$stage/nas-tools/"
 cp deploy/upgrade-macos.sh deploy/Upgrade.command "$stage/"
 chmod 700 "$stage/Upgrade.command"
 cp -R web/dist/. "$stage/web/"
@@ -30,7 +32,7 @@ for module in runtime/sspks_*.sh runtime/build-spk.sh; do bash -n "$module"; don
 bash runtime/build-spk.sh --check-runtime
 bash -n runtime/build-application.sh
 # 修订文件标识基线，清单标识实际文件，包括工作区尚未提交的改动。
-find runtime web upgrade-macos.sh Upgrade.command -type f -print | LC_ALL=C sort | while IFS= read -r file; do
+find runtime web nas-tools upgrade-macos.sh Upgrade.command -type f -print | LC_ALL=C sort | while IFS= read -r file; do
     shasum -a 256 "$file"
 done > SHA256SUMS
 shasum -a 256 -c SHA256SUMS >/dev/null

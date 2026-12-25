@@ -7,6 +7,9 @@ import {
     readyToApply,
     sameTargets,
     offer,
+    validProtection,
+    normalizeCertificate,
+    protectionSummary,
 } from "../src/utils/releaseChannels.ts";
 
 const devices = [
@@ -106,4 +109,41 @@ test("混合选择时按组授权，暂停和撤销只选已订阅的组员", ()
             ["a", "c"],
         );
     }
+});
+
+test("灰度阈值不能超过设备数，绑定需要指定单台和一个有效证书", () => {
+    const target = {
+        action: "ASSIGN",
+        policy: "PAUSE",
+        failureThreshold: 2,
+        deviceIds: ["a"],
+        groupNames: [],
+    };
+    assert.equal(validProtection(target, 1), false);
+    assert.equal(validProtection(target, 2), true);
+    const digest = normalizeCertificate(Array(32).fill("AA").join(":"));
+    assert.equal(digest, "aa".repeat(32));
+    const binding = {
+        action: "BIND",
+        deviceIds: ["a"],
+        groupNames: [],
+        certificateSha256: digest,
+    };
+    assert.equal(validProtection(binding, 1), true);
+    assert.equal(
+        validProtection({ ...binding, certificateSha256: "abc" }, 1),
+        false,
+    );
+    assert.equal(
+        validProtection({ ...binding, groupNames: ["test"] }, 1),
+        false,
+    );
+    assert.match(
+        protectionSummary({
+            policy: "OFF",
+            lastAction: "ROLLBACK_BLOCKED",
+            certificateSha256: digest,
+        }),
+        /回退受阻.*绑定/,
+    );
 });

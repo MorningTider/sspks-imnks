@@ -42,3 +42,32 @@ export function analyzeDependencies(deviceId: string, artifactId: string) {
         { method: "POST" },
     );
 }
+
+export interface PlanArtifact {
+    artifactId: string;
+    sha256: string;
+    version: string;
+}
+
+export interface TestPlan {
+    id: string;
+    deviceId: string;
+    environment: "TEST";
+    expiresAt: number;
+    steps: {
+        packageId: string;
+        target: PlanArtifact;
+        baseline: PlanArtifact | null;
+    }[];
+}
+
+export function prepareTestPlan(deviceId: string, artifactId: string) {
+    return request<TestPlan>(
+        "/api/admin/devices/" +
+            encodeURIComponent(deviceId) +
+            "/dependency-availability/" +
+            encodeURIComponent(artifactId) +
+            "/test-plan",
+        { method: "POST" },
+    );
+}

@@ -41,14 +41,16 @@ public class FeedHealthController {
      * @param revision 之前读取的修订
      * @param model 完整设备机型标识
      * @param intervalMinutes 间隔分钟数，零表示关闭定时巡检
+     * @param budgetMiB 每次完整下载预算，零为抽样，省略时保留原设置
      * @return 新的巡检设置
      */
     @PutMapping
     public Result<FeedHealthVo> save(@PathVariable String id,
         @RequestParam String revision,
         @RequestParam String model,
-        @RequestParam int intervalMinutes) {
-        return ResultUtils.success(FeedHealthVo.from(health.save(id, revision, model, intervalMinutes)));
+        @RequestParam int intervalMinutes,
+        @RequestParam(required = false) Integer budgetMiB) {
+        return ResultUtils.success(FeedHealthVo.from(health.save(id, revision, model, intervalMinutes, budgetMiB)));
     }
 
     /**

@@ -20,12 +20,12 @@
 | 套件发布 | 安装包列表、发布审批、上传安装包 | [发布状态、验收、回退和保留策略](publishing.md) |
 | 套件发布 | 发布渠道 | [按设备或组分配渠道与回退](release-channels.md) |
 | 套件发布 | 安装包来源策略、版本详情 | [来源与白名单](source-policy.md) · [比较两个 SPK](artifact-diff.md) |
-| 构建与发布 | 多架构组包、运行依赖 | [多架构统一发布](multi-architecture.md) · [发布前依赖检查](dependency-availability.md) |
-| 设备管理 | 验收任务 | [流水线实机验收和审批](acceptance-workflow.md) · [隔离测试机执行器](nas-execution.md) |
-| 设备管理 | 群晖服务器、命令行 | [设备连接与同步](device-connection.md) · [只读 Agent](device-agent.md) · [预检和交互授权](device-preflight.md) |
+| 构建与发布 | 多架构组包、运行依赖 | [多架构统一发布](multi-architecture.md) · [发布前依赖检查](dependency-availability.md) · [测试机安装计划和回退](test-plan.md) |
+| 设备管理 | 验收任务 | [流水线实机验收和审批](acceptance-workflow.md) · [隔离测试机执行器](nas-execution.md) · [菜单可见性](menu-verification.md) |
+| 设备管理 | 群晖服务器、命令行 | [设备连接与同步](device-connection.md) · [Agent 上报与测试验收](device-agent.md) · [预检和交互授权](device-preflight.md) |
 | 构建与上游 | 生成正式 SPK | [生命周期、健康检查与失败恢复](lifecycle.md) · [迁移已有组包修订](lifecycle-migration.md) |
 | 套件发布 | 第三方套件源 | [标准目录、JSON 和 HTML 解析](sources.md) · [健康检查](feed-health.md) |
-| 构建与上游 | 流水线模板、导入导出 | [复用模板和迁移配置](workflow-library.md) · [从 Git 导入与比较](workflow-git.md) |
+| 构建与上游 | 流水线模板、导入导出 | [复用模板和迁移配置](workflow-library.md) · [Git 导入、同步与冲突处理](workflow-git.md) |
 | 构建与上游 | 上游资源、流水线编排、待我审批 | [接入、连线和审批](spk-workflow/usage.md) |
 | 构建与上游 | Git 凭证、调度任务 | [凭证与触发规则](spk-workflow/configuration.md) |
 | 构建与上游 | 运行监控、日志检索 | [分阶段排障](troubleshooting.md) |
@@ -37,7 +37,8 @@
 
 ## 按维护工作查找
 
-- [平台备份与恢复演练](platform-backup.md)说明命令行工具、定时任务和离线验证。
+- [平台备份与恢复演练](platform-backup.md)说明命令行、定时任务、隔离演练和本机恢复页面。
+- [数据库备份与隔离恢复](database-lifecycle.md)说明如何核验升级前后的表和记录。
 - [内外网下载分流](download-routing.md)说明网段、代理和分段下载验证。
 - [平台部署与升级](operations.md)涵盖 Compose、Linux systemd、已安装的 macOS 实例和旧站迁移。
 - [按目标架构分配 Worker](worker-architecture.md)说明任务领取、镜像准备和 ARM64 节点的配置。

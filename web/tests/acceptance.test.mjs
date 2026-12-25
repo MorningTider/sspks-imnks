@@ -362,3 +362,14 @@ test("节点表单保存本机 HTTP 路径，切换安装方式和范围时不�
         assert.equal(readPolicy(model.value).healthPath, "/");
     });
 });
+
+test("验收通道只允许已配对并单独启用的测试 Agent", () => {
+    const paired = { id: "a", enabled: true, environment: "TEST", groupName: "suite", acceptanceChannel:"AGENT" };
+    const visible = testTargets([paired,
+        {...paired, id:"b", environment:"PRODUCTION"},
+        {...paired, id:"c", acceptanceChannel:"UNPAIRED", credentialConfigured:true, fingerprint:"host"},
+        {...paired, id:"d", enabled:false}
+    ]);
+    assert.deepEqual(visible.devices, [paired]);
+    assert.deepEqual(visible.groups, []);
+});

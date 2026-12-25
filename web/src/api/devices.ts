@@ -23,6 +23,7 @@ export interface DevicePackage {
 export interface Device extends DeviceSettings {
     id: string;
     credentialConfigured: boolean;
+    acceptanceChannel?: "AGENT" | "SSH" | "UNPAIRED";
     fingerprint: string | null;
     lastSyncAt: number | null;
     lastAttemptAt: number | null;

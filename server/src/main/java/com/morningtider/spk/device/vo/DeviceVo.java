@@ -23,4 +23,5 @@ public record DeviceVo(String id,
     String error,
     String connectedHost,
     Long elapsedMs,
+    String acceptanceChannel,
     DeviceSnapshotVo snapshot) {}

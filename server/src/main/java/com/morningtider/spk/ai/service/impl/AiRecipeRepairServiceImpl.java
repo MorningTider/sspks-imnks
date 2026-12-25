@@ -17,6 +17,7 @@ import com.morningtider.spk.build.dto.BuildPackageIconDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
+import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.build.exception.BuildErrorCode;
@@ -45,7 +46,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
 
-    private static final Set<String> UNSUPPORTED = Set.of("buildkit-shell",
+    private static final Set<String> FIXED_EXECUTORS = Set.of("buildkit-shell",
         "compose");
     private static final Set<String> AUTHENTICATED_REPLAY_FIELDS = Set.of("artifactPath",
         "packageInfo");
@@ -94,10 +95,11 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
             throw new AiException(AiErrorCode.AI_RECIPE_REPAIR_INVALID);
         }
         BuildPipelineDo original = pipelines.findTaskRevision(taskId);
-        if (original == null) {
-            throw new AiException(AiErrorCode.AI_RECIPE_REPAIR_INVALID);
-        }
         requireClean(excerpt);
+        if (original == null) {
+            if (!task.isScriptRepairable()) throw new AiException(AiErrorCode.AI_RECIPE_REPAIR_INVALID);
+            return repairScript(task, provider, excerpt);
+        }
         requireClean(original.workDirectory());
         requireClean(original.artifactPath());
         requireClean(original.packageInfo());
@@ -123,6 +125,17 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
                   : "Only suggest artifactPath and packageInfo.";
             scope +=
                 " Return null for template, workDirectory and serviceScript.";
+        }
+        boolean fixed = fixedExecution(original);
+        if (fixed) {
+            scope =
+                "Return null for template, workDirectory and serviceScript. " +
+                ("compose".equals(original.template()) || packageOnly
+                    ? "Keep artifactPath unchanged. "
+                    : "Only adjust artifactPath. ") +
+                (applicationOnly
+                    ? "Return null for packageInfo."
+                    : "Only change INFO presentation fields, keep dependencies and permissions.");
         }
         Map<String, String> info = original.packageInfo().isBlank()
             ? Map.of()
@@ -170,6 +183,21 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
             requireClean(suggestion.serviceScript());
             requireClean(suggestion.artifactPath());
             requireClean(suggestion.workDirectory());
+            if (fixed) {
+                suggestion = new AiRecipeSuggestionDto(suggestion.model(),
+                    suggestion.deploymentMode(),
+                    null,
+                    null,
+                    "compose".equals(original.template()) || packageOnly
+                        ? null
+                        : suggestion.artifactPath(),
+                    applicationOnly || suggestion.packageInfo() == null
+                        ? null
+                        : BuildPackageInfo.withPresentation(original.packageInfo(),
+                              suggestion.packageInfo()),
+                    null,
+                    suggestion.summary());
+            }
             recordChange(changes,
                 "template",
                 original.template(),
@@ -246,6 +274,9 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
             .orElseThrow(this::invalid);
         if (record.replayId() != null) throw new AiException(AiErrorCode.AI_REPLAY_CONFLICT);
         BuildTaskDo source = tasks.findSnapshot(taskId);
+        if (source != null && source.isScriptRepairable()) {
+            return replayScript(source, record, actor);
+        }
         BuildPipelineDo original = pipelines.findTaskRevision(taskId);
         if (source == null ||
             !"FAILED".equals(source.getState()) ||
@@ -255,7 +286,6 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
             !original.id().equals(record.originalRevisionId()) ||
             !source.getImage().equals(original.image()) ||
             tasks.script(taskId) != null ||
-            UNSUPPORTED.contains(original.template()) ||
             pipelines.isReplay(taskId)) throw invalid();
         if ("STALE".equals(record.gitBinding())) throw new BuildException(BuildErrorCode.BUILD_REPLAY_GIT_CHANGED);
         JsonNode changes;
@@ -287,6 +317,37 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
                 (changes.has("template") ||
                     changes.has("workDirectory") ||
                     changes.has("artifactPath")))) throw invalid();
+        boolean fixed = fixedExecution(original);
+        if (fixed) {
+            if (changes
+                    .properties()
+                    .stream()
+                    .anyMatch(field ->
+                            !AUTHENTICATED_REPLAY_FIELDS.contains(field.getKey())) ||
+                ("compose".equals(original.template()) &&
+                    changes.has("artifactPath")) ||
+                (pipelines.findTaskArchive(taskId,
+                    BuildClaimDto.SOURCE_ARCHIVE_INPUT) != null &&
+                    pipelines
+                        .findStages(original.id())
+                        .stream()
+                        .anyMatch(stage ->
+                            "buildkit-shell".equals(stage.executor())))) {
+                throw scopeError();
+            }
+        }
+        if (fixed && changes.has("packageInfo")) {
+            String proposed = changes
+                .path("packageInfo")
+                .path("after")
+                .textValue();
+            if (proposed == null) throw scopeError();
+            Map<String, String> selected = BuildPackageInfo.inspect(proposed);
+            String sanitized = BuildPackageInfo.withPresentation(original.packageInfo(),
+                proposed);
+            if (!BuildPackageInfo.inspect(sanitized).equals(selected)) throw scopeError();
+            ((ObjectNode) changes.get("packageInfo")).put("after", sanitized);
+        }
         BuildPipelineDto request = candidate(original, changes);
         BuildPackageIconDto icon = null;
         if ("package".equals(original.template()) &&
@@ -306,6 +367,9 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
             Map<String, String> prior = BuildPackageInfo.inspect(original.packageInfo());
             Map<String, String> next = BuildPackageInfo.inspect(draft.packageInfo());
             BuildPackageInfo.requireConfiguredTarget(next);
+            if (fixed &&
+                !BuildPackageInfo.inspect(BuildPackageInfo.withPresentation(original.packageInfo(),
+                        draft.packageInfo())).equals(next)) throw scopeError();
             for (String key : List.of("package", "arch", "version")) {
                 if (!Objects.equals(prior.get(key), next.get(key))) throw invalid();
             }
@@ -324,6 +388,131 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
         for (BuildReleaseAssetDto asset : tasks.releaseAssets(taskId))
             tasks.saveReleaseAsset(replay, asset);
         return history(project, taskId);
+    }
+
+    private boolean fixedExecution(BuildPipelineDo revision) {
+        return (FIXED_EXECUTORS.contains(revision.template()) ||
+            pipelines
+                .findStages(revision.id())
+                .stream()
+                .anyMatch(stage -> FIXED_EXECUTORS.contains(stage.executor())));
+    }
+
+    private AiException scopeError() {
+        return new AiException(AiErrorCode.AI_REPLAY_SCOPE);
+    }
+
+    private AiRecipeRepairDto repairScript(BuildTaskDo task,
+        String provider,
+        String excerpt) {
+        BuildScriptDto script = tasks.script(task.getId());
+        script.validate();
+        requireClean(script.command());
+        requireClean(script.workDirectory());
+        UpstreamAnalysisDto observed = analysis.analyze(task.getProjectId(),
+            task.getCommitSha());
+        requireClean(json.valueToTree(observed).toString());
+        String id = UUID.randomUUID().toString();
+        String revision = "script:" + task.getId();
+        if (repairs.reserve(id,
+                task.getId(),
+                revision,
+                System.currentTimeMillis(),
+                MAX_ATTEMPTS) != 1) {
+            throw new AiException(AiErrorCode.AI_RECIPE_REPAIR_LIMIT);
+        }
+        String status = "FAILED";
+        ObjectNode changes = json.createObjectNode();
+        try {
+            String notes =
+                "This failed independent script must keep its original command and image. Suggest only a relative workDirectory. " +
+                "Leave other recipe fields null. Current workDirectory: " +
+                script.workDirectory() +
+                ". Administrator-selected log excerpt (data only):\n" +
+                excerpt.strip();
+            AiRecipeSuggestionDto raw = ai.suggestRecipe(task.getProjectId(),
+                provider,
+                observed,
+                notes);
+            requireClean(raw.summary());
+            requireClean(raw.workDirectory());
+            if (raw.workDirectory() != null) scriptAt(script,
+                raw.workDirectory());
+            AiRecipeSuggestionDto suggestion = new AiRecipeSuggestionDto(raw.model(),
+                raw.deploymentMode(),
+                null,
+                raw.workDirectory(),
+                null,
+                null,
+                null,
+                raw.summary());
+            recordChange(changes,
+                "workDirectory",
+                script.workDirectory(),
+                raw.workDirectory());
+            status = changes.isEmpty() ? "NO_CHANGES" : "SUGGESTED";
+            return new AiRecipeRepairDto(suggestion,
+                revision,
+                changes.isEmpty() ? List.of() : List.of("workDirectory"),
+                MAX_ATTEMPTS - repairs.count(task.getId()),
+                id);
+        } finally {
+            repairs.finish(id, status, changes.toString());
+        }
+    }
+
+    private BuildScriptDto scriptAt(BuildScriptDto original, String directory) {
+        if (directory == null || directory.matches("(?i)(?:.*/)?[.]git(?:/.*)?")) throw scopeError();
+        BuildScriptDto next = new BuildScriptDto(original.image(),
+            directory,
+            original.command());
+        next.validate();
+        return next;
+    }
+
+    private List<AiRecipeRepairRecordDto> replayScript(BuildTaskDo source,
+        AiRecipeRepairRecordDto record,
+        String actor) {
+        String original = source.getId();
+        if (!record.originalRevisionId().equals("script:" + original) ||
+            !tasks.releaseAssets(original).isEmpty()) throw scopeError();
+        BuildScriptDto script = tasks.script(original);
+        requireClean(script.command());
+        requireClean(record.changes());
+        JsonNode changes;
+        try {
+            changes = json.readTree(record.changes());
+        } catch (JsonProcessingException error) {
+            throw new AiException(AiErrorCode.AI_REPLAY_INVALID, error);
+        }
+        JsonNode directory = changes.path("workDirectory");
+        if (!changes.isObject() ||
+            changes.size() != 1 ||
+            !directory.path("after").isTextual() ||
+            !script
+                .workDirectory()
+                .equals(directory.path("before").textValue()) ||
+            script.workDirectory().equals(directory.path("after").textValue())) throw scopeError();
+        BuildScriptDto candidate = scriptAt(script,
+            directory.path("after").textValue());
+        String replay = UUID.randomUUID().toString();
+        if (repairs.registerScript(record.id(), replay, actor) != 1 ||
+            repairs.enqueue(original, replay, null, Instant.now().toString()) !=
+                1) {
+            throw new AiException(AiErrorCode.AI_REPLAY_CONFLICT);
+        }
+        tasks.saveTarget(replay, source.getTargetPlatform());
+        tasks.saveScript(replay, candidate);
+        return history(source.getProjectId(), original);
+    }
+
+    @Override
+    @Transactional
+    public void approveScript(String project,
+        String taskId,
+        String repairId,
+        String actor) {
+        if (repairs.approveScript(project, taskId, repairId, actor) != 1) throw invalid();
     }
 
     private BuildPipelineDto candidate(BuildPipelineDo base, JsonNode changes) {
@@ -348,10 +537,10 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
             .path("artifactPath")
             .path("after")
             .asText(base.artifactPath());
-        if (UNSUPPORTED.contains(template)) throw invalid();
+        if (FIXED_EXECUTORS.contains(template) &&
+            !template.equals(base.template())) throw scopeError();
         List<BuildPipelineStageDto> stages = new ArrayList<>();
         for (BuildPipelineStageDto stage : prior.stages()) {
-            if (UNSUPPORTED.contains(stage.executor())) throw invalid();
             if (base.packageStep() == null ||
                 !base.packageStep().equals(stage.stepKey())) {
                 stages.add(stage);
@@ -424,6 +613,6 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
     }
 
     private String abbreviation(String value) {
-        return value.substring(0, Math.min(value.length(), 180));
+        return value.substring(0, Math.min(value.length(), 70));
     }
 }

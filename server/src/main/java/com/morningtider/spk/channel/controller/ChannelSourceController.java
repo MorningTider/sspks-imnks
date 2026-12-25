@@ -3,6 +3,7 @@ package com.morningtider.spk.channel.controller;
 import com.morningtider.spk.artifact.component.SpkDownloadStatisticsFilter;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.channel.component.ChannelAccess.Verified;
+import com.morningtider.spk.channel.component.ChannelClientIdentity;
 import com.morningtider.spk.channel.exception.ChannelErrorCode;
 import com.morningtider.spk.channel.exception.ChannelException;
 import com.morningtider.spk.channel.service.ChannelSourceService;
@@ -34,6 +35,9 @@ public class ChannelSourceController {
     @Resource
     private FileDownloadResponse downloads;
 
+    @Resource
+    private ChannelClientIdentity identity;
+
     /**
      * DSM 通过 GET 或 POST 读取可更新目录。
      *
@@ -50,7 +54,11 @@ public class ChannelSourceController {
         @RequestParam(defaultValue = "") String language,
         @RequestParam(name = "package_update_channel",
             defaultValue = "stable") String channel) {
-        return channels.catalog(token, target(request), language, channel);
+        return channels.catalog(token,
+            target(request),
+            language,
+            channel,
+            identity.certificate(request));
     }
 
     /**
@@ -66,7 +74,10 @@ public class ChannelSourceController {
     public ResponseEntity<?> download(@PathVariable String token,
         @PathVariable String id,
         HttpServletRequest request) throws IOException {
-        Verified file = channels.download(token, id, target(request));
+        Verified file = channels.download(token,
+            id,
+            target(request),
+            identity.certificate(request));
         request.setAttribute(SpkDownloadStatisticsFilter.ARTIFACT_ID_ATTRIBUTE,
             id);
         return downloads.create(file.path(),
@@ -91,7 +102,12 @@ public class ChannelSourceController {
     public ResponseEntity<byte[]> icon(@PathVariable String token,
         @PathVariable String id,
         HttpServletRequest request) throws IOException {
-        byte[] bytes = SpkInspector.readIcon(channels.download(token, id, target(request)).path());
+        byte[] bytes = SpkInspector.readIcon(channels
+                .download(token,
+                    id,
+                    target(request),
+                    identity.certificate(request))
+                .path());
         if (bytes == null) throw new ChannelException(ChannelErrorCode.DENIED);
         return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).body(bytes);
     }

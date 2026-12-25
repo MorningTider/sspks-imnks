@@ -138,6 +138,17 @@ class AcceptanceTest(unittest.TestCase):
         self.assertIn("BLOCKED BASELINE", self.request())
         self.assertEqual(self.actions.count("install"), 1)
 
+    def test_database_recheck_must_precede_cleanup(self):
+        original = nas.archive_info
+        def marked(file, job):
+            return original(file, job).replace(b"# SSPKS-ACCEPTANCE", b"# SSPKS-DATABASE-V1\n# SSPKS-ACCEPTANCE")
+        with patch.object(nas, "archive_info", side_effect=marked), patch.object(nas, "invoke", side_effect=nas.Blocked) as db:
+            result = self.request()
+        self.assertEqual(db.call_args.args[-1], ["0", "verify-database", "--upgrade"])
+        self.assertIn("BLOCKED DATABASE", result)
+        self.assertNotIn("ALLOW CLEANUP", result)
+        self.assertTrue(self.snapshots())
+
     def test_install_only_when_absent_and_stop_start_optional(self):
         self.job["policy"].update(mode="INSTALL", baseline=None, restart=False, dataPaths=[])
         self.assertIn("BLOCKED BASELINE", self.request())

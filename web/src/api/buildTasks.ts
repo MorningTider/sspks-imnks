@@ -29,6 +29,8 @@ export interface BuildTask {
     recipeSha256: string | null;
     failureStage: string | null;
     pipelineRevisionId: string | null;
+    scriptRepairable?: boolean;
+    replay?: boolean;
     packageVersion: string | null;
     applicationVersion?: string | null;
     spkRevision?: string | null;
@@ -181,6 +183,23 @@ export interface LifecycleRules {
     restoreOnStartFailure?: boolean;
 }
 
+export interface DatabaseCheck {
+    table: string;
+    minimumRows?: number;
+    keyColumn?: string;
+    keyValue?: number;
+    valueColumn?: string;
+}
+
+export interface DatabasePolicy {
+    engine: "SQLITE" | "POSTGRESQL" | "MYSQL";
+    file?: string;
+    name?: string;
+    profile?: string;
+    restoreProfile?: string;
+    checks: DatabaseCheck[];
+}
+
 export interface UpgradeRules {
     optionalPaths?: string[];
     checkPorts?: number[];
@@ -193,6 +212,7 @@ export interface UpgradeRules {
     attempts?: number;
     scriptBackup?: ScriptBackup;
     lifecycle?: LifecycleRules;
+    database?: DatabasePolicy;
 }
 
 export interface UpgradePolicy {
@@ -353,6 +373,24 @@ export function replayRecipe(
             "/" +
             encodeURIComponent(repairId) +
             "/replay",
+        { method: "POST" },
+    );
+}
+
+export function approveScriptRepair(
+    project: string,
+    taskId: string,
+    repairId: string,
+) {
+    return request<void>(
+        projectsPath +
+            "/" +
+            encodeURIComponent(project) +
+            "/recipe-repairs/" +
+            encodeURIComponent(taskId) +
+            "/" +
+            encodeURIComponent(repairId) +
+            "/approve-script",
         { method: "POST" },
     );
 }

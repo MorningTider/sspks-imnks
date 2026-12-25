@@ -1065,6 +1065,20 @@ class IsolatedExecutionTests(unittest.TestCase):
             self.assertEqual(finish.call_args_list[0],finish.call_args_list[1])
             self.assertIn("file=@"+str(artifact),finish.call_args.args[2])
 
+    def test_replay_has_no_buildkit_egress_or_shared_cache(self):
+        task = {"commitSha": "a" * 40, "projectId": "demo", "repository": "https://example.test/demo",
+                "pipelineRevisionId": "trial", "replay": True}
+        with tempfile.TemporaryDirectory() as path, patch.dict(os.environ, {
+                "SPK_BUILDKIT_NETWORK": "proxy", "SPK_BUILDKIT_PROXY": "http://proxy:3128"
+        }), patch.object(worker, "fetch_pinned_source", side_effect=ValueError("fixture")) as fetch:
+            with self.assertRaisesRegex(ValueError, "fixture"):
+                worker.build(task, Path(path), lambda phase: None, 0, {"schemaVersion": 14})
+            env = fetch.call_args.args[2]
+            self.assertEqual(env["SPK_BUILDKIT_NETWORK"], "none")
+            self.assertNotIn("SPK_BUILDKIT_PROXY", env)
+            self.assertNotIn("SPK_WORKER_CACHE_SCOPE", env)
+            self.assertTrue(fetch.call_args.kwargs["require_git_checkout"])
+
     def test_buildkit_never_runs_from_a_tree_only_snapshot(self):
         with tempfile.TemporaryDirectory() as path,patch.object(worker,"restore_source_archive") as restore:
             for schema in (14,16):

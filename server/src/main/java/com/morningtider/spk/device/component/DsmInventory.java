@@ -25,7 +25,14 @@ public final class DsmInventory {
 
     private DsmInventory() {}
 
-    static String pathRequest(String packageId, List<String> paths) {
+    /**
+     * 校验路径并生成 SSH 固定脚本的位置参数。
+     *
+     * @param packageId 套件标识
+     * @param paths 路径
+     * @return 位置参数行
+     */
+    public static String pathRequest(String packageId, List<String> paths) {
         if (packageId == null ||
             !NAME.matcher(packageId).matches() ||
             paths == null ||
@@ -47,7 +54,15 @@ public final class DsmInventory {
         return arguments.append("\n").toString();
     }
 
-    static Map<String, String> parsePaths(List<String> paths, String output) {
+    /**
+     * 验证每个路径的固定状态。
+     *
+     * @param paths 路径
+     * @param output 脚本回传值
+     * @return 路径与状态
+     */
+    public static Map<String, String> parsePaths(List<String> paths,
+        String output) {
         List<String> values = output.lines().toList();
         if (values.size() != paths.size()) throw invalid();
         Map<String, String> result = new LinkedHashMap<>();

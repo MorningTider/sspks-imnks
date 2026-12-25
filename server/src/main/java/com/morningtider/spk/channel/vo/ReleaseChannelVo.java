@@ -20,7 +20,11 @@ public record ReleaseChannelVo(String fingerprint,
         boolean paused,
         String previousVersion,
         long updatedAt,
-        String actor) {
+        String actor,
+        String policy,
+        int failureThreshold,
+        String certificateSha256,
+        String lastAction) {
         /**
          * 转换单份订阅，未分配时留空。
          *
@@ -40,7 +44,11 @@ public record ReleaseChannelVo(String fingerprint,
                       item.paused(),
                       item.previousVersion(),
                       item.updatedAt(),
-                      item.actor());
+                      item.actor(),
+                      item.policy(),
+                      item.failureThreshold(),
+                      item.certificateSha256(),
+                      item.lastAction());
         }
     }
 

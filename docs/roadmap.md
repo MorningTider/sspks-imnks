@@ -2,7 +2,24 @@
 
 [项目首页](../README.md) · [当前使用手册](README.md) · [架构与代码入口](architecture.md) · [完成记录](#完成记录)
 
-这份清单从 `db3b8d5` 的代码开始跟踪。目标是让管理员能在工作台配置群晖、排查套件问题，并把上游检测、构建、实机验收、发布和恢复串起来。下列未勾选项属于开发计划。当前可用功能见[使用手册](README.md)。
+这份清单从 `db3b8d5` 的代码开始跟踪。目标是让管理员能在工作台配置群晖、排查套件问题，并把上游检测、构建、实机验收、发布和恢复串起来。当前可用功能见[使用手册](README.md)。
+
+## 本次交付目标
+
+完成下列四阶段 35 项范围内的本地开发、回归和文档。下表把已识别的十处缺口映射到原编号，单独检查本地证据，不增加原计划的分母。B08、B09、C02、C04 保留现场验收状态。生产 NAS 保持只读，生产部署和存量项目切换不在本次本地交付范围。后续建议另行讨论。
+
+### 本地验收清单
+
+- [x] **F01　套件回退（B09、C03）。** 校验旧包和基线，失败后按授权回装、恢复多目录并复核。数据库单独恢复验证，无法安全恢复时保留现场。
+- [x] **F02　数据库备份与恢复（B09、C01）。** SQLite、PostgreSQL 和 MySQL 的一致备份、校验和隔离恢复。
+- [x] **F03　验收证据（B08）。** 表和记录保留检查，区分 DSM 菜单注册与用户实际可见性。
+- [x] **F04　依赖处理（C08）。** 生成可审查的依赖顺序，按授权安装、升级，异常时逆序回退。
+- [x] **F05　测试机 Agent（B06、B07）。** 独立授权后在测试机执行验收和回传，保留默认只读模式与互斥。
+- [x] **F06　灰度保护（A05）。** 设备身份绑定、异常阈值和暂停或回退供源。
+- [x] **F07　AI 修复验证（D09）。** 覆盖 Compose、BuildKit 和独立脚本，保留隔离与审批。
+- [x] **F08　可视化灾备（A07）。** 选择备份、预览、演练、确认切换、验证和失败回切。
+- [x] **F09　第三方源下载（D07）。** 经过授权和配额限制的完整下载巡检，记录校验结果。
+- [x] **F10　工作台 Git 同步（D02）。** 预览、拉取、授权写入和冲突保护。
 
 ## 开发顺序
 
@@ -15,7 +32,7 @@
 | 3　多架构构建与分批发布 | C05–C08、A04–A05 | 同一版本产出两种架构的包，按机型验证，先给测试组供源，异常时停止扩大范围 |
 | 4　复用、恢复和运营 | A06–A07、D06、D02、D01、D03–D05、D07–D09 | 从备份恢复平台，把流程迁移到另一实例，验证授权、签名、下载分流与故障处理 |
 
-**当前进度**　第一阶段 6/7 · 第二阶段 8/11 · 第三阶段 6/6 · 第四阶段 11/11 · 合计 31/35
+**当前进度**　第一阶段 6/7 · 第二阶段 8/11 · 第三阶段 6/6 · 第四阶段 11/11 · 合计 31/35 · 本地原任务 31/31 · 本地补充验收 10/10 · 现场验收 0/4
 
 ### 设备、预检与验收共用的数据
 
@@ -28,6 +45,7 @@
 - 实现、测试、操作说明齐全后，把该项从 `[ ]` 改为 `[x]`，在文末登记变更和验证证据。需要实机的项目须写明机型、系统版本和验收结果。
 - 已编码但未验证、缺少测试机、等待依赖时保留空框，在「进行中与阻塞」记录原因。发现回归时重新打开对应编号。
 - 更新勾选框和证据后运行 `python3 docs/roadmap-progress.py --update`，同步阶段和总进度。省略 `--update` 时只检查编号、完成记录和进度。
+- 本地交付前运行 `python3 docs/roadmap-progress.py --check-local`。原 35 项中可在本地结项的 31 项和 F01–F10 都须有勾选及唯一证据行。现场四项的本地验证记录见[进行中与阻塞](#进行中与阻塞)。该命令检查清单一致性，回归测试需单独执行。
 - 代码完成、线上部署、NAS 实际升级分别记录。验收优先使用隔离环境。生产设备默认只读，沿用由设备管理员决定何时更新的方式。
 
 ## 一、优先级最高的功能
@@ -122,14 +140,28 @@ P1 包括 D01–D05 和 D07，P2 包括 D06、D08 和 D09。设备与终端的�
 - [x] **D08　存储和资源管理。** 按项目、节点与文件类型统计 SPK、镜像、依赖、日志、备份的占用。支持阈值告警和清理预览。保护使用中的制品和缓存，分别显示预计与实际释放空间。
 - [x] **D09　AI 辅助修复构建。** 复用现有失败诊断与候选配方，生成可审阅的差异，在隔离环境重放失败步骤并展示测试结果。通过后由人工批准新修订。禁止读取终端会话、输出凭证或自行发布。
 
+## 本轮本地回归
+
+共通过 879 项自动化测试，未计入单独复测或浏览器联调次数。
+
+| 范围 | 通过 | 本轮验证方式 |
+| --- | ---: | --- |
+| 服务端 | 495 | `mvn -f server/pom.xml test`，JDK 21，临时 SQLite 库、回环 HTTPS Git 与模拟设备 |
+| 工作台 | 184 | 在 web 目录执行 `node --experimental-strip-types --test tests/*.test.mjs`，另通过格式检查、Vue 类型检查和生产构建 |
+| Worker | 154 | `SSPKS_DATABASE_TESTS=postgresql,mysql python3 -B -m unittest discover -s worker`，包含临时 PostgreSQL 集群和断网 MySQL 容器 |
+| 部署工具 | 44 | 打包 JAR 后设置 `SSPKS_BACKUP_TEST_SPRING` 指向配套 spring-test JAR，执行 `python3 -B -m unittest discover -s deploy` |
+| DSM 菜单 | 2 | 按[菜单验证说明](menu-verification.md)配置 Chromium 和 Playwright 后执行 `node --test deploy/test_verify_dsm_menu.mjs`，使用本地页面 |
+
+另用新构建的服务端、临时 SSH 服务和 Chrome 验证了设备同步、命令行、订阅回退、独立签发及验签。macOS 升级包已在临时目录通过运行环境和文件摘要检查。未操作生产 NAS、部署服务或向实际远程仓库写入。
+
 ## 进行中与阻塞
 
 - C02 已用[离线迁移工具](lifecycle-migration.md)对五份策略分别用原 ID 和替代 ID 生成新修订，在临时 JAR 和数据库上验证 10 组草稿均未继承审批且原修订不变。另有通用样例通过本地组包。尚未改动线上项目或在测试 NAS 升级。
-- B08、B09 已在隔离环境模拟安装、升级、重启、健康与样本检查、延迟清理及断线复核。SQLite 样本变更后已验证原副本可恢复到隔离目录，未覆盖运行数据。失败和待复核任务会[记录运行告警](acceptance-workflow.md#接收实机验收告警)，已覆盖重复轮询及超时。真实 DSM 套件进程、主菜单可见性、数据库样本、恢复与外部通知送达仍需在[专用测试机](nas-execution.md)验证。已在本机和隔离 Linux 容器验证[升级后首次启动失败时自动恢复](lifecycle.md#升级后首次启动失败时自动恢复)。该选项默认关闭，限已停机的单个独占目录，不降级 SPK。
+- B08、B09 已在隔离环境模拟安装、升级、重启、健康与样本检查、延迟清理及断线复核。SQLite、PostgreSQL 和 MySQL 已验证样本变化识别及隔离恢复，未覆盖运行数据。失败和待复核任务会[记录运行告警](acceptance-workflow.md#接收实机验收告警)，已覆盖重复轮询及超时。真实 DSM 套件进程、主菜单可见性、数据库样本、恢复与外部通知送达仍需在[专用测试机](nas-execution.md)验证。已在本机和隔离 Linux 容器验证[升级后首次启动失败时自动恢复](lifecycle.md#升级后首次启动失败时自动恢复)。该选项默认关闭，限已停机的单个独占目录。需要整包回装及多目录恢复时，另用[隔离测试机计划](test-plan.md)并单独授权。
 - C04 已在隔离环境串起[按设备验收候选包](publishing.md#按设备验收候选包)、临时源和回退影响预览。[验收源测试](../server/src/test/java/com/morningtider/spk/repository/DsmDeviceAcceptanceTest.java)、[回退预览测试](../server/src/test/java/com/morningtider/spk/device/DeviceSupplyTest.java)和[实机记录测试](../server/src/test/java/com/morningtider/spk/artifact/SpkRuntimeTargetTest.java)覆盖不同架构与固件、同型号设备独立供源、解绑后旧地址失效和版本不符拦截。Chrome 已验证从草稿预检到人工登记的页面流程。待在多台真实 NAS 上确认目录、安装与回退影响。
-- C05、C06 的调度与整组发布已用两种架构的模拟 Worker 验证。已在本地 ARM64 主机完成两种架构的[离线组包验证](worker-architecture.md#本机验证组包架构)。双节点完整流水线和不同型号 NAS 的安装仍待验证。C08 仅使用有效目录和已知声明，未核实外部文件内容。
-- A07 已通过[离线恢复演练](platform-backup.md)，没有执行生产切换。D04 的真实下载路径取决于部署网络，分流默认关闭。
-- A04–A05 的渠道订阅按设备和套件 ID 独立分配。令牌持有者能下载相应版本，无法仅凭链接校验物理设备。同一设备配置的其他源可能提供更高版本。D07 默认不主动请求第三方站点，需在公开源上启用计划。D08 支持 Worker 主动上报 Docker 用量，默认关闭，本轮只检查了本机引擎。
+- C05、C06 的调度与整组发布已用两种架构的模拟 Worker 验证。已在本地 ARM64 主机完成两种架构的[离线组包验证](worker-architecture.md#本机验证组包架构)。双节点完整流水线和不同型号 NAS 的安装仍待验证。C08 检查有效目录和已知声明。测试安装计划仅接受可核实的已审批流水线制品，外部依赖不会自动安装。
+- A07 的[恢复控制台](platform-backup.md)已在隔离副本验证切换和回切，没有执行生产切换。D04 的真实下载路径取决于部署网络，分流默认关闭。
+- A04–A05 的渠道订阅按设备和套件 ID 独立分配。默认仅验证订阅令牌，启用[设备证书绑定](release-channels.md)后还校验受信网关提供的客户端证书身份。同一设备配置的其他源可能提供更高版本。D07 默认不主动请求第三方站点，需在公开源上启用计划。D08 支持 Worker 主动上报 Docker 用量，默认关闭，本轮只检查了本机引擎。
 - 使用本地版本升级前检查[来源限制](source-policy.md)，未保存过策略时默认只允许流水线构建。设备主密钥需要单独配置。工作台、服务端和 Worker 本轮尚未部署。
 
 ## 完成记录
@@ -160,7 +192,7 @@ P1 包括 D01–D05 和 D07，P2 包括 D06、D08 和 D09。设备与终端的�
 | D01 | [模板库](workflow-library.md)。WorkflowTransferTest 与 workflowLibrary.test.mjs 覆盖版本竞争、差异预览、重绑与草稿隔离，浏览器验证新项目入口 | 本地数据库和模拟页面接口通过，未向线上发布模板 |
 | D02 | [Git 与配置迁移](workflow-git.md)。WorkflowFileTest、GitWorkflowTest、GitPortableFlowTest 验证固定提交、格式转换、草稿关联和越权拦截 | 本地 HTTPS Git 仓库通过，不含调度与执行授权 |
 | D03 | [安装包差异](artifact-diff.md)。后端验证摘要、权限、依赖、归档限制与篡改拒绝，浏览器检查筛选、分页和错误提示 | 本地完成，支持 gzip 和 XZ 应用归档 |
-| B06 | [可选 NAS Agent](device-agent.md)。DeviceAgentApiTest、TerminalFlowTest、test_sspks_agent.py 及 Chrome 覆盖无 SSH 登记、一次性配对、换密、上报、预检、过期与撤销 | 回环模拟设备、临时库通过。只读上报，未向 NAS 安装客户端 |
+| B06 | [可选 NAS Agent](device-agent.md)。DeviceAgentApiTest、TerminalFlowTest、test_sspks_agent.py 及 Chrome 覆盖无 SSH 登记、一次性配对、换密、上报、预检、过期与撤销 | 回环模拟设备、临时库通过。默认只读，测试机主动领取见 F05。未向 NAS 安装客户端 |
 | A07 | [恢复预览与演练](platform-backup.md)。test_sspks_backup.py 含离线 MVC 登录、机型筛选、真实下载响应、损坏凭证与校验失败测试 | 合成备份和隔离副本通过。未进行生产切换或通过 NAS 请求恢复实例 |
 | D04 | [内外网分流](download-routing.md)。DsmDownloadRoutingTest、DsmRepositoryTest、test_download_routes.py 覆盖网段、转发头、图标、分段请求、重定向和摘要 | 回环 HTTP 通过。未启用线上分流，第三方原站和验收源保持原地址 |
 | A04 | [发布渠道](release-channels.md)。ReleaseChannelTest 和 releaseChannels.test.mjs 验证审核状态、摘要晋级、来源限制、篡改拦截和稳定版隔离 | Chrome 与隔离目录验证订阅版和公开版并存，未向实际设备分发 |
@@ -169,4 +201,19 @@ P1 包括 D01–D05 和 D07，P2 包括 D06、D08 和 D09。设备与终端的�
 | D06 | [项目成员和测试设备权限](project-access.md)。ProjectAccessTest、TerminalFlowTest、PlatformMcpAccessTest 和 memberSpace.test.mjs 验证跨项目拦截、自审限制、撤权和设备权限 | 本地 Chrome、Spring 和临时数据库联调管理员授权、只读成员登录与账号切换。MCP 令牌需独立撤销 |
 | D07 | [第三方源健康巡检](feed-health.md)。FeedHealthFlowTest 和 ExternalLinkProbeTest 验证轮换抽样、响应异常、失效恢复及重复项。浏览器验证默认关闭、间隔校验 | 使用模拟目录和下载响应，未请求实际第三方站点 |
 | D08 | [资源与存储](storage.md)。StorageApiTest 和 storage.test.mjs 验证权限、阈值、占用归属和清理预览。浏览器验证用量和未配置目录提示 | 使用临时卷。本机 Docker 验证首次上报 READY 和重复请求 DEFERRED，未清理实际文件或开启线上采集 |
-| D09 | [AI 修复试构建](recipe-replay.md)。DsmPublishingFlowTest 和 recipeReplay.test.mjs 验证同提交重放、阶段缺失、日志隔离、不同图标来源和审批条件 | 已验证绑定 HTTPS Git 凭据的原生任务试构建及撤权拦截。临时库和模拟 Worker 通过，未使用真实私库或模型。容器、BuildKit 和独立脚本仍不支持 |
+| D09 | [AI 修复试构建](recipe-replay.md)。DsmPublishingFlowTest 和 recipeReplay.test.mjs 验证同提交重放、阶段缺失、日志隔离、不同图标来源和审批条件 | 已验证绑定 HTTPS Git 凭据的原生任务试构建及撤权拦截。临时库和模拟 Worker 通过，未使用真实私库或模型。其余类型的隔离验证范围见 F07 |
+
+### 本地补充验收证据
+
+| 编号 | 实现与验证 | 范围 |
+| --- | --- | --- |
+| F01 | [隔离整包回退](test-plan.md)。test_sspks_test_plan 验证真实文件树复制、配置和数据双目录还原、模拟拒绝降级与现场保留 | DSM 安装命令使用替身，外部库走隔离恢复 |
+| F02 | [数据库备份与恢复](database-lifecycle.md)。test_database 和 test_database_clients 检查 SQLite WAL、PostgreSQL、MySQL 备份、记录变更和隔离还原 | 临时数据库实例，不覆盖原库 |
+| F03 | [数据库样本](database-lifecycle.md)和[菜单可见性](menu-verification.md)。test_nas_execution 验证清理前阻断，test_verify_dsm_menu 在 Chrome 校验可见、遮挡、重名及跨站拒绝 | 实际用户登录与真实包留 B08 |
+| F04 | [测试机依赖计划](test-plan.md)。DependencyAvailabilityTest、dependencyAvailability.test.mjs 和 test_sspks_test_plan 验证审批、基线、顺序与失败逆序回退 | 仅由隔离机管理员核准的限时离线计划，生产机禁止执行 |
+| F05 | [测试 Agent](device-agent.md)。DeviceAgentApiTest、NasAcceptanceExecutorTest、AcceptanceFlowTest、acceptance.test.mjs 和 test_sspks_agent.py 验证通道选择、授权、分段传输、重放拒绝及路径约束 | 测试夹具验证。真实 DSM 执行归 B08、B09 |
+| F06 | [灰度保护](release-channels.md)。ReleaseChannelTest 验证证书、代理、暂停和回退，回环网关验证证书头与下载 | 回退范围为批次供源，设备安装恢复独立授权 |
+| F07 | [隔离试构建](recipe-replay.md)。RestrictedRecipeReplayTest、test_build_worker 和 recipeReplay.test.mjs 验证隔离、重放与审批 | Compose 限 INFO 展示字段，BuildKit 另可调整产物路径，独立脚本保持命令和镜像，仅限无绑定、无凭证任务的工作目录 |
+| F08 | [恢复控制台](platform-backup.md)。test_sspks_recovery 验证筛选、演练、停写检查、切换和失败回切 | 本机浏览器、临时 JAR 与隔离目录，服务控制使用测试程序 |
+| F09 | [下载巡检](feed-health.md)。FeedHealthFlowTest、ExternalLinkProbeTest 和 feedHealth.test.mjs 验证限额与完整性检查 | 本地受控响应，未下载生产源文件 |
+| F10 | [Git 同步](workflow-git.md)。GitWorkflowTest 和 workflowLibrary.test.mjs 验证读取、授权写入、基线变动和冲突处理 | 仅向临时 HTTPS Git 仓库写入，未推送到实际远程 |

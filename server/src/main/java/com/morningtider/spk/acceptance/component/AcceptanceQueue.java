@@ -6,6 +6,7 @@ import com.morningtider.spk.acceptance.dto.AcceptanceStatus.Check;
 import com.morningtider.spk.acceptance.entity.AcceptanceTaskDo;
 import com.morningtider.spk.acceptance.exception.AcceptanceErrorCode;
 import com.morningtider.spk.acceptance.exception.AcceptanceException;
+import com.morningtider.spk.acceptance.execution.AgentBridge;
 import com.morningtider.spk.acceptance.execution.NasAcceptanceExecutor;
 import com.morningtider.spk.acceptance.execution.NasAcceptanceExecutor.Request;
 import com.morningtider.spk.acceptance.mapper.AcceptanceTaskMapper;
@@ -15,6 +16,7 @@ import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.device.dto.DevicePackageDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.device.entity.DeviceDo;
+import com.morningtider.spk.device.service.DeviceAgentService;
 import com.morningtider.spk.device.service.DeviceService;
 import com.morningtider.spk.preflight.dto.PreflightDto;
 import com.morningtider.spk.preflight.service.PreflightService;
@@ -45,6 +47,12 @@ public class AcceptanceQueue {
 
     @Resource
     private DeviceService devices;
+
+    @Resource
+    private AgentBridge bridge;
+
+    @Resource
+    private DeviceAgentService agents;
 
     @Resource
     private PreflightService preflight;
@@ -112,9 +120,16 @@ public class AcceptanceQueue {
         if (!"PREFLIGHT".equals(task.getState()) || task.getActor() == null) throw new AcceptanceException(AcceptanceErrorCode.STALE);
         AcceptancePolicy policy = records.policy(task.getPolicyJson());
         DeviceDo device = guard.live(task);
-        PreflightDto report = preflight.check(task.getDeviceId(),
-            task.getArtifactId(),
-            PreflightService.Channel.SSH);
+        boolean viaAgent = bridge.selected(task.getDeviceId());
+        String channel = viaAgent ? "AGENT" : "SSH";
+        if (viaAgent) bridge.refresh(device);
+        PreflightDto report = viaAgent
+            ? preflight.agentAcceptance(task.getDeviceId(),
+                  task.getArtifactId(),
+                  paths -> bridge.probe(device, task.getPackageId(), paths))
+            : preflight.check(task.getDeviceId(),
+                  task.getArtifactId(),
+                  PreflightService.Channel.SSH);
         for (PreflightDto.Check check : report.checks()) {
             checks.add(new Check(check.item(),
                     check.expected(),
@@ -123,7 +138,7 @@ public class AcceptanceQueue {
         }
         DeviceDto before = devices.get(task.getDeviceId());
         if (!before.freshForAcceptance(System.currentTimeMillis()) ||
-            !"SSH".equals(before.snapshot().source()) ||
+            !channel.equals(before.snapshot().source()) ||
             !Objects.equals(report.sampledAt(), before.lastSyncAt()) ||
             before.lastSyncAt() < task.getStartedAt() ||
             !task.getPackageId().equals(report.packageId()) ||
@@ -201,13 +216,18 @@ public class AcceptanceQueue {
             return;
         }
         guard.live(task);
-        DeviceDto after = devices.sync(task.getDeviceId());
+        long afterStart = System.currentTimeMillis();
+        if (viaAgent) bridge.refresh(device);
+        DeviceDto after = viaAgent
+            ? agents.sync(task.getDeviceId())
+            : devices.sync(task.getDeviceId());
         DeviceSnapshotDto actual = after.snapshot();
         DevicePackageDto result =
             actual == null ? null : installed(task, actual);
         boolean confirmed =
             after.freshForAcceptance(System.currentTimeMillis()) &&
-            "SSH".equals(actual.source()) &&
+            channel.equals(actual.source()) &&
+            (!viaAgent || after.lastSyncAt() >= afterStart) &&
             Objects.equals(task.getArchitecture(), actual.architecture()) &&
             Objects.equals(task.getModel(), actual.model()) &&
             Objects.equals(task.getDsmVersion(), actual.dsmVersion()) &&

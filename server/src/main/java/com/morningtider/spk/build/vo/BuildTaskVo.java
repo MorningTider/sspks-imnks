@@ -25,7 +25,9 @@ public record BuildTaskVo(String id,
     Long heartbeatAt,
     String actualImageId,
     String actualImagePlatform,
-    String targetPlatform) {
+    String targetPlatform,
+    boolean scriptRepairable,
+    boolean replay) {
     /**
      * 转换构建任务快照。
      *
@@ -53,6 +55,8 @@ public record BuildTaskVo(String id,
             task.heartbeatAt(),
             task.actualImageId(),
             task.actualImagePlatform(),
-            task.targetPlatform());
+            task.targetPlatform(),
+            task.scriptRepairable(),
+            task.replay());
     }
 }

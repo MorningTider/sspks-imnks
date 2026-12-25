@@ -60,3 +60,34 @@ test("Git 绑定失效时隐藏试构建和审批操作", async () => {
         assert.doesNotMatch(html, /保存修复草稿并试构建|批准这份修复修订/);
     }
 });
+test("独立脚本明确显示目录变更及独立审批，不显示套件修订审批", async () => {
+    const result = {
+        originalRevisionId: "script:failed",
+        changes: { workDirectory: { before: ".", after: "app" } },
+        replayId: "trial",
+        revisionId: "script:trial",
+        digest: "a".repeat(64),
+        replayState: "SUCCEEDED",
+    };
+    const html = await view(result);
+    assert.match(html, /保留原命令和固定镜像/);
+    assert.match(html, /批准脚本目录调整/);
+    assert.doesNotMatch(html, /批准这份修复修订/);
+    assert.match(await view({ ...result, approvedBy: "admin" }), /已批准目录调整/);
+});
+test("跟踪页可直接申请失败任务的首次建议，试构建和不符合条件的脚本无入口", async () => {
+    const trace = await vite.ssrLoadModule("/src/components/BuildTraceDetails.vue");
+    const render = (task) => renderToString(h(trace.default, {
+        task: { projectId: "p", id: "t", state: "FAILED", ...task },
+        selectedAttempt: "", phases: [], logs: [], repairHistory: [],
+        active: false, loading: false,
+    }));
+    for (const task of [{ scriptRepairable: true }, { pipelineRevisionId: "v" }]) {
+        const html = await render(task);
+        assert.match(html, /为本次失败生成修复建议/);
+        assert.doesNotMatch(html, /保存修复草稿并试构建/);
+        assert.doesNotMatch(await render({ ...task, replay: true }), /为本次失败生成修复建议/);
+        assert.doesNotMatch(await render({ ...task, state: "SUCCEEDED" }), /为本次失败生成修复建议/);
+    }
+    assert.doesNotMatch(await render({}), /为本次失败生成修复建议/);
+});

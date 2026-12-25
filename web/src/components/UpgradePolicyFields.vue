@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import DatabasePolicyFields from "./DatabasePolicyFields.vue";
 import type {
+    DatabasePolicy,
     LifecycleRules,
     ScriptBackup,
     UpgradePolicy,
@@ -68,6 +70,35 @@ function setLifecycle(changes: Partial<LifecycleRules>) {
     setRules({ lifecycle: nextLifecycle(changes) });
 }
 
+function setDatabase(database?: DatabasePolicy) {
+    if (!database && !policy.value?.paths.length)
+        setRules({
+            database,
+            lifecycle: nextLifecycle({
+                allowRestore: undefined,
+                restoreOnStartFailure: undefined,
+            }),
+        });
+    else setRules({ database });
+}
+
+function toggleRestore() {
+    const allowRestore = !lifecycle.value.allowRestore;
+    const database = rules.value.database;
+    setRules({
+        database:
+            database && !allowRestore
+                ? { ...database, restoreProfile: undefined }
+                : database,
+        lifecycle: nextLifecycle({
+            allowRestore,
+            restoreOnStartFailure: allowRestore
+                ? lifecycle.value.restoreOnStartFailure
+                : undefined,
+        }),
+    });
+}
+
 function toggleFailureRecovery(event: Event) {
     setLifecycle({
         restoreOnStartFailure:
@@ -87,7 +118,11 @@ function setPersistentPaths(event: Event) {
 
 function setSnapshotPaths(event: Event) {
     const paths = list(event);
-    if (!paths.length && lifecycle.value.allowRestore) {
+    if (
+        !paths.length &&
+        lifecycle.value.allowRestore &&
+        !rules.value.database
+    ) {
         update({
             paths,
             rules: {
@@ -321,17 +356,15 @@ function exportPolicy() {
             <label class="switch-line">
                 <input
                     type="checkbox"
-                    :disabled="!policy.paths.length"
+                    :disabled="!policy.paths.length && !rules.database"
                     :checked="lifecycle.allowRestore"
-                    @change="
-                        setLifecycle({ allowRestore: !lifecycle.allowRestore })
-                    "
+                    @change="toggleRestore"
                 />
                 <span>为平台快照生成隔离恢复工具</span>
             </label>
             <small v-if="lifecycle.allowRestore"
                 >快照会附带 SHA-256 摘要。手动运行 scripts/sspks-restore
-                可将保留的快照解包到独立目录，不覆盖运行数据。成功清理后无法恢复该快照。</small
+                可将保留的快照恢复到独立目录或隔离库，不覆盖运行数据。成功清理后无法恢复该快照。</small
             >
             <label class="switch-line">
                 <input
@@ -346,7 +379,7 @@ function exportPolicy() {
                 <span>升级后首次启动失败时自动恢复数据目录</span>
             </label>
             <small v-if="!supportsFailureRecovery(policy)">
-                需启用隔离恢复和每次启动检查，且只备份一个顶层目录，不含可选路径或原脚本副本。
+                需启用隔离恢复和每次启动检查，且只备份一个顶层目录，不含可选路径、数据库策略或原脚本副本。
             </small>
             <small
                 v-if="
@@ -361,6 +394,11 @@ function exportPolicy() {
                 仅适用于服务独占的本地数据。确认服务已停止后才切换目录。保留失败数据和快照，复核后才能再次启动。不会降级
                 SPK 或恢复外部数据库。
             </small>
+            <DatabasePolicyFields
+                :model-value="rules.database"
+                :restore="lifecycle.allowRestore"
+                @update:model-value="setDatabase"
+            />
             <details :open="!!backup">
                 <summary>原升级脚本生成的副本</summary>
                 <label
@@ -441,7 +479,8 @@ function exportPolicy() {
                 <label class="switch-line">
                     <input
                         type="checkbox"
-                        :checked="lifecycle.verifyStart"
+                        :checked="!!rules.database || lifecycle.verifyStart"
+                        :disabled="!!rules.database"
                         @change="
                             setLifecycle({
                                 verifyStart: !lifecycle.verifyStart,

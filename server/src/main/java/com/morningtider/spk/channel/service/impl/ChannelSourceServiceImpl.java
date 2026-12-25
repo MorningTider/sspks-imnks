@@ -39,8 +39,9 @@ public class ChannelSourceServiceImpl implements ChannelSourceService {
     public DsmRepositoryVo catalog(String token,
         RequestTarget target,
         String language,
-        String updateChannel) {
-        ReleaseSubscriptionDo pin = requirePin(token);
+        String updateChannel,
+        String certificate) {
+        ReleaseSubscriptionDo pin = requirePin(token, certificate);
         if (pin.isPaused() ||
             target.unique() == null ||
             target.arch() == null ||
@@ -56,16 +57,19 @@ public class ChannelSourceServiceImpl implements ChannelSourceService {
     @Override
     public Verified download(String token,
         String artifactId,
-        RequestTarget target) {
-        ReleaseSubscriptionDo pin = requirePin(token);
+        RequestTarget target,
+        String certificate) {
+        ReleaseSubscriptionDo pin = requirePin(token, certificate);
         if (pin.isPaused() || !pin.getArtifactId().equals(artifactId)) throw new ChannelException(ChannelErrorCode.DENIED);
         return authorize(pin, token, target, "", false).file();
     }
 
-    private ReleaseSubscriptionDo requirePin(String token) {
+    private ReleaseSubscriptionDo requirePin(String token, String certificate) {
         if (!token.matches("[0-9a-f]{64}")) throw new ChannelException(ChannelErrorCode.DENIED);
         ReleaseSubscriptionDo pin = subscriptions.find(access.digest(token));
-        if (pin == null) throw new ChannelException(ChannelErrorCode.DENIED);
+        if (pin == null ||
+            (pin.getCertificateSha256() != null &&
+                !pin.getCertificateSha256().equals(certificate))) throw new ChannelException(ChannelErrorCode.DENIED);
         return pin;
     }
 

@@ -66,7 +66,8 @@ def validate(job):
     if policy["mode"] == "UPGRADE":
         require(paths and len(baseline) <= 128 and re.fullmatch(VERSION, baseline))
         def parts(value):
-            return [int(item) for item in re.split(r"[._-]", value)] + [0] * 128
+            numbers = [int(item) for item in re.split(r"[._-]", value)]
+            return numbers + [0] * (128 - len(numbers))
         require(parts(job["version"]) > parts(baseline))
     else:
         require(policy["mode"] == "INSTALL" and baseline is None)
@@ -263,10 +264,10 @@ def wait(check, seconds=30):
         time.sleep(1)
 
 
-def retire(root, job, receipt):
+def invoke(root, job, digest, args):
     helper = root / "scripts/sspks-upgrade"
     # Never invoke a package-supplied executable with root identity.
-    require(hashlib.sha256(read(helper, 1024 * 1024)).hexdigest() == receipt["helper"])
+    require(hashlib.sha256(read(helper, 1024 * 1024)).hexdigest() == digest)
     owner = account(root)
     def drop():
         os.setgroups([])
@@ -274,9 +275,13 @@ def retire(root, job, receipt):
         os.setuid(owner.pw_uid)
     env = {"PATH": PATH, "SYNOPKG_PKGNAME": root.name, "SYNOPKG_PKGVER": job["version"],
            "SYNOPKG_PKGVAR": str(root / "var"), "SYNOPKG_PKGDEST": str(root / "target")}
-    subprocess.run(["/usr/bin/python3", "-IB", str(helper), root.name, job["version"], "1", "accept", job["id"]],
+    subprocess.run(["/usr/bin/python3", "-IB", str(helper), root.name, job["version"], *args],
                    preexec_fn=drop, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                    env=env, check=True, timeout=330)
+
+
+def retire(root, job, receipt):
+    invoke(root, job, receipt["helper"], ["1", "accept", job["id"]])
 
 
 def synopkg(action, argument):
@@ -376,6 +381,8 @@ class Session:
             helper = self.receive(staged)
             self.passed()
             record = {"bound": self.bound, "samples": [], "helper": None, "processes": []}
+            if helper and b"\n# SSPKS-DATABASE-V1\n" in helper:
+                record["database"] = hashlib.sha256(helper).hexdigest()
             if self.policy["baseline"]:
                 self.item = "BEFORE"
                 record["samples"] = self.samples()
@@ -450,6 +457,13 @@ class Session:
             self.item = "DATA"
             values = self.samples()
             require(not self.policy["baseline"] or values == record["samples"])
+            self.passed()
+        if record.get("database"):
+            self.item = "DATABASE"
+            args = ["0", "verify-database"]
+            if self.policy["baseline"]:
+                args.append("--upgrade")
+            invoke(self.root, self.job, record["database"], args)
             self.passed()
         if self.policy["checkMenu"]:
             self.item = "MENU"

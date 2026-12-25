@@ -7,6 +7,7 @@ import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.feedhealth.dto.FeedHealthDto;
+import com.morningtider.spk.feedhealth.dto.FeedHealthDto.Download;
 import com.morningtider.spk.feedhealth.dto.FeedHealthDto.Issue;
 import com.morningtider.spk.feedhealth.dto.FeedHealthDto.Report;
 import com.morningtider.spk.feedhealth.entity.FeedHealthDo;
@@ -24,7 +25,11 @@ import com.morningtider.spk.source.mapper.ExternalSourceConfigMapper;
 import com.morningtider.spk.source.mapper.ExternalSourceConfigMapper.Feed;
 import jakarta.annotation.Resource;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -40,7 +45,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 按已授权聚合规则巡检本次目标的候选目录。每轮仅抽查一个链接，保留未复核的下载异常。
+ * 按已授权聚合规则巡检候选目录。默认抽样，可显式开启分批完整下载。
  */
 @Slf4j
 @Service
@@ -78,7 +83,8 @@ public class FeedHealthServiceImpl implements FeedHealthService {
     private record History(Report report,
         List<String> catalog,
         List<Issue> failures,
-        String cursor) {}
+        String cursor,
+        Set<String> covered) {}
 
     @Override
     public FeedHealthDto get(String id) {
@@ -114,7 +120,8 @@ public class FeedHealthServiceImpl implements FeedHealthService {
         if (row.getReportJson() == null) return new History(null,
             List.of(),
             List.of(),
-            null);
+            null,
+            Set.of());
         try {
             return json.readValue(row.getReportJson(), History.class);
         } catch (JsonProcessingException error) {
@@ -126,6 +133,7 @@ public class FeedHealthServiceImpl implements FeedHealthService {
         return new FeedHealthDto(row.getRevision(),
             row.getModel(),
             row.getIntervalMinutes(),
+            row.getBudgetMiB(),
             row.getClaimUntil() != null &&
                 row.getClaimUntil() > System.currentTimeMillis(),
             history(row).report());
@@ -136,6 +144,16 @@ public class FeedHealthServiceImpl implements FeedHealthService {
         String revision,
         String model,
         int intervalMinutes) {
+        return save(id, revision, model, intervalMinutes, null);
+    }
+
+    @Override
+    public FeedHealthDto save(String id,
+        String revision,
+        String model,
+        int intervalMinutes,
+        Integer budgetMiB) {
+        if (budgetMiB != null && (budgetMiB < 0 || budgetMiB > 16384)) throw new FeedHealthException(FeedHealthErrorCode.BUDGET);
         DsmTarget target = DsmTarget.fromUnique(model);
         if (target == null ||
             (intervalMinutes != 0 &&
@@ -147,7 +165,21 @@ public class FeedHealthServiceImpl implements FeedHealthService {
         row.setModel(target.unique());
         row.setRevision(UUID.randomUUID().toString());
         row.setIntervalMinutes(intervalMinutes);
-        if (records.configure(row, revision, System.currentTimeMillis()) != 1) throw new FeedHealthException(FeedHealthErrorCode.CHANGED);
+        int previousBudget = row.getBudgetMiB();
+        if (budgetMiB != null) row.setBudgetMiB(budgetMiB);
+        transactions.executeWithoutResult(status -> {
+            if (records.configure(row, revision, System.currentTimeMillis()) !=
+                1) throw new FeedHealthException(FeedHealthErrorCode.CHANGED);
+            records.saveBudget(row);
+            if (row.getBudgetMiB() != previousBudget) {
+                events.record("EXTERNAL",
+                    id,
+                    row.getBudgetMiB() > 0
+                        ? "FULL_CHECK_CONFIGURED"
+                        : "FULL_CHECK_DISABLED",
+                    null);
+            }
+        });
         FeedHealthDto saved = get(id);
         if (!row.getRevision().equals(saved.revision())) throw new FeedHealthException(FeedHealthErrorCode.CHANGED);
         return saved;
@@ -242,7 +274,17 @@ public class FeedHealthServiceImpl implements FeedHealthService {
         String cursor = previous.cursor();
         String sampledId = null;
         String sample = "SKIPPED";
-        if (live && !candidates.items.isEmpty()) {
+        Download download = null;
+        Set<String> covered = new TreeSet<>();
+        if (row.getBudgetMiB() > 0) {
+            if (previous.covered() != null) covered.addAll(previous.covered());
+            if (live) download = download(feed,
+                row,
+                start,
+                candidates,
+                failures,
+                covered);
+        } else if (live && !candidates.items.isEmpty()) {
             String selected =
                 cursor == null ? null : candidates.items.higherKey(cursor);
             if (selected == null) selected = candidates.items.firstKey();
@@ -250,17 +292,21 @@ public class FeedHealthServiceImpl implements FeedHealthService {
             DsmExternalPackageVo item = candidates.items.get(selected);
             sampledId = item.packageId();
             cursor = selected;
-            FeedHealthDo latest = records.current(feed.id());
-            if (latest == null || !row.getClaim().equals(latest.getClaim())) throw new FeedHealthException(FeedHealthErrorCode.CHANGED);
+            requireLease(feed, row);
             sample = probe.inspect(item);
-            if (Set.of("VERIFIED", "HEAD_ONLY", "HEAD_SIZE").contains(sample)) {
+            if ("VERIFIED".equals(sample)) {
                 failures.remove(selected);
-            } else {
+            } else if (!Set.of("HEAD_ONLY", "HEAD_SIZE").contains(sample)) {
                 failures.put(selected,
                     new Issue(sampledId, item.version(), sample));
             }
         }
+        boolean partial =
+            download != null && !"COMPLETE".equals(download.stop());
         boolean alert =
+            (partial &&
+                previous.report() != null &&
+                previous.report().alert()) ||
             !live ||
             read.directory().items().isEmpty() ||
             read.directory().invalidDigests() > 0 ||
@@ -272,7 +318,7 @@ public class FeedHealthServiceImpl implements FeedHealthService {
                 ? null
                 : previous.report().lastSuccessAt();
         long now = System.currentTimeMillis();
-        if (!alert) lastSuccess = now;
+        if (!alert && !partial) lastSuccess = now;
         Report report = new Report(now,
             lastSuccess,
             read.fetchedAt(),
@@ -289,11 +335,114 @@ public class FeedHealthServiceImpl implements FeedHealthService {
             sample,
             failures.size(),
             failures.values().stream().limit(EXAMPLES).toList(),
-            alert);
+            alert,
+            download);
         return new History(report,
             List.copyOf(candidates.items.keySet()),
             List.copyOf(failures.values()),
-            cursor);
+            cursor,
+            covered);
+    }
+
+    private void requireLease(Feed feed, FeedHealthDo row) {
+        FeedHealthDo latest = records.current(feed.id());
+        if (latest == null ||
+            !row.getClaim().equals(latest.getClaim()) ||
+            latest.getClaimUntil() == null ||
+            latest.getClaimUntil() <= System.currentTimeMillis() ||
+            !feed.equals(required(feed.id()))) throw new FeedHealthException(FeedHealthErrorCode.CHANGED);
+    }
+
+    private Download download(Feed feed,
+        FeedHealthDo row,
+        long start,
+        Candidates candidates,
+        TreeMap<String, Issue> failures,
+        Set<String> covered) {
+        long budget = row.getBudgetMiB() * 1024L * 1024;
+        long bytes = 0;
+        int attempted = 0;
+        int verified = 0;
+        String stop = "COMPLETE";
+        TreeMap<String, String> signatures = new TreeMap<>();
+        candidates.items.forEach((id, item) ->
+            signatures.put(id, signature(item)));
+        covered.retainAll(new TreeSet<>(signatures.values()));
+        for (String id : candidates.items.keySet()) {
+            String signature = signatures.get(id);
+            if (covered.contains(signature)) continue;
+            long remaining =
+                Duration.ofSeconds(60).toNanos() - (System.nanoTime() - start);
+            if (remaining < Duration.ofSeconds(3).toNanos() ||
+                Thread.currentThread().isInterrupted()) {
+                stop = "TIME";
+                break;
+            }
+            if (attempted >= 128) {
+                stop = "COUNT";
+                break;
+            }
+            DsmExternalPackageVo item = candidates.items.get(id);
+            long size = item.original().path("size").asLong();
+            if (size <= budget && size > budget - bytes) {
+                stop = "BUDGET";
+                break;
+            }
+            String reason = "OVERSIZE";
+            if (size <= budget) {
+                requireLease(feed, row);
+                ExternalLinkProbe.Result result = probe.verify(item,
+                    budget - bytes,
+                    remaining);
+                bytes += result.bytes();
+                reason = result.reason();
+                if ("DEFERRED".equals(reason) ||
+                    ("NEEDS_MARGIN".equals(reason) && size < budget)) {
+                    stop = "BUDGET";
+                    break;
+                }
+                if ("TIMEOUT".equals(reason) &&
+                    remaining < Duration.ofSeconds(45).toNanos() &&
+                    System.nanoTime() - start >=
+                        Duration.ofSeconds(60).toNanos()) {
+                    stop = "TIME";
+                    break;
+                }
+            }
+            attempted++;
+            covered.add(signature);
+            if ("VERIFIED".equals(reason)) {
+                verified++;
+                failures.remove(id);
+            } else {
+                failures.put(id,
+                    new Issue(item.packageId(), item.version(), reason));
+                if ("LIMITED".equals(reason) &&
+                    covered.size() < signatures.size()) {
+                    stop = "LIMITED";
+                    break;
+                }
+            }
+        }
+        int processed = covered.size();
+        if ("COMPLETE".equals(stop)) covered.clear();
+        return new Download(attempted, verified, bytes, processed, stop);
+    }
+
+    // 只持久化指纹。版本、摘要、大小或直连 URL 变化后，同一 ID 会在当前周期重新校验。
+    private String signature(DsmExternalPackageVo item) {
+        String text = String.join("\n",
+            item.packageId(),
+            item.version(),
+            item.original().path("size").asText(),
+            item.original().path("md5").asText(),
+            item.original().path("checksum").asText(),
+            item.original().path("link").asText());
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException error) {
+            throw new FeedHealthException(FeedHealthErrorCode.STORAGE, error);
+        }
     }
 
     private record Candidates(TreeMap<String, DsmExternalPackageVo> items,

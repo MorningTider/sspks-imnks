@@ -19,7 +19,11 @@ public record ChannelPlanDto(String fingerprint,
         boolean paused,
         String previousVersion,
         long updatedAt,
-        String actor) {}
+        String actor,
+        String policy,
+        int failureThreshold,
+        String certificateSha256,
+        String lastAction) {}
 
     /** 单台设备的变化和阻断原因。 */
     public record Change(String deviceId,

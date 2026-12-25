@@ -53,12 +53,32 @@
     <sql id="taskPlatform">
         coalesce((SELECT platform FROM spk_build_targets WHERE task_id=t.id), 'linux/amd64')
     </sql>
+    <!-- 只有公开仓库、没有文件和值传递的普通脚本才能改变工作目录。 -->
+    <sql id="scriptRepairable">
+        (t.state='FAILED' AND t.pipeline_revision_id IS NULL AND t.git_credential_id IS NULL
+         AND t.source IN ('TAG','BRANCH') AND length(t.commit_sha)=40 AND t.repository LIKE 'https://%'
+         AND EXISTS (SELECT 1 FROM upstream_projects project
+            WHERE project.id=t.project_id AND project.repository=t.repository)
+         AND NOT EXISTS (SELECT 1 FROM upstream_project_credentials c WHERE c.project_id=t.project_id)
+         AND EXISTS (SELECT 1 FROM spk_build_scripts s WHERE s.task_id=t.id AND s.image=t.image)
+         AND NOT EXISTS (SELECT 1 FROM spk_build_script_io io WHERE io.task_id=t.id)
+         AND NOT EXISTS (SELECT 1 FROM spk_build_script_values v WHERE v.task_id=t.id)
+         AND NOT EXISTS (SELECT 1 FROM spk_build_task_archives a WHERE a.task_id=t.id)
+         AND NOT EXISTS (SELECT 1 FROM spk_build_release_assets assets WHERE assets.task_id=t.id)
+         AND NOT EXISTS (SELECT 1 FROM spk_script_replays sr WHERE sr.task_id=t.id))
+    </sql>
+    <sql id="replay">
+        (EXISTS (SELECT 1 FROM spk_build_replays r WHERE r.task_id=t.id)
+         OR EXISTS (SELECT 1 FROM spk_script_replays sr WHERE sr.task_id=t.id))
+    </sql>
     <select id="findSnapshot" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
                t.image, t.state, t.queued_at, t.lease_id, t.lease_until, t.artifact_id, t.git_credential_id,
                t.pipeline_revision_id, t.package_version, t.automatic_task, a.version AS artifact_version,
                h.heartbeat_at, f.failure_stage, t.recipe_sha256, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform,
                <include refid="taskPlatform"/> AS target_platform,
+               <include refid="scriptRepairable"/> AS script_repairable,
+               <include refid="replay"/> AS replay,
                v.application_version
         FROM spk_build_tasks t
         LEFT JOIN spk_artifacts a ON a.id = t.artifact_id
@@ -75,7 +95,7 @@
            OR (state='QUEUED' AND julianday(queued_at) &lt;= julianday(#{cutoff}/1000.0,'unixepoch'))
     </update>
     <select id="selectClaimable" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
-        SELECT t.*, v.application_version, <include refid="taskPlatform"/> AS target_platform FROM spk_build_tasks t
+        SELECT t.*, v.application_version, <include refid="replay"/> AS replay, <include refid="taskPlatform"/> AS target_platform FROM spk_build_tasks t
         LEFT JOIN spk_build_application_versions v ON v.task_id = t.id
         LEFT JOIN spk_build_pipeline_revisions r ON r.id = t.pipeline_revision_id
         WHERE t.state = 'QUEUED' AND <include refid="taskPlatform"/> = #{platform}
@@ -161,6 +181,8 @@
                t.queued_at, t.artifact_id, f.failure_stage, t.pipeline_revision_id, t.package_version,
                a.version AS artifact_version, h.heartbeat_at, e.image_id AS actual_image_id, e.image_platform AS actual_image_platform,
                <include refid="taskPlatform"/> AS target_platform,
+               <include refid="scriptRepairable"/> AS script_repairable,
+               <include refid="replay"/> AS replay,
                v.application_version
         FROM spk_build_tasks t
         LEFT JOIN spk_artifacts a ON a.id = t.artifact_id

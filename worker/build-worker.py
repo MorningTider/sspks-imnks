@@ -142,7 +142,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         environment["SPK_PROJECT_SCOPE"] = hashlib.sha256(task["projectId"].encode()).hexdigest()[:16]
         environment["SPK_SOURCE_COMMIT"] = commit
     environment["SPK_WORKER_SOURCE_REF"] = task.get("refName") or ""
-    if task.get("projectId") and task.get("pipelineRevisionId") and task.get("repository"):
+    if not task.get("replay") and task.get("projectId") and task.get("pipelineRevisionId") and task.get("repository"):
         environment["SPK_WORKER_CACHE_SCOPE"] = json.dumps([
             task["projectId"], task["repository"], task["pipelineRevisionId"], target,
         ])
@@ -154,6 +154,10 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
                      "SPK_BUILDKIT_SNAPSHOTTER", "SPK_BUILDKIT_CLIENT_MEMORY_GIB")
         if name in os.environ
     )
+    if task.get("replay"):
+        # A reviewed script may be replayed, but the trial must not share layer caches or egress.
+        environment["SPK_BUILDKIT_NETWORK"] = "none"
+        environment.pop("SPK_BUILDKIT_PROXY", None)
     environment.update({
         "SPK_BUILDKIT_CLIENT_MEMORY_GIB": str(budget["clientGiB"]),
         "SPK_BUILDKIT_MEMORY_GIB": str(budget["builderGiB"]),

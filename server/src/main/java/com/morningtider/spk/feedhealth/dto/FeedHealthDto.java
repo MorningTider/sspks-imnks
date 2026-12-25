@@ -8,6 +8,7 @@ import java.util.List;
 public record FeedHealthDto(String revision,
     String model,
     int intervalMinutes,
+    int budgetMiB,
     boolean running,
     Report report) {
     /** 持久化异常的套件版本及失败类型。 */
@@ -30,5 +31,13 @@ public record FeedHealthDto(String revision,
         String sample,
         int failureCount,
         List<Issue> failures,
-        boolean alert) {}
+        boolean alert,
+        Download download) {}
+
+    /** 最近一批与当前整轮完整下载进度。已处理包括下载失败与超限项。 */
+    public record Download(int attempted,
+        int verified,
+        long bytes,
+        int processed,
+        String stop) {}
 }

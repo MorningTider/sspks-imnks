@@ -32,6 +32,7 @@ public record DependencyAvailabilityDto(String deviceId,
         String externalVersion,
         String selectedSource,
         String selectedVersion,
+        String selectedArtifactId,
         String verdict,
         String reason) {}
 }

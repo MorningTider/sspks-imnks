@@ -37,6 +37,9 @@ public class NasAcceptanceExecutor {
     @Resource
     private DeviceSshClient ssh;
 
+    @Resource
+    private AgentBridge bridge;
+
     /**
      * 固定设备、策略和制品信息。runId 为每个设备验收任务的唯一编号，断线复核沿用同一编号。
      */
@@ -100,6 +103,19 @@ public class NasAcceptanceExecutor {
                     "人工核实中断现场",
                     "未重新安装、启动或清理",
                     "UNKNOWN"));
+        }
+        if (viaAgent(request.device())) {
+            try {
+                bridge.execute(request.device(),
+                    new NasProtocol(request, checks, permit, deadline),
+                    deadline);
+            } catch (IOException e) {
+                checks.add(new Check("Agent 验收通道",
+                        "单次授权和回传完整",
+                        "连接中断或超时，需只读复核",
+                        "UNKNOWN"));
+            }
+            return List.copyOf(checks);
         }
         Session session;
         try {
@@ -167,6 +183,10 @@ public class NasAcceptanceExecutor {
             request.version().equals(info.get("version")));
     }
 
+    private boolean viaAgent(DeviceDo device) {
+        return bridge != null && bridge.selected(device.getId());
+    }
+
     private boolean valid(Request request) {
         if (request == null ||
             request.device() == null ||
@@ -175,12 +195,13 @@ public class NasAcceptanceExecutor {
         AcceptancePolicy policy = request.policy();
         if (!row.isEnabled() ||
             !"TEST".equals(row.getEnvironment()) ||
-            row.getFingerprint() == null ||
-            row.getFingerprint().isBlank() ||
-            row.getCiphertext() == null ||
-            row.getCiphertext().isBlank() ||
-            row.getUsername() == null ||
-            row.getUsername().isBlank() ||
+            (!viaAgent(row) &&
+                (row.getFingerprint() == null ||
+                    row.getFingerprint().isBlank() ||
+                    row.getCiphertext() == null ||
+                    row.getCiphertext().isBlank() ||
+                    row.getUsername() == null ||
+                    row.getUsername().isBlank())) ||
             row.getTimeoutSeconds() < 1 ||
             row.getTimeoutSeconds() > 120 ||
             row.getId() == null ||

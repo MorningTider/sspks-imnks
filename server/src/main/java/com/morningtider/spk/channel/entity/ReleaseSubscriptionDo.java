@@ -26,4 +26,10 @@ public class ReleaseSubscriptionDo {
     private String revision;
     private String version;
     private String previousVersion;
+    private String certificateSha256;
+    private String policy = "OFF";
+    private int failureThreshold = 1;
+    private String batchId;
+    private long startedAt;
+    private String lastAction;
 }

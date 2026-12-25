@@ -55,4 +55,36 @@ public final class GitWorkflowDto {
         String projectRevision,
         String actor,
         long linkedAt) {}
+
+    /**
+     * 只允许本项目已有的 HTTPS 仓库和分支。
+     */
+    public record Destination(String branch, String path) {}
+
+    /**
+     * 推送必须重新确认预览所选项目、目标、修订和提交。一次确认只允许一次尝试。
+     */
+    public record Confirmation(Destination target,
+        String parent,
+        String expectedRevision,
+        String digest,
+        String ticket,
+        boolean confirmWrite) {}
+
+    /**
+     * 分支头与已保存修订的差异，只有可写入时才返回临时确认码。
+     */
+    public record Sync(String projectId,
+        String repository,
+        String branch,
+        String path,
+        String parent,
+        String revision,
+        String remoteDigest,
+        String digest,
+        String content,
+        String state,
+        int changeCount,
+        List<Change> changes,
+        String ticket) {}
 }

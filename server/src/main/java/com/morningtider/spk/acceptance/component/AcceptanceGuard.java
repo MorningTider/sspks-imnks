@@ -4,6 +4,7 @@ import com.morningtider.spk.acceptance.dto.AcceptancePolicy;
 import com.morningtider.spk.acceptance.entity.AcceptanceTaskDo;
 import com.morningtider.spk.acceptance.exception.AcceptanceErrorCode;
 import com.morningtider.spk.acceptance.exception.AcceptanceException;
+import com.morningtider.spk.acceptance.execution.AgentBridge;
 import com.morningtider.spk.acceptance.mapper.AcceptanceTaskMapper;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.entity.SpkOriginDo;
@@ -35,6 +36,21 @@ public class AcceptanceGuard {
 
     @Resource
     private DeviceMapper devices;
+
+    @Resource
+    private AgentBridge bridge;
+
+    /**
+     * 没有 SSH 指纹的测试机以设备编号加锁，身份轮换不会绕过互斥。
+     *
+     * @param device 设备
+     * @return 设备互斥键
+     */
+    public String key(DeviceDo device) {
+        return StringUtils.hasText(device.getFingerprint())
+            ? device.getFingerprint()
+            : "agent-" + device.getId();
+    }
 
     @Resource
     private AcceptanceRecords records;
@@ -75,10 +91,11 @@ public class AcceptanceGuard {
             if (!included) continue;
             if (!target.isEnabled() ||
                 !"TEST".equals(target.getEnvironment()) ||
-                !StringUtils.hasText(target.getCiphertext()) ||
-                !StringUtils.hasText(target.getUsername()) ||
-                !StringUtils.hasText(target.getFingerprint()) ||
-                !keys.add(target.getFingerprint()) ||
+                (!bridge.selected(target.getId()) &&
+                    (!StringUtils.hasText(target.getCiphertext()) ||
+                        !StringUtils.hasText(target.getUsername()) ||
+                        !StringUtils.hasText(target.getFingerprint()))) ||
+                !keys.add(key(target)) ||
                 all
                     .stream()
                     .anyMatch(other ->
@@ -93,7 +110,7 @@ public class AcceptanceGuard {
     }
 
     private boolean overlaps(DeviceDo target, DeviceDo other) {
-        if (target.getFingerprint().equals(other.getFingerprint())) return true;
+        if (key(target).equals(key(other))) return true;
         if (target.getPort() != other.getPort()) return false;
         for (String host : Arrays.asList(target.getHost(),
             target.getFallbackHost())) {
@@ -111,7 +128,7 @@ public class AcceptanceGuard {
      * @return 不可公开的配置摘要
      */
     public String identity(DeviceDo row) {
-        return DigestUtils.sha256Hex(records.encode(Arrays.asList(row.getId(),
+        String identity = DigestUtils.sha256Hex(records.encode(Arrays.asList(row.getId(),
                     row.getHost(),
                     row.getPort(),
                     row.getFallbackHost(),
@@ -121,6 +138,9 @@ public class AcceptanceGuard {
                     row.getGroupName(),
                     row.getAuthType(),
                     row.getCiphertext())));
+        return bridge.selected(row.getId())
+            ? DigestUtils.sha256Hex(identity + ":" + bridge.binding(row))
+            : identity;
     }
 
     /**

@@ -29,6 +29,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -76,6 +77,20 @@ public class PreflightServiceImpl implements PreflightService {
     public PreflightDto check(String deviceId,
         String artifactId,
         Channel channel) {
+        return evaluate(deviceId, artifactId, channel, paths -> Map.of());
+    }
+
+    @Override
+    public PreflightDto agentAcceptance(String deviceId,
+        String artifactId,
+        Function<List<String>, Map<String, String>> probe) {
+        return evaluate(deviceId, artifactId, Channel.AGENT, probe);
+    }
+
+    private PreflightDto evaluate(String deviceId,
+        String artifactId,
+        Channel channel,
+        Function<List<String>, Map<String, String>> probe) {
         DeviceDto before = devices.get(deviceId);
         if (!before.enabled()) throw new DeviceException(DeviceErrorCode.DISABLED);
         SpkArtifactDto artifact = store.find(artifactId, false);
@@ -129,7 +144,7 @@ public class PreflightServiceImpl implements PreflightService {
             device,
             policy).evaluate(revision, known, requirements, paths ->
             viaAgent
-                ? Map.of()
+                ? probe.apply(paths)
                 : devices.checkPaths(deviceId, artifact.getPackageId(), paths));
         String content;
         try {

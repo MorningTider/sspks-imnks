@@ -2,6 +2,8 @@
 import { computed, ref } from "vue";
 import {
     analyzeDependencies,
+    prepareTestPlan,
+    type TestPlan,
     type DependencyAvailability,
 } from "../api/dependencyAvailability";
 import type { Device } from "../api/devices";
@@ -18,6 +20,10 @@ import AdminFormDialog from "./AdminFormDialog.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 
 const open = ref(false);
+const testDevice = ref(false);
+const plan = ref<TestPlan>();
+const planError = ref("");
+const digest = ref("");
 const busy = ref(false);
 const error = ref("");
 const onlyIssues = ref(false);
@@ -42,6 +48,7 @@ const sources = {
 function inspect(device: Device, candidate: CandidateIdentity) {
     if (busy.value) return;
     const { artifactId, packageId, version, sha256 } = candidate;
+    testDevice.value = device.environment === "TEST";
     target.value = {
         deviceId: device.id,
         name: device.name,
@@ -56,6 +63,8 @@ async function refresh() {
     const { deviceId, candidate } = target.value;
     busy.value = true;
     error.value = "";
+    plan.value = undefined;
+    planError.value = "";
     report.value = undefined;
     onlyIssues.value = false;
     try {
@@ -72,6 +81,54 @@ async function refresh() {
         busy.value = false;
     }
 }
+async function preparePlan() {
+    if (!target.value || !testDevice.value || busy.value) return;
+    busy.value = true;
+    plan.value = undefined;
+    planError.value = "";
+    digest.value = "";
+    const { deviceId, candidate } = target.value;
+    try {
+        const result = await prepareTestPlan(deviceId, candidate.artifactId);
+        const app = result?.steps.at(-1);
+        if (
+            !result ||
+            result.deviceId !== deviceId ||
+            result.environment !== "TEST" ||
+            !app ||
+            app.target.sha256 !== candidate.sha256 ||
+            app.target.artifactId !== candidate.artifactId
+        )
+            throw new Error("测试计划与当前候选不符，请重新分析。");
+        if (crypto.subtle) {
+            const hash = await crypto.subtle.digest(
+                "SHA-256",
+                new TextEncoder().encode(JSON.stringify(result)),
+            );
+            digest.value = Array.from(new Uint8Array(hash), (x) =>
+                x.toString(16).padStart(2, "0"),
+            ).join("");
+        }
+        plan.value = result;
+    } catch (cause) {
+        planError.value =
+            cause instanceof Error ? cause.message : "生成测试计划失败";
+    } finally {
+        busy.value = false;
+    }
+}
+
+function savePlan() {
+    if (!plan.value) return;
+    const link = document.createElement("a");
+    link.download = "plan.json";
+    link.href = URL.createObjectURL(
+        new Blob([JSON.stringify(plan.value)], { type: "application/json" }),
+    );
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
 function toggleIssues() {
     onlyIssues.value = !onlyIssues.value;
 }
@@ -163,6 +220,68 @@ defineExpose({ inspect });
                         请先解决阻断项，再重新分析安装顺序。
                     </p>
                 </div>
+                <section v-if="testDevice && report.canPublish" class="summary">
+                    <h3>隔离测试机安装计划</h3>
+                    <p>
+                        按依赖顺序固定已审批的流水线包和回退包。导出后需在测试机核对摘要并单独授权。
+                    </p>
+                    <button
+                        type="button"
+                        class="secondary"
+                        @click="preparePlan"
+                    >
+                        生成测试计划
+                    </button>
+                    <p v-if="planError" role="alert" class="blocked">
+                        {{ planError }}
+                    </p>
+                    <template v-if="plan">
+                        <p>
+                            有效期至
+                            <PlatformDateTime :value="plan.expiresAt" />
+                        </p>
+                        <ol>
+                            <li
+                                v-for="step in plan.steps"
+                                :key="step.packageId"
+                            >
+                                {{ step.packageId }}
+                                <a
+                                    :href="
+                                        '/api/admin/packages/' +
+                                        encodeURIComponent(
+                                            step.target.artifactId,
+                                        ) +
+                                        '/runtime-checks/file'
+                                    "
+                                    >目标包 {{ step.target.version }}</a
+                                >
+                                <a
+                                    v-if="step.baseline"
+                                    :href="
+                                        '/api/admin/packages/' +
+                                        encodeURIComponent(
+                                            step.baseline.artifactId,
+                                        ) +
+                                        '/runtime-checks/file'
+                                    "
+                                    >回退包 {{ step.baseline.version }}</a
+                                >
+                                <span v-else>首装</span>
+                            </li>
+                        </ol>
+                        <p
+                            v-if="digest"
+                            class="hint"
+                            style="overflow-wrap: anywhere"
+                        >
+                            计划 SHA-256　{{ digest }}
+                        </p>
+                        <button type="button" @click="savePlan">
+                            下载计划文件
+                        </button>
+                    </template>
+                </section>
                 <template v-if="report.items.length">
                     <div class="section-head">
                         <h3>依赖明细 · {{ report.items.length }} 条</h3>

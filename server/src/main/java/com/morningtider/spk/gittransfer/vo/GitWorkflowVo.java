@@ -129,4 +129,85 @@ public final class GitWorkflowVo {
                 item.linkedAt());
         }
     }
+
+    /**
+     * 获取指定分支当前状态。
+     */
+    public record PreviewRequest(String branch, String path) {
+        /**
+         * 限制为已声明参数。
+         *
+         * @param field 未声明的字段
+         * @param value 未声明的内容
+         */
+        @JsonAnySetter
+        public void reject(String field, JsonNode value) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_GIT_SCOPE);
+        }
+    }
+
+    /**
+     * 不接受任意文件正文、凭证、仓库地址或强制更新选项。
+     */
+    public record PushRequest(String branch,
+        String path,
+        String parent,
+        String expectedRevision,
+        String digest,
+        String ticket,
+        boolean confirmWrite) {
+        /**
+         * 限制为已声明参数。
+         *
+         * @param field 未声明的字段
+         * @param value 未声明的内容
+         */
+        @JsonAnySetter
+        public void reject(String field, JsonNode value) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_GIT_SCOPE);
+        }
+    }
+
+    /**
+     * 仅返回规范导出和差异位置，远程拉取仍须按固定 SHA 进入导入流程。
+     */
+    public record Sync(String projectId,
+        String repository,
+        String branch,
+        String path,
+        String parent,
+        String revision,
+        String remoteDigest,
+        String digest,
+        String content,
+        String state,
+        int changeCount,
+        List<Change> changes,
+        String ticket) {
+        /**
+         * 转换同步预览。
+         *
+         * @param item 核对后的同步状态
+         * @return 管理页面所需元数据
+         */
+        public static Sync from(GitWorkflowDto.Sync item) {
+            return new Sync(item.projectId(),
+                item.repository(),
+                item.branch(),
+                item.path(),
+                item.parent(),
+                item.revision(),
+                item.remoteDigest(),
+                item.digest(),
+                item.content(),
+                item.state(),
+                item.changeCount(),
+                item
+                    .changes()
+                    .stream()
+                    .map(change -> new Change(change.path(), change.kind()))
+                    .toList(),
+                item.ticket());
+        }
+    }
 }

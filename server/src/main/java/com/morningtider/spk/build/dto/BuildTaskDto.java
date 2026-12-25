@@ -27,7 +27,9 @@ public record BuildTaskDto(String id,
     Long heartbeatAt,
     String actualImageId,
     String actualImagePlatform,
-    String targetPlatform) {
+    String targetPlatform,
+    boolean scriptRepairable,
+    boolean replay) {
     private static final Pattern REVISION = Pattern.compile("[0-9]+(?:[._][0-9]+)*-([0-9]+)");
 
     /**
@@ -57,7 +59,9 @@ public record BuildTaskDto(String id,
             task.getHeartbeatAt(),
             task.getActualImageId(),
             task.getActualImagePlatform(),
-            task.getTargetPlatform());
+            task.getTargetPlatform(),
+            task.isScriptRepairable(),
+            task.isReplay());
     }
 
     private static String applicationVersion(BuildTaskDo task) {

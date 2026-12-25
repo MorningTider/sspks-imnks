@@ -264,6 +264,9 @@ final class DependencyPlan {
                 : available.external().version(),
             selected == null ? null : selected.source(),
             selected == null ? null : selected.version(),
+            selected == null || selected.file() == null
+                ? null
+                : selected.file().getId(),
             verdict,
             reason);
     }

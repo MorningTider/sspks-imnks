@@ -8,7 +8,12 @@ import {
     type FeedHealth,
 } from "../api/feedHealth";
 import { modelArchitecture } from "../utils/dsmTarget";
-import { planSummary, validInterval } from "../utils/feedHealth";
+import {
+    downloadStatus,
+    planSummary,
+    validBudget,
+    validInterval,
+} from "../utils/feedHealth";
 import AdminFormDialog from "./AdminFormDialog.vue";
 
 const source = ref<ExternalSourceConfiguration>();
@@ -20,13 +25,22 @@ const error = ref("");
 const notice = ref("");
 const model = ref("");
 const interval = ref<number | "">(0);
+const full = ref(false);
+const budget = ref<number | "">(1024);
+const partial = computed(
+    () => !!report.value?.download && report.value.download.stop !== "COMPLETE",
+);
 const changed = computed(
     () =>
         model.value !== health.value?.model ||
-        interval.value !== health.value?.intervalMinutes,
+        interval.value !== health.value?.intervalMinutes ||
+        (full.value ? budget.value : 0) !== health.value?.budgetMiB,
 );
 const valid = computed(
-    () => !!modelArchitecture(model.value) && validInterval(interval.value),
+    () =>
+        !!modelArchitecture(model.value) &&
+        validInterval(interval.value) &&
+        (!full.value || validBudget(budget.value)),
 );
 const directories = {
     LIVE: "实时目录",
@@ -38,6 +52,9 @@ const samples: Record<string, string> = {
     HEAD_SIZE: "响应头大小一致，未验 MD5",
     HEAD_ONLY: "仅确认响应，未返回大小",
     BLOCKED: "访问受限，请核对下载主机白名单",
+    TIMEOUT: "请求超时",
+    OVERSIZE: "超过单次预算，未下载",
+    NEEDS_MARGIN: "服务器未声明长度，请增加校验预算",
     UNAVAILABLE: "链接不可用或响应异常",
     SIZE: "大小不符",
     DIGEST: "MD5 不符",
@@ -63,6 +80,8 @@ async function run(
         health.value = result;
         model.value = result.model;
         interval.value = result.intervalMinutes;
+        full.value = result.budgetMiB > 0;
+        budget.value = result.budgetMiB || 1024;
         notice.value = message;
     } catch (cause) {
         error.value = cause instanceof Error ? cause.message : "巡检请求失败";
@@ -98,7 +117,13 @@ function save() {
         return;
     return run(
         () =>
-            saveFeedHealth(target.id, settings.revision, model.value, minutes),
+            saveFeedHealth(
+                target.id,
+                settings.revision,
+                model.value,
+                minutes,
+                full.value ? Number(budget.value) : 0,
+            ),
         minutes === 0 ? "已保存，仅手动复测" : "已保存定时巡检计划",
     );
 }
@@ -158,8 +183,38 @@ defineExpose({ configure });
                     按此来源的 DSM {{ source?.firmware }} 检查。填 0
                     仅手动复测，定时间隔为 15 至 10080 分钟。
                 </p>
+                <div class="mode-fields">
+                    <label>
+                        链接检查方式
+                        <select
+                            v-model="full"
+                            :disabled="busy || health.running"
+                        >
+                            <option :value="false">每次抽查一个候选包</option>
+                            <option :value="true">完整下载并逐项校验</option>
+                        </select>
+                    </label>
+                    <label v-if="full">
+                        单次下载预算（MiB）
+                        <input
+                            v-model.number="budget"
+                            type="number"
+                            required
+                            min="1"
+                            max="16384"
+                            step="1"
+                            :disabled="busy || health.running"
+                        />
+                    </label>
+                </div>
+                <p v-if="full" class="warning">
+                    手动和定时巡检均按此设置下载候选包，仅流式核对大小和
+                    MD5，不保存文件。每次最多处理 128 项，时间预算 60
+                    秒。超过单次预算的包会列为异常。
+                </p>
                 <p v-if="changed && !valid" role="alert" class="error">
-                    请检查机型标识和巡检间隔。
+                    请检查机型、间隔和下载预算。完整下载预算为 1 至 16384 MiB
+                    的整数。
                 </p>
                 <p
                     v-else-if="model !== health.model"
@@ -174,8 +229,14 @@ defineExpose({ configure });
                     <h3>最近巡检</h3>
                     <strong
                         v-if="report"
-                        :class="report.alert ? 'warning' : 'healthy'"
-                        >{{ report.alert ? "发现异常" : "本轮正常" }}</strong
+                        :class="report.alert || partial ? 'warning' : 'healthy'"
+                        >{{
+                            report.alert
+                                ? "发现异常"
+                                : partial
+                                  ? "本轮未完成"
+                                  : "本轮正常"
+                        }}</strong
                     >
                 </div>
                 <p class="hint" role="status">
@@ -211,7 +272,7 @@ defineExpose({ configure });
                             </dd>
                         </div>
                         <div>
-                            <dt>摘要异常 / 地址无效 / 重复 ID / 抽验失败</dt>
+                            <dt>摘要异常 / 地址无效 / 重复 ID / 链接异常</dt>
                             <dd>
                                 {{ report.invalidDigests }} /
                                 {{ report.invalidLinks }} /
@@ -226,7 +287,15 @@ defineExpose({ configure });
                     >
                         当前机型未解析到有效条目。
                     </p>
-                    <p>
+                    <template v-if="report.download">
+                        <p>{{ downloadStatus(report) }}</p>
+                        <p class="hint">
+                            本次处理 {{ report.download.attempted }} 项，通过
+                            {{ report.download.verified }} 项，共读取
+                            {{ report.download.bytes.toLocaleString() }} 字节。
+                        </p>
+                    </template>
+                    <p v-else>
                         本轮抽验 ·
                         <b v-if="report.sampledId">{{ report.sampledId }} · </b
                         >{{ samples[report.sample] }}
@@ -250,7 +319,7 @@ defineExpose({ configure });
                         </ul>
                     </template>
                 </template>
-                <p class="hint">
+                <p v-if="!health.budgetMiB" class="hint">
                     每轮轮换抽查一个候选包。超过 1 MiB
                     仅检查响应头。复测优先验证异常链接，异常和恢复会记录在平台事件中。
                 </p>
@@ -283,6 +352,7 @@ defineExpose({ configure });
 .feed-health {
     overflow-wrap: anywhere;
 }
+.mode-fields,
 .fields,
 .details {
     display: grid;
@@ -293,10 +363,13 @@ defineExpose({ configure });
     grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto;
     align-items: end;
 }
+.mode-fields label,
 .fields label {
     display: grid;
     gap: 6px;
 }
+.mode-fields input,
+.mode-fields select,
 .fields input {
     width: 100%;
     min-width: 0;
@@ -326,6 +399,7 @@ dd {
     color: #006750;
 }
 @media (max-width: 660px) {
+    .mode-fields,
     .fields,
     .details {
         grid-template-columns: minmax(0, 1fr);

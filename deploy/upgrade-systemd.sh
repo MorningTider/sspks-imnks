@@ -42,6 +42,9 @@ fi
 if [[ -f "$incoming/build-worker.py" ]] && grep -q '^from sspks_core import' "$incoming/build-worker.py"; then
     worker_files+=(sspks_core.py sspks_package.py sspks_dependencies.py sspks_steps.py sspks_transport.py sspks_sources.py sspks_workspace.py sspks_images.py)
 fi
+if [[ -f "$incoming/sspks_database.py" ]]; then
+    worker_files+=(sspks_database.py)
+fi
 if [[ -f "$incoming/sspks_upgrade.py" ]]; then
     worker_files+=(sspks_upgrade.py)
 fi
@@ -65,6 +68,10 @@ fi
 runtime_files=()
 if [[ "$worker_update" == true ]]; then
     runtime_files+=("${worker_files[@]}")
+fi
+if [[ -f "$incoming/sspks_recovery.py" ]]; then
+    required_files+=(sspks_recovery.py)
+    runtime_files+=(sspks_recovery.py)
 fi
 if [[ -f "$incoming/sspks_backup.py" ]]; then
     required_files+=(sspks_backup.py)
@@ -206,7 +213,7 @@ if [[ ${#runtime_files[@]} -gt 0 ]]; then
         if [[ -f "$file" ]]; then
             cp -p "$file" "$rollback_dir/previous-$file"
         fi
-        if [[ "$file" == *.png || "$file" == sspks_backup.py ]]; then
+        if [[ "$file" == *.png || "$file" == sspks_backup.py || "$file" == sspks_recovery.py ]]; then
             install -m 644 "$incoming/$file" "$rollback_dir/next-$file"
         else
             install -m 755 "$incoming/$file" "$rollback_dir/next-$file"

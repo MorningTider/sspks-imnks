@@ -14,6 +14,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.acceptance.execution.AgentBridge;
 import com.morningtider.spk.device.component.AgentCredential;
 import com.morningtider.spk.device.entity.DeviceAgentDo;
 import com.morningtider.spk.device.entity.DeviceDo;
@@ -35,6 +36,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestExecutionListeners;
 import org.springframework.test.context.support.DependencyInjectionTestExecutionListener;
 import org.springframework.test.context.transaction.TransactionalTestExecutionListener;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.annotation.Transactional;
@@ -93,6 +95,9 @@ class DeviceAgentApiTest {
 
     @Resource
     private DeviceService inventory;
+
+    @Resource
+    private AgentBridge bridge;
 
     private MockHttpSession session;
     private Cookie csrf;
@@ -185,6 +190,51 @@ class DeviceAgentApiTest {
             .put("inventory", SAMPLE);
         report.putArray("capabilities").add("heartbeat").add("inventory-v1");
         return report;
+    }
+
+    @Test
+    void onlyAnExplicitlyEnabledTestAgentCanPollForAcceptance() throws Exception {
+        String url = agent + "/acceptance";
+        ObjectNode poll = json.createObjectNode().put("sequence", 0);
+        response(send(agent + "/pair", issue(), key(TOKEN)));
+        Object previous = ReflectionTestUtils.getField(bridge, "enabled");
+        try {
+            ReflectionTestUtils.setField(bridge, "enabled", id);
+            mvc.perform(send(url, TOKEN, poll)).andExpect(status().isConflict());
+            DeviceDo device = devices.selectById(id);
+            device.setEnvironment("TEST");
+            device.setEnabled(true);
+            devices.updateById(device);
+            ReflectionTestUtils.setField(bridge, "enabled", "");
+            mvc.perform(send(url, TOKEN, poll)).andExpect(status().isConflict());
+            ReflectionTestUtils.setField(bridge, "enabled", id);
+            assertEquals("AGENT",
+                response(auth(get(BASE)))
+                    .at("/0/acceptanceChannel")
+                    .asText());
+            assertEquals(0,
+                mvc
+                    .perform(send(url, TOKEN, poll))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsByteArray()
+                    .length);
+            ObjectNode old = poll
+                .deepCopy()
+                .put("ticket", "stale")
+                .put("sequence", 1)
+                .put("lines", "OK\n");
+            mvc.perform(send(url, TOKEN, old)).andExpect(status().isConflict());
+            response(auth(delete(admin)));
+            mvc.perform(send(url, TOKEN, poll)).andExpect(status().isUnauthorized());
+            assertEquals("UNPAIRED",
+                response(auth(get(BASE)))
+                    .at("/0/acceptanceChannel")
+                    .asText());
+        } finally {
+            ReflectionTestUtils.setField(bridge, "enabled", previous);
+        }
     }
 
     @Test

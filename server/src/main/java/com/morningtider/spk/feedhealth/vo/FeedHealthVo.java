@@ -9,6 +9,7 @@ import com.morningtider.spk.feedhealth.dto.FeedHealthDto.Report;
 public record FeedHealthVo(String revision,
     String model,
     int intervalMinutes,
+    int budgetMiB,
     boolean running,
     Report report) {
     /**
@@ -21,6 +22,7 @@ public record FeedHealthVo(String revision,
         return new FeedHealthVo(dto.revision(),
             dto.model(),
             dto.intervalMinutes(),
+            dto.budgetMiB(),
             dto.running(),
             dto.report());
     }

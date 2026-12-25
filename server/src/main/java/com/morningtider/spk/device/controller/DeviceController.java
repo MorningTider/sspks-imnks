@@ -1,5 +1,6 @@
 package com.morningtider.spk.device.controller;
 
+import com.morningtider.spk.acceptance.execution.AgentBridge;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.device.dto.DeviceAgentPairDto;
@@ -43,6 +44,9 @@ public class DeviceController {
 
     @Resource
     private DeviceAgentService agents;
+
+    @Resource
+    private AgentBridge bridge;
 
     @Resource
     private DeviceSupplyService supply;
@@ -255,6 +259,11 @@ public class DeviceController {
             d.error(),
             d.connectedHost(),
             d.elapsedMs(),
+            "TEST".equals(d.environment()) && bridge.selected(d.id())
+                ? agents.status(d.id()).paired()
+                    ? "AGENT"
+                    : "UNPAIRED"
+                : "SSH",
             snapshot);
     }
 }
