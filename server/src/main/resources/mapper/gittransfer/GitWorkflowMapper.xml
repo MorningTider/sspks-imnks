@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.gittransfer.mapper.GitWorkflowMapper">
+    <select id="matchesDraft" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM spk_portable_drafts WHERE project_id=#{projectId} AND id=#{id} AND digest=#{digest}
+        )
+    </select>
+    <insert id="save">
+        INSERT INTO spk_workflow_git_links
+            (project_id,source_project_id,repository,commit_sha,file_path,digest,target_kind,target_id,actor,linked_at)
+        VALUES (#{projectId},#{sourceProjectId},#{repository},#{commitSha},#{filePath},#{digest},#{targetKind},#{targetId},#{actor},#{linkedAt})
+        ON CONFLICT DO NOTHING
+    </insert>
+    <select id="find" resultType="com.morningtider.spk.gittransfer.entity.GitWorkflowLinkDo">
+        SELECT * FROM spk_workflow_git_links
+        WHERE project_id=#{projectId} AND source_project_id=#{sourceProjectId}
+            AND repository=#{repository} AND commit_sha=#{commitSha} AND file_path=#{filePath}
+            AND digest=#{digest} AND target_kind=#{targetKind} AND target_id=#{targetId}
+    </select>
+    <select id="list" resultType="com.morningtider.spk.gittransfer.entity.GitWorkflowLinkDo">
+        SELECT * FROM spk_workflow_git_links WHERE project_id=#{projectId}
+        ORDER BY linked_at DESC, rowid DESC LIMIT 20
+    </select>
+</mapper>

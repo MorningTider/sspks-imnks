@@ -35,6 +35,8 @@ import org.springframework.stereotype.Service;
 @Service
 public class HttpsGitVersionLookup {
 
+    private static final String GIT = "/usr/bin/git";
+
     static final List<String> CONTAINER_BUILD_FILES = List.of("Dockerfile",
         "Containerfile",
         "docker/Dockerfile",
@@ -172,7 +174,7 @@ public class HttpsGitVersionLookup {
         validate(repository, source, ref);
         String fullRef =
             ("TAG".equals(source) ? "refs/tags/" : "refs/heads/") + ref;
-        ProcessBuilder command = new ProcessBuilder("/usr/bin/git",
+        ProcessBuilder command = new ProcessBuilder(GIT,
             "-c",
             "http.followRedirects=false",
             "ls-remote",
@@ -399,7 +401,7 @@ public class HttpsGitVersionLookup {
     private NestedBuildFiles readNestedBuildFiles(Path directory, String commit)
         throws IOException, InterruptedException
     {
-        ProcessBuilder command = new ProcessBuilder("/usr/bin/git",
+        ProcessBuilder command = new ProcessBuilder(GIT,
             "ls-tree",
             "-r",
             "-z",
@@ -463,6 +465,44 @@ public class HttpsGitVersionLookup {
         String commit,
         String name,
         GitRepositoryAccessDto access) {
+        validateFile(repository, commit, name);
+        if (access == null && httpsProxy.isBlank() && caFile.isBlank()) {
+            Optional<byte[]> bytes = github.trySourceFile(repository,
+                commit,
+                name);
+            if (bytes.isPresent()) {
+                return bytes.get();
+            }
+        }
+        return fetchFile(repository, commit, name, access, 4 * 1024 * 1024);
+    }
+
+    /**
+     * 从项目绑定的 HTTPS Git 仓库读取固定提交内的流水线文件。
+     * 不借用平台 GitHub API 凭证，不检出工作树，不运行仓库脚本。
+     *
+     * @param repository 已保存的仓库地址
+     * @param commit 完整提交标识
+     * @param name 仓库中的文件路径
+     * @param access 项目仓库主机对应的凭证，无凭证时匿名读取
+     * @param maxBytes 文件字节上限
+     * @return 普通文件的原始字节
+     */
+    public byte[] workflowFile(String repository,
+        String commit,
+        String name,
+        GitRepositoryAccessDto access,
+        int maxBytes) {
+        validateFile(repository, commit, name);
+        if (!Files.isExecutable(Path.of(GIT))) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_GIT_MISSING);
+        return fetchFile(repository,
+            commit,
+            name,
+            access,
+            Math.min(maxBytes, 4 * 1024 * 1024));
+    }
+
+    private void validateFile(String repository, String commit, String name) {
         validate(repository, "BRANCH", "source-file");
         if (commit == null ||
             !commit.matches("[a-f0-9]{40}") ||
@@ -472,14 +512,13 @@ public class HttpsGitVersionLookup {
             Arrays.stream(name.split("/")).anyMatch(part -> ".".equals(part) || "..".equals(part))) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SOURCE_FILE);
         }
-        if (access == null && httpsProxy.isBlank() && caFile.isBlank()) {
-            Optional<byte[]> bytes = github.trySourceFile(repository,
-                commit,
-                name);
-            if (bytes.isPresent()) {
-                return bytes.get();
-            }
-        }
+    }
+
+    private byte[] fetchFile(String repository,
+        String commit,
+        String name,
+        GitRepositoryAccessDto access,
+        int maxBytes) {
         try {
             Path directory = Files.createTempDirectory("sspks-git-source-");
             try {
@@ -487,7 +526,8 @@ public class HttpsGitVersionLookup {
                     repository,
                     commit,
                     name,
-                    access);
+                    access,
+                    maxBytes);
             } finally {
                 deleteTemporaryRepository(directory);
             }
@@ -505,9 +545,19 @@ public class HttpsGitVersionLookup {
         String repository,
         String commit,
         String name,
-        GitRepositoryAccessDto access) throws IOException, InterruptedException {
+        GitRepositoryAccessDto access,
+        int maxBytes) throws IOException, InterruptedException {
         fetchFixedCommit(directory, repository, commit, access);
         Path output = directory.resolve("source-file");
+        requireSuccess(runGit(directory,
+                null,
+                output,
+                "rev-parse",
+                "--verify",
+                "FETCH_HEAD^{commit}"));
+        if (!commit.equals(Files.readString(output).strip())) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SOURCE_FILE);
+        }
         requireSuccess(runGit(directory,
                 null,
                 output,
@@ -525,8 +575,7 @@ public class HttpsGitVersionLookup {
         String blob = commit + ":" + name;
         requireSuccess(runGit(directory, access, output, "cat-file", "-s", blob));
         String size = Files.readString(output).strip();
-        if (!size.matches("[0-9]{1,7}") ||
-            Integer.parseInt(size) > 4 * 1024 * 1024) {
+        if (!size.matches("[0-9]{1,7}") || Integer.parseInt(size) > maxBytes) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SOURCE_FILE);
         }
         requireSuccess(runGit(directory, access, output, "cat-file", "blob", blob));
@@ -601,7 +650,7 @@ public class HttpsGitVersionLookup {
         GitRepositoryAccessDto access,
         Path output,
         String... arguments) throws IOException, InterruptedException {
-        ProcessBuilder command = new ProcessBuilder("/usr/bin/git",
+        ProcessBuilder command = new ProcessBuilder(GIT,
             "-c",
             "http.followRedirects=false");
         command.command().addAll(List.of(arguments));

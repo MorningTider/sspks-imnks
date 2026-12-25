@@ -27,7 +27,10 @@ import { requestPage, useAdminPage } from "../utils/adminPage";
 const props = defineProps<{ initialProjectId?: string }>();
 const emit = defineEmits<{
     imported: [];
-    openProjectSection: [section: "schedules" | "workflow", projectId: string];
+    openProjectSection: [
+        section: "schedules" | "workflow" | "workflow-library",
+        projectId: string,
+    ];
 }>();
 
 interface RepositoryAnalysis {
@@ -766,7 +769,7 @@ async function selectProject(selected?: Project) {
     }
 }
 
-async function saveProject() {
+async function saveProject(useTemplate = false) {
     error.value = "";
     busy.value = true;
     try {
@@ -799,6 +802,11 @@ async function saveProject() {
             },
         );
         if (project) {
+            if (useTemplate) {
+                editorOpen.value = false;
+                openProjectSection("workflow-library", project.id);
+                return;
+            }
             await loadProjectPage();
             projectNotice.value = `${project.name} 已保存。`;
             editorOpen.value = false;
@@ -820,7 +828,7 @@ async function loadCredentials() {
 }
 
 function openProjectSection(
-    section: "schedules" | "workflow",
+    section: "schedules" | "workflow" | "workflow-library",
     projectId: string,
 ) {
     emit("openProjectSection", section, projectId);
@@ -1320,9 +1328,20 @@ onMounted(loadCredentials);
                     :disabled="
                         busy || readingIcon || invalidCredential || !name.trim()
                     "
-                    @click="saveProject"
+                    @click="saveProject()"
                 >
                     保存项目
+                </button>
+                <button
+                    v-if="!selectedId"
+                    type="button"
+                    class="secondary"
+                    :disabled="
+                        busy || readingIcon || invalidCredential || !name.trim()
+                    "
+                    @click="saveProject(true)"
+                >
+                    保存并选模板
                 </button>
                 <button
                     v-if="selectedId"

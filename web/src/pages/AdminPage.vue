@@ -42,6 +42,9 @@ const AdminAcceptancePage = defineAsyncComponent(
 const AdminWorkflowPage = defineAsyncComponent(
     () => import("./AdminWorkflowPage.vue"),
 );
+const AdminWorkflowLibraryPage = defineAsyncComponent(
+    () => import("./AdminWorkflowLibraryPage.vue"),
+);
 const BuildTaskPanel = defineAsyncComponent(
     () => import("../components/BuildTaskPanel.vue"),
 );
@@ -91,6 +94,7 @@ const assignedSelection = ref(
         : null,
 );
 const initialEntryId = ref("");
+const initialDraftId = ref("");
 const listTrace = ref(null);
 const loginNotice = ref("");
 const registrationAvailable = ref(false);
@@ -120,6 +124,7 @@ const menuGroups = [
         items: [
             { id: "upstream", label: "上游资源" },
             { id: "workflow", label: "流水线编排" },
+            { id: "workflow-library", label: "模板市场与迁移" },
             { id: "run-monitor", label: "运行监控" },
             { id: "workflow-logs", label: "日志检索" },
             { id: "approval-inbox", label: "待我审批" },
@@ -168,6 +173,7 @@ const activeTitle = computed(
 );
 
 function showSection(id) {
+    initialDraftId.value = "";
     terminalDevice.value = "";
     menuVisible.value = false;
     initialBuildTrace.value = null;
@@ -250,6 +256,13 @@ function openProjectSection(id, projectId) {
 function openScheduleTrigger(projectId, entryId) {
     openProjectSection("workflow", projectId);
     initialEntryId.value = entryId;
+}
+function openLibraryDraft(projectId, draftId) {
+    openProjectSection("workflow", projectId);
+    initialDraftId.value = draftId;
+}
+function openWorkflowLibrary(projectId) {
+    openProjectSection("workflow-library", projectId);
 }
 
 function openMonitoredRun(projectId, runId, nodeId = "", keyword = "") {
@@ -525,6 +538,11 @@ onMounted(() =>
             <McpAccessSettings v-else-if="section === 'mcp-access'" />
             <AiSkillSettings v-else-if="section === 'ai-skills'" />
             <GitCredentialSettings v-else-if="section === 'git-credentials'" />
+            <AdminWorkflowLibraryPage
+                v-else-if="section === 'workflow-library'"
+                :initial-project-id="initialProjectId"
+                @open-draft="openLibraryDraft"
+            />
             <UpstreamResourcesPage
                 v-else-if="section === 'upstream'"
                 :initial-project-id="initialProjectId"
@@ -574,6 +592,8 @@ onMounted(() =>
                         listTrace?.projectId ?? initialProjectId
                     "
                     :initial-entry-id="initialEntryId"
+                    :initial-draft-id="initialDraftId"
+                    @open-library="openWorkflowLibrary"
                     :initial-run-id="listTrace?.runId ?? initialRunId"
                     :initial-node-id="listTrace?.nodeId ?? initialNodeId"
                     :initial-keyword="listTrace?.keyword ?? initialKeyword"

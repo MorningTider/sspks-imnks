@@ -46,6 +46,8 @@ import WorkflowNodeLibrary from "../components/WorkflowNodeLibrary.vue";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import AdminPagination from "../components/AdminPagination.vue";
 import { requestPage, useAdminPage } from "../utils/adminPage";
+import { loadLibraryDraft } from "../api/workflowLibrary";
+import { safeDraft } from "../utils/workflowLibrary";
 import AiDraftDialog from "../components/AiDraftDialog.vue";
 import BuildTaskPanel from "../components/BuildTaskPanel.vue";
 import WorkflowPackageFields from "../components/WorkflowPackageFields.vue";
@@ -124,6 +126,7 @@ import {
 const defaultTarget = useTargetProfile();
 const props = defineProps<{
     initialProjectId?: string;
+    initialDraftId?: string;
     initialEntryId?: string;
     initialRunId?: string;
     returnLabel?: string;
@@ -133,6 +136,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
     openProject: [projectId: string];
+    openLibrary: [projectId: string];
     openArtifact: [artifactId: string];
     openBuild: [task: BuildTask];
     editorState: [active: boolean];
@@ -356,6 +360,7 @@ const projectId = ref("");
 const approvedRevisions = ref<PipelineRevision[]>([]);
 const nodePorts = ref<WorkflowNodePorts[]>([]);
 const configuration = ref<WorkflowConfiguration>();
+const editingDraftId = ref("");
 const aiCanvasOpen = ref(false);
 
 function applyCanvas(configurationDraft: WorkflowConfiguration) {
@@ -2282,6 +2287,7 @@ async function createWorkspace() {
 
 function openProject(id: string) {
     return operation(async () => {
+        editingDraftId.value = "";
         selectLink(null);
         recipeOpen.value = false;
         packageInspector.value = false;
@@ -2375,6 +2381,16 @@ function backToProjects() {
 function saveConfiguration() {
     return operation(async () => {
         if (!configuration.value) return;
+        if (
+            editingDraftId.value &&
+            !(await confirmAdmin({
+                title: "应用导入草稿",
+                message:
+                    "这将以当前画布创建新的项目修订，替换已保存的流水线和触发设置。请确认已核对脚本、来源、审批与调度。",
+                confirmLabel: "保存新修订",
+            }))
+        )
+            return;
         // 停用时不提交已隐藏的时间草稿。服务端收到 null 会保留上次保存的计划。
         const calendar = configuration.value.scheduled
             ? configuration.value.calendar
@@ -2470,6 +2486,7 @@ function saveConfiguration() {
             calendar,
         });
         if (saved) useConfiguration(saved);
+        editingDraftId.value = "";
         notice.value = "流水线已保存。";
     });
 }
@@ -2686,6 +2703,24 @@ function applyPackageProfile(revision: PipelineRevision) {
 function openProjectSettings() {
     emit("openProject", projectId.value);
 }
+function openLibrary() {
+    if (!busy.value && !dirty.value) emit("openLibrary", projectId.value);
+}
+function showLibraryDraft(id: string) {
+    return operation(async () => {
+        const current = configuration.value;
+        if (!current || dirty.value) throw new Error("请先保存画布更改。");
+        const draft = await loadLibraryDraft(id);
+        if (!draft) throw new Error("没有找到导入草稿。");
+        configuration.value = safeDraft(current, draft);
+        editingDraftId.value = id;
+        scheduleEditorKey.value++;
+        selectNode(draft.steps[0]?.id ?? "");
+        triggerSelected.value = !draft.steps.length;
+        notice.value =
+            "正在查看导入草稿。线上修订未变，核对无误后可保存流水线。";
+    });
+}
 
 function openArtifact() {
     const id = selectedNodeRun.value?.artifactId;
@@ -2718,6 +2753,10 @@ onMounted(async () => {
         return;
     }
     await openProject(props.initialProjectId);
+    if (props.initialDraftId && configuration.value && !props.initialRunId) {
+        await showLibraryDraft(props.initialDraftId);
+        return;
+    }
     if (props.initialRunId && configuration.value) {
         await openRelatedRun(props.initialRunId);
         if (
@@ -3088,6 +3127,14 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     >
                         <summary>使用模板</summary>
                         <div class="toolbar-options template-control">
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="busy || dirty"
+                                @click="openLibrary"
+                            >
+                                模板市场与导入导出
+                            </button>
                             <select
                                 v-model="templateKind"
                                 aria-label="选择流水线模板"
@@ -3148,7 +3195,12 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     </button>
                     <button
                         type="button"
-                        :disabled="busy || !configuration.revision || dirty"
+                        :disabled="
+                            busy ||
+                            !configuration.revision ||
+                            dirty ||
+                            !!editingDraftId
+                        "
                         @click="runNow"
                     >
                         运行流水线

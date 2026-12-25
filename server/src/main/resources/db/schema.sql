@@ -2315,3 +2315,77 @@ INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) V
     ('spk_matrix_requirements','targets_json','不可削减的必需架构集合'),
     ('spk_matrix_requirements','approved_run','最近一次整组审批运行'),
     ('spk_matrix_requirements','released_run','首次整组发布运行');
+
+CREATE TABLE IF NOT EXISTS spk_portable_templates (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL COLLATE NOCASE,
+    description TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK(version > 0),
+    source TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    content TEXT NOT NULL,
+    creator TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(name, version)
+);
+CREATE TABLE IF NOT EXISTS spk_portable_drafts (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    template_id TEXT REFERENCES spk_portable_templates(id),
+    revision TEXT,
+    digest TEXT NOT NULL,
+    workflow_json TEXT NOT NULL,
+    context_digest TEXT NOT NULL,
+    creator TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_spk_portable_drafts_project ON spk_portable_drafts(project_id, created_at);
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_portable_templates','','可跨项目复用的不可变流程版本'),
+    ('spk_portable_templates','id','模板版本标识'),
+    ('spk_portable_templates','name','模板名称'),
+    ('spk_portable_templates','description','适用范围说明'),
+    ('spk_portable_templates','version','同名模板的版本序号'),
+    ('spk_portable_templates','source','所需版本来源'),
+    ('spk_portable_templates','digest','规范流程声明的 SHA-256'),
+    ('spk_portable_templates','content','移除部署值的 JSON 声明'),
+    ('spk_portable_templates','creator','发布账号'),
+    ('spk_portable_templates','created_at','发布时间戳'),
+    ('spk_portable_drafts','','待人工应用的独立导入草稿'),
+    ('spk_portable_drafts','id','导入草稿标识'),
+    ('spk_portable_drafts','project_id','目标项目'),
+    ('spk_portable_drafts','template_id','所用模板版本，文件导入为空'),
+    ('spk_portable_drafts','revision','预览时的目标工作流修订'),
+    ('spk_portable_drafts','digest','来源文件规范声明的 SHA-256'),
+    ('spk_portable_drafts','workflow_json','重新绑定后的未调度流程'),
+    ('spk_portable_drafts','context_digest','目标项目配置摘要'),
+    ('spk_portable_drafts','creator','导入账号'),
+    ('spk_portable_drafts','created_at','草稿创建时间戳');
+
+-- 工作流 Git 导入、导出的已核验来源，仅保存仓库和目标的引用。
+CREATE TABLE IF NOT EXISTS spk_workflow_git_links (
+    project_id TEXT NOT NULL REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    source_project_id TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    commit_sha TEXT NOT NULL CHECK(length(commit_sha)=40),
+    file_path TEXT NOT NULL,
+    digest TEXT NOT NULL CHECK(length(digest)=64),
+    target_kind TEXT NOT NULL CHECK(target_kind IN ('DRAFT','REVISION')),
+    target_id TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    linked_at INTEGER NOT NULL,
+    PRIMARY KEY(project_id,source_project_id,repository,commit_sha,file_path,digest,target_kind,target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_git_links_recent ON spk_workflow_git_links(project_id,linked_at DESC);
+INSERT OR REPLACE INTO spk_schema_comments (table_name,column_name,description) VALUES
+    ('spk_workflow_git_links','','工作流导入草稿或已保存修订和指定 Git 提交之间的关联'),
+    ('spk_workflow_git_links','project_id','目标项目标识'),
+    ('spk_workflow_git_links','source_project_id','读取 Git 仓库配置的来源项目标识'),
+    ('spk_workflow_git_links','repository','核实时的 HTTPS 仓库地址，不含凭证或查询参数'),
+    ('spk_workflow_git_links','commit_sha','已核实的完整 Git 提交标识'),
+    ('spk_workflow_git_links','file_path','仓库中的相对文件路径'),
+    ('spk_workflow_git_links','digest','经过规范化的工作流文档摘要'),
+    ('spk_workflow_git_links','target_kind','关联目标为迁移草稿或已保存的工作流修订'),
+    ('spk_workflow_git_links','target_id','具体草稿或修订的标识'),
+    ('spk_workflow_git_links','actor','首次登记来源的管理员'),
+    ('spk_workflow_git_links','linked_at','首次关联时间，毫秒');

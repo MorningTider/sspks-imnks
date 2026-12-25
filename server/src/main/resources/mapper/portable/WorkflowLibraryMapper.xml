@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.portable.mapper.WorkflowLibraryMapper">
+    <insert id="publish">
+        INSERT INTO spk_portable_templates(id, name, description, version, source, digest, content, creator, created_at)
+        SELECT #{item.id}, #{item.name}, #{item.description}, #{item.version}, #{item.source}, #{item.digest}, #{content}, #{item.creator}, #{item.createdAt}
+        WHERE #{item.version} = (SELECT COALESCE(MAX(version), 0) + 1 FROM spk_portable_templates WHERE name = #{item.name})
+    </insert>
+    <select id="templates" resultType="com.morningtider.spk.portable.dto.TransferDto$Template">
+        SELECT id, name, description, version, source, digest, creator, created_at
+        FROM spk_portable_templates
+        WHERE instr(lower(name), lower(#{keyword})) > 0 OR instr(lower(description), lower(#{keyword})) > 0
+        ORDER BY name, version DESC
+    </select>
+    <select id="template" resultType="string">
+        SELECT content FROM spk_portable_templates WHERE id = #{id}
+    </select>
+    <select id="cached" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM spk_build_image_preparations
+                      WHERE (image = #{image} OR actual_image_id = #{image}) AND state = 'SUCCEEDED')
+    </select>
+    <insert id="save">
+        INSERT INTO spk_portable_drafts(id, project_id, template_id, revision, digest, workflow_json, context_digest, creator, created_at)
+        VALUES(#{item.id}, #{item.projectId}, #{item.templateId}, #{item.revision}, #{item.digest}, #{workflow}, #{context}, #{item.creator}, #{item.createdAt})
+    </insert>
+    <sql id="draftFields">
+        SELECT id, project_id, template_id, revision, digest, creator, created_at FROM spk_portable_drafts
+    </sql>
+    <select id="drafts" resultType="com.morningtider.spk.portable.dto.TransferDto$Draft">
+        <include refid="draftFields"/> WHERE project_id = #{project} ORDER BY created_at DESC, id DESC
+    </select>
+    <select id="draft" resultType="com.morningtider.spk.portable.dto.TransferDto$Draft">
+        <include refid="draftFields"/> WHERE id = #{id}
+    </select>
+    <select id="workflow" resultType="string">
+        SELECT workflow_json FROM spk_portable_drafts WHERE id = #{id} AND context_digest = #{context}
+    </select>
+</mapper>
