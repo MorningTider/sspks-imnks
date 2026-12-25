@@ -75,4 +75,4 @@ find . -type f \( -name '*.jar' -o -name '*.pom' -o -name '*.module' -o -name '*
 
 ## 本地复核
 
-在 `worker/` 使用 Python 3.12 运行 `python3 -B -m unittest test_auto_dependencies`。测试使用临时 Git 树和合成仓库数据。存在 npm 时会实际执行离线安装。存在 pip 时用测试生成的自定义后端验证构建隔离与离线产物。设置 `SSPKS_TEST_PNPM` 或 `SSPKS_TEST_GRADLE` 为已安装程序的绝对路径，可以额外验证 pnpm 回环安装和 Gradle 离线依赖解析。两项测试需要本机套接字权限，不访问真实包仓库或 NAS。
+在 `worker/` 使用 Python 3.12 运行 `python3 -B -m unittest test_auto_dependencies`。测试使用临时 Git 树和合成仓库数据。存在 npm 时会实际执行离线安装。存在 pip 时用测试生成的自定义后端验证构建隔离与离线产物。设置 `SSPKS_TEST_PNPM` 或 `SSPKS_TEST_GRADLE` 为已安装程序的绝对路径，可以额外验证 pnpm 回环安装和 Gradle 离线依赖解析。两项测试需要本机套接字权限，不访问真实包仓库或 NAS。pnpm 测试使用独立的临时 HOME，请将变量指向本地可直接运行的 pnpm 程序。需要联网查找发行版的 Corepack 启动器会在离线测试中失败。

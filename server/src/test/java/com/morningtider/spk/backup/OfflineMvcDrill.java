@@ -295,6 +295,7 @@ public final class OfflineMvcDrill {
         "com.morningtider.spk.auth.mapper",
         "com.morningtider.spk.artifact.mapper",
         "com.morningtider.spk.channel.mapper",
+        "com.morningtider.spk.device.mapper",
         "com.morningtider.spk.signing.mapper",
         "com.morningtider.spk.storage.mapper",
         "com.morningtider.spk.repository.mapper",
