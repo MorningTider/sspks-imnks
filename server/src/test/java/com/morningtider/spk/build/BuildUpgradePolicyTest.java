@@ -59,6 +59,39 @@ class BuildUpgradePolicyTest {
     }
 
     @Test
+    void limitsFailureRecoveryToOneExplicitDirectory() {
+        String config = """
+        {"lifecycle":{"verifyStart":true,"allowRestore":true,"restoreOnStartFailure":true}}
+        """;
+        BuildUpgradePolicyDto policy = BuildUpgradePolicyDto.restore("state",
+            null,
+            null,
+            config);
+        assertEquals(policy,
+            BuildUpgradePolicyDto.restore("state",
+                null,
+                null,
+                policy.rulesJson()));
+        for (String paths : List.of("",
+            "state\nconfig",
+            "*.db",
+            "nested/data")) {
+            assertThrows(BuildException.class, () ->
+                BuildUpgradePolicyDto.restore(paths, null, null, config));
+        }
+        for (String rules : List.of(config.replace("true,", "false,"),
+            config.replace("verifyStart", "verifyStop"),
+            config.replace("allowRestore", "verifyStop"),
+            config.replace("{\"lifecycle",
+                "{\"optionalPaths\":[\"log\"],\"lifecycle"),
+            config.replace("{\"lifecycle",
+                "{\"scriptBackup\":{\"archive\":\"a.tar\",\"requiredEntries\":[\"cfg\"]},\"lifecycle"))) {
+            assertThrows(BuildException.class, () ->
+                BuildUpgradePolicyDto.restore("state", null, null, rules));
+        }
+    }
+
+    @Test
     void rejectsUnsafeDirectoriesAndIncompleteLifecycle() {
         for (String lifecycle : List.of("{}",
             "{\"minimumFreeMiB\":0}",

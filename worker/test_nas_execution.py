@@ -146,6 +146,21 @@ class AcceptanceTest(unittest.TestCase):
         self.assertIn("PASS MENU", self.request())
         self.assertEqual(self.actions, ["install", "start"])
 
+    def test_recovery_review_blocks_install_and_subsequent_start(self):
+        marker = self.var / hooks.REVIEW
+        marker.touch()
+        self.assertIn("BLOCKED HOLD", self.request())
+        self.assertEqual(self.actions, [])
+        marker.unlink()
+        self.on_install = marker.touch
+        self.assertIn("BLOCKED SERVICE", self.request())
+        self.assertEqual(self.actions, ["install"])
+        self.assertTrue(self.snapshots())
+        self.active = True
+        self.job.update(review=True, bytes=0)
+        self.assertIn("BLOCKED SERVICE", self.request())
+        self.assertEqual(self.actions, ["install"])
+
     def test_changed_data_retains_snapshot_marker_and_diagnostic(self):
         self.on_install = lambda: (self.var / "sample").write_text("changed")
         self.assertIn("BLOCKED DATA", self.request())

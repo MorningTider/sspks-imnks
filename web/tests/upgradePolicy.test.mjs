@@ -100,3 +100,19 @@ test("生命周期导入拒绝越界路径、未知动作和缺少前置条件�
         );
     }
 });
+
+test("自动恢复只接受单个顶层目录，预览显示切换范围和失败后的复核", () => {
+    const lifecycle = { allowRestore: true, verifyStart: true, restoreOnStartFailure: true };
+    const policy = { paths: ["state"], rules: { lifecycle } };
+    assert.deepEqual(parseUpgradePolicy(JSON.stringify(policy)), policy);
+    const preview = lifecyclePreview(policy, false);
+    assert.match(preview.hooks.find(h => h.name === "start-stop-status").action, /恢复 state.*复核/);
+    assert.match(preview.access.join(" "), /原子交换/);
+    for (const changes of [
+        { paths: [] }, { paths: ["*.db"] }, { paths: ["a/b"] }, { paths: ["a", "b"] },
+        { rules: { lifecycle, optionalPaths: ["log"] } },
+        { rules: { lifecycle, scriptBackup: { archive: "b.tar", requiredEntries: ["conf"] } } },
+        { rules: { lifecycle: { ...lifecycle, verifyStart: false } } },
+        { rules: { lifecycle: { ...lifecycle, allowRestore: false } } },
+    ]) assert.throws(() => parseUpgradePolicy(JSON.stringify({ ...policy, ...changes })));
+});

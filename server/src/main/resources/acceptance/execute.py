@@ -24,6 +24,8 @@ SYNOPKG = "/usr/syno/bin/synopkg"
 PATH = "/usr/syno/bin:/usr/syno/sbin:/usr/bin:/usr/sbin:/bin:/sbin"
 PENDING = ".sspks-upgrade-pending"
 HOLD = ".sspks-acceptance"
+FIRST_START = ".sspks-recovery-ready"
+REVIEW = ".sspks-recovery-review"
 MAX_SAMPLE = 64 * 1024 * 1024
 ID = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
 VERSION = r"[0-9]+(?:[._-][0-9]+)+"
@@ -328,7 +330,13 @@ class Session:
             require(directory.is_dir())
             # A failed directory listing must not be mistaken for an empty directory.
             names = os.listdir(directory)
-            require(HOLD not in names and PENDING not in names)
+            require(not {HOLD, PENDING, FIRST_START, REVIEW}.intersection(names))
+
+    def check_recovery(self, before_start=False):
+        if self.policy["baseline"]:
+            with as_owner(account(self.root)):
+                names = os.listdir(self.root / "var")
+                require(REVIEW not in names and (before_start or FIRST_START not in names))
 
     def receive(self, staged):
         remaining = self.job["bytes"]
@@ -417,11 +425,13 @@ class Session:
         account(self.root)
         self.passed()
         self.item = "SERVICE"
+        self.check_recovery(before_start=True)
         if not self.job["review"] and service(self.root)[0] == "inactive":
             self.change("start")
         # Require the old service to have exited, not just an updated INFO file.
         previous = [(PROC / pid, start) for pid, start in record["processes"]]
         processes = wait(lambda: exited(previous) and running(self.root))
+        self.check_recovery()
         self.passed()
         if self.policy["restart"] and not self.job["review"]:
             self.item = "STOP"
@@ -448,6 +458,7 @@ class Session:
             self.passed()
         self.item = "SERVICE"
         require(running(self.root))
+        self.check_recovery()
         self.version(self.job["version"])
         if record.get("helper") or self.policy["checkBackup"]:
             self.item = "BACKUP"

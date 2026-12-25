@@ -28,6 +28,7 @@ function validateLifecycle(value: unknown, hasSnapshot: boolean) {
         "verifyStart",
         "verifyStop",
         "allowRestore",
+        "restoreOnStartFailure",
     ];
     fields(value, [
         ...flags,
@@ -75,6 +76,18 @@ function validateLifecycle(value: unknown, hasSnapshot: boolean) {
             !flags.some((key) => value[key]))
     )
         invalid();
+}
+
+/** 自动恢复只能整体切换一个顶层数据目录。 */
+export function supportsFailureRecovery(policy: UpgradePolicy): boolean {
+    return (
+        policy.paths.length === 1 &&
+        /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(policy.paths[0]) &&
+        !policy.rules?.optionalPaths?.length &&
+        !policy.rules?.scriptBackup &&
+        !!policy.rules?.lifecycle?.allowRestore &&
+        !!policy.rules?.lifecycle?.verifyStart
+    );
 }
 
 /** 导入只更新当前修订的草稿，路径和权限约束在服务端保存时再次校验。 */
@@ -157,7 +170,13 @@ export function parseUpgradePolicy(source: string): UpgradePolicy {
             if (backup.optionalEntries != null) strings(backup.optionalEntries);
         }
     }
-    return value as unknown as UpgradePolicy;
+    const policy = value as unknown as UpgradePolicy;
+    if (
+        policy.rules?.lifecycle?.restoreOnStartFailure &&
+        !supportsFailureRecovery(policy)
+    )
+        invalid();
+    return policy;
 }
 
 /** 只预览平台添加的脚本动作和资源访问，保留上游脚本原有权限。 */
@@ -230,6 +249,14 @@ export function lifecyclePreview(policy: UpgradePolicy, cleanup: boolean) {
         }
         if (cleanup && (policy.paths.length || rules.scriptBackup))
             service.push("通过后清理匹配的升级副本");
+    }
+    if (config.restoreOnStartFailure) {
+        service.push(
+            "升级后首次启动失败且确认已停止时，恢复 " +
+                policy.paths[0] +
+                "，保留失败现场并阻止再次启动，等待人工复核",
+        );
+        access.push("在同一卷上原子交换数据目录和快照恢复目录");
     }
     if (config.verifyStop) service.push("停止后核对 status 退出码为 3");
     hooks.push({ name: "start-stop-status", action: service.join("，") });

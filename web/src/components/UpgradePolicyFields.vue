@@ -7,7 +7,11 @@ import type {
     UpgradeRules,
 } from "../api/buildTasks";
 
-import { lifecyclePreview, parseUpgradePolicy } from "../utils/upgradePolicy";
+import {
+    lifecyclePreview,
+    parseUpgradePolicy,
+    supportsFailureRecovery,
+} from "../utils/upgradePolicy";
 
 const policy = defineModel<UpgradePolicy | null>();
 const cleanup = defineModel<boolean | null>("cleanup");
@@ -64,6 +68,13 @@ function setLifecycle(changes: Partial<LifecycleRules>) {
     setRules({ lifecycle: nextLifecycle(changes) });
 }
 
+function toggleFailureRecovery(event: Event) {
+    setLifecycle({
+        restoreOnStartFailure:
+            (event.target as HTMLInputElement).checked || undefined,
+    });
+}
+
 function setPersistentPaths(event: Event) {
     const persistentPaths = list(event);
     setLifecycle({
@@ -81,7 +92,10 @@ function setSnapshotPaths(event: Event) {
             paths,
             rules: {
                 ...rules.value,
-                lifecycle: nextLifecycle({ allowRestore: undefined }),
+                lifecycle: nextLifecycle({
+                    allowRestore: undefined,
+                    restoreOnStartFailure: undefined,
+                }),
             },
         });
         return;
@@ -319,6 +333,34 @@ function exportPolicy() {
                 >快照会附带 SHA-256 摘要。手动运行 scripts/sspks-restore
                 可将保留的快照解包到独立目录，不覆盖运行数据。成功清理后无法恢复该快照。</small
             >
+            <label class="switch-line">
+                <input
+                    type="checkbox"
+                    :disabled="
+                        !lifecycle.restoreOnStartFailure &&
+                        !supportsFailureRecovery(policy)
+                    "
+                    :checked="lifecycle.restoreOnStartFailure"
+                    @change="toggleFailureRecovery"
+                />
+                <span>升级后首次启动失败时自动恢复数据目录</span>
+            </label>
+            <small v-if="!supportsFailureRecovery(policy)">
+                需启用隔离恢复和每次启动检查，且只备份一个顶层目录，不含可选路径或原脚本副本。
+            </small>
+            <small
+                v-if="
+                    lifecycle.restoreOnStartFailure &&
+                    !supportsFailureRecovery(policy)
+                "
+                role="alert"
+            >
+                当前策略不满足自动恢复条件，请调整配置或关闭自动恢复后再保存。
+            </small>
+            <small v-else-if="lifecycle.restoreOnStartFailure">
+                仅适用于服务独占的本地数据。确认服务已停止后才切换目录。保留失败数据和快照，复核后才能再次启动。不会降级
+                SPK 或恢复外部数据库。
+            </small>
             <details :open="!!backup">
                 <summary>原升级脚本生成的副本</summary>
                 <label

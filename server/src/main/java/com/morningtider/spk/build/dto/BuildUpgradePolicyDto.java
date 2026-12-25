@@ -49,7 +49,8 @@ public record BuildUpgradePolicyDto(List<String> paths,
         Boolean protectUninstall,
         Boolean verifyStart,
         Boolean verifyStop,
-        Boolean allowRestore) implements ClosedFields {}
+        Boolean allowRestore,
+        Boolean restoreOnStartFailure) implements ClosedFields {}
 
     /** 原升级脚本创建的归档或通过标记文件指向的目录。 */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -199,6 +200,16 @@ public record BuildUpgradePolicyDto(List<String> paths,
     private void validateLifecycle(Lifecycle lifecycle) {
         List<String> directories = checked(lifecycle.persistentPaths(),
             path -> matches(path, PATH) && !path.contains("*"));
+        if (Boolean.TRUE.equals(lifecycle.restoreOnStartFailure()) &&
+            (!Boolean.TRUE.equals(lifecycle.allowRestore()) ||
+                !Boolean.TRUE.equals(lifecycle.verifyStart()) ||
+                paths.size() != 1 ||
+                !matches(paths.getFirst(), NAME) ||
+                (rules.optionalPaths() != null &&
+                    !rules.optionalPaths().isEmpty()) ||
+                rules.scriptBackup() != null)) {
+            throw invalid();
+        }
         if ((lifecycle.minimumFreeMiB() != null &&
                 lifecycle.minimumFreeMiB() < 1) ||
             (lifecycle.minimumVersion() != null &&

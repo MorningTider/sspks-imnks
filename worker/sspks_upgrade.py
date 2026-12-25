@@ -15,7 +15,10 @@ import time
 
 PENDING = ".sspks-upgrade-pending"
 HOLD = ".sspks-acceptance"
+FIRST_START = ".sspks-recovery-ready"
+REVIEW = ".sspks-recovery-review"
 MANAGED = ".sspks-snapshots"
+ORIGINAL_MASK = None
 POLICY = None
 IDENTIFIER = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
 RELATIVE = r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9_][A-Za-z0-9_.-]*|\*\.[A-Za-z0-9_-]+)"
@@ -67,7 +70,7 @@ def status_matches(status, statuses):
 
 
 def validate_lifecycle(config, paths):
-    flags = {"verifyStart", "verifyStop", "protectUninstall", "allowRestore"}
+    flags = {"verifyStart", "verifyStop", "protectUninstall", "allowRestore", "restoreOnStartFailure"}
     if (not isinstance(config, dict) or set(config) - flags - {"persistentPaths", "minimumFreeMiB", "minimumVersion"}
             or any(type(config.get(key, False)) is not bool for key in flags)):
         raise ValueError("Invalid lifecycle rules")
@@ -105,7 +108,11 @@ def validate_policy(policy):
     if rules.get("scriptBackup") is not None:
         validate_script_backup(rules["scriptBackup"])
     if rules.get("lifecycle") is not None:
-        validate_lifecycle(rules["lifecycle"], paths)
+        config = rules["lifecycle"]
+        validate_lifecycle(config, paths)
+        if config.get("restoreOnStartFailure") and (not config.get("allowRestore") or not config.get("verifyStart")
+                or len(paths) != 1 or not valid_name(paths[0]) or optional or rules.get("scriptBackup")):
+            raise ValueError("自动恢复需要隔离恢复、启动检查和单一顶层备份目录。")
     port, path = policy.get("healthPort"), policy.get("healthPath")
     if not paths and not ports and not conflicts and not rules.get("scriptBackup") and not rules.get("lifecycle") and port is None:
         raise ValueError("Empty upgrade policy")
@@ -227,21 +234,31 @@ def managed_snapshot(state, package, policy, version):
     selected.update(snapshot_paths(state, (policy.get("rules") or {}).get("optionalPaths", []), True))
     selected = sorted(path for path in selected if not selected.intersection(path.parents))
     directory = managed_directory(state)
+    auto = ((policy.get("rules") or {}).get("lifecycle") or {}).get("restoreOnStartFailure")
+
+    original_tree = recovery_tree(state, policy["paths"][0]) if auto else None
 
     def safe_member(member):
         if not (member.isfile() or member.isdir() or member.islnk()) or (state / member.name).is_mount():
             raise ValueError("升级备份范围内存在链接、挂载点或特殊文件。")
+        if auto and (member.uid != os.geteuid() or member.gid != os.getegid() or member.mode & 0o7000
+                     or member.islnk() or (member.isfile() and (state / member.name).stat().st_nlink != 1)):
+            raise ValueError("自动恢复仅支持套件账号独占且无硬链接的普通目录和文件。")
         return member
 
     with tempfile.NamedTemporaryFile(dir=directory) as output:
         with tarfile.open(fileobj=output, mode="w") as archive:
             for path in selected:
                 archive.add(str(path), arcname=str(path.relative_to(state)), filter=safe_member)
+        if auto and original_tree != recovery_tree(state, policy["paths"][0]):
+            raise ValueError("升级快照生成时数据仍在变化，已停止升级。")
         output.flush()
         os.fsync(output.fileno())
         item = directory / (package + "-" + os.urandom(12).hex() + ".tar")
         os.link(output.name, item)
     record = {"package": package, "version": version, "file": item.name, "identity": identity(item)}
+    if auto:
+        record["root"] = policy["paths"][0]
     if ((policy.get("rules") or {}).get("lifecycle") or {}).get("allowRestore"):
         with item.open("rb") as source:
             record["sha256"] = snapshot_digest(source)
@@ -287,16 +304,23 @@ def retire_snapshot(state, package, version):
     receipt.unlink()
 
 
-def unpack_snapshot(source, target):
+def unpack_snapshot(source, target, recovery_root=None):
     # DSM Python versions differ in their tar extraction filters. Only materialize
     # regular files and directories inside an empty private staging directory.
     with tarfile.open(fileobj=source, mode="r:") as archive:
         files = {}
+        permissions = {}
         for member in archive:
             path = Path(member.name)
             if not path.parts or path.is_absolute() or ".." in path.parts:
                 raise ValueError("快照含越界路径。")
             destination = target / path
+            if recovery_root:
+                if (path.parts[0] != recovery_root or destination in permissions or member.islnk()
+                        or member.uid != os.geteuid() or member.gid != os.getegid() or member.mode & 0o7000
+                        or (destination.parent != target and destination.parent not in permissions)):
+                    raise ValueError("快照不符合独占目录恢复约束。")
+                permissions[destination] = member.mode & 0o777
             destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             if member.isdir():
                 destination.mkdir(mode=0o700, exist_ok=True)
@@ -308,9 +332,11 @@ def unpack_snapshot(source, target):
                 os.link(files[member.linkname], destination)
             else:
                 raise ValueError("快照含不安全的链接或特殊文件。")
+        for destination, mode in reversed(permissions.items()):
+            destination.chmod(mode)
 
 
-def restore_snapshot(state, package, filename):
+def restore_snapshot(state, package, filename, recovery_root=None):
     directory = managed_directory(state)
     if not filename or Path(filename).name != filename:
         raise ValueError("请指定本套件的受管快照文件名。")
@@ -324,13 +350,226 @@ def restore_snapshot(state, package, filename):
         source.seek(0)
         target = Path(tempfile.mkdtemp(prefix="restore-", dir=directory))
         try:
-            unpack_snapshot(source, target)
+            unpack_snapshot(source, target, recovery_root)
             if identity(item) != record["identity"]:
                 raise ValueError("恢复过程中快照发生变更。")
         except (OSError, ValueError, tarfile.TarError):
             shutil.rmtree(target)
             raise
     return target
+
+
+def exchange_directories(first, second):
+    """One filesystem operation or no change. Never use a pair of ordinary renames."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        # AT_FDCWD, RENAME_EXCHANGE
+        result = libc.renameat2(-100, os.fsencode(first), -100, os.fsencode(second), 2)
+    elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        # RENAME_SWAP for local macOS drills.
+        result = libc.renamex_np(os.fsencode(first), os.fsencode(second), 2)
+    else:
+        raise ValueError("系统不支持原子交换目录，无法启用自动恢复。")
+    if result != 0:
+        raise ValueError("文件系统拒绝交换目录，保留两个目录。")
+
+
+def recovery_directory(state, name):
+    directory = state / name
+    if (not valid_name(name) or not identity(directory) or not directory.is_dir()
+            or directory.stat().st_uid != os.geteuid() or directory.stat().st_dev != state.stat().st_dev):
+        raise ValueError("自动恢复仅支持当前套件账号独占的顶层数据目录。")
+    return directory
+
+
+def recovery_tree(state, name):
+    """Fingerprint the entire private tree, including nested writes that leave the parent mtime intact."""
+    directory = recovery_directory(state, name)
+    if sys.platform.startswith("linux"):
+        # Path.is_mount() alone cannot identify a bind mount on the same filesystem.
+        root = directory.resolve()
+        for line in Path("/proc/self/mountinfo").read_bytes().splitlines():
+            mount = Path(os.fsdecode(re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), line.split()[4])))
+            if mount == root or root in mount.parents:
+                raise ValueError("自动恢复目录内不能存在挂载点。")
+    check_owned(directory)
+    return [identity(directory), directory_signature(directory, private=True)]
+
+
+def check_owned(path):
+    entry = path.stat()
+    if (entry.st_uid != os.geteuid() or entry.st_gid != os.getegid() or entry.st_mode & 0o7000
+            or (path.is_file() and entry.st_nlink != 1)
+            or (sys.platform.startswith("linux") and os.listxattr(path, follow_symlinks=False))):
+        raise ValueError("自动恢复需要同一套件账号的普通文件和目录，不能包含硬链接或扩展属性。")
+
+
+def sync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def check_recovery_account(state):
+    if os.geteuid() == 0 or state.stat().st_uid != os.geteuid():
+        raise ValueError("自动恢复只能由拥有数据目录的非 root 套件账号执行。")
+
+
+def check_recovery_target(state, name):
+    check_recovery_account(state)
+    directory = recovery_directory(state, name)
+    if service_status() != 3:
+        raise ValueError("自动恢复要求非 root 套件账号，且升级前服务已停止。")
+    managed = managed_directory(state)
+    if not os.access(state, os.W_OK | os.X_OK) or directory.stat().st_dev != managed.stat().st_dev:
+        raise ValueError("自动恢复需要同卷且可写的数据目录。")
+    with tempfile.TemporaryDirectory(dir=managed) as first, tempfile.TemporaryDirectory(dir=managed) as second:
+        exchange_directories(first, second)
+
+
+def save_first_start(state, package, version):
+    item, _ = current_snapshot(state, package, version)
+    record = snapshot_record(item, package)
+    if not record or record.get("root") != POLICY["paths"][0] or not record.get("sha256"):
+        raise ValueError("没有匹配的自动恢复快照。")
+    attempt = dict(record, baseline=recovery_tree(state, record["root"]))
+    with tempfile.NamedTemporaryFile(mode="w", dir=managed_directory(state)) as marker:
+        json.dump(attempt, marker)
+        marker.flush()
+        os.fsync(marker.fileno())
+        os.link(marker.name, state / FIRST_START)
+    sync_directory(state)
+
+
+def read_recovery_marker(marker, package, version):
+    if not identity(marker) or not marker.is_file() or marker.stat().st_size > 4096:
+        raise ValueError("自动恢复标记不可用。")
+    record = json.loads(marker.read_text())
+    if (not isinstance(record, dict) or record.get("package") != package or record.get("version") != version
+            or record.get("root") != POLICY["paths"][0] or not record.get("sha256")
+            or not re.fullmatch(re.escape(package) + r"-[a-f0-9]{24}\.tar", str(record.get("file")))):
+        raise ValueError("自动恢复标记与当前修订不匹配。")
+    return record
+
+
+def switch_after_failure(state, package, version, attempt):
+    record = {key: value for key, value in attempt.items() if key != "baseline"}
+    if service_status() != 3:
+        raise ValueError("服务仍在运行或状态不明，未切换数据。请先复核启动失败现场。")
+    item, _ = current_snapshot(state, package, version)
+    if snapshot_record(item, package) != record:
+        raise ValueError("启动时快照凭据发生变化，保留现场。")
+    name = record["root"]
+    current = recovery_directory(state, name)
+    before = recovery_tree(state, name)
+    staged = restore_snapshot(state, package, item.name, recovery_root=name)
+    replacement = recovery_directory(staged, name)
+    restored = recovery_tree(staged, name)
+    # Write the review record before the exchange. Both trees remain if power is lost.
+    review = state / REVIEW
+    evidence = dict(attempt, staging=staged.name, previousDirectory=before[0][:2])
+    with tempfile.NamedTemporaryFile(mode="w", dir=staged) as marker:
+        json.dump(evidence, marker)
+        marker.flush()
+        os.fsync(marker.fileno())
+        if read_recovery_marker(review, package, version) != attempt:
+            raise ValueError("恢复任务已改变，请检查现场。")
+        os.link(marker.name, staged / REVIEW)
+        os.replace(staged / REVIEW, review)
+    sync_directory(state)
+    if (recovery_tree(staged, name) != restored or recovery_tree(state, name) != before
+            or snapshot_record(item, package) != record or read_recovery_marker(review, package, version) != evidence
+            or service_status() != 3 or identity(current) != before[0] or identity(replacement) != restored[0]):
+        raise ValueError("服务、数据目录或快照已变化，取消切换并保留现场。")
+    exchange_directories(current, replacement)
+    sync_directory(staged)
+    sync_directory(state)
+    print(f"已恢复升级前数据，失败时的数据在 {replacement}。请核对版本与数据，复核后才能再次启动。", file=sys.stderr)
+
+
+def acknowledge_recovery(state, package, version, filename):
+    marker = state / REVIEW
+    record = read_recovery_marker(marker, package, version)
+    if not filename or record.get("file") != filename or service_status() != 3 or os.path.lexists(state / FIRST_START):
+        raise ValueError("请确认服务已停止并核对待复核的快照文件名。")
+    # Acknowledgement never makes a failed acceptance eligible for cleanup.
+    pending = state / PENDING
+    if os.path.lexists(pending):
+        if not identity(pending) or not pending.is_file() or pending.read_text() != package + "/" + version:
+            raise ValueError("待清理标记已变化，请检查现场。")
+        pending.unlink()
+    destination = managed_directory(state) / (filename + ".reviewed")
+    if os.path.lexists(destination):
+        if destination.is_symlink() or not destination.samefile(marker):
+            raise ValueError("已存在其他复核记录。")
+    else:
+        os.link(marker, destination, follow_symlinks=False)
+    sync_directory(destination.parent)
+    marker.unlink()
+    sync_directory(state)
+
+
+def guarded_start(state, package, version, cleanup, arguments):
+    """Reserve the first attempt before starting. An interrupted attempt requires review."""
+    if not arguments or arguments[0] != "start":
+        raise ValueError("启动参数不正确。")
+    marker = state / FIRST_START
+    review = state / REVIEW
+    if os.path.lexists(review):
+        raise ValueError("上次升级启动失败或中断，请复核后执行 sspks-restore --acknowledge。")
+    record = None
+    if os.path.lexists(marker):
+        record = read_recovery_marker(marker, package, version)
+        item, _ = current_snapshot(state, package, version)
+        snapshot = snapshot_record(item, package)
+        if not snapshot or record != dict(snapshot, baseline=record.get("baseline")) or service_status() != 3:
+            raise ValueError("快照凭据变化或服务未停止，取消升级后首次启动。")
+        marker.rename(review)
+        sync_directory(state)
+        if recovery_tree(state, record["root"]) != record.get("baseline"):
+            raise ValueError("升级后首次启动前数据已经改变，保留现场等待复核。")
+    service = Path(__file__).parent / "sspks-original-start-stop-status"
+    mask = os.umask(ORIGINAL_MASK if ORIGINAL_MASK is not None else 0o077)
+    try:
+        code = subprocess.call([str(service), *arguments])
+    finally:
+        os.umask(mask)
+    try:
+        if code != 0:
+            raise ValueError("套件启动脚本失败。")
+        wait_for_service(version)
+    except ValueError:
+        if record:
+            switch_after_failure(state, package, version, record)
+        if code > 0:
+            sys.exit(code)
+        raise
+    if record:
+        if read_recovery_marker(review, package, version) != record:
+            raise ValueError("启动期间复核标记已变化，保留副本。")
+        review.unlink()
+        sync_directory(state)
+    lifecycle(state, package, version, cleanup, "check", checked=True)
+
+
+def recovery_action(state, package, version, cleanup, action, args):
+    import fcntl
+
+    check_recovery_account(state)
+    # Refuse a simultaneous review or launch until the first script finishes.
+    fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if action == "guarded-start":
+            guarded_start(state, package, version, cleanup, args)
+        else:
+            acknowledge_recovery(state, package, version, args[1])
+    finally:
+        os.close(fd)
 
 
 def install_hooks(metadata, cleanup, policy=None):
@@ -395,12 +634,14 @@ def install_hooks(metadata, cleanup, policy=None):
         elif hook in ("postinst", "postupgrade"):
             body += call + command + hook + "\n"
         else:
+            if config.get("restoreOnStartFailure"):
+                body += 'if [ "$1" = start ]; then\n    exec ' + command + 'guarded-start "$@"\nfi\n'
             body += call
             if config.get("verifyStop"):
                 body += 'if [ "$1" = stop ]; then\n    ' + command + 'stopped\nfi\n'
-            if config.get("verifyStart"):
+            if config.get("verifyStart") and not config.get("restoreOnStartFailure"):
                 body += 'if [ "$1" = start ]; then\n    ' + command + 'check\nfi\n'
-            elif cleanup is not False:
+            elif not config.get("verifyStart") and cleanup is not False:
                 body += 'if [ "$1" = start ] && [ -f "$' + '{SYNOPKG_PKGVAR:?}/' + PENDING + '" ]; then\n'
                 body += "    " + command + 'check || echo "SSPKS 升级检查未完成，保留备份。" >&2\nfi\n'
         current.write_text(body)
@@ -467,7 +708,7 @@ def script_candidate(state, spec):
     return item
 
 
-def directory_signature(folder):
+def directory_signature(folder, private=False):
     """Do not remove a script snapshot if it changed while the new service was starting."""
     digest = hashlib.sha256()
 
@@ -481,6 +722,8 @@ def directory_signature(folder):
             info = identity(entry)
             if info is None or not (entry.is_dir() or entry.is_file()):
                 raise ValueError("目录副本含有链接、挂载点或特殊文件，保留副本。")
+            if private:
+                check_owned(entry)
             digest.update(json.dumps([str(entry.relative_to(folder)), info]).encode())
     return digest.hexdigest()
 
@@ -605,11 +848,14 @@ def acceptance_owner(state, package, version):
     return value[len(prefix):]
 
 
-def lifecycle(state, package, version, cleanup, action, approval=None):
+def lifecycle(state, package, version, cleanup, action, approval=None, *, checked=False):
     rules = POLICY.get("rules") or {}
     config = rules.get("lifecycle") or {}
     spec = rules.get("scriptBackup")
     pending = state / PENDING
+    auto = config.get("restoreOnStartFailure")
+    if action in ("preupgrade", "check") and (os.path.lexists(state / REVIEW) or os.path.lexists(state / FIRST_START)):
+        raise ValueError("已有未完成的首次启动或恢复复核，保留副本。")
     if action in ("preinst", "postinst", "preuninst") and os.environ.get("SYNOPKG_PKG_STATUS") == "UPGRADE":
         return
     if action in ("preinst", "preupgrade"):
@@ -617,11 +863,13 @@ def lifecycle(state, package, version, cleanup, action, approval=None):
     if action == "preupgrade":
         if acceptance_owner(state, package, version) and (pending.exists() or pending.is_symlink()):
             raise ValueError("已有待验收的升级副本。")
+        if auto:
+            check_recovery_target(state, POLICY["paths"][0])
         if pending.is_file() or pending.is_symlink():
             pending.unlink()
         if POLICY["paths"]:
             filename = managed_snapshot(state, package, POLICY, version)
-            if cleanup:
+            if cleanup or auto:
                 receipt = managed_directory(state) / "current"
                 if receipt.is_file() or receipt.is_symlink():
                     receipt.unlink()
@@ -635,6 +883,8 @@ def lifecycle(state, package, version, cleanup, action, approval=None):
         track_script(state, version, spec, False)
     elif action == "postupgrade":
         persistent_directories(state, config, action)
+        if auto:
+            save_first_start(state, package, version)
         if cleanup:
             with pending.open("x") as marker:
                 marker.write(package + "/" + version)
@@ -646,7 +896,7 @@ def lifecycle(state, package, version, cleanup, action, approval=None):
         owner = acceptance_owner(state, package, version) if can_retire or approval else None
         if approval is not None and (not can_retire or not owner or owner != approval):
             raise ValueError("测试机验收任务不匹配，保留副本。")
-        if can_retire or config.get("verifyStart"):
+        if not checked and (can_retire or config.get("verifyStart")):
             wait_for_service(version)
         if not can_retire or (owner is not None and approval is None):
             return
@@ -668,12 +918,15 @@ def lifecycle(state, package, version, cleanup, action, approval=None):
 
 
 if __name__ == "__main__":
-    os.umask(0o077)
+    ORIGINAL_MASK = os.umask(0o077)
     try:
         name, revision, enabled, phase, *args = sys.argv[1:]
         root = os.environ.get("SYNOPKG_PKGVAR") or ("/var/packages/" + name + "/var")
-        if phase == "restore":
-            config = (POLICY.get("rules") or {}).get("lifecycle") or {}
+        config = (POLICY.get("rules") or {}).get("lifecycle") or {}
+        if config.get("restoreOnStartFailure") and (phase == "guarded-start" or
+                (phase == "restore" and len(args) == 2 and args[0] == "--acknowledge")):
+            recovery_action(Path(root), name, revision, enabled == "1", phase, args)
+        elif phase == "restore":
             if not config.get("allowRestore") or len(args) != 1:
                 raise ValueError("请启用隔离恢复并指定单个快照文件名。")
             print(restore_snapshot(Path(root), name, args[0]))

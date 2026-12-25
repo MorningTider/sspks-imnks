@@ -178,6 +178,7 @@ export interface LifecycleRules {
     verifyStart?: boolean;
     verifyStop?: boolean;
     allowRestore?: boolean;
+    restoreOnStartFailure?: boolean;
 }
 
 export interface UpgradeRules {
