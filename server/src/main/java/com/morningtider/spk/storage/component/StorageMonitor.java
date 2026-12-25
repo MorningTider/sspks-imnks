@@ -1,8 +1,11 @@
 package com.morningtider.spk.storage.component;
 
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
+import com.morningtider.spk.build.component.BuildEnvironmentMonitor.DockerObservation;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerUsage;
 import com.morningtider.spk.platform.dto.OperationalWarning;
+import com.morningtider.spk.storage.dto.StorageReportDto.Docker;
 import com.morningtider.spk.storage.dto.StorageReportDto.Node;
 import com.morningtider.spk.storage.dto.StorageReportDto.Thresholds;
 import com.morningtider.spk.storage.entity.StorageRows.Limits;
@@ -14,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,6 +26,8 @@ import org.springframework.stereotype.Component;
 /** 每轮告警仅查询文件系统可用空间和既有 Worker 上报，目录盘点只在管理员打开页面时运行。 */
 @Component
 public class StorageMonitor {
+
+    private static final long DOCKER_FRESHNESS = Duration.ofMinutes(10).toMillis();
 
     @Resource
     private StorageMapper mapper;
@@ -184,9 +190,24 @@ public class StorageMonitor {
                     check == null ? null : check.availableMemoryBytes(),
                     check == null ? null : check.minimumFreeBytes(),
                     stale,
-                    !stale && free != null && below(free, limits.workerGib()));
+                    !stale && free != null && below(free, limits.workerGib()),
+                    docker(worker.name(), now));
             })
             .toList();
+    }
+
+    private Docker docker(String name, long now) {
+        DockerObservation sample = workers.docker(name);
+        if (sample == null) return null;
+        DockerUsage usage = sample.usage();
+        return new Docker(usage.status(),
+            usage.engine(),
+            usage.imageBytes(),
+            usage.cacheBytes(),
+            usage.reclaimableBytes(),
+            sample.checkedAt(),
+            sample.checkedAt() != null &&
+                now - sample.checkedAt() > DOCKER_FRESHNESS);
     }
 
     private boolean below(long bytes, int minimum) {

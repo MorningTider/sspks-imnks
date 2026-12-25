@@ -1,5 +1,6 @@
 package com.morningtider.spk.storage.dto;
 
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerStatus;
 import java.util.List;
 
 /** 同一轮容量盘点。每个数字都是文件逻辑长度或 SQLite 字段长度，不推算底层分配块。 */
@@ -42,7 +43,17 @@ public record StorageReportDto(long sampledAt,
         Long availableMemoryBytes,
         Long minimumFreeBytes,
         boolean stale,
-        boolean low) {}
+        boolean low,
+        Docker docker) {}
+
+    /** Docker 引擎级独立观测。容器镜像和构建缓存可能共享层，均不并入平台卷。 */
+    public record Docker(DockerStatus status,
+        String engine,
+        Long imageBytes,
+        Long cacheBytes,
+        Long reclaimableBytes,
+        Long checkedAt,
+        boolean stale) {}
 
     /** 已有保留策略及上次清理实际成功的制品逻辑长度。 */
     public record Policy(String packageId,

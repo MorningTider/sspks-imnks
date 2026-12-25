@@ -338,7 +338,10 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
 
 
 def report_http_preflight(password, check):
-    fields = [f"{key}={value}" for key, value in check.items() if value is not None]
+    fields = [f"{key}={value}" for key, value in check.items() if key != "docker" and value is not None]
+    for key, value in check.get("docker", {}).items():
+        if value is not None:
+            fields.append(f"docker{key[0].upper() + key[1:]}={value}")
     try:
         request(password, "/preflight", fields, timeout=3)
     except WorkerApiError as error:

@@ -36,6 +36,15 @@ export interface Policy {
     lastFailed: number;
     deletedBytes: number | null;
 }
+export interface DockerUsage {
+    status: "READY" | "TIMEOUT" | "UNAVAILABLE" | "UNSUPPORTED" | "DEFERRED";
+    engine: string | null;
+    imageBytes: number | null;
+    cacheBytes: number | null;
+    reclaimableBytes: number | null;
+    checkedAt: number | null;
+    stale: boolean;
+}
 export interface Report {
     sampledAt: number;
     thresholds: Thresholds;
@@ -50,6 +59,7 @@ export interface Report {
         minimumFreeBytes: number | null;
         stale: boolean;
         low: boolean;
+        docker?: DockerUsage | null;
     }[];
     logDays: number;
     expiredLogs: number;

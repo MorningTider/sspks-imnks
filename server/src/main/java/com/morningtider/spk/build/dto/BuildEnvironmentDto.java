@@ -1,5 +1,7 @@
 package com.morningtider.spk.build.dto;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
+
 /**
  * 当前构建执行方式最近一次环境预检的状态。
  */
@@ -14,7 +16,25 @@ public record BuildEnvironmentDto(String executor,
         Long freeBytes,
         Long minimumFreeBytes,
         Long availableMemoryBytes,
-        Long minimumAvailableMemoryBytes) {
+        Long minimumAvailableMemoryBytes,
+        @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+        DockerUsage docker) {
+        /**
+         * 兼容没有 Docker 统计的本机执行器和历史预检。
+         */
+        public Check(State state,
+            Long freeBytes,
+            Long minimumFreeBytes,
+            Long availableMemoryBytes,
+            Long minimumAvailableMemoryBytes) {
+            this(state,
+                freeBytes,
+                minimumFreeBytes,
+                availableMemoryBytes,
+                minimumAvailableMemoryBytes,
+                null);
+        }
+
         /**
          * 验证资源数值和报告结果是否一致。
          *
@@ -22,6 +42,7 @@ public record BuildEnvironmentDto(String executor,
          */
         public boolean valid() {
             if (state == null ||
+                (docker != null && !docker.valid()) ||
                 !validMeasurement(freeBytes, minimumFreeBytes) ||
                 !validMeasurement(availableMemoryBytes,
                     minimumAvailableMemoryBytes)) {
@@ -45,6 +66,45 @@ public record BuildEnvironmentDto(String executor,
                     minimum != null &&
                     available >= 0 &&
                     minimum > 0));
+        }
+    }
+
+    /** 预检与 Docker 统计相互独立。DEFERRED 表示本轮未达到采集间隔。 */
+    public enum DockerStatus {
+        READY,
+        DEFERRED,
+        UNAVAILABLE,
+        TIMEOUT,
+        UNSUPPORTED,
+    }
+
+    /**
+     * 引擎 ID 只接收摘要。已过期样本的时间不得由节点刷新。
+     */
+    public record DockerUsage(DockerStatus status,
+        String engine,
+        Long imageBytes,
+        Long cacheBytes,
+        Long reclaimableBytes) {
+        private boolean valid() {
+            if (status != DockerStatus.READY) {
+                return (status != null &&
+                    engine == null &&
+                    imageBytes == null &&
+                    cacheBytes == null &&
+                    reclaimableBytes == null);
+            }
+            return (engine != null &&
+                engine.matches("[a-f0-9]{64}") &&
+                measured(imageBytes) &&
+                measured(cacheBytes) &&
+                (reclaimableBytes == null ||
+                    (measured(reclaimableBytes) &&
+                        reclaimableBytes <= cacheBytes)));
+        }
+
+        private static boolean measured(Long bytes) {
+            return (bytes != null && bytes >= 0 && bytes <= 9_007_199_254_740_991L);
         }
     }
 

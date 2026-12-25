@@ -3,6 +3,8 @@ package com.morningtider.spk.build.component;
 import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerStatus;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerUsage;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import java.time.Duration;
@@ -112,9 +114,21 @@ public class BuildEnvironmentMonitor {
         if (check == null || !check.valid()) {
             throw new BuildException(BuildErrorCode.BUILD_ENVIRONMENT_REPORT_INVALID);
         }
-        Observation value = new Observation(check, Instant.now());
+        Observation value = checks.compute(name, (key, previous) -> {
+            Instant now = Instant.now();
+            DockerUsage usage = check.docker();
+            DockerObservation docker = null;
+            if (usage != null && usage.status() == DockerStatus.DEFERRED) {
+                docker =
+                    previous != null && previous.docker() != null
+                        ? previous.docker()
+                        : new DockerObservation(usage, null);
+            } else if (usage != null) {
+                docker = new DockerObservation(usage, now.toEpochMilli());
+            }
+            return new Observation(check, now, docker);
+        });
         last.set(value);
-        checks.put(name, value);
         Worker previous = workers.get(name);
         if (previous == null || check.state() != BuildEnvironmentDto.State.READY) {
             observe(name,
@@ -153,5 +167,21 @@ public class BuildEnvironmentMonitor {
             observation.checkedAt().plus(FRESHNESS).isBefore(Instant.now()));
     }
 
-    private record Observation(Check check, Instant checkedAt) {}
+    /**
+     * 查询最近一次真正的 Docker 采集，跳过的轮次不更新观测时间。
+     *
+     * @param name 已认证的构建节点账号
+     * @return 采集结果，关闭或旧版节点为 null，等待下次采集时无时间戳
+     */
+    public DockerObservation docker(String name) {
+        Observation observation = checks.get(name);
+        return observation == null ? null : observation.docker();
+    }
+
+    /** 最近一次 Docker 采集及平台收到时的时间戳。 */
+    public record DockerObservation(DockerUsage usage, Long checkedAt) {}
+
+    private record Observation(Check check,
+        Instant checkedAt,
+        DockerObservation docker) {}
 }

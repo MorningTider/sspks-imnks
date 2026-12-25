@@ -11,6 +11,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from decimal import Decimal
 from pathlib import Path
 
 from sspks_core import (
@@ -141,6 +142,66 @@ def check_memory_capacity():
     return measurements
 
 
+def _docker_bytes(value):
+    # Docker's summary uses rounded SI units, sometimes with a percentage suffix.
+    match = re.fullmatch(r"([0-9]{1,16}(?:\.[0-9]{1,12})?)\s*([kKMGTPE]?)B(?: \([0-9]{1,3}%\))?", value)
+    if not match:
+        raise ValueError("Unrecognized Docker size")
+    exponent = ("", "K", "M", "G", "T", "P", "E").index(match[2].upper())
+    size = Decimal(match[1]) * (1000 ** exponent)
+    if size > 2**53 - 1 or size != int(size):
+        raise ValueError("Docker size outside report range")
+    return int(size)
+
+
+def _docker_summary(output):
+    summary = {}
+    for line in output.splitlines():
+        kind, total, reclaimable = line.split("\t")
+        if kind not in ("Images", "Build Cache"):
+            continue
+        if kind in summary:
+            raise ValueError("Duplicate Docker category")
+        summary[kind] = (_docker_bytes(total), reclaimable)
+    if len(summary) != 2:
+        raise ValueError("Incomplete Docker summary")
+    cache, reclaimable = summary["Build Cache"]
+    estimate = _docker_bytes(reclaimable)
+    return {"imageBytes": summary["Images"][0], "cacheBytes": cache,
+            "reclaimableBytes": estimate if estimate <= cache else None}
+
+
+def docker_storage(state):
+    """Report only aggregates. This opt-in probe must never change eligibility for a build."""
+    if os.environ.get("SPK_WORKER_DOCKER_USAGE") != "1":
+        return {}
+    try:
+        # A fresh process runs on every poll. Keep only the rate limit marker under the worker lock.
+        marker = state / ".docker-usage"
+        if not marker.is_symlink() and marker.is_file() and 0 <= time.time() - marker.stat().st_mtime < 300:
+            return {"docker": {"status": "DEFERRED"}}
+        marker.unlink(missing_ok=True)
+        marker.touch(mode=0o600, exist_ok=False)
+        engine = subprocess.run(
+            ["docker", "info", "--format", "{{.ID}}"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=2,
+        ).stdout.decode("ascii").strip()
+        if not re.fullmatch(r"[A-Za-z0-9:-]{16,128}", engine):
+            raise ValueError("Unexpected Docker engine ID")
+        summary = subprocess.run(
+            ["docker", "system", "df", "--format", "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=4,
+        ).stdout.decode("ascii")
+        return {"docker": {"status": "READY", "engine": hashlib.sha256(engine.encode()).hexdigest(),
+                           **_docker_summary(summary)}}
+    except subprocess.TimeoutExpired:
+        return {"docker": {"status": "TIMEOUT"}}
+    except (OSError, subprocess.SubprocessError):
+        return {"docker": {"status": "UNAVAILABLE"}}
+    except ValueError:
+        return {"docker": {"status": "UNSUPPORTED"}}
+
+
 def in_worker_workspace(run, report):
     """Prepare and lock a private workspace before accepting a build."""
     try:
@@ -169,6 +230,10 @@ def in_worker_workspace(run, report):
             memory = check_memory_capacity()
             workspace = tempfile.TemporaryDirectory(prefix="attempt-", dir=state)
         except PreflightFailure as error:
+            if error.check["state"] in ("DISK_LOW", "MEMORY_LOW", "MEMORY_UNAVAILABLE"):
+                error.check.update(docker_storage(state))
+            elif error.check["state"] == "DOCKER_UNAVAILABLE" and os.environ.get("SPK_WORKER_DOCKER_USAGE") == "1":
+                error.check["docker"] = {"status": "UNAVAILABLE"}
             report(error.check)
             raise
         except (OSError, subprocess.SubprocessError) as error:
@@ -176,5 +241,5 @@ def in_worker_workspace(run, report):
             report(failure.check)
             raise failure from error
         with workspace as directory:
-            report({"state": "READY", "freeBytes": free, "minimumFreeBytes": minimum, **memory})
+            report({"state": "READY", "freeBytes": free, "minimumFreeBytes": minimum, **memory, **docker_storage(state)})
             run(Path(directory), handle.fileno())

@@ -4,14 +4,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerStatus;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerUsage;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.storage.component.StorageMonitor;
@@ -50,6 +54,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** 所有样本都在临时目录和回滚事务中，预览不会执行清理。 */
 @SpringBootTest(properties = {
         "platform.admin-password=local-storage-test",
+        "SPK_WORKER_PASSWORD=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         "platform.upstream.check-cron=-",
         "platform.upstream.workflow-runner.enabled=false",
         "SPK_BUILD_LOG_RETENTION_DAYS=30",
@@ -229,9 +234,100 @@ class StorageApiTest {
     }
 
     @Test
+    void authenticatedDockerUsageKeepsTheSamplingTimeAndNeverAddsToPlatformTotals() throws Exception {
+        String path = "/api/worker/builds/preflight";
+        String worker = "spk-worker";
+        String key = "0123456789abcdef".repeat(4);
+        mvc.perform(post(path).param("state", "READY")).andExpect(status().isUnauthorized());
+        mvc.perform(post(path)
+                .with(httpBasic(worker, key))
+                .param("state", "READY")
+                .param("dockerStatus", "READY")
+                .param("dockerEngine", SHA)
+                .param("dockerImageBytes", "456")
+                .param("dockerCacheBytes", "123")
+                .param("dockerReclaimableBytes", "0")).andExpect(status().isOk());
+        StorageReportDto.Docker sample = sample(worker);
+        assertEquals(456L, sample.imageBytes());
+        assertEquals(123L, sample.cacheBytes());
+        assertEquals(0L, sample.reclaimableBytes());
+        assertFalse(sample.stale());
+        assertFalse(service
+                .report()
+                .usage()
+                .stream()
+                .anyMatch(row -> row.kind().equals("DOCKER")));
+        mvc.perform(get(BASE).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.nodes[?(@.name=='spk-worker')].docker.engine").value(SHA));
+        mvc.perform(post(path)
+                .with(httpBasic(worker, key))
+                .param("state", "READY")
+                .param("dockerStatus", "DEFERRED")).andExpect(status().isOk());
+        assertEquals(sample, sample(worker));
+        mvc.perform(post(path)
+                .with(httpBasic(worker, key))
+                .param("state", "READY")
+                .param("dockerStatus", "READY")
+                .param("dockerEngine", SHA)
+                .param("dockerImageBytes", "100")
+                .param("dockerCacheBytes", "50")
+                .param("dockerReclaimableBytes", "51")).andExpect(status().isBadRequest());
+        mvc.perform(post(path)
+                .with(httpBasic(worker, key))
+                .param("state", "READY")
+                .param("dockerStatus", "TIMEOUT")
+                .param("dockerEngine", "raw-engine-id")).andExpect(status().isBadRequest());
+        assertEquals(sample, sample(worker));
+        mvc.perform(post(path)
+                .with(httpBasic(worker, key))
+                .param("state", "READY")
+                .param("dockerStatus", "TIMEOUT")).andExpect(status().isOk());
+        assertEquals(DockerStatus.TIMEOUT, sample(worker).status());
+        assertNull(sample(worker).cacheBytes());
+        assertEquals(State.READY, monitor.status().check().state());
+        mvc.perform(post(path).with(httpBasic(worker, key)).param("state", "READY")).andExpect(status().isOk());
+        assertNull(sample(worker));
+    }
+
+    private StorageReportDto.Docker sample(String worker) {
+        return service
+            .report()
+            .nodes()
+            .stream()
+            .filter(node -> node.name().equals(worker))
+            .findFirst()
+            .orElseThrow()
+            .docker();
+    }
+
+    @Test
+    void localPreflightAcceptsLegacyAndNewReportsWithoutPublishingRawData() throws Exception {
+        ObjectMapper json = new ObjectMapper();
+        Check legacy = json.readValue("{\"state\":\"READY\"}", Check.class);
+        assertTrue(legacy.valid());
+        assertNull(legacy.docker());
+        Check check = json.readValue("""
+            {"state":"READY","docker":{"status":"READY","engine":"%s","imageBytes":0,"cacheBytes":123}}
+            """.formatted(SHA),
+            Check.class);
+        assertTrue(check.valid());
+        assertFalse(json.writeValueAsString(check).contains(SHA));
+        monitor.report("local", check);
+        assertEquals(123L, sample("local").cacheBytes());
+        assertNull(sample("local").reclaimableBytes());
+    }
+
+    @Test
     void staleWorkerIsRetainedAsHistoryButDoesNotTriggerAnAlert() {
         StorageMonitor probe = new StorageMonitor();
         BuildEnvironmentMonitor local = new BuildEnvironmentMonitor() {
+            @Override
+            public DockerObservation docker(String name) {
+                return new DockerObservation(new DockerUsage(DockerStatus.READY, SHA, 123L, 10L, 1L),
+                    1L);
+            }
+
             @Override
             public List<Worker> workers() {
                 return List.of(new Worker("old",
@@ -258,6 +354,8 @@ class StorageApiTest {
         assertTrue(node.stale());
         assertFalse(node.low());
         assertEquals(1L, node.freeBytes());
+        assertTrue(node.docker().stale());
+        assertEquals(10L, node.docker().cacheBytes());
     }
 
     private MockHttpServletRequestBuilder save(String value) {

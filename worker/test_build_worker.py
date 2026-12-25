@@ -44,6 +44,72 @@ def write_entry(archive, name, content, mode=0o644):
     archive.addfile(entry, io.BytesIO(content))
 
 
+class DockerStorageTest(unittest.TestCase):
+    engine = b"10406459-0afb-4275-93d8-f0985ad2b51b"
+    summary = (b"Images\t1.45GB\t552MB (38%)\nContainers\t0B\t0B\n"
+               b"Local Volumes\t4.7GB\t0B (0%)\nBuild Cache\t2.35MB\t450.5kB\n")
+
+    def test_opt_in_sampling_throttles_and_reports_only_aggregate_fields(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, clear=True), \
+                patch.object(subprocess, "run") as cli:
+            root = Path(directory)
+            self.assertEqual(sspks_workspace.docker_storage(root), {})
+            cli.assert_not_called()
+            os.environ["SPK_WORKER_DOCKER_USAGE"] = "1"
+            cli.side_effect = [SimpleNamespace(stdout=self.engine), SimpleNamespace(stdout=self.summary)] * 2
+            check = {"state": "READY", **sspks_workspace.docker_storage(root)}
+            expected = {"status": "READY", "engine": hashlib.sha256(self.engine).hexdigest(),
+                        "imageBytes": 1450000000, "cacheBytes": 2350000, "reclaimableBytes": 450500}
+            self.assertEqual(check["docker"], expected)
+            self.assertEqual(cli.call_args_list[0].args[0], ["docker", "info", "--format", "{{.ID}}"])
+            self.assertEqual(cli.call_args_list[1].args[0][:4], ["docker", "system", "df", "--format"])
+            self.assertTrue(all(call.kwargs["timeout"] <= 4 for call in cli.call_args_list))
+            self.assertEqual(sspks_workspace.docker_storage(root), {"docker": {"status": "DEFERRED"}})
+            self.assertEqual(cli.call_count, 2)
+            os.utime(root / ".docker-usage", (1, 1))
+            self.assertEqual(sspks_workspace.docker_storage(root)["docker"], expected)
+            self.assertEqual(cli.call_count, 4)
+            worker.report_local_preflight(root, check)
+            self.assertEqual(json.loads((root / "preflight.json").read_text()), check)
+            with patch.object(worker, "request") as request:
+                worker.report_http_preflight("test", check)
+                self.assertEqual(set(request.call_args.args[2]), {
+                    "state=READY", "dockerStatus=READY", "dockerEngine=" + expected["engine"],
+                    "dockerImageBytes=1450000000", "dockerCacheBytes=2350000", "dockerReclaimableBytes=450500",
+                })
+
+    def test_zero_malformed_and_overlapping_measurements_are_distinct(self):
+        self.assertEqual(sspks_workspace._docker_summary("Images\t0B\t0B\nBuild Cache\t0B\t0B\n"),
+                         {"imageBytes": 0, "cacheBytes": 0, "reclaimableBytes": 0})
+        summary = sspks_workspace._docker_summary("Images\t1TB\t0B\nBuild Cache\t2MB\t3MB (150%)")
+        self.assertIsNone(summary["reclaimableBytes"])
+        for output in (b"Images\t0B\t0B\n", self.summary + self.summary, self.summary.replace(b"2.35MB", b"-1B"),
+                       self.summary.replace(b"2.35MB", b"1EB"), b"untrusted input"):
+            with self.subTest(output=output), tempfile.TemporaryDirectory() as directory, \
+                    patch.dict(os.environ, SPK_WORKER_DOCKER_USAGE="1"), \
+                    patch.object(subprocess, "run", side_effect=[
+                        SimpleNamespace(stdout=self.engine), SimpleNamespace(stdout=output)]):
+                self.assertEqual(sspks_workspace.docker_storage(Path(directory)),
+                                 {"docker": {"status": "UNSUPPORTED"}})
+
+    def test_docker_timeout_does_not_block_a_build_or_leak_error_text(self):
+        for failure, status in [(subprocess.TimeoutExpired("private", 4), "TIMEOUT"),
+                                (subprocess.CalledProcessError(1, "private"), "UNAVAILABLE")]:
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory, \
+                    patch.dict(os.environ, SPK_WORKER_DOCKER_USAGE="1"), \
+                    patch.object(sspks_workspace, "worker_state", return_value=(Path(directory), "test")), \
+                    patch.object(sspks_workspace, "check_build_environment"), \
+                    patch.object(sspks_workspace, "remove_interrupted_work"), \
+                    patch.object(sspks_workspace, "check_workspace_capacity", return_value=(100, 1)), \
+                    patch.object(sspks_workspace, "check_memory_capacity", return_value={}), \
+                    patch.object(subprocess, "run", side_effect=failure):
+                run, report = Mock(), Mock()
+                sspks_workspace.in_worker_workspace(run, report)
+                run.assert_called_once()
+                report.assert_called_once_with({"state": "READY", "freeBytes": 100, "minimumFreeBytes": 1,
+                                                "docker": {"status": status}})
+
+
 class ApplicationInputsTest(unittest.TestCase):
     def test_stages_only_the_fixed_manifest_and_package_version(self):
         with tempfile.TemporaryDirectory() as folder:

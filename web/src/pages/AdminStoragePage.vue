@@ -10,12 +10,15 @@ import {
 } from "../api/storage";
 import { formatDateTime } from "../utils/dateTime";
 import {
+    dockerEngines,
+    dockerStatus,
     formatStorage as size,
     storageTotal,
     summarizeStorage,
 } from "../utils/storage";
 
 const report = ref<Report>();
+const engines = computed(() => dockerEngines(report.value?.nodes ?? []));
 const limits = ref<Thresholds>({ volumeGib: 0, workerGib: 0, revision: 0 });
 const preview = ref<Preview>();
 const selected = ref("");
@@ -233,8 +236,8 @@ onMounted(refresh);
                 </div>
             </div>
             <p class="hint">
-                按首次入库和构建引用归属，共享文件只计一次。平台数据库与备份单独统计。节点栏显示平台上的关联文件，不含远端
-                Docker 本地缓存。
+                按首次入库和构建引用归属，共享文件只计一次。平台数据库、备份和节点
+                Docker 用量单独列出。
             </p>
             <div class="scroll">
                 <table>
@@ -313,6 +316,56 @@ onMounted(refresh);
                     </tbody>
                 </table>
             </div>
+            <template v-if="engines.length">
+                <h3>Docker 用量</h3>
+                <p class="hint">
+                    同一引擎仅列出最新样本。镜像和缓存可能共享存储层，以下估值不计入平台文件总量。可回收量由
+                    Docker 估算，平台不会自动清理。
+                </p>
+                <p v-if="engines.some((row) => !row.sample)" class="hint">
+                    未上报的节点请检查 Worker 版本和环境变量
+                    <code>SPK_WORKER_DOCKER_USAGE=1</code
+                    >。启用后每五分钟最多采集一次。
+                </p>
+                <div class="scroll">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>共用引擎的节点</th>
+                                <th>镜像</th>
+                                <th>构建缓存</th>
+                                <th>缓存可回收</th>
+                                <th>采集状态</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="row in engines" :key="row.id">
+                                <th scope="row">{{ row.names.join("、") }}</th>
+                                <td>{{ size(row.sample?.imageBytes) }}</td>
+                                <td>{{ size(row.sample?.cacheBytes) }}</td>
+                                <td>
+                                    {{ size(row.sample?.reclaimableBytes) }}
+                                </td>
+                                <td
+                                    :class="{
+                                        risk:
+                                            row.sample?.stale ||
+                                            (row.sample &&
+                                                !['READY', 'DEFERRED'].includes(
+                                                    row.sample.status,
+                                                )),
+                                    }"
+                                >
+                                    {{ dockerStatus(row.sample) }}
+                                    <small v-if="row.sample?.checkedAt">{{
+                                        formatDateTime(row.sample.checkedAt)
+                                    }}</small>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </template>
             <h3>清理预览</h3>
             <p class="hint">
                 按已保存策略计算，不执行清理。构建日志保留

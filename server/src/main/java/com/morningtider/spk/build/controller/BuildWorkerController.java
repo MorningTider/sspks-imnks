@@ -5,6 +5,8 @@ import com.morningtider.spk.build.component.BuildLogStream;
 import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerStatus;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerUsage;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Content;
@@ -76,6 +78,12 @@ public class BuildWorkerController {
      * @param minimumFreeBytes 预检要求的最少字节数，可空
      * @param availableMemoryBytes 宿主可用内存字节数，可空
      * @param minimumAvailableMemoryBytes 预检要求的最少可用内存，可空
+     * @param dockerStatus 本次 Docker 采集状态，旧版或关闭采集时省略
+     * @param dockerEngine Docker 引擎 ID 的 SHA-256
+     * @param dockerImageBytes 镜像占用估值
+     * @param dockerCacheBytes 构建缓存占用估值
+     * @param dockerReclaimableBytes 构建缓存预计可回收量
+     * @param principal 通过节点认证的执行账号
      * @return 报告确认
      */
     @PostMapping("/preflight")
@@ -84,13 +92,31 @@ public class BuildWorkerController {
         @RequestParam(required = false) Long minimumFreeBytes,
         @RequestParam(required = false) Long availableMemoryBytes,
         @RequestParam(required = false) Long minimumAvailableMemoryBytes,
+        @RequestParam(required = false) DockerStatus dockerStatus,
+        @RequestParam(required = false) String dockerEngine,
+        @RequestParam(required = false) Long dockerImageBytes,
+        @RequestParam(required = false) Long dockerCacheBytes,
+        @RequestParam(required = false) Long dockerReclaimableBytes,
         Principal principal) {
+        DockerUsage docker =
+            dockerStatus == null &&
+            dockerEngine == null &&
+            dockerImageBytes == null &&
+            dockerCacheBytes == null &&
+            dockerReclaimableBytes == null
+                ? null
+                : new DockerUsage(dockerStatus,
+                      dockerEngine,
+                      dockerImageBytes,
+                      dockerCacheBytes,
+                      dockerReclaimableBytes);
         environmentMonitor.report(principal.getName(),
             new Check(state,
                 freeBytes,
                 minimumFreeBytes,
                 availableMemoryBytes,
-                minimumAvailableMemoryBytes));
+                minimumAvailableMemoryBytes,
+                docker));
         return ResultUtils.success();
     }
 
