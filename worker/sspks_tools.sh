@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Runs inside the same network-disabled container, before any project script.
+# Probe the actual client container before any project script runs.
 set -euo pipefail
 work=$PWD
 cd /tmp
 IFS=';' read -r -a tools <<< "$SPK_TOOLCHAIN_LOCK"
-export COREPACK_ENABLE_NETWORK=0 GOTOOLCHAIN=local
-if [[ -f /sspks-manager.tgz ]]; then
+if [[ ${SPK_SCRIPT_TOOLS:-} == 1 ]]; then
+    # Keep the approved script's environment and archive layout unchanged.
+    unset SPK_TOOLCHAIN_LOCK SPK_SCRIPT_TOOLS
+else
+    export COREPACK_ENABLE_NETWORK=0 GOTOOLCHAIN=local
+fi
+if [[ -n ${SPK_TOOLCHAIN_LOCK:-} && -f /sspks-manager.tgz ]]; then
     directory=$(mktemp -d /output/tools.XXXXXXXX)
     tar -xzf /sspks-manager.tgz --no-same-owner --no-same-permissions --strip-components=1 -C "$directory"
     mkdir "$directory/commands"
@@ -26,7 +31,8 @@ fi
 
 probe() {
     case "$1" in
-        node|npm|pnpm|yarn|cargo) "$1" --version ;;
+        node|npm|pnpm|yarn|cargo|git|bash|docker) "$1" --version ;;
+        buildx) docker buildx version ;;
         python) python3 --version ;;
         jdk) javac -version ;;
         maven) mvn -B -v ;;

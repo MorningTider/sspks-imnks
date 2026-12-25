@@ -304,6 +304,9 @@ public enum UpstreamErrorCode implements ServiceCode {
     WORKFLOW_GIT_UNLINKED("0030100",
         HttpStatus.BAD_GATEWAY,
         "Git 已写入，来源关联未保存。请重新读取远程提交并关联当前修订"),
+    WORKFLOW_TOOLCHAIN_MIGRATION("0030101",
+        HttpStatus.CONFLICT,
+        "请核对当前应用构建节点和两份已审批的配方。迁移只允许为固定镜像脚本增加工具锁，回退仅允许恢复上次迁移前的配方"),
     RESOURCE_NOT_FOUND("0030073",
         HttpStatus.NOT_FOUND,
         "未找到该上游资源或指定修订");

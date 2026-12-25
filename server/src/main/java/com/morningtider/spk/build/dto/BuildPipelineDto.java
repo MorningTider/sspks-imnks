@@ -30,6 +30,9 @@ public record BuildPipelineDto(String id,
     public static final int TEST_STEP_SCHEMA_VERSION = 7;
     public static final int DEPENDENCY_ARCHIVE_SCHEMA_VERSION = 8;
     public static final int AUTOMATIC_TOOLS = 17;
+    // 18 是能分别运行普通自动步骤和 BuildKit 的旧 Worker 能力值。
+    public static final int SCRIPT_TOOLS = 19;
+    public static final int BUILDKIT_TOOLS = 20;
     public static final int LIMITED_STEPS = 15;
     public static final int LIMITED_BUILDKIT = 16;
     public static final int BUILDKIT_SCHEMA_VERSION = 14;

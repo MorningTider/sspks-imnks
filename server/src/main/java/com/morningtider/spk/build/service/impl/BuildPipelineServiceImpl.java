@@ -119,10 +119,10 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                 : payloadIcon != null
                   ? BuildPipelineDto.PAYLOAD_ICON_SCHEMA_VERSION
                   : stepSchemaVersion(stages);
-        if (packageStep != null &&
-            stages
-                .stream()
-                .anyMatch(stage -> "buildkit-shell".equals(stage.executor()))) {
+        boolean buildkit = stages
+            .stream()
+            .anyMatch(stage -> "buildkit-shell".equals(stage.executor()));
+        if (buildkit) {
             schemaVersion = BuildPipelineDto.BUILDKIT_SCHEMA_VERSION;
         }
         if (stages.stream().anyMatch(BuildPipelineStageDto::hasLimits)) {
@@ -133,12 +133,21 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                     ? BuildPipelineDto.LIMITED_BUILDKIT
                     : BuildPipelineDto.LIMITED_STEPS;
         }
-        if (stages.stream().anyMatch(step -> step.autoToolchain() != null)) {
-            if (packageStep == null ||
-                stages
-                    .stream()
-                    .anyMatch(step -> "buildkit-shell".equals(step.executor()))) throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+        boolean clientTools = stages
+            .stream()
+            .anyMatch(ToolchainCatalog::usesClientTools);
+        boolean publicTools = stages
+            .stream()
+            .anyMatch(step ->
+                    step.autoToolchain() != null &&
+                    !ToolchainCatalog.usesClientTools(step));
+        if (publicTools) {
+            if (packageStep == null || buildkit || clientTools) throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
             schemaVersion = BuildPipelineDto.AUTOMATIC_TOOLS;
+        } else if (clientTools) {
+            schemaVersion = buildkit
+                ? BuildPipelineDto.BUILDKIT_TOOLS
+                : BuildPipelineDto.SCRIPT_TOOLS;
         }
         String template =
             packageStep == null ? request.template() : packageStep.executor();

@@ -24,6 +24,7 @@ import sspks_compose
 import sspks_dependencies
 import sspks_images
 import sspks_package
+import sspks_script_tools
 import sspks_sources
 import sspks_steps
 import sspks_transport
@@ -224,12 +225,15 @@ class ExecutionContractTest(unittest.TestCase):
     def test_capacity_is_anonymous_and_distinguishes_verified_buildkit(self):
         with patch.dict(os.environ, {"SPK_BUILD_TIMEOUT_SECONDS": "1800", "SPK_BUILDKIT_SNAPSHOTTER": "overlayfs",
                                      "SPK_BUILDKIT_CLIENT_MEMORY_GIB": "2", "SPK_BUILDKIT_NETWORK": "isolated-name"}):
-            details = worker.worker_capacity(16)
+            details = worker.worker_capacity(20)
             self.assertEqual(details["snapshotter"], "overlayfs")
             self.assertTrue(details["controlledNetwork"])
             self.assertEqual(details["clientLimit"], 2)
             self.assertEqual(details["buildLimit"], 1800)
             self.assertNotIn("isolated-name", str(details))
+            self.assertEqual(details, worker.worker_capacity(18))
+            self.assertEqual(details, worker.worker_capacity(16))
+            self.assertNotIn("snapshotter", worker.worker_capacity(19))
             self.assertNotIn("snapshotter", worker.worker_capacity(15))
 
     def test_resource_and_time_limits_are_never_increased(self):
@@ -285,15 +289,89 @@ class BuildKitCapabilityTest(unittest.TestCase):
         with patch.object(worker, "supports_pipeline", return_value=True), patch.object(
                 importlib.util, "find_spec", return_value=object()), patch.dict(os.environ, {}, clear=True), patch.object(
                 subprocess, "run") as probe:
-            self.assertEqual(worker.worker_schema_version(), 17)
+            self.assertEqual(worker.worker_schema_version(), 19)
             probe.assert_not_called()
             os.environ["SPK_BUILDKIT_IMAGE"] = "sha256:" + "a" * 64
             probe.return_value.returncode = 1
-            self.assertEqual(worker.worker_schema_version(), 17)
+            self.assertEqual(worker.worker_schema_version(), 19)
             probe.return_value.returncode = 0
-            self.assertEqual(worker.worker_schema_version(), 18)
+            self.assertEqual(worker.worker_schema_version(), 20)
             probe.side_effect = subprocess.TimeoutExpired("docker", 8)
-            self.assertEqual(worker.worker_schema_version(), 17)
+            self.assertEqual(worker.worker_schema_version(), 19)
+
+
+class ScriptClientTest(unittest.TestCase):
+    image = "sha256:" + "d" * 64
+
+    def setUp(self):
+        env = patch.dict(os.environ, SPK_WORKER_TARGET_PLATFORM="linux/amd64", SPK_TOOLCHAIN_PUBLIC_ENABLED="false")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_locked_application_steps_keep_their_command_and_verified_inputs(self):
+        versions = {"bash": "5.2.1", "git": "2.49.0", "python": "3.12.10",
+                    "docker": "28.0.1", "buildx": "0.21.1"}
+        task = dict(image=self.image, commitSha="b"*40, projectId="project",
+                    repository="https://example.org/group/app", pipelineRevisionId="revision")
+        for schema, executor in ((19, "shell"), (20, "buildkit-shell")):
+            with self.subTest(executor=executor), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder) / "work"
+                root.mkdir()
+                stage = dict(image=self.image, stepKey="app", executor=executor, inputSteps=[],
+                             workDirectory=".", artifactPath="dist", command="# sspks-cache=project\npython3 app.py")
+                if schema == 19:
+                    stage.update(dependencyArchiveSha256="e"*64)
+                tools = {k: versions[k] for k in sspks_script_tools.required_tools(stage)}
+                with patch.object(sspks_script_tools, "measure", return_value=tools):
+                    stage.update(sspks_script_tools.plan([stage])[0])
+                pipeline = dict(id="revision", schemaVersion=schema, packageStep="app", image=self.image,
+                                stages=[stage], template=executor)
+                events = []
+
+                def container(command, env, *args):
+                    self.assertEqual(Path(env["SPK_WORKER_STAGE_COMMAND"]).read_text(), stage["command"])
+                    self.assertEqual(env["SPK_WORKER_TOOLCHAIN"], stage["toolchainLock"])
+                    self.assertEqual(env["SPK_WORKER_SCRIPT_TOOLS"], "1")
+                    if schema == 19:
+                        self.assertEqual(env["SPK_WORKER_STAGE_DEPENDENCIES"], str(root / "inputs"))
+                    else:
+                        self.assertIn("SPK_LAYER_EXPORT", env)
+                    Path(env["SPK_WORKER_IMAGE_EVIDENCE"]).write_text(self.image)
+                    with tarfile.open(command[4], "w") as archive:
+                        archive.addfile(tarfile.TarInfo("dist"))
+
+                # Pin the tree before the worker snapshots task fields.
+                subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+                task["commitSha"] = subprocess.check_output(["git", "write-tree"], cwd=root, text=True).strip()
+                with patch.object(worker, "fetch_pinned_source") as fetch, patch.object(
+                        sspks_steps, "inspect_cached_image", return_value=(True, self.image, "linux/amd64")
+                ) as inspect, patch.object(sspks_steps, "stage_dependency_directory", return_value=root / "inputs"
+                ) as mount, patch.object(sspks_steps, "run_build_command", side_effect=container), patch(
+                        "sspks_toolchain.prepare_image") as pull, patch("sspks_toolchain.stage_auto_dependencies") as deps:
+                    archive, _ = worker.build(task, root, events.append, 0, pipeline, application_only=True)
+                self.assertEqual(fetch.call_args.kwargs["require_git_checkout"], schema == 20)
+                inspect.assert_called_once()
+                self.assertEqual(mount.call_count, int(schema == 19))
+                pull.assert_not_called()
+                deps.assert_not_called()
+                self.assertTrue(archive.is_file())
+                self.assertEqual(events, ["prepare-toolchain", "custom-stage-1", "archive-application"])
+
+    def test_new_schema_rejects_public_tools_unlocked_steps_and_buildkit_mismatch(self):
+        task = dict(image=self.image, commitSha="a"*40, pipelineRevisionId="revision")
+        valid = dict(image=self.image, stepKey="app", executor="shell", command="true", autoToolchain="script",
+                     toolchainLock="linux/amd64;bash=5")
+        for schema, stage in ((19, dict(valid, autoToolchain="go")), (19, dict(valid, executor="buildkit-shell")),
+                              (20, valid), (17, valid), (4, valid), (19, dict(valid, autoToolchain="", toolchainLock=""))):
+            with self.subTest(schema=schema), tempfile.TemporaryDirectory() as folder, patch.object(
+                    worker, "fetch_pinned_source"), patch.object(worker, "run_pipeline_steps") as run, patch(
+                    "sspks_toolchain.prepare_image") as pull:
+                pipeline = dict(id="revision", schemaVersion=schema, packageStep="app", image=self.image,
+                                stages=[stage], template=stage["executor"])
+                with self.assertRaises(ValueError):
+                    worker.build(task, Path(folder), lambda _: None, 0, pipeline, application_only=True)
+                run.assert_not_called()
+                pull.assert_not_called()
 
 
 class SourceTransportTest(unittest.TestCase):
@@ -1094,7 +1172,7 @@ class IsolatedExecutionTests(unittest.TestCase):
 
     def test_buildkit_never_runs_from_a_tree_only_snapshot(self):
         with tempfile.TemporaryDirectory() as path,patch.object(worker,"restore_source_archive") as restore:
-            for schema in (14,16):
+            for schema in (14, 16, 20):
                 with self.assertRaisesRegex(ValueError,"exact Git checkout"):
                     worker.build({"commitSha":"a"*40},Path(path),lambda phase:None,0,{"schemaVersion":schema},source_archive="b"*64)
             restore.assert_not_called()

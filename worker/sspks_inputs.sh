@@ -133,6 +133,9 @@ prepare_step_inputs() {
         if [[ -n ${SPK_WORKER_TOOLCHAIN:-} ]]; then
             template_options+=(--env "SPK_TOOLCHAIN_LOCK=$SPK_WORKER_TOOLCHAIN"
                               --mount "type=bind,src=$script_dir/sspks_tools.sh,dst=/sspks-tools.sh,readonly")
+            if [[ ${SPK_WORKER_SCRIPT_TOOLS:-} == 1 ]]; then
+                template_options+=(--env SPK_SCRIPT_TOOLS=1)
+            fi
             if [[ -n ${SPK_WORKER_MANAGER:-} ]]; then
                 manager=$(resolve_worker_path "$SPK_WORKER_MANAGER")
                 [[ -f "$manager" && "$manager" == "$(resolve_worker_path "$checkout")/"* ]] || exit 2

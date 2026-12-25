@@ -51,6 +51,12 @@ export function compactLock(lock: string) {
     );
 }
 
+export function toolchainLabel(mode: string) {
+    if (mode === "buildkit") return "BuildKit 客户端";
+    if (mode === "script") return "脚本执行环境";
+    return mode;
+}
+
 export function versionLockLabel(lock?: string | null) {
     return compactLock(lock ?? "")
         .split(";")

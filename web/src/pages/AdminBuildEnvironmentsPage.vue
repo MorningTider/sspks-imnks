@@ -7,7 +7,11 @@ import {
     type ToolchainPlatform,
     type ToolchainResolution,
 } from "../api/toolchainResolution";
-import { compactLock, toolsByTemplate } from "../utils/toolVersions";
+import {
+    compactLock,
+    toolchainLabel,
+    toolsByTemplate,
+} from "../utils/toolVersions";
 
 import AutomationSettingsPanel from "../components/AutomationSettingsPanel.vue";
 import BuildImagesPanel from "../components/BuildImagesPanel.vue";
@@ -45,6 +49,7 @@ const locks = computed(() => {
             entry.name,
             entry.image,
             entry.template,
+            toolchainLabel(entry.template),
             entry.lock,
         ].some((value) => value.toLowerCase().includes(keyword)),
     );
@@ -258,14 +263,14 @@ onMounted(load);
             </div>
         </header>
         <p class="muted">
-            最近 50
-            条记录显示每个步骤锁定的工具版本和镜像摘要。新提交仍符合要求时，平台会沿用原版本。
+            最近 50 条记录显示每个步骤锁定的工具和镜像。BuildKit
+            客户端只列出执行脚本用的工具。内层编译镜像请查看构建日志的「准备并核验工具链」阶段。
         </p>
         <p v-if="!locks.length" role="status">
             {{
                 text.trim()
                     ? "没有匹配的版本锁。"
-                    : "暂无记录。保存使用公共目录自动匹配的构建步骤后，才会生成版本锁。仅预览、使用预设或手动指定镜像都不会生成记录。"
+                    : "暂无记录。保存自动匹配的工具链或迁移已核验的脚本后，可在此查看版本锁。仅预览、使用预设或手动指定镜像都不会生成记录。"
             }}
         </p>
         <div v-else class="recent">
@@ -290,7 +295,7 @@ onMounted(load);
                             }}</small>
                         </th>
                         <td>
-                            {{ entry.template
+                            {{ toolchainLabel(entry.template)
                             }}<small>{{ entry.lock.split(";")[0] }}</small>
                         </td>
                         <td>

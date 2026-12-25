@@ -2,6 +2,32 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper">
+    <update id="migrateSteps">
+        UPDATE upstream_workflows SET revision = #{revision}, steps_json = #{steps}
+        WHERE project_id = #{previous.projectId} AND revision = #{previous.revision}
+          AND steps_json = #{previous.stepsJson}
+    </update>
+    <insert id="recordToolchainMigration">
+        INSERT INTO upstream_workflow_toolchain_migrations
+            (project_id, revision, previous_revision, from_recipe, to_recipe, actor, changed_at)
+        VALUES (#{previous.projectId}, #{revision}, #{previous.revision}, #{fromRecipe},
+            #{toRecipe}, #{actor}, #{changedAt})
+    </insert>
+    <select id="reversesToolchainMigration" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM upstream_workflow_toolchain_migrations
+            WHERE project_id = #{projectId} AND revision = #{revision}
+              AND to_recipe = #{fromRecipe} AND from_recipe = #{toRecipe})
+    </select>
+    <select id="previousToolchainRevisions" resultType="string">
+        WITH RECURSIVE previous(revision) AS (
+            SELECT previous_revision FROM upstream_workflow_toolchain_migrations
+            WHERE project_id = #{projectId} AND revision = #{revision}
+            UNION
+            SELECT m.previous_revision FROM upstream_workflow_toolchain_migrations m
+            JOIN previous p ON m.revision = p.revision WHERE m.project_id = #{projectId}
+        )
+        SELECT revision FROM previous
+    </select>
     <select id="tagOnly" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM upstream_workflow_tag_only WHERE project_id = #{id})
     </select>

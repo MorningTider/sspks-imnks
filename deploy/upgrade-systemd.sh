@@ -60,6 +60,9 @@ fi
 if [[ -f "$incoming/build-worker.py" ]] && grep -q 'sspks_toolchain' "$incoming/build-worker.py"; then
     worker_files+=(sspks_toolchain.py sspks_auto_dependencies.py sspks_maven.py sspks_tools.sh)
 fi
+if [[ -f "$incoming/sspks_toolchain.py" ]] && grep -q 'sspks_script_tools' "$incoming/sspks_toolchain.py"; then
+    worker_files+=(sspks_script_tools.py)
+fi
 if [[ -f "$incoming/build-spk.sh" ]] && grep -q 'sspks_inputs.sh' "$incoming/build-spk.sh"; then
     worker_files+=(sspks_inputs.sh sspks_containers.sh sspks_outputs.sh)
 fi

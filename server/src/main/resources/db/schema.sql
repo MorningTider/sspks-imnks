@@ -126,6 +126,18 @@ CREATE TABLE IF NOT EXISTS upstream_workflows (
     steps_json TEXT NOT NULL
 );
 
+-- 工具链迁移只关联语义等价的修订，正常编辑产生的修订重新按输入去重。
+CREATE TABLE IF NOT EXISTS upstream_workflow_toolchain_migrations (
+    project_id TEXT NOT NULL REFERENCES upstream_workflows(project_id) ON DELETE CASCADE,
+    revision TEXT NOT NULL,
+    previous_revision TEXT NOT NULL,
+    from_recipe TEXT NOT NULL,
+    to_recipe TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    changed_at BIGINT NOT NULL,
+    PRIMARY KEY (project_id, revision)
+);
+
 CREATE TABLE IF NOT EXISTS upstream_workflow_creators (
     project_id TEXT PRIMARY KEY REFERENCES upstream_workflows(project_id) ON DELETE CASCADE,
     username TEXT NOT NULL
@@ -894,6 +906,14 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('upstream_workflows', 'scheduled', '是否由该项目的定时检测触发'),
     ('upstream_workflows', 'revision', '流程修订标识'),
     ('upstream_workflows', 'steps_json', '有序的步骤类型及参数'),
+    ('upstream_workflow_toolchain_migrations', '', '保留调度去重历史的应用工具锁迁移。'),
+    ('upstream_workflow_toolchain_migrations', 'project_id', '所属项目'),
+    ('upstream_workflow_toolchain_migrations', 'revision', '切换后的流程修订'),
+    ('upstream_workflow_toolchain_migrations', 'previous_revision', '切换前的流程修订'),
+    ('upstream_workflow_toolchain_migrations', 'from_recipe', '原应用构建配方修订'),
+    ('upstream_workflow_toolchain_migrations', 'to_recipe', '新应用构建配方修订'),
+    ('upstream_workflow_toolchain_migrations', 'actor', '操作管理员'),
+    ('upstream_workflow_toolchain_migrations', 'changed_at', '迁移时间（Unix 毫秒）'),
     ('upstream_workflow_tag_only', '', '仅在出现新标签时触发流水线的项目。'),
     ('upstream_workflow_tag_only', 'project_id', '选择仅跟踪标签名的项目'),
     ('upstream_workflow_creators', '', '流水线创建人及默认人工审批账号。'),

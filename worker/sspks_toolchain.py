@@ -1,4 +1,4 @@
-"""Validate immutable tool pins and hydrate only the trusted inputs of a schema 17 build."""
+"""Validate immutable tool pins and keep client scripts separate from public tool downloads."""
 from __future__ import annotations
 
 import os
@@ -11,6 +11,7 @@ from sspks_auto_dependencies import Blob, DependencyFetchUnavailable, NPM, Stage
 from sspks_core import DependencyArchiveError, require_active_attempt, worker_target_platform
 from sspks_dependencies import dependency_log
 from sspks_images import prepare_image
+from sspks_script_tools import IMAGE_ID, MODES, PROBES, VERSION, inspect_source, required_tools
 
 
 # Repository, required tools, optional tools. Never accept a download location from a project.
@@ -25,7 +26,50 @@ CATALOG = {
     "go": ("golang", {"go"}, set()),
     "cargo": ("rust", {"cargo", "rust"}, set()),
 }
-VERSION = re.compile(r"[0-9]{1,8}(?:\.[0-9]{1,8}){0,3}")
+
+
+def parse_lock(step):
+    lock = step.get("toolchainLock") or ""
+    check(len(lock) <= 480, "Invalid tool lock.")
+    platform, *fields = lock.split(";")
+    check(platform == worker_target_platform(), "The toolchain is locked to another architecture.")
+    versions = {}
+    for field in fields:
+        name, _, value = field.partition("=")
+        valid = re.fullmatch("[0-9a-f]{128}", value) if name in ("sha512", "native512") else VERSION.fullmatch(value)
+        check(valid and name not in versions, "Duplicate tool or invalid version lock.")
+        versions[name] = value
+    return versions
+
+
+def validate_script_pin(step):
+    mode = step.get("autoToolchain")
+    check(mode and mode == MODES.get(step.get("executor"))
+          and (step.get("command") or "").strip(), "Expected a locked custom script with the matching executor.")
+    check(IMAGE_ID.fullmatch(step.get("image") or ""),
+          "A script toolchain requires a pinned local client image ID.")
+    check(not step.get("dependencyInput") or step.get("dependencyArchiveSha256"),
+          "The script dependency input must be bound to a verified archive.")
+    versions = parse_lock(step)
+    check(required_tools(step) <= versions.keys() <= PROBES.keys(), "Incomplete or unexpected client tool lock.")
+
+
+def prepare_script_tools(pipeline, workspace, commit, environment, deadline, log_stage):
+    """Verify client pins and inspect the pinned source without hydrating a registry image."""
+    log_stage("prepare-toolchain")
+
+    def log(message):
+        dependency_log(workspace / "prepare-toolchain.log", message)
+
+    try:
+        for step in pipeline["stages"]:
+            if step.get("autoToolchain") or step.get("toolchainLock"):
+                validate_script_pin(step)
+                log("Client toolchain " + step["toolchainLock"])
+        inspect_source(pipeline, workspace, commit, environment, deadline, log)
+    except DependencyArchiveError as error:
+        log(str(error))
+        raise
 
 
 def validate_pin(step):
@@ -38,16 +82,7 @@ def validate_pin(step):
     image = step.get("image") or ""
     check(re.fullmatch(r"docker\.io/library/" + repo + r"@sha256:[0-9a-f]{64}", image),
           "An automatic image must be pinned to its official repository.")
-    lock = step.get("toolchainLock") or ""
-    check(len(lock) <= 480, "Invalid tool lock.")
-    platform, *fields = lock.split(";")
-    check(platform == worker_target_platform(), "The toolchain is locked to another architecture.")
-    versions = {}
-    for field in fields:
-        name, _, value = field.partition("=")
-        valid = re.fullmatch("[0-9a-f]{128}", value) if name in ("sha512", "native512") else VERSION.fullmatch(value)
-        check(valid and name not in versions, "Duplicate tool or invalid version lock.")
-        versions[name] = value
+    versions = parse_lock(step)
     if "native512" in versions:
         check(template == "pnpm" and "sha512" not in versions, "Invalid native package manager lock.")
     checksum = versions.pop("sha512", None) or versions.pop("native512", None)
@@ -126,6 +161,11 @@ def prepare_inputs(workspace, index, step, commit, environment, deadline, log_pa
             log(f"Verified {filename} SHA-512 ({'cache' if stage.hits else 'registry'}).")
 
     try:
+        if step.get("autoToolchain") in MODES.values():
+            validate_script_pin(step)
+            environment["SPK_WORKER_TOOLCHAIN"] = step["toolchainLock"]
+            environment["SPK_WORKER_SCRIPT_TOOLS"] = "1"
+            return
         versions, checksum = validate_pin(step)
         environment["SPK_WORKER_TOOLCHAIN"] = step["toolchainLock"].split(";sha512=")[0].split(";native512=")[0]
         environment.pop("SPK_WORKER_DEPENDENCY_ROOT", None)

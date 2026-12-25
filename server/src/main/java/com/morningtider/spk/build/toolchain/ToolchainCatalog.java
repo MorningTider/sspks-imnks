@@ -16,12 +16,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /** 自动构建只选目标架构的明确版本。手动固定镜像只按管理员登记的实际工具清单匹配。 */
 @Service
 public class ToolchainCatalog {
+
+    private static final Set<String> CLIENT_TOOLS = Set.of("python",
+        "git",
+        "bash",
+        "docker",
+        "buildx");
+    // 与 Worker 的 required_tools 一致，只匹配独立命令名，不执行用户脚本。
+    private static final Pattern CLIENT_COMMAND = Pattern.compile("(?<![\\p{L}\\p{N}_.-])(git|python3)(?![\\p{L}\\p{N}_.-])");
 
     private static final Map<String, String> EXECUTORS = Map.ofEntries(Map.entry("npm", "npm"),
         Map.entry("pnpm", "pnpm"),
@@ -115,10 +125,45 @@ public class ToolchainCatalog {
         if (!publicAllowed()) throw new BuildException(BuildErrorCode.TOOLCHAIN_UNAVAILABLE);
     }
 
+    /**
+     * 判断是否由固定客户端镜像提供脚本所需工具。
+     *
+     * @param step 构建步骤
+     * @return 是否只在本地镜像中核验工具
+     */
+    public static boolean usesClientTools(BuildPipelineStageDto step) {
+        return ("script".equals(step.autoToolchain()) ||
+            "buildkit".equals(step.autoToolchain()));
+    }
+
+    private static boolean validClientPin(BuildPipelineStageDto step) {
+        boolean buildkit = "buildkit".equals(step.autoToolchain());
+        String lock = step.toolchainLock();
+        Map<String, String> tools = versions(lock);
+        if (step.stepKey() == null ||
+            step.command().isBlank() ||
+            !(buildkit ? "buildkit-shell" : "shell").equals(step.executor()) ||
+            step.image() == null ||
+            !step.image().matches("sha256:[0-9a-f]{64}") ||
+            !tools.containsKey("bash") ||
+            !CLIENT_TOOLS.containsAll(tools.keySet()) ||
+            lock.contains(";sha512=") ||
+            lock.contains(";native512=") ||
+            (buildkit &&
+                (!tools.containsKey("docker") || !tools.containsKey("buildx")))) return false;
+        Matcher commands = CLIENT_COMMAND.matcher(step.command());
+        while (commands.find()) {
+            String tool = "python3".equals(commands.group()) ? "python" : "git";
+            if (!tools.containsKey(tool)) return false;
+        }
+        return true;
+    }
+
     /** 校验修订的模式、镜像来源及锁格式。普通步骤不得混入自动锁。 */
     public static boolean validPin(BuildPipelineStageDto step) {
         String template = step.autoToolchain();
         if (template == null) return step.toolchainLock() == null;
+        if (usesClientTools(step)) return validClientPin(step);
         String repository = TrustedToolImages.repository(template);
         if (repository == null ||
             step.stepKey() == null ||
@@ -198,7 +243,10 @@ public class ToolchainCatalog {
     /** 按新提交复核原来的自动修订。手动镜像永不进入此路径。 */
     public Resolution recheck(BuildPipelineStageDto old,
         List<ToolRequirement> requirements) {
-        if (!validPin(old) || old.autoToolchain() == null || !publicAllowed()) throw invalid();
+        if (!validPin(old) ||
+            old.autoToolchain() == null ||
+            usesClientTools(old) ||
+            !publicAllowed()) throw invalid();
         String platform = old.toolchainLock().split(";")[0];
         Query query = new Query(old.autoToolchain(),
             platform,

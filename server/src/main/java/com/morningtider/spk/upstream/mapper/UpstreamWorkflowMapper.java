@@ -11,6 +11,59 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface UpstreamWorkflowMapper extends BaseMapper<UpstreamWorkflowDo> {
+    /**
+     * 仅替换仍与读取快照相同的步骤及修订标识，保留全部调度配置。
+     *
+     * @param previous 原流程快照
+     * @param revision 新流程修订
+     * @param steps 已替换配方的步骤
+     * @return 成功修改的流程数量
+     */
+    public int migrateSteps(@Param("previous") UpstreamWorkflowDo previous,
+        @Param("revision") String revision,
+        @Param("steps") String steps);
+
+    /**
+     * 记录迁移前后配方和等价的调度修订。
+     *
+     * @param previous 原流程快照
+     * @param revision 新流程修订
+     * @param fromRecipe 原配方修订
+     * @param toRecipe 新配方修订
+     * @param actor 管理员账号
+     * @param changedAt 切换时间（Unix 毫秒）
+     */
+    public void recordToolchainMigration(@Param("previous") UpstreamWorkflowDo previous,
+        @Param("revision") String revision,
+        @Param("fromRecipe") String fromRecipe,
+        @Param("toRecipe") String toRecipe,
+        @Param("actor") String actor,
+        @Param("changedAt") long changedAt);
+
+    /**
+     * 核对本次回退是否严格还原上一笔迁移。
+     *
+     * @param projectId 项目标识
+     * @param revision 当前流程修订
+     * @param fromRecipe 当前配方修订
+     * @param toRecipe 计划恢复的配方修订
+     * @return 是否与本次迁移记录相反
+     */
+    public boolean reversesToolchainMigration(@Param("projectId") String projectId,
+        @Param("revision") String revision,
+        @Param("fromRecipe") String fromRecipe,
+        @Param("toRecipe") String toRecipe);
+
+    /**
+     * 读取仅因工具锁迁移或回退而替换的旧修订，供按变更触发的调度去重。
+     *
+     * @param projectId 项目标识
+     * @param revision 当前流程修订
+     * @return 可复用的历史流程修订
+     */
+    public List<String> previousToolchainRevisions(@Param("projectId") String projectId,
+        @Param("revision") String revision);
+
     /** 对已运行的标签忽略同名更新。 */
     public boolean tagOnly(@Param("id") String id);
 

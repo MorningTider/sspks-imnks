@@ -24,6 +24,7 @@ import {
 import { readInfoField, writeInfoField } from "../utils/packageInfo";
 import {
     platformForArchitecture,
+    toolchainLabel,
     versionLockLabel,
 } from "../utils/toolVersions";
 import {
@@ -1872,7 +1873,8 @@ watch(
                             <code>{{ step.image }}</code>
                         </p>
                         <p v-if="step.autoToolchain">
-                            自动工具链 · {{ step.autoToolchain }} ·
+                            自动工具链 ·
+                            {{ toolchainLabel(step.autoToolchain) }} ·
                             {{ versionLockLabel(step.toolchainLock) }}
                         </p>
                         <p v-if="step.dependencyInput">
@@ -2265,12 +2267,22 @@ watch(
                             <div v-if="step.autoToolchain" class="locked-tools">
                                 <strong
                                     >自动工具链 ·
-                                    {{ step.autoToolchain }}</strong
+                                    {{
+                                        toolchainLabel(step.autoToolchain)
+                                    }}</strong
                                 >
                                 <code>{{
                                     versionLockLabel(step.toolchainLock)
                                 }}</code>
+                                <small v-if="step.autoToolchain === 'buildkit'"
+                                    >每次运行先核对客户端版本。容器内的编译工具由
+                                    Dockerfile 和源码锁文件决定。</small
+                                >
                                 <small
+                                    v-else-if="step.autoToolchain === 'script'"
+                                    >每次运行前核对脚本执行环境。原有归档输入保持不变。</small
+                                >
+                                <small v-else
                                     >新提交会复核版本。改用固定镜像将停止自动准备工具，请确认镜像内的工具齐全。</small
                                 >
                                 <button

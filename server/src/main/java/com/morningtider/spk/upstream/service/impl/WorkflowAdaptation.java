@@ -160,6 +160,8 @@ class WorkflowAdaptation {
     }
 
     BuildPipelineDto relock(BuildPipelineDto base, UpstreamAnalysisDto report) {
+        // 脚本及 BuildKit 使用固定客户端镜像，锁仅供 Worker 核验，不访问公共目录。
+        if (base.stages().stream().anyMatch(ToolchainCatalog::usesClientTools)) return base;
         List<BuildPipelineStageDto> stages = new ArrayList<>();
         for (BuildPipelineStageDto old : base.stages()) {
             if (old.autoToolchain() == null) {
@@ -295,11 +297,11 @@ class WorkflowAdaptation {
         return pipelines.approve(project, saved.id(), "auto:" + parent).id();
     }
 
-    private Step rebind(Step step, String id, Settings settings) {
+    static Step rebind(Step step, String id, Settings settings) {
         return rebind(step, id, settings, step.call());
     }
 
-    private Step rebind(Step step,
+    private static Step rebind(Step step,
         String id,
         Settings settings,
         FlowCall call) {

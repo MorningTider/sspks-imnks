@@ -24,6 +24,22 @@ import java.util.List;
  */
 public interface UpstreamWorkflowService {
     /**
+     * 在同一事务内切换应用配方和调度去重记录，保留原流水线的其他配置。
+     *
+     * @param projectId 流水线所属项目
+     * @param expectedRevision 当前流程修订
+     * @param fromRevision 已绑定的应用构建配方
+     * @param toRevision 已审批的新配方或上一次迁移前的配方
+     * @param actor 管理员账号
+     * @return 切换后的流程配置
+     */
+    public UpstreamWorkflowDto migrateToolchain(String projectId,
+        String expectedRevision,
+        String fromRevision,
+        String toRevision,
+        String actor);
+
+    /**
      * 预览触发节点未来三次计划，不保存或执行任务。
      *
      * @param draft 触发时间草稿

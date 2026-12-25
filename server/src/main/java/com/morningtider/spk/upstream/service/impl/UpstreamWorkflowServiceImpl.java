@@ -36,6 +36,24 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
     private WorkflowDefinitions flowDefinitions;
 
     @Resource
+    private WorkflowToolchainMigration toolchainMigration;
+
+    @Override
+    @Transactional
+    public UpstreamWorkflowDto migrateToolchain(String projectId,
+        String expectedRevision,
+        String fromRevision,
+        String toRevision,
+        String actor) {
+        toolchainMigration.replace(projectId,
+            expectedRevision,
+            fromRevision,
+            toRevision,
+            actor);
+        return flowDefinitions.configuration(projectId);
+    }
+
+    @Resource
     private WorkflowScheduling flowScheduler;
 
     @Resource

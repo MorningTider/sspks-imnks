@@ -418,8 +418,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 ? Objects.requireNonNullElse(applicationTarget, "linux/amd64")
                 : SpkArchitecture.buildPlatform(architecture(revision));
         if (revision != null &&
-            Integer.valueOf(BuildPipelineDto.AUTOMATIC_TOOLS).equals(revision.schemaVersion())) {
-            toolchains.requirePublic();
+            (revision.schemaVersion() == BuildPipelineDto.AUTOMATIC_TOOLS ||
+                revision.schemaVersion() == BuildPipelineDto.SCRIPT_TOOLS ||
+                revision.schemaVersion() == BuildPipelineDto.BUILDKIT_TOOLS)) {
+            if (revision.schemaVersion() == BuildPipelineDto.AUTOMATIC_TOOLS) toolchains.requirePublic();
             if (pipelineMapper
                     .findStages(revision.id())
                     .stream()

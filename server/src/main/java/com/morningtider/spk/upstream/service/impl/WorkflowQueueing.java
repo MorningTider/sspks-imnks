@@ -94,14 +94,24 @@ class WorkflowQueueing {
                 .sorted(Comparator.comparing(UpstreamAssetDto::name).thenComparing(UpstreamAssetDto::downloadUrl))
                 .toList());
         String candidateJson = flowSnapshots.write(pinned);
-        String key = String.join("\n",
-            workflow.getProjectId(),
-            workflow.getRevision(),
-            candidateJson);
         String id =
             executionId == null
-                ? UUID.nameUUIDFromBytes((entry == null ? key : key + "\n" + entry.id()).getBytes(StandardCharsets.UTF_8)).toString()
+                ? candidateRunId(workflow.getProjectId(),
+                      workflow.getRevision(),
+                      candidateJson,
+                      entry)
                 : executionId;
+        // 仅变更触发的定时任务继承迁移前的运行记录。新输入仍以当前修订入队。
+        if (executionId == null && "CRON".equals(trigger)) {
+            for (String prior : workflows.previousToolchainRevisions(workflow.getProjectId(),
+                workflow.getRevision())) {
+                UpstreamWorkflowRunDo run = runs.selectById(candidateRunId(workflow.getProjectId(),
+                        prior,
+                        candidateJson,
+                        entry));
+                if (run != null) return new EnqueuedRun(run, false, false);
+            }
+        }
         if (executionId != null && runs.wasDeleted(id)) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RUN_NOT_FOUND);
         }
@@ -143,6 +153,15 @@ class WorkflowQueueing {
         run.setAvailableAt(now);
         int inserted = runs.enqueue(run);
         return new EnqueuedRun(runs.selectById(id), inserted == 1, false);
+    }
+
+    private String candidateRunId(String projectId,
+        String revision,
+        String candidateJson,
+        UpstreamWorkflowEntryDto entry) {
+        String key = String.join("\n", projectId, revision, candidateJson);
+        if (entry != null) key += "\n" + entry.id();
+        return UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8)).toString();
     }
 
     UpstreamCheckDto workspaceCheck(long time) {

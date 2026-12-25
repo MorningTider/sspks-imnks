@@ -1290,16 +1290,21 @@ class WorkflowDefinitions {
             .map(BuildPipelineStageDto::dependencyInput)
             .filter(Objects::nonNull)
             .collect(Collectors.toSet());
-        return step.values() == null
-            ? required.isEmpty()
-            : required.equals(step
-                      .values()
-                      .inputs()
-                      .stream()
-                      .map(ValueInput::name)
-                      .filter(name ->
-                              !BuildClaimDto.SOURCE_ARCHIVE_INPUT.equals(name))
-                      .collect(Collectors.toSet()));
+        if (step.values() == null) return required.isEmpty();
+        Set<String> bound = step
+            .values()
+            .inputs()
+            .stream()
+            .map(ValueInput::name)
+            .collect(Collectors.toCollection(HashSet::new));
+        // BuildKit 依赖固定提交的 Git 工作区，普通依赖归档仍按端口绑定。
+        boolean usesSourceArchive = bound.remove(BuildClaimDto.SOURCE_ARCHIVE_INPUT);
+        return (required.equals(bound) &&
+            (!usesSourceArchive ||
+                stages
+                    .stream()
+                    .noneMatch(stage ->
+                        "buildkit-shell".equals(stage.executor()))));
     }
 
     boolean localApplication(Step step) {

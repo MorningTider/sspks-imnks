@@ -209,11 +209,13 @@ public class PythonBuildExecutor implements BuildExecutor {
                     case "11" -> 11;
                     case "12" -> 12;
                     case "13" -> 13;
+                    case "14" -> 14;
                     case "15" -> 15;
                     case "16" -> 16;
                     case "17" -> 17;
                     case "18" -> 18;
-                    case "14" -> 14;
+                    case "19" -> BuildPipelineDto.SCRIPT_TOOLS;
+                    case "20" -> BuildPipelineDto.BUILDKIT_TOOLS;
                     case "0" -> 0;
                     default -> throw new IOException("本机构建预检格式无效");
                 };

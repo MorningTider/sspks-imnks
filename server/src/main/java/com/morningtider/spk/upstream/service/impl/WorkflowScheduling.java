@@ -451,6 +451,7 @@ class WorkflowScheduling {
         if (!started &&
             !queued.tagSkipped() &&
             execution == null &&
+            workflow.getRevision().equals(queued.run().getRevision()) &&
             "FAILED".equals(queued.run().getState())) {
             String reason = retryFailedSchedule(queued.run(), check);
             started = reason == null;

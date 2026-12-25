@@ -180,3 +180,60 @@ test("服务端修订已变化时保留原流程和已保存状态", async (t) =
     assert.equal(state.dirty.value, false);
     assert.deepEqual(calls, [[workflow + "/template", "GET"]]);
 });
+
+test("BuildKit 主配方、备用配方和矩阵只禁用源码归档，保留依赖归档", async (t) => {
+    const saved = template();
+    const { state } = await editor(t, saved, { saved });
+    state.approvedRevisions.value = [14, 16, 19, 20].map((schemaVersion) => ({
+        id: String(schemaVersion),
+        schemaVersion,
+        template: "shell",
+        stages: [
+            { executor: schemaVersion === 19 ? "shell" : "buildkit-shell" },
+            { executor: "shell", dependencyInput: "deps" },
+        ],
+    }));
+    state.selectNode("build");
+    const node = state.selectedStep.value;
+    const ports = () => state.fixedInputs.value.map((port) => port.name);
+    const deps = { name: "deps", type: "ARCHIVE" };
+    const source = { name: "sourceArchive", type: "SOURCE_ARCHIVE" };
+    for (const id of ["14", "16", "20"]) {
+        node.value = "19";
+        node.values = { inputs: [source, deps], outputs: [] };
+        assert.deepEqual(ports(), ["sourceArchive", "deps"]);
+        node.value = id;
+        state.changeBuildRecipe();
+        assert.deepEqual(ports(), ["deps"]);
+        assert.deepEqual(node.values.inputs, [deps]);
+    }
+    node.value = "19";
+    node.values.inputs.push(source);
+    state.changeFallback({ target: { value: "20" } });
+    assert.deepEqual(ports(), ["deps"]);
+    assert.deepEqual(node.values.inputs, [deps]);
+    state.changeFallback({ target: { value: "" } });
+    assert.deepEqual(ports(), ["sourceArchive", "deps"]);
+    node.settings.variants = [{ revision: "14" }, { revision: "19" }];
+    assert.deepEqual(ports(), ["deps"]);
+});
+
+test("旧流程中的 BuildKit 源码归档可在保存前解除绑定", async (t) => {
+    const saved = template();
+    const { state, calls } = await editor(t, saved, { saved });
+    state.approvedRevisions.value = [
+        { id: "kit", stages: [{ executor: "buildkit-shell" }] },
+    ];
+    state.selectNode("build");
+    const node = state.selectedStep.value;
+    node.value = "kit";
+    node.values = {
+        inputs: [{ name: "sourceArchive", type: "SOURCE_ARCHIVE" }],
+        outputs: [],
+    };
+    await state.saveConfiguration();
+    assert.match(state.error.value, /解除源码归档绑定/);
+    assert.deepEqual(calls, []);
+    state.unbindSourceArchive(node);
+    assert.deepEqual(node.values.inputs, []);
+});

@@ -76,6 +76,30 @@ public class UpstreamWorkflowController {
                     principal.getName())));
     }
 
+    /** 只接受修订标识，服务端读取审批后的实际配置。 */
+    public record ToolchainMigration(String expectedRevision,
+        String fromRevision,
+        String toRevision) {}
+
+    /**
+     * 管理员迁移或回退应用构建工具锁，不执行流水线。
+     *
+     * @param projectId 流水线所属项目
+     * @param request 预期流程修订及待替换的两个配方修订
+     * @param principal 已登录的管理员
+     * @return 切换后的流程配置
+     */
+    @PostMapping("/toolchain-migration")
+    public Result<UpstreamWorkflowVo> migrateToolchain(@PathVariable String projectId,
+        @RequestBody ToolchainMigration request,
+        Principal principal) {
+        return ResultUtils.success(UpstreamWorkflowVo.from(workflow.migrateToolchain(projectId,
+                    request.expectedRevision(),
+                    request.fromRevision(),
+                    request.toRevision(),
+                    principal.getName())));
+    }
+
     /** 管理员确认的自动接入配置。 */
     public record Setup(String commitSha,
         BuildPipelineRequest recipe,

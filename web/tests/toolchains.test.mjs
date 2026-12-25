@@ -77,6 +77,38 @@ const overview = {
     ],
 };
 
+test("客户端版本锁区分容器内的编译环境，按显示名称筛选", async (t) => {
+    const entry = overview.locks[0];
+    requests(t, [
+        {
+            ...overview,
+            locks: [
+                {
+                    ...entry,
+                    template: "buildkit",
+                    name: "构建前端",
+                    lock: "linux/amd64;bash=5;docker=27;buildx=0.20",
+                },
+                {
+                    ...entry,
+                    template: "script",
+                    position: 2,
+                    name: "整理归档",
+                    lock: "linux/amd64;bash=5;python=3.12",
+                },
+            ],
+        },
+    ]);
+    const { state, render } = await mount("pages/AdminBuildEnvironmentsPage");
+    await state.load();
+    assert.match(await render(), /脚本执行环境/);
+    state.text.value = "客户端";
+    const content = await render();
+    assert.match(content, /BuildKit 客户端/);
+    assert.match(content, /buildx 0.20/);
+    assert.doesNotMatch(content, /整理归档/);
+});
+
 test("构建环境显示来源和近期锁，摘要可筛选，预览仅查询目标版本要求", async (t) => {
     const calls = requests(t, [overview, approved]);
     const { state, render } = await mount("pages/AdminBuildEnvironmentsPage");

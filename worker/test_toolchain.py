@@ -2,6 +2,7 @@
 import hashlib
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import time
 import unittest
@@ -29,6 +30,62 @@ class ToolchainTest(unittest.TestCase):
 
     def prepare(self, *stages, replay=False):
         tools.prepare_tools(stages, self.workspace, lambda _: None, self.deadline, replay=replay)
+
+    def test_client_lock_rejects_untrusted_images_and_invalid_versions(self):
+        pin = "linux/amd64;bash=5.2;docker=28.0.1;buildx=0.21.1"
+        client = dict(executor="buildkit-shell", image="sha256:" + "a"*64, command="true",
+                      autoToolchain="buildkit", toolchainLock=pin)
+        tools.validate_script_pin(client)
+        for invalid in (dict(image="runner:latest"), dict(image=self.stage["image"]), dict(command=" "),
+                        dict(autoToolchain="script"), dict(toolchainLock="linux/amd64;bash=5;docker=28"),
+                        dict(command="git describe"), dict(command="python3 ./build.py"),
+                        dict(toolchainLock=pin.replace(";bash=5.2", "")),
+                        dict(toolchainLock=pin.replace("amd64", "arm64")), dict(dependencyInput="archive"),
+                        *(dict(toolchainLock=pin + ";" + field) for field in (
+                            "docker=28", "jdk=21", "python=1.2.3.4.5", "git=v2.50", "git=123456789",
+                            "sha512=" + "f"*128, "native512=" + "e"*128))):
+            with self.subTest(invalid=invalid), self.assertRaises(DependencyArchiveError):
+                tools.validate_script_pin({**client, **invalid})
+
+    def test_real_script_wrapper_checks_all_client_versions_before_project_code(self):
+        runner = (Path(__file__).parent / "sspks_tools.sh").read_text()
+        runner = runner.replace("/build-application.sh", '"$TEST_APPLICATION"')
+        app = self.workspace / "app.sh"
+        app.write_text('test -z "${SPK_TOOLCHAIN_LOCK:-}${SPK_SCRIPT_TOOLS:-}" && echo "Started $1"')
+        for executable, body in {
+            "python3": 'echo "Python 3.12.10"',
+            "git": 'echo "git version 2.49.0"',
+            "bash": 'echo "GNU bash, version 5.2.4(1)-release"',
+            "docker": """case "$*" in
+                         --version) echo "Docker version 28.0.1, build cccc" ;;
+                         "buildx version") echo "github.com/docker/buildx v0.21.1 cccc" ;;
+                         *) exit 1 ;;
+                         esac""",
+        }.items():
+            stub = self.workspace / executable
+            stub.write_text("#!/bin/sh\n" + body + "\n")
+            stub.chmod(0o755)
+        pin = "linux/amd64;bash=5.2.4;python=3.12.10;git=2.49.0;docker=28.0.1;buildx=0.21.1"
+
+        def probe(lock):
+            env = dict(PATH=str(self.workspace), TEST_APPLICATION=str(app),
+                       SPK_SCRIPT_TOOLS="1", SPK_TOOLCHAIN_LOCK=lock)
+            return subprocess.run(["/bin/bash", "-c", runner, "fixture", "custom"], env=env,
+                                  capture_output=True, text=True)
+
+        result = probe(pin)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(5, result.stdout.count("Verified "))
+        self.assertIn("Started custom", result.stdout)
+        mismatch = probe(pin.replace("0.21.1", "0.21.2"))
+        self.assertEqual(2, mismatch.returncode)
+        self.assertIn("buildx 0.21.1, expected 0.21.2", mismatch.stderr)
+        self.assertNotIn("Started", mismatch.stdout)
+        (self.workspace / "git").unlink()
+        missing = probe(pin)
+        self.assertEqual(2, missing.returncode)
+        self.assertIn("Missing or unusable locked tool: git", missing.stderr)
+        self.assertNotIn("Started", missing.stdout)
 
     @patch("sspks_toolchain.prepare_image")
     def test_no_egress_on_invalid_job_and_replay(self, pull):

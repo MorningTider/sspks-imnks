@@ -876,6 +876,33 @@ function outputsFor(step: WorkflowStep) {
     );
 }
 
+function requiresGitCheckout(step: WorkflowStep) {
+    if (step.kind !== "BUILD_SPK" && step.kind !== "BUILD_APPLICATION")
+        return false;
+    const variants = step.settings?.variants ?? [];
+    const revisions = new Set(
+        variants.length ? variants.map((item) => item.revision) : [step.value],
+    );
+    if (step.settings?.fallbackRevision)
+        revisions.add(step.settings.fallbackRevision);
+    return approvedRevisions.value.some(
+        (item) =>
+            revisions.has(item.id) &&
+            item.stages.some((stage) => stage.executor === "buildkit-shell"),
+    );
+}
+
+function hasSourceArchive(step: WorkflowStep) {
+    return step.values?.inputs.some((input) => input.name === "sourceArchive");
+}
+
+function unbindSourceArchive(step: WorkflowStep) {
+    if (step.values)
+        step.values.inputs = step.values.inputs.filter(
+            (input) => input.name !== "sourceArchive",
+        );
+}
+
 function inputsFor(step: WorkflowStep): WorkflowValuePort[] {
     if (step.kind === "BUILD_SPK" || step.kind === "BUILD_APPLICATION") {
         const revision = approvedRevisions.value.find(
@@ -885,15 +912,16 @@ function inputsFor(step: WorkflowStep): WorkflowValuePort[] {
             revision?.stages?.flatMap((stage) =>
                 stage.dependencyInput ? [stage.dependencyInput] : [],
             ) ?? [];
-        const sourceInputs: WorkflowValuePort[] = independent.value
-            ? []
-            : [
-                  {
-                      name: "sourceArchive",
-                      type: "SOURCE_ARCHIVE",
-                      optional: true,
-                  },
-              ];
+        const sourceInputs: WorkflowValuePort[] =
+            independent.value || requiresGitCheckout(step)
+                ? []
+                : [
+                      {
+                          name: "sourceArchive",
+                          type: "SOURCE_ARCHIVE",
+                          optional: true,
+                      },
+                  ];
         return [
             ...sourceInputs,
             ...[...new Set(names)].map((name): WorkflowValuePort => ({
@@ -1048,11 +1076,12 @@ const fallbackOptions = computed(() => {
 });
 function changeFallback(event: Event) {
     const step = selectedStep.value;
-    if (step)
-        step.settings = {
-            ...step.settings,
-            fallbackRevision: (event.target as HTMLSelectElement).value || null,
-        };
+    if (!step) return;
+    step.settings = {
+        ...step.settings,
+        fallbackRevision: (event.target as HTMLSelectElement).value || null,
+    };
+    if (requiresGitCheckout(step)) unbindSourceArchive(step);
 }
 function changeBuildRecipe() {
     if (selectedStep.value?.settings)
@@ -2418,6 +2447,15 @@ function saveConfiguration() {
             throw new Error("请为条件判断选择输出并填写比较值。");
         }
         for (const step of configuration.value.steps) {
+            if (hasSourceArchive(step) && requiresGitCheckout(step)) {
+                selectNode(step.id);
+                propertyTab.value = "details";
+                throw new Error(
+                    "「" +
+                        nodeTitle(step) +
+                        "」使用 BuildKit，请先解除源码归档绑定。",
+                );
+            }
             const matrixIssue = matrixError(step, configuration.value.steps);
             if (matrixIssue) {
                 selectNode(step.id);
@@ -4026,6 +4064,24 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                                         >镜像检查或构建步骤失败时切换一次。仅列出已审批、模板和产物路径一致的修订。</small
                                     >
                                 </label>
+                                <template
+                                    v-if="requiresGitCheckout(selectedStep)"
+                                >
+                                    <small
+                                        >BuildKit
+                                        不支持源码归档，仍可绑定依赖归档。</small
+                                    >
+                                    <button
+                                        v-if="hasSourceArchive(selectedStep)"
+                                        type="button"
+                                        class="secondary"
+                                        @click="
+                                            unbindSourceArchive(selectedStep)
+                                        "
+                                    >
+                                        解除源码归档绑定
+                                    </button>
+                                </template>
                                 <button
                                     type="button"
                                     class="secondary"

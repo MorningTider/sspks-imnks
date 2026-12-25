@@ -63,7 +63,7 @@ from sspks_package import (
 from sspks_dependencies import (
     stage_dependency_directory,
 )
-from sspks_toolchain import prepare_tools
+from sspks_toolchain import prepare_script_tools, prepare_tools
 from sspks_steps import (
     STEP_EXECUTORS,
     check_pipeline_images,
@@ -93,6 +93,11 @@ from sspks_images import (
     offline_image_root,
     prepare_image,
 )
+
+
+SCRIPT_TOOLS_SCHEMA = 19
+BUILDKIT_TOOLS_SCHEMA = 20
+BUILDKIT_SCHEMAS = (BUILDKIT_SCHEMA_VERSION, 16, BUILDKIT_TOOLS_SCHEMA)
 
 
 def prepare_application_inputs(task, workspace, environment, package_version):
@@ -198,13 +203,13 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         if pipeline is not None:
             environment["SPK_WORKER_WORKSPACE_PIPELINE"] = "1"
     elif source_archive is not None:
-        if pipeline is not None and pipeline.get("schemaVersion") in (BUILDKIT_SCHEMA_VERSION, 16):
+        if pipeline is not None and pipeline.get("schemaVersion") in BUILDKIT_SCHEMAS:
             raise ValueError("BuildKit requires the exact Git checkout, not a source archive")
         if access is not None:
             raise ValueError("A prepared public archive cannot replace an authenticated checkout")
         restore_source_archive(task, source_archive, workspace, environment, lock_fd)
     else:
-        require_git_checkout = pipeline is not None and pipeline.get("schemaVersion") in (BUILDKIT_SCHEMA_VERSION, 16)
+        require_git_checkout = pipeline is not None and pipeline.get("schemaVersion") in BUILDKIT_SCHEMAS
         fetch_pinned_source(task, workspace, environment, lock_fd, access, require_git_checkout=require_git_checkout)
     environment["SPK_WORKER_CONTAINER_SCOPE"] = workspace.parent.name.removeprefix("sspks-worker-")
     environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / "image-evidence")
@@ -245,11 +250,12 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         executors = {stage.get("executor", "shell") for stage in stages}
         step_pipeline = schema_version in (
             STEP_PIPELINE_SCHEMA_VERSION, PIPELINE_SCHEMA_VERSION, TEST_PIPELINE_SCHEMA_VERSION,
-            DEPENDENCY_ARCHIVE_SCHEMA_VERSION, NODE_SCRIPT_SCHEMA_VERSION, PAYLOAD_ICON_SCHEMA_VERSION, BUILDKIT_SCHEMA_VERSION, 15, 16, 17,
+            DEPENDENCY_ARCHIVE_SCHEMA_VERSION, NODE_SCRIPT_SCHEMA_VERSION, PAYLOAD_ICON_SCHEMA_VERSION, 15, 17,
+            SCRIPT_TOOLS_SCHEMA, *BUILDKIT_SCHEMAS,
         )
         payload_icon = package_icon is not None and package_icon.startswith("payload:")
-        if ("buildkit-shell" in executors) != (schema_version in (BUILDKIT_SCHEMA_VERSION, 16)):
-            raise ValueError("BuildKit steps require pipeline schema version 14 or 16")
+        if ("buildkit-shell" in executors) != (schema_version in BUILDKIT_SCHEMAS):
+            raise ValueError("BuildKit steps require pipeline schema version 14, 16 or 20")
         if (payload_icon and schema_version < PAYLOAD_ICON_SCHEMA_VERSION
                 or schema_version == PAYLOAD_ICON_SCHEMA_VERSION and not payload_icon):
             raise ValueError("Icons from build outputs require pipeline schema version 10")
@@ -285,9 +291,12 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
                 log_stage("prepare-icon")
                 write_package_icons(package_icon, workspace, commit, environment, metadata)
         automatic = any(stage.get("autoToolchain") or stage.get("toolchainLock") for stage in stages)
-        if automatic != (schema_version == 17):
-            raise ValueError("Automatic toolchains require pipeline schema 17")
-        if automatic:
+        script_tools = schema_version in (SCRIPT_TOOLS_SCHEMA, BUILDKIT_TOOLS_SCHEMA)
+        if automatic != (schema_version == 17 or script_tools):
+            raise ValueError("Automatic toolchains require pipeline schema 17, 19 or 20")
+        if script_tools:
+            prepare_script_tools(pipeline, workspace, commit, environment, deadline, log_stage)
+        elif automatic:
             prepare_tools(stages, workspace, log_stage, deadline, replay=task.get("replay"))
         if stages:
             check_pipeline_images([stage["image"] for stage in stages] + [task["image"]],
@@ -388,8 +397,8 @@ def worker_schema_version():
             print("BuildKit capability check unavailable; claiming ordinary jobs only", flush=True)
         else:
             if probe.returncode == 0:
-                return 18  # BuildKit and automatic toolchains
-    return 17  # ordinary steps only; the queue excludes BuildKit schemas
+                return BUILDKIT_TOOLS_SCHEMA
+    return SCRIPT_TOOLS_SCHEMA  # ordinary steps only; the queue excludes BuildKit schemas
 
 
 def main():
@@ -430,7 +439,7 @@ def worker_capacity(schema):
     capacity = {"hostArchitecture": host_architecture(), "targetPlatform": worker_target_platform(),
                 "executionVersion": 1, "buildLimit": limits["buildSeconds"],
                 "clientLimit": limits["clientGiB"], "builderLimit": limits["builderGiB"]}
-    if schema in (16, 18):
+    if schema in (16, 18, BUILDKIT_TOOLS_SCHEMA):
         capacity["snapshotter"] = os.environ.get("SPK_BUILDKIT_SNAPSHOTTER") or "native"
         capacity["controlledNetwork"] = (os.environ.get("SPK_BUILDKIT_NETWORK") or "none") != "none"
     return capacity

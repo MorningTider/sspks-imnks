@@ -14,7 +14,7 @@ import {
     type BuildAttemptLog,
 } from "../api/buildTasks";
 import { compareSteps, changedLog } from "../utils/traceMetrics";
-import { versionLockLabel } from "../utils/toolVersions";
+import { toolchainLabel, versionLockLabel } from "../utils/toolVersions";
 import { formatDateTime, formatElapsedTime } from "../utils/dateTime";
 const props = defineProps<{
     selected: { project: string; run: WorkflowRunSummary }[];
@@ -64,7 +64,7 @@ function toolchainChanges(
             revision.stages.map((step, index) => [
                 step.stepKey || String(index + 1),
                 step.autoToolchain
-                    ? step.autoToolchain +
+                    ? toolchainLabel(step.autoToolchain) +
                       " · " +
                       versionLockLabel(step.toolchainLock)
                     : "固定镜像",
