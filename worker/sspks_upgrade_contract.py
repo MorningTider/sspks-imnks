@@ -15,6 +15,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from types import SimpleNamespace
 
 import sspks_app_probe
 from sspks_core import INSTALL_DIR, record_build_output, require_active_attempt, run_build_command
@@ -182,6 +183,39 @@ def cleanup_mode(root, package):
                        helper.read_bytes() if helper.is_file() else b"")
     require(marker, "应用升级验收缺少备份保护策略，请核对组包修订")
     return "1" if marker[1] == b"CLEANUP" else "0"
+
+
+def exercise_delivery(gate, target, previous, version, old_version, work, receipt):
+    """Reuse the installed contract verifier on final bytes, including first-release replays."""
+    root = target / "payload"
+    scripts = target / "scripts"
+    current = gate.package(root, delivery=True)
+    require(current["meta"]["packageVersion"] == version, "版本清单不匹配")
+    if old_version:
+        prior = gate.package(previous / "payload")
+        require(prior["meta"]["packageVersion"] == old_version, "迁移基线版本不匹配")
+        gate.check_pair(prior, current)
+        require(receipt or prior["fingerprint"] == current["fingerprint"], "结构变更缺少迁移证据")
+    else:
+        require(target == previous, "同版重放的载荷不一致")
+        prior = current
+    hooks = work / "hooks"
+    hooks.mkdir()
+    gate.stage_hooks(root, hooks)
+    for name in ("preupgrade", "postupgrade"):
+        original = scripts / ("sspks-original-" + name)
+        delivered = original if original.exists() else scripts / name
+        require(delivered.is_file() and not delivered.is_symlink()
+                and gate.sha(delivered) == gate.sha(hooks / name), "随包脚本与源码不一致")
+    protected = None
+    helper = scripts / "sspks-upgrade"
+    if helper.is_file() and b"\n# SSPKS-ACCEPTANCE-V1 CLEANUP\n" in helper.read_bytes():
+        require((scripts / "sspks-original-start-stop-status").is_file(), "缺少原服务入口")
+        protected = scripts
+    gate.verify_image(PG)
+    gate.verify_image(RUNNER, amd64=True)
+    args = SimpleNamespace(stage=root, pg_image=PG, runner_image=RUNNER, protection_scripts=protected)
+    gate.run_pair(args, previous / "payload", prior, current, hooks=hooks)
 
 
 def prepare_finished_upgrade(artifact, environment, lock_fd):

@@ -146,6 +146,8 @@ def delivery_evidence(root, contract, version):
 
 def prepare(report, policy, rows, startup, extra, dedicated):
     fulfilled = {"archive"}
+    if dedicated:
+        fulfilled.update(("process", "restart", "upgrade"))
     if extra:
         fulfilled.update(("process", "restart", "upgrade", "backup"))
     explicit = bool(policy.get("entrypoint") or policy.get("checks") or policy.get("services")
@@ -170,7 +172,7 @@ def prepare(report, policy, rows, startup, extra, dedicated):
     if any(r["kind"] == "operation" for r in rows):
         caps.add("api")
     if dedicated:
-        caps.add("delivery")
+        caps.update(("delivery", "extension", "process", "upgrade", "restart"))
     if runnable:
         expected = SERVICES & caps
         declared = {item["kind"] for item in plan.get("services", [])}
@@ -268,9 +270,11 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
               "plan": policy, "capabilities": ["archive"]}
     check(report, "archive", "PASSED", "安装包摘要、标识、文件结构及可解包性已核对")
     contracts, script = store.runtime()
+    dedicated = package in contracts
     extra = package in extensions.EXTENSIONS
-    runnable, explicit = prepare(report, policy, rows, startup, extra, package in contracts)
-    if package in contracts:
+    supplemental = dedicated or extra
+    runnable, explicit = prepare(report, policy, rows, startup, extra, dedicated)
+    if dedicated:
         try:
             present = delivery_evidence(target / "payload", contracts[package], version)
         except (OSError, ValueError, KeyError, TypeError):
@@ -278,8 +282,8 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
         if present:
             check(report, "delivery", "PASSED", "随包迁移报告与版本、提交及文件清单摘要一致。")
         else:
-            check(report, "delivery", "UNCOVERED", "包内缺少独立迁移回执，请核对组包验收记录。")
-    if not (extra or runnable or policy.get("requireBaseline")):
+            check(report, "delivery", "UNCOVERED", "无独立的结构迁移回执。结构变化时必须提供，回放只验证实际执行的路径。")
+    if not (supplemental or runnable or policy.get("requireBaseline")):
         check(report, "process", "UNCOVERED", "没有可直接在隔离环境运行的服务入口")
         return report if preview else classify(report, policy, explicit)
     try:
@@ -300,7 +304,7 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
         return report
     if not baseline and policy.get("requireBaseline"):
         return failure(report, "baseline", "策略要求有可用的同架构已发布旧版。")
-    if not (extra or runnable):
+    if not (supplemental or runnable):
         report["scope"] = "STATIC"
         return failure(report, "process", "无法执行必需的升级检查。")
     previous = target
@@ -314,20 +318,32 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
     platform = {"x86_64": "amd64", "noarch": "amd64", "armv8": "arm64", "arm64": "arm64", "aarch64": "arm64"}.get(arch)
     if not platform:
         return failure(report, "architecture", "当前隔离运行环境未覆盖该目标架构。")
-    if extra and platform != "amd64":
+    if supplemental and platform != "amd64":
         return failure(report, "architecture", "附加检查的运行镜像与架构不匹配。")
     gate = store.load_verifier(script)
-    stage = "extension" if extra else "runner"
+    stage = "extension" if supplemental else "runner"
     try:
         with gate.cancel_on_term():
-            if extra:
+            if dedicated:
+                store.exercise_delivery(gate, target, previous, version, report["previousVersion"], work, present)
+                check(report, "extension", "PASSED", "已核对交付清单，隔离数据库、生命周期脚本及应用读写检查通过。")
+                if not runnable:
+                    check(report, "process", "PASSED", "迁移前后应用已启动并通过健康检查。")
+                    check(report, "upgrade", "PASSED", "已执行升级前后脚本并核对迁移结果和备份内容。")
+                    check(report, "restart", "PASSED", "重新启动后已复核应用数据。")
+                    check(report, "backup", "UNCOVERED", "已检查备份内容，未从该备份重建完整环境。")
+            elif extra:
                 run_supplement(gate, report, previous, target, work, not runnable)
             if runnable:
                 stage = "runner"
                 run_plan(gate, report, previous, target, work, platform)
     except subprocess.TimeoutExpired:
         return failure(report, "timeout", HINTS["timeout"])
-    except (gate.Refused, ValueError, KeyError, OSError, TypeError, subprocess.SubprocessError):
+    except gate.Refused as exc:
+        if str(exc) == "isolated application probe failed: protection-capture":
+            return failure(report, "backup", "备份捕获失败（protection-capture）。请核对随包脚本的备份清单与实际生成的文件。")
+        return failure(report, stage, HINTS[stage])
+    except (ValueError, KeyError, OSError, TypeError, tarfile.TarError, subprocess.SubprocessError):
         return failure(report, stage, HINTS[stage])
     if explicit and not runnable:
         return failure(report, "process", "没有可执行配置的通用入口。")

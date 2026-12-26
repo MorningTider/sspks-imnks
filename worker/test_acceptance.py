@@ -10,7 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import sspks_acceptance as runner
 import sspks_accept_discovery as discovery
@@ -94,6 +94,52 @@ esac
         (self.app.scripts / "start-stop-status").unlink()
         self.artifact, self.digest = self.spk("static", self.app.target, self.app.scripts)
         self.assertEqual("FAILED", self.verify({"mode": "REQUIRED"}, code=2)["status"])
+
+    def test_registered_delivery_contract_replays_without_old_package_and_catches_backup_failure(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("DELETE FROM spk_artifacts")
+            db.commit()
+        _, script = runner.store.runtime()
+        gate = runner.store.load_verifier(script)
+        with patch.dict(os.environ, self.env), patch.object(runner.store, "runtime", return_value=(
+                {"unknown-example": {}}, script)), patch.object(runner.store, "load_verifier", return_value=gate), \
+                patch.object(runner, "delivery_evidence", return_value=False), \
+                patch.object(runner.store, "exercise_delivery") as exercise:
+            for fail in (True, False):
+                with tempfile.TemporaryDirectory() as directory:
+                    exercise.side_effect = gate.Refused(
+                        "isolated application probe failed: protection-capture") if fail else None
+                    result = runner.inspect(self.artifact, self.digest, {}, Path(directory))
+                    self.assertEqual("REPLAY", result["scope"])
+                    self.assertEqual("FAILED" if fail else "UNCOVERED", result["status"])
+                    self.assertEqual(exercise.call_args.args[1], exercise.call_args.args[2])
+                    if fail:
+                        self.assertIn("protection-capture", result["diagnostics"][-1])
+                    else:
+                        self.assertIn("restart", {c["id"] for c in result["checks"] if c["status"] == "PASSED"})
+
+    def test_contract_must_match_real_scripts_and_prior_migration(self):
+        tool = Mock()
+        tool.package.return_value = {"meta": {"packageVersion": "2-1"}, "fingerprint": "current"}
+        tool.sha.side_effect = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+        tool.stage_hooks.side_effect = lambda root, hooks: [
+            (hooks / name).write_bytes((self.app.scripts / name).read_bytes()) for name in ("preupgrade", "postupgrade")]
+        target = self.work / "release"
+        target.mkdir()
+        (target / "scripts").mkdir()
+        for hook in ("preupgrade", "postupgrade"):
+            (target / "scripts" / hook).write_bytes((self.app.scripts / hook).read_bytes())
+        with tempfile.TemporaryDirectory() as directory:
+            runner.store.exercise_delivery(tool, target, target, "2-1", None, Path(directory), False)
+        tool.run_pair.assert_called_once()
+        (target / "scripts/preupgrade").write_text("changed")
+        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(ValueError, "脚本"):
+            runner.store.exercise_delivery(tool, target, target, "2-1", None, Path(directory), False)
+        tool.package.side_effect = [tool.package.return_value,
+                                    {"meta": {"packageVersion": "1-1"}, "fingerprint": "previous"}]
+        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(ValueError, "迁移证据"):
+            runner.store.exercise_delivery(tool, target, self.work, "2-1", "1-1", Path(directory), False)
+        tool.run_pair.assert_called_once()
 
     def test_untrusted_sources_do_not_supply_additional_programs(self):
         (self.app.target / "acceptance-extensions.json").write_text('{"unknown-example":{"module":"test"}}')
