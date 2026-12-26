@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.toolchain.ToolVersions;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.OnboardingMatch;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisReportDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.entity.UpstreamAnalysisReportDo;
@@ -15,6 +16,7 @@ import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamAnalysisService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import com.morningtider.spk.upstream.service.UpstreamWorkflowNodeTemplateService;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.StringReader;
@@ -66,6 +68,9 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
 
     @Resource
     private GitCredentialService gitCredentials;
+
+    @Resource
+    private UpstreamWorkflowNodeTemplateService nodeTemplates;
 
     @Resource
     private HttpsGitVersionLookup git;
@@ -241,7 +246,12 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             }
         }
         if (!composeFiles.isEmpty() && !containersAllowed) unknowns.add("当前项目要求原生运行，Compose 只提供分析线索。");
-        if (composeFiles.isEmpty() &&
+        List<OnboardingMatch> matches =
+            incompleteScan || files.regularPaths().isEmpty()
+                ? List.of()
+                : nodeTemplates.onboardingMatches(files.regularPaths());
+        if (matches.isEmpty() &&
+            composeFiles.isEmpty() &&
             buildLocations.stream().noneMatch(l -> !l.templates().isEmpty())) {
             unknowns.add("未识别到可直接匹配的构建模板，请核对项目工作目录和打包方式。");
         }
@@ -287,7 +297,8 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             pythonDependencies(files.manifests().get("requirements.txt"),
                 files.manifests().get("pyproject.toml")),
             unknowns,
-            incompleteScan);
+            incompleteScan,
+            matches);
     }
 
     List<UpstreamAnalysisDto.BuildLocation> buildLocations(HttpsGitVersionLookup.BuildFiles files) {

@@ -11,6 +11,7 @@ export type ContextAction = {
 
 const props = defineProps<{
     position?: { x: number; y: number };
+    trigger?: HTMLElement;
     actions: ContextAction[];
     label: string;
     dark?: boolean;
@@ -37,17 +38,19 @@ watch(
         await nextTick();
         const box = menu.value?.getBoundingClientRect();
         if (!box) return;
+        const anchor = props.trigger?.getBoundingClientRect();
+        const x = anchor ? anchor.right - box.width : position.x;
+        const y =
+            anchor && position.y + box.height + 6 > window.innerHeight
+                ? anchor.top - box.height - 4
+                : position.y;
         placement.value = {
             left:
-                Math.max(
-                    6,
-                    Math.min(position.x, window.innerWidth - box.width - 6),
-                ) + "px",
+                Math.max(6, Math.min(x, window.innerWidth - box.width - 6)) +
+                "px",
             top:
-                Math.max(
-                    6,
-                    Math.min(position.y, window.innerHeight - box.height - 6),
-                ) + "px",
+                Math.max(6, Math.min(y, window.innerHeight - box.height - 6)) +
+                "px",
         };
         (buttons()[0] ?? menu.value)?.focus({ preventScroll: true });
     },
@@ -57,6 +60,7 @@ function dismissOutside(event: PointerEvent) {
     if (
         props.position &&
         event.target instanceof Node &&
+        !props.trigger?.contains(event.target) &&
         !menu.value?.contains(event.target)
     ) {
         emit("dismiss", false);
@@ -65,6 +69,10 @@ function dismissOutside(event: PointerEvent) {
 
 function dismissForResize() {
     if (props.position) emit("dismiss", false);
+}
+
+function dismissOnScroll(event: Event) {
+    if (props.trigger && event.target !== menu.value) emit("dismiss", false);
 }
 
 function navigate(event: KeyboardEvent) {
@@ -91,11 +99,13 @@ function navigate(event: KeyboardEvent) {
 
 onMounted(() => {
     document.addEventListener("pointerdown", dismissOutside, true);
+    document.addEventListener("scroll", dismissOnScroll, true);
     window.addEventListener("resize", dismissForResize);
 });
 
 onBeforeUnmount(() => {
     document.removeEventListener("pointerdown", dismissOutside, true);
+    document.removeEventListener("scroll", dismissOnScroll, true);
     window.removeEventListener("resize", dismissForResize);
 });
 </script>

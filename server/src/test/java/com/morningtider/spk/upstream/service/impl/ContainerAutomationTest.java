@@ -307,7 +307,8 @@ class ContainerAutomationTest {
             List.of(),
             List.of(),
             List.of(),
-            false);
+            false,
+            List.of());
     }
 
     private BuildPipelineDto base(Container item, boolean compose) {

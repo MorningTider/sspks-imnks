@@ -223,6 +223,7 @@ class ToolDeclarationsTest {
             {"engines":{"node":">=20 <23"},"packageManager":"pnpm@9.1.2+sha512.aa","scripts":{"build":"hidden"}}
             """);
         Files.createFile(ui.resolve("package-lock.json"));
+        Files.createFile(ui.resolve("custom.build"));
         Files.createFile(ui.resolve("pnpm-lock.yaml"));
         Files.createSymbolicLink(ui.resolve(".nvmrc"), Path.of("package.json"));
         Files.createFile(repository.resolve("app/Backend.csproj"));
@@ -238,6 +239,7 @@ class ToolDeclarationsTest {
             "fixed");
         String commit = git(repository, "rev-parse", "HEAD");
         Files.writeString(repository.resolve(".nvmrc"), "wrong");
+        Files.createFile(ui.resolve("unstaged.build"));
         HttpsGitVersionLookup lookup = new HttpsGitVersionLookup();
         ReflectionTestUtils.setField(lookup, "httpsProxy", "");
         ReflectionTestUtils.setField(lookup, "caFile", "");
@@ -246,6 +248,10 @@ class ToolDeclarationsTest {
             null);
         assertFalse(files.nestedScanTruncated());
         assertFalse(files.nestedNames().contains("app/ui/.nvmrc"));
+        assertTrue(files.regularPaths().contains("app/ui/custom.build"));
+        assertFalse(files.regularPaths().contains("app/ui/.nvmrc"));
+        assertFalse(files.regularPaths().contains("app/ui/unstaged.build"));
+        assertFalse(files.manifests().containsKey("app/ui/custom.build"));
         List<BuildLocation> found = service.buildLocations(files);
         BuildLocation node = found
             .stream()

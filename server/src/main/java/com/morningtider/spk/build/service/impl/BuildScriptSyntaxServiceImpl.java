@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.service.impl;
 
+import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptSyntaxDto;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
@@ -23,7 +24,6 @@ public class BuildScriptSyntaxServiceImpl implements BuildScriptSyntaxService {
 
     private static final Pattern BASH_LINE = Pattern.compile("line (\\d+)(?::| )");
     private static final Pattern PYTHON_POSITION = Pattern.compile("(?m)^SPK_SYNTAX_ERROR (\\d+) (\\d+)$");
-    private static final Pattern NODE_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9:._-]{0,63}");
     private static final String PARSE_PYTHON = """
     import sys
     try:
@@ -44,7 +44,7 @@ public class BuildScriptSyntaxServiceImpl implements BuildScriptSyntaxService {
             return invalid(1, null, "请输入有效代码，最多 16,384 字符。");
         }
         return switch (runtime) {
-            case "npm", "pnpm" -> NODE_NAME.matcher(code).matches()
+            case "npm", "pnpm" -> BuildScriptDto.validNodeScriptName(code)
                 ? valid("脚本名格式正确，脚本是否存在由构建环境确认。")
                 : invalid(1,
                       null,

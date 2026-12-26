@@ -5,6 +5,7 @@ import com.morningtider.spk.build.exception.BuildException;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Worker 在固定构建镜像内执行的独立任务。
@@ -13,6 +14,18 @@ public record BuildScriptDto(String image,
     String workDirectory,
     String command,
     String runtime) {
+    private static final Pattern NODE_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9:._-]{0,63}");
+
+    /**
+     * 检查包管理器脚本名称能否作为单个参数传给执行器。
+     *
+     * @param name 包管理器脚本名
+     * @return 是否符合脚本名约束
+     */
+    public static boolean validNodeScriptName(String name) {
+        return name != null && NODE_NAME.matcher(name).matches();
+    }
+
     public BuildScriptDto {
         runtime = runtime == null ? "shell" : runtime;
     }
@@ -49,6 +62,9 @@ public record BuildScriptDto(String image,
             return this;
         }
         if ("npm".equals(runtime)) {
+            if (!validNodeScriptName(command)) {
+                throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+            }
             return new BuildScriptDto(image,
                 workDirectory,
                 """

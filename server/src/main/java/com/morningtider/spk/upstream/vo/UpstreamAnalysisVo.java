@@ -2,6 +2,7 @@ package com.morningtider.spk.upstream.vo;
 
 import com.morningtider.spk.build.toolchain.ToolRequirement;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.OnboardingMatch;
 import java.util.List;
 
 /**
@@ -21,7 +22,8 @@ public record UpstreamAnalysisVo(String commitSha,
     List<String> mavenDependencies,
     List<String> pythonDependencies,
     List<String> unknowns,
-    boolean analysisTruncated) {
+    boolean analysisTruncated,
+    List<OnboardingMatch> onboardingMatches) {
     /**
      * 映射固定提交的分析内容。
      *
@@ -82,7 +84,8 @@ public record UpstreamAnalysisVo(String commitSha,
             result.mavenDependencies(),
             result.pythonDependencies(),
             result.unknowns(),
-            result.analysisTruncated());
+            result.analysisTruncated(),
+            result.onboardingMatches());
     }
 
     private static NativeLaunch launch(UpstreamAnalysisDto.NativeLaunch source) {

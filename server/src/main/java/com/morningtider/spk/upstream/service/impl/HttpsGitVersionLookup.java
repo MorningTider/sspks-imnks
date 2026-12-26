@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -418,7 +419,8 @@ public class HttpsGitVersionLookup {
         return new BuildFiles(List.copyOf(roots),
             Map.copyOf(manifests),
             children,
-            incomplete);
+            incomplete,
+            nested.regularPaths());
     }
 
     private NestedBuildFiles readNestedBuildFiles(Path directory, String commit)
@@ -457,9 +459,10 @@ public class HttpsGitVersionLookup {
                         entry.startsWith("100644 blob ") ||
                         entry.startsWith("100755 blob "))
                 .map(entry -> entry.substring(entry.indexOf('\t') + 1))
-                .filter(this::nestedTemplateFile)
                 .toList();
-            return new NestedBuildFiles(names, truncated);
+            return new NestedBuildFiles(names.stream().filter(this::nestedTemplateFile).toList(),
+                truncated,
+                Set.copyOf(names));
         } catch (ExecutionException | TimeoutException exception) {
             throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
         } finally {
@@ -664,12 +667,25 @@ public class HttpsGitVersionLookup {
             : null;
     }
 
+    /**
+     * 仓库分析所需的构建文件、已读清单与普通文件路径。完整路径仅作内存匹配。
+     */
     public record BuildFiles(List<String> names,
         Map<String, String> manifests,
         List<String> nestedNames,
-        boolean nestedScanTruncated) {}
+        boolean nestedScanTruncated,
+        Set<String> regularPaths) {
+        public BuildFiles(List<String> names,
+            Map<String, String> manifests,
+            List<String> nestedNames,
+            boolean nestedScanTruncated) {
+            this(names, manifests, nestedNames, nestedScanTruncated, Set.of());
+        }
+    }
 
-    private record NestedBuildFiles(List<String> names, boolean truncated) {}
+    private record NestedBuildFiles(List<String> names,
+        boolean truncated,
+        Set<String> regularPaths) {}
 
     void deleteTemporaryRepository(Path directory) throws IOException {
         try (Stream<Path> paths = Files.walk(directory)) {

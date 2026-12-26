@@ -58,6 +58,7 @@ const props = withDefaults(
 );
 const emit = defineEmits<{ close: []; saved: []; configure: [] }>();
 const open = ref(true);
+let disposed = false;
 const busy = ref(false);
 const error = ref("");
 const executable = ref("");
@@ -90,6 +91,9 @@ const prefix = computed(() =>
           : "",
 );
 const item = ref<RecipeCandidate>();
+const needsConfirmation = computed(
+    () => !!expectedRevision.value || !!item.value?.node,
+);
 const reason = ref("");
 const alternatives = ref<RecipeCandidate[]>([]);
 const matched = ref<ToolchainResolution>();
@@ -100,7 +104,13 @@ const preset = ref("");
 const fallback = ref("");
 const recoverCold = ref(true);
 const recovery = computed(() => {
-    if (!item.value || !preset.value || item.value.tools?.length) return;
+    if (
+        !item.value ||
+        !preset.value ||
+        item.value.tools?.length ||
+        item.value.node
+    )
+        return;
     if (!recoverCold.value)
         return fallback.value
             ? {
@@ -176,6 +186,18 @@ function selectMatched() {
 }
 async function selectEnvironment(recipe: RecipeCandidate) {
     clearEnvironment();
+    if (recipe.node) {
+        const { script, onboarding } = recipe.node;
+        localEnvironment.value = {
+            name: recipe.template,
+            executor: recipe.executor,
+            image: script.image,
+            dependency: onboarding.dependencyArchiveSha256 ?? null,
+            platform: platformForArchitecture(onboarding.architecture),
+        };
+        preset.value = recipe.template;
+        return;
+    }
     if (!recipe.tools?.length) {
         if (!options.value.length) pinImage();
         else
@@ -223,6 +245,7 @@ async function changeArchitecture(event: Event) {
         return;
     architecture.value = target;
     error.value = "";
+    if (alternatives.value.some((entry) => entry.node)) return analyze();
     await selectEnvironment(recipe);
 }
 async function chooseTarget(event: Event) {
@@ -253,19 +276,24 @@ watch(open, (value) => {
         emit("close");
     }
 });
-onBeforeUnmount(() => resolutionId++);
-watch([executable, parameters, files], () => {
+onBeforeUnmount(() => {
+    disposed = true;
     clearEnvironment();
+});
+function resetRecipe() {
+    clearEnvironment();
+    if (item.value?.node) dataDirectory.value = "data";
     item.value = undefined;
     alternatives.value = [];
-    confirmed.value = false;
+    reason.value = "";
     error.value = "";
-});
+}
+watch([executable, parameters, files], resetRecipe);
 watch(preset, () => {
     if (preset.value === fallback.value) fallback.value = "";
 });
 watch(
-    [preset, fallback, recoverCold, start, localEnvironment],
+    [preset, fallback, recoverCold, start, dataDirectory, localEnvironment],
     () => {
         confirmed.value = false;
     },
@@ -274,13 +302,9 @@ watch(
 
 async function load(quick = false) {
     if (busy.value) return;
-    clearEnvironment();
+    resetRecipe();
     busy.value = true;
     blocked.value = false;
-    error.value = "";
-    item.value = undefined;
-    alternatives.value = [];
-    confirmed.value = false;
     expectedRevision.value = undefined;
     commit.value = "";
     releaseMode.value = false;
@@ -353,9 +377,7 @@ async function load(quick = false) {
 function switchSource() {
     if (busy.value || !canSwitchSource.value) return;
     if (releaseMode.value) return analyze();
-    clearEnvironment();
-    item.value = undefined;
-    error.value = "";
+    resetRecipe();
     releaseMode.value = true;
 }
 
@@ -368,13 +390,9 @@ async function analyze(quick = false, chosen?: RecipeCandidate) {
     )
         return;
     releaseMode.value = false;
-    confirmed.value = false;
     busy.value = true;
     needsArchitecture.value = false;
-    error.value = "";
-    item.value = undefined;
-    clearEnvironment();
-    alternatives.value = [];
+    resetRecipe();
     try {
         const input = parseInputs(
             executable.value,
@@ -400,6 +418,10 @@ async function analyze(quick = false, chosen?: RecipeCandidate) {
             props.project.id,
             commit.value,
             input,
+        );
+        const nodes = result.nodes.filter(
+            (entry) =>
+                entry.node?.onboarding.architecture === architecture.value,
         );
         let selected = chooseRecipe(
             result.items,
@@ -428,6 +450,7 @@ async function analyze(quick = false, chosen?: RecipeCandidate) {
         const entry = result.items.find((i) => i.runtime && !i.launch);
         if (
             entry &&
+            !nodes.length &&
             !result.composeFiles.length &&
             !selected.item?.launch &&
             !selected.item?.compose
@@ -445,17 +468,39 @@ async function analyze(quick = false, chosen?: RecipeCandidate) {
                     !!entry.tools?.length,
             );
         }
+        if (nodes.length) {
+            quick = false;
+            const builtins = selected.item
+                ? [selected.item]
+                : alternatives.value;
+            alternatives.value = [...builtins, ...nodes];
+            if (!chosen && alternatives.value.length > 1) {
+                reason.value = "有多种构建方案，请选择一个并核对内容。";
+                return;
+            }
+        }
         const recipe = chosen
-            ? alternatives.value.find(
-                  (entry) =>
-                      entry.workDirectory === chosen.workDirectory &&
-                      entry.template === chosen.template,
+            ? alternatives.value.find((entry) =>
+                  chosen.node
+                      ? entry.node?.id === chosen.node.id
+                      : !entry.node &&
+                        entry.workDirectory === chosen.workDirectory &&
+                        entry.template === chosen.template,
               )
-            : selected.item;
+            : (selected.item ?? nodes[0]);
+        if (chosen && !recipe)
+            throw new Error("所选方案已变化或不再匹配，请重新分析并选择。");
         if (!recipe)
             throw new Error(
                 [
                     selected.reason,
+                    ...(result.nodes.length && !nodes.length
+                        ? [
+                              "节点库中匹配的脚本不支持目标架构 " +
+                                  architecture.value +
+                                  "。",
+                          ]
+                        : []),
                     ...result.notes,
                     ...result.containers.flatMap((row) => row.checks),
                 ].join(" "),
@@ -466,6 +511,7 @@ async function analyze(quick = false, chosen?: RecipeCandidate) {
                 recipe.command.endsWith(" " + row.digest),
         );
         adapt.value =
+            !recipe.node &&
             !reviewCompose &&
             manifest?.adaptationDigest &&
             /^[a-f0-9]{64}$/.test(manifest.adaptationDigest) &&
@@ -479,6 +525,12 @@ async function analyze(quick = false, chosen?: RecipeCandidate) {
         presets.value = policy.environments;
         item.value = recipe;
         reason.value = chosen ? "手动选择构建目录和模板。" : selected.reason;
+        if (recipe.node) {
+            dataDirectory.value = recipe.node.onboarding.dataDirectory;
+            reason.value = result.composeFiles.length
+                ? "此节点只构建原生服务，请另外核对 Compose 清单中的服务、端口和挂载。"
+                : "仓库文件和架构与节点库规则相符。";
+        }
         start.value =
             recipe.launch ?? (recipe.template === "go" ? "./dist/app" : "");
         const base = suggestInfo(
@@ -497,7 +549,9 @@ async function analyze(quick = false, chosen?: RecipeCandidate) {
             throw new Error(
                 "上游版本不是可用的数字版本，请在编排中设置版本规则。",
             );
-        suggestedInfo.value = withRuntimeDependency(base, recipe.dependency);
+        suggestedInfo.value = recipe.node
+            ? writeInfoField(base, "arch", recipe.node.onboarding.architecture)
+            : withRuntimeDependency(base, recipe.dependency);
         if (
             policy.protectedIds.some((name) =>
                 info.value.includes('package="' + name + '"'),
@@ -509,6 +563,7 @@ async function analyze(quick = false, chosen?: RecipeCandidate) {
         await selectEnvironment(recipe);
         if (reviewCompose) quick = false;
     } catch (e) {
+        if (item.value?.node) dataDirectory.value = "data";
         item.value = undefined;
         error.value = e instanceof Error ? e.message : "分析失败。";
     } finally {
@@ -599,9 +654,11 @@ function draft(name: string, override?: string): PipelineDraft {
         serviceScript = nativeServiceScript(
             start.value,
             dataDirectory.value,
-            "",
+            selected.node?.onboarding.readyCommand ?? "",
             180,
-            selected.artifactPath === "sspks-native" ? "sspks-native" : ".",
+            !selected.node && selected.artifactPath === "sspks-native"
+                ? "sspks-native"
+                : ".",
         );
     return {
         packageStep: stages[stages.length - 1].stepKey,
@@ -616,6 +673,8 @@ function draft(name: string, override?: string): PipelineDraft {
 }
 async function initialize(release?: ReleaseSetup) {
     if (
+        disposed ||
+        !open.value ||
         busy.value ||
         resolving.value ||
         blocked.value ||
@@ -627,7 +686,7 @@ async function initialize(release?: ReleaseSetup) {
         !release &&
         (!item.value ||
             fixedTargetMismatch.value ||
-            (expectedRevision.value && !confirmed.value))
+            (needsConfirmation.value && !confirmed.value))
     )
         return;
     busy.value = true;
@@ -666,7 +725,7 @@ onMounted(() => load(props.quick));
 <template>
     <AdminFormDialog
         v-model="open"
-        :title="project.name + ' · 自动接入'"
+        :title="project.name + (quick ? ' · 自动接入' : ' · 接入设置')"
         :busy="busy"
     >
         <div class="automation">
@@ -738,17 +797,34 @@ onMounted(() => load(props.quick));
                     <button type="button" class="secondary" @click="analyze()">
                         重新分析
                     </button>
-                    <label v-if="alternatives.length"
+                    <label
+                        v-if="
+                            alternatives.length &&
+                            (!item || alternatives.length > 1)
+                        "
                         >构建目录与模板
                         <select @change="chooseTemplate">
-                            <option value="">请选择构建入口</option>
+                            <option :selected="!item" disabled value="">
+                                请选择构建入口
+                            </option>
                             <option
                                 v-for="(entry, index) in alternatives"
-                                :key="entry.workDirectory + entry.template"
+                                :key="
+                                    entry.node?.id ??
+                                    entry.workDirectory + entry.template
+                                "
                                 :selected="entry === item"
                                 :value="index"
                             >
                                 {{ entry.workDirectory }} · {{ entry.template }}
+                                <template v-if="entry.node">
+                                    ·
+                                    {{
+                                        entry.node.onboarding.matchFiles.join(
+                                            "、",
+                                        )
+                                    }}</template
+                                >
                                 {{
                                     entry.tools
                                         ?.map(
@@ -762,6 +838,12 @@ onMounted(() => load(props.quick));
                             </option>
                         </select>
                     </label>
+                    <p
+                        v-if="!item && alternatives.length && !error"
+                        role="status"
+                    >
+                        {{ reason }}
+                    </p>
                     <template v-if="item">
                         <strong
                             >{{ version }} · {{ commit.slice(0, 8) }} ·
@@ -903,7 +985,50 @@ onMounted(() => load(props.quick));
                                 恢复匹配结果
                             </button>
                         </section>
-                        <template v-if="localEnvironment">
+                        <section v-if="item.node" class="tool-requirements">
+                            <strong
+                                >核对节点库脚本 ·
+                                {{ item.node.onboarding.architecture }}</strong
+                            >
+                            <p>
+                                工作目录 <code>{{ item.workDirectory }}</code> ·
+                                匹配文件
+                                {{ item.node.onboarding.matchFiles.join("、") }}
+                            </p>
+                            <p>
+                                构建镜像
+                                <code>{{ item.node.script.image }}</code>
+                            </p>
+                            <p
+                                v-if="
+                                    item.node.onboarding.dependencyArchiveSha256
+                                "
+                            >
+                                依赖归档
+                                <code>{{
+                                    item.node.onboarding.dependencyArchiveSha256
+                                }}</code>
+                            </p>
+                            <pre>{{ item.command }}</pre>
+                            <p>
+                                构建产物
+                                <code>{{ item.artifactPath }}</code><span
+                                    v-if="item.port"
+                                >
+                                    · 服务端口 {{ item.port }}</span
+                                >
+                            </p>
+                            <template v-if="item.node.onboarding.readyCommand">
+                                <strong>就绪检查</strong>
+                                <pre>{{
+                                    item.node.onboarding.readyCommand
+                                }}</pre>
+                            </template>
+                            <p v-else>
+                                节点未配置就绪命令，请另外核对应用功能。
+                            </p>
+                        </section>
+                        <template v-else-if="localEnvironment">
                             <p>
                                 手动固定镜像后，后续提交将沿用此摘要。请自行核对工具版本和目标架构。
                             </p>
@@ -945,7 +1070,8 @@ onMounted(() => load(props.quick));
                                 </option>
                             </select>
                         </label>
-                        <label v-if="!matched && options.length > 1"
+                        <label
+                            v-if="!item.node && !matched && options.length > 1"
                             >备用构建环境
                             <select v-model="fallback">
                                 <option value="">沿用主环境</option>
@@ -962,6 +1088,7 @@ onMounted(() => load(props.quick));
                         </label>
                         <label
                             v-if="
+                                !item.node &&
                                 item.command.startsWith('# sspks-cache=project')
                             "
                         >
@@ -1006,13 +1133,22 @@ onMounted(() => load(props.quick));
                         <p>
                             首次运行立即入队。流水线依次执行构建、组包、自动验收、自动审批和发布。发布保护仍生效。
                         </p>
-                        <label v-if="expectedRevision">
+                        <label v-if="needsConfirmation">
                             <input
                                 v-model="confirmed"
                                 type="checkbox"
                                 required
                             />
-                            我已核对配方和再分发权限，确认将当前版本检查升级为自动发布流水线。
+                            <span v-if="item.node"
+                                >我已核对构建镜像、脚本、启动与就绪命令和再分发权限，确认{{
+                                    expectedRevision
+                                        ? "将当前版本检查升级为"
+                                        : "启用"
+                                }}自动发布流水线。</span
+                            >
+                            <span v-else
+                                >我已核对配方和再分发权限，确认将当前版本检查升级为自动发布流水线。</span
+                            >
                         </label>
                         <button
                             type="submit"
@@ -1020,7 +1156,7 @@ onMounted(() => load(props.quick));
                                 !preset ||
                                 resolving ||
                                 fixedTargetMismatch ||
-                                (!!expectedRevision && !confirmed) ||
+                                (needsConfirmation && !confirmed) ||
                                 (!!localEnvironment &&
                                     !fixedImage.test(localEnvironment.image))
                             "

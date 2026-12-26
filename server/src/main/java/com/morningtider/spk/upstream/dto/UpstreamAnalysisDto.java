@@ -1,6 +1,9 @@
 package com.morningtider.spk.upstream.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.toolchain.ToolRequirement;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowNodeTemplateDto.Onboarding;
 import java.util.List;
 
 /**
@@ -20,7 +23,22 @@ public record UpstreamAnalysisDto(String commitSha,
     List<String> mavenDependencies,
     List<String> pythonDependencies,
     List<String> unknowns,
-    boolean analysisTruncated) {
+    boolean analysisTruncated,
+    @JsonIgnore List<OnboardingMatch> onboardingMatches) {
+    // 节点库可随时变更，历史分析不持久化脚本，也不恢复过期的接入建议。
+    public UpstreamAnalysisDto {
+        onboardingMatches =
+            onboardingMatches == null
+                ? List.of()
+                : List.copyOf(onboardingMatches);
+    }
+
+    /** 当前提交匹配的独立构建脚本和原生启动约定。 */
+    public record OnboardingMatch(String id,
+        String name,
+        BuildScriptDto script,
+        Onboarding onboarding) {}
+
     /**
      * 单个镜像定义或编排服务的构建和运行线索，环境变量仅含名称。
      */

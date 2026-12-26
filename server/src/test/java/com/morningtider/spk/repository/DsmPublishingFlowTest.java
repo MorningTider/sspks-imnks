@@ -132,6 +132,7 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -7237,7 +7238,8 @@ class DsmPublishingFlowTest {
             List.of(),
             List.of(),
             List.of(),
-            false);
+            false,
+            List.of());
         long dayStart = Instant.now()
             .truncatedTo(ChronoUnit.DAYS)
             .toEpochMilli();
@@ -10084,6 +10086,116 @@ class DsmPublishingFlowTest {
         assertEquals(monitor, workflowService.configuration(project));
         assertTrue(workflowService.recent(project).isEmpty());
         assertNoSetupRecipes(project);
+    }
+
+    @Test
+    @Transactional
+    void matchesAdminNodeAndInitializesSourceWithItsPinnedWorkerScript() throws Exception {
+        String project = createSetupMonitor("");
+        checkSetupRelease(project, null, 0);
+        String projects = "/api/admin/upstream/projects/" + project;
+        String library = "/api/admin/upstream/workflow-node-types";
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String image = "registry.example.org/tools@sha256:" + "e".repeat(64);
+        String draft = """
+        {"name":"Native script","script":{"image":"%s","workDirectory":"app","runtime":"npm","command":"build:offline"},
+          "contract":{"onboarding":{"matchFiles":["custom.build","package-lock.json"],"architecture":"x86_64",
+            "artifactPath":"out","startCommand":"./out/server","port":8080}}}
+        """.formatted(image);
+        mvc.perform(authenticatedPost(library, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft.replace("\"onboarding\":",
+                        "\"fileOutput\":true,\"onboarding\":")))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0030102"));
+        MvcResult result = mvc
+            .perform(authenticatedPost(library, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.contract.onboarding.dataDirectory").value("data"))
+            .andReturn();
+        String id = JsonPath.read(result.getResponse().getContentAsString(),
+            "$.data.id");
+        // 其他节点的历史坏数据不应阻断本次分析。
+        MvcResult broken = mvc
+            .perform(authenticatedPost(library, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft.replace("Native script", "Broken script")))
+            .andExpect(status().isOk())
+            .andReturn();
+        String brokenId = JsonPath.read(broken.getResponse().getContentAsString(),
+            "$.data.id");
+        jdbcTemplate.update("UPDATE upstream_workflow_node_contracts SET contract_json=? WHERE template_id=?",
+            "{",
+            brokenId);
+        String endpoint = projects + "/analysis";
+        Object git = ReflectionTestUtils.getField(upstreamAnalysis, "git");
+        ReflectionTestUtils.setField(upstreamAnalysis,
+            "git",
+            new HttpsGitVersionLookup() {
+                @Override
+                public BuildFiles buildFiles(String url,
+                    String sha,
+                    GitRepositoryAccessDto access) {
+                    assertEquals(OFFICIAL_COMMIT, sha);
+                    return new BuildFiles(List.of(),
+                        Map.of(),
+                        List.of(),
+                        false,
+                        Set.of("app/custom.build", "app/package-lock.json"));
+                }
+            });
+        JsonNode match;
+        try {
+            MvcResult report = mvc
+                .perform(authenticatedPost(endpoint, session, token).param("commitSha",
+                        OFFICIAL_COMMIT))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.onboardingMatches.length()").value(1))
+                .andExpect(jsonPath("$.data.onboardingMatches[0].id").value(id))
+                .andExpect(jsonPath("$.data.onboardingMatches[0].script.runtime").value("shell"))
+                .andExpect(jsonPath("$.data.onboardingMatches[0].script.image").value(image))
+                .andExpect(jsonPath("$.data.onboardingMatches[0].onboarding.port").value(8080))
+                .andReturn();
+            match = objectMapper
+                .readTree(report.getResponse().getContentAsByteArray())
+                .at("/data/onboardingMatches/0");
+            mvc.perform(get(endpoint)
+                    .session(session)
+                    .param("commitSha", OFFICIAL_COMMIT))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.analysis.onboardingMatches").isEmpty());
+        } finally {
+            ReflectionTestUtils.setField(upstreamAnalysis, "git", git);
+        }
+        assertTrue(workflowService.recent(project).isEmpty());
+        JsonNode script = match.path("script");
+        assertTrue(script.path("command").asText().contains("name='build:offline'"));
+        ObjectNode request = objectMapper
+            .createObjectNode()
+            .put("commitSha", OFFICIAL_COMMIT)
+            .put("expectedRevision",
+                workflowService.configuration(project).revision())
+            .put("startNow", true);
+        JsonNode recipe = objectMapper.readTree(SOURCE_MONITOR_RECIPE);
+        ObjectNode stage = (ObjectNode) recipe.at("/stages/0");
+        stage
+            .put("image", script.path("image").asText())
+            .put("workDirectory", script.path("workDirectory").asText())
+            .put("command", script.path("command").asText())
+            .put("artifactPath", match.at("/onboarding/artifactPath").asText());
+        request.set("recipe", recipe);
+        mvc.perform(authenticatedPost(projects + "/workflow/initialize", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(request.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.steps[1].kind").value("BUILD_APPLICATION"))
+            .andExpect(jsonPath("$.data.steps[4].settings.approval.mode").value("AUTO"))
+            .andExpect(jsonPath("$.data.steps[5].kind").value("PUBLISH"));
+        assertEquals("QUEUED",
+            workflowService.recent(project).getFirst().state());
     }
 
     @Test

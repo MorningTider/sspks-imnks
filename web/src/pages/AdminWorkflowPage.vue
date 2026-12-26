@@ -52,6 +52,7 @@ import AiDraftDialog from "../components/AiDraftDialog.vue";
 import BuildTaskPanel from "../components/BuildTaskPanel.vue";
 import WorkflowPackageFields from "../components/WorkflowPackageFields.vue";
 import WorkflowScriptFields from "../components/WorkflowScriptFields.vue";
+import WorkflowOnboardingFields from "../components/WorkflowOnboardingFields.vue";
 import WorkflowScriptFiles from "../components/WorkflowScriptFiles.vue";
 import WorkflowScriptValues from "../components/WorkflowScriptValues.vue";
 import WorkflowPortBindings from "../components/WorkflowPortBindings.vue";
@@ -112,6 +113,7 @@ import {
     type WorkflowEntry,
     type WorkflowKind,
     type WorkflowOutcome,
+    type OnboardingRule,
     type WorkflowNodeContract,
     type WorkflowNodeTemplate,
     type WorkflowPosition,
@@ -519,8 +521,18 @@ const templateDraft = ref<
     Omit<WorkflowNodeTemplate, "contract"> & {
         values?: ScriptValuePorts | null;
         files?: ScriptFilePorts | null;
+        onboarding?: OnboardingRule | null;
     }
 >();
+const templateHasPorts = computed(() => {
+    const { values, files } = templateDraft.value ?? {};
+    return Boolean(
+        values?.inputs.length ||
+        values?.outputs.length ||
+        files?.inputs.length ||
+        files?.output,
+    );
+});
 const templatePortsDialog = ref(false);
 const artifactTemplates = {
     uploaded: "UPLOAD",
@@ -978,14 +990,17 @@ const libraryItems = computed(() => [
         color: "amber",
         custom: true,
         group: "custom",
-        description: item.contract
-            ? "输入 " +
-              (item.contract.inputs.length + item.contract.fileInputs.length) +
-              " 个 · 输出 " +
-              (item.contract.outputs.length +
-                  Number(item.contract.fileOutput)) +
-              " 个"
-            : undefined,
+        description: item.contract?.onboarding
+            ? `接入规则 · ${item.contract.onboarding.architecture} · ${item.contract.onboarding.matchFiles.length} 个文件`
+            : item.contract
+              ? "输入 " +
+                (item.contract.inputs.length +
+                    item.contract.fileInputs.length) +
+                " 个 · 输出 " +
+                (item.contract.outputs.length +
+                    Number(item.contract.fileOutput)) +
+                " 个"
+              : undefined,
     })),
 ]);
 const inputChoices = computed(() => {
@@ -2048,12 +2063,17 @@ function openNodeDialog(key?: string) {
     const template = nodeTemplates.value.find(
         (item) => "custom:" + item.id === key,
     );
+    const rule = template?.contract?.onboarding;
+    templatePortsDialog.value = false;
     templateDraft.value = template
         ? {
               id: template.id,
               name: template.name,
               script: { ...template.script },
               ...templatePorts(template.contract),
+              onboarding: rule
+                  ? { ...rule, matchFiles: [...rule.matchFiles] }
+                  : rule,
           }
         : {
               id: null,
@@ -2088,11 +2108,22 @@ async function changeNodeLibrary(remove: boolean) {
                 (item) => item.id !== template.id,
             );
         } else {
+            const rule = template.onboarding;
+            if (rule && templateHasPorts.value)
+                throw new Error("接入规则不能使用值端口或文件交接。");
+            if (
+                rule &&
+                new Set(rule.matchFiles).size !== rule.matchFiles.length
+            )
+                throw new Error("匹配文件不能重复，请移除重复的路径。");
             const saved = await saveWorkflowNodeTemplate({
                 id: template.id,
                 name: template.name,
                 script: template.script,
-                contract: portableContract(template.values, template.files),
+                contract: {
+                    ...portableContract(template.values, template.files),
+                    onboarding: rule,
+                },
             });
             if (saved) {
                 nodeTemplates.value = [
@@ -4684,9 +4715,6 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                 class="node-template-form"
                 @submit.prevent="changeNodeLibrary(false)"
             >
-                <p v-if="libraryError" class="error" role="alert">
-                    {{ libraryError }}
-                </p>
                 <label
                     >节点名称
                     <input
@@ -4701,26 +4729,37 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                     :project-id="projectId"
                     :context="{ nodeName: templateDraft.name }"
                 />
-                <button
-                    type="button"
-                    class="secondary"
+                <WorkflowOnboardingFields
+                    v-model="templateDraft.onboarding"
+                    :has-ports="templateHasPorts"
+                    :work-directory="templateDraft.script.workDirectory"
                     :disabled="libraryBusy"
-                    @click="templatePortsDialog = true"
-                >
-                    配置值端口
-                    <span v-if="templateDraft.values">
-                        · {{ templateDraft.values.inputs.length }} 入 /
-                        {{ templateDraft.values.outputs.length }} 出
-                    </span>
-                </button>
-                <WorkflowScriptFiles
-                    v-model="templateDraft.files"
-                    :sources="[]"
-                    :output-locked="false"
-                    template
                 />
+                <template v-if="!templateDraft.onboarding">
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="libraryBusy"
+                        @click="templatePortsDialog = true"
+                    >
+                        配置值端口
+                        <span v-if="templateDraft.values">
+                            · {{ templateDraft.values.inputs.length }} 入 /
+                            {{ templateDraft.values.outputs.length }} 出
+                        </span>
+                    </button>
+                    <WorkflowScriptFiles
+                        v-model="templateDraft.files"
+                        :sources="[]"
+                        :output-locked="false"
+                        template
+                    />
+                </template>
                 <p class="node-template-note" v-if="templateDraft.id">
                     修改节点库的定义后，新拖入的节点会使用更新后的配置。
+                </p>
+                <p v-if="libraryError" class="error" role="alert">
+                    {{ libraryError }}
                 </p>
                 <div class="workflow-actions">
                     <button type="submit" :disabled="libraryBusy">

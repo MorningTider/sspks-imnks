@@ -947,3 +947,173 @@ test("多模板时等待明确选择，只发送所选模板要求", async (t) =
     state.selectMatched();
     assert.equal(state.localEnvironment.value, undefined);
 });
+
+function withNode(architecture = "x86_64") {
+    const inputs = analysis();
+    inputs[2].buildLocations = [];
+    inputs[2].onboardingMatches = [
+        {
+            id: "rule-1",
+            name: "通用原生服务",
+            script: {
+                runtime: "shell",
+                workDirectory: "services/api",
+                image: "registry.example.org/sdk@sha256:" + "d".repeat(64),
+                command: "make package",
+            },
+            onboarding: {
+                architecture,
+                matchFiles: ["Makefile", "app.config"],
+                artifactPath: "dist",
+                startCommand: "./dist/server",
+                readyCommand: "./dist/check",
+                port: 8100,
+                dataDirectory: "app/state",
+                dependencyArchiveSha256: "c".repeat(64),
+            },
+        },
+    ];
+    return inputs;
+}
+
+test("仅匹配到节点库时先展示脚本，确认后按固定提交和目标架构复制配方", async (t) => {
+    const inputs = withNode("armv8");
+    inputs[1].architecture = "armv8";
+    const calls = requests(t, [empty, tagCandidate, ...inputs, enabled]);
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
+    await state.load(true);
+    const html = await render();
+    assert.match(html, /核对节点库脚本/);
+    for (const text of [
+        "Makefile",
+        "make package",
+        "./dist/check",
+        "registry.example.org/sdk@",
+        "app/state",
+        "armv8",
+    ]) {
+        assert.ok(html.includes(text), text);
+    }
+    await state.initialize();
+    assert.equal(calls.length, 5);
+    state.confirmed.value = true;
+    await state.initialize();
+    assert.equal(calls.at(-1)[0], setupPath);
+    const { recipe, fallback, commitSha, startNow } = calls.at(-1)[2];
+    assert.equal(commitSha, candidate.commitSha);
+    assert.ok(startNow);
+    assert.equal(fallback, null);
+    assert.equal(recipe.stages.length, 1);
+    const [stage] = recipe.stages;
+    const { script, onboarding } = inputs[2].onboardingMatches[0];
+    for (const key of ["workDirectory", "command", "image"])
+        assert.equal(stage[key], script[key]);
+    assert.equal(stage.executor, "shell");
+    assert.equal(stage.artifactPath, "dist");
+    assert.equal(
+        stage.dependencyArchiveSha256,
+        onboarding.dependencyArchiveSha256,
+    );
+    assert.match(recipe.packageInfo, /arch="armv8"/);
+    assert.match(recipe.packageInfo, /adminport="8100"/);
+    assert.match(recipe.serviceScript, /\.\/dist\/server/);
+    assert.match(recipe.serviceScript, /\.\/dist\/check/);
+    assert.deepEqual(recipe.upgradePolicy.paths, ["app/state"]);
+});
+
+test("节点库和内置方案同时匹配时等待选择，按节点 ID 重新核对，无默认执行", async (t) => {
+    const inputs = withNode();
+    inputs[2].buildLocations = analysis()[2].buildLocations;
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...inputs,
+        ...inputs,
+        enabled,
+    ]);
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
+    await state.load(true);
+    assert.equal(calls.length, 5);
+    assert.equal(state.item.value, undefined);
+    assert.match(await render(), /有多种构建方案/);
+    assert.equal(state.alternatives.value.length, 2);
+    await state.chooseTemplate({ target: { value: "1" } });
+    assert.equal(state.item.value.node.id, "rule-1");
+    assert.equal(state.confirmed.value, false);
+    await state.initialize();
+    assert.equal(calls.length, 8);
+    assert.ok(!calls.some(([url]) => url === setupPath));
+});
+
+test("多个同名节点分开选择，节点已删除时不替换为其他方案", async (t) => {
+    const inputs = withNode();
+    inputs[2].onboardingMatches.push({
+        ...inputs[2].onboardingMatches[0],
+        id: "rule-2",
+    });
+    const calls = requests(t, [empty, tagCandidate, ...inputs, ...withNode()]);
+    const { state } = await form(Automation, { project: tag, quick: true });
+    await state.load(true);
+    assert.equal(state.alternatives.value.length, 2);
+    await state.chooseTemplate({ target: { value: "1" } });
+    assert.match(state.error.value, /不再匹配/);
+    assert.equal(state.item.value, undefined);
+    assert.ok(!calls.some(([url]) => url === setupPath));
+});
+
+for (const situation of ["架构不符", "未完成扫描", "已关闭接入窗口"]) {
+    test(situation + "时不自动创建流水线", async (t) => {
+        const inputs =
+            situation === "已关闭接入窗口"
+                ? analysis()
+                : withNode(situation === "架构不符" ? "armv8" : "x86_64");
+        if (situation === "未完成扫描") inputs[2].analysisTruncated = true;
+        const calls = requests(t, [empty, tagCandidate, ...inputs]);
+        const { state } = await form(Automation, { project: tag, quick: true });
+        const pending = state.load(true);
+        if (situation === "已关闭接入窗口") state.open.value = false;
+        await pending;
+        if (situation === "架构不符")
+            assert.match(state.error.value, /不支持目标架构/);
+        if (situation === "未完成扫描")
+            assert.match(state.error.value, /扫描不完整/);
+        assert.equal(state.alternatives.value.length, 0);
+        assert.equal(calls.length, 5);
+    });
+}
+
+test("已保存项目区单独展示接入设置，删除操作收进更多并保持项目关联", async (t) => {
+    const { state, render } = await form(Projects, {});
+    state.projectPage.value = {
+        items: [project],
+        page: 1,
+        pageSize: 25,
+        total: 1,
+    };
+    const html = await render();
+    assert.match(
+        html,
+        /接入 Git 项目.*自动接入会做什么.*已保存项目.*接入设置.*更多操作/s,
+    );
+    assert.doesNotMatch(html, /删除项目/);
+    assert.equal((html.match(/>\s*自动接入\s*<\/button>/g) ?? []).length, 1);
+    let focused = false;
+    const trigger = {
+        getBoundingClientRect: () => ({ left: 40, bottom: 200 }),
+        focus() {
+            focused = true;
+        },
+    };
+    state.openProjectMenu({ currentTarget: trigger }, project);
+    assert.equal(state.projectMenu.value.project.id, project.id);
+    assert.match(await render(), /编辑项目.*删除项目.*删除项目及历史/s);
+    state.closeProjectMenu(true);
+    assert.ok(focused);
+    assert.equal(state.projectMenu.value, undefined);
+});

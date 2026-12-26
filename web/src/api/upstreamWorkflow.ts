@@ -62,6 +62,18 @@ export interface WorkflowNodeContract {
     defaults: Record<string, WorkflowValue>;
     fileInputs: string[];
     fileOutput: boolean;
+    onboarding?: OnboardingRule | null;
+}
+
+export interface OnboardingRule {
+    matchFiles: string[];
+    architecture: "x86_64" | "armv8";
+    artifactPath: string;
+    startCommand: string;
+    dataDirectory: string;
+    readyCommand?: string | null;
+    port?: number | null;
+    dependencyArchiveSha256?: string | null;
 }
 
 export type WorkflowBranch = "TRUE" | "FALSE";

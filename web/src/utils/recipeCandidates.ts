@@ -7,8 +7,17 @@ import {
 } from "./containerRecipes";
 import { request } from "../api/request";
 import type { ToolRequirement } from "../api/toolchainResolution";
+import type { OnboardingRule, WorkflowScript } from "../api/upstreamWorkflow";
+
+interface OnboardingMatch {
+    id: string;
+    name: string;
+    script: WorkflowScript;
+    onboarding: OnboardingRule;
+}
 
 export interface RecipeCandidate {
+    node?: OnboardingMatch;
     template: string;
     tools?: ToolRequirement[];
     dependency?: string;
@@ -28,6 +37,7 @@ export interface RecipeCandidate {
     port?: string;
 }
 interface RepositoryLayout {
+    onboardingMatches?: OnboardingMatch[] | null;
     commitSha: string;
     buildLocations: {
         workDirectory: string;
@@ -180,6 +190,21 @@ export function candidates(
         ),
     ];
 }
+/** 与内置候选分开返回，节点库脚本始终需要核对后才能启用。 */
+function nodeRecipe(node: OnboardingMatch): RecipeCandidate {
+    const { script, onboarding } = node;
+    return {
+        node,
+        template: "节点库 · " + node.name,
+        workDirectory: script.workDirectory,
+        executor: "shell",
+        command: script.command,
+        artifactPath: onboarding.artifactPath,
+        launch: onboarding.startCommand,
+        port: onboarding.port?.toString(),
+        hint: "首次启用时将脚本和固定镜像复制到流水线，后续修改节点库不会影响已保存的流水线。",
+    };
+}
 export async function analyzeCandidate(
     id: string,
     commit: string,
@@ -204,6 +229,9 @@ export async function analyzeCandidate(
         throw new Error("固定提交已变化，请重新获取候选。");
     return {
         items: candidates(layout, options),
+        nodes: layout.analysisTruncated
+            ? []
+            : (layout.onboardingMatches ?? []).map(nodeRecipe),
         notes: layout.unknowns,
         containers: layout.containers ?? [],
         composeFiles: layout.composeFiles ?? [],

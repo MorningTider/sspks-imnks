@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, useId, watch } from "vue";
+import { onBeforeUnmount, ref, useId, watch } from "vue";
 
 defineProps<{
     title: string;
@@ -10,6 +10,11 @@ defineProps<{
 const open = defineModel<boolean>({ required: true });
 const dialog = ref<HTMLDialogElement>();
 const titleId = useId();
+
+// 父级用 v-if 移除整个弹窗时，先让浏览器将焦点还给打开它的控件。
+onBeforeUnmount(() => {
+    if (dialog.value?.open) dialog.value.close();
+});
 
 watch(
     [open, dialog],
@@ -73,5 +78,10 @@ watch(
 }
 .dialog-header h2 {
     margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.dialog-header button {
+    flex: none;
 }
 </style>

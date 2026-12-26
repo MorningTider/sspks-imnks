@@ -4,7 +4,9 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.Port;
+import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.service.BuildScriptSyntaxService;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.OnboardingMatch;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowNodeTemplateDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowNodeTemplateDto.Contract;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowNodeTemplateDo;
@@ -14,16 +16,19 @@ import com.morningtider.spk.upstream.mapper.UpstreamWorkflowNodeTemplateMapper;
 import com.morningtider.spk.upstream.service.UpstreamWorkflowNodeTemplateService;
 import jakarta.annotation.Resource;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 校验并保存节点库中可独立执行的脚本配置。
  */
+@Slf4j
 @Service
 public class UpstreamWorkflowNodeTemplateServiceImpl
     implements UpstreamWorkflowNodeTemplateService
@@ -44,6 +49,23 @@ public class UpstreamWorkflowNodeTemplateServiceImpl
     }
 
     @Override
+    public List<OnboardingMatch> onboardingMatches(Set<String> regularPaths) {
+        List<OnboardingMatch> matches = new ArrayList<>();
+        for (UpstreamWorkflowNodeTemplateDo item : templates.listWithRuntime()) {
+            if (item.getContractJson() == null) continue;
+            try {
+                OnboardingRules.match(regularPaths, toDto(item)).ifPresent(matches::add);
+            } catch (UpstreamException
+                | BuildException
+                | IllegalStateException invalid) {
+                log.warn("忽略节点库中无效的自动接入规则，节点 {}",
+                    item.getId());
+            }
+        }
+        return matches;
+    }
+
+    @Override
     @Transactional
     public UpstreamWorkflowNodeTemplateDto save(UpstreamWorkflowNodeTemplateDto draft) {
         String name = draft.name() == null ? "" : draft.name().strip();
@@ -57,7 +79,17 @@ public class UpstreamWorkflowNodeTemplateServiceImpl
         script.validate();
         syntax.requireValid(script.runtime(), script.command());
         String contractJson =
-            draft.contract() == null ? null : encode(draft.contract());
+            draft.contract() == null && draft.id() != null
+                ? templates.readContract(draft.id())
+                : null;
+        Contract contract =
+            draft.contract() == null ? decode(contractJson) : draft.contract();
+        if (contract != null && contract.onboarding() != null) {
+            OnboardingRules.workerScript(script, contract);
+        }
+        if (draft.contract() != null) {
+            contractJson = encode(draft.contract());
+        }
         UpstreamWorkflowNodeTemplateDo item =
             new UpstreamWorkflowNodeTemplateDo();
         item.setId(draft.id() == null ? UUID.randomUUID().toString() : draft.id());
@@ -72,10 +104,8 @@ public class UpstreamWorkflowNodeTemplateServiceImpl
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_LIBRARY_NOT_FOUND);
         }
         templates.saveRuntime(item.getId(), script.runtime());
-        if (contractJson != null) {
+        if (draft.contract() != null) {
             templates.saveContract(item.getId(), contractJson);
-        } else if (draft.id() != null) {
-            contractJson = templates.readContract(item.getId());
         }
         item.setContractJson(contractJson);
         return toDto(item);

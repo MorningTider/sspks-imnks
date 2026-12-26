@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ContextActionMenu from "./ContextActionMenu.vue";
 import ProjectAutomation from "./ProjectAutomation.vue";
 import UpstreamSpkPattern from "./UpstreamSpkPattern.vue";
 import ContainerInsights from "./ContainerInsights.vue";
@@ -142,7 +143,7 @@ async function connectRepository() {
         );
         if (existing.length > 1)
             throw new Error(
-                "该仓库已关联多个项目，请在目标项目行点击「自动接入」。",
+                "该仓库已关联多个项目，请在目标项目行点击「接入设置」。",
             );
         if (existing.length)
             return openAutomation(existing[0], mode, architecture);
@@ -286,6 +287,51 @@ const {
 );
 const deletingProject = ref(false);
 const projectNotice = ref("");
+const projectMenu = ref<{
+    project: Project;
+    trigger: HTMLButtonElement;
+    position: { x: number; y: number };
+}>();
+const projectActions = computed(() => [
+    { id: "edit", title: "编辑项目" },
+    {
+        id: "delete",
+        title: "删除项目",
+        danger: true,
+        disabled: deletingProject.value,
+    },
+    {
+        id: "purge",
+        title: "删除项目及历史",
+        danger: true,
+        disabled: deletingProject.value,
+    },
+]);
+function openProjectMenu(event: MouseEvent, project: Project) {
+    if (projectMenu.value?.project.id === project.id)
+        return closeProjectMenu(true);
+    const trigger = event.currentTarget as HTMLButtonElement;
+    const box = trigger.getBoundingClientRect();
+    projectMenu.value = {
+        project,
+        trigger,
+        position: { x: box.left, y: box.bottom + 4 },
+    };
+}
+function closeProjectMenu(restoreFocus: boolean) {
+    if (restoreFocus) projectMenu.value?.trigger.focus();
+    projectMenu.value = undefined;
+}
+function selectProjectAction(id: string) {
+    const project = projectMenu.value?.project;
+    closeProjectMenu(true);
+    if (!project) return;
+    if (id === "edit") return openProject(project);
+    if (id === "delete" || id === "purge")
+        return removeProject(project, id === "purge");
+}
+watch(projectPage, () => closeProjectMenu(false));
+
 const editorOpen = ref(false);
 const versionLabels: Record<string, string> = {
     RELEASE: "正式 Release",
@@ -854,18 +900,23 @@ onMounted(loadCredentials);
 </script>
 
 <template>
-    <section class="card">
+    <section class="card git-setup" aria-labelledby="git-setup-title">
         <div class="section-head config-list-header">
-            <h2>已保存项目</h2>
+            <h2 id="git-setup-title">接入 Git 项目</h2>
             <button
                 type="button"
-                :disabled="projectsLoading"
+                class="secondary"
+                :disabled="projectsLoading || quickBusy"
                 @click="startProject"
             >
-                新建项目
+                手动新建
             </button>
         </div>
-        <form class="admin-list-filters" @submit.prevent="connectRepository">
+        <form
+            class="git-fields"
+            :data-mode="quickMode"
+            @submit.prevent="connectRepository"
+        >
             <label>
                 接入方式
                 <select v-model="quickMode" :disabled="quickBusy">
@@ -884,7 +935,7 @@ onMounted(loadCredentials);
                     placeholder="https://github.com/owner/project"
                 />
             </label>
-            <label v-if="quickMode !== 'release'">
+            <label v-if="quickMode !== 'release'" class="target-architecture">
                 源码目标架构
                 <select v-model="quickArchitecture" :disabled="quickBusy">
                     <option value="auto">自动匹配已同步的群晖</option>
@@ -941,24 +992,42 @@ onMounted(loadCredentials);
                 }}
             </button>
         </form>
-        <p class="muted">
-            <template v-if="quickMode === 'source'"
-                >GitHub 提供源码，工作台构建应用并打包成
-                SPK。无需上游提供安装包。</template
-            >
-            <template v-else-if="quickMode === 'release'"
-                >直接使用上游发布的 SPK。下一步核对附件、架构、套件 ID
-                和再分发权限。</template
-            >
-            <template v-else
-                >仅接入可信且有权再分发的公开仓库。原生优先，自动匹配版本、架构、工具和依赖。新项目匹配后立即构建，验收和自动审批通过后发布。原生服务升级前保留
-                SPK_DATA_DIR
-                的快照，其他目录、外部数据库和容器卷需单独配置。发现成品 SPK
-                时先确认附件。</template
-            >
-            已有项目沿用原版本来源和检查时间。
-        </p>
-        <form class="admin-list-filters" @submit.prevent="searchProjects">
+        <div class="git-help">
+            <p v-if="quickMode === 'source'">
+                从 GitHub 源码构建
+                SPK。下一步可核对构建环境、启动方式和调度时间。
+            </p>
+            <p v-else-if="quickMode === 'release'">
+                使用上游发布的 SPK。下一步核对附件、架构、套件 ID 和再分发权限。
+            </p>
+            <p v-else>
+                仅接入可信且有权再分发的公开仓库。原生优先，新项目匹配后立即构建，验收和自动审批通过后发布到套件源。
+            </p>
+            <details>
+                <summary>自动接入会做什么？</summary>
+                <p>
+                    平台依次查找正式 Release、稳定标签、main 和 master
+                    分支。根据源码和目标架构匹配构建工具、依赖和流水线。遇到成品
+                    SPK、自定义脚本或多种可选方案时，先核对再启用。
+                </p>
+                <p>
+                    已保存的项目沿用原版本来源和检查时间。点击「接入设置」查看方案，不会覆盖已有的构建流水线。
+                </p>
+                <p>
+                    发布到套件源后，仍需在群晖上安装。原生服务升级前保留
+                    SPK_DATA_DIR
+                    的快照，其他目录、外部数据库和容器卷需单独配置。
+                </p>
+            </details>
+        </div>
+        <p v-if="projectNotice" role="status">{{ projectNotice }}</p>
+    </section>
+    <section class="card git-list" aria-labelledby="git-list-title">
+        <div class="section-head config-list-header">
+            <h2 id="git-list-title">已保存项目</h2>
+            <span v-if="!projectsLoading">共 {{ projectTotal }} 个</span>
+        </div>
+        <form class="git-fields git-filters" @submit.prevent="searchProjects">
             <label class="list-keyword">
                 搜索项目
                 <input
@@ -1000,7 +1069,6 @@ onMounted(loadCredentials);
             {{ projectsError }}
         </p>
         <p v-else-if="!projectTotal" class="empty">没有符合条件的上游项目。</p>
-        <p v-if="projectNotice" role="status">{{ projectNotice }}</p>
         <ProjectAutomation
             v-if="setupProject"
             :project="setupProject"
@@ -1012,7 +1080,11 @@ onMounted(loadCredentials);
             @close="closeAutomation"
             @saved="automationSaved"
         />
-        <div v-if="projectTotal" class="config-table">
+        <div
+            v-if="projectTotal"
+            class="config-table schedule-table git-table"
+            @scroll="closeProjectMenu(false)"
+        >
             <table>
                 <thead>
                     <tr>
@@ -1026,13 +1098,20 @@ onMounted(loadCredentials);
                 <tbody>
                     <tr v-for="project in projectPage?.items" :key="project.id">
                         <th scope="row">{{ project.name }}</th>
-                        <td>{{ project.repository }}</td>
-                        <td>
+                        <td data-label="Git 仓库" :title="project.repository">
+                            {{
+                                project.repository.replace(
+                                    /^https:\/\/github\.com\//i,
+                                    "",
+                                )
+                            }}
+                        </td>
+                        <td data-label="版本来源">
                             {{
                                 versionLabels[project.source] ?? project.source
                             }}
                         </td>
-                        <td>
+                        <td data-label="部署策略">
                             {{
                                 policyLabels[
                                     project.deploymentPolicy ??
@@ -1045,17 +1124,11 @@ onMounted(loadCredentials);
                                 <button
                                     type="button"
                                     v-if="project.repository"
+                                    class="secondary"
                                     :disabled="quickBusy"
                                     @click="openAutomation(project)"
                                 >
-                                    自动接入
-                                </button>
-                                <button
-                                    type="button"
-                                    class="secondary"
-                                    @click="openProject(project)"
-                                >
-                                    编辑
+                                    接入设置
                                 </button>
                                 <button
                                     type="button"
@@ -1083,19 +1156,15 @@ onMounted(loadCredentials);
                                 </button>
                                 <button
                                     type="button"
-                                    class="secondary danger-action"
-                                    :disabled="deletingProject"
-                                    @click="removeProject(project)"
+                                    class="secondary"
+                                    :aria-label="project.name + ' · 更多操作'"
+                                    aria-haspopup="menu"
+                                    :aria-expanded="
+                                        projectMenu?.project.id === project.id
+                                    "
+                                    @click="openProjectMenu($event, project)"
                                 >
-                                    删除项目
-                                </button>
-                                <button
-                                    type="button"
-                                    class="secondary danger-action"
-                                    :disabled="deletingProject"
-                                    @click="removeProject(project, true)"
-                                >
-                                    删除项目及历史
+                                    更多 <span aria-hidden="true">▾</span>
                                 </button>
                             </div>
                         </td>
@@ -1103,6 +1172,14 @@ onMounted(loadCredentials);
                 </tbody>
             </table>
         </div>
+        <ContextActionMenu
+            label="项目操作"
+            :trigger="projectMenu?.trigger"
+            :position="projectMenu?.position"
+            :actions="projectActions"
+            @dismiss="closeProjectMenu"
+            @select="selectProjectAction"
+        />
         <AdminPagination
             label="上游项目分页"
             :page="projectPageNumber"
@@ -1568,6 +1645,119 @@ onMounted(loadCredentials);
 </template>
 
 <style scoped>
+.git-setup,
+.git-list {
+    container-type: inline-size;
+    min-width: 0;
+}
+.config-list-header {
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+}
+.config-list-header h2 {
+    margin: 0;
+}
+.git-fields {
+    display: grid;
+    grid-template-columns: 14rem minmax(0, 1fr) 14rem max-content;
+    align-items: end;
+    gap: 14px;
+}
+.git-fields[data-mode="release"] {
+    grid-template-columns: 14rem minmax(0, 1fr) 9rem 9rem max-content;
+}
+.git-fields label {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+    font-size: 14px;
+}
+.git-fields :is(input, select, button) {
+    box-sizing: border-box;
+    width: 100%;
+    height: 40px;
+    min-width: 0;
+    white-space: nowrap;
+    font-size: 14px;
+}
+.git-fields button {
+    padding-inline: 20px;
+}
+@container (min-width: 56.01rem) {
+    .git-fields[data-mode="source"] .target-architecture {
+        grid-column: span 2;
+    }
+}
+.git-filters {
+    grid-template-columns: minmax(0, 1fr) 12rem 12rem max-content;
+    margin-bottom: 18px;
+}
+.git-help {
+    margin-top: 12px;
+    color: #526a75;
+    font-size: 14px;
+    line-height: 1.65;
+}
+.git-help p {
+    margin: 4px 0;
+    overflow-wrap: anywhere;
+}
+.git-help summary {
+    width: fit-content;
+    color: var(--admin-accent, #0b716c);
+    cursor: pointer;
+    font-weight: 600;
+}
+.git-table .config-row-actions button {
+    padding-inline: 10px;
+    white-space: nowrap;
+}
+@container (min-width: 48.01rem) {
+    .git-table table {
+        table-layout: fixed;
+    }
+    .git-table th:nth-child(1) {
+        width: 21%;
+    }
+    .git-table th:nth-child(3) {
+        width: 8rem;
+    }
+    .git-table th:nth-child(4) {
+        width: 6.5rem;
+    }
+    .git-table th:nth-child(5) {
+        width: 22rem;
+    }
+}
+@container (min-width: 48.01rem) and (max-width: 65rem) {
+    .git-table th:nth-child(5) {
+        width: 13rem;
+    }
+    .git-table .config-row-actions {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+    }
+}
+@container (max-width: 56rem) {
+    .git-fields,
+    .git-fields[data-mode="release"] {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .git-fields[data-mode="source"] label:first-child,
+    .git-fields[data-mode="release"] label:first-child {
+        grid-column: 1 / -1;
+    }
+}
+@container (max-width: 32rem) {
+    .git-fields,
+    .git-fields[data-mode="release"] {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .git-table .config-row-actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
 .project-actions {
     display: flex;
     flex-wrap: wrap;
@@ -1582,6 +1772,8 @@ onMounted(loadCredentials);
 .preview-form label {
     display: grid;
     gap: 6px;
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
 }
 .package-metadata {
     grid-column: 1 / -1;
@@ -1614,6 +1806,9 @@ onMounted(loadCredentials);
 }
 .preview-form input,
 .preview-form select {
+    min-width: 0;
+    box-sizing: border-box;
+    max-width: 100%;
     padding: 9px;
     border: 1px solid #ccd8df;
     border-radius: 6px;
