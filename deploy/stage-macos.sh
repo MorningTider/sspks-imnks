@@ -22,9 +22,11 @@ cp deploy/upgrade-macos.sh deploy/Upgrade.command "$stage/"
 chmod 700 "$stage/Upgrade.command"
 cp -R web/dist/. "$stage/web/"
 cp worker/{build-worker.py,sspks_*.py,sspks_*.sh,build-spk.sh,build-application.sh,package-spk.py,default-package-icon-*.png} "$stage/runtime/"
+cp server/src/main/resources/upgrade-contracts.json deploy/bookorbit/{verify_schema_upgrade,native_probe}.py "$stage/runtime/"
 chmod 700 "$stage/runtime/"*.sh "$stage/runtime/package-spk.py"
 git rev-parse HEAD > "$stage/runtime/revision"
 cd "$stage"
+python3 -B runtime/sspks_upgrade_contract.py --check-runtime
 python3 -B runtime/build-worker.py --help >/dev/null
 bash -n upgrade-macos.sh
 bash -n Upgrade.command

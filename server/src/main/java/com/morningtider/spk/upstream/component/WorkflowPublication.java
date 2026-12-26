@@ -3,6 +3,7 @@ package com.morningtider.spk.upstream.component;
 import com.morningtider.spk.acceptance.service.AcceptanceService;
 import com.morningtider.spk.artifact.component.SpkReleaseDependencies;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkSourceService;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Approval;
@@ -11,7 +12,9 @@ import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
 import jakarta.annotation.Resource;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -78,6 +81,8 @@ public class WorkflowPublication {
                 runId);
             if (problem != null) return problem;
         }
+        Map<String, SpkFileVerification> files = new HashMap<>();
+        for (String id : ids) files.put(id, packages.verifyForRelease(id));
         return transactions.execute(status -> {
             if (runs.cancellation(runId) != null) {
                 throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
@@ -85,7 +90,7 @@ public class WorkflowPublication {
             matrix.authorize(runId, ids, true);
             requireEvidence(runId, gates);
             for (String id : ids) {
-                String failure = publishOne(runId, id, approvals);
+                String failure = publishOne(runId, files.get(id), approvals);
                 if (failure != null) {
                     status.setRollbackOnly();
                     return failure;
@@ -114,9 +119,9 @@ public class WorkflowPublication {
     public record DeviceGate(String nodeId, String artifactId, String policy) {}
 
     private String publishOne(String runId,
-        String id,
+        SpkFileVerification file,
         List<Approval> approvals) {
-        SpkArtifactDto item = packages.find(id, false);
+        SpkArtifactDto item = packages.find(file.id(), false);
         sourcePolicy.requireAllowed(item, runId);
         for (Approval approval : approvals) {
             ApprovalDecision check = rules.verifyRules(approval, item);
@@ -127,9 +132,7 @@ public class WorkflowPublication {
         if (!published && !"APPROVED".equals(item.getState())) return "制品审批状态已变更，请重新审批。";
         if (!published &&
             packages.automaticPublicationPaused(item.getPackageId())) return "该套件已暂停自动发布。";
-        return packages.publishReviewed(packages.verifyFile(id),
-            "upstream-workflow",
-            runId)
+        return packages.publishReviewed(file, "upstream-workflow", runId)
             ? null
             : "套件版本未递增、架构存在冲突或审批状态已变更。";
     }

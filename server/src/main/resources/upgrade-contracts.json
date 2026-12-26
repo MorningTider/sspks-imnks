@@ -1,0 +1,23 @@
+{
+    "bookorbit-native": {
+        "verifier": "bookorbit-pg18",
+        "migrations": "app/migrations",
+        "metadata": "acceptance-build.json",
+        "policy": "schema-upgrade-policy.py",
+        "receipt": "schema-upgrade-acceptance.json",
+        "inventory": "provenance/payload.inventory.json",
+        "kind": "native-schema-upgrade-acceptance",
+        "checks": [
+            "appendOnlySql",
+            "isolatedPg18Migration",
+            "isolatedHttpImports",
+            "previousSchemaReviewed",
+            "interruptedRetry",
+            "healthCheck"
+        ],
+        "requirements": {
+            "postgresMajor": 18
+        },
+        "dependency": "postgresql18>=18.6-10020"
+    }
+}

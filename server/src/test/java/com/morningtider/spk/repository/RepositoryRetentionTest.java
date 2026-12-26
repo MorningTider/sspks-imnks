@@ -319,11 +319,11 @@ class RepositoryRetentionTest {
     @DirtiesContext
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     void manualRunCleansOnlyConfirmedVersionsAndKeepsScheduleAndOperator() throws Exception {
-        String old = published("bookorbit-native", "3.13.0-10101");
-        String second = published("bookorbit-native", "3.13.0-10102");
-        String third = published("bookorbit-native", "3.13.0-10103");
-        String latest = published("bookorbit-native", "3.13.0-10107");
-        String pending = published("bookorbit-native", "3.13.0-10100");
+        String old = published("retention-fixture", "3.13.0-10101");
+        String second = published("retention-fixture", "3.13.0-10102");
+        String third = published("retention-fixture", "3.13.0-10103");
+        String latest = published("retention-fixture", "3.13.0-10107");
+        String pending = published("retention-fixture", "3.13.0-10100");
         Path file = packages.file(old);
         Path pendingFile = packages.file(pending);
         markPublishedPurgePending(pending);
@@ -334,24 +334,24 @@ class RepositoryRetentionTest {
             2,
             0,
             "03:00");
-        retention.save("bookorbit-native", keepThree, "owner");
-        RetentionPolicyDo original = mapper.selectById("bookorbit-native");
+        retention.save("retention-fixture", keepThree, "owner");
+        RetentionPolicyDo original = mapper.selectById("retention-fixture");
         RetentionRunDto request = new RetentionRunDto(keepThree,
-            ids("bookorbit-native", keepThree));
+            ids("retention-fixture", keepThree));
         assertEquals(List.of(old), request.artifactIds());
-        mvc.perform(confirmed("bookorbit-native", request))
+        mvc.perform(confirmed("retention-fixture", request))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.packageId").value("bookorbit-native"))
+            .andExpect(jsonPath("$.data.packageId").value("retention-fixture"))
             .andExpect(jsonPath("$.data.keepHistory").value(2))
             .andExpect(jsonPath("$.data.lastDeleted").value(1))
             .andExpect(jsonPath("$.data.lastFailed").value(0))
             .andExpect(jsonPath("$.data.lastRunAt").isString());
-        mvc.perform(confirmed("bookorbit-native", request)).andExpect(status().isConflict());
+        mvc.perform(confirmed("retention-fixture", request)).andExpect(status().isConflict());
         assertEquals(0, mapper.claimManualRun(original));
         assertEquals(original.getNextRunAt(),
-            mapper.selectById("bookorbit-native").getNextRunAt());
+            mapper.selectById("retention-fixture").getNextRunAt());
         assertEquals("owner",
-            mapper.selectById("bookorbit-native").getUpdatedBy());
+            mapper.selectById("retention-fixture").getUpdatedBy());
         assertFalse(Files.exists(file));
         assertEquals("PURGED", packages.find(old, false).getState());
         assertEquals(List.of("operator", "operator"),

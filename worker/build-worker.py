@@ -51,6 +51,7 @@ from sspks_core import (
     run_build_command,
     stage_log_report,
 )
+from sspks_upgrade_contract import UpgradeError
 from sspks_package import (
     spk_validation_diagnostic,
     assemble_spk,
@@ -576,6 +577,8 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
             if stage != "fetch-source":
                 phases.append(f"{stage}:{elapsed_millis()}")
         diagnostic = f"Build {task['id']} stage={stage} failed ({type(error).__name__})"
+        if stage == "assemble-spk" and type(error) is UpgradeError:
+            diagnostic += f" - {error}"
         if stage == "validate-spk" and (reason := spk_validation_diagnostic(error)):
             diagnostic += f" - {reason}"
         print(diagnostic, flush=True)

@@ -21,6 +21,7 @@ import zlib
 from pathlib import Path
 
 from sspks_upgrade import install_hooks
+from sspks_upgrade_contract import prepare_upgrade
 from sspks_compose import check_files, verify_bundle
 from sspks_core import (
     INSTALL_DIR,
@@ -644,6 +645,7 @@ def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, 
     elif artifact.parent.resolve() in payload.resolve().parents:
         select_linux_tools(payload, worker_target_platform())
     configure_menu(payload, metadata)
+    prepare_upgrade(payload, metadata, artifact.parent, environment, lock_fd)
     install_hooks(metadata, pipeline.get("cleanupAfterUpgrade"), pipeline.get("upgradePolicy"))
     run_build_command(
         [sys.executable, str(INSTALL_DIR / "package-spk.py"), str(payload), str(metadata), str(artifact)],

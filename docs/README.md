@@ -25,7 +25,7 @@
 | 构建与发布 | 多架构组包、运行依赖 | [多架构统一发布](multi-architecture.md) · [发布前依赖检查](dependency-availability.md) · [测试机安装计划和回退](test-plan.md) |
 | 设备管理 | 验收任务 | [流水线实机验收和审批](acceptance-workflow.md) · [隔离测试机执行器](nas-execution.md) · [菜单可见性](menu-verification.md) |
 | 设备管理 | 群晖服务器 → 服务器详情 | [设备连接与同步](device-connection.md) · [Agent 一键配置与手动配对](device-agent.md) · [套件清单、预检和命令行](device-preflight.md) |
-| 构建与上游 | 生成正式 SPK | [生命周期、健康检查与失败恢复](lifecycle.md) · [迁移已有组包修订](lifecycle-migration.md) |
+| 构建与上游 | 生成正式 SPK | [生命周期、健康检查与失败恢复](lifecycle.md) · [迁移已有组包修订](lifecycle-migration.md) · [BookOrbit 升级验收](../deploy/bookorbit/README.md) · [四个项目的升级风险](upgrade-risk-review.md) |
 | 套件发布 | 第三方套件源 | [标准目录、JSON 和 HTML 解析](sources.md) · [健康检查](feed-health.md) |
 | 构建与上游 | 流水线模板、导入导出 | [复用模板和迁移配置](workflow-library.md) · [Git 导入、同步与冲突处理](workflow-git.md) |
 | 构建与上游 | 上游资源、流水线编排、待我审批 | [接入、连线和审批](spk-workflow/usage.md) |

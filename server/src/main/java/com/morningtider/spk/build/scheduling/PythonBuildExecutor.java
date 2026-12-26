@@ -23,6 +23,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -61,6 +62,7 @@ public class PythonBuildExecutor implements BuildExecutor {
         "SPK_BUILD_IMAGE_REGISTRIES",
         "SPK_WORKER_DEPENDENCY_ROOT",
         "SPK_BUILD_DEPENDENCY_ARCHIVES",
+        "SPK_UPGRADE_DATA_ROOT",
         "SPK_BUILD_IMAGE_ARCHIVES",
         "SPK_WORKER_MIRROR_DIRECTORY",
         "SPK_BUILDKIT_IMAGE",
@@ -92,6 +94,12 @@ public class PythonBuildExecutor implements BuildExecutor {
 
     @Value("${platform.local-build.python}")
     private String python;
+
+    @Value("${spring.datasource.url}")
+    private String datasource;
+
+    @Value("${platform.storage}")
+    private Path storage;
 
     /**
      * 创建与构建工具共用的私有状态目录。
@@ -183,6 +191,23 @@ public class PythonBuildExecutor implements BuildExecutor {
             exchange.toString());
         Map<String, String> environment = command.environment();
         environment.keySet().retainAll(BUILD_ENVIRONMENT);
+        // 只交给平台本机 Worker。构建脚本使用独立白名单，不能从项目参数覆盖这些路径。
+        if (storage != null) {
+            Path directory = storage.toAbsolutePath().normalize();
+            environment.put("SPK_UPGRADE_ARTIFACTS", directory.toString());
+            if (directory.getParent() != null) environment.putIfAbsent("SPK_UPGRADE_DATA_ROOT",
+                directory.getParent().toString());
+        }
+        if (datasource != null && datasource.startsWith("jdbc:sqlite:")) {
+            String location = datasource
+                .substring("jdbc:sqlite:".length())
+                .split("[?]", 2)[0];
+            if (location.startsWith("file:")) location = URI.create(location).getSchemeSpecificPart();
+            if (!location.isBlank() && !":memory:".equals(location)) {
+                environment.put("SPK_UPGRADE_DATABASE",
+                    Path.of(location).toAbsolutePath().normalize().toString());
+            }
+        }
         environment.put("TMPDIR", stateDirectory.toAbsolutePath().toString());
         command
             .redirectOutput(ProcessBuilder.Redirect.INHERIT)

@@ -41,7 +41,7 @@ curl -fsS http://127.0.0.1:8090/api/health
 
 ## Java 21 与 systemd 部署
 
-1. 在仓库根目录执行 `bash deploy/package-systemd.sh /path/to/output-directory`。构建机需要 JDK 21、Maven、Node.js、npm、tar 和 shasum。脚本通过 `git archive` 读取 HEAD，执行后端测试和前端构建，生成 `sspks-systemd-<提交前缀>.tar.gz`。
+1. 在仓库根目录执行 `bash deploy/package-systemd.sh /path/to/output-directory`。构建机需要 JDK 21、Maven、Node.js、npm、Python 3、tar 和 shasum。脚本通过 `git archive` 读取 HEAD，执行后端测试、前端构建和升级验收文件检查，生成 `sspks-systemd-<提交前缀>.tar.gz`。
 2. 核对发布包来源和 `SHA256SUMS`。在目标 Linux 创建专用账号 `sspks-platform`，安装 Java 21。将 `platform.jar` 放入 `/opt/sspks-platform/`，将 `web.tar.gz` 展开到该目录的 `web/`，确认 `web/index.html` 存在。
 3. 安装 [sspks-platform.service](../deploy/sspks-platform.service)，准备下方环境文件和数据目录。执行 `sudo systemctl daemon-reload` 和 `sudo systemctl enable --now sspks-platform.service`。服务使用回环地址 8090。按上面的说明配置 HTTPS。
 4. 需要构建时，另行安装发布包中的脚本、Python 模块、图标以及 [Worker 单元和定时器](spk-workflow/worker.md)。执行端依赖和平台 JAR 分开安装。

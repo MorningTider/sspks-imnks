@@ -281,7 +281,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
                 targetVersion) <= 0) {
             throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
         }
-        SpkFileVerification verification = packages.verifyFile(artifactId);
+        SpkFileVerification verification = packages.verifyForRelease(artifactId);
         DsmArtifactIndex.Entry index;
         try {
             index = artifactIndex.read(verification.file(),

@@ -187,6 +187,17 @@ public interface PackageStore {
     void approveFromWorkflow(String id, String actor, String runId);
 
     /**
+     * 事务内复核预先检查过的制品并按流水线审批。
+     *
+     * @param verification 本次放行的校验快照
+     * @param actor 审批操作者
+     * @param runId 当前流水线运行
+     */
+    void approveFromWorkflow(SpkFileVerification verification,
+        String actor,
+        String runId);
+
+    /**
      * 仅在同一摘要的最新实机记录通过后自动发布。
      *
      * @param id 安装包标识
@@ -211,6 +222,14 @@ public interface PackageStore {
 
     /** 读取并校验 SPK，返回发布提交时用于复查的文件快照。 */
     SpkFileVerification verifyFile(String id);
+
+    /**
+     * 放行前核验目标文件和适用的升级基线，调用方应在开启批量写事务前完成。
+     *
+     * @param id 制品标识
+     * @return 可用于审批或发布的快照
+     */
+    SpkFileVerification verifyForRelease(String id);
 
     /**
      * 供独立签名管理使用。复核当前文件状态、摘要与大小，不据此交付或发布。

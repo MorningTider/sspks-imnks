@@ -281,10 +281,26 @@ class ScriptToolchainFlowTest {
     @ValueSource(ints = { 19, 20 })
     void localWorkerAnnouncesClientToolSupport(int schema,
         @TempDir Path root) throws Exception {
+        Path database = root.resolve("db/platform data.db");
+        Path artifacts = root.resolve("repository/spk");
         Files.writeString(root.resolve("build-worker.py"),
-            "printf '" + schema + "' > \"$2/ready\"\ncat >/dev/null\n");
+            """
+            printf '%s' "$SPK_UPGRADE_ARTIFACTS" > "$TMPDIR/repository"
+            printf '%s' "$SPK_UPGRADE_DATABASE" > "$TMPDIR/database"
+            """ +
+                "printf '" +
+                schema +
+                "' > \"$2/ready\"\ncat >/dev/null\n");
         PythonBuildExecutor executor = new PythonBuildExecutor();
         ReflectionTestUtils.setField(executor, "toolsDirectory", root);
+        ReflectionTestUtils.setField(executor, "storage", artifacts);
+        String location =
+            schema == 19
+                ? database.toString()
+                : database.toUri().toASCIIString();
+        ReflectionTestUtils.setField(executor,
+            "datasource",
+            "jdbc:sqlite:" + location + "?busy_timeout=1000");
         ReflectionTestUtils.setField(executor, "stateDirectory", root);
         ReflectionTestUtils.setField(executor, "python", "/bin/sh");
         ReflectionTestUtils.setField(executor,
@@ -292,6 +308,10 @@ class ScriptToolchainFlowTest {
             new BuildEnvironmentMonitor());
         try (BuildExecutor.Session session = executor.prepare()) {
             assertEquals(schema, session.schemaVersion());
+            assertEquals(database.toString(),
+                Files.readString(root.resolve("database")));
+            assertEquals(artifacts.toString(),
+                Files.readString(root.resolve("repository")));
         }
     }
 

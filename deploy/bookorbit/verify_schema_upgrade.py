@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""BookOrbit recipe gate. Run on the trusted worker host, never inside a source build."""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+
+INVENTORY = "provenance/payload.inventory.json"
+META = "acceptance-build.json"
+REPORT = "schema-upgrade-acceptance.json"
+DB = "bookorbit_spk_pathcheck_acceptance"
+PROBE = Path(__file__).resolve().with_name("native_probe.py")
+
+
+class Refused(Exception):
+    """Only fixed diagnostics may reach the build log."""
+
+
+def require(condition, message):
+    if not condition:
+        raise Refused(message)
+
+
+def sha(path):
+    value = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            value.update(block)
+    return value.hexdigest()
+
+
+def inventory(root):
+    files = {}
+    for path in root.rglob("*"):
+        name = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            link = os.readlink(path)
+            require(not os.path.isabs(link) and name not in (META, INVENTORY, REPORT), "invalid payload link")
+            path.resolve(strict=True).relative_to(root)
+            files[name] = {"link": link}
+        elif path.is_file():
+            if name not in (META, INVENTORY, REPORT):
+                files[name] = {"sha256": sha(path), "bytes": path.stat().st_size,
+                               "executable": bool(path.stat().st_mode & 0o111)}
+        else:
+            require(path.is_dir(), "invalid payload file type")
+    return files
+
+
+def migrations(root):
+    folder = root / "app/migrations"
+    hashes = {}
+    fingerprint = hashlib.sha256()
+    for path in sorted(folder.rglob("*")):
+        require(not path.is_symlink(), "linked migration")
+        if path.is_file():
+            digest = sha(path)
+            hashes[path.relative_to(folder).as_posix()] = digest
+            fingerprint.update(path.relative_to(root).as_posix().encode() + b"\0" + bytes.fromhex(digest))
+    entries = json.loads((folder / "meta/_journal.json").read_bytes())["entries"]
+    require(isinstance(entries, list) and entries, "empty migration journal")
+    rows = []
+    names = set()
+    last_time = last_index = -1
+    for entry in entries:
+        name, stamp, index = entry["tag"], entry["when"], entry["idx"]
+        require(re.fullmatch(r"[A-Za-z0-9_-]+", name) and name not in names and
+                type(stamp) is int and type(index) is int and stamp > last_time and index > last_index,
+                "invalid migration journal order")
+        names.add(name)
+        last_time, last_index = stamp, index
+        rows.append(hashes[name + ".sql"] + "|" + str(stamp))
+    require({name + ".sql" for name in names} == {p for p in hashes if p.endswith(".sql")},
+            "unjournaled migration SQL")
+    return {"entries": entries, "ledger": rows, "files": hashes, "fingerprint": fingerprint.hexdigest()}
+
+
+def verify_source(root, source, migration_files):
+    archive = root / "sources/bookorbit-source.tar"
+    record = json.loads((root / "provenance/source-build.json").read_bytes())
+    require(record["sourceCommit"] == source and record["platform"] == "linux/amd64" and
+            record["sharpNativeCheck"] is True and record["sourceArchiveSha256"] == sha(archive),
+            "source provenance mismatch")
+    expected = {"server/src/db/migrations/" + name: digest for name, digest in migration_files.items()}
+    for name in ("schema-upgrade-policy.py", "native-service.py", "initialize-service.py", "initialize-database.cjs"):
+        expected["scripts/synology/native/" + name] = sha(root / name)
+    with tarfile.open(archive, "r:") as tar:
+        require(tar.pax_headers.get("comment") == source, "Git archive commit mismatch")
+        for member in tar:
+            if member.isdir():
+                continue
+            if member.name.startswith("server/src/db/migrations/") or member.name in expected:
+                require(member.isfile() and member.size < 32 * 1024 * 1024 and
+                        hashlib.sha256(tar.extractfile(member).read()).hexdigest() == expected.pop(member.name, None),
+                        "migration or lifecycle file differs from Git archive")
+    require(not expected, "source archive lacks migration or lifecycle files")
+
+
+def package(root, candidate=False):
+    files = inventory(root)
+    meta = json.loads((root / META).read_bytes())
+    require(re.fullmatch("[a-f0-9]{40}", meta["sourceCommit"]) and
+            re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-1[0-9]{4}", meta["packageVersion"]), "invalid package identity")
+    require(files["bin/node"]["executable"] and files["app/dist/scripts/migrate.js"]["bytes"] and
+            files["app/dist/main.js"]["bytes"] and files["lib/libatomic.so.1"]["bytes"], "missing runtime inputs")
+    data = migrations(root)
+    require(meta["applicationMigrationSha256"] == data["fingerprint"] and
+            meta["schemaUpgradePolicySha256"] == sha(root / "schema-upgrade-policy.py") and
+            meta["controllerSha256"] == sha(root / "native-service.py"), "package digests mismatch")
+    verify_source(root, meta["sourceCommit"], data["files"])
+    if candidate:
+        require(not (root / REPORT).exists() and "schemaUpgradeAcceptanceSha256" not in meta,
+                "candidate already carries upgrade evidence")
+        require(meta["payloadInventorySha256"] == sha(root / INVENTORY) and
+                json.loads((root / INVENTORY).read_bytes()) == {"files": files}, "final inventory mismatch")
+    data["meta"] = meta
+    data["filesSha256"] = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    return data
+
+
+def version(value):
+    return tuple(int(n) for n in re.split(r"[.-]", value))
+
+
+def check_pair(previous, target):
+    require(version(previous["meta"]["packageVersion"]) < version(target["meta"]["packageVersion"]),
+            "previous package must be older")
+    count = len(previous["ledger"])
+    require(previous["entries"] == target["entries"][:count] and previous["ledger"] == target["ledger"][:count],
+            "SQL, timestamps or journal history changed")
+
+
+def select_sources(roots, target):
+    # Every supplied history must match. For identical schemas exercise the latest released build.
+    selected = {}
+    for root in roots:
+        previous = package(root)
+        check_pair(previous, target)
+        key = previous["fingerprint"]
+        if key in selected:
+            prior = selected[key][1]
+            old = version(prior["meta"]["packageVersion"])
+            proposed = version(previous["meta"]["packageVersion"])
+            require(old != proposed or previous == prior, "ambiguous previous package")
+            if proposed <= old:
+                continue
+        selected[key] = root, previous
+    return [selected[key] for key in sorted(selected)]
+
+
+def local_docker_host():
+    # DOCKER_HOST comes from the trusted worker, not from the recipe or the payload.
+    host = os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock")
+    address = host[len("unix://"):]
+    require(host.startswith("unix:///") and not address.startswith("//") and
+            all(part not in ("", ".", "..") for part in address.split("/")[1:]) and
+            not re.search(r"[?#%\x00-\x1f\x7f]", address), "require an absolute local Docker Unix socket")
+    return host
+
+
+def docker(*args, data=None, timeout=45, status=0, env=None):
+    # Do not inherit Docker contexts, TLS settings, proxies or build variables.
+    client_env = {key: os.environ[key] for key in ("PATH", "HOME") if key in os.environ}
+    if env:
+        client_env["POSTGRES_PASSWORD"] = env["POSTGRES_PASSWORD"]
+    result = subprocess.run(["docker", "--host", local_docker_host(), *args], input=data,
+                            env=client_env, text=True, capture_output=True, timeout=timeout,
+                            start_new_session=args[0] == "rm")
+    if result.returncode != status:
+        if re.fullmatch(r"(not-isolated|arguments|service-exit|health-timeout|http-\d+|invalid-book|content|"
+                        r"range|not-clean|login|new-import|probe-failed|probe-[A-Za-z]+-\d+)", result.stderr.strip()):
+            raise Refused("isolated application probe failed: " + result.stderr.strip())
+        raise Refused("isolated Docker step failed: " + args[0] + " (exit " + str(result.returncode) + ")")
+    return result.stdout.strip()
+
+
+def verify_image(image, amd64=False):
+    require(re.fullmatch("sha256:[a-f0-9]{64}", image), "use a reviewed local image ID")
+    info = docker("image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", image).split()
+    require(info[0] == image and info[1] in (["linux/amd64"] if amd64 else ["linux/amd64", "linux/arm64"]),
+            "incompatible local image")
+
+
+@contextmanager
+def cancel_on_term():
+    def stop(signum, frame):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    original = signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, original)
+
+
+@contextmanager
+def defer_term():
+    # Retain the exact container ID before unwinding, including a group SIGTERM during create.
+    original = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, original)
+
+
+@contextmanager
+def container(*args, env=None):
+    ident = None
+    try:
+        with defer_term():
+            result = docker("create", "--rm", "--pull=never", "--read-only", "--cap-drop=ALL",
+                            "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=3g",
+                            "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", *args, env=env)
+            require(re.fullmatch("[a-f0-9]{64}", result), "invalid disposable container identity")
+            ident = result
+        docker("start", ident)
+        yield ident
+    finally:
+        if ident:
+            with defer_term():
+                docker("rm", "--force", "--volumes", ident)
+
+
+def sql(pg, statement, database=DB):
+    return docker("exec", "-i", pg, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
+                  "-d", database, data=statement)
+
+
+def initialize(pg, password):
+    for _ in range(60):
+        if docker("exec", pg, "sh", "-c", "pg_isready -h 127.0.0.1 -U postgres -q && echo yes || echo no") == "yes":
+            break
+        time.sleep(1)
+    require(sql(pg, "SELECT current_setting('server_version_num')::int / 10000;", "postgres") == "18",
+            "PostgreSQL 18 required")
+    require(sql(pg, "SELECT count(*) FROM pg_available_extensions WHERE name IN "
+                "('uuid-ossp','pg_trgm','unaccent','vector');", "postgres") == "4",
+            "PostgreSQL 18 image must include uuid-ossp, pg_trgm, unaccent and vector")
+    sql(pg, f"CREATE ROLE probe LOGIN PASSWORD '{password}'; CREATE DATABASE {DB} OWNER probe;", "postgres")
+    sql(pg, "CREATE EXTENSION vector;")
+
+
+def ledger(pg, expected):
+    rows = sql(pg, "SELECT hash,created_at::text FROM drizzle.__drizzle_migrations "
+                   f"ORDER BY created_at::bigint,id LIMIT {len(expected) + 1};").splitlines()
+    require(rows == expected, "database migration ledger mismatch")
+
+
+def interrupt(pg, last_hash):
+    # A sequence increment survives the failed transaction and proves the intended fault was reached.
+    sql(pg, f"""
+        CREATE SEQUENCE public.acceptance_fault;
+        GRANT USAGE ON SEQUENCE public.acceptance_fault TO probe;
+        CREATE FUNCTION public.interrupt_upgrade() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM nextval('public.acceptance_fault');
+            RAISE EXCEPTION 'intentional upgrade interruption';
+        END $$;
+        CREATE TRIGGER acceptance_fault BEFORE INSERT ON drizzle.__drizzle_migrations
+        FOR EACH ROW WHEN (NEW.hash = '{last_hash}') EXECUTE FUNCTION public.interrupt_upgrade();
+    """)
+
+
+def verify_interruption(pg):
+    require(sql(pg, "SELECT is_called FROM public.acceptance_fault;") == "t", "fault was not reached")
+    sql(pg, """DROP TRIGGER acceptance_fault ON drizzle.__drizzle_migrations;
+               DROP FUNCTION public.interrupt_upgrade(); DROP SEQUENCE public.acceptance_fault;""")
+
+
+def run_pair(args, previous_root, previous, target):
+    credentials = {key: secrets.token_hex(32) for key in ("db", "jwt", "key", "bootstrap")}
+    credentials["password"] = "Verify9!" + secrets.token_hex(16)
+    with container("--network", "none", "--user", "postgres", "--tmpfs",
+                   "/var/lib/postgresql:rw,nosuid,nodev,size=1800m,mode=1777", "--tmpfs",
+                   "/var/run/postgresql:rw,nosuid,nodev,size=16m,mode=1777",
+                   "-e", "POSTGRES_PASSWORD", "-e", "PGDATA=/var/lib/postgresql/probe",
+                   "--entrypoint", "timeout", args.pg_image, "2100", "docker-entrypoint.sh", "postgres",
+                   env={"POSTGRES_PASSWORD": secrets.token_hex(32)}) as pg:
+        initialize(pg, credentials["db"])
+        mounts = []
+        for root, dest in ((args.stage, "target"), (previous_root, "previous"), (PROBE, "probe.py")):
+            require("," not in str(root), "unexpected mount name")
+            mounts += ["--mount", f"type=bind,src={root},dst=/{dest},readonly"]
+        with container("--network", "container:" + pg, "--platform", "linux/amd64",
+                       "--user", f"{os.getuid() or 1000}:{os.getgid() or 1000}", *mounts,
+                       "--entrypoint", "python3", args.runner_image, "-IBS", "-c", "import time; time.sleep(1800)") as app:
+            def execute(action, root, status=0):
+                print(f"BookOrbit {previous['meta']['packageVersion']} {action} {root} expected={status}",
+                      file=sys.stderr, flush=True)
+                docker("exec", "-i", app, "python3", "-IBS", "/probe.py", action, root,
+                       data=json.dumps(credentials), status=status, timeout=420)
+
+            execute("migrate", "previous")
+            ledger(pg, previous["ledger"])
+            execute("http", "previous")
+            interrupted = len(previous["ledger"]) < len(target["ledger"])
+            if interrupted:
+                interrupt(pg, target["ledger"][-1].split("|")[0])
+                execute("migrate", "target", 41)
+                verify_interruption(pg)
+                ledger(pg, previous["ledger"])
+            for _ in range(2):
+                execute("migrate", "target")
+                ledger(pg, target["ledger"])
+            execute("http", "target")
+            ledger(pg, target["ledger"])
+            return {"previousVersion": previous["meta"]["packageVersion"],
+                    "previousMigrationSha256": previous["fingerprint"], "previousSourceCommit": previous["meta"]["sourceCommit"],
+                    "previousFilesSha256": previous["filesSha256"], "previousCount": len(previous["ledger"]),
+                    "targetCount": len(target["ledger"]), "interruptedRetry": interrupted}
+
+
+def verify(args):
+    require(not args.output.exists() and not args.output.is_symlink(), "output must be new")
+    require(all(root not in args.output.parents for root in [args.stage, *args.previous_root]), "keep output outside payloads")
+    target = package(args.stage, True)
+    meta = target["meta"]
+    require(meta["sourceCommit"] == args.source_commit and meta["packageVersion"] == args.package_version,
+            "unexpected release identity")
+    sources = select_sources(args.previous_root, target)
+    counts = {previous["fingerprint"]: len(previous["ledger"]) for _, previous in sources}
+    require(counts and min(counts.values()) < len(target["ledger"]), "need a real migration to exercise interruption")
+    verify_image(args.pg_image)
+    verify_image(args.runner_image, amd64=True)
+    runs = []
+    for root, previous in sources:
+        runs.append(run_pair(args, root, previous, target))
+        require(package(root) == previous, "previous payload changed during tests")
+    require(package(args.stage, True) == target, "target changed during tests")
+    require(any(run["interruptedRetry"] for run in runs), "interrupted migration not tested")
+    report = {"kind": "native-schema-upgrade-acceptance", "postgresMajor": 18, "passed": True,
+              "sourceCommit": args.source_commit, "packageVersion": args.package_version,
+              "applicationMigrationSha256": target["fingerprint"], "payloadInventorySha256": meta["payloadInventorySha256"],
+              "allowedPreviousMigrationSha256": sorted(counts), "previousMigrationCounts": counts,
+              "checks": {"appendOnlySql": True, "isolatedPg18Migration": True, "isolatedHttpImports": True,
+                         "previousSchemaReviewed": True, "healthCheck": True,
+                         "interruptedRetry": True},
+              "evidence": {"pgImage": args.pg_image, "runnerImage": args.runner_image, "runs": runs}}
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as directory:
+        result = Path(directory) / "report.json"
+        result.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        os.link(result, args.output)
+
+
+def check_delivery(args):
+    """Confirm the candidate policy accepts evidence for each previous migration history."""
+    verify_image(args.runner_image, amd64=True)
+    target = migrations(args.stage)
+    receipt = args.stage / REPORT
+    for previous in args.previous_root:
+        prior = migrations(previous)
+        mounts = []
+        for root, dest in ((args.stage, "target"), (previous, "previous")):
+            require("," not in str(root), "unexpected mount name")
+            mounts.extend(("--mount", f"type=bind,src={root},dst=/{dest},readonly"))
+        with container("--network", "none", "--platform", "linux/amd64",
+                       "--user", f"{os.getuid() or 1000}:{os.getgid() or 1000}", *mounts,
+                       "--entrypoint", "python3", args.runner_image, "-IBS", "-c", "import time; time.sleep(180)") as app:
+            result = docker("exec", app, "python3", "-IBS", "/target/schema-upgrade-policy.py",
+                            "--root", "/target", "--previous-root", "/previous", timeout=120)
+        outcome = json.loads(result)
+        require(outcome["packageCheckPassed"] is True and outcome["databaseChecked"] is False and
+                outcome["schemaUpgradeEvidence"] is receipt.is_file() and
+                outcome["previousMigrationSha256"] == prior["fingerprint"] and
+                outcome["applicationMigrationSha256"] == target["fingerprint"] and
+                outcome["previousMigrations"] == len(prior["ledger"]) and
+                outcome["targetMigrations"] == len(target["ledger"]), "packaged upgrade policy rejected evidence")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stage", required=True, type=Path)
+    parser.add_argument("--previous-root", required=True, type=Path, action="append")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--check-delivery", action="store_true")
+    for option in ("source-commit", "package-version", "pg-image", "runner-image"):
+        parser.add_argument("--" + option, required=True)
+    args = parser.parse_args()
+    try:
+        args.stage = args.stage.resolve(strict=True)
+        args.previous_root = [path.resolve(strict=True) for path in args.previous_root]
+        with cancel_on_term():
+            if args.check_delivery:
+                check_delivery(args)
+            elif args.output is not None:
+                args.output = args.output.parent.resolve(strict=True) / args.output.name
+                verify(args)
+            else:
+                parser.error("--output is required when producing evidence")
+    except Refused as error:
+        raise SystemExit(str(error)) from None
+    except (OSError, KeyError, TypeError, ValueError, tarfile.TarError, subprocess.SubprocessError):
+        raise SystemExit("invalid or unavailable upgrade inputs, Docker runtime or test output") from None
+
+
+if __name__ == "__main__":
+    main()

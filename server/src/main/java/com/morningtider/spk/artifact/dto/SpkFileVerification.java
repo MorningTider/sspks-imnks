@@ -1,5 +1,6 @@
 package com.morningtider.spk.artifact.dto;
 
+import com.morningtider.spk.artifact.component.SpkUpgradeRelease;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 
@@ -9,4 +10,13 @@ import java.nio.file.attribute.BasicFileAttributes;
 public record SpkFileVerification(String id,
     Path file,
     String sha256,
-    BasicFileAttributes attributes) {}
+    BasicFileAttributes attributes,
+    SpkUpgradeRelease.Check upgrade) {
+    /** 普通文件校验不包含升级放行凭据。 */
+    public SpkFileVerification(String id,
+        Path file,
+        String sha256,
+        BasicFileAttributes attributes) {
+        this(id, file, sha256, attributes, null);
+    }
+}

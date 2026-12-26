@@ -1,6 +1,7 @@
 package com.morningtider.spk.channel.component;
 
 import com.morningtider.spk.artifact.component.SpkAcceptanceRelease;
+import com.morningtider.spk.artifact.component.SpkUpgradeRelease;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkSourceService;
@@ -41,6 +42,12 @@ public class ChannelAccess {
 
     @Resource
     private SpkAcceptanceRelease acceptanceRelease;
+
+    @Resource
+    private SpkUpgradeRelease upgrades;
+
+    @Value("${platform.storage}")
+    private Path storage;
 
     @Resource
     private ReleaseChannelMapper subscriptions;
@@ -140,6 +147,13 @@ public class ChannelAccess {
                 if (candidate.isPublicReleaseBlocked()) throw new ChannelException(ChannelErrorCode.PRIVATE);
                 sources.requireAllowed(candidate, null);
                 acceptanceRelease.requireChannel(candidate);
+                // 已公开的历史包继续正常供源。仅审批、尚未发布的包须通过本次渠道放行校验。
+                if ("APPROVED".equals(item.getState()) &&
+                    "APPROVED".equals(candidate.getState())) {
+                    SpkUpgradeRelease.Check check = upgrades.require(candidate,
+                        storage);
+                    upgrades.recheck(candidate, storage, check);
+                }
             }
         } catch (UpstreamException invalid) {
             throw new ChannelException(ChannelErrorCode.INELIGIBLE);

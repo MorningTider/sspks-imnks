@@ -3,6 +3,7 @@ package com.morningtider.spk.upstream.service.impl;
 import com.fasterxml.jackson.databind.node.TextNode;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
+import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
@@ -32,6 +33,7 @@ import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
 import jakarta.annotation.Resource;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -428,6 +430,10 @@ class WorkflowReviews {
         List<String> artifacts,
         String actor,
         List<DeviceGate> gates) {
+        Map<String, SpkFileVerification> files = new HashMap<>();
+        for (String id : artifacts) {
+            if (!"PUBLISHED".equals(packages.find(id, false).getState())) files.put(id, packages.verifyForRelease(id));
+        }
         transactions.executeWithoutResult(status -> {
             if (runs.cancellation(runId) != null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
             matrix.authorize(runId, artifacts, false);
@@ -435,7 +441,11 @@ class WorkflowReviews {
             for (String id : artifacts) {
                 SpkArtifactDto item = packages.find(id, false);
                 sourcePolicy.requireAllowed(item, runId);
-                if (!"PUBLISHED".equals(item.getState())) packages.approveFromWorkflow(id, actor, runId);
+                if (!"PUBLISHED".equals(item.getState())) {
+                    SpkFileVerification file = files.get(id);
+                    if (file == null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_STATE);
+                    packages.approveFromWorkflow(file, actor, runId);
+                }
             }
         });
     }

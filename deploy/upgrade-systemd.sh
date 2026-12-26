@@ -48,6 +48,9 @@ fi
 if [[ -f "$incoming/sspks_upgrade.py" ]]; then
     worker_files+=(sspks_upgrade.py)
 fi
+if [[ -f "$incoming/sspks_package.py" ]] && grep -q 'sspks_upgrade_contract' "$incoming/sspks_package.py"; then
+    worker_files+=(sspks_upgrade_contract.py upgrade-contracts.json verify_schema_upgrade.py native_probe.py)
+fi
 if [[ -f "$incoming/sspks_recipe.py" ]]; then
     worker_files+=(sspks_recipe.py)
 fi
@@ -99,6 +102,9 @@ fi
     test -s new-web/index.html
     chmod -R a+rX new-web
     if [[ "$worker_update" == true ]]; then
+        if [[ -f sspks_upgrade_contract.py ]]; then
+            python3 -B sspks_upgrade_contract.py --check-runtime
+        fi
         python3 -B build-worker.py --help >/dev/null
         bash -n build-spk.sh
         if grep -q 'sspks_inputs.sh' build-spk.sh; then
@@ -219,7 +225,7 @@ if [[ ${#runtime_files[@]} -gt 0 ]]; then
         if [[ -f "$file" ]]; then
             cp -p "$file" "$rollback_dir/previous-$file"
         fi
-        if [[ "$file" == *.png || "$file" == sspks_backup.py || "$file" == sspks_recovery.py ]]; then
+        if [[ "$file" == *.png || "$file" == *.json || "$file" == sspks_backup.py || "$file" == sspks_recovery.py ]]; then
             install -m 644 "$incoming/$file" "$rollback_dir/next-$file"
         else
             install -m 755 "$incoming/$file" "$rollback_dir/next-$file"
