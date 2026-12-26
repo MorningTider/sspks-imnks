@@ -51,6 +51,9 @@ fi
 if [[ -f "$incoming/sspks_package.py" ]] && grep -q 'sspks_upgrade_contract' "$incoming/sspks_package.py"; then
     worker_files+=(sspks_upgrade_contract.py upgrade-contracts.json verify_schema_upgrade.py native_probe.py)
 fi
+if [[ -f "$incoming/sspks_package.py" ]] && grep -q 'sspks_upgrade_rehearsal' "$incoming/sspks_package.py"; then
+    worker_files+=(sspks_upgrade_rehearsal.py)
+fi
 if [[ -f "$incoming/sspks_recipe.py" ]]; then
     worker_files+=(sspks_recipe.py)
 fi

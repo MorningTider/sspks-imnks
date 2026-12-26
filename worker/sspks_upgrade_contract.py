@@ -137,21 +137,23 @@ def bind_payload(payload, contract, gate, version, commit):
     return meta
 
 
-def verify(payload, contract, script, meta, roots, workspace, environment, lock_fd, *, check_delivery=False):
+def verify(payload, contract, script, meta, roots, workspace, environment, lock_fd, *, check_delivery=False, protection_scripts=None):
     output = workspace / "report.json"
     command = [sys.executable, "-IB", str(script), "--stage", str(payload),
                "--package-version", meta["packageVersion"], "--source-commit", meta["sourceCommit"],
                "--pg-image", PG, "--runner-image", RUNNER]
     command.extend(["--check-delivery"] if check_delivery else ["--output", str(output)])
+    if check_delivery and protection_scripts is not None:
+        command.extend(["--protection-scripts", str(protection_scripts)])
     for root in roots.values():
         command.extend(["--previous-root", str(root)])
-    phase = "校验随包升级脚本" if check_delivery else "PostgreSQL 18 隔离升级"
+    phase = "演练随包升级脚本、配置备份及服务启动" if check_delivery else "PostgreSQL 18 隔离升级"
     record_build_output(f"\n升级验收 · {phase} · {len(roots)} 组历史迁移\n".encode())
     try:
         run_build_command(command, environment, lock_fd, workspace / "check.log", timeout=1800)
     except subprocess.CalledProcessError as exc:
         if check_delivery:
-            raise UpgradeError("随包升级脚本未通过离线校验，请检查起点覆盖和验收报告") from exc
+            raise UpgradeError("升级演练未通过，请检查配置备份、数据库迁移和服务探测日志") from exc
         raise UpgradeError("隔离升级验收失败，请检查验收镜像、迁移重试和接口探测日志") from exc
     if check_delivery:
         return
@@ -181,12 +183,32 @@ def check_hooks(payload, metadata, gate):
                     "随包升级脚本与源码提交不一致")
 
 
-def prepare_upgrade(payload, metadata, workspace, environment, lock_fd):
+def effective_policy(policy, delivery):
+    # Only the verified PG18 project may extend this legacy, exact backup shape.
+    if delivery is None or policy is None:
+        return policy
+    rules = policy.get("rules") or {}
+    spec = rules.get("scriptBackup")
+    if not spec:
+        return policy
+    history = ["upgrade-guard.json", "schema-upgrade-result.json"]
+    require(spec.get("pointer") == "upgrade-guard.json" and spec.get("pointerField") == "configurationBackup"
+            and spec.get("parent") == "backups" and spec.get("requiredEntries") == ["service.json"]
+            and set(spec.get("optionalEntries") or []) <= set(history),
+            "升级脚本的配置备份与组包规则不匹配，请核对备份指针和清单")
+    record_build_output("配置备份核对 service.json，按升级前记录核对历史标记及数据库验收文件。\n".encode())
+    return {**policy, "rules": {**rules, "scriptBackup": {**spec, "optionalEntries": history}}}
+
+
+def prepare_upgrade(payload, metadata, workspace, environment, lock_fd, *, prepare_scripts=None):
+    """Wrap hooks only after comparing originals with the application source archive."""
     try:
         contracts, script = runtime()
         fields = {key: value for key, _, value in INFO.findall((metadata / "INFO").read_text())}
         package = fields.get("package")
         if package not in contracts:
+            if prepare_scripts:
+                prepare_scripts(None)
             return
         contract = contracts[package]
         require(fields["arch"] == "x86_64" and fields.get("install_dep_packages") == contract["dependency"],
@@ -220,8 +242,15 @@ def prepare_upgrade(payload, metadata, workspace, environment, lock_fd):
                     roots[baseline["fingerprint"]] = path
                 if set(roots) - {target["fingerprint"]}:
                     verify(payload, contract, script, meta, roots, work, environment, lock_fd)
+                delivery = {"sourceCommit": meta["sourceCommit"], "applicationMigrationSha256": target["fingerprint"],
+                            "verifiedMigrations": len(target["ledger"])}
+                protection = prepare_scripts(delivery) if prepare_scripts else None
                 if roots:
-                    verify(payload, contract, script, meta, roots, work, environment, lock_fd, check_delivery=True)
+                    verify(payload, contract, script, meta, roots, work, environment, lock_fd, check_delivery=True,
+                           protection_scripts=protection)
+                    record_build_output("历史版本升级演练通过。\n".encode())
+                else:
+                    record_build_output("没有同架构的已发布旧版，跳过历史版本升级演练。\n".encode())
         except gate.Refused as exc:
             raise UpgradeError("升级验收未通过，请检查源码归档、迁移历史和最终文件清单") from exc
     except UpgradeError:

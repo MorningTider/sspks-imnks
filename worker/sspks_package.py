@@ -21,13 +21,15 @@ import zlib
 from pathlib import Path
 
 from sspks_upgrade import install_hooks
-from sspks_upgrade_contract import prepare_upgrade
+from sspks_upgrade_contract import UpgradeError, effective_policy, prepare_upgrade
+from sspks_upgrade_rehearsal import run_rehearsal
 from sspks_compose import check_files, verify_bundle
 from sspks_core import (
     INSTALL_DIR,
     MAX_ICON_BYTES,
     MAX_ICON_EDGE,
     PACKAGE_ICONS,
+    record_build_output,
     require_active_attempt,
     worker_target_platform,
     run_build_command,
@@ -637,6 +639,38 @@ def configure_menu(payload, metadata):
                     parent.chmod(0o755)
 
 
+def rehearse_upgrade(metadata, policy, cleanup, delivery=None):
+    policy = effective_policy(policy, delivery)
+    install_hooks(metadata, cleanup, policy, delivery)
+    if policy is None:
+        return
+    scripts = metadata / "scripts"
+    # Materialize the same empty DSM entry points as package-spk.py before hashing the final set.
+    for name in ("preinst", "postinst", "preuninst", "postuninst"):
+        path = scripts / name
+        if not path.exists():
+            with path.open("xb") as hook:
+                hook.write(b"#!/bin/sh\nexit 0\n")
+            path.chmod(0o755)
+    try:
+        run_rehearsal(metadata, policy, cleanup, delivery)
+    except ValueError as exc:
+        raise UpgradeError("升级保护演练失败，请核对备份清单、清理条件及服务脚本") from exc
+    fingerprint = hashlib.sha256()
+    for path in sorted(scripts.iterdir()):
+        if path.is_symlink() or not path.is_file() or not path.stat().st_mode & 0o111:
+            raise UpgradeError("升级脚本必须是可执行的普通文件")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        fingerprint.update(f"scripts/{path.name} {digest}\n".encode())
+    with (scripts / "sspks-upgrade").open("ab") as script:
+        script.write(f"# SSPKS-REHEARSAL-V1 {fingerprint.hexdigest()}\n".encode())
+    spec = (policy.get("rules") or {}).get("scriptBackup")
+    scope = "升级入口与文件备份演练" if policy["paths"] or spec else "升级脚本入口检查"
+    record_build_output(f"{scope}通过，脚本摘要 {fingerprint.hexdigest()}\n".encode())
+    if delivery and spec and cleanup is not False:
+        return scripts
+
+
 def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd):
     if pipeline["template"] == "compose":
         paths = [name for stage in pipeline.get("stages", [])
@@ -645,8 +679,11 @@ def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, 
     elif artifact.parent.resolve() in payload.resolve().parents:
         select_linux_tools(payload, worker_target_platform())
     configure_menu(payload, metadata)
-    prepare_upgrade(payload, metadata, artifact.parent, environment, lock_fd)
-    install_hooks(metadata, pipeline.get("cleanupAfterUpgrade"), pipeline.get("upgradePolicy"))
+
+    def prepare_scripts(delivery):
+        return rehearse_upgrade(metadata, pipeline.get("upgradePolicy"), pipeline.get("cleanupAfterUpgrade"), delivery)
+
+    prepare_upgrade(payload, metadata, artifact.parent, environment, lock_fd, prepare_scripts=prepare_scripts)
     run_build_command(
         [sys.executable, str(INSTALL_DIR / "package-spk.py"), str(payload), str(metadata), str(artifact)],
         environment, lock_fd, artifact.parent / "assemble-spk.log",

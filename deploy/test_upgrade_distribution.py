@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = "sspks_upgrade_contract.py"
 CONFIG = "upgrade-contracts.json"
 FILES = {
+    "sspks_upgrade_rehearsal.py": ROOT / "worker/sspks_upgrade_rehearsal.py",
     CONTRACT: ROOT / "worker" / CONTRACT,
     CONFIG: ROOT / "server/src/main/resources" / CONFIG,
     "verify_schema_upgrade.py": ROOT / "deploy/bookorbit/verify_schema_upgrade.py",

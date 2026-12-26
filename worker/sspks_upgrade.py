@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -22,6 +23,7 @@ REVIEW = ".sspks-recovery-review"
 MANAGED = ".sspks-snapshots"
 ORIGINAL_MASK = None
 POLICY = None
+DELIVERY = None
 IDENTIFIER = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
 RELATIVE = r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*(?:[A-Za-z0-9_][A-Za-z0-9_.-]*|\*\.[A-Za-z0-9_-]+)"
 FIELD = r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
@@ -578,7 +580,25 @@ def recovery_action(state, package, version, cleanup, action, args):
         os.close(fd)
 
 
-def install_hooks(metadata, cleanup, policy=None):
+def helper_source(policy, cleanup, contract=None):
+    rules = policy.get("rules") or {}
+    protection = "NONE"
+    if policy["paths"] or rules.get("scriptBackup") or rules.get("database"):
+        protection = "RETAIN" if cleanup is False else "CLEANUP"
+    database = rules.get("database")
+    module = Path(__file__).with_name("sspks_database.py").read_text() if database else ""
+    body = Path(__file__).read_text().replace(
+        "from sspks_database import Database, database_errors, validate_database", module, 1)
+    body = body.replace("DELIVERY = None", "DELIVERY = " + repr(contract), 1)
+    body = body.replace("POLICY = None", "POLICY = " + repr(policy), 1)
+    if database:
+        if database["engine"] == "SQLITE":
+            body += "\n# SSPKS-SQLITE-V1"
+        body += "\n# SSPKS-DATABASE-V1"
+    return body + "\n# SSPKS-ACCEPTANCE-V1 " + protection + "\n"
+
+
+def install_hooks(metadata, cleanup, policy=None, contract=None):
     info = {key: value for key, _, value in re.findall(
         r"""(?m)^[ \t]*(package|version)[ \t]*=[ \t]*(["'])(.*?)\2[ \t]*$""", (metadata / "INFO").read_text())}
     package = info.get("package")
@@ -601,19 +621,8 @@ def install_hooks(metadata, cleanup, policy=None):
     helper = scripts / "sspks-upgrade"
     if helper.exists() or helper.is_symlink():
         raise ValueError("Reserved upgrade script name")
-    protection = "NONE"
-    if policy["paths"] or rules.get("scriptBackup") or rules.get("database"):
-        protection = "RETAIN" if cleanup is False else "CLEANUP"
     database = rules.get("database")
-    module = Path(__file__).with_name("sspks_database.py").read_text() if database else ""
-    body = Path(__file__).read_text().replace(
-        "from sspks_database import Database, database_errors, validate_database", module, 1)
-    body = body.replace("POLICY = None", "POLICY = " + repr(policy), 1)
-    if database:
-        if database["engine"] == "SQLITE":
-            body += "\n# SSPKS-SQLITE-V1"
-        body += "\n# SSPKS-DATABASE-V1"
-    helper.write_text(body + "\n# SSPKS-ACCEPTANCE-V1 " + protection + "\n")
+    helper.write_text(helper_source(policy, cleanup, contract))
     helper.chmod(0o755)
     hooks = ["preupgrade", "postupgrade", "start-stop-status"]
     config = rules.get("lifecycle") or {}
@@ -644,7 +653,7 @@ def install_hooks(metadata, cleanup, policy=None):
         if hook in ("preinst", "preupgrade", "preuninst"):
             body += command + hook + "\n" + call
             if hook == "preupgrade" and rules.get("scriptBackup") and cleanup is not False:
-                body += command + 'capture || echo "无法确认升级副本，保留原文件。" >&2\n'
+                body += command + 'capture || :\n'
         elif hook in ("postinst", "postupgrade"):
             body += call + command + hook + "\n"
         else:
@@ -657,7 +666,7 @@ def install_hooks(metadata, cleanup, policy=None):
                 body += 'if [ "$1" = start ]; then\n    ' + command + 'check\nfi\n'
             elif not config.get("verifyStart") and cleanup is not False:
                 body += 'if [ "$1" = start ] && [ -f "$' + '{SYNOPKG_PKGVAR:?}/' + PENDING + '" ]; then\n'
-                body += "    " + command + 'check || echo "SSPKS 升级检查未完成，保留备份。" >&2\nfi\n'
+                body += "    " + command + 'check || :\nfi\n'
         current.write_text(body)
         current.chmod(0o755)
 
@@ -702,13 +711,20 @@ def read_pointer(state, spec):
 
 def read_archive_entries(item):
     with tarfile.open(str(item), "r:*") as archive:
-        return {Path(member.name).parts[0] for member in archive if Path(member.name).parts}
+        names = set()
+        for member in archive:
+            path = Path(member.name)
+            if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
+                raise ValueError("升级归档包含异常路径或链接，请核对归档。")
+            if path.parts:
+                names.add(path.parts[0])
+        return names
 
 
 def script_candidate(state, spec):
     if spec.get("archive"):
         item = state / spec["archive"]
-        if identity(item) is None or not item.is_file():
+        if identity(item) is None or not item.is_file() or item.stat().st_nlink != 1:
             raise ValueError("归档副本不存在或路径无效。")
         names = read_archive_entries(item)
     else:
@@ -717,8 +733,10 @@ def script_candidate(state, spec):
             raise ValueError("目录副本不存在或路径无效。")
         names = {child.name for child in item.iterdir()}
     required = set(spec["requiredEntries"])
-    if not required <= names <= required.union(spec.get("optionalEntries") or []):
-        raise ValueError("升级副本内容与配置不符，保留副本。")
+    if not required <= names:
+        raise ValueError("升级备份缺少必需文件，已保留。请核对原升级脚本和备份规则。")
+    if not names <= required.union(spec.get("optionalEntries") or []):
+        raise ValueError("升级备份含未声明的文件，已保留。请核对备份清单，暂勿删除。")
     return item
 
 
@@ -734,7 +752,7 @@ def directory_signature(folder, private=False):
         for name in dirs + sorted(files):
             entry = Path(root) / name
             info = identity(entry)
-            if info is None or not (entry.is_dir() or entry.is_file()):
+            if info is None or not (entry.is_dir() or (entry.is_file() and entry.stat().st_nlink == 1)):
                 raise ValueError("目录副本含有链接、挂载点或特殊文件，保留副本。")
             if private:
                 check_owned(entry)
@@ -746,32 +764,98 @@ def script_record(state, version):
     return managed_directory(state) / ("script-" + version + ".json")
 
 
+def delivery_file(path):
+    if (identity(path) is None or not path.is_file() or path.stat().st_nlink != 1
+            or path.stat().st_size > 1024 * 1024):
+        raise ValueError("升级配置或验收文件无效，请核对文件类型、大小及权限。")
+    return path.read_bytes()
+
+
+def delivery_json(path):
+    try:
+        value = json.loads(delivery_file(path))
+        if isinstance(value, dict):
+            return value
+    except (UnicodeError, json.JSONDecodeError):
+        pass
+    raise ValueError("升级配置或验收记录损坏，请检查应用的升级日志。")
+
+
+def delivery_contents(folder):
+    # The application moves prior receipts into its new configuration backup.
+    return {key: hashlib.sha256(delivery_file(folder / key)).hexdigest()
+            for key in ("service.json", "upgrade-guard.json", "schema-upgrade-result.json")
+            if key == "service.json" or os.path.lexists(folder / key)}
+
+
+def verify_delivery(state, item, data):
+    if not data.get("contents") or data["contents"] != delivery_contents(item):
+        raise ValueError("升级备份与升级前的文件不同，请核对配置及历史验收记录。")
+    config = state / "service.json"
+    if hashlib.sha256(delivery_file(config)).hexdigest() != data["contents"]["service.json"]:
+        raise ValueError("当前服务配置已变化，已保留备份。请确认服务端口和数据库连接配置。")
+    result = delivery_json(state / "schema-upgrade-result.json")
+    if (result.get("passed") is not True or result.get("databaseChecked") is not True
+            or type(result.get("verifiedMigrations")) is not int
+            or any(result.get(k) != v for k, v in DELIVERY.items())):
+        raise ValueError("数据库验收记录未通过或与当前版本不符。请检查迁移日志，暂勿删除备份。")
+    port = delivery_json(config).get("port")
+    if not valid_port(port) or port <= 1024:
+        raise ValueError("服务端口无效，请核对服务配置。")
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        connection.request("GET", "/api/v1/health")
+        response = connection.getresponse()
+        if response.status == 200:
+            value = json.loads(response.read(65536))
+            if isinstance(value, dict) and value.get("status") == "ok":
+                return
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    finally:
+        connection.close()
+    raise ValueError("应用健康检查未通过，已保留备份。请检查服务日志和数据库连接。")
+
+
 def track_script(state, version, spec, before):
     # Only a new snapshot reported by the original preupgrade hook can be retired.
     record = script_record(state, version)
     if before:
         if spec.get("archive"):
-            previous = {"archive": identity(state / spec["archive"])}
+            previous = {"archiveExisted": os.path.lexists(state / spec["archive"])}
         else:
             parent = backup_parent(state, spec)
-            previous = {"existing": [p.name for p in parent.iterdir()] if parent.is_dir() else [],
-                        "pointer": identity(state / spec["pointer"])}
+            existing = {}
+            if parent.is_dir():
+                for entry in parent.iterdir():
+                    info = entry.lstat()
+                    existing[entry.name] = [info.st_dev, info.st_ino]
+            previous = {"existing": existing, "pointer": identity(state / spec["pointer"])}
+            if DELIVERY:
+                previous["contents"] = delivery_contents(state)
         if record.is_file() or record.is_symlink():
             record.unlink()
         data = previous
     else:
-        if record.is_symlink() or not record.is_file():
-            return
+        if record.is_symlink() or not record.is_file() or record.stat().st_size > 1024 * 1024:
+            raise ValueError("缺少升级前的备份清单。请检查升级日志，暂勿删除备份。")
         previous = json.loads(record.read_text())
         item = script_candidate(state, spec)
         data = {"item": item.name, "identity": identity(item)}
         if spec.get("archive"):
-            if previous["archive"] == data["identity"]:
+            if previous.get("archiveExisted") is not False:
                 return
         else:
             data["pointer"] = identity(state / spec["pointer"])
-            if previous["pointer"] == data["pointer"] or item.name in previous["existing"]:
+            existing = previous["existing"]
+            if (not isinstance(existing, dict) or previous["pointer"] == data["pointer"]
+                    or item.name in existing or data["identity"][:2] in existing.values()):
                 return
+            if DELIVERY:
+                if (previous.get("contents") != delivery_contents(item)
+                        or os.path.lexists(state / "schema-upgrade-result.json")):
+                    raise ValueError("未确认本次升级的完整配置备份。请检查历史验收记录，暂勿删除。")
+                data["contents"] = previous["contents"]
             data["entries"] = directory_signature(item)
         record.unlink()
     with record.open("x") as output:
@@ -780,11 +864,13 @@ def track_script(state, version, spec, before):
 
 def retire_script(state, version, spec):
     record = script_record(state, version)
-    if record.is_symlink() or not record.is_file():
-        return
+    if record.is_symlink() or not record.is_file() or record.stat().st_size > 65536:
+        return False
     data = json.loads(record.read_text())
     if not isinstance(data, dict) or not data.get("identity"):
-        return
+        # Explain a refused capture without ever adopting a path at cleanup time.
+        script_candidate(state, spec)
+        return False
     item = script_candidate(state, spec)
     if data["item"] != item.name or data["identity"] != identity(item):
         raise ValueError("升级副本已变化，保留副本。")
@@ -792,13 +878,16 @@ def retire_script(state, version, spec):
         item.unlink()
     else:
         pointer = state / spec["pointer"]
+        if DELIVERY:
+            verify_delivery(state, item, data)
         if data["pointer"] != identity(pointer) or not shutil.rmtree.avoids_symlink_attacks:
             raise ValueError("无法安全清理目录副本。")
-        if data.get("entries") != directory_signature(item):
+        if data.get("entries") != directory_signature(item) or data["identity"] != identity(item):
             raise ValueError("目录副本内容已变化，保留副本。")
         shutil.rmtree(item)
         pointer.unlink()
     record.unlink()
+    return True
 
 
 def service_status():
@@ -846,7 +935,7 @@ def wait_for_service(version, stopping=False):
             time.sleep(1)
     if stopping:
         raise ValueError("无法确认服务已停止。")
-    raise ValueError("服务尚未就绪，保留升级备份。")
+    raise ValueError("服务尚未就绪，已保留升级备份。请检查服务日志和监听端口。")
 
 
 def acceptance_owner(state, package, version):
@@ -860,6 +949,25 @@ def acceptance_owner(state, package, version):
     if not value.startswith(prefix) or not re.fullmatch(r"[a-f0-9-]{36}", value[len(prefix):]):
         raise ValueError("存在未完成的设备验收，请先核对测试机现场。")
     return value[len(prefix):]
+
+
+def upgrade_log(state, version, phase, event):
+    """Keep routine events out of DSM's user-facing temporary log."""
+    try:
+        path = managed_directory(state) / "upgrade.log"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(path, flags, 0o600), "ab") as output:
+            info = os.fstat(output.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+                return
+            if info.st_size >= 65536:
+                output.truncate(0)
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            output.write(f"{stamp} {version} {phase} {event}\n".encode())
+    except (OSError, ValueError):
+        # Logging is best-effort, and can never determine whether a backup is deleted.
+        pass
 
 
 def lifecycle(state, package, version, cleanup, action, approval=None, *, checked=False):
@@ -896,10 +1004,12 @@ def lifecycle(state, package, version, cleanup, action, approval=None, *, checke
                     output.write(filename)
         if cleanup and spec:
             track_script(state, version, spec, True)
+        upgrade_log(state, version, action, "已登记升级前状态")
     elif action == "postinst" or (action == "preuninst" and config.get("protectUninstall")):
         persistent_directories(state, config, action)
     elif action == "capture" and cleanup and spec:
         track_script(state, version, spec, False)
+        upgrade_log(state, version, action, "已检查原脚本生成的备份")
     elif action == "postupgrade":
         persistent_directories(state, config, action)
         if auto:
@@ -907,6 +1017,7 @@ def lifecycle(state, package, version, cleanup, action, approval=None, *, checke
         if cleanup or database:
             with pending.open("x") as marker:
                 marker.write(package + "/" + version)
+        upgrade_log(state, version, action, "等待启动验证" if cleanup else "按策略保留升级备份")
     elif action == "stopped" and config.get("verifyStop"):
         wait_for_service(version, stopping=True)
     elif action == "check":
@@ -928,15 +1039,11 @@ def lifecycle(state, package, version, cleanup, action, approval=None, *, checke
         if not can_retire or (owner is not None and approval is None):
             return
         persistent_directories(state, config, action)
-        if approval and POLICY["paths"]:
+        if POLICY["paths"]:
+            snapshot_paths(state, POLICY["paths"])
             current_snapshot(state, package, version)
-        if approval and spec:
-            receipt = script_record(state, version)
-            if (receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_size > 65536
-                    or not json.loads(receipt.read_text()).get("identity")):
-                raise ValueError("未确认本次脚本副本，保留升级备份。")
-        if spec:
-            retire_script(state, version, spec)
+        if spec and not retire_script(state, version, spec):
+            raise ValueError("无法确认备份由本次升级创建，已保留。请检查升级日志和备份清单。")
         if POLICY["paths"]:
             retire_snapshot(state, package, version)
         if db:
@@ -945,6 +1052,7 @@ def lifecycle(state, package, version, cleanup, action, approval=None, *, checke
         pending.unlink()
         if approval:
             (state / HOLD).unlink()
+        upgrade_log(state, version, action, "启动验证通过，已完成本次升级清理")
 
 
 if __name__ == "__main__":
@@ -982,8 +1090,9 @@ if __name__ == "__main__":
             lifecycle(Path(root), name, revision, enabled == "1", "check", args[0])
         else:
             lifecycle(Path(root), name, revision, enabled == "1", phase)
-    except (OSError, ValueError, KeyError, tarfile.TarError) as error:
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as error:
         message = str(error) if type(error) is ValueError else "SSPKS 升级备份检查失败，请检查空间和目录权限。"
-        if os.environ.get("SYNOPKG_TEMP_LOGFILE"):
+        upgrade_log(Path(root), revision, phase, message)
+        if phase != "capture" and os.environ.get("SYNOPKG_TEMP_LOGFILE"):
             Path(os.environ["SYNOPKG_TEMP_LOGFILE"]).write_text(message + "\n")
         sys.exit(message)

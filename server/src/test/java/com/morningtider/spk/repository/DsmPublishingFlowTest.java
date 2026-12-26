@@ -132,6 +132,7 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -143,6 +144,7 @@ import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 import javax.imageio.ImageIO;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
@@ -5241,7 +5243,7 @@ class DsmPublishingFlowTest {
                     .file(new MockMultipartFile("file",
                             "correct.spk",
                             "application/octet-stream",
-                            spkWithInfo(approvedInfo)))
+                            rehearsedSpk(approvedInfo, "1.0-81")))
                     .param("leaseId", leaseId)
                     .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
             .andExpect(status().isOk())
@@ -5863,6 +5865,16 @@ class DsmPublishingFlowTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("0010021"));
         }
+        // 即使 INFO 与审批修订一致，缺少完整升级助手也必须在写库前阻断。
+        mvc.perform(multipart(finish)
+                .file(new MockMultipartFile("file",
+                        "missing-rehearsal.spk",
+                        "application/octet-stream",
+                        spkWithInfo(effectiveInfo)))
+                .param("leaseId", leaseId)
+                .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010050"));
         assertEquals(0,
             jdbcTemplate.queryForObject("SELECT COUNT(*) FROM spk_artifacts WHERE version = '1.0-2'",
                 Integer.class));
@@ -5871,7 +5883,7 @@ class DsmPublishingFlowTest {
                     .file(new MockMultipartFile("file",
                             "correct.spk",
                             "application/octet-stream",
-                            spkWithInfo(effectiveInfo)))
+                            rehearsedSpk(effectiveInfo, "1.0-2")))
                     .param("leaseId", leaseId)
                     .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4))))
             .andExpect(status().isOk())
@@ -6542,7 +6554,7 @@ class DsmPublishingFlowTest {
                     new MockMultipartFile("file",
                         "demo.spk",
                         "application/octet-stream",
-                        spkWithInfo(info)));
+                        rehearsedSpk(info, version)));
                 String artifactId = successful.artifactId();
                 assertNotNull(artifactId);
                 String artifactPath = "/api/admin/packages/" + artifactId;
@@ -13399,6 +13411,34 @@ class DsmPublishingFlowTest {
             """.formatted(packageId, version));
     }
 
+    private byte[] rehearsedSpk(String info,
+        String version) throws IOException {
+        Map<String, String> scripts = new TreeMap<>();
+        String command =
+            "#!/bin/sh\n\"$here/sspks-upgrade\" demo " + version + " 1 ";
+        scripts.put("scripts/preupgrade", command + "preupgrade\n");
+        scripts.put("scripts/postupgrade", command + "postupgrade\n");
+        scripts.put("scripts/start-stop-status", command + "check\n");
+        scripts.put("scripts/sspks-original-start-stop-status",
+            "#!/bin/sh\nexit 0\n");
+        String helper = "scripts/sspks-upgrade";
+        scripts.put(helper,
+            "#!/usr/bin/env python3\n# 升级检查\n# SSPKS-ACCEPTANCE-V1 CLEANUP\n");
+        StringBuilder manifest = new StringBuilder();
+        scripts.forEach((name, body) ->
+            manifest
+                .append(name)
+                .append(' ')
+                .append(DigestUtils.sha256Hex(body))
+                .append('\n'));
+        scripts.put(helper,
+            scripts.get(helper) +
+                "# SSPKS-REHEARSAL-V1 " +
+                DigestUtils.sha256Hex(manifest.toString()) +
+                "\n");
+        return spkWithConfiguration(info, scripts, packagePayload(false));
+    }
+
     private byte[] spkWithInfo(String info) throws IOException {
         return spkWithInfo(info, null);
     }
@@ -13448,6 +13488,7 @@ class DsmPublishingFlowTest {
         String name,
         byte[] data) throws IOException {
         TarArchiveEntry entry = new TarArchiveEntry(name);
+        if (name.startsWith("scripts/")) entry.setMode(0755);
         entry.setSize(data.length);
         tar.putArchiveEntry(entry);
         tar.write(data);

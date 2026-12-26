@@ -138,6 +138,15 @@ class AcceptanceTest(unittest.TestCase):
         self.assertIn("BLOCKED BASELINE", self.request())
         self.assertEqual(self.actions.count("install"), 1)
 
+    def test_rehearsal_digest_is_compatible_with_device_approval_hold(self):
+        original = nas.archive_info
+        def marked(file, job):
+            return original(file, job) + b"# SSPKS-REHEARSAL-V1 " + b"f" * 64 + b"\n"
+        with patch.object(nas, "archive_info", side_effect=marked):
+            result = self.request()
+        self.assertIn("PASS BACKUP", result)
+        self.assertLess(result.index("PASS MENU"), result.index("ALLOW CLEANUP"))
+
     def test_database_recheck_must_precede_cleanup(self):
         original = nas.archive_info
         def marked(file, job):

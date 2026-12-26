@@ -43,6 +43,7 @@ import com.morningtider.spk.build.service.BuildScriptValuesService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.BuildAttemptLogCodec;
 import com.morningtider.spk.build.support.BuildPackageInfo;
+import com.morningtider.spk.build.support.BuildUpgradeRehearsal;
 import com.morningtider.spk.build.support.WorkerLease;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog;
 import com.morningtider.spk.platform.dto.AutomationSettings;
@@ -1154,6 +1155,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                         task.getPackageVersion())) {
                     throw new ArtifactException(ArtifactErrorCode.SPK_BUILD_INFO_MISMATCH);
                 }
+                BuildUpgradeRehearsal.verify(prepared, revision);
                 if (requiresNativePackage(task.getProjectId(), revision)) {
                     BuildPackageInfo.requireNativeDependencies(new String(prepared.infoContent(),
                             StandardCharsets.UTF_8));

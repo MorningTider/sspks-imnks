@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.artifact.component.SpkUpgradeRelease;
 import com.morningtider.spk.artifact.controller.SpkArtifactPublicController;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
@@ -310,6 +311,7 @@ public final class OfflineMvcDrill {
         DsmRepositoryServiceImpl.class,
         SpkArtifactPublicController.class,
         PackageStoreImpl.class,
+        SpkUpgradeRelease.class,
         SpkArtifactDoServiceImpl.class,
         SigningKeys.class,
         SpkSigningServiceImpl.class,

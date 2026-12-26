@@ -390,7 +390,8 @@ class Session:
                 self.item = "HOLD"
                 self.no_pending()
                 if helper:
-                    protocol = re.search(rb"\n# SSPKS-ACCEPTANCE-V1 (CLEANUP|RETAIN|NONE)\n\Z", helper)
+                    protocol = re.search(rb"\n# SSPKS-ACCEPTANCE-V1 (CLEANUP|RETAIN|NONE)\n"
+                                         rb"(?:# SSPKS-REHEARSAL-V1 [a-f0-9]{64}\n)?\Z", helper)
                     require(protocol)
                     if protocol.group(1) == b"CLEANUP":
                         record["helper"] = hashlib.sha256(helper).hexdigest()

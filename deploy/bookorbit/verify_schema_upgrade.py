@@ -107,7 +107,7 @@ def verify_source(root, source, migration_files):
     require(not expected, "source archive lacks migration or lifecycle files")
 
 
-def package(root, candidate=False):
+def package(root, candidate=False, *, delivery=False):
     files = inventory(root)
     meta = json.loads((root / META).read_bytes())
     require(re.fullmatch("[a-f0-9]{40}", meta["sourceCommit"]) and
@@ -122,6 +122,11 @@ def package(root, candidate=False):
     if candidate:
         require(not (root / REPORT).exists() and "schemaUpgradeAcceptanceSha256" not in meta,
                 "candidate already carries upgrade evidence")
+    if delivery:
+        receipt = root / REPORT
+        require(meta.get("schemaUpgradeAcceptanceSha256") == (sha(receipt) if receipt.is_file() else None),
+                "delivered receipt digest mismatch")
+    if candidate or delivery:
         require(meta["payloadInventorySha256"] == sha(root / INVENTORY) and
                 json.loads((root / INVENTORY).read_bytes()) == {"files": files}, "final inventory mismatch")
     data["meta"] = meta
@@ -179,6 +184,9 @@ def docker(*args, data=None, timeout=45, status=0, env=None):
                             start_new_session=args[0] == "rm")
     if result.returncode != status:
         if re.fullmatch(r"(not-isolated|arguments|service-exit|health-timeout|http-\d+|invalid-book|content|"
+                        r"backup-(directory|file|permissions|pointer|contents)|service-config|upgrade-receipt|"
+                        r"stale-result|dsm-log|lifecycle-(start|stop|status|preupgrade|postupgrade)|"
+                        r"protection-(preupgrade|postupgrade|capture|check|cleanup|retained)|"
                         r"range|not-clean|login|new-import|probe-failed|probe-[A-Za-z]+-\d+)", result.stderr.strip()):
             raise Refused("isolated application probe failed: " + result.stderr.strip())
         raise Refused("isolated Docker step failed: " + args[0] + " (exit " + str(result.returncode) + ")")
@@ -279,7 +287,7 @@ def verify_interruption(pg):
                DROP FUNCTION public.interrupt_upgrade(); DROP SEQUENCE public.acceptance_fault;""")
 
 
-def run_pair(args, previous_root, previous, target):
+def run_pair(args, previous_root, previous, target, *, hooks=None):
     credentials = {key: secrets.token_hex(32) for key in ("db", "jwt", "key", "bootstrap")}
     credentials["password"] = "Verify9!" + secrets.token_hex(16)
     with container("--network", "none", "--user", "postgres", "--tmpfs",
@@ -293,17 +301,40 @@ def run_pair(args, previous_root, previous, target):
         for root, dest in ((args.stage, "target"), (previous_root, "previous"), (PROBE, "probe.py")):
             require("," not in str(root), "unexpected mount name")
             mounts += ["--mount", f"type=bind,src={root},dst=/{dest},readonly"]
+        if hooks:
+            require("," not in str(hooks), "unexpected mount name")
+            mounts += ["--mount", f"type=bind,src={hooks},dst=/hooks,readonly",
+                       "--mount", f"type=bind,src={hooks}/python3,dst=/usr/bin/python3,readonly"]
+            credentials.update(previousDigest=previous["fingerprint"], targetDigest=target["fingerprint"],
+                               previousCount=len(previous["ledger"]), targetCount=len(target["ledger"]),
+                               sourceCommit=target["meta"]["sourceCommit"])
+            if args.protection_scripts:
+                mounts += ["--mount", f"type=bind,src={args.protection_scripts},dst=/protection,readonly"]
+                credentials["protectionVersion"] = target["meta"]["packageVersion"]
         with container("--network", "container:" + pg, "--platform", "linux/amd64",
                        "--user", f"{os.getuid() or 1000}:{os.getgid() or 1000}", *mounts,
                        "--entrypoint", "python3", args.runner_image, "-IBS", "-c", "import time; time.sleep(1800)") as app:
             def execute(action, root, status=0):
                 print(f"BookOrbit {previous['meta']['packageVersion']} {action} {root} expected={status}",
                       file=sys.stderr, flush=True)
-                docker("exec", "-i", app, "python3", "-IBS", "/probe.py", action, root,
-                       data=json.dumps(credentials), status=status, timeout=420)
+                result = docker("exec", "-i", app, "python3", "-IBS", "/probe.py", action, root,
+                                data=json.dumps(credentials), status=status, timeout=660 if hooks else 420)
+                if action in ("preupgrade", "retry"):
+                    require(result in ("rosetta-supervise", "native-start"), "missing application start evidence")
+                    print(f"BookOrbit {root} startup={result} health, login, import and read passed",
+                          file=sys.stderr, flush=True)
 
             execute("migrate", "previous")
             ledger(pg, previous["ledger"])
+            if hooks:
+                execute("preupgrade", "previous")
+                ledger(pg, previous["ledger"])
+                for action in ("postupgrade", "retry"):
+                    execute(action, "target")
+                    ledger(pg, target["ledger"])
+                if args.protection_scripts:
+                    print("BookOrbit upgrade protection and backup cleanup passed", file=sys.stderr, flush=True)
+                return
             execute("http", "previous")
             interrupted = len(previous["ledger"]) < len(target["ledger"])
             if interrupted:
@@ -354,13 +385,41 @@ def verify(args):
         os.link(result, args.output)
 
 
+def stage_hooks(stage, hooks):
+    # Copy only the two candidate hooks, never extract a source tree into a host directory.
+    wanted = {"scripts/synology/native/spk/scripts/" + name: name for name in ("preupgrade", "postupgrade")}
+    with tarfile.open(stage / "sources/bookorbit-source.tar", "r:") as archive:
+        for member in archive:
+            if member.name in wanted:
+                require(member.isfile() and 0 < member.size <= 1024 * 1024, "invalid upgrade hook")
+                path = hooks / wanted[member.name]
+                require(not path.exists(), "duplicate upgrade hook")
+                path.write_bytes(archive.extractfile(member).read())
+    require(all((hooks / name).is_file() for name in wanted.values()), "missing upgrade hook")
+    # The pinned Python image uses /usr/local/bin. Supply DSM's interpreter path
+    # as a read-only mount so the shell scripts run byte-for-byte as delivered.
+    shim = hooks / "python3"
+    shim.write_text('#!/bin/sh\nexec /usr/local/bin/python3 -IB "$@"\n')
+    shim.chmod(0o555)
+
+
 def check_delivery(args):
-    """Confirm the candidate policy accepts evidence for each previous migration history."""
+    """Check the delivered receipt offline, then rehearse the real hooks on an isolated database."""
+    target = package(args.stage, delivery=True)
+    require(target["meta"]["sourceCommit"] == args.source_commit and
+            target["meta"]["packageVersion"] == args.package_version, "unexpected release identity")
+    sources = select_sources(args.previous_root, target)
+    require(sources, "missing previous package")
+    if args.protection_scripts:
+        scripts = args.protection_scripts
+        require("," not in str(scripts) and scripts.is_dir() and not scripts.is_symlink()
+                and all((scripts / name).is_file() and not (scripts / name).is_symlink()
+                        for name in ("sspks-upgrade", "sspks-original-start-stop-status")),
+                "invalid upgrade protection scripts")
+    verify_image(args.pg_image)
     verify_image(args.runner_image, amd64=True)
-    target = migrations(args.stage)
     receipt = args.stage / REPORT
-    for previous in args.previous_root:
-        prior = migrations(previous)
+    for previous, prior in sources:
         mounts = []
         for root, dest in ((args.stage, "target"), (previous, "previous")):
             require("," not in str(root), "unexpected mount name")
@@ -377,6 +436,13 @@ def check_delivery(args):
                 outcome["applicationMigrationSha256"] == target["fingerprint"] and
                 outcome["previousMigrations"] == len(prior["ledger"]) and
                 outcome["targetMigrations"] == len(target["ledger"]), "packaged upgrade policy rejected evidence")
+    with tempfile.TemporaryDirectory() as directory:
+        hooks = Path(directory).resolve()
+        stage_hooks(args.stage, hooks)
+        for previous, prior in sources:
+            run_pair(args, previous, prior, target, hooks=hooks)
+            require(package(previous) == prior, "previous payload changed during tests")
+    require(package(args.stage, delivery=True) == target, "target changed during tests")
 
 
 def main():
@@ -385,12 +451,16 @@ def main():
     parser.add_argument("--previous-root", required=True, type=Path, action="append")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--check-delivery", action="store_true")
+    parser.add_argument("--protection-scripts", type=Path)
     for option in ("source-commit", "package-version", "pg-image", "runner-image"):
         parser.add_argument("--" + option, required=True)
     args = parser.parse_args()
     try:
         args.stage = args.stage.resolve(strict=True)
         args.previous_root = [path.resolve(strict=True) for path in args.previous_root]
+        if args.protection_scripts:
+            require(args.check_delivery, "upgrade protection requires delivery check")
+            args.protection_scripts = args.protection_scripts.absolute()
         with cancel_on_term():
             if args.check_delivery:
                 check_delivery(args)

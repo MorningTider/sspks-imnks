@@ -1,4 +1,5 @@
 """Offline gate tests. These fixtures never issue a passing acceptance report."""
+from contextlib import nullcontext
 import io
 import json
 import os
@@ -10,10 +11,11 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_schema_upgrade as gate
+import native_probe as probe
 
 
 class SchemaUpgradeTest(unittest.TestCase):
@@ -28,19 +30,23 @@ class SchemaUpgradeTest(unittest.TestCase):
         self.arguments = SimpleNamespace(stage=self.target, previous_root=[self.previous],
                                          output=self.root / "result.json", source_commit="2" * 40,
                                          package_version="3.13.0-10102", pg_image="sha256:" + "a" * 64,
-                                         runner_image="sha256:" + "b" * 64)
+                                         runner_image="sha256:" + "b" * 64, protection_scripts=None)
 
-    def test_delivery_checks_actual_offline_result_without_database(self):
-        from contextlib import nullcontext
-
+    def test_delivery_checks_offline_result_before_isolated_rehearsal(self):
         before, after = gate.migrations(self.previous), gate.migrations(self.target)
         result = {"packageCheckPassed": True, "databaseChecked": False, "schemaUpgradeEvidence": True,
                   "previousMigrationSha256": before["fingerprint"], "applicationMigrationSha256": after["fingerprint"],
                   "previousMigrations": 1, "targetMigrations": 2}
         (self.target / gate.REPORT).write_text("fixture")
+        meta = json.loads((self.target / gate.META).read_bytes())
+        meta["schemaUpgradeAcceptanceSha256"] = gate.sha(self.target / gate.REPORT)
+        (self.target / gate.META).write_text(json.dumps(meta))
         with patch.object(gate, "verify_image"), patch.object(gate, "container", return_value=nullcontext("app")), \
+                patch.object(gate, "run_pair") as run, \
                 patch.object(gate, "docker", return_value=json.dumps(result)) as command:
             gate.check_delivery(self.arguments)
+            run.assert_called_once()
+            self.assertIn("hooks", run.call_args.kwargs)
             self.assertIn("--previous-root", command.call_args.args)
             self.assertNotIn("--execute", command.call_args.args)
             for field, value in (("previousMigrations", 2), ("databaseChecked", True),
@@ -48,6 +54,56 @@ class SchemaUpgradeTest(unittest.TestCase):
                 command.return_value = json.dumps({**result, field: value})
                 with self.subTest(field=field), self.assertRaises(gate.Refused):
                     gate.check_delivery(self.arguments)
+            run.assert_called_once()
+
+    def test_same_schema_runs_real_hook_sequence_and_protection_without_report(self):
+        previous = self.root / "same-schema"
+        self.stage(previous, 2)
+        meta = json.loads((previous / gate.META).read_bytes())
+        meta["packageVersion"] = "3.13.0-10101"
+        (previous / gate.META).write_text(json.dumps(meta))
+        self.arguments.previous_root = [previous]
+        digest = gate.migrations(previous)["fingerprint"]
+        result = {"packageCheckPassed": True, "databaseChecked": False, "schemaUpgradeEvidence": False,
+                  "previousMigrationSha256": digest, "applicationMigrationSha256": digest,
+                  "previousMigrations": 2, "targetMigrations": 2}
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        for name in ("sspks-upgrade", "sspks-original-start-stop-status"):
+            (scripts / name).touch()
+        self.arguments.protection_scripts = scripts
+        actions = []
+
+        def execute(*args, **kwargs):
+            if "--previous-root" in args:
+                return json.dumps(result)
+            config = json.loads(kwargs["data"])
+            self.assertEqual(config["protectionVersion"], self.arguments.package_version)
+            self.assertEqual(config["previousDigest"], config["targetDigest"])
+            actions.append(args[-2:])
+            return "native-start" if args[-2] in ("preupgrade", "retry") else ""
+
+        with patch.object(gate, "verify_image"), patch.object(gate, "initialize"), patch.object(gate, "ledger") as ledger, \
+                patch.object(gate, "container", return_value=nullcontext("app")) as container, \
+                patch.object(gate, "docker", side_effect=execute):
+            gate.check_delivery(self.arguments)
+        self.assertEqual(actions, [("migrate", "previous"), ("preupgrade", "previous"),
+                                   ("postupgrade", "target"), ("retry", "target")])
+        self.assertIn(f"type=bind,src={scripts},dst=/protection,readonly", container.call_args.args)
+        self.assertEqual(ledger.call_count, 4)
+        self.assertFalse(self.arguments.output.exists())
+
+    def test_malformed_hook_and_altered_delivery_refused_before_rehearsal(self):
+        hooks = self.root / "hooks"
+        hooks.mkdir()
+        gate.stage_hooks(self.target, hooks)
+        self.assertEqual((hooks / "preupgrade").read_bytes(), b"#!/bin/sh\n")
+        with self.assertRaisesRegex(gate.Refused, "duplicate"):
+            gate.stage_hooks(self.target, hooks)
+        (self.target / gate.REPORT).write_text("unexpected")
+        with patch.object(gate, "docker") as docker, self.assertRaisesRegex(gate.Refused, "digest mismatch"):
+            gate.check_delivery(self.arguments)
+        docker.assert_not_called()
 
     def stage(self, folder, count):
         def put(name, value):
@@ -75,6 +131,10 @@ class SchemaUpgradeTest(unittest.TestCase):
                 entry = tarfile.TarInfo(archived)
                 entry.size = len(content)
                 archive.addfile(entry, io.BytesIO(content))
+            for name in ("preupgrade", "postupgrade"):
+                entry = tarfile.TarInfo("scripts/synology/native/spk/scripts/" + name)
+                entry.size = len(b"#!/bin/sh\n")
+                archive.addfile(entry, io.BytesIO(b"#!/bin/sh\n"))
         put("bin/node", b"test").chmod(0o755)
         for name in ("lib/libatomic.so.1", "app/dist/scripts/migrate.js", "app/dist/main.js"):
             put(name, b"test")
@@ -220,6 +280,95 @@ class SchemaUpgradeTest(unittest.TestCase):
                 self.fail("unexpected start")
         self.assertIn("--pull=never", run.call_args_list[0].args)
         run.assert_called_with("rm", "--force", "--volumes", identifier)
+
+
+class NativeLifecycleTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name)
+        state = patch.object(probe, "STATE", self.state)
+        state.start()
+        self.addCleanup(state.stop)
+        self.config = {"previousDigest": "a" * 64, "targetDigest": "b" * 64,
+                       "sourceCommit": "c" * 40, "previousCount": 1, "targetCount": 2,
+                       "jwt": "fixture", "bootstrap": "fixture", "db": "fixture", "key": "fixture"}
+
+    @staticmethod
+    def write(path, data):
+        path.write_bytes(data)
+        path.chmod(0o600)
+
+    def test_backup_has_only_original_private_files_and_live_service_config(self):
+        files = probe.original_files(self.config)
+        folder = self.state / "backups" / "snapshot"
+        folder.parent.mkdir(mode=0o700)
+        folder.mkdir(mode=0o700)
+        guard = {"oldMigrationSha256": self.config["previousDigest"], "configurationBackup": str(folder)}
+        self.write(self.state / probe.GUARD, json.dumps(guard).encode())
+        self.write(self.state / "service.json", files["service.json"])
+        for name, content in files.items():
+            self.write(folder / name, content)
+
+        def check():
+            return probe.check_backup(files, self.config["previousDigest"])
+
+        self.assertEqual(check(), folder)
+        self.write(folder / "database.sql", b"unexpected")
+        with self.assertRaisesRegex(probe.Failure, "backup-contents"):
+            check()
+        (folder / "database.sql").unlink()
+        for name, content in files.items():
+            self.write(folder / name, b"changed")
+            with self.subTest(name=name), self.assertRaisesRegex(probe.Failure, "backup-contents"):
+                check()
+            self.write(folder / name, content)
+        self.write(self.state / "service.json", b"changed")
+        with self.assertRaisesRegex(probe.Failure, "service-config"):
+            check()
+        (folder / "service.json").unlink()
+        (folder / "service.json").symlink_to(self.state / "service.json")
+        with self.assertRaisesRegex(probe.Failure, "backup-file"):
+            check()
+
+    def test_reject_stale_or_unverified_receipt_on_retry(self):
+        result = dict(passed=True, databaseChecked=True, sourceCommit=self.config["sourceCommit"],
+                      applicationMigrationSha256=self.config["targetDigest"], previousMigrations=1,
+                      verifiedMigrations=2, migrationsRun=True, schemaChanged=True)
+        self.write(self.state / probe.RESULT, json.dumps(result).encode())
+        probe.check_receipt(self.config, retry=False)
+        with self.assertRaisesRegex(probe.Failure, "upgrade-receipt"):
+            probe.check_receipt(self.config, retry=True)
+        result.update(previousMigrations=2, migrationsRun=False)
+        self.write(self.state / probe.RESULT, json.dumps(result).encode())
+        probe.check_receipt(self.config, retry=True)
+        for key, value in (("databaseChecked", False), ("verifiedMigrations", 1), ("sourceCommit", "old")):
+            self.write(self.state / probe.RESULT, json.dumps({**result, key: value}).encode())
+            with self.subTest(key=key), self.assertRaisesRegex(probe.Failure, "upgrade-receipt"):
+                probe.check_receipt(self.config, retry=True)
+
+    def test_cleanup_requires_removed_snapshot_and_intact_current_files(self):
+        files = probe.original_files(self.config)
+        backup = self.state / "snapshot"
+        self.write(self.state / "service.json", files["service.json"])
+        self.write(self.state / probe.RESULT, b"receipt")
+        probe.check_cleanup(files, backup, b"receipt")
+        for path in (backup, self.state / probe.GUARD, self.state / ".sspks-upgrade-pending"):
+            path.touch()
+            with self.subTest(path=path.name), self.assertRaisesRegex(probe.Failure, "protection-cleanup"):
+                probe.check_cleanup(files, backup, b"receipt")
+            path.unlink()
+        with self.assertRaisesRegex(probe.Failure, "protection-retained"):
+            probe.check_cleanup(files, backup, b"other")
+
+    def test_native_start_failure_is_not_retried_with_supervisor(self):
+        with patch.object(os, "readlink", return_value="/usr/local/bin/python3"), \
+                patch.object(probe, "lifecycle_command", side_effect=probe.Failure("failed")) as command, \
+                patch.object(subprocess, "Popen") as process:
+            with self.assertRaises(probe.Failure), probe.native_service(self.state):
+                self.fail("unexpected start")
+            self.assertEqual(command.call_args_list, [call(self.state, "start")])
+            process.assert_not_called()
 
 
 if __name__ == "__main__":
