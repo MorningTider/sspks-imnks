@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.TextNode;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.ValueType;
@@ -557,15 +558,22 @@ class WorkflowResources {
             Map.of("archive", mapper.valueToTree(archive)));
     }
 
-    Path packageFile(UpstreamWorkflowRunDo run,
+    /**
+     * 保留同一次文件校验得到的摘要，避免在执行升级验收时重新查询或信任流程输入。
+     */
+    record VerifiedPackage(Path file, String sha256) {}
+
+    VerifiedPackage packageFile(UpstreamWorkflowRunDo run,
         Step input,
         String artifactId) throws IOException {
         if (artifactId != null) {
-            return packages.verifyFile(artifactId).file();
+            SpkFileVerification verified = packages.verifyFile(artifactId);
+            return new VerifiedPackage(verified.file(), verified.sha256());
         }
-        return verifyDownload(run,
-            input.id(),
-            selectAsset(flowSnapshots.candidate(run), input.value()));
+        UpstreamAssetDto asset = selectAsset(flowSnapshots.candidate(run),
+            input.value());
+        return new VerifiedPackage(verifyDownload(run, input.id(), asset),
+            asset.digest().substring("sha256:".length()));
     }
 
     Path stagedFile(UpstreamWorkflowRunDo run, String sourceId) {

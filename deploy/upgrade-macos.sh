@@ -7,6 +7,9 @@ app="${SSPKS_HOME:-$HOME/Library/Application Support/SSPKS Platform}"
 stage=$(cd "$1" && pwd)
 cd "$stage"
 shasum -a 256 -c SHA256SUMS >/dev/null
+if [[ -f runtime/sspks_upgrade_contract.py ]]; then
+    "$app/venv/bin/python" -B runtime/sspks_upgrade_contract.py --check-runtime
+fi
 "$app/venv/bin/python" -B runtime/build-worker.py --help >/dev/null
 bash runtime/build-spk.sh --check-runtime
 [[ -s runtime/platform.jar && -s web/index.html ]]

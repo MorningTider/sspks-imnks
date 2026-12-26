@@ -2,7 +2,6 @@ package com.morningtider.spk.upstream.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.TextNode;
-import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.DsmCompatibility;
 import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.artifact.support.SpkInspector;
@@ -22,6 +21,7 @@ import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
 import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
+import com.morningtider.spk.upstream.service.impl.WorkflowResources.VerifiedPackage;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -59,7 +59,7 @@ class WorkflowExecution {
     private UpstreamWorkflowSpkSources spkSources;
 
     @Resource
-    private PackageStore packages;
+    private WorkflowPostgresUpgrade postgresUpgrade;
 
     @Resource
     private TransactionTemplate transactions;
@@ -324,7 +324,10 @@ class WorkflowExecution {
                 SCRIPT -> flowBuilding.build(run, step, nodes, slot);
             case DEVICE_ACCEPTANCE -> acceptance.tick(run, node, nodes, slot);
             case VERIFY_SPK -> {
-                Path file = flowResources.packageFile(run, input, artifactId);
+                VerifiedPackage verified = flowResources.packageFile(run,
+                    input,
+                    artifactId);
+                Path file = verified.file();
                 SpkInspector.PackageInfo info = SpkInspector.inspectForStorage(file);
                 Checks expected =
                     step.settings() == null ? null : step.settings().checks();
@@ -335,18 +338,9 @@ class WorkflowExecution {
                             .equals(info.fields().get("package"))) {
                         throw new UpstreamException(UpstreamErrorCode.WORKFLOW_PACKAGE_MISMATCH);
                     }
-                    if (expected.sha256() != null) {
-                        String actual =
-                            artifactId == null
-                                ? flowResources
-                                      .selectAsset(flowSnapshots.candidate(run),
-                                          input.value())
-                                      .digest()
-                                      .substring(7)
-                                : packages.find(artifactId, false).getSha256();
-                        if (!expected.sha256().equalsIgnoreCase(actual)) {
-                            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
-                        }
+                    if (expected.sha256() != null &&
+                        !expected.sha256().equalsIgnoreCase(verified.sha256())) {
+                        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
                     }
                 }
                 String target = step.targetArchitecture();
@@ -367,18 +361,23 @@ class WorkflowExecution {
                         SpkInspector.hasContainerInfoDependency(new String(info.content(), StandardCharsets.UTF_8)))) {
                     throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INCOMPATIBLE);
                 }
-                yield slot.result("SUCCEEDED",
-                    artifactId,
-                    null,
+                String summary =
                     "安装包通过摘要和兼容性校验，目标为 " +
-                        (device.unique() == null
-                            ? device.arch()
-                            : device.unique()) +
-                        " " +
-                        step.value());
+                    (device.unique() == null
+                        ? device.arch()
+                        : device.unique()) +
+                    " " +
+                    step.value();
+                if ("postgresql18".equals(info.fields().get("package"))) {
+                    yield postgresUpgrade.verify(verified,
+                        slot,
+                        artifactId,
+                        summary);
+                }
+                yield slot.result("SUCCEEDED", artifactId, null, summary);
             }
             case CHECK_PACKAGE -> {
-                String actual = SpkInspector.inspectPackageInfo(flowResources.packageFile(run, input, artifactId))
+                String actual = SpkInspector.inspectPackageInfo(flowResources.packageFile(run, input, artifactId).file())
                     .fields()
                     .get("package");
                 if (!step.value().equals(actual)) {

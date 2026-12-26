@@ -21,7 +21,7 @@ import zlib
 from pathlib import Path
 
 from sspks_upgrade import install_hooks
-from sspks_upgrade_contract import UpgradeError, effective_policy, prepare_upgrade
+from sspks_upgrade_contract import UpgradeError, effective_policy, prepare_finished_upgrade, prepare_upgrade
 from sspks_upgrade_rehearsal import run_rehearsal
 from sspks_compose import check_files, verify_bundle
 from sspks_core import (
@@ -690,3 +690,4 @@ def assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, 
     )
     log_stage("validate-spk")
     validate_spk(artifact, metadata, pipeline["template"] != "compose")
+    prepare_finished_upgrade(artifact, environment, lock_fd)

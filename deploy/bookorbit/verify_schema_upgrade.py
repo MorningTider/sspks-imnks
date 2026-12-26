@@ -224,13 +224,13 @@ def defer_term():
 
 
 @contextmanager
-def container(*args, env=None):
+def container(*args, env=None, scratch="/tmp:rw,nosuid,nodev,size=512m"):
     ident = None
     try:
         with defer_term():
             result = docker("create", "--rm", "--pull=never", "--read-only", "--cap-drop=ALL",
                             "--security-opt=no-new-privileges", "--pids-limit=256", "--memory=3g",
-                            "--tmpfs", "/tmp:rw,nosuid,nodev,size=512m", *args, env=env)
+                            "--tmpfs", scratch, *args, env=env)
             require(re.fullmatch("[a-f0-9]{64}", result), "invalid disposable container identity")
             ident = result
         docker("start", ident)

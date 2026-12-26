@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -15,6 +17,7 @@ import tarfile
 import tempfile
 import zipfile
 
+import sspks_app_probe
 from sspks_core import INSTALL_DIR, record_build_output, require_active_attempt, run_build_command
 
 CONTRACTS = "upgrade-contracts.json"
@@ -22,6 +25,7 @@ CONTRACTS = "upgrade-contracts.json"
 PG = "sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d"
 RUNNER = "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
 MAX_BYTES = 4 << 30
+NEW_CANDIDATE = object()
 INFO = re.compile(r"""(?m)^[ \t]*(package|version|arch|install_dep_packages)[ \t]*=[ \t]*(["'])([^"'\r\n]+)\2[ \t]*$""")
 
 
@@ -50,6 +54,9 @@ def runtime(directory=INSTALL_DIR, *, installed=False):
     for name in ("verify_schema_upgrade.py", "native_probe.py"):
         path = tools / name
         require(path.is_file() and not path.is_symlink(), "缺少升级验收脚本")
+    for name in ("sspks_app_probe.py", *(f"sspks_probe_{item}.py" for item in sspks_app_probe.PROBES.values())):
+        path = directory / name
+        require(path.is_file() and not path.is_symlink(), "缺少应用升级验收脚本")
     return contracts, tools / "verify_schema_upgrade.py"
 
 
@@ -58,6 +65,14 @@ def load_verifier(script):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def data_root(environment):
+    if data := os.environ.get("SPK_UPGRADE_DATA_ROOT"):
+        return Path(data)
+    if "SPK_UPGRADE_DATABASE" in os.environ:
+        return Path(os.environ["SPK_UPGRADE_DATABASE"]).parent
+    return Path(environment["SPK_BUILD_DEPENDENCY_ARCHIVES"]).parent
 
 
 def baselines(root, package, version, arch):
@@ -69,29 +84,36 @@ def baselines(root, package, version, arch):
             "SELECT id,version,sha256,size_bytes,arch FROM spk_artifacts "
             "WHERE package_id=? AND state='PUBLISHED' ORDER BY version", (package,)).fetchall()
     for identifier, previous, digest, size, targets in rows:
-        if not re.fullmatch(r"\d+(?:[.-]\d+)*", previous):
-            continue
-        if tuple(map(int, re.split("[.-]", previous))) >= version:
-            continue
         if not ({arch, "noarch"} & set(targets.lower().split())):
+            continue
+        if package in sspks_app_probe.PROBES:
+            if version_key(previous) >= version:
+                continue
+        elif (not re.fullmatch(r"\d+(?:[.-]\d+)*", previous)
+              or tuple(map(int, re.split("[.-]", previous))) >= version):
             continue
         require(re.fullmatch("[a-zA-Z0-9_-]{1,36}", identifier), "已发布基线标识无效")
         yield artifacts / (identifier + ".spk"), previous, digest, size
 
 
-def extract(path, destination, digest, size):
+def extract(path, destination, digest, size, *, expected=None):
     require(not path.is_symlink() and 0 < size <= MAX_BYTES, "升级基线文件无效")
     with path.open("rb") as stream:
         checksum = hashlib.sha256()
         while block := stream.read(1024 * 1024):
             require_active_attempt()
             checksum.update(block)
-        require(checksum.hexdigest() == digest and stream.tell() == size, "升级基线文件大小或摘要不匹配")
+        actual = checksum.hexdigest()
+        require((digest is NEW_CANDIDATE or actual == digest) and stream.tell() == size,
+                "升级验收文件大小或摘要不匹配")
         stream.seek(0)
         with tarfile.open(fileobj=stream, mode="r:") as spk:
             payloads = [m for m in spk if m.name.removeprefix("./") == "package.tgz"]
             require(len(payloads) == 1 and payloads[0].isreg(), "升级基线的 package.tgz 无效")
-            with tarfile.open(fileobj=spk.extractfile(payloads[0]), mode="r|gz") as payload:
+            if expected is not None:
+                require(identity(spk) == expected, "升级验收套件 ID、架构或版本与记录不一致")
+                extract_scripts(spk, destination.parent / "scripts")
+            with tarfile.open(fileobj=spk.extractfile(payloads[0]), mode="r|*") as payload:
                 remaining = MAX_BYTES
                 seen = set()
                 for member in payload:
@@ -104,6 +126,106 @@ def extract(path, destination, digest, size):
                             "升级基线中存在不安全或重复的文件")
                     seen.add(name)
                     payload.extract(member, destination, filter="data")
+        return actual
+
+
+def identity(spk):
+    items = [m for m in spk if Path(m.name) == Path("INFO")]
+    require(len(items) == 1 and items[0].isreg() and items[0].size <= 65536, "无法读取升级验收 INFO")
+    fields = INFO.findall(spk.extractfile(items[0]).read().decode())
+    values = {key: value for key, _, value in fields}
+    if any(value in sspks_app_probe.PROBES for key, _, value in fields if key == "package"):
+        require(len(fields) == len(values), "升级验收 INFO 含重复字段")
+    return tuple(values.get(k) for k in ("package", "version", "arch"))
+
+
+def extract_scripts(spk, scripts):
+    # Flat lifecycle directory only. Never execute these files on the host.
+    scripts.mkdir(mode=0o700)
+    budget = 8 << 20
+    for item in spk:
+        name = Path(item.name)
+        if name.parent != Path("scripts"):
+            continue
+        budget -= item.size
+        require(budget >= 0 and item.isreg() and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name.name)
+                and name.name != "..", "升级脚本目录包含不安全的文件")
+        target = scripts / name.name
+        with target.open("xb") as output:
+            shutil.copyfileobj(spk.extractfile(item), output)
+        target.chmod(0o755 if item.mode & 0o100 else 0o644)
+
+
+def version_key(version):
+    # Keep the same numeric ordering as SpkVersion.compare (1.2 == 1_2-0).
+    require(version and re.fullmatch(r"[0-9]+(?:[._-][0-9]+)+", version), "无法比较升级验收版本")
+    parts = list(map(int, re.split("[._-]", version)))
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def cleanup_mode(root, package):
+    if package == "postgresql18":
+        return "0"
+    helper = root / "scripts/sspks-upgrade"
+    marker = re.search(rb"\n# SSPKS-ACCEPTANCE-V1 (CLEANUP|RETAIN)\n(?:# SSPKS-REHEARSAL-V1 [0-9a-f]{64}\n)?\Z",
+                       helper.read_bytes() if helper.is_file() else b"")
+    require(marker, "应用升级验收缺少备份保护策略，请核对组包修订")
+    return "1" if marker[1] == b"CLEANUP" else "0"
+
+
+def prepare_finished_upgrade(artifact, environment, lock_fd, *, verified_digest=None, workspace=None):
+    """Exercise the actual SPK delivered by either the pipeline or the standalone recipe."""
+    try:
+        with tarfile.open(artifact, "r:") as spk:
+            package, version, arch = identity(spk)
+        if verified_digest is not None:
+            require(package == "postgresql18" and re.fullmatch(r"[a-f0-9]{64}", verified_digest),
+                    "成品包验收标识或摘要不匹配")
+        if package not in sspks_app_probe.PROBES:
+            return
+        require(arch == "x86_64", "应用升级验收目前仅支持 x86_64")
+        candidates = baselines(data_root(environment), package, version_key(version), arch)
+        latest = max(candidates, key=lambda row: version_key(row[1]), default=None)
+        with tempfile.TemporaryDirectory(dir=workspace or artifact.parent, prefix="application-upgrade-") as temporary:
+            work = Path(temporary)
+            target = work / "target"
+            target.mkdir()
+            digest = extract(artifact, target / "payload", verified_digest or NEW_CANDIDATE, artifact.stat().st_size,
+                             expected=(package, version, arch))
+            cleanup = cleanup_mode(target, package)
+            if latest:
+                path, old_version, old_digest, size = latest
+                previous = work / "previous"
+                previous.mkdir()
+                extract(path, previous / "payload", old_digest, size, expected=(package, old_version, arch))
+                scope = f"跨版本升级 {old_version} → {version}，旧包 SHA256 {old_digest}"
+            else:
+                previous = target
+                scope = f"无同架构已发布旧版，同版重放 {version}，未验证跨版本升级"
+            stage_log = (workspace or artifact.parent) / "validate-spk.log"
+
+            def report(message):
+                data = (message + "\n").encode()
+                record_build_output(data)
+                with stage_log.open("ab") as log:
+                    log.write(data)
+
+            report(f"应用升级验收 · {package} · {scope}，目标 SHA256 {digest}")
+            command = [sys.executable, "-IB", str(INSTALL_DIR / "sspks_app_probe.py"),
+                       "--package", package, "--version", version, "--cleanup", cleanup,
+                       "--previous", str(previous / "payload"), "--previous-scripts", str(previous / "scripts"),
+                       "--target", str(target / "payload"), "--target-scripts", str(target / "scripts")]
+            run_build_command(command, environment, lock_fd, stage_log, timeout=940)
+            report(f"应用升级验收通过 · {package} · 数据读写、重启与备份恢复")
+            return "SSPKS_UPGRADE_CROSS" if latest else "SSPKS_UPGRADE_REPLAY"
+    except UpgradeError:
+        raise
+    except subprocess.CalledProcessError as exc:
+        raise UpgradeError("应用升级验收未通过，已阻止交付，请核对隔离演练检查点") from exc
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, tarfile.TarError) as exc:
+        raise UpgradeError("无法核对应用升级验收材料或已发布安装包") from exc
 
 
 def write_json(path, value):
@@ -219,13 +341,7 @@ def prepare_upgrade(payload, metadata, workspace, environment, lock_fd, *, prepa
             meta = bind_payload(payload, contract, gate, fields["version"], environment["SPK_SOURCE_COMMIT"])
             target = gate.package(payload, candidate=True)
             check_hooks(payload, metadata, gate)
-            data = os.environ.get("SPK_UPGRADE_DATA_ROOT")
-            if data:
-                root = Path(data)
-            elif "SPK_UPGRADE_DATABASE" in os.environ:
-                root = Path(os.environ["SPK_UPGRADE_DATABASE"]).parent
-            else:
-                root = Path(environment["SPK_BUILD_DEPENDENCY_ARCHIVES"]).parent
+            root = data_root(environment)
             with tempfile.TemporaryDirectory(dir=workspace, prefix="upgrade-") as temporary:
                 work = Path(temporary)
                 previous = {}
@@ -259,7 +375,30 @@ def prepare_upgrade(payload, metadata, workspace, environment, lock_fd, *, prepa
         raise UpgradeError("无法核对升级验收配置、构建材料或已发布基线") from exc
 
 
+def verify_postgresql(artifact, digest):
+    """The finished-SPK workflow has no worker build or package step."""
+    def stop(signum, _frame):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    original = signal.signal(signal.SIGTERM, stop)
+    try:
+        with tempfile.TemporaryDirectory(prefix="verify-spk-") as temporary:
+            work = Path(temporary)
+            with (work / "lease").open("xb") as lease:
+                return prepare_finished_upgrade(artifact, dict(os.environ, TMPDIR=temporary), lease.fileno(),
+                                                verified_digest=digest, workspace=work)
+    finally:
+        signal.signal(signal.SIGTERM, original)
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] != ["--check-runtime"]:
-        raise SystemExit("usage: sspks_upgrade_contract.py --check-runtime")
-    runtime(installed=True)
+    if sys.argv[1:] == ["--check-runtime"]:
+        runtime(installed=True)
+    elif len(sys.argv) == 4 and sys.argv[1] == "--verify-postgresql18":
+        try:
+            print(verify_postgresql(Path(sys.argv[2]), sys.argv[3]))
+        except (UpgradeError, subprocess.TimeoutExpired):
+            raise SystemExit("PostgreSQL 成品包验收失败") from None
+    else:
+        raise SystemExit("usage: sspks_upgrade_contract.py --check-runtime | --verify-postgresql18 SPK SHA256")

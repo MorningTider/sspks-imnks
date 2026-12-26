@@ -11,7 +11,10 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = "sspks_upgrade_contract.py"
 CONFIG = "upgrade-contracts.json"
+PROBES = {"sspks_app_probe.py", "sspks_probe_movie.py", "sspks_probe_siyuan.py",
+          "sspks_probe_emby.py", "sspks_probe_qb.py", "sspks_probe_pg.py"}
 FILES = {
+    **{name: ROOT / "worker" / name for name in PROBES},
     "sspks_upgrade_rehearsal.py": ROOT / "worker/sspks_upgrade_rehearsal.py",
     CONTRACT: ROOT / "worker" / CONTRACT,
     CONFIG: ROOT / "server/src/main/resources" / CONFIG,
@@ -36,7 +39,7 @@ class UpgradeDistributionTest(unittest.TestCase):
         with ZipFile(target / "spk-platform-test.jar", "w") as jar:
             jar.write(FILES[CONFIG], "BOOT-INF/classes/" + CONFIG)
 
-    def stage(self, script):
+    def stage(self, script, *, stderr=None):
         # 复用本地临时输入替代 Git 归档、Maven 和 npm，不读取真实运行目录。
         command = """
             git() {
@@ -52,7 +55,7 @@ class UpgradeDistributionTest(unittest.TestCase):
         """
         output = self.root / "release"
         subprocess.run(["bash", "-c", command, "deploy/" + script, str(output)],
-                       cwd=self.source, stdout=subprocess.DEVNULL, check=True)
+                       cwd=self.source, stdout=subprocess.DEVNULL, stderr=stderr, check=True)
         return output
 
     def test_macos_runtime_and_manifest(self):
@@ -63,26 +66,41 @@ class UpgradeDistributionTest(unittest.TestCase):
             self.assertEqual(data, source.read_bytes())
             self.assertIn(hashlib.sha256(data).hexdigest() + "  runtime/" + name, manifest)
 
+    def test_macos_rejects_missing_application_probe(self):
+        # macOS 用通配符收集执行端，即使缺文件也能复制成功，必须由运行时检查拦截。
+        (self.source / "worker/sspks_probe_emby.py").unlink()
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.stage("stage-macos.sh", stderr=subprocess.PIPE)
+        self.assertIn("缺少应用升级验收脚本", failure.exception.stderr.decode())
+        self.assertFalse((self.root / "release/SHA256SUMS").exists())
+
     def test_systemd_archive_and_runtime_rollback_list(self):
         release = self.stage("package-systemd.sh")
         with tarfile.open(next(release.glob("*.tar.gz"))) as archive:
             manifest = archive.extractfile("SHA256SUMS").read().decode().splitlines()
             upgrade = archive.extractfile("upgrade-systemd.sh").read().decode()
             module = archive.extractfile("sspks_package.py").read().decode()
+            contract = archive.extractfile(CONTRACT).read().decode()
             for name, source in FILES.items():
                 data = archive.extractfile(name).read()
                 self.assertEqual(data, source.read_bytes())
                 self.assertIn(hashlib.sha256(data).hexdigest() + "  " + name, manifest)
-        # 仅求值文件清单，兼容未使用升级契约的旧包。
+        # 仅求值文件清单，不运行服务。适配器即使缺失也应列为必需，旧包按各自契约校验。
         inventory = upgrade[upgrade.index("required_files=("):upgrade.index('(\n    cd "$incoming"')]
         (release / "build-worker.py").write_text("from sspks_core import main")
-        for source in (module, "from sspks_upgrade import install_hooks"):
+        for source, verifier, expected in (
+            ("from sspks_upgrade import install_hooks", None, set()),
+            (module, "# bookorbit only", set(FILES) - PROBES),
+            (module, contract, set(FILES)),
+        ):
             (release / "sspks_package.py").write_text(source)
+            if verifier is not None:
+                (release / CONTRACT).write_text(verifier)
             command = 'set -eu; incoming=$1; worker_files=(build-worker.py build-spk.sh); worker_update=false\n'
             command += inventory + '\nprintf "%s\\n" "${required_files[@]}" --- "${runtime_files[@]}"'
             result = subprocess.check_output(["bash", "-c", command, "inventory", str(release)], text=True)
             for items in result.split("---\n"):
-                self.assertEqual(set(FILES).intersection(items.splitlines()), set(FILES) if source == module else set())
+                self.assertEqual(set(FILES).intersection(items.splitlines()), expected)
 
 
 if __name__ == "__main__":
