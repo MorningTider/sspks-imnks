@@ -1,5 +1,6 @@
 <script setup>
 import { computed, nextTick, ref, onMounted, defineAsyncComponent } from "vue";
+import { version as platformVersion } from "../../package.json";
 import { request } from "../api/request";
 import { getAdminSetup, logoutAccount } from "../api/adminAccount";
 import AccountAuditPanel from "../components/AccountAuditPanel.vue";
@@ -415,7 +416,12 @@ onMounted(() =>
             }"
         >
             <div class="admin-brand">
-                <span class="brand-mark">SPK</span><strong>套件工作台</strong>
+                <span class="brand-mark">SPK</span>
+                <strong
+                    >套件工作台<small class="platform-version"
+                        >v{{ platformVersion }}</small
+                    ></strong
+                >
                 <button
                     type="button"
                     class="secondary mobile-menu"

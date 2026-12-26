@@ -36,7 +36,7 @@
 
 ```sh
 java -Dloader.main=com.morningtider.spk.signing.OfflineSignatureVerifier \
-  -cp /path/to/spk-platform-0.1.0-SNAPSHOT.jar \
+  -cp /path/to/spk-platform-1.0.0.jar \
   org.springframework.boot.loader.launch.PropertiesLauncher \
   /path/to/package.spk /path/to/package.proof.json "$TRUSTED_CERT_SHA256"
 ```

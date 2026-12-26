@@ -1,5 +1,7 @@
 # SSPKS-IMNKS
 
+**套件工作台 1.0.0** · [发行说明](docs/releases/1.0.0.md) · [后续计划与待办](docs/v1-follow-up.md)
+
 [English](README.en.md) · [文档导航](docs/README.md) · [快速开始](docs/quickstart.md) · [开发计划与进度](docs/roadmap.md) · [故障排查](docs/troubleshooting.md)
 
 SSPKS 是面向群晖 DSM 7 的自建套件源和 SPK 发布平台。管理员可以跟踪上游项目，用流水线构建和校验安装包，审批后发布到网页目录和 DSM 套件中心。已有第三方源也可以按规则聚合，保留原站下载地址。

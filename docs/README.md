@@ -1,5 +1,7 @@
 # SSPKS 使用手册
 
+[工作台 1.0.0 发行说明](releases/1.0.0.md) · [后续计划与待办](v1-follow-up.md)
+
 [配置流水线自动验收与业务检查](automatic-acceptance.md) · [自动构建七阶段计划与设备、发布问题跟踪](automatic-build.md)
 
 [项目首页](../README.md) · [快速开始](quickstart.md) · [故障排查](troubleshooting.md) · [开发计划与进度](roadmap.md) · [历史资料](archive/README.md)

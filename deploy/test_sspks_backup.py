@@ -15,7 +15,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "deploy/sspks_backup.py"
-JAR = Path(os.environ.get("SSPKS_BACKUP_TEST_JAR", REPO / "server/target/spk-platform-0.1.0-SNAPSHOT.jar"))
+JAR = Path(os.environ.get("SSPKS_BACKUP_TEST_JAR", REPO / "server/target/spk-platform-1.0.0.jar"))
 SCHEMA = REPO / "server/src/main/resources/db/schema.sql"
 
 

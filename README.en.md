@@ -1,5 +1,7 @@
 # SSPKS-IMNKS
 
+**SPK Workbench 1.0.0** · [Release notes](docs/releases/1.0.0.md) · [Follow-up plan](docs/v1-follow-up.md)
+
 [简体中文](README.md) · [Documentation index](docs/README.md)
 
 SSPKS is a self-hosted package repository and release workbench for Synology DSM 7. Track upstream versions, build applications, package and verify SPKs, review releases, and serve compatible versions to Package Center. The platform can also aggregate public third-party catalogs while leaving downloads on their original hosts.

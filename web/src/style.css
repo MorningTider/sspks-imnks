@@ -355,6 +355,14 @@ td small {
     font-size: 15px;
 }
 
+.admin-brand .platform-version {
+    display: block;
+    margin-top: 2px;
+    font-size: 12px;
+    font-weight: 500;
+    color: #b6d9d9;
+}
+
 .brand-mark {
     display: grid;
     width: 36px;
