@@ -10,7 +10,7 @@ import unittest
 
 import sspks_package as packages
 import sspks_upgrade as hooks
-from sspks_upgrade_contract import effective_policy, UpgradeError
+from sspks_upgrade_contract import effective_policy, UpgradeError, MIGRATIONS
 
 
 GUARD = "upgrade-guard.json"
@@ -19,7 +19,8 @@ POLICY = {"paths": [], "rules": {"scriptBackup": {
     "pointer": GUARD, "pointerField": "configurationBackup", "parent": "backups",
     "requiredEntries": ["service.json"],
 }}}
-DELIVERY = {"sourceCommit": "a" * 40, "applicationMigrationSha256": "b" * 64, "verifiedMigrations": 161}
+DELIVERY = {"sourceCommit": "a" * 40, "applicationMigrationSha256": "b" * 64, "verifiedMigrations": 161,
+            "protection": MIGRATIONS["drizzle-postgres"]["protection"]}
 
 
 class Health(http.server.BaseHTTPRequestHandler):
@@ -74,6 +75,7 @@ echo '{"configurationBackup":"backups/current"}' >upgrade-guard.json
         self.config = self.state / "service.json"
         self.config.write_text(json.dumps({"port": self.http.server_port, "password": "hidden-secret"}))
         self.proof = dict(DELIVERY, passed=True, databaseChecked=True)
+        del self.proof["protection"]
         (self.state / "new-result").write_text(json.dumps(self.proof))
 
     def run_script(self, hook, *args, **env):

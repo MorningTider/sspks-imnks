@@ -60,6 +60,7 @@ const evidenceLabels: Record<string, string> = {
     ...serviceLabels,
     port: "应用端口",
     operation: "接口声明",
+    resource: "业务资源接口",
     contract: "接口契约摘要",
     delivery: "随包迁移回执",
     language: "语言",

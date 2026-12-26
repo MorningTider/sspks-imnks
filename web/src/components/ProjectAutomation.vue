@@ -37,7 +37,10 @@ import {
     suggestInfo,
     withRuntimeDependency,
 } from "../utils/containerRecipes";
-import { nativeServiceScript } from "../utils/nativeServiceScript";
+import {
+    nativeServiceScript,
+    nativeUpgradePolicy,
+} from "../utils/nativeServiceScript";
 import StageLimitsEditor from "./StageLimitsEditor.vue";
 import RecipeInputFields from "./RecipeInputFields.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
@@ -109,6 +112,7 @@ const recovery = computed(() => {
     return recoveryPlan(item.value.command, preset.value, fallback.value);
 });
 const start = ref("");
+const dataDirectory = ref("data");
 const architecture = ref(props.architecture);
 const needsArchitecture = ref(false);
 const suggestedInfo = ref("");
@@ -594,7 +598,7 @@ function draft(name: string, override?: string): PipelineDraft {
     } else
         serviceScript = nativeServiceScript(
             start.value,
-            "data",
+            dataDirectory.value,
             "",
             180,
             selected.artifactPath === "sspks-native" ? "sspks-native" : ".",
@@ -604,6 +608,10 @@ function draft(name: string, override?: string): PipelineDraft {
         stages,
         packageInfo: info.value,
         serviceScript,
+        ...(!selected.compose && {
+            upgradePolicy: nativeUpgradePolicy(dataDirectory.value),
+            cleanupAfterUpgrade: false,
+        }),
     };
 }
 async function initialize(release?: ReleaseSetup) {
@@ -970,13 +978,33 @@ onMounted(() => load(props.quick));
                                 required
                                 maxlength="2048"
                         /></label>
+                        <template v-if="!item.compose">
+                            <label
+                                >持久化子目录
+                                <input
+                                    v-model.trim="dataDirectory"
+                                    placeholder="data"
+                                    maxlength="240"
+                                />
+                            </label>
+                            <p>
+                                升级前确认服务已停止，备份套件数据目录下的
+                                <code>{{
+                                    dataDirectory || "data"
+                                }}</code>，再验证启动。快照保留供恢复。请确认应用使用
+                                SPK_DATA_DIR，其他目录和外部数据库需要单独配置。
+                            </p>
+                        </template>
+                        <p v-else>
+                            容器卷和外部数据库不在套件目录快照内，请单独配置备份。
+                        </p>
                         <details>
                             <summary>查看构建命令与套件属性</summary>
                             <pre>{{ item.command || item.executor }}</pre>
                             <pre>{{ info }}</pre>
                         </details>
                         <p>
-                            首次运行立即入队。流水线依次执行构建、组包、静态校验、自动审批和发布。发布保护仍生效。
+                            首次运行立即入队。流水线依次执行构建、组包、自动验收、自动审批和发布。发布保护仍生效。
                         </p>
                         <label v-if="expectedRevision">
                             <input

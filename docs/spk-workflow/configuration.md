@@ -127,6 +127,10 @@ GitHub 公开项目通过 GitHub API 预览和检测版本，优先使用项目�
 
 ## 自动接入和失败恢复
 
+平台会分别判断「怎样构建」和「怎样启动」。例如 Go 的默认单入口产物为 `dist/app`。Cargo 清单只有一个明确命名的 `[[bin]]` 且无工作区歧义时，直接收集该二进制文件。简单 CMake 项目声明唯一的 `add_executable` 和对应的 `install(TARGETS … RUNTIME DESTINATION bin)` 或 `sbin` 时，使用安装目录内的程序。多个产物、变量生成的目标和复杂安装规则需要指定入口。编译成功仍需检查目标平台的运行库和进程能否持续运行。
+
+自动接入原生服务时，持久化目录会写入启动脚本和[升级备份规则](../publishing.md#新接入一个应用)。如果仓库或制品包含可匹配的接口文档，验收会[自动生成业务读写检查](../automatic-business.md)。可在「自动验收」里核对证据和未覆盖项。关键业务必须成功才能发布时，设为必测。
+
 匹配工具版本时，先核对管理台的可信预设。没有合适预设时，受支持的模板会查询公共工具目录，锁定构建镜像与工具版本。无法安全匹配时，可以在接入窗口填写项目构建镜像的 SHA-256 摘要或带摘要的镜像地址，并按需指定步骤额度。确认后写入这个项目的配方。详见[自动构建范围](../automatic-build.md)。
 
 根目录有唯一可用的 Compose 清单时，自动选型可以排除示例、文档和测试目录的清单。仅找到这些目录的清单时，优先检查根目录是否有唯一完整的原生服务。其他部署目录存在冲突或扫描不完整时停止自动选择。Dockerfile 可使用单条简单的 CMD，例如 `CMD node main.js`、`CMD python3 -Bu main.py` 和 `CMD java -jar app.jar`。变量展开、管道、命令串联、未知参数和额外的敏感环境项无法自动转成原生启动命令。
@@ -157,7 +161,7 @@ GitHub 公开项目通过 GitHub API 预览和检测版本，优先使用项目�
 
 | 输入 | 选择及产物 |
 |---|---|
-| Maven、npm、pnpm、Python、Gradle、Go、Cargo、CMake | 选择对应目录的原生候选，核对运行库、离线依赖、产物路径和启动命令。 |
+| Maven、npm、pnpm、Python、Gradle、Go、Cargo、CMake、.NET、Composer | 选择对应目录的原生候选，核对运行库、离线依赖、产物路径和启动命令。 |
 | Dockerfile 或 Containerfile 原生服务 | 从最终阶段识别明确的 JSON 前台命令，以原生程序方式交付，自动生成工作目录、启停和数据目录配置。构建时核验 ELF 或指定运行时的入口。 |
 | Dockerfile 或 Containerfile 原生导出 | 有唯一命名 scratch 阶段时建议作为导出目标。普通运行镜像先填脚本中的 export_path，只复制指定应用目录。生成原生 SPK 时不引入 Container Manager。 |
 | Dockerfile 或 Containerfile 容器运行 | 生成单服务项目，构建并预载镜像。只有一个 TCP 端口时建议同号发布，在脚本最后一个参数修改映射或删除该参数。 |

@@ -7,14 +7,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import sspks_probe_siyuan as probe
+import sspks_probe_steps as probe
+from sspks_app_probe import EXTENSIONS
+
+
+SPEC = EXTENSIONS["siyuan-native"]
 
 
 class SiyuanProbeTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.state = Path(tmp.name)
+        self.state = Path(tmp.name).resolve()
         self.access = secrets.token_hex(16)
         self.archive = self.state / "preupgrade.tar"
 
@@ -33,12 +37,12 @@ class SiyuanProbeTests(unittest.TestCase):
 
     def test_restore_requires_original_access_code_and_known_entries(self):
         self.backup()
-        probe.restore(self.archive, self.state / "scratch", self.access)
+        probe.extract(self.archive, self.state / "scratch", SPEC["backup"], {"code": self.access})
         with self.assertRaisesRegex(ValueError, "restore"):
-            probe.restore(self.archive, self.state / "wrong", "not-the-original")
+            probe.extract(self.archive, self.state / "wrong", SPEC["backup"], {"code": "not-the-original"})
         self.backup(extra=tarfile.TarInfo("foreign"))
         with self.assertRaisesRegex(ValueError, "backup-contents"):
-            probe.restore(self.archive, self.state / "unknown", self.access)
+            probe.extract(self.archive, self.state / "unknown", SPEC["backup"], {"code": self.access})
 
     def test_restore_rejects_unsafe_or_duplicate_entries_before_writing(self):
         link = tarfile.TarInfo("workspace/link")
@@ -48,68 +52,65 @@ class SiyuanProbeTests(unittest.TestCase):
             self.backup(extra=other)
             dest = self.state / "restored"
             with self.assertRaisesRegex(ValueError, "unsafe-backup"):
-                probe.restore(self.archive, dest, self.access)
+                probe.extract(self.archive, dest, SPEC["backup"], {"code": self.access})
             self.assertFalse(dest.exists())
 
     def test_rejects_anonymous_or_bad_code_acceptance(self):
         for replies in ([(200, b'{"code":0}')], [(401, b""), (200, b'{"code":0}')]):
-            with patch.object(probe.Kernel, "send", side_effect=replies), self.assertRaises(ValueError):
-                probe.Kernel().login(self.access)
+            with patch.object(probe.Client, "send", side_effect=replies), self.assertRaises(ValueError):
+                probe.Client(SPEC["http"], {"code": self.access}).group("login")
 
     def test_note_content_and_attachment_are_both_required(self):
-        client = probe.Kernel()
-        record = ("notebook-id", "doc-id", "sample")
-        books = {"notebooks": [{"id": record[0]}]}
-        note = {"content": "升级验收 sample [测试附件](assets/sample.txt)"}
-        with patch.object(client, "post", side_effect=[books, note]), \
-                patch.object(client, "send", return_value=(200, b"changed")), \
+        client = probe.Client(SPEC["http"], {"book": "notebook-id", "doc": "doc-id", "sample": "sample"})
+        books = (200, b'{"code":0,"data":{"notebooks":[{"id":"notebook-id"}]}}')
+        note = (200, '{"code":0,"data":{"content":"升级验收 sample [测试附件](assets/sample.txt)"}}')
+        with patch.object(client, "send", side_effect=[books, note, (200, b"changed")]), \
                 self.assertRaisesRegex(ValueError, "attachment"):
-            client.read(record)
-        with patch.object(client, "post", side_effect=[books, {"content": "changed"}]), \
+            client.group("read")
+        with patch.object(client, "send", side_effect=[books, (200, b'{"code":0,"data":{"content":"changed"}}')]), \
                 self.assertRaisesRegex(ValueError, "note"):
-            client.read(record)
+            client.group("read")
 
     def test_only_known_index_initialization_error_can_retry(self):
-        client = probe.Kernel()
-        notebook = {"notebook": {"id": "test-book"}}
+        client = probe.Client(SPEC["http"], {})
+        notebook = (200, b'{"code":0,"data":{"notebook":{"id":"test-book"}}}')
         uploaded = (200, b'{"code":0}')
         wait = (200, b'{"code":-1,"msg":"document metadata is not ready"}')
         created = (200, b'{"code":0,"data":"doc-id"}')
-        with patch.object(client, "post", return_value=notebook), patch.object(probe.time, "sleep"), \
-                patch.object(client, "send", side_effect=[uploaded, wait, created]):
-            self.assertEqual(client.write("sample"), ("test-book", "doc-id", "sample"))
-        with patch.object(client, "post", return_value=notebook), \
-                patch.object(client, "send", side_effect=[uploaded, (200, b'{"code":-1}')]), \
+        with patch.object(client, "send", side_effect=[notebook, uploaded, wait, created]):
+            client.group("write")
+            self.assertEqual((client.variables["book"], client.variables["doc"]), ("test-book", "doc-id"))
+        with patch.object(client, "send", side_effect=[notebook, uploaded, (200, b'{"code":-1}')]), \
                 self.assertRaisesRegex(ValueError, "write"):
-            client.write("sample")
+            client.group("write")
 
+    @patch.dict(probe.os.environ, SSPKS_TARGET_VERSION="2-1", SSPKS_CLEANUP="0")
     def test_unavailable_service_does_not_leave_started_job(self):
-        with patch.object(probe, "command") as command, patch.object(probe.Kernel, "login",
+        exercise = probe.Exercise("test", SPEC, Path("/previous"), Path("/target"), self.state)
+        with patch.object(exercise, "hook") as hook, patch.object(probe.Client, "group",
                 side_effect=ValueError("login")), self.assertRaises(ValueError):
-            with probe.service(Path("/target"), self.state, self.access):
-                self.fail("must require login first")
-        self.assertEqual(command.call_args.args[-1], "stop")
+            exercise.phase("seed")
+        self.assertEqual(hook.call_args.args[-1], "stop")
 
+    @patch.dict(probe.os.environ, SSPKS_TARGET_VERSION="2-1", SSPKS_CLEANUP="0")
     def test_upgrade_checks_backup_policy_and_replays_old_and_new_notes(self):
         old, new = Path("/previous"), Path("/target")
-        with patch.object(probe, "setup"), patch.object(probe, "command"), \
-                patch.object(probe, "restore") as restore, patch.object(probe, "service") as service:
-            client = service.return_value.__enter__.return_value
-            client.write.side_effect = ["before", "after", "before", "before"]
+        exercise = probe.Exercise("test", SPEC, old, new, self.state)
+        with patch.object(exercise, "setup"), patch.object(exercise, "hook"), patch.object(probe, "extract") as restore, \
+                patch.object(probe.Client, "execute") as execute:
             self.archive.touch()
-            with patch.dict(probe.os.environ, SSPKS_CLEANUP="0"):
-                probe.run(old, new, self.state)
-                restore.assert_called_once_with(self.archive, self.state / "restore",
-                                                service.call_args.args[-1])
-                self.assertEqual([call.args[0] for call in client.read.call_args_list],
-                                 ["before", "before", "after", "before", "after", "before"])
-                self.assertEqual(service.call_args.args[:2], (old, self.state / "restore"))
-            with patch.dict(probe.os.environ, SSPKS_CLEANUP="1"), self.assertRaisesRegex(ValueError, "cleanup"):
-                probe.run(old, new, self.state)
+            exercise.values.update(book="book", doc="doc")
+            exercise.run()
+            restore.assert_called_once()
+            self.assertEqual(restore.call_args.args[:2], (self.archive, self.state / "restored"))
+            items = [call.args[0]["id"] for call in execute.call_args_list]
+            self.assertEqual(items.count("create"), 2)
+            self.assertEqual(items.count("note"), 6)
+            self.assertEqual(items.count("attachment"), 6)
+            exercise.cleanup = "1"
+            with self.assertRaisesRegex(ValueError, "retention"):
+                exercise.run()
             self.archive.unlink()
-            with patch.dict(probe.os.environ, SSPKS_CLEANUP="0"), self.assertRaisesRegex(ValueError, "retention"):
-                probe.run(old, new, self.state)
-
-
-if __name__ == "__main__":
-    unittest.main()
+            exercise.cleanup = "0"
+            with self.assertRaisesRegex(ValueError, "retention"):
+                exercise.run()

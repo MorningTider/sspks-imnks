@@ -58,15 +58,15 @@ const choices: Record<string, [StepExecutor, string, string, string]> = {
     ],
     dotnet: [
         "shell",
-        "dotnet restore --locked-mode && dotnet build --no-restore --configuration Release --output dist",
+        "if [ -f packages.lock.json ]; then dotnet restore --locked-mode; else mkdir -p /tmp/sspks-empty-nuget && dotnet restore --source /tmp/sspks-empty-nuget; fi && dotnet build --no-restore --configuration Release --output dist",
         "dist",
-        "需准备离线 NuGet 依赖，并确认启动入口。",
+        "匹配 .NET SDK，核对 NuGet 锁文件和启动入口。",
     ],
     composer: [
         "shell",
         "COMPOSER_DISABLE_NETWORK=1 composer install --no-interaction --no-dev --no-scripts --no-plugins",
         "vendor",
-        "请核对离线依赖和应用源码的组包目录。",
+        "匹配 PHP 和 Composer，核对依赖来源和应用源码的组包目录。",
     ],
     python: ["python", "", "dist", "构建 wheel，运行时与服务入口需另行配置。"],
     pip: [
@@ -97,7 +97,7 @@ const choices: Record<string, [StepExecutor, string, string, string]> = {
         "shell",
         'cmake -S . -B build -DCMAKE_BUILD_TYPE=Release\ncmake --build build\ncmake --install build --prefix "$PWD/dist"',
         "dist",
-        "需提供可用的 install 规则和本机工具链。",
+        "匹配编译器和 CMake，请确认项目提供 install 规则。",
     ],
 };
 export function candidates(
@@ -116,8 +116,31 @@ export function candidates(
         }) =>
             templates.flatMap((template) => {
                 if (!Object.hasOwn(choices, template)) return [];
-                const [executor, command, artifactPath, hint] =
+                const [executor, command, defaultArtifact, hint] =
                     choices[template];
+                const output =
+                    templates.length === 1 &&
+                    !entries?.length &&
+                    !checks?.length &&
+                    outputs?.length === 1
+                        ? outputs[0]
+                        : "";
+                const binary =
+                    template === "cargo"
+                        ? output.match(
+                              /^target\/release\/([a-zA-Z0-9_][a-zA-Z0-9_-]{0,79})$/,
+                          )?.[1]
+                        : undefined;
+                const installed =
+                    template === "cmake" &&
+                    /^dist\/s?bin\/[a-zA-Z0-9_][a-zA-Z0-9_-]{0,79}$/.test(
+                        output,
+                    );
+                const launch = binary
+                    ? "./" + binary
+                    : installed
+                      ? "./" + output
+                      : undefined;
                 return [
                     {
                         template,
@@ -126,11 +149,12 @@ export function candidates(
                         ),
                         executor,
                         workDirectory,
-                        artifactPath,
+                        artifactPath: binary ? output : defaultArtifact,
+                        ...(launch && { launch }),
                         incomplete:
                             Boolean(checks?.length) || template === "pip",
                         hint: [
-                            hint,
+                            launch ? "启动命令 " + launch : hint,
                             ...(checks ?? []),
                             entries?.length ? "入口 " + entries.join("、") : "",
                             outputs?.length

@@ -58,6 +58,7 @@ def simulation(policy):
     hooks.POLICY = policy
     # DSM host checks, service launches and database side effects are outside this file exercise.
     hooks.preflight = lambda state, rules, upgrading: None
+    hooks.service_status = lambda: 3
     hooks.check_recovery_target = hooks.recovery_directory
     hooks.Database = lambda *args: None
     return hooks
@@ -134,12 +135,31 @@ def exercise(hooks, state, package, version, cleanup, scenario):
         hooks.lifecycle(state, package, version, cleanup, action)
 
     existing = script_copy(state, spec) if scenario == "existing" else None
+    config = (policy.get("rules") or {}).get("lifecycle") or {}
+    if config.get("verifyStop") and policy["paths"]:
+        stopped = hooks.wait_for_service
+        def reject_running(version, stopping=False):
+            require(stopping, "升级前未要求验证停止写入。")
+            raise NotReady()
+        hooks.wait_for_service = reject_running
+        try:
+            phase("preupgrade")
+        except NotReady:
+            require(not list((state / upgrade.MANAGED).glob(package + "-*.tar")), "停写验证失败后仍生成了快照。")
+        else:
+            raise ValueError("应用仍在运行时没有拦截快照。")
+        finally:
+            hooks.wait_for_service = stopped
     phase("preupgrade")
     copies = []
     if policy["paths"]:
         archives = list((state / upgrade.MANAGED).glob(package + "-*.tar"))
         require(len(archives) == 1, "缺少受管快照。")
         snapshot = archives[0]
+        if config.get("allowRestore"):
+            restored = hooks.restore_snapshot(state, package, snapshot.name)
+            require(all((restored / name).read_bytes() == (state / name).read_bytes()
+                        for name in expected), "隔离恢复后样本内容不一致。")
         with tarfile.open(snapshot) as archive:
             require(expected.issubset(archive.getnames()), "快照未覆盖声明的备份路径。")
         copies.extend([snapshot, snapshot.with_suffix(".json")])
@@ -210,7 +230,6 @@ def run_rehearsal(metadata, policy, cleanup, contract=None):
         spec = (policy.get("rules") or {}).get("scriptBackup")
         if not (policy["paths"] or spec):
             return
-        hooks = simulation(policy)
         scenarios = ["normal"]
         if cleanup is not False:
             scenarios.append("changed")
@@ -218,6 +237,6 @@ def run_rehearsal(metadata, policy, cleanup, contract=None):
                 scenarios.extend(["unknown", "missing", "existing"])
         for scenario in scenarios:
             with tempfile.TemporaryDirectory() as directory:
-                exercise(hooks, Path(directory), package, version, cleanup is not False, scenario)
+                exercise(simulation(policy), Path(directory), package, version, cleanup is not False, scenario)
     except (OSError, SyntaxError, tarfile.TarError) as error:
         raise ValueError("升级副本演练失败，请检查生成的脚本和临时文件。") from error

@@ -14,6 +14,7 @@ import time
 from types import SimpleNamespace
 
 import sspks_accept_discovery as discovery
+from sspks_accept_openapi import anonymous_groups
 from sspks_accept_plan import MODULES, SERVICES, encoded, fingerprint, parse, read_policy, require
 import sspks_accept_sandbox as sandbox
 import sspks_app_probe as extensions
@@ -164,6 +165,10 @@ def prepare(report, policy, rows, startup, extra, dedicated):
         caps.update(("process", "restart", "upgrade", "backup"))
         if business_checks(plan.get("checks", [])):
             caps.add("business")
+        elif "checks" not in policy and any(r["kind"] == "resource" for r in rows):
+            report["diagnostics"].append("资源接口缺少可配对的写入和读回字段、存在冲突或端口未确定，请指定业务检查。")
+        if any(r["kind"] == "warning" and r["value"] == "openapi-unreadable" for r in rows):
+            report["diagnostics"].append("接口文档未能完整解析，请检查文档格式或提供 OpenAPI JSON。")
     for option, module in (("port", "tcp"), ("healthPath", "http"), ("checks", "api"),
                            ("dataPaths", "files"), ("sqlitePaths", "sqlite"), ("services", "services")):
         if plan.get(option):
@@ -209,19 +214,24 @@ def business_checks(steps):
 
     writes = [step for step in steps if step["phase"] == "SEED" and step.get("method") in {"POST", "PUT", "PATCH"}
               and step.get("status", 200) < 300 and sample(step.get("body"))]
+    # A second request that submits the same sample can pass by echoing it, without retaining data.
     reads = [step for step in steps if step["phase"] in {"VERIFY", "RESTART", "RESTORE"}
-             and step.get("status", 200) < 300 and sample(step.get("expect"))]
+             and step.get("status", 200) < 300 and sample(step.get("expect"))
+             and not any(sample(step.get(key)) for key in ("body", "path", "headers"))]
     return {item["id"] for item in writes + reads} if writes and reads else set()
 
 
 def record_business(report, results):
     steps = report["plan"].get("checks", [])
     keys = business_checks(steps)
-    passed = {row["id"] for row in results if row["status"] == "PASSED"}
-    if keys and all("api." + key in passed for key in keys):
+    outcomes = {row["id"]: row["status"] for row in results}
+    status = {outcomes.get("api." + key) for key in keys}
+    if status == {"PASSED"}:
         phases = {step["phase"] for step in steps if step["id"] in keys}
         labels = [name for phase, name in (("VERIFY", "升级"), ("RESTART", "重启"), ("RESTORE", "恢复")) if phase in phases]
         check(report, "business", "PASSED", "旧版写入的随机样本已在" + "、".join(labels) + "后读回并比对。")
+    elif "FAILED" in status:
+        check(report, "business", "FAILED", "样本写入或读回校验失败，请查看对应的接口步骤。")
     elif keys:
         check(report, "business", "SKIPPED", "写入或读取样本的接口步骤未全部通过。")
     else:
@@ -234,6 +244,7 @@ def run_plan(gate, report, previous, target, work, architecture):
         return failure(report, "api", "未识别到接口端口，请在策略中填写端口。")
     plan = dict(options, packageId=report["packageId"], version=report["version"],
                 previousVersion=report["previousVersion"] or report["version"], capabilities=report["capabilities"])
+    plan["anonymousGroups"] = anonymous_groups(report.get("evidence", []), options.get("checks", []))
     deadline = time.monotonic() + 830
     for attempt in range(options.get("retries", 1) + 1):
         folder = work / ("attempt-" + str(attempt))
@@ -320,7 +331,7 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
         return failure(report, "architecture", "当前隔离运行环境未覆盖该目标架构。")
     if supplemental and platform != "amd64":
         return failure(report, "architecture", "附加检查的运行镜像与架构不匹配。")
-    gate = store.load_verifier(script)
+    gate = store.load_verifier(script, package) if dedicated else store.load_verifier(script)
     stage = "extension" if supplemental else "runner"
     try:
         with gate.cancel_on_term():
@@ -367,7 +378,8 @@ def main():
         require(args.artifact and args.policy and args.output and args.sha256, "arguments")
         policy = read_policy(args.policy)
         with tempfile.TemporaryDirectory(prefix="acceptance-") as temporary:
-            report = inspect(args.artifact, args.sha256, policy, Path(temporary),
+            # macOS 的 /var 可能指向 /private/var。只规范化受信的临时根，包内路径仍逐项拒绝链接。
+            report = inspect(args.artifact, args.sha256, policy, Path(temporary).resolve(strict=True),
                              preview=args.preview, source=args.source)
         data = encoded(report)
         require(len(data) <= 256 * 1024, "report")

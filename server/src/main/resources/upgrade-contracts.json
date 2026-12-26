@@ -1,6 +1,6 @@
 {
     "bookorbit-native": {
-        "verifier": "bookorbit-pg18",
+        "verifier": "drizzle-postgres",
         "migrations": "app/migrations",
         "metadata": "acceptance-build.json",
         "policy": "schema-upgrade-policy.py",

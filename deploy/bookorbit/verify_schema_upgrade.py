@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BookOrbit recipe gate. Run on the trusted worker host, never inside a source build."""
+"""Declarative PostgreSQL migration gate. Run on the trusted worker host, never inside a source build."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -16,11 +16,13 @@ import tempfile
 import time
 
 
-INVENTORY = "provenance/payload.inventory.json"
-META = "acceptance-build.json"
-REPORT = "schema-upgrade-acceptance.json"
-DB = "bookorbit_spk_pathcheck_acceptance"
-PROBE = Path(__file__).resolve().with_name("native_probe.py")
+HERE = Path(__file__).resolve().parent
+PROBE = HERE / "native_probe.py"
+INSTALLED = (HERE / "upgrade-contracts.json").exists()
+WORKER = HERE if INSTALLED else HERE.parent.parent / "worker"
+RESOURCE = HERE if INSTALLED else HERE.parent.parent / "server/src/main/resources"
+CONTRACTS = json.loads((RESOURCE / "upgrade-contracts.json").read_bytes())
+PROFILES = json.loads((WORKER / "acceptance-extensions.json").read_bytes())["migrations"]
 
 
 class Refused(Exception):
@@ -30,6 +32,25 @@ class Refused(Exception):
 def require(condition, message):
     if not condition:
         raise Refused(message)
+
+
+def configure(package):
+    """Each invocation loads a fresh module for its installed, trusted contract."""
+    global CONTRACT, PROFILE, INVENTORY, META, REPORT, DB, PACKAGE
+    require(package in CONTRACTS, "unknown migration profile")
+    PACKAGE = package
+    CONTRACT = CONTRACTS[package]
+    PROFILE = PROFILES[CONTRACT["verifier"]]
+    INVENTORY, META, REPORT = (CONTRACT[key] for key in ("inventory", "metadata", "receipt"))
+    DB = PROFILE["database"]
+    require(re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", DB), "invalid scratch database")
+    require(PROFILE["postgresMajor"] == CONTRACT["requirements"]["postgresMajor"], "database version mismatch")
+    require(PROFILE["protection"]["requiredEntries"] and PROFILE["protection"]["response"],
+            "incomplete backup verification")
+
+
+if len(CONTRACTS) == 1:
+    configure(next(iter(CONTRACTS)))
 
 
 def sha(path):
@@ -59,7 +80,7 @@ def inventory(root):
 
 
 def migrations(root):
-    folder = root / "app/migrations"
+    folder = root / CONTRACT["migrations"]
     hashes = {}
     fingerprint = hashlib.sha256()
     for path in sorted(folder.rglob("*")):
@@ -87,20 +108,21 @@ def migrations(root):
 
 
 def verify_source(root, source, migration_files):
-    archive = root / "sources/bookorbit-source.tar"
-    record = json.loads((root / "provenance/source-build.json").read_bytes())
-    require(record["sourceCommit"] == source and record["platform"] == "linux/amd64" and
-            record["sharpNativeCheck"] is True and record["sourceArchiveSha256"] == sha(archive),
+    archive = root / PROFILE["sourceArchive"]
+    record = json.loads((root / PROFILE["sourceRecord"]).read_bytes())
+    require(record["sourceCommit"] == source and record["sourceArchiveSha256"] == sha(archive) and
+            all(record[k] == v and type(record[k]) is type(v) for k, v in PROFILE["sourceChecks"].items()),
             "source provenance mismatch")
-    expected = {"server/src/db/migrations/" + name: digest for name, digest in migration_files.items()}
-    for name in ("schema-upgrade-policy.py", "native-service.py", "initialize-service.py", "initialize-database.cjs"):
-        expected["scripts/synology/native/" + name] = sha(root / name)
+    prefix = PROFILE["sourceMigrations"] + "/"
+    expected = {prefix + name: digest for name, digest in migration_files.items()}
+    for name in PROFILE["tools"]:
+        expected[PROFILE["sourceTools"] + "/" + name] = sha(root / name)
     with tarfile.open(archive, "r:") as tar:
         require(tar.pax_headers.get("comment") == source, "Git archive commit mismatch")
         for member in tar:
             if member.isdir():
                 continue
-            if member.name.startswith("server/src/db/migrations/") or member.name in expected:
+            if member.name.startswith(prefix) or member.name in expected:
                 require(member.isfile() and member.size < 32 * 1024 * 1024 and
                         hashlib.sha256(tar.extractfile(member).read()).hexdigest() == expected.pop(member.name, None),
                         "migration or lifecycle file differs from Git archive")
@@ -111,13 +133,12 @@ def package(root, candidate=False, *, delivery=False):
     files = inventory(root)
     meta = json.loads((root / META).read_bytes())
     require(re.fullmatch("[a-f0-9]{40}", meta["sourceCommit"]) and
-            re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-1[0-9]{4}", meta["packageVersion"]), "invalid package identity")
-    require(files["bin/node"]["executable"] and files["app/dist/scripts/migrate.js"]["bytes"] and
-            files["app/dist/main.js"]["bytes"] and files["lib/libatomic.so.1"]["bytes"], "missing runtime inputs")
+            re.fullmatch(PROFILE["versionPattern"], meta["packageVersion"]), "invalid package identity")
+    require(files[PROFILE["program"]]["executable"] and all(files[p]["bytes"] for p in PROFILE["requiredFiles"]), "missing runtime inputs")
     data = migrations(root)
     require(meta["applicationMigrationSha256"] == data["fingerprint"] and
-            meta["schemaUpgradePolicySha256"] == sha(root / "schema-upgrade-policy.py") and
-            meta["controllerSha256"] == sha(root / "native-service.py"), "package digests mismatch")
+            meta["schemaUpgradePolicySha256"] == sha(root / CONTRACT["policy"]) and
+            meta["controllerSha256"] == sha(root / PROFILE["controller"]), "package digests mismatch")
     verify_source(root, meta["sourceCommit"], data["files"])
     if candidate:
         require(not (root / REPORT).exists() and "schemaUpgradeAcceptanceSha256" not in meta,
@@ -241,9 +262,9 @@ def container(*args, env=None, scratch="/tmp:rw,nosuid,nodev,size=512m"):
                 docker("rm", "--force", "--volumes", ident)
 
 
-def sql(pg, statement, database=DB):
+def sql(pg, statement, database=None):
     return docker("exec", "-i", pg, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
-                  "-d", database, data=statement)
+                  "-d", database or DB, data=statement)
 
 
 def initialize(pg, password):
@@ -251,11 +272,11 @@ def initialize(pg, password):
         if docker("exec", pg, "sh", "-c", "pg_isready -h 127.0.0.1 -U postgres -q && echo yes || echo no") == "yes":
             break
         time.sleep(1)
-    require(sql(pg, "SELECT current_setting('server_version_num')::int / 10000;", "postgres") == "18",
-            "PostgreSQL 18 required")
+    require(sql(pg, "SELECT current_setting('server_version_num')::int / 10000;", "postgres") == str(PROFILE["postgresMajor"]),
+            "incorrect database major version")
     require(sql(pg, "SELECT count(*) FROM pg_available_extensions WHERE name IN "
                 "('uuid-ossp','pg_trgm','unaccent','vector');", "postgres") == "4",
-            "PostgreSQL 18 image must include uuid-ossp, pg_trgm, unaccent and vector")
+            "PostgreSQL image must include uuid-ossp, pg_trgm, unaccent and vector")
     sql(pg, f"CREATE ROLE probe LOGIN PASSWORD '{password}'; CREATE DATABASE {DB} OWNER probe;", "postgres")
     sql(pg, "CREATE EXTENSION vector;")
 
@@ -290,6 +311,7 @@ def verify_interruption(pg):
 def run_pair(args, previous_root, previous, target, *, hooks=None):
     credentials = {key: secrets.token_hex(32) for key in ("db", "jwt", "key", "bootstrap")}
     credentials["password"] = "Verify9!" + secrets.token_hex(16)
+    credentials.update(profile=PROFILE, package=PACKAGE)
     with container("--network", "none", "--user", "postgres", "--tmpfs",
                    "/var/lib/postgresql:rw,nosuid,nodev,size=1800m,mode=1777", "--tmpfs",
                    "/var/run/postgresql:rw,nosuid,nodev,size=16m,mode=1777",
@@ -298,7 +320,8 @@ def run_pair(args, previous_root, previous, target, *, hooks=None):
                    env={"POSTGRES_PASSWORD": secrets.token_hex(32)}) as pg:
         initialize(pg, credentials["db"])
         mounts = []
-        for root, dest in ((args.stage, "target"), (previous_root, "previous"), (PROBE, "probe.py")):
+        for root, dest in ((args.stage, "target"), (previous_root, "previous"), (PROBE, "probe.py"),
+                           (WORKER / "sspks_probe_http.py", "sspks_probe_http.py")):
             require("," not in str(root), "unexpected mount name")
             mounts += ["--mount", f"type=bind,src={root},dst=/{dest},readonly"]
         if hooks:
@@ -315,13 +338,13 @@ def run_pair(args, previous_root, previous, target, *, hooks=None):
                        "--user", f"{os.getuid() or 1000}:{os.getgid() or 1000}", *mounts,
                        "--entrypoint", "python3", args.runner_image, "-IBS", "-c", "import time; time.sleep(1800)") as app:
             def execute(action, root, status=0):
-                print(f"BookOrbit {previous['meta']['packageVersion']} {action} {root} expected={status}",
+                print(f"{PACKAGE} {previous['meta']['packageVersion']} {action} {root} expected={status}",
                       file=sys.stderr, flush=True)
                 result = docker("exec", "-i", app, "python3", "-IBS", "/probe.py", action, root,
                                 data=json.dumps(credentials), status=status, timeout=660 if hooks else 420)
                 if action in ("preupgrade", "retry"):
                     require(result in ("rosetta-supervise", "native-start"), "missing application start evidence")
-                    print(f"BookOrbit {root} startup={result} health, login, import and read passed",
+                    print(f"{PACKAGE} {root} startup={result} health, login, import and read passed",
                           file=sys.stderr, flush=True)
 
             execute("migrate", "previous")
@@ -333,7 +356,7 @@ def run_pair(args, previous_root, previous, target, *, hooks=None):
                     execute(action, "target")
                     ledger(pg, target["ledger"])
                 if args.protection_scripts:
-                    print("BookOrbit upgrade protection and backup cleanup passed", file=sys.stderr, flush=True)
+                    print(f"{PACKAGE} upgrade protection and backup cleanup passed", file=sys.stderr, flush=True)
                 return
             execute("http", "previous")
             interrupted = len(previous["ledger"]) < len(target["ledger"])
@@ -371,11 +394,11 @@ def verify(args):
         require(package(root) == previous, "previous payload changed during tests")
     require(package(args.stage, True) == target, "target changed during tests")
     require(any(run["interruptedRetry"] for run in runs), "interrupted migration not tested")
-    report = {"kind": "native-schema-upgrade-acceptance", "postgresMajor": 18, "passed": True,
+    report = {"kind": CONTRACT["kind"], "postgresMajor": PROFILE["postgresMajor"], "passed": True,
               "sourceCommit": args.source_commit, "packageVersion": args.package_version,
               "applicationMigrationSha256": target["fingerprint"], "payloadInventorySha256": meta["payloadInventorySha256"],
               "allowedPreviousMigrationSha256": sorted(counts), "previousMigrationCounts": counts,
-              "checks": {"appendOnlySql": True, "isolatedPg18Migration": True, "isolatedHttpImports": True,
+              "checks": {"appendOnlySql": True, f"isolatedPg{PROFILE['postgresMajor']}Migration": True, "isolatedHttpImports": True,
                          "previousSchemaReviewed": True, "healthCheck": True,
                          "interruptedRetry": True},
               "evidence": {"pgImage": args.pg_image, "runnerImage": args.runner_image, "runs": runs}}
@@ -387,8 +410,8 @@ def verify(args):
 
 def stage_hooks(stage, hooks):
     # Copy only the two candidate hooks, never extract a source tree into a host directory.
-    wanted = {"scripts/synology/native/spk/scripts/" + name: name for name in ("preupgrade", "postupgrade")}
-    with tarfile.open(stage / "sources/bookorbit-source.tar", "r:") as archive:
+    wanted = {"%s/%s" % (PROFILE["sourceHooks"], name): name for name in ("preupgrade", "postupgrade")}
+    with tarfile.open(stage / PROFILE["sourceArchive"], "r:") as archive:
         for member in archive:
             if member.name in wanted:
                 require(member.isfile() and 0 < member.size <= 1024 * 1024, "invalid upgrade hook")
@@ -427,7 +450,7 @@ def check_delivery(args):
         with container("--network", "none", "--platform", "linux/amd64",
                        "--user", f"{os.getuid() or 1000}:{os.getgid() or 1000}", *mounts,
                        "--entrypoint", "python3", args.runner_image, "-IBS", "-c", "import time; time.sleep(180)") as app:
-            result = docker("exec", app, "python3", "-IBS", "/target/schema-upgrade-policy.py",
+            result = docker("exec", app, "python3", "-IBS", "/target/" + CONTRACT["policy"],
                             "--root", "/target", "--previous-root", "/previous", timeout=120)
         outcome = json.loads(result)
         require(outcome["packageCheckPassed"] is True and outcome["databaseChecked"] is False and
@@ -448,6 +471,7 @@ def check_delivery(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage", required=True, type=Path)
+    parser.add_argument("--package", choices=CONTRACTS, required=len(CONTRACTS) != 1)
     parser.add_argument("--previous-root", required=True, type=Path, action="append")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--check-delivery", action="store_true")
@@ -456,6 +480,8 @@ def main():
         parser.add_argument("--" + option, required=True)
     args = parser.parse_args()
     try:
+        if args.package:
+            configure(args.package)
         args.stage = args.stage.resolve(strict=True)
         args.previous_root = [path.resolve(strict=True) for path in args.previous_root]
         if args.protection_scripts:

@@ -6,6 +6,9 @@ import unittest
 from unittest.mock import patch
 
 import sspks_probe_pg as pg
+from sspks_app_probe import EXTENSIONS
+
+OPTIONS = EXTENSIONS["postgresql18"]["postgres"]
 
 
 class PostgresTests(unittest.TestCase):
@@ -13,12 +16,12 @@ class PostgresTests(unittest.TestCase):
 
     def setUp(self):
         with patch.object(pg.Runtime, "command", return_value="postgres (PostgreSQL) 18.6"):
-            self.runtime = pg.Runtime(Path("/target"), self.state, "fixture-admin")
+            self.runtime = pg.Runtime(Path("/target"), self.state, "fixture-admin", OPTIONS)
 
     def test_other_major_is_not_an_in_place_upgrade(self):
         with patch.object(pg.Runtime, "command", return_value="postgres (PostgreSQL) 19.1"):
             with self.assertRaisesRegex(ValueError, "pg-major-version"):
-                pg.Runtime(Path("/target"), self.state, "fixture")
+                pg.Runtime(Path("/target"), self.state, "fixture", OPTIONS)
 
     @patch.dict(os.environ, PGHOST="outside", PGDATA="other", PGSERVICE="other")
     def test_sql_uses_private_socket_and_only_fixture_credentials(self):

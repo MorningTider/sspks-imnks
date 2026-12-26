@@ -49,7 +49,11 @@ WHEELS = "files.pythonhosted.org"
 CENTRAL = "repo.maven.apache.org"
 CENTRAL_MIRROR = "maven-central.storage-download.googleapis.com"
 GO = "proxy.golang.org"
-PUBLIC = {NPM, WHEELS, CENTRAL, CENTRAL_MIRROR, GO, "pypi.org", "static.crates.io", "api.nuget.org"}
+COMPOSER = "getcomposer.org"
+CODELOAD = "codeload.github.com"
+GITHUB = "api.github.com"
+PUBLIC = {NPM, WHEELS, CENTRAL, CENTRAL_MIRROR, GO, "pypi.org", "static.crates.io", "api.nuget.org",
+          COMPOSER, CODELOAD, GITHUB}
 NAME = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,179}"
 NPM_NAME = rf"(?:@{NAME}/)?{NAME}"
 VERSION = r"[0-9][a-zA-Z0-9.+_-]{0,119}"
@@ -119,6 +123,15 @@ class Blob:
 
 
 def public_path(origin, resource):
+    if origin == GITHUB:
+        check(re.fullmatch(rf"/repos/{NAME}/{NAME}/git/trees/[a-f0-9]{{40}}\?recursive=1", resource),
+              "Only pinned public GitHub trees are supported.")
+        return
+    if origin == CODELOAD:
+        check(re.fullmatch(rf"/{NAME}/{NAME}/zip/{NAME}", resource), "Invalid public ZIP reference.")
+    if origin == COMPOSER:
+        check(re.fullmatch(r"/download/[0-9]+[.][0-9]+[.][0-9]+/composer[.]phar", resource),
+              "Invalid Composer distribution path.")
     check(origin in PUBLIC and re.fullmatch(r"/[A-Za-z0-9!@+_./%-]{1,1000}", resource)
           and not any(p in ("", ".", "..") for p in resource[1:].split("/"))
           and "%" not in resource.replace("%2F", ""),
@@ -172,7 +185,8 @@ def fetch(origin, resource, deadline, limit, write):
     client = clients.pop(origin, None) if clients is not None else None
     if client is None:
         client = https_client(origin, deadline)
-    metadata = origin == NPM and not resource.endswith(".tgz")
+    metadata = ((origin == NPM and not resource.endswith(".tgz")) or
+                (origin == "api.nuget.org" and resource.endswith(".json")))
     try:
         client.timeout = remaining(deadline)
         if client.sock:
@@ -203,7 +217,7 @@ def fetch(origin, resource, deadline, limit, write):
                 if decoder:
                     chunk = decoder.decompress(chunk, MAX_METADATA - expanded + 1)
                     expanded += len(chunk)
-                    check(expanded <= MAX_METADATA and not decoder.unused_data, "Oversized or invalid npm metadata.")
+                    check(expanded <= MAX_METADATA and not decoder.unused_data, "Oversized or invalid registry metadata.")
                 try:
                     write(chunk)
                 except OSError as error:
@@ -353,6 +367,18 @@ class Stage:
             remaining(self.deadline)
             if blob.path not in self.ready:
                 self.materialize(blob)
+        if tool == "cmake":
+            for blob in self.plan.values():
+                path = self.directory / blob.path
+                if blob.path.endswith(".whl"):
+                    root = self.directory / "cmake"
+                    unpack_zip(self, path, root, cmake=True)
+                    check((root / "bin/cmake").is_file(), "CMake binary is missing from the wheel.")
+                else:
+                    unpack_zip(self, path, path.with_suffix(""))
+                path.unlink()
+        if tool == "composer":
+            (self.directory / "tools/composer").chmod(0o755)
         if self.ready:
             self.generated[".sspks-central.sha256"] = "".join(
                 f"{self.plan[path].digest}  {path}\n" for path in sorted(self.ready))
@@ -718,8 +744,11 @@ class PythonResolver:
 
 
 def nuget_lock(stage, text):
-    doc = json.loads(text)
+    doc = json.loads(text.removeprefix("\ufeff"))
     check(doc["version"] in (1, 2), "Unsupported NuGet lock version.")
+    host = "api.nuget.org"
+    requested = {}
+    signed = []
     for target in doc["dependencies"].values():
         for name, package in target.items():
             if package["type"].lower() == "project":
@@ -727,9 +756,31 @@ def nuget_lock(stage, text):
             version = package["resolved"].lower()
             name = name.lower()
             check(re.fullmatch(NAME, name) and re.fullmatch(VERSION, version), "Invalid NuGet package coordinates.")
-            _, sha = integrity("sha512-" + package["contentHash"])
+            _, content_hash = integrity("sha512-" + package["contentHash"])
             file = f"{name}.{version}.nupkg"
-            stage.add(Blob("nuget/" + file, "api.nuget.org", f"/v3-flatcontainer/{name}/{version}/{file}", sha, "sha512"))
+            key = (name, version, content_hash)
+            if file in requested:
+                check(requested[file] == key, "Conflicting NuGet package or content hash across targets.")
+                continue
+            requested[file] = key
+            # The signed .nupkg and the SDK's locked package content can have different hashes.
+            # Verify the complete download against its official catalog record before mounting.
+            source = f"/v3-flatcontainer/{name}/{version}/{file}"
+            registration = stage.metadata(host, f"/v3/registration5-gz-semver2/{name}/{version}.json")
+            prefix = f"https://{host}"
+            entry = registration.get("catalogEntry", "")
+            check(registration.get("packageContent") == prefix + source and isinstance(entry, str) and
+                  re.fullmatch(re.escape(prefix) + r"/v3/catalog0/data/[0-9.]{10,32}/" +
+                               re.escape(f"{name}.{version}.json"), entry), "Untrusted NuGet catalog reference.")
+            record = stage.metadata(host, entry[len(prefix):])
+            check(record.get("@id") == entry and record["id"].lower() == name and record["version"].lower() == version
+                  and record["packageHashAlgorithm"].upper() == "SHA512", "Unexpected NuGet package identity.")
+            _, digest = integrity("sha512-" + record["packageHash"])
+            stage.add(Blob("nuget/" + file, host, source, digest, "sha512", record["packageSize"]))
+            if content_hash != digest:
+                signed.append(file + " " + package["contentHash"] + "\n")
+    if signed:
+        stage.generated[".sspks-nuget-content"] = "".join(signed)
 
 
 def dependency_free_gradle(text, *, settings=False):
@@ -887,6 +938,145 @@ def vendor_crate(path, blob, stage):
     stage.generated[f"vendor/{prefix}/.cargo-checksum.json"] = json.dumps({"package": blob.digest, "files": files})
 
 
+def unpack_zip(stage, path, root, *, cmake=False, commit=None, tree=None):
+    """Copy regular entries into a new isolated directory and discard ownership and special bits."""
+    prefix = "cmake/data/" if cmake else None
+    with zipfile.ZipFile(path) as archive:
+        if commit:
+            check(archive.comment == commit.encode("ascii"), "Composer archive commit differs from its lock.")
+        for item in archive.infolist():
+            stage.entries -= 1
+            remaining(stage.deadline)
+            check(stage.entries >= 0, "Too many ZIP members.")
+            if prefix is None:
+                prefix = item.filename.split("/")[0] + "/"
+            if cmake and not item.filename.startswith(prefix):
+                continue
+            check(item.filename.startswith(prefix) and "\0" not in item.orig_filename,
+                  "Invalid ZIP archive layout.")
+            if item.is_dir():
+                continue
+            name = item.filename[len(prefix):]
+            mode = item.external_attr >> 16
+            check(name and not any(p in ("", ".", "..", ".git") for p in name.split("/"))
+                  and "\\" not in name and not item.flag_bits & 1
+                  and stat.S_IFMT(mode) in (0, stat.S_IFREG) and 0 <= item.file_size <= stage.budget(),
+                  "Unsafe or oversized ZIP member.")
+            dest = root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            stage.left -= item.file_size
+            if tree is not None:
+                digest = hashlib.sha1(f"blob {item.file_size}\0".encode("ascii"), usedforsecurity=False)
+            with archive.open(item) as source, dest.open("xb") as target:
+                while chunk := source.read(128 * 1024):
+                    remaining(stage.deadline)
+                    if tree is not None:
+                        digest.update(chunk)
+                    target.write(chunk)
+            check(dest.stat().st_size == item.file_size, "Short ZIP member.")
+            if tree is not None:
+                check(tree.get(name) == digest.hexdigest(), "Composer archive differs from the pinned Git tree.")
+            if cmake and name in ("bin/cmake", "bin/ctest", "bin/cpack"):
+                dest.chmod(0o755)
+
+
+def cmake_tool(stage):
+    version = stage.versions["cmake"]
+    checksum = stage.versions["sha256"]
+    arch = "aarch64" if stage.platform == "linux/arm64" else "x86_64"
+    files = stage.metadata("pypi.org", f"/pypi/cmake/{version}/json")["urls"]
+    for item in files:
+        if item.get("yanked") or item["digests"]["sha256"] != checksum:
+            continue
+        blob = wheel_blob(stage, "cmake", version, item["url"], checksum, item.get("size"), arch)
+        if blob and blob.path.endswith("_" + arch + ".whl") and "-manylinux" in blob.path:
+            stage.add(blob)
+            return
+    raise DependencyArchiveError("No compatible CMake wheel matches the locked SHA-256.")
+
+
+def cmake_inputs(stage, text):
+    """Use only fixed public GitHub ZIPs with a project-provided URL_HASH. Never evaluate CMake."""
+    source = re.sub(r"(?m)#.*$", "", text)
+    unsupported = "CMake project downloads cannot be verified. Supply a prepared offline archive."
+    check(not re.search(r"ExternalProject|CPMAddPackage|file\s*\(\s*DOWNLOAD", source, re.I), unsupported)
+    declarations = re.findall(r"\bFetchContent_Declare\s*\(([^()]*)\)", source, re.I)
+    if re.search(r"FetchContent", source, re.I):
+        check(declarations and len(declarations) == len(re.findall(r"\bFetchContent_Declare\s*\(", source, re.I)),
+              unsupported)
+    for arguments in declarations:
+        match = re.fullmatch(rf'\s*([a-z0-9_]+)\s+URL\s+"?https://github[.]com/({NAME})/({NAME})/archive/'
+                             rf'(?:refs/tags/)?({NAME})[.]zip"?\s+URL_HASH\s+"?SHA256=([0-9a-f]{{64}})"?\s*',
+                             arguments, re.I | re.ASCII)
+        check(match, unsupported)
+        name, owner, repo, ref, digest = match.groups()
+        stage.add(Blob(f"sources/{name.upper()}.zip", CODELOAD, f"/{owner}/{repo}/zip/{ref}", digest.lower()))
+    if "sha256" in stage.versions:
+        cmake_tool(stage)
+
+
+def composer_package(stage, package):
+    """Fetch a fixed release once, verify every file against the public commit, and install as a local mirror."""
+    error = "Composer requires a pinned GitHub distribution or a SHA-256 verified offline archive."
+    dist = package.get("dist") or {}
+    name = package.get("name", "")
+    commit = dist.get("reference", "")
+    url = re.fullmatch(rf"https://api[.]github[.]com/repos/({NAME}/{NAME})/zipball/([a-f0-9]{{40}})", dist.get("url", ""))
+    check(re.fullmatch(rf"{NAME}/{NAME}", name) and url and url[2] == commit and dist.get("type") == "zip"
+          and package.get("source", {}).get("reference") == commit, error)
+    repo = url[1]
+    response = stage.metadata(GITHUB, f"/repos/{repo}/git/trees/{commit}?recursive=1")
+    check(response.get("sha") == commit and response.get("truncated") is False and isinstance(response.get("tree"), list),
+          "Incomplete Git tree for locked Composer release.")
+    tree = {item["path"]: item["sha"] for item in response["tree"]
+            if item["type"] == "blob" and item["mode"] in ("100644", "100755")}
+    root = stage.directory / "composer" / name
+    check(not root.exists(), "Duplicate Composer package.")
+    with tempfile.NamedTemporaryFile(dir=stage.directory) as archive:
+        fetch(CODELOAD, f"/{repo}/zip/{commit}", stage.deadline, min(MAX_BLOB, stage.budget()), archive.write)
+        stage.left -= archive.tell()
+        archive.seek(0)
+        unpack_zip(stage, archive, root, commit=commit, tree=tree)
+    check((root / "composer.json").is_file(), "Composer distribution has no package manifest.")
+    package.pop("source", None)
+    package["dist"] = {"type": "path", "url": "/dependency-cache/composer/" + name, "reference": commit}
+    package["transport-options"] = {"symlink": False}
+
+
+def composer_inputs(stage, filename, text):
+    doc = json.loads(text)
+    if filename == "composer.json":
+        check(not any("/" in name for name in doc.get("require", {})),
+              "Provide a composer.lock with exact dependency versions.")
+    else:
+        packages = doc["packages"]
+        check(isinstance(packages, list) and len(packages) <= 256, "Too many Composer dependencies.")
+        for package in packages:
+            if package.get("type") != "metapackage":
+                composer_package(stage, package)
+        # The template builds with --no-dev. Keep all solver metadata, but never fetch dev packages.
+        if packages:
+            stage.generated["composer.lock"] = json.dumps(doc, separators=(",", ":"))
+    if "sha256" in stage.versions:
+        version = stage.versions["composer"]
+        stage.add(Blob("tools/composer", COMPOSER, f"/download/{version}/composer.phar", stage.versions["sha256"]))
+
+
+def standalone_dotnet(workspace, tree, directory, environment, deadline):
+    """No restore from remote feeds in the absence of a lock. Accept a single dependency-free project."""
+    prefix = "" if directory in ("", ".") else str(PurePosixPath(directory)) + "/"
+    env = {"PATH": environment["PATH"], "HOME": str(workspace), "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_LITERAL_PATHSPECS": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
+    names = subprocess.check_output(["git", "-C", str(workspace), "ls-tree", "-z", "--name-only", tree, "--", prefix or "."],
+                                    env=env, stderr=subprocess.DEVNULL, timeout=remaining(deadline))
+    candidates = [name.decode()[len(prefix):] for name in names.split(b"\0") if name.endswith(b".csproj")]
+    if len(candidates) != 1 or not re.fullmatch(r"[a-zA-Z0-9_.-]+\.csproj", candidates[0]):
+        return False
+    body = read_lock(workspace, tree, directory, candidates[0], environment, deadline)
+    return (bool(body) and not re.search(r"\b(?:PackageReference|PackageDownload|ProjectReference|Import)\b", body, re.I)
+            and xml(body).tag == "Project")
+
+
 LOCKS = {
     "npm": ("npm-shrinkwrap.json", "package-lock.json"),
     "pnpm": ("pnpm-lock.yaml",),
@@ -898,7 +1088,7 @@ LOCKS = {
     "dotnet": ("packages.lock.json",),
     "go": ("go.sum",),
     "cargo": ("Cargo.lock",),
-    "composer": ("composer.lock",),
+    "composer": ("composer.lock", "composer.json"),
     "cmake": ("CMakeLists.txt",),
 }
 
@@ -922,12 +1112,9 @@ def plan(stage, tool, filename, text, platform):
     elif tool in ("maven", "gradle"):
         jvm_lock(stage, filename, text)
     elif tool == "composer":
-        doc = json.loads(text)
-        check(not doc["packages"] and not doc.get("packages-dev"),
-              "Composer dist URLs do not guarantee SHA-256. Supply a verified offline archive.")
+        composer_inputs(stage, filename, text)
     elif tool == "cmake":
-        check(not re.search(r"FetchContent|ExternalProject|CPMAddPackage|file\s*\(\s*DOWNLOAD", text, re.I),
-              "CMake project downloads cannot be verified. Supply a prepared offline archive.")
+        cmake_inputs(stage, text)
 
 
 def stage_auto_dependencies(workspace, index, step, commit, environment, deadline, log_path):
@@ -951,6 +1138,9 @@ def stage_auto_dependencies(workspace, index, step, commit, environment, deadlin
             if body is not None:
                 break
         else:
+            if tool == "dotnet" and standalone_dotnet(workspace, tree, directory, environment, deadline):
+                dependency_log(log_path, "No package references in the standalone .NET project. Restore remains offline.")
+                return None
             if tool == "go":
                 mod = read_lock(workspace, tree, directory, "go.mod", environment, deadline)
                 if mod and not re.search(r"^\s*(require|replace)\s", mod, re.M):

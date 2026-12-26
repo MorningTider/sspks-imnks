@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 
+from sspks_accept_openapi import business_steps, document, resources
 from sspks_accept_plan import METHODS, SERVICES, encoded, parse, relative, validate
 from sspks_core import require_active_attempt, record_build_output
 
@@ -15,11 +16,13 @@ LANGUAGES = {"go.mod": "Go", "package.json": "Node.js", "pom.xml": "Java / Maven
              "build.gradle": "JVM / Gradle", "build.gradle.kts": "JVM / Gradle",
              "requirements.txt": "Python", "pyproject.toml": "Python", "cargo.toml": "Rust",
              "composer.json": "PHP", "gemfile": "Ruby", "cmakelists.txt": "C/C++", "global.json": ".NET"}
+SERVICE_SCRIPTS = {"start-stop-status", "sspks-original-start-stop-status"}
+NATIVE_DATA = re.compile(r"""[ \t]*export[ \t]+SPK_DATA_DIR="\$SYNOPKG_PKGVAR"/'([A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*)'[ \t]*""")
 MANIFESTS = {"dockerfile", "compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml",
-             "openapi.json", "swagger.json", "openapi.yaml", "openapi.yml", "application.properties",
+             "openapi.json", "swagger.json", "openapi.yaml", "openapi.yml", "swagger.yaml", "swagger.yml", "application.properties",
              "appsettings.json", "application.yml", "application.yaml", "config.json", "config.toml",
-             "nginx.conf", "makefile", "pytest.ini", "config.yaml", "config.yml", "start-stop-status",
-             "preupgrade", "postupgrade", "info", "run", "start.sh", "service.sh"} | LANGUAGES.keys()
+             "nginx.conf", "makefile", "pytest.ini", "config.yaml", "config.yml",
+             "preupgrade", "postupgrade", "info", "run", "start.sh", "service.sh"} | LANGUAGES.keys() | SERVICE_SCRIPTS
 MANIFEST_NAMES = {name.encode() for name in MANIFESTS}
 FRAMEWORKS = ("fastapi", "flask", "django", "spring-boot", "express", "nestjs", "gin-gonic", "aspnetcore",
               "laravel", "actix-web", "rails", "react", "vue", "svelte", "angular")
@@ -111,35 +114,30 @@ def collect(files, origin):
             continue
         if name in LANGUAGES or name.endswith(".csproj"):
             fact("language", LANGUAGES.get(name, ".NET"))
-        if name in ("preupgrade", "postupgrade", "start-stop-status"):
+        if name in SERVICE_SCRIPTS or name in ("preupgrade", "postupgrade"):
             fact("lifecycle", name)
         text = raw.decode("utf-8", "replace")
         lower = text.lower()
-        if name in ("swagger.json", "openapi.json", "openapi.yaml", "openapi.yml"):
+        if name in ("swagger.json", "openapi.json", "openapi.yaml", "openapi.yml", "swagger.yaml", "swagger.yml"):
             fact("contract", hashlib.sha256(raw).hexdigest())
-        if name in ("swagger.json", "openapi.json"):
             try:
-                schema = parse(raw)
+                schema = document(raw, name.endswith((".yaml", ".yml")))
+                paired = set()
+                for path, route, shape in resources(schema):
+                    fact("resource", shape, "POST " + route)
+                    if shape != "unsupported":
+                        paired.add(path)
                 for path, actions in schema["paths"].items():
                     for method, definition in actions.items():
+                        # Do not ask a model to repeat a resource creation already covered by the plan.
+                        if method == "post" and path in paired:
+                            continue
                         if isinstance(definition, dict):
                             codes = sorted(k for k in definition.get("responses", {}) if re.fullmatch("2[0-9]{2}", k))
                             if codes:
                                 operation(method.upper(), path, codes[0])
             except (KeyError, TypeError, ValueError, RecursionError, AttributeError):
                 fact("warning", "openapi-unreadable")
-            continue
-        if name in ("openapi.yaml", "openapi.yml"):
-            route = method = None
-            for line in text.splitlines():
-                item = line.strip()
-                if item.startswith("/") and item.endswith(":"):
-                    route, method = item[:-1], None
-                elif item.rstrip(":").upper() in METHODS:
-                    method = item.rstrip(":").upper()
-                elif route and method and (code := re.match(r"""['"]?(2\d\d)['"]?:""", item)):
-                    operation(method, route, code[1])
-                    method = None
             continue
         if name in LANGUAGES or name.endswith(".csproj"):
             for framework in FRAMEWORKS:
@@ -160,15 +158,30 @@ def collect(files, origin):
         for port in re.findall(r"""(?im)^\s*(?:EXPOSE\s+|(?:adminport|service_port|listen|server\.port|port|http_port)\s*[:=]\s*['"]?)([0-9]{1,5})\b""", text):
             if 0 < int(port) <= 65535:
                 fact("port", int(port))
-        if name in ("start-stop-status", "run", "start.sh", "service.sh"):
+        if name in SERVICE_SCRIPTS or name in ("run", "start.sh", "service.sh"):
             for path in re.findall(r"""(?:127\.0\.0\.1|localhost):[0-9]+(/(?:api/)?(?:health|ready|status|live)[\w/-]*)""", text):
                 fact("health", path)
-            for directory in re.findall(r"\$\{?(?:SYNOPKG_PKGVAR|SPK_DATA_DIR)\}?/([A-Za-z0-9_-]+)", text):
+            # The upgrade wrapper keeps the generated native service under a second name.
+            # Match its exact export rather than evaluating shell expressions from a package.
+            directories = set()
+            for line in text.split("\n"):
+                assignment = NATIVE_DATA.fullmatch(line.removesuffix("\r"))
+                if assignment and len(assignment[1]) <= 240 and relative(assignment[1]):
+                    directories.add(assignment[1])
+            if len(directories) == 1:
+                directory = next(iter(directories))
+                fact("data", directory, label + ":SPK_DATA_DIR")
+            elif directories:
+                fact("warning", "ambiguous-SPK_DATA_DIR")
+            for var, directory in re.findall(r"\$\{?(SYNOPKG_PKGVAR|SPK_DATA_DIR)\}?/([A-Za-z0-9_-]+)", text):
+                if directories and var == "SPK_DATA_DIR":
+                    continue  # Already covered by the parent marker.
                 if directory in ("data", "config", "settings", "uploads", "workspace", "storage"):
                     fact("data", directory)
-        for path in re.findall(r"""(?:\$\{?(?:SYNOPKG_PKGVAR|SPK_DATA_DIR)\}?/|sqlite:///)([a-zA-Z0-9_./-]{1,128}\.(?:db|sqlite3?))\b""", text):
+        for var, path in re.findall(r"""(?:\$\{?(SYNOPKG_PKGVAR|SPK_DATA_DIR)\}?/|sqlite:///)([a-zA-Z0-9_./-]{1,128}\.(?:db|sqlite3?))\b""", text):
             if relative(path):
-                fact("sqlite", path)
+                # The generated service script, payload and cached Git manifests are collected separately.
+                fact("sqlite", ("$SPK_DATA_DIR/" if var == "SPK_DATA_DIR" else "") + path)
     return rows
 
 
@@ -229,8 +242,21 @@ def remember(workspace, commit, artifact, application_archive):
 def propose(policy, rows):
     plan = dict(policy)
     by_kind = {}
+    exports = [r for r in rows if r["kind"] == "data" and r["source"].endswith(":SPK_DATA_DIR")]
+    # Prefer the delivered lifecycle scripts over source hints. A custom entrypoint bypasses them.
+    roots = {r["value"] for r in exports if r["source"].startswith("scripts/")} or {r["value"] for r in exports}
+    ambiguous = len(roots) > 1 or any(r["kind"] == "warning" and r["value"] == "ambiguous-SPK_DATA_DIR" for r in rows)
     for row in rows:
-        by_kind.setdefault(row["kind"], set()).add(row["value"])
+        kind, value = row["kind"], row["value"]
+        if kind == "sqlite" and value.startswith("$SPK_DATA_DIR/"):
+            if ambiguous and not plan.get("entrypoint"):
+                continue
+            value = value.removeprefix("$SPK_DATA_DIR/")
+            if roots and not plan.get("entrypoint"):
+                value = next(iter(roots)) + "/" + value
+            if not relative(value):
+                continue
+        by_kind.setdefault(kind, set()).add(value)
     def one(kind):
         found = by_kind.get(kind, set())
         return next(iter(found)) if len(found) == 1 else None
@@ -264,6 +290,7 @@ def propose(policy, rows):
             if route in ("/health", "/healthz", "/status", "/ready", "/version", "/health/ready"):
                 steps.append({"id": "read" + str(len(steps) + 1), "method": "GET", "path": route,
                               "phase": "VERIFY", "status": int(row["value"])})
-        if steps:
-            plan["checks"] = steps[:8]
+        checks = business_steps(rows) + steps[:8]
+        if checks:
+            plan["checks"] = checks
     return validate(plan)

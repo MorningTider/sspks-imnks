@@ -132,6 +132,7 @@ public class HttpsGitVersionLookup {
         "CMakeLists.txt");
     private static final Pattern BUILD_PATH = Pattern.compile("(?:[A-Za-z0-9_.@+ -]+/)+[A-Za-z0-9_.-]+");
     private static final int MAX_TREE_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_DYNAMIC_MANIFESTS = 24;
 
     @Value("${SPK_GIT_ALLOWED_ORIGINS:https://github.com}")
     private String allowedOrigins;
@@ -383,11 +384,12 @@ public class HttpsGitVersionLookup {
         Map<String, String> manifests = new HashMap<>();
         NestedBuildFiles nested = readNestedBuildFiles(directory, commit);
         List<String> roots = new ArrayList<>(names);
-        nested
+        List<String> projects = nested
             .names()
             .stream()
             .filter(name -> !name.contains("/"))
-            .forEach(roots::add);
+            .toList();
+        roots.addAll(projects.stream().limit(MAX_DYNAMIC_MANIFESTS).toList());
         List<String> children = nested
             .names()
             .stream()
@@ -398,10 +400,13 @@ public class HttpsGitVersionLookup {
             .filter(name -> !roots.contains(name))
             .filter(HttpsGitVersionLookup::manifest)
             .toList();
-        boolean incomplete = nested.truncated() || requested.size() > 24;
-        // 只读同一提交中的普通文件。子目录仍有独立的文件计数上限。
+        boolean incomplete =
+            nested.truncated() ||
+            projects.size() > MAX_DYNAMIC_MANIFESTS ||
+            requested.size() > MAX_DYNAMIC_MANIFESTS;
+        // 只读同一提交中的普通文件。动态发现的根目录项目和子目录清单分别限量。
         for (String path : Stream.concat(roots.stream().filter(HttpsGitVersionLookup::manifest),
-            requested.stream().limit(24)).toList()) {
+            requested.stream().limit(MAX_DYNAMIC_MANIFESTS)).toList()) {
             String contents = readManifest(directory,
                 commit,
                 path,
@@ -469,6 +474,7 @@ public class HttpsGitVersionLookup {
     private static boolean manifest(String path) {
         String file = path.substring(path.lastIndexOf('/') + 1);
         return (MANIFESTS.contains(file) ||
+            file.endsWith(".csproj") ||
             (toolFile(path) &&
                 !file.endsWith(".lock") &&
                 !file.equals("npm-shrinkwrap.json")));

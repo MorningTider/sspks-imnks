@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 import sspks_acceptance as runner
 import sspks_accept_discovery as discovery
 import sspks_accept_plan as policy
+import test_accept_openapi as automatic
 import test_accept_runtime as fixture
 
 integration = unittest.skipUnless(os.getenv("SSPKS_ACCEPTANCE_INTEGRATION") == "1", "requires isolated Docker")
@@ -86,6 +87,19 @@ esac
         self.assertEqual("/health", result["plan"]["checks"][0]["path"])
         self.assertNotIn("PASSED", [item["status"] for item in result["checks"][1:]])
 
+    def test_preview_reads_native_directory_from_guarded_original_service(self):
+        wrapped = self.app.scripts / "sspks-original-start-stop-status"
+        fixture.executable(wrapped, """#!/bin/sh
+export SPK_DATA_DIR="$SYNOPKG_PKGVAR"/'app/data'
+echo "$SPK_DATA_DIR/catalog.db"
+""")
+        self.artifact, self.digest = self.spk("wrapped", self.app.target, self.app.scripts)
+        result = self.verify({}, "--preview")
+        self.assertEqual(["app/data"], result["plan"]["dataPaths"])
+        self.assertEqual(["app/data/catalog.db"], result["plan"]["sqlitePaths"])
+        self.assertIn({"kind": "data", "source": "scripts/sspks-original-start-stop-status:SPK_DATA_DIR", "value": "app/data"},
+                      result["evidence"])
+
     def test_wrong_digest_cannot_run(self):
         self.digest = "0" * 64
         self.assertFalse(self.verify({}, "--preview", code=2))
@@ -120,6 +134,7 @@ esac
 
     def test_contract_must_match_real_scripts_and_prior_migration(self):
         tool = Mock()
+        tool.PROFILE = runner.store.MIGRATIONS["drizzle-postgres"]
         tool.package.return_value = {"meta": {"packageVersion": "2-1"}, "fingerprint": "current"}
         tool.sha.side_effect = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
         tool.stage_hooks.side_effect = lambda root, hooks: [
@@ -190,8 +205,71 @@ esac
         self.assertEqual("FAILED", result["status"])
         self.assertIn("api.read", {r["id"] for r in result["checks"] if r["status"] == "FAILED"})
 
+    def resource_pair(self, broken=False):
+        """Two unregistered SPKs. The artifact provides only an API specification, not a test plan."""
+        app = self.app
+        for root in (app.previous, app.target):
+            service = automatic.NOTE_APP
+            if broken and root == app.target:
+                service = service.replace('"title":title', '"title":"wrong-value"')
+            fixture.executable(root / "service", "#!/usr/local/bin/python3 -B\n" + service)
+            (root / "openapi.json").write_text(json.dumps(automatic.resource_document()))
+        old, digest = self.spk("old", app.previous, app.old_scripts)
+        self.artifact, self.digest = self.spk("new", app.target, app.scripts)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE spk_artifacts SET sha256=?, size_bytes=?", (digest, old.stat().st_size))
+            db.commit()
+
+    @integration
+    def test_unregistered_service_writes_and_recovers_without_a_saved_plan(self):
+        self.resource_pair()
+        result = self.verify({})
+        self.assertEqual("CROSS", result["scope"])
+        states = {r["id"]: r["status"] for r in result["checks"]}
+        for key in ("business", "api", "api.resource1_create", "api.resource1_verify",
+                    "api.resource1_restart", "api.resource1_restore", "backup"):
+            self.assertEqual("PASSED", states[key], key)
+
+    @integration
+    def test_unregistered_service_wrong_sample_after_upgrade_is_rejected(self):
+        self.resource_pair(broken=True)
+        result = self.verify({}, code=2)
+        states = {r["id"]: r["status"] for r in result["checks"]}
+        self.assertEqual("FAILED", result["status"])
+        self.assertEqual("PASSED", states["api.resource1_create"])
+        self.assertEqual("FAILED", states["api.resource1_verify"])
+        self.assertEqual("FAILED", states["business"])
+        self.assertNotIn("wrong-value", json.dumps(result))
+
 
 class PolicyTest(unittest.TestCase):
+    def test_sqlite_uses_the_delivered_root_across_manifests_and_cached_source(self):
+        script = b"""export SPK_DATA_DIR="$SYNOPKG_PKGVAR"/'app/data'"""
+        scripts = discovery.collect([("sspks-original-start-stop-status", script)], "scripts")
+        payload = discovery.collect([("config.json", b'$SPK_DATA_DIR/notes.db $SYNOPKG_PKGVAR/state.db')], "payload")
+        source = discovery.collect([("config.yaml", b'database: ${SPK_DATA_DIR}/audit.sqlite')], "git")
+        rows = payload + source + scripts
+        self.assertEqual(["app/data/audit.sqlite", "app/data/notes.db", "state.db"],
+                         discovery.propose({}, rows)["sqlitePaths"])
+        self.assertEqual(["audit.sqlite", "notes.db", "state.db"],
+                         discovery.propose({"entrypoint": ["app"]}, rows)["sqlitePaths"])
+        self.assertEqual(["manual.db"], discovery.propose({"sqlitePaths": ["manual.db"]}, rows)["sqlitePaths"])
+        second = discovery.collect([("start-stop-status", script.replace(b"app/data", b"other"))], "scripts")
+        self.assertEqual(["state.db"], discovery.propose({}, rows + second)["sqlitePaths"])
+
+    def test_native_data_export_accepts_only_complete_generated_literal(self):
+        def paths(line):
+            rows = discovery.collect([("start-stop-status", line.encode())], "scripts")
+            return discovery.propose({}, rows).get("dataPaths")
+        good = """export SPK_DATA_DIR="$SYNOPKG_PKGVAR"/'data'"""
+        self.assertEqual(["data"], paths("#!/bin/sh\n" + good + "\r\n"))
+        self.assertEqual(["app/storage-v2"], paths(good.replace("'data'", "'app/storage-v2'")))
+        for line in ("# " + good, good + " && run", good + "/extra", good + "suffix",
+                     good + "\n" + good.replace("data", "other")):
+            self.assertIsNone(paths(line))
+        for value in ("../data", "/app", "app/..", "app//data", "$(pwd)", "data/../etc", ".private", "x" * 241):
+            self.assertIsNone(paths(good.replace("'data'", "'" + value + "'")), value)
+
     def test_health_only_cannot_fulfill_required_business_proof(self):
         report = {"plan": {"checks": [{"id": "health", "phase": "VERIFY", "path": "/health"}]},
                   "checks": [{"id": "api", "status": "PASSED"}], "diagnostics": [], "status": "UNCOVERED"}

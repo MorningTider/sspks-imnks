@@ -31,6 +31,8 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -102,12 +104,19 @@ class AutomaticToolchainFlowTest {
     }
 
     private BuildPipelineDto save(String template, String lock) {
+        return save(template, lock, IMAGE, "npm");
+    }
+
+    private BuildPipelineDto save(String template,
+        String lock,
+        String image,
+        String executor) {
         BuildPipelineStageDto step = new BuildPipelineStageDto("compile",
-            IMAGE,
+            image,
             ".",
             "build",
             "dist",
-            "npm",
+            executor,
             "app",
             List.of(),
             null,
@@ -126,8 +135,8 @@ class AutomaticToolchainFlowTest {
                 : INFO;
         BuildPipelineDto draft = new BuildPipelineDto(null,
             "p",
-            "npm",
-            IMAGE,
+            executor,
+            image,
             ".",
             "dist",
             info,
@@ -148,9 +157,15 @@ class AutomaticToolchainFlowTest {
     }
 
     private List<ToolRequirement> analyzeCommit() {
-        List<ToolRequirement> rules = List.of(new ToolRequirement("node", "23", "package.json"));
+        return analyzeCommit("npm",
+            new ToolRequirement("node", "23", "package.json"));
+    }
+
+    private List<ToolRequirement> analyzeCommit(String template,
+        ToolRequirement requested) {
+        List<ToolRequirement> rules = List.of(requested);
         BuildLocation location = new BuildLocation(".",
-            List.of("npm"),
+            List.of(template),
             List.of(),
             List.of(),
             List.of(),
@@ -158,7 +173,7 @@ class AutomaticToolchainFlowTest {
             rules);
         UpstreamAnalysisDto report = new UpstreamAnalysisDto(COMMIT,
             List.of(),
-            List.of("npm"),
+            List.of(template),
             List.of(location),
             false,
             List.of(),
@@ -217,6 +232,54 @@ class AutomaticToolchainFlowTest {
             mapper.findStages(id).getFirst().toolchainLock());
         assertEquals(expected.image(), mapper.findRevision("p", id).image());
         assertEquals(300, mapper.findStages(id).getFirst().timeoutSeconds());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "dotnet,mcr.microsoft.com/dotnet/sdk,dotnet=8.0.413,dotnet=9.0.201,dotnet,9.0,global.json",
+        "composer,docker.io/library/php,php=8.3.1;composer=2.10.1,php=8.4.0;composer=2.11.1,php,8.4,composer.json",
+        "cmake,docker.io/library/gcc,gcc=13.5.0;cmake=3.30.0,gcc=15.2.0;cmake=4.1.2,cmake,4.1,CMakeLists.txt",
+    })
+    void propagatesNewLocksToBuildAndPackageAndPreservesApprovedRevision(String template,
+        String repo,
+        String initial,
+        String replacement,
+        String tool,
+        String constraint,
+        String evidence) {
+        String first = "linux/amd64;" + initial;
+        String second = "linux/amd64;" + replacement;
+        if (!template.equals("dotnet")) {
+            first += ";sha256=" + "c".repeat(64);
+            second += ";sha256=" + "d".repeat(64);
+        }
+        BuildPipelineDto base = save(template,
+            first,
+            repo + "@sha256:" + "1".repeat(64),
+            "shell");
+        List<ToolRequirement> rules = analyzeCommit(template,
+            new ToolRequirement(tool, constraint, evidence));
+        String image = repo + "@sha256:" + "2".repeat(64);
+        Resolution expected = new Resolution(template,
+            "linux/amd64",
+            image,
+            second,
+            "",
+            Map.of(tool, constraint),
+            "REGISTRY",
+            null);
+        when(tools.recheck(base.stages().getFirst(), rules)).thenReturn(expected);
+        String original = snapshots.write(List.of(new Step(Kind.BUILD_APPLICATION, base.id()),
+                new Step(Kind.PACKAGE_SPK, base.id())));
+        List<Step> next = snapshots.readSteps(adaptation.adaptTools("p", COMMIT, original));
+        String id = next.getFirst().value();
+        assertNotEquals(base.id(), id);
+        assertEquals(id, next.getLast().value());
+        assertEquals(first,
+            mapper.findStages(base.id()).getFirst().toolchainLock());
+        assertEquals(second, mapper.findStages(id).getFirst().toolchainLock());
+        assertEquals(image, mapper.findRevision("p", id).image());
+        assertEquals("shell", mapper.findStages(id).getFirst().executor());
     }
 
     private Step recipe(Kind kind,

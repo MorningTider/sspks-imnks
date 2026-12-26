@@ -103,12 +103,15 @@ def local_url(path):
 class Client:
     """One loopback origin. Ignore proxies and redirects. Never emit application responses."""
 
-    def __init__(self, port):
+    def __init__(self, port, anonymous_groups=None):
         self.port = port
         self.values = {"sample": secrets.token_hex(12), "password": secrets.token_hex(16) + "9!A"}
         self.cookies = SimpleCookie()
+        groups = anonymous_groups or {}
+        samples = {name: secrets.token_hex(12) for name in set(groups.values())}
+        self.samples = {step: samples[name] for step, name in groups.items()}
 
-    def request(self, method, path, headers, body, expected):
+    def request(self, method, path, headers, body, expected, *, anonymous=False):
         require(type(self.port) is int and 0 < self.port < 65536)
         with closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)) as connection:
             connection.request(method, local_url(path), body=body, headers=headers)
@@ -116,13 +119,16 @@ class Client:
             if expected is None:
                 return 200 <= response.status < 400
             require(response.status == expected)
-            for cookie in response.headers.get_all("Set-Cookie", []):
-                self.cookies.load(cookie)
+            if not anonymous:
+                for cookie in response.headers.get_all("Set-Cookie", []):
+                    self.cookies.load(cookie)
             data = response.read(LIMIT + 1)
             require(len(data) <= LIMIT)
             return data
 
     def check(self, step):
+        sample = self.samples.get(step.get("id"))
+        values = dict(self.values, sample=sample) if sample else self.values
         method, status = step.get("method", "GET"), step.get("status", 200)
         require(method in ("GET", "POST", "PUT", "PATCH", "DELETE") and type(status) is int and 100 <= status <= 599)
         headers = {}
@@ -132,22 +138,28 @@ class Client:
                     and key not in {"host", "connection", "content-length", "transfer-encoding", "upgrade",
                                     "expect", "trailer", "te", "cookie", "forwarded"}
                     and not key.startswith(("proxy-", "x-forwarded-")))
-            rendered = render(value, self.values)
+            rendered = render(value, values)
             require(isinstance(rendered, str) and len(rendered) <= 8192 and not re.search(r"[\r\n\0]", rendered))
             headers[key] = rendered
-        if self.cookies:
+        if self.cookies and not sample:
             headers["cookie"] = "; ".join(f"{v.key}={v.coded_value}" for v in self.cookies.values())
         body = None
         if "body" in step:
-            body = json.dumps(render(step["body"], self.values), allow_nan=False).encode()
+            body = json.dumps(render(step["body"], values), allow_nan=False).encode()
             require(len(body) <= LIMIT)
             headers.setdefault("content-type", "application/json")
-        path = render(step["path"], self.values, url=True)
-        raw = self.request(method, path, headers, body, status)
+        path = render(step["path"], values, url=True)
+        if (step.get("phase") in ("VERIFY", "RESTART", "RESTORE")
+                and "{{sample}}" in json.dumps(step.get("expect"))
+                and not any("{{sample}}" in json.dumps(step.get(k)) for k in ("body", "path", "headers"))):
+            # Captured IDs and session cookies can echo a sample indirectly. Such a request proves no storage.
+            sent = (path, json.dumps(headers), (body or b"").decode())
+            require(all(values["sample"] not in unquote(part).lower() for part in sent))
+        raw = self.request(method, path, headers, body, status, anonymous=bool(sample))
         if not step.get("capture") and not step.get("expect"):
             return
         data = json.loads(raw)
-        for key, value in render(step.get("expect", {}), self.values).items():
+        for key, value in render(step.get("expect", {}), values).items():
             actual = field(data, key)
             require(type(actual) is type(value) and actual == value)
         for key, selector in step.get("capture", {}).items():
@@ -401,7 +413,7 @@ class Report:
 def exercise(plan, state, report):
     data, backup = state / "data", state / "backup"
     data.mkdir(mode=0o700)
-    client = Client(plan.get("port"))
+    client = Client(plan.get("port"), plan.get("anonymousGroups"))
     service = Service(plan, data, client)
     checks = plan.get("checks") or []
     directories = plan.get("dataPaths") or []

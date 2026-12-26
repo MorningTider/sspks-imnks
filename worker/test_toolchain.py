@@ -31,6 +31,46 @@ class ToolchainTest(unittest.TestCase):
     def prepare(self, *stages, replay=False):
         tools.prepare_tools(stages, self.workspace, lambda _: None, self.deadline, replay=replay)
 
+    @patch("sspks_toolchain.prepare_image", return_value={"actualImageId":"sha256:" + "d"*64})
+    def test_public_sources_are_locked_per_template_and_per_registry(self, pull):
+        for name, repo, fields in (("dotnet","mcr.microsoft.com/dotnet/sdk","dotnet=8.0.410"),
+                                   ("cmake","docker.io/library/gcc","gcc=15.2.0;cmake=4.2.1;sha256=" + "3"*64),
+                                   ("composer","docker.io/library/php","php=8.4.2;composer=2.10.1;sha256=" + "4"*64)):
+            stage = dict(autoToolchain=name, image=repo+"@sha256:"+"1"*64, executor="shell",
+                         toolchainLock="linux/amd64;"+fields)
+            self.prepare(stage)
+            self.assertEqual(stage["image"],pull.call_args.args[0])
+            pull.reset_mock()
+            with patch.dict(os.environ, SPK_BUILD_IMAGE_REGISTRIES="mcr.microsoft.com" if name != "dotnet" else "docker.io"), \
+                    self.assertRaises(DependencyArchiveError):
+                self.prepare(stage)
+            for incorrect in (";sha256="+"1"*64 if name=="dotnet" else "", ";sha512="+"a"*128):
+                lock = stage["toolchainLock"].split(";sha256=")[0] + incorrect
+                with self.assertRaises(DependencyArchiveError):
+                    self.prepare({**stage, "toolchainLock": lock})
+            with self.assertRaises(DependencyArchiveError):
+                self.prepare({**stage,"image":stage["image"].replace(".", "x")})
+            with self.assertRaises(DependencyArchiveError):
+                self.prepare({**stage,"toolchainLock":stage["toolchainLock"].replace(fields.split(";")[0],name+"=1")})
+            pull.assert_not_called()
+
+    def test_supplement_versions_are_checked_before_build(self):
+        wrapper = (Path(__file__).parent/"sspks_tools.sh").read_text().replace("/build-application.sh", '"$APP"')
+        app = self.workspace/"application"
+        app.write_text("echo compiled")
+        env = {"PATH":str(self.workspace)+":/bin:/usr/bin","APP":str(app)}
+        for executable, output in {"cmake":"cmake version 4.1.3", "gcc":"15.2.0", "php":"8.3.7",
+                                   "composer":"Composer version 2.11.1 2026-01-01", "dotnet":"10.0.100"}.items():
+            stub = self.workspace/executable
+            stub.write_text("#!/bin/sh\necho '"+output+"'\n")
+            stub.chmod(0o755)
+        for lock in ["cmake=4.1.3;gcc=15.2.0","php=8.3.7;composer=2.11.1","dotnet=10.0.100"]:
+            for tail in ("", "5"):
+                env["SPK_TOOLCHAIN_LOCK"]="linux/amd64;"+lock+tail
+                outcome = subprocess.run(["/bin/bash","-c",wrapper],cwd=self.workspace,env=env,capture_output=True,text=True)
+                self.assertEqual(outcome.returncode,2 if tail else 0,outcome.stderr)
+                self.assertEqual("compiled" in outcome.stdout,not tail)
+
     def test_client_lock_rejects_untrusted_images_and_invalid_versions(self):
         pin = "linux/amd64;bash=5.2;docker=28.0.1;buildx=0.21.1"
         client = dict(executor="buildkit-shell", image="sha256:" + "a"*64, command="true",

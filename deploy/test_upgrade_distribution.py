@@ -11,11 +11,11 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = "sspks_upgrade_contract.py"
 CONFIG = "upgrade-contracts.json"
-PROBES = {"sspks_app_probe.py", "sspks_probe_movie.py", "sspks_probe_siyuan.py",
-          "sspks_probe_emby.py", "sspks_probe_qb.py", "sspks_probe_pg.py"}
+PROBES = {"sspks_app_probe.py", "sspks_probe_steps.py", "sspks_probe_http.py", "sspks_probe_pg.py"}
 PROBES.update({
     "sspks_acceptance.py",
     "sspks_accept_discovery.py",
+    "sspks_accept_openapi.py",
     "sspks_accept_plan.py",
     "sspks_accept_runtime.py",
     "sspks_accept_sandbox.py",
@@ -94,7 +94,7 @@ class UpgradeDistributionTest(unittest.TestCase):
 
     def test_macos_rejects_missing_application_probe(self):
         # macOS 用通配符收集执行端，即使缺文件也能复制成功，必须由运行时检查拦截。
-        (self.source / "worker/sspks_probe_emby.py").unlink()
+        (self.source / "worker/sspks_probe_http.py").unlink()
         with self.assertRaises(subprocess.CalledProcessError) as failure:
             self.stage("stage-macos.sh", stderr=subprocess.PIPE)
         self.assertIn("缺少应用升级验收脚本", failure.exception.stderr.decode())

@@ -1,7 +1,10 @@
 package com.morningtider.spk.build.support;
 
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -21,6 +24,15 @@ public final class BuildUpgradeEnvironment {
     public static void configure(Map<String, String> environment,
         Path storage,
         String datasource) {
+        if (System.getProperty("os.name").startsWith("Mac")) {
+            configureDocker(environment,
+                Path.of("/var/run/docker.sock"),
+                Path.of(System.getProperty("user.home"),
+                    ".docker/run/docker.sock"),
+                List.of(Path.of("/Applications/Docker.app/Contents/Resources/bin"),
+                    Path.of("/usr/local/bin"),
+                    Path.of("/opt/homebrew/bin")));
+        }
         if (storage != null) {
             Path directory = storage.toAbsolutePath().normalize();
             environment.put("SPK_UPGRADE_ARTIFACTS", directory.toString());
@@ -36,6 +48,30 @@ public final class BuildUpgradeEnvironment {
                 environment.put("SPK_UPGRADE_DATABASE",
                     Path.of(location).toAbsolutePath().normalize().toString());
             }
+        }
+    }
+
+    // launchd 默认只有系统路径，保留已配置的命令优先级和连接地址。
+    static void configureDocker(Map<String, String> environment,
+        Path system,
+        Path desktop,
+        List<Path> bins) {
+        String path = environment.getOrDefault("PATH",
+            "/usr/bin:/bin:/usr/sbin:/sbin");
+        List<String> current = List.of(path.split(":"));
+        for (Path directory : bins) {
+            Path docker = directory.resolve("docker");
+            if (Files.isRegularFile(docker) && Files.isExecutable(docker)) {
+                if (!current.contains(directory.toString())) environment.put("PATH",
+                    path + ":" + directory);
+                break;
+            }
+        }
+        if (!environment.containsKey("DOCKER_HOST") &&
+            !Files.exists(system) &&
+            Files.exists(desktop, LinkOption.NOFOLLOW_LINKS) &&
+            !Files.isSymbolicLink(desktop)) {
+            environment.put("DOCKER_HOST", "unix://" + desktop);
         }
     }
 }

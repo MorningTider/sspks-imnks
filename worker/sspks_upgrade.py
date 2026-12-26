@@ -783,32 +783,35 @@ def delivery_json(path):
 
 def delivery_contents(folder):
     # The application moves prior receipts into its new configuration backup.
+    expected = DELIVERY["protection"]
     return {key: hashlib.sha256(delivery_file(folder / key)).hexdigest()
-            for key in ("service.json", "upgrade-guard.json", "schema-upgrade-result.json")
-            if key == "service.json" or os.path.lexists(folder / key)}
+            for key in (expected["requiredEntries"] + expected["optionalEntries"])
+            if key in expected["requiredEntries"] or os.path.lexists(folder / key)}
 
 
 def verify_delivery(state, item, data):
     if not data.get("contents") or data["contents"] != delivery_contents(item):
         raise ValueError("升级备份与升级前的文件不同，请核对配置及历史验收记录。")
-    config = state / "service.json"
-    if hashlib.sha256(delivery_file(config)).hexdigest() != data["contents"]["service.json"]:
+    expected = DELIVERY["protection"]
+    config = state / expected["requiredEntries"][0]
+    if any(hashlib.sha256(delivery_file(state / key)).hexdigest() != data["contents"][key]
+           for key in expected["requiredEntries"]):
         raise ValueError("当前服务配置已变化，已保留备份。请确认服务端口和数据库连接配置。")
-    result = delivery_json(state / "schema-upgrade-result.json")
+    result = delivery_json(state / expected["result"])
     if (result.get("passed") is not True or result.get("databaseChecked") is not True
             or type(result.get("verifiedMigrations")) is not int
-            or any(result.get(k) != v for k, v in DELIVERY.items())):
+            or any(result.get(k) != v for k, v in DELIVERY.items() if k != "protection")):
         raise ValueError("数据库验收记录未通过或与当前版本不符。请检查迁移日志，暂勿删除备份。")
     port = delivery_json(config).get("port")
     if not valid_port(port) or port <= 1024:
         raise ValueError("服务端口无效，请核对服务配置。")
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
     try:
-        connection.request("GET", "/api/v1/health")
+        connection.request("GET", expected["health"])
         response = connection.getresponse()
         if response.status == 200:
             value = json.loads(response.read(65536))
-            if isinstance(value, dict) and value.get("status") == "ok":
+            if isinstance(value, dict) and all(value.get(k) == v for k, v in expected["response"].items()):
                 return
     except (OSError, ValueError, http.client.HTTPException):
         pass
@@ -853,7 +856,7 @@ def track_script(state, version, spec, before):
                 return
             if DELIVERY:
                 if (previous.get("contents") != delivery_contents(item)
-                        or os.path.lexists(state / "schema-upgrade-result.json")):
+                        or os.path.lexists(state / DELIVERY["protection"]["result"])):
                     raise ValueError("未确认本次升级的完整配置备份。请检查历史验收记录，暂勿删除。")
                 data["contents"] = previous["contents"]
             data["entries"] = directory_signature(item)
@@ -987,6 +990,9 @@ def lifecycle(state, package, version, cleanup, action, approval=None, *, checke
     if action == "preupgrade":
         if acceptance_owner(state, package, version) and (pending.exists() or pending.is_symlink()):
             raise ValueError("已有待验收的升级副本。")
+        # DSM 不一定先调用本版的 stop。拒绝给仍有写入者的目录做离线快照。
+        if config.get("verifyStop") and (POLICY["paths"] or db):
+            wait_for_service(version, stopping=True)
         if auto:
             check_recovery_target(state, POLICY["paths"][0])
         if db:

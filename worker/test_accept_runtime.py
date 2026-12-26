@@ -220,6 +220,20 @@ esac
         db.close()
         self.assertFalse(before <= runtime.sqlite_state(self.work, ["valid.db"]))
 
+    def test_sample_assertion_cannot_send_indirect_echo_in_id_body_header_or_cookie(self):
+        client = runtime.Client(18001)
+        client.values["capture"] = client.values["sample"]
+        read = dict(id="read", path="/items", phase="VERIFY", expect={"name": "{{sample}}"})
+        with patch.object(client, "request") as request:
+            for extra in ({"path": "/items/{{capture}}"}, {"body": {"id": "{{capture}}"}},
+                          {"headers": {"X-Id": "{{capture}}"}}):
+                with self.assertRaises(ValueError):
+                    client.check(dict(read, **extra))
+            client.cookies.load("session=" + client.values["sample"])
+            with self.assertRaises(ValueError):
+                client.check(read)
+            request.assert_not_called()
+
     def test_local_only_http_and_no_header_injection(self):
         for path in ("https://elsewhere", "//other", "/%2Fother", "/%0d%0A", "/../x", "/%2e%2e/x"):
             with self.subTest(path=path), self.assertRaises(ValueError):

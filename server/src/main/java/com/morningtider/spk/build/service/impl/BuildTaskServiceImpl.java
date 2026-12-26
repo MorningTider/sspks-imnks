@@ -422,16 +422,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             (revision.schemaVersion() == BuildPipelineDto.AUTOMATIC_TOOLS ||
                 revision.schemaVersion() == BuildPipelineDto.SCRIPT_TOOLS ||
                 revision.schemaVersion() == BuildPipelineDto.BUILDKIT_TOOLS)) {
-            if (revision.schemaVersion() == BuildPipelineDto.AUTOMATIC_TOOLS) toolchains.requirePublic();
-            if (pipelineMapper
-                    .findStages(revision.id())
-                    .stream()
-                    .anyMatch(stage ->
-                            stage.autoToolchain() != null &&
-                            !stage
-                                .toolchainLock()
-                                .startsWith(targetPlatform + ";"))) {
-                throw new BuildException(BuildErrorCode.BUILD_TARGET_INVALID);
+            for (BuildPipelineStageDto stage : pipelineMapper.findStages(revision.id())) {
+                if (stage.autoToolchain() == null) continue;
+                if (revision.schemaVersion() == BuildPipelineDto.AUTOMATIC_TOOLS) toolchains.requirePublic(stage.autoToolchain());
+                if (!stage.toolchainLock().startsWith(targetPlatform + ";")) {
+                    throw new BuildException(BuildErrorCode.BUILD_TARGET_INVALID);
+                }
             }
         }
         if (targetPlatform == null ||

@@ -84,7 +84,10 @@ import {
     type RecipeCall,
     type RecipePolicy,
 } from "../api/buildTasks";
-import { nativeServiceScript } from "../utils/nativeServiceScript";
+import {
+    nativeServiceScript,
+    nativeUpgradePolicy,
+} from "../utils/nativeServiceScript";
 
 const defaultTarget = useTargetProfile();
 const props = defineProps<{
@@ -485,6 +488,13 @@ function generateNativeServiceScript() {
         error.value =
             failure instanceof Error ? failure.message : "无法生成启停脚本。";
     }
+}
+function generateProtectedService() {
+    if (draft.value.upgradePolicy || buildOnly.value) return;
+    generateNativeServiceScript();
+    if (error.value) return;
+    draft.value.upgradePolicy = nativeUpgradePolicy(nativeDataDirectory.value);
+    draft.value.cleanupAfterUpgrade = false;
 }
 const notice = ref("");
 const providers = ref<AiProvider[]>([]);
@@ -2647,7 +2657,7 @@ watch(
                                     <input
                                         v-model.trim="nativeDataDirectory"
                                         placeholder="默认 data"
-                                        maxlength="256"
+                                        maxlength="240"
                                     />
                                 </label>
                                 <label>
@@ -2674,6 +2684,14 @@ watch(
                                     @click="generateNativeServiceScript"
                                 >
                                     生成启停脚本
+                                </button>
+                                <button
+                                    v-if="!draft.upgradePolicy && !buildOnly"
+                                    type="button"
+                                    class="secondary"
+                                    @click="generateProtectedService"
+                                >
+                                    生成启停脚本并保留升级前快照
                                 </button>
                             </details>
                             <label

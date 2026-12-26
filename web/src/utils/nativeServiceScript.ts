@@ -1,3 +1,36 @@
+import type { UpgradePolicy } from "../api/buildTasks";
+
+function managedDirectory(value: string) {
+    const directory = value.trim() || "data";
+    if (
+        directory.length > 240 ||
+        !/^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(
+            directory,
+        )
+    ) {
+        throw new Error(
+            "持久化子目录须使用不超过 240 个字符的相对路径，例如 data 或 app/config。",
+        );
+    }
+    return directory;
+}
+
+/** 只保护平台实际创建的目录。未声明就绪协议时保留快照，不用进程存活推断可以清理。 */
+export function nativeUpgradePolicy(dataDirectory: string): UpgradePolicy {
+    const directory = managedDirectory(dataDirectory);
+    return {
+        paths: [directory],
+        rules: {
+            lifecycle: {
+                persistentPaths: [directory],
+                verifyStop: true,
+                verifyStart: true,
+                allowRestore: true,
+            },
+        },
+    };
+}
+
 function shellLiteral(value: string): string {
     return "'" + value.replaceAll("'", "'\\''") + "'";
 }
@@ -18,16 +51,7 @@ export function nativeServiceScript(
     if (!command.trim() || command.length > 2048 || /[\r\n\0]/.test(command)) {
         throw new Error("请输入一行在前台运行的启动命令。");
     }
-    const directory = dataDirectory.trim() || "data";
-    if (
-        !/^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/.test(
-            directory,
-        )
-    ) {
-        throw new Error(
-            "持久化子目录须使用相对路径，例如 data 或 app/config。",
-        );
-    }
+    const directory = managedDirectory(dataDirectory);
     const workingPath =
         workDirectory === "sspks-native"
             ? '"$SYNOPKG_PKGDEST/sspks-native"'

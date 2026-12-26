@@ -23,6 +23,7 @@ from sspks_core import INSTALL_DIR, record_build_output, require_active_attempt,
 ACCEPTANCE_FILES = (
     "sspks_acceptance.py",
     "sspks_accept_discovery.py",
+    "sspks_accept_openapi.py",
     "sspks_accept_plan.py",
     "sspks_accept_runtime.py",
     "sspks_accept_sandbox.py",
@@ -30,9 +31,8 @@ ACCEPTANCE_FILES = (
     "acceptance-extensions.json",
 )
 CONTRACTS = "upgrade-contracts.json"
-# Multi-platform manifests tested offline. Never accept an image or a command from the candidate.
-PG = "sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d"
-RUNNER = "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
+# Images are selected only by the distribution profile bound to the reviewed contract.
+MIGRATIONS = sspks_app_probe.CONFIGURATION["migrations"]
 MAX_BYTES = 4 << 30
 NEW_CANDIDATE = object()
 INFO = re.compile(r"""(?m)^[ \t]*(package|version|arch|install_dep_packages)[ \t]*=[ \t]*(["'])([^"'\r\n]+)\2[ \t]*$""")
@@ -58,23 +58,27 @@ def runtime(directory=INSTALL_DIR, *, installed=False):
         raw = (directory.parent / "server/src/main/resources" / CONTRACTS).read_bytes()
         tools = directory.parent / "deploy/bookorbit"
     contracts = json.loads(raw)
-    require(contracts and all(rule["verifier"] == "bookorbit-pg18" for rule in contracts.values()),
+    require(contracts and all(rule["verifier"] in MIGRATIONS
+                              and MIGRATIONS[rule["verifier"]]["postgresMajor"] == rule["requirements"]["postgresMajor"]
+                              for rule in contracts.values()),
             "未安装所需的升级验收器")
     for name in ("verify_schema_upgrade.py", "native_probe.py"):
         path = tools / name
         require(path.is_file() and not path.is_symlink(), "缺少升级验收脚本")
-    for name in (*ACCEPTANCE_FILES, "sspks_app_probe.py", *(f"sspks_probe_{item}.py" for item in sspks_app_probe.PROBES.values())):
+    for name in (*ACCEPTANCE_FILES, "sspks_app_probe.py", *sspks_app_probe.MODULES):
         path = directory / name
         require(path.is_file() and not path.is_symlink(), "缺少应用升级验收脚本")
         if installed and name.endswith(".py"):
             compile(path.read_bytes(), name, "exec")
-    return contracts, tools / "verify_schema_upgrade.py"
+    return {package: dict(rule, package=package) for package, rule in contracts.items()}, tools / "verify_schema_upgrade.py"
 
 
-def load_verifier(script):
+def load_verifier(script, package=None):
     spec = importlib.util.spec_from_file_location("sspks_schema_verifier", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if package:
+        module.configure(package)
     return module
 
 
@@ -97,7 +101,7 @@ def baselines(root, package, version, arch, *, numeric=False):
     for identifier, previous, digest, size, targets in rows:
         if (numeric and arch != targets) or (not numeric and not ({arch, "noarch"} & set(targets.lower().split()))):
             continue
-        if numeric or package in sspks_app_probe.PROBES:
+        if numeric or package in sspks_app_probe.EXTENSIONS:
             if version_key(previous) >= version:
                 continue
         elif (not re.fullmatch(r"\d+(?:[.-]\d+)*", previous)
@@ -212,9 +216,11 @@ def exercise_delivery(gate, target, previous, version, old_version, work, receip
     if helper.is_file() and b"\n# SSPKS-ACCEPTANCE-V1 CLEANUP\n" in helper.read_bytes():
         require((scripts / "sspks-original-start-stop-status").is_file(), "缺少原服务入口")
         protected = scripts
-    gate.verify_image(PG)
-    gate.verify_image(RUNNER, amd64=True)
-    args = SimpleNamespace(stage=root, pg_image=PG, runner_image=RUNNER, protection_scripts=protected)
+    profile = gate.PROFILE
+    gate.verify_image(profile["databaseImage"])
+    gate.verify_image(profile["runnerImage"], amd64=True)
+    args = SimpleNamespace(stage=root, pg_image=profile["databaseImage"],
+                           runner_image=profile["runnerImage"], protection_scripts=protected)
     gate.run_pair(args, previous / "payload", prior, current, hooks=hooks)
 
 
@@ -301,15 +307,16 @@ def bind_payload(payload, contract, gate, version, commit):
 
 def verify(payload, contract, script, meta, roots, workspace, environment, lock_fd, *, check_delivery=False, protection_scripts=None):
     output = workspace / "report.json"
-    command = [sys.executable, "-IB", str(script), "--stage", str(payload),
+    profile = MIGRATIONS[contract["verifier"]]
+    command = [sys.executable, "-IB", str(script), "--stage", str(payload), "--package", contract["package"],
                "--package-version", meta["packageVersion"], "--source-commit", meta["sourceCommit"],
-               "--pg-image", PG, "--runner-image", RUNNER]
+               "--pg-image", profile["databaseImage"], "--runner-image", profile["runnerImage"]]
     command.extend(["--check-delivery"] if check_delivery else ["--output", str(output)])
     if check_delivery and protection_scripts is not None:
         command.extend(["--protection-scripts", str(protection_scripts)])
     for root in roots.values():
         command.extend(["--previous-root", str(root)])
-    phase = "演练随包升级脚本、配置备份及服务启动" if check_delivery else "PostgreSQL 18 隔离升级"
+    phase = "演练随包升级脚本、配置备份及服务启动" if check_delivery else f"PostgreSQL {profile['postgresMajor']} 隔离升级"
     record_build_output(f"\n升级验收 · {phase} · {len(roots)} 组历史迁移\n".encode())
     try:
         run_build_command(command, environment, lock_fd, workspace / "check.log", timeout=1800)
@@ -336,29 +343,29 @@ def verify(payload, contract, script, meta, roots, workspace, environment, lock_
 
 def check_hooks(payload, metadata, gate):
     # Compare the application's own scripts before install_hooks wraps them.
-    with tarfile.open(payload / "sources/bookorbit-source.tar", "r:") as source:
+    with tarfile.open(payload / gate.PROFILE["sourceArchive"], "r:") as source:
         for hook in ("preupgrade", "postupgrade"):
             path = metadata / "scripts" / hook
-            member = source.getmember("scripts/synology/native/spk/scripts/" + hook)
+            member = source.getmember(gate.PROFILE["sourceHooks"] + "/" + hook)
             require(member.isreg() and member.size <= 1024 * 1024 and not path.is_symlink()
                     and gate.sha(path) == hashlib.sha256(source.extractfile(member).read()).hexdigest(),
                     "随包升级脚本与源码提交不一致")
 
 
 def effective_policy(policy, delivery):
-    # Only the verified PG18 project may extend this legacy, exact backup shape.
+    # Expand only the exact bounded shape from the verified distribution profile.
     if delivery is None or policy is None:
         return policy
     rules = policy.get("rules") or {}
     spec = rules.get("scriptBackup")
     if not spec:
         return policy
-    history = ["upgrade-guard.json", "schema-upgrade-result.json"]
-    require(spec.get("pointer") == "upgrade-guard.json" and spec.get("pointerField") == "configurationBackup"
-            and spec.get("parent") == "backups" and spec.get("requiredEntries") == ["service.json"]
+    approved = delivery["protection"]
+    history = approved["optionalEntries"]
+    require(all(spec.get(key) == approved[key] for key in ("pointer", "pointerField", "parent", "requiredEntries"))
             and set(spec.get("optionalEntries") or []) <= set(history),
             "升级脚本的配置备份与组包规则不匹配，请核对备份指针和清单")
-    record_build_output("配置备份核对 service.json，按升级前记录核对历史标记及数据库验收文件。\n".encode())
+    record_build_output("已按交付契约核对配置文件、历史标记及数据库验收文件。\n".encode())
     return {**policy, "rules": {**rules, "scriptBackup": {**spec, "optionalEntries": history}}}
 
 
@@ -375,7 +382,7 @@ def prepare_upgrade(payload, metadata, workspace, environment, lock_fd, *, prepa
         contract = contracts[package]
         require(fields["arch"] == "x86_64" and fields.get("install_dep_packages") == contract["dependency"],
                 "升级验收架构或数据库依赖不符合项目约定")
-        gate = load_verifier(script)
+        gate = load_verifier(script, package)
         payload = payload.resolve(strict=True)
         try:
             meta = bind_payload(payload, contract, gate, fields["version"], environment["SPK_SOURCE_COMMIT"])
@@ -399,7 +406,7 @@ def prepare_upgrade(payload, metadata, workspace, environment, lock_fd, *, prepa
                 if set(roots) - {target["fingerprint"]}:
                     verify(payload, contract, script, meta, roots, work, environment, lock_fd)
                 delivery = {"sourceCommit": meta["sourceCommit"], "applicationMigrationSha256": target["fingerprint"],
-                            "verifiedMigrations": len(target["ledger"])}
+                            "verifiedMigrations": len(target["ledger"]), "protection": gate.PROFILE["protection"]}
                 protection = prepare_scripts(delivery) if prepare_scripts else None
                 if roots:
                     verify(payload, contract, script, meta, roots, work, environment, lock_fd, check_delivery=True,

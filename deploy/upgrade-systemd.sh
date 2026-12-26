@@ -55,7 +55,14 @@ if [[ -f "$incoming/sspks_upgrade_contract.py" ]] && grep -q 'sspks_app_probe' "
     if grep -q 'ACCEPTANCE_FILES' "$incoming/sspks_upgrade_contract.py"; then
         worker_files+=(sspks_acceptance.py sspks_accept_discovery.py sspks_accept_plan.py sspks_accept_runtime.py sspks_accept_sandbox.py sspks_accept_services.py acceptance-extensions.json)
     fi
-    worker_files+=(sspks_app_probe.py sspks_probe_{movie,siyuan,emby,qb,pg}.py)
+    if grep -q 'sspks_accept_openapi.py' "$incoming/sspks_upgrade_contract.py"; then
+        worker_files+=(sspks_accept_openapi.py)
+    fi
+    if grep -q 'sspks_app_probe.MODULES' "$incoming/sspks_upgrade_contract.py"; then
+        worker_files+=(sspks_app_probe.py sspks_probe_{steps,http,pg}.py)
+    else
+        worker_files+=(sspks_app_probe.py sspks_probe_{movie,siyuan,emby,qb,pg}.py)
+    fi
 fi
 if [[ -f "$incoming/sspks_package.py" ]] && grep -q 'sspks_upgrade_rehearsal' "$incoming/sspks_package.py"; then
     worker_files+=(sspks_upgrade_rehearsal.py)

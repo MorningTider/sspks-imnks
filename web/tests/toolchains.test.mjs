@@ -5,9 +5,17 @@ import { createServer } from "vite";
 import { h } from "vue";
 import { renderToString } from "vue/server-renderer";
 import {
+    compactLock,
     parseToolVersions,
     platformForArchitecture,
 } from "../src/utils/toolVersions.ts";
+
+test("独立工具显示 SHA-256 缩略值，不把截断的摘要当成有效版本锁", () => {
+    const base = "linux/arm64;gcc=14.3.0;cmake=3.31.6";
+    const full = base + ";sha256=" + "f".repeat(64);
+    assert.equal(compactLock(full), base + ";SHA-256=ffffffffff…");
+    assert.equal(compactLock(full.slice(0, -1)), full.slice(0, -1));
+});
 
 const vite = await createServer({
     root: fileURLToPath(new URL("../", import.meta.url)),

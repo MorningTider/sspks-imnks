@@ -102,27 +102,36 @@ public class ToolchainCatalog {
     /** 返回模板、实际启用的公共目录及最近五十条锁。 */
     public Overview overview() {
         List<String> templates = EXECUTORS.keySet().stream().sorted().toList();
-        boolean enabled = publicAllowed();
+        List<String> automatic = templates
+            .stream()
+            .filter(this::publicAllowed)
+            .toList();
         return new Overview(templates,
-            enabled ? List.of("docker.io") : List.of(),
+            automatic
+                .stream()
+                .map(TrustedToolImages::registry)
+                .distinct()
+                .sorted()
+                .toList(),
             pipelines.recentToolchains(),
-            enabled
-                ? templates
-                      .stream()
-                      .filter(t -> TrustedToolImages.repository(t) != null)
-                      .toList()
-                : List.of());
+            automatic);
     }
 
-    private boolean publicAllowed() {
+    private boolean publicAllowed(String template) {
+        String registry = TrustedToolImages.registry(template);
         Set<String> allowed = registries.registries();
         return (publicEnabled &&
-            (allowed.isEmpty() || allowed.contains("docker.io")));
+            registry != null &&
+            (allowed.isEmpty() || allowed.contains(registry)));
     }
 
-    /** 禁用公共源后，即使远端 Worker 允许下载，也不派发新的公共工具链任务。 */
-    public void requirePublic() {
-        if (!publicAllowed()) throw new BuildException(BuildErrorCode.TOOLCHAIN_UNAVAILABLE);
+    /**
+     * 重新核对当前模板允许使用的镜像源，避免跨注册表复用历史授权。
+     *
+     * @param template 自动工具链模板名
+     */
+    public void requirePublic(String template) {
+        if (!publicAllowed(template)) throw new BuildException(BuildErrorCode.TOOLCHAIN_UNAVAILABLE);
     }
 
     /**
@@ -147,6 +156,7 @@ public class ToolchainCatalog {
             !step.image().matches("sha256:[0-9a-f]{64}") ||
             !tools.containsKey("bash") ||
             !CLIENT_TOOLS.containsAll(tools.keySet()) ||
+            lock.contains(";sha256=") ||
             lock.contains(";sha512=") ||
             lock.contains(";native512=") ||
             (buildkit &&
@@ -169,11 +179,25 @@ public class ToolchainCatalog {
             step.stepKey() == null ||
             !EXECUTORS.get(template).equals(step.executor()) ||
             step.image() == null ||
-            !step.image().startsWith(repository + "@sha256:") ||
+            !step
+                .image()
+                .matches(Pattern.quote(repository) + "@sha256:[0-9a-f]{64}") ||
             step.dependencyInput() != null ||
             step.dependencyArchiveSha256() != null) return false;
         Map<String, String> tools = versions(step.toolchainLock());
         if (!tools.containsKey(TrustedToolImages.tool(template))) return false;
+        if (Set.of("composer", "cmake", "dotnet").contains(template) &&
+            tools
+                .values()
+                .stream()
+                .anyMatch(version ->
+                        !version.matches("[0-9]{1,8}(?:[.][0-9]{1,8}){2}"))) return false;
+        if (Set.of("composer", "cmake").contains(template)) {
+            return (tools
+                    .keySet()
+                    .equals(Set.of(template, TrustedToolImages.tool(template))) && step.toolchainLock().contains(";sha256="));
+        }
+        if (step.toolchainLock().contains(";sha256=")) return false;
         if (Set.of("pip", "python").contains(template) && tools.size() != 1) return false;
         if ("cargo".equals(template) && !tools.containsKey("cargo")) return false;
         boolean manager =
@@ -197,10 +221,15 @@ public class ToolchainCatalog {
     static Map<String, String> versions(String lock) {
         if (lock == null ||
             lock.length() > 480 ||
-            !lock.matches("linux/(amd64|arm64)(;[a-z][a-z0-9_-]{0,24}=[0-9]{1,8}([.][0-9]{1,8}){0,3}){1,10}(;(sha512|native512)=[0-9a-f]{128})?")) return Map.of();
+            !lock.matches("linux/(amd64|arm64)(;[a-z][a-z0-9_-]{0,24}=[0-9]{1,8}([.][0-9]{1,8}){0,3}){1,10}(;(?:sha256=[0-9a-f]{64}|(sha512|native512)=[0-9a-f]{128}))?")) return Map.of();
         Map<String, String> values = new TreeMap<>();
         for (String pair : lock.substring(lock.indexOf(';') + 1).split(";")) {
-            if (pair.startsWith("sha512=") || pair.startsWith("native512=")) continue;
+            if (pair.startsWith("sha256=") ||
+                pair.startsWith("sha512=") ||
+                pair.startsWith("native512=")) {
+                if (pair.substring(pair.indexOf('=') + 1).length() < 64) return Map.of();
+                continue;
+            }
             String[] parts = pair.split("=");
             if (values.put(parts[0], parts[1]) != null) return Map.of();
         }
@@ -246,7 +275,7 @@ public class ToolchainCatalog {
         if (!validPin(old) ||
             old.autoToolchain() == null ||
             usesClientTools(old) ||
-            !publicAllowed()) throw invalid();
+            !publicAllowed(old.autoToolchain())) throw invalid();
         String platform = old.toolchainLock().split(";")[0];
         Query query = new Query(old.autoToolchain(),
             platform,
@@ -284,7 +313,9 @@ public class ToolchainCatalog {
         }
         List<ToolRequirement> result = new ArrayList<>(ToolRequirement.forTemplate(query.template(), query.tools()));
         if (result.size() != query.tools().size()) throw invalid();
-        String primary = TrustedToolImages.tool(query.template());
+        String primary = "cmake".equals(query.template())
+            ? "cmake"
+            : TrustedToolImages.tool(query.template());
         if (result.stream().noneMatch(r -> primary.equals(r.tool()))) result.add(new ToolRequirement(primary, "*", "template"));
         if (Set.of("maven", "gradle").contains(primary) &&
             result.stream().noneMatch(r -> "jdk".equals(r.tool()))) result.add(new ToolRequirement("jdk", "*", "template"));
@@ -309,8 +340,10 @@ public class ToolchainCatalog {
     }
 
     private Resolution discover(Query query, List<ToolRequirement> rules) {
-        if (!publicAllowed()) throw new BuildException(BuildErrorCode.TOOLCHAIN_UNAVAILABLE);
         String template = query.template();
+        requirePublic(template);
+        if ("cmake".equals(template) &&
+            rules.stream().anyMatch(r -> "clang".equals(r.tool()))) throw new BuildException(BuildErrorCode.TOOLCHAIN_UNAVAILABLE);
         String primary = TrustedToolImages.tool(template);
         List<Candidate> candidates = new ArrayList<>(images.releases(template, query.platform(), rules));
         candidates.sort(Comparator.comparing((Candidate c) -> c.versions().get(primary),
@@ -320,6 +353,17 @@ public class ToolchainCatalog {
                 .thenComparing(Candidate::tag));
         for (Candidate candidate : candidates) {
             Map<String, String> values = new TreeMap<>(candidate.versions());
+            TrustedToolImages.Supplement supplement = null;
+            if ("cmake".equals(template) || "composer".equals(template)) {
+                supplement = "cmake".equals(template)
+                    ? images.cmake(query.platform(), rules)
+                    : images.composer(values.get("php"), rules);
+                if (supplement == null) {
+                    if ("cmake".equals(template)) break;
+                    continue;
+                }
+                values.put(template, supplement.version());
+            }
             TrustedToolImages.Manager manager = null;
             if ("node".equals(primary) &&
                 (!"npm".equals(template) ||
@@ -340,6 +384,7 @@ public class ToolchainCatalog {
             values.forEach((key, value) ->
                 lock.append(';').append(key).append('=').append(value));
             if (manager != null) lock.append(manager.nativeBinary() ? ";native512=" : ";sha512=").append(manager.sha512());
+            if (supplement != null) lock.append(";sha256=").append(supplement.sha256());
             return new Resolution(template,
                 query.platform(),
                 candidate.image(),

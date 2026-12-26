@@ -19,8 +19,11 @@
 | Gradle | `gradle/verification-metadata.xml`、`gradle/dependencies.sha256`、`gradle.lockfile`、`build.gradle` 或 `build.gradle.kts` | 优先使用各制品的 SHA-256。普通锁文件应列出完整坐标，按 POM 和 JAR 解析。在容器内为插件、项目和构建脚本注册本地 Maven 仓库，使用镜像内的 Gradle 执行 `--offline`。 |
 | Go | `go.sum` | 通过本地文件代理提供固定模块、版本信息及 `.mod`。按规范文件名和解压内容复算 h1。若仅有不含 require 或 replace 的 `go.mod`，不下载模块。模块代理重定向和缺失校验的文件需要归档。 |
 | Cargo | `Cargo.lock` | v3 或 v4，仅支持有 SHA-256 的 crates.io 归档和项目本地包。安全展开为 vendor 目录，生成 `.cargo-checksum.json`，离线替代 crates.io。Git 依赖和私有仓库需用归档。 |
+| .NET | `packages.lock.json` 或独立的 `.csproj` | 从 NuGet 官方目录核对包名、版本、文件大小和整包 SHA-512。签名包的整包摘要可能与锁定的 `contentHash` 不同，这时在隔离容器用 .NET SDK 6 及以上自带的 NuGet 读取器校验内容，再执行锁定还原。没有锁时仅接受单个未声明依赖、工程引用或外部导入的项目，使用本地空源还原。 |
+| Composer | `composer.lock` 或无包依赖的 `composer.json` | 模板使用 `--no-dev --no-plugins --no-scripts`。正式依赖需锁定同一 GitHub 提交的源代码与发行 ZIP。核对提交、归档注释和每个文件的 Git 对象编号后，在容器的临时工作副本中将发行路径指向本地只读镜像。私有包、不支持的归档与 GitHub 限额不足时需改用离线归档。 |
+| CMake | `CMakeLists.txt` | 支持无下载项目，以及 `FetchContent_Declare(name URL https://github.com/owner/repo/archive/v1.zip URL_HASH SHA256=...)` 的静态声明。Worker 使用固定的 GitHub 下载主机复核 ZIP，模板配置时将源码目录指向只读挂载。动态脚本、ExternalProject 和未提供摘要时需提供预置依赖。 |
 
-处理 pyproject、uv 和 Cargo 的 TOML 文件需要 Worker 的 Python 3.11 或更新版本。CMake、Composer 和 .NET 目前没有自动工具链入口。Worker 对 NuGet 已有 `packages.lock.json` 的 SHA-512 解析测试。Composer 的普通 dist 地址、CMake 下载脚本不能据此授权联网。
+处理 pyproject、uv 和 Cargo 的 TOML 文件需要 Worker 的 Python 3.11 或更新版本。新模板的镜像和工具版本选择见[可信工具目录](automatic-build.md#实际使用)。
 
 ## Python 项目怎样准备构建后端
 
@@ -63,7 +66,7 @@ find . -type f \( -name '*.jar' -o -name '*.pom' -o -name '*.module' -o -name '*
 
 ## 下载、缓存与失败处理
 
-- 宿主机仅从 Git 固定树读取普通文件。依赖请求限于 `registry.npmjs.org`、`files.pythonhosted.org`、`pypi.org`、`repo.maven.apache.org`、`maven-central.storage-download.googleapis.com`、`proxy.golang.org` 和 `static.crates.io` 的固定 HTTPS 路径。NuGet 解析器仅允许 `api.nuget.org`。不跟随跳转，不读取项目提供的代理、凭证或自定义仓库配置。使用自动模式时，相关公开依赖名、版本和文件路径会发送至这些仓库。含私有坐标的项目应使用离线归档。
+- 宿主机仅从 Git 固定树读取普通文件。依赖请求限于 `registry.npmjs.org`、`files.pythonhosted.org`、`pypi.org`、`repo.maven.apache.org`、`maven-central.storage-download.googleapis.com`、`proxy.golang.org` 和 `static.crates.io` 的固定 HTTPS 路径。NuGet 使用 `api.nuget.org`。Composer PHAR 使用 `getcomposer.org`。公开 GitHub 发行物限于 `api.github.com` 的固定提交文件树和 `codeload.github.com` 的 ZIP 路径。不跟随跳转，不读取项目提供的代理、凭证或自定义仓库配置。使用自动模式时，相关公开依赖名、版本和文件路径会发送至这些仓库。含私有坐标的项目应使用离线归档。
 - 默认直连。管理员可在 Worker 进程环境设置 `SPK_TOOLCHAIN_HTTPS_PROXY=http://proxy.example:7890`。仅允许无认证的 HTTP CONNECT 代理，不得附带用户信息、路径或查询参数。隧道目标固定为已准入的 HTTPS 仓库及端口 443，Worker 仍校验原站证书。该地址不会传入构建容器。连接仅在当前依赖准备步骤内复用。
 - 项目缓存键包含项目范围、目标架构、工具和内容摘要。缺少项目范围时按固定源码树隔离。命中后仍会复核摘要。元数据及双源核验可能仍需 HTTPS 请求。镜像和包管理器自身的固定制品独立处理。
 - Worker 私有缓存位于工作状态目录下的 `auto-dependencies`。按最近命中时间裁剪至 2 GiB、最多 60000 个文件。单个锁文件或元数据响应最多 12 MiB，npm 元数据解压后单份最多 32 MiB，累计最多 4 GiB，单个制品最多 128 MiB。单次准备最多 4096 个依赖文件，预算 1 GiB，计入镜像核对数据、元数据和解压内容。任务还受磁盘预留空间、步骤时限和租约取消约束。

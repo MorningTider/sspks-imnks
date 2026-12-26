@@ -67,6 +67,74 @@ class ToolchainCatalogTest {
                 @Override
                 JsonNode read(String url) {
                     requests++;
+                    if (url.startsWith("https://hub.docker.com/v2/repositories/library/php/tags?")) {
+                        return mapper.valueToTree(Map.of("results",
+                                List.of(tag("8.3.7-cli-bookworm"),
+                                    tag("9.0.0-fpm"),
+                                    tag("8.4.1-cli-alpine"))));
+                    }
+                    if (url.startsWith("https://hub.docker.com/v2/repositories/library/gcc/tags?")) {
+                        return mapper.valueToTree(Map.of("results",
+                                List.of(tag("14.4.0"), tag("15.2.0-trixie"))));
+                    }
+                    if (url.equals("https://repo.packagist.org/p2/composer/composer.json")) {
+                        return mapper.valueToTree(Map.of("minified",
+                                "composer/2.0",
+                                "packages",
+                                Map.of("composer/composer",
+                                    List.of(Map.of("version",
+                                            "2.13.0",
+                                            "require",
+                                            Map.of("php", "^9.1")),
+                                        Map.of("version",
+                                            "2.12.0-beta",
+                                            "require",
+                                            Map.of("php", "^8.0")),
+                                        Map.of("version", "2.11.1")))));
+                    }
+                    if (url.equals("https://getcomposer.org/download/2.11.1/composer.phar.sha256sum")) {
+                        return mapper.valueToTree(Map.of("sha256", "c".repeat(64)));
+                    }
+                    if (url.equals("https://mcr.microsoft.com/v2/dotnet/sdk/tags/list")) {
+                        return mapper.valueToTree(Map.of("name",
+                                "dotnet/sdk",
+                                "tags",
+                                List.of("9.0.100",
+                                    "9.0.201",
+                                    "9.0.202-preview",
+                                    "10.0.201")));
+                    }
+                    if (url.equals("https://mcr.microsoft.com/v2/dotnet/sdk/manifests/9.0.201")) {
+                        return mapper.valueToTree(Map.of("schemaVersion",
+                                2,
+                                "manifests",
+                                List.of(Map.of("platform",
+                                        Map.of("os",
+                                            "windows",
+                                            "architecture",
+                                            "amd64"),
+                                        "digest",
+                                        "sha256:" + "c".repeat(64)),
+                                    Map.of("platform",
+                                        Map.of("os",
+                                            "linux",
+                                            "architecture",
+                                            "amd64"),
+                                        "digest",
+                                        DIGEST))));
+                    }
+                    if (url.equals("https://pypi.org/pypi/cmake/json")) {
+                        return mapper.valueToTree(Map.of("releases",
+                                Map.of("3.30.5",
+                                    List.of(Map.of("filename",
+                                            "cmake-3.30.5-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+                                            "digests",
+                                            Map.of("sha256", "d".repeat(64))),
+                                        Map.of("filename",
+                                            "cmake-3.30.5-py3-none-manylinux2014_aarch64.whl",
+                                            "digests",
+                                            Map.of("sha256", "e".repeat(64)))))));
+                    }
                     if (url.equals("https://registry.npmjs.org/@pnpm%2fexe.linux-arm64/12.1.0")) {
                         return mapper.valueToTree(Map.of("name",
                                 "@pnpm/exe.linux-arm64",
@@ -108,7 +176,9 @@ class ToolchainCatalogTest {
             ".",
             "",
             "dist",
-            pin.template(),
+            Set.of("dotnet", "composer", "cmake").contains(pin.template())
+                ? "shell"
+                : pin.template(),
             "app",
             List.of(),
             null,
@@ -125,6 +195,60 @@ class ToolchainCatalogTest {
 
     private ToolRequirement node(String rule) {
         return new ToolRequirement("node", rule, "package.json");
+    }
+
+    @Test
+    void dotnetUsesItsOwnRegistryAndLinuxDigest() {
+        Query query = new Query("dotnet",
+            PLATFORM,
+            List.of(new ToolRequirement("dotnet", "9.0", "global.json")));
+        when(registries.registries()).thenReturn(Set.of("docker.io"));
+        assertThrows(BuildException.class, () -> catalog.resolve(query));
+        assertEquals(0, requests);
+        when(registries.registries()).thenReturn(Set.of("mcr.microsoft.com"));
+        Resolution sdk = catalog.resolve(query);
+        assertEquals("mcr.microsoft.com/dotnet/sdk@" + DIGEST, sdk.image());
+        assertEquals(PLATFORM + ";dotnet=9.0.201", sdk.lock());
+        BuildPipelineStageDto saved = stage(sdk, sdk.lock());
+        assertTrue(ToolchainCatalog.validPin(saved));
+        assertEquals("LOCKED", catalog.recheck(saved, query.tools()).source());
+        assertThrows(BuildException.class, () ->
+            catalog.requirePublic("composer"));
+        when(registries.registries()).thenReturn(Set.of("docker.io"));
+        assertThrows(BuildException.class, () ->
+            catalog.recheck(saved, query.tools()));
+        assertThrows(BuildException.class, () ->
+            catalog.requirePublic("dotnet"));
+        assertEquals(2, requests);
+    }
+
+    @Test
+    void pinsBothCompilerAndAdditionalToolAndRefusesIncompleteLocks() {
+        Resolution composer = catalog.resolve(new Query("composer",
+                PLATFORM,
+                List.of(new ToolRequirement("php", "^8", "composer.json"))));
+        assertEquals("docker.io/library/php@" + DIGEST, composer.image());
+        assertEquals(PLATFORM + ";composer=2.11.1;php=8.3.7;sha256=" + "c".repeat(64),
+            composer.lock());
+        Resolution cmake = catalog.resolve(new Query("cmake",
+                "linux/arm64",
+                List.of(new ToolRequirement("gcc", "14", ".tool-versions"),
+                    new ToolRequirement("cmake", ">=3.14", "CMakeLists.txt"))));
+        assertEquals("linux/arm64;cmake=3.30.5;gcc=14.4.0;sha256=" + "e".repeat(64),
+            cmake.lock());
+        Resolution renewed = catalog.recheck(stage(cmake, cmake.lock()),
+            List.of(new ToolRequirement("gcc", "15", ".tool-versions")));
+        assertEquals("15.2.0", renewed.versions().get("gcc"));
+        for (Resolution pin : List.of(cmake, composer)) {
+            assertTrue(ToolchainCatalog.validPin(stage(pin, pin.lock())));
+            assertFalse(ToolchainCatalog.validPin(stage(pin, pin.lock().split(";sha256=")[0])));
+            assertFalse(ToolchainCatalog.validPin(stage(pin, pin.lock().replaceFirst(";[a-z]+=[^;]+", ""))));
+            assertFalse(ToolchainCatalog.validPin(stage(pin, pin.lock() + ";sha256=1")));
+        }
+        assertThrows(BuildException.class, () ->
+            catalog.resolve(new Query("cmake",
+                    PLATFORM,
+                    List.of(new ToolRequirement("clang", "17", "compiler")))));
     }
 
     @Test

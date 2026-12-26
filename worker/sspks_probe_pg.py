@@ -14,20 +14,20 @@ def require(condition, stage):
 
 
 class Runtime:
-    def __init__(self, payload, state, password):
-        runtime = payload / "runtime"
-        self.bin = runtime / "usr/lib/postgresql/18/bin"
-        self.share = runtime / "usr/share/postgresql/18"
+    def __init__(self, payload, state, password, options):
+        runtime = payload / options["directory"]
+        self.bin = runtime / options["bin"]
+        self.share = runtime / options["share"]
         self.data = state / "cluster"
         self.state = state
         self.env = {"PATH": str(self.bin) + ":/usr/bin:/bin", "HOME": str(state),
-                    "LANG": "C", "LC_ALL": "C", "LD_LIBRARY_PATH": str(runtime / "private-lib")}
+                    "LANG": "C", "LC_ALL": "C", "LD_LIBRARY_PATH": str(runtime / options["libs"])}
         self.password = password
         # Use only the test cluster's private Unix socket. No inherited PG* settings or TCP listeners.
         self.connection = ["-w", "-h", str(state), "-p", "15432"]
         actual = self.command("postgres", "--version")
-        match = re.match(r"postgres \(PostgreSQL\) (18\.\d+)\b", actual)
-        require(match, "major-version")
+        match = re.match(r"postgres \(PostgreSQL\) (\d+\.\d+)\b", actual)
+        require(match and int(match[1].split(".")[0]) == options["major"], "major-version")
         self.version = match[1]
 
     def command(self, name, *args, data="", password=None, timeout=60):
@@ -88,12 +88,12 @@ class Runtime:
         require(state == "sample_owner|f|f|items_idx", "role-index")
 
 
-def run(previous: Path, target: Path, state: Path):
+def run(previous: Path, target: Path, state: Path, options):
     """Start both real servers over one PGDATA, then recover each logical backup separately."""
     require(os.geteuid() != 0 and pwd.getpwuid(os.geteuid()).pw_name != "root", "nonroot")
     require(Path("/tmp") in state.resolve().parents and not any(state.iterdir()), "scratch")
     admin, owner = secrets.token_hex(24), secrets.token_hex(24)
-    old, new = Runtime(previous, state, admin), Runtime(target, state, admin)
+    old, new = Runtime(previous, state, admin, options), Runtime(target, state, admin, options)
     require(new.version == os.environ["SSPKS_TARGET_VERSION"].split("-")[0], "package-version")
     before, after = state / "before.dump", state / "after.dump"
     old.initialize()

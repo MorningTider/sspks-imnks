@@ -9,6 +9,7 @@ from unittest.mock import patch
 import sspks_package as package
 import sspks_upgrade as upgrade
 import sspks_upgrade_rehearsal as rehearsal
+from sspks_upgrade_contract import MIGRATIONS
 
 
 POINTER = {"pointer": "upgrade-guard.json", "pointerField": "copy.configurationBackup", "parent": "backups",
@@ -41,7 +42,8 @@ class RehearsalTests(unittest.TestCase):
         spec = {"pointer": "upgrade-guard.json", "pointerField": "configurationBackup",
                 "parent": "backups", "requiredEntries": ["service.json"]}
         policy = {"paths": [], "rules": {"scriptBackup": spec}}
-        delivery = {"sourceCommit": "a" * 40, "applicationMigrationSha256": "b" * 64, "verifiedMigrations": 12}
+        delivery = {"sourceCommit": "a" * 40, "applicationMigrationSha256": "b" * 64, "verifiedMigrations": 12,
+                    "protection": MIGRATIONS["drizzle-postgres"]["protection"]}
         package.rehearse_upgrade(metadata, policy, True, delivery)
         self.assertNotIn("optionalEntries", spec)
         self.assertFalse((metadata / "executed").exists())

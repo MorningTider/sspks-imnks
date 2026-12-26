@@ -45,10 +45,12 @@ export function platformForArchitecture(arch: string) {
 }
 
 export function compactLock(lock: string) {
-    return lock.replace(
-        /;(?:sha512|native512)=([a-f0-9]{10})[a-f0-9]{118}$/,
-        ";SHA-512=$1…",
-    );
+    return lock
+        .replace(/;sha256=([a-f0-9]{10})[a-f0-9]{54}$/, ";SHA-256=$1…")
+        .replace(
+            /;(?:sha512|native512)=([a-f0-9]{10})[a-f0-9]{118}$/,
+            ";SHA-512=$1…",
+        );
 }
 
 export function toolchainLabel(mode: string) {

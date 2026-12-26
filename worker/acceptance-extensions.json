@@ -1,7 +1,868 @@
 {
-    "qBittorrent": {"module":"qb","phase":"build","runtime":"standard"},
-    "siyuan-native": {"module":"siyuan","phase":"build","runtime":"standard"},
-    "EmbyServerSSPKS": {"module":"emby","phase":"build","runtime":"standard"},
-    "MoviePilot": {"module":"movie","phase":"build","runtime":"python-node"},
-    "postgresql18": {"module":"pg","phase":"verify","runtime":"unix-user","standalone":true}
+    "bindings": {
+        "qBittorrent": "queue",
+        "siyuan-native": "notes",
+        "EmbyServerSSPKS": "media",
+        "MoviePilot": "stores",
+        "postgresql18": "database"
+    },
+    "profiles": {
+        "queue": {
+            "runtime": "standard",
+            "phase": "build",
+            "http": {
+                "port": 18085,
+                "groups": {
+                    "ready": [
+                        {
+                            "id": "ready",
+                            "path": "app/version",
+                            "expect": {"": {"prefix": "v"}},
+                            "text": true,
+                            "attempts": 100,
+                            "delay": 0.25
+                        }
+                    ],
+                    "seed": [
+                        {
+                            "id": "preferences",
+                            "path": "app/setPreferences",
+                            "form": {
+                                "json": "{\"queueing_enabled\": true, \"max_active_downloads\": 7, \"dht\": false, \"pex\": false, \"lsd\": false, \"upnp\": false}"
+                            },
+                            "text": true
+                        },
+                        {
+                            "id": "add",
+                            "path": "torrents/add",
+                            "expect": {"": {"notPrefix": "Fail"}},
+                            "upload": {
+                                "field": "torrents",
+                                "filename": "sample.torrent",
+                                "type": "application/x-bittorrent",
+                                "data": "${incompleteFile}",
+                                "fields": {"savepath": "${live}/samples", "stopped": "true", "paused": "true", "autoTMM": "false"}
+                            },
+                            "text": true
+                        },
+                        {
+                            "id": "add",
+                            "path": "torrents/add",
+                            "expect": {"": {"notPrefix": "Fail"}},
+                            "upload": {
+                                "field": "torrents",
+                                "filename": "sample.torrent",
+                                "type": "application/x-bittorrent",
+                                "data": "${completeFile}",
+                                "fields": {"savepath": "${live}/samples", "stopped": "true", "paused": "true", "autoTMM": "false"}
+                            },
+                            "text": true
+                        },
+                        {
+                            "id": "added",
+                            "path": "torrents/info",
+                            "expect": {"hash=${completeId}.state": {"in": ["stoppedUP", "pausedUP", "stoppedDL", "pausedDL"]}},
+                            "attempts": 100,
+                            "delay": 0.25
+                        },
+                        {"id": "recheck", "path": "torrents/recheck", "form": {"hashes": "${completeId}"}, "text": true},
+                        {
+                            "id": "preferences",
+                            "path": "app/preferences",
+                            "expect": {
+                                "queueing_enabled": true,
+                                "max_active_downloads": 7,
+                                "dht": false,
+                                "pex": false,
+                                "lsd": false,
+                                "upnp": false,
+                                "web_ui_port": 18085
+                            }
+                        },
+                        {
+                            "id": "resume",
+                            "path": "torrents/info",
+                            "expect": {
+                                "": {"size": 2},
+                                "hash=${incompleteId}.name": "incomplete.txt",
+                                "hash=${incompleteId}.save_path": {"in": ["${live}/samples", "${live}/samples/"]},
+                                "hash=${incompleteId}.progress": 0,
+                                "hash=${incompleteId}.state": {"in": ["stoppedUP", "pausedUP", "stoppedDL", "pausedDL"]},
+                                "hash=${completeId}.name": "complete.txt",
+                                "hash=${completeId}.save_path": {"in": ["${live}/samples", "${live}/samples/"]},
+                                "hash=${completeId}.progress": 1,
+                                "hash=${completeId}.state": {"in": ["stoppedUP", "pausedUP", "stoppedDL", "pausedDL"]}
+                            },
+                            "capture": {"oldincomplete": "hash=${incompleteId}.priority", "oldcomplete": "hash=${completeId}.priority"},
+                            "attempts": 100,
+                            "delay": 0.25
+                        }
+                    ],
+                    "verify": [
+                        {
+                            "id": "preferences",
+                            "path": "app/preferences",
+                            "expect": {
+                                "queueing_enabled": true,
+                                "max_active_downloads": 7,
+                                "dht": false,
+                                "pex": false,
+                                "lsd": false,
+                                "upnp": false,
+                                "web_ui_port": 18085
+                            }
+                        },
+                        {
+                            "id": "resume",
+                            "path": "torrents/info",
+                            "expect": {
+                                "": {"size": 2},
+                                "hash=${incompleteId}.name": "incomplete.txt",
+                                "hash=${incompleteId}.save_path": {"in": ["${live}/samples", "${live}/samples/"]},
+                                "hash=${incompleteId}.progress": 0,
+                                "hash=${incompleteId}.state": {"in": ["stoppedUP", "pausedUP", "stoppedDL", "pausedDL"]},
+                                "hash=${incompleteId}.priority": "${oldincomplete}",
+                                "hash=${completeId}.name": "complete.txt",
+                                "hash=${completeId}.save_path": {"in": ["${live}/samples", "${live}/samples/"]},
+                                "hash=${completeId}.progress": 1,
+                                "hash=${completeId}.state": {"in": ["stoppedUP", "pausedUP", "stoppedDL", "pausedDL"]},
+                                "hash=${completeId}.priority": "${oldcomplete}"
+                            },
+                            "capture": {},
+                            "attempts": 100,
+                            "delay": 0.25
+                        },
+                        {
+                            "id": "add",
+                            "path": "torrents/add",
+                            "expect": {"": {"notPrefix": "Fail"}},
+                            "upload": {
+                                "field": "torrents",
+                                "filename": "sample.torrent",
+                                "type": "application/x-bittorrent",
+                                "data": "${afterFile}",
+                                "fields": {"savepath": "${live}/samples", "stopped": "true", "paused": "true", "autoTMM": "false"}
+                            },
+                            "text": true
+                        },
+                        {
+                            "id": "preferences",
+                            "path": "app/preferences",
+                            "expect": {
+                                "queueing_enabled": true,
+                                "max_active_downloads": 7,
+                                "dht": false,
+                                "pex": false,
+                                "lsd": false,
+                                "upnp": false,
+                                "web_ui_port": 18085
+                            }
+                        },
+                        {
+                            "id": "resume",
+                            "path": "torrents/info",
+                            "expect": {
+                                "": {"size": 3},
+                                "hash=${incompleteId}.name": "incomplete.txt",
+                                "hash=${incompleteId}.save_path": {"in": ["${live}/samples", "${live}/samples/"]},
+                                "hash=${incompleteId}.progress": 0,
+                                "hash=${incompleteId}.state": {"in": ["stoppedUP", "pausedUP", "stoppedDL", "pausedDL"]},
+                                "hash=${completeId}.name": "complete.txt",
+                                "hash=${completeId}.save_path": {"in": ["${live}/samples", "${live}/samples/"]},
+                                "hash=${completeId}.progress": 1,
+                                "hash=${completeId}.state": {"in": ["stoppedUP", "pausedUP", "stoppedDL", "pausedDL"]},
+                                "hash=${afterId}.name": "after.txt",
+                                "hash=${afterId}.save_path": {"in": ["${live}/samples", "${live}/samples/"]},
+                                "hash=${afterId}.progress": 0,
+                                "hash=${afterId}.state": {"in": ["stoppedUP", "pausedUP", "stoppedDL", "pausedDL"]}
+                            },
+                            "capture": {
+                                "newincomplete": "hash=${incompleteId}.priority",
+                                "newcomplete": "hash=${completeId}.priority",
+                                "newafter": "hash=${afterId}.priority"
+                            },
+                            "attempts": 100,
+                            "delay": 0.25
+                        }
+                    ],
+                    "restart": [
+                        {
+                            "id": "preferences",
+                            "path": "app/preferences",
+                            "expect": {
+                                "queueing_enabled": true,
+                                "max_active_downloads": 7,
+                                "dht": false,
+                                "pex": false,
+                                "lsd": false,
+                                "upnp": false,
+                                "web_ui_port": 18085
+                            }
+                        },
+                        {
+                            "id": "resume",
+                            "path": "torrents/info",
+                            "expect": {
+                                "": {"size": 3},
+                                "hash=${incompleteId}.name": "incomplete.txt",
+                                "hash=${incompleteId}.save_path": {"in": ["${live}/samples", "${live}/samples/"]},
+                                "hash=${incompleteId}.progress": 0,
+                                "hash=${incompleteId}.state": {"in": ["stoppedUP", "pausedUP", "stoppedDL", "pausedDL"]},
+                                "hash=${incompleteId}.priority": "${newincomplete}",
+                                "hash=${completeId}.name": "complete.txt",
+                                "hash=${completeId}.save_path": {"in": ["${live}/samples", "${live}/samples/"]},
+                                "hash=${completeId}.progress": 1,
+                                "hash=${completeId}.state": {"in": ["stoppedUP", "pausedUP", "stoppedDL", "pausedDL"]},
+                                "hash=${completeId}.priority": "${newcomplete}",
+                                "hash=${afterId}.name": "after.txt",
+                                "hash=${afterId}.save_path": {"in": ["${live}/samples", "${live}/samples/"]},
+                                "hash=${afterId}.progress": 0,
+                                "hash=${afterId}.state": {"in": ["stoppedUP", "pausedUP", "stoppedDL", "pausedDL"]},
+                                "hash=${afterId}.priority": "${newafter}"
+                            },
+                            "capture": {},
+                            "attempts": 100,
+                            "delay": 0.25
+                        }
+                    ],
+                    "restore": [
+                        {
+                            "id": "preferences",
+                            "path": "app/preferences",
+                            "expect": {
+                                "queueing_enabled": true,
+                                "max_active_downloads": 7,
+                                "dht": false,
+                                "pex": false,
+                                "lsd": false,
+                                "upnp": false,
+                                "web_ui_port": 18085
+                            }
+                        },
+                        {
+                            "id": "resume",
+                            "path": "torrents/info",
+                            "expect": {
+                                "": {"size": 2},
+                                "hash=${incompleteId}.name": "incomplete.txt",
+                                "hash=${incompleteId}.save_path": {"in": ["${live}/samples", "${live}/samples/"]},
+                                "hash=${incompleteId}.progress": 0,
+                                "hash=${incompleteId}.state": {"in": ["stoppedUP", "pausedUP", "stoppedDL", "pausedDL"]},
+                                "hash=${incompleteId}.priority": "${oldincomplete}",
+                                "hash=${completeId}.name": "complete.txt",
+                                "hash=${completeId}.save_path": {"in": ["${live}/samples", "${live}/samples/"]},
+                                "hash=${completeId}.progress": 1,
+                                "hash=${completeId}.state": {"in": ["stoppedUP", "pausedUP", "stoppedDL", "pausedDL"]},
+                                "hash=${completeId}.priority": "${oldcomplete}"
+                            },
+                            "capture": {},
+                            "attempts": 100,
+                            "delay": 0.25
+                        }
+                    ]
+                },
+                "prefix": "/api/v2/",
+                "timeout": 3,
+                "headers": {"Referer": "http://127.0.0.1:18085/"}
+            },
+            "shell": true,
+            "passPort": true,
+            "torrents": {
+                "incomplete": {"name": "incomplete.txt"},
+                "complete": {"complete": true, "path": "samples/complete.txt", "name": "complete.txt"},
+                "after": {"name": "after.txt"}
+            },
+            "directories": ["samples", "qBittorrent_conf/data", "qBittorrent_conf/config"],
+            "files": {
+                "qBittorrent_conf/config/qBittorrent.conf": "[LegalNotice]\nAccepted=true\n\n[Preferences]\nWebUI\\Address=127.0.0.1\nWebUI\\LocalHostAuth=false\nWebUI\\Port=18085\n"
+            },
+            "backup": {
+                "roots": ["qBittorrent_conf"],
+                "files": ["qBittorrent_conf/config/qBittorrent.conf"],
+                "directories": ["qBittorrent_conf/data"]
+            }
+        },
+        "notes": {
+            "runtime": "standard",
+            "phase": "build",
+            "http": {
+                "port": 6806,
+                "groups": {
+                    "login": [
+                        {"id": "anonymous", "path": "notebook/lsNotebooks", "body": {}, "reject": {"code": {"different": 0}}},
+                        {"random": {"wrong": 16}},
+                        {
+                            "id": "wrong-code",
+                            "path": "system/loginAuth",
+                            "body": {"authCode": "${wrong}"},
+                            "reject": {"code": {"different": 0}}
+                        },
+                        {
+                            "id": "login",
+                            "path": "system/loginAuth",
+                            "body": {"authCode": "${code}", "captcha": "", "rememberMe": false},
+                            "expect": {"code": 0}
+                        },
+                        {"id": "notebooks", "path": "notebook/lsNotebooks", "body": {}, "expect": {"code": 0}}
+                    ],
+                    "write": [
+                        {"random": {"sample": 12}},
+                        {
+                            "id": "create",
+                            "path": "notebook/createNotebook",
+                            "body": {"name": "验收${sample}"},
+                            "expect": {"code": 0},
+                            "capture": {"book": "data.notebook.id"}
+                        },
+                        {
+                            "id": "upload",
+                            "path": "file/putFile",
+                            "expect": {"code": 0},
+                            "upload": {
+                                "field": "file",
+                                "filename": "${sample}.txt",
+                                "type": "text/plain",
+                                "data": "${sample}",
+                                "fields": {"path": "/data/assets/${sample}.txt", "isDir": "false"}
+                            }
+                        },
+                        {
+                            "id": "write",
+                            "path": "filetree/createDocWithMd",
+                            "body": {
+                                "notebook": "${book}",
+                                "path": "/验收笔记",
+                                "markdown": "升级验收 ${sample}\n\n[测试附件](assets/${sample}.txt)"
+                            },
+                            "expect": {"code": 0},
+                            "capture": {"doc": "data"},
+                            "retryIf": {"code": -1, "msg": "document metadata is not ready"},
+                            "attempts": 40,
+                            "delay": 0.25
+                        }
+                    ],
+                    "read": [
+                        {
+                            "id": "notebook",
+                            "path": "notebook/lsNotebooks",
+                            "body": {},
+                            "expect": {"code": 0, "data.notebooks.id=${book}.id": "${book}"}
+                        },
+                        {
+                            "id": "note",
+                            "path": "export/exportMdContent",
+                            "body": {"id": "${doc}"},
+                            "expect": {"code": 0, "data.content": {"contains": ["升级验收 ${sample}", "assets/${sample}.txt"]}}
+                        },
+                        {
+                            "id": "attachment",
+                            "path": "file/getFile",
+                            "body": {"path": "/data/assets/${sample}.txt"},
+                            "bytes": "${sample}"
+                        }
+                    ],
+                    "seed": [
+                        {"group": "login"},
+                        {"group": "write"},
+                        {"set": {"beforeSample": "${sample}", "beforeBook": "${book}", "beforeDoc": "${doc}"}},
+                        {"group": "read"}
+                    ],
+                    "verify": [
+                        {"group": "login"},
+                        {"set": {"sample": "${beforeSample}", "book": "${beforeBook}", "doc": "${beforeDoc}"}},
+                        {"group": "read"},
+                        {"group": "write"},
+                        {"set": {"afterSample": "${sample}", "afterBook": "${book}", "afterDoc": "${doc}"}},
+                        {"group": "read"}
+                    ],
+                    "restart": [
+                        {"group": "login"},
+                        {"set": {"sample": "${beforeSample}", "book": "${beforeBook}", "doc": "${beforeDoc}"}},
+                        {"group": "read"},
+                        {"set": {"sample": "${afterSample}", "book": "${afterBook}", "doc": "${afterDoc}"}},
+                        {"group": "read"}
+                    ],
+                    "restore": [
+                        {"group": "login"},
+                        {"set": {"sample": "${beforeSample}", "book": "${beforeBook}", "doc": "${beforeDoc}"}},
+                        {"group": "read"}
+                    ]
+                },
+                "prefix": "/api/",
+                "timeout": 20
+            },
+            "live": ".",
+            "curl": "/api/system/version",
+            "wizard": {"wizard_access_code": "${code}"},
+            "previousDestination": true,
+            "backup": {
+                "archive": "preupgrade.tar",
+                "roots": ["workspace", "home", "access-code"],
+                "exact": true,
+                "text": {"access-code": "${code}"},
+                "directories": ["home", "workspace"]
+            }
+        },
+        "media": {
+            "runtime": "standard",
+            "phase": "build",
+            "http": {
+                "port": 8096,
+                "groups": {
+                    "ready": [
+                        {
+                            "id": "ready",
+                            "path": "System/Info/Public",
+                            "expect": {"Id": {"nonempty": true}, "Version": {"nonempty": true}},
+                            "attempts": 90,
+                            "capture": {"server": "Id", "appVersion": "Version"},
+                            "status": [200, 201, 202, 203, 204]
+                        }
+                    ],
+                    "login": [
+                        {
+                            "id": "login",
+                            "path": "Users/AuthenticateByName",
+                            "body": {"Username": "UpgradeTest", "Pw": "${password}"},
+                            "expect": {"AccessToken": {"nonempty": true}, "User.Id": {"nonempty": true}},
+                            "capture": {"uid": "User.Id", "token": "AccessToken"},
+                            "status": [200, 201, 202, 203, 204]
+                        }
+                    ],
+                    "resume": [
+                        {
+                            "id": "identity",
+                            "path": "System/Info/Public",
+                            "expect": {"Id": "${identity}"},
+                            "status": [200, 201, 202, 203, 204]
+                        },
+                        {
+                            "id": "login",
+                            "path": "Users/AuthenticateByName",
+                            "body": {"Username": "UpgradeTest", "Pw": "${password}"},
+                            "expect": {"AccessToken": {"nonempty": true}, "User.Id": "${uid}"},
+                            "capture": {"token": "AccessToken"},
+                            "status": [200, 201, 202, 203, 204]
+                        }
+                    ],
+                    "version": [
+                        {
+                            "id": "version",
+                            "path": "System/Info/Public",
+                            "expect": {"Version": "${version}"},
+                            "status": [200, 201, 202, 203, 204]
+                        }
+                    ],
+                    "play": [
+                        {"random": {"session": 16}},
+                        {
+                            "id": "play",
+                            "path": "Sessions/Playing",
+                            "body": {
+                                "ItemId": "${item}",
+                                "MediaSourceId": "${item}",
+                                "PlaySessionId": "${session}",
+                                "PositionTicks": 0,
+                                "IsPaused": false,
+                                "IsMuted": false,
+                                "CanSeek": true,
+                                "PlayMethod": "DirectPlay"
+                            },
+                            "status": [200, 201, 202, 203, 204],
+                            "headers": {"X-Emby-Token": "${token}"}
+                        },
+                        {
+                            "id": "progress",
+                            "path": "Sessions/Playing/Progress",
+                            "body": {
+                                "ItemId": "${item}",
+                                "MediaSourceId": "${item}",
+                                "PlaySessionId": "${session}",
+                                "PositionTicks": "${position}",
+                                "IsPaused": false,
+                                "IsMuted": false,
+                                "CanSeek": true,
+                                "PlayMethod": "DirectPlay"
+                            },
+                            "status": [200, 201, 202, 203, 204],
+                            "headers": {"X-Emby-Token": "${token}"}
+                        },
+                        {
+                            "id": "stop",
+                            "path": "Sessions/Playing/Stopped",
+                            "body": {
+                                "ItemId": "${item}",
+                                "MediaSourceId": "${item}",
+                                "PlaySessionId": "${session}",
+                                "PositionTicks": "${position}",
+                                "IsPaused": false,
+                                "IsMuted": false,
+                                "CanSeek": true,
+                                "PlayMethod": "DirectPlay"
+                            },
+                            "status": [200, 201, 202, 203, 204],
+                            "headers": {"X-Emby-Token": "${token}"}
+                        }
+                    ],
+                    "check": [
+                        {
+                            "id": "progress",
+                            "path": "Users/${uid}/Items/${item}",
+                            "expect": {
+                                "Id": "${item}",
+                                "Path": "${state}/media/Upgrade.mp4",
+                                "UserData.IsFavorite": true,
+                                "UserData.PlaybackPositionTicks": "${position}"
+                            },
+                            "attempts": 10,
+                            "delay": 0.5,
+                            "status": [200, 201, 202, 203, 204],
+                            "headers": {"X-Emby-Token": "${token}"}
+                        }
+                    ],
+                    "seed": [
+                        {"set": {"identity": "${server}"}},
+                        {"id": "init", "path": "Startup/User", "status": [200, 201, 202, 203, 204]},
+                        {
+                            "id": "setup",
+                            "path": "Startup/User",
+                            "body": {"Name": "UpgradeTest", "Password": "${password}"},
+                            "status": [200, 201, 202, 203, 204]
+                        },
+                        {"id": "complete", "path": "Startup/Complete", "body": {}, "status": [200, 201, 202, 203, 204]},
+                        {"group": "login"},
+                        {
+                            "id": "media",
+                            "path": "Library/VirtualFolders?name=Upgrade&collectionType=homevideos&refreshLibrary=true",
+                            "body": {
+                                "LibraryOptions": {
+                                    "PathInfos": [{"Path": "${state}/media"}],
+                                    "EnableRealtimeMonitor": false,
+                                    "EnableInternetProviders": false
+                                }
+                            },
+                            "status": [200, 201, 202, 203, 204],
+                            "headers": {"X-Emby-Token": "${token}"}
+                        },
+                        {
+                            "id": "refresh",
+                            "path": "Library/Refresh",
+                            "body": {},
+                            "status": [200, 201, 202, 203, 204],
+                            "headers": {"X-Emby-Token": "${token}"}
+                        },
+                        {
+                            "id": "scan",
+                            "path": "Users/${uid}/Items?Recursive=true&IncludeItemTypes=Video&Fields=Path",
+                            "expect": {"Items": {"size": 1}, "Items.0.Path": "${state}/media/Upgrade.mp4"},
+                            "capture": {"item": "Items.0.Id"},
+                            "attempts": 60,
+                            "status": [200, 201, 202, 203, 204],
+                            "headers": {"X-Emby-Token": "${token}"}
+                        },
+                        {
+                            "id": "favorite",
+                            "path": "Users/${uid}/FavoriteItems/${item}",
+                            "body": {},
+                            "status": [200, 201, 202, 203, 204],
+                            "headers": {"X-Emby-Token": "${token}"}
+                        },
+                        {"set": {"position": 900000000}},
+                        {"group": "play"},
+                        {"group": "check"}
+                    ],
+                    "restore": [{"group": "resume"}, {"group": "check"}],
+                    "verify": [
+                        {"group": "resume"},
+                        {"group": "version"},
+                        {"group": "check"},
+                        {"set": {"position": 1800000000}},
+                        {"group": "play"},
+                        {"group": "check"}
+                    ],
+                    "restart": [{"group": "resume"}, {"group": "version"}, {"group": "check"}]
+                },
+                "prefix": "/emby/",
+                "timeout": 6,
+                "headers": {
+                    "X-Emby-Authorization": "MediaBrowser Client=\"SSPKS\",Device=\"Upgrade\",DeviceId=\"local-probe\",Version=\"1.0\""
+                }
+            },
+            "links": true,
+            "video": {"sample": "media/Upgrade.mp4", "ffmpeg": "bin/emby-ffmpeg"},
+            "deferCleanup": true,
+            "restoreFirst": true,
+            "databases": ["data/users.db", "data/library.db"],
+            "backup": {"roots": ["config", "data", "plugins"], "files": ["config/system.xml"]}
+        },
+        "stores": {
+            "runtime": "standard",
+            "runnerImage": "sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85",
+            "nodeImage": "sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e",
+            "phase": "build",
+            "http": {
+                "port": 13000,
+                "groups": {
+                    "ready": [
+                        {
+                            "id": "health",
+                            "path": "/health/ready",
+                            "expect": {"": {"nonempty": true}},
+                            "port": 13001,
+                            "attempts": 90
+                        },
+                        {
+                            "id": "ready",
+                            "path": "/api/v1/login/initialization",
+                            "expect": {"": {"nonempty": true}},
+                            "attempts": 90
+                        }
+                    ],
+                    "login": [
+                        {"id": "account", "path": "/api/v1/login/initialization", "expect": {"data.initialized": true}},
+                        {
+                            "id": "login",
+                            "path": "/api/v1/login/access-token",
+                            "expect": {"access_token": {"nonempty": true}},
+                            "form": {"username": "${username}", "password": "${password}"}
+                        }
+                    ],
+                    "seed": [
+                        {
+                            "id": "dirty-account",
+                            "path": "/api/v1/login/initialization",
+                            "expect": {"data.initialized": false},
+                            "capture": {"username": {"path": "data.configured_username", "default": "UpgradeTest"}}
+                        },
+                        {"random": {"key": 20}},
+                        {
+                            "id": "initialize",
+                            "path": "/api/v1/login/initialization",
+                            "body": {
+                                "username": "${username}",
+                                "password": "${password}",
+                                "confirm_password": "${password}",
+                                "api_key": "${key}"
+                            },
+                            "expect": {"success": true}
+                        },
+                        {"group": "login"}
+                    ],
+                    "restore": [{"group": "login"}],
+                    "verify": [{"group": "login"}],
+                    "restart": [{"group": "login"}]
+                },
+                "timeout": 5
+            },
+            "previousDestination": true,
+            "restoreFirst": true,
+            "deferCleanup": true,
+            "stage": {
+                "directory": "release",
+                "writable": ["app"],
+                "executable": ["run"],
+                "versionFile": "version.py",
+                "versionKey": "APP_VERSION"
+            },
+            "aliases": {"python314/target/bin/python3.14": "python", "Node.js_v22/target/usr/local/bin/node": "node"},
+            "environment": {
+                "CONFIG_DIR": "${data}/config",
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "PYTHONPATH": "${root}/release/python-libs",
+                "FRONTEND_PATH": "${root}/release/public",
+                "MOVIEPILOT_AUTO_UPDATE": "false",
+                "AUTO_UPDATE_RESOURCE": "false",
+                "SYNOPKG_PKG_STATUS": "UPGRADE"
+            },
+            "stores": {
+                "directory": "CONFIG_DIR",
+                "verify": "app.startup.initializers.database:verify_database_revision",
+                "engine": "app.db.engine:get_engine",
+                "records": [
+                    {
+                        "model": "app.db.models.systemconfig:SystemConfig",
+                        "method": "get_by_key",
+                        "insert": {"key": "sspks-${phase}", "value": {"setting": "${phase}"}},
+                        "field": "value",
+                        "first": false,
+                        "read": {"args": ["sspks-${phase}"], "value": {"setting": "${phase}"}}
+                    },
+                    {
+                        "model": "app.db.models.plugindata:PluginData",
+                        "method": "get_plugin_data",
+                        "insert": {"plugin_id": "sspks-${phase}", "key": "example", "value": ["${phase}", 42]},
+                        "field": "value",
+                        "first": true,
+                        "read": {"args": ["sspks-${phase}"], "value": ["${phase}", 42]}
+                    }
+                ]
+            },
+            "marker": {"payload": "release/app/plugins/sspksfixture/sample.dat", "backup": "plugins/sspksfixture/sample.dat"},
+            "backup": {
+                "pointer": ".moviepilot-upgrade",
+                "prefix": "before-upgrade.",
+                "directories": ["config", "plugins"],
+                "copy": ["config"]
+            }
+        },
+        "database": {
+            "runtime": "unix-user",
+            "phase": "verify",
+            "standalone": true,
+            "postgres": {
+                "major": 18,
+                "directory": "runtime",
+                "bin": "usr/lib/postgresql/18/bin",
+                "share": "usr/share/postgresql/18",
+                "libs": "private-lib"
+            }
+        }
+    },
+    "migrations": {
+        "drizzle-postgres": {
+            "sourceArchive": "sources/bookorbit-source.tar",
+            "sourceRecord": "provenance/source-build.json",
+            "sourceChecks": {"platform": "linux/amd64", "sharpNativeCheck": true},
+            "sourceMigrations": "server/src/db/migrations",
+            "sourceTools": "scripts/synology/native",
+            "sourceHooks": "scripts/synology/native/spk/scripts",
+            "tools": ["schema-upgrade-policy.py", "native-service.py", "initialize-service.py", "initialize-database.cjs"],
+            "requiredFiles": ["app/dist/scripts/migrate.js", "app/dist/main.js", "lib/libatomic.so.1"],
+            "program": "bin/node",
+            "arguments": ["--max-old-space-size=512"],
+            "workingDirectory": "app",
+            "migration": "dist/scripts/migrate.js",
+            "launch": "dist/main.js",
+            "controller": "native-service.py",
+            "versionPattern": "[0-9]+\\.[0-9]+\\.[0-9]+-1[0-9]{4}",
+            "database": "bookorbit_spk_pathcheck_acceptance",
+            "postgresMajor": 18,
+            "runnerImage": "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+            "databaseImage": "sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d",
+            "env": {
+                "LIBRARY_BROWSE_ROOT": "${storage}",
+                "COVER_SLOTS_BACKFILL_MODE": "skip",
+                "APP_URL": "${url}",
+                "JWT_SECRET": "${jwt}",
+                "SETUP_BOOTSTRAP_TOKEN": "${bootstrap}",
+                "AI_ENCRYPTION_KEY": "${key}",
+                "PODCAST_ENCRYPTION_KEY": "${key}",
+                "DATABASE_URL": "${databaseUrl}"
+            },
+            "directEnv": {
+                "NODE_ENV": "production",
+                "HOST": "127.0.0.1",
+                "APP_DATA_PATH": "${state}/data",
+                "BOOKS_PATH": "${storage}",
+                "BOOK_DOCK_PATH": "${state}/data/bookdock",
+                "PORT": "${port}",
+                "FFMPEG_PATH": "${root}/bin/ffmpeg",
+                "FFPROBE_PATH": "${root}/bin/ffprobe"
+            },
+            "storage": "books",
+            "protection": {
+                "pointer": "upgrade-guard.json",
+                "pointerField": "configurationBackup",
+                "parent": "backups",
+                "requiredEntries": ["service.json"],
+                "optionalEntries": ["upgrade-guard.json", "schema-upgrade-result.json"],
+                "result": "schema-upgrade-result.json",
+                "health": "/api/v1/health",
+                "response": {"status": "ok"}
+            },
+            "http": {
+                "port": 18430,
+                "prefix": "/api/v1/",
+                "timeout": 40,
+                "groups": {
+                    "setup": [
+                        {"id": "not-clean", "path": "auth/setup-status", "expect": {"needsSetup": true}},
+                        {
+                            "id": "setup",
+                            "path": "auth/setup",
+                            "body": {
+                                "username": "schema_probe",
+                                "password": "${password}",
+                                "name": "Schema Probe",
+                                "email": "probe@example.test"
+                            },
+                            "headers": {"x-setup-token": "${bootstrap}"},
+                            "status": [201]
+                        }
+                    ],
+                    "login": [
+                        {
+                            "id": "login",
+                            "path": "auth/login",
+                            "body": {"username": "schema_probe", "password": "${password}", "clientKind": "native"},
+                            "expect": {"accessToken": {"nonempty": true}},
+                            "capture": {"token": "accessToken"}
+                        }
+                    ],
+                    "upload": [
+                        {
+                            "id": "upload",
+                            "path": "libraries/${library}/upload",
+                            "expect": {"bookId": {"positiveId": true}},
+                            "headers": {"Authorization": "Bearer ${token}"},
+                            "upload": {
+                                "field": "file",
+                                "filename": "${name}.txt",
+                                "type": "text/plain",
+                                "data": "第一章 升级验收\n原生书库只读比对\n第二章 测试\n保留原始字节\n${name}"
+                            },
+                            "status": [201],
+                            "capture": {"record": "bookId"}
+                        },
+                        {"group": "read"}
+                    ],
+                    "read": [
+                        {
+                            "id": "record",
+                            "path": "books/${record}",
+                            "headers": {"Authorization": "Bearer ${token}"},
+                            "capture": {"resource": "files.format=txt.id"}
+                        },
+                        {
+                            "id": "content",
+                            "path": "books/files/${resource}/serve",
+                            "headers": {"Authorization": "Bearer ${token}"},
+                            "bytes": "第一章 升级验收\n原生书库只读比对\n第二章 测试\n保留原始字节\n${name}"
+                        },
+                        {
+                            "id": "range",
+                            "path": "books/files/${resource}/serve",
+                            "headers": {"Authorization": "Bearer ${token}", "Range": "bytes=0-11"},
+                            "status": [206],
+                            "bytes": "第一章 升级验收\n原生书库只读比对\n第二章 测试\n保留原始字节\n",
+                            "limit": 12
+                        }
+                    ],
+                    "seed": [
+                        {"group": "setup"},
+                        {"group": "login"},
+                        {
+                            "id": "create",
+                            "path": "libraries",
+                            "body": {"name": "隔离升级验收", "icon": "book", "folders": ["${storage}"], "watch": false},
+                            "headers": {"Authorization": "Bearer ${token}"},
+                            "status": [201],
+                            "capture": {"library": "id"}
+                        },
+                        {"set": {"name": "before"}},
+                        {"group": "upload"}
+                    ],
+                    "verify": [
+                        {"group": "login"},
+                        {"set": {"name": "before"}},
+                        {"group": "read"},
+                        {"set": {"name": "after"}},
+                        {"group": "upload"}
+                    ]
+                },
+                "preserve": ["library", "record"],
+                "distinct": "record"
+            }
+        }
+    }
 }

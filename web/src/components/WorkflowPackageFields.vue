@@ -6,7 +6,10 @@ import {
     type PipelineDraft,
     type PipelineRevision,
 } from "../api/buildTasks";
-import { nativeServiceScript } from "../utils/nativeServiceScript";
+import {
+    nativeServiceScript,
+    nativeUpgradePolicy,
+} from "../utils/nativeServiceScript";
 import {
     defaultChangelogMode,
     type WorkflowChangelogMode,
@@ -163,6 +166,14 @@ function generateService() {
     }
 }
 
+function generateProtectedService() {
+    if (upgradePolicy.value) return;
+    generateService();
+    if (error.value) return;
+    upgradePolicy.value = nativeUpgradePolicy(dataDirectory.value);
+    cleanupAfterUpgrade.value = false;
+}
+
 function revealInvalidField(event: Event) {
     const section = (event.target as HTMLElement).closest("details");
     if (section) section.open = true;
@@ -303,7 +314,7 @@ async function approveDraft() {
                             >持久化子目录（可选）
                             <input
                                 v-model.trim="dataDirectory"
-                                maxlength="256"
+                                maxlength="240"
                                 placeholder="data"
                             />
                         </label>
@@ -314,6 +325,14 @@ async function approveDraft() {
                         @click="generateService"
                     >
                         生成启停脚本
+                    </button>
+                    <button
+                        v-if="!upgradePolicy"
+                        type="button"
+                        class="secondary"
+                        @click="generateProtectedService"
+                    >
+                        生成启停脚本并保留升级前快照
                     </button>
                     <label
                         >DSM 启停脚本

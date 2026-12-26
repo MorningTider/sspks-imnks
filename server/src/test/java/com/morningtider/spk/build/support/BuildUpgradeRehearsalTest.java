@@ -12,6 +12,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.TreeMap;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.junit.jupiter.api.Test;
@@ -60,7 +62,7 @@ class BuildUpgradeRehearsalTest {
     }
 
     @Test
-    void requiresEvidenceForAutomaticBackupCleanupOnly() throws IOException {
+    void retainsLegacyChecksWhenThereIsNoCleanupOrRecovery() throws IOException {
         PreparedSpk old = archive(Map.of(HELPER, SOURCE), "1.0-2");
         BuildUpgradeRehearsal.verify(old, null);
         BuildUpgradeRehearsal.verify(old, revision(null, null, null));
@@ -79,6 +81,45 @@ class BuildUpgradeRehearsalTest {
                 """
                 {"database":{"engine":"SQLITE","file":"db.sqlite","checks":[{"table":"records"}]}}
                 """));
+    }
+
+    @Test
+    void verifiesRetainedRestorableSnapshotAndRejectsOmittedRestore() throws IOException {
+        BuildPipelineDo revision = revision("custom/data",
+            false,
+            """
+            {"lifecycle":{"persistentPaths":["custom/data"],"verifyStart":true,"verifyStop":true,"allowRestore":true}}
+            """);
+        String command = "#!/bin/sh\n\"$here/sspks-upgrade\" demo 1.0-2 0 ";
+        Map<String, String> scripts = new TreeMap<>();
+        scripts.put("scripts/start-stop-status", command + "check\n");
+        scripts.put("scripts/preupgrade", command + "preupgrade\n");
+        scripts.put("scripts/postupgrade", command + "postupgrade\n");
+        scripts.put("scripts/sspks-restore", command + "restore \"$@\"\n");
+        scripts.put(HELPER, SOURCE.replace("CLEANUP", "RETAIN"));
+        BuildUpgradeRehearsal.verify(withReceipt(scripts), revision);
+        scripts.put(HELPER, SOURCE);
+        reject(withReceipt(scripts), revision);
+        scripts.put(HELPER, SOURCE.replace("CLEANUP", "RETAIN"));
+        scripts.remove("scripts/sspks-restore");
+        reject(withReceipt(scripts), revision);
+    }
+
+    private PreparedSpk withReceipt(Map<String, String> scripts) throws IOException {
+        Map<String, String> copy = new TreeMap<>(scripts);
+        StringBuilder manifest = new StringBuilder();
+        copy.forEach((name, body) ->
+            manifest
+                .append(name)
+                .append(" ")
+                .append(DigestUtils.sha256Hex(body))
+                .append("\n"));
+        copy.put(HELPER,
+            copy.get(HELPER) +
+                "# SSPKS-REHEARSAL-V1 " +
+                DigestUtils.sha256Hex(manifest.toString()) +
+                "\n");
+        return archive(copy, "1.0-2");
     }
 
     private void reject(PreparedSpk spk, BuildPipelineDo revision) {

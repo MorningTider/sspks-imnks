@@ -290,6 +290,30 @@ class UpgradeTest(unittest.TestCase):
         self.assertNotEqual(self.run_hook("postinst"), 0)
         self.assertEqual((self.state / "saved/config").read_text(), "kept")
 
+    def test_snapshot_requires_confirmed_stop_and_restores_nested_directory(self):
+        path = "persist/data"
+        self.install("FreshService", enabled=False, policy={"paths": [path], "rules": {
+            "attempts": 1, "lifecycle": {"persistentPaths": [path], "verifyStart": True,
+                                          "verifyStop": True, "allowRestore": True}}})
+        service = self.scripts / "sspks-original-start-stop-status"
+        service.write_text('#!/bin/sh\nif [ "$1" = status ]; then exit "$FAIL"; fi\n')
+        self.assertEqual(self.run_hook("postinst"), 0)
+        sample = self.state / path / "artifact"
+        sample.write_text("before")
+        for status in ("0", "4"):
+            self.assertNotEqual(self.run_hook("preupgrade", fail=status), 0)
+        store = self.state / upgrade.MANAGED
+        self.assertFalse(list(store.glob("*.tar")))
+        self.assertEqual(self.run_hook("preupgrade", fail="3"), 0)
+        sample.write_text("after")
+        self.assertEqual(self.run_hook("postupgrade"), 0)
+        self.assertEqual(self.run_hook("start-stop-status", "start", "0"), 0)
+        backup, = store.glob("*.tar")
+        self.assertEqual(self.run_hook("sspks-restore", backup.name), 0)
+        isolated, = store.glob("restore-*")
+        self.assertEqual((isolated / path / "artifact").read_text(), "before")
+        self.assertEqual(sample.read_text(), "after")
+
     def test_explicit_start_stop_checks_continue_when_cleanup_disabled(self):
         self.install("Service", enabled=False, policy={"paths": [], "rules": {
             "attempts": 1, "lifecycle": {"verifyStart": True, "verifyStop": True}}})

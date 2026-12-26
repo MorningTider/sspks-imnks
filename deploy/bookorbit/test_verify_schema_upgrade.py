@@ -284,6 +284,7 @@ class SchemaUpgradeTest(unittest.TestCase):
 
 class NativeLifecycleTest(unittest.TestCase):
     def setUp(self):
+        probe.configure(gate.PROFILE, gate.PACKAGE)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.state = Path(temp.name)
@@ -360,6 +361,30 @@ class NativeLifecycleTest(unittest.TestCase):
             path.unlink()
         with self.assertRaisesRegex(probe.Failure, "protection-retained"):
             probe.check_cleanup(files, backup, b"other")
+
+    def test_configured_import_and_read_verify_exact_bytes_range_and_new_identity(self):
+        spec = gate.PROFILE["http"]["groups"]
+        upload = next(entry["upload"] for entry in spec["upload"] if "upload" in entry)
+        config = dict(self.config, password="private")
+        initial = probe.loopback.render(upload["data"], {"name": "before"}).encode()
+        updated = probe.loopback.render(upload["data"], {"name": "after"}).encode()
+        login = (200, b'{"accessToken":"opaque"}')
+        info = (200, b'{"files":[{"id":42,"format":"txt"}]}')
+        original = [info, (200, initial), (206, initial[:12])]
+        new = [(201, b'{"bookId":2}'), info, (200, updated), (206, updated[:12])]
+        seed = [(200, b'{"needsSetup":true}'), (201, b""), login,
+                (201, b'{"id":3}'), (201, b'{"bookId":1}'), *original]
+        with patch.object(probe.loopback.Client, "send", side_effect=seed):
+            probe.exercise(True, config)
+        with patch.object(probe.loopback.Client, "send", side_effect=[login, *original, *new]):
+            probe.exercise(False, config)
+        for index, response, error in [(2, (200, updated), "content"), (3, (206, initial[:11]), "range"),
+                                       (4, (201, b'{"bookId":1}'), "new-import")]:
+            sequence = [login, *original, *new]
+            sequence[index] = response
+            with self.subTest(error=error), patch.object(probe.loopback.Client, "send", side_effect=sequence), \
+                    self.assertRaisesRegex(probe.Failure, error):
+                probe.exercise(False, config)
 
     def test_native_start_failure_is_not_retried_with_supervisor(self):
         with patch.object(os, "readlink", return_value="/usr/local/bin/python3"), \

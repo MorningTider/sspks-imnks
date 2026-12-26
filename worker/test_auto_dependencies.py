@@ -171,6 +171,69 @@ class AutoDependenciesTest(unittest.TestCase):
             self.stage("cmake")
         self.assertEqual(self.requests, [])
 
+    def test_dotnet_single_project_without_packages_accepts_only_offline_restore(self):
+        self.add("demo.csproj", '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>')
+        self.assertIsNone(self.stage("dotnet"))
+        self.add("demo.csproj", '<Project><ItemGroup><PackageReference Include="Example"/></ItemGroup></Project>')
+        with self.assertRaisesRegex(DependencyArchiveError,"packages.lock.json"):
+            self.stage("dotnet")
+        self.assertEqual([], self.requests)
+
+    def zip_archive(self, files, commit=""):
+        binary = io.BytesIO()
+        with zipfile.ZipFile(binary, "w", compression=zipfile.ZIP_DEFLATED) as output:
+            output.comment = commit.encode()
+            for path, data in files.items():
+                output.writestr(path, data)
+        return binary.getvalue()
+
+    def test_composer_checks_git_objects_and_uses_read_only_path_install(self):
+        commit = "4" * 40
+        body = b'{"name":"sample/demo"}'
+        github = (auto.GITHUB, f"/repos/example/demo/git/trees/{commit}?recursive=1")
+        source = (auto.CODELOAD, f"/example/demo/zip/{commit}")
+        package = {"name":"sample/demo", "source":{"reference":commit}, "dist":{"type":"zip","reference":commit,
+            "url":f"https://api.github.com/repos/example/demo/zipball/{commit}"}}
+        self.add("composer.lock",json.dumps({"packages":[package],"packages-dev":[{"name":"omit/this"}]}))
+        obj = hashlib.sha1(f"blob {len(body)}\0".encode() + body, usedforsecurity=False).hexdigest()
+        self.content[github] = json.dumps({"sha":commit, "truncated":False, "tree":[
+            {"path":"composer.json", "sha":obj, "type":"blob", "mode":"100644"}]}).encode()
+        self.content[source] = self.zip_archive({"root/composer.json":body}, commit)
+        self.content[(auto.COMPOSER,"/download/2.9.0/composer.phar")] = b"test phar"
+        lock = "linux/amd64;composer=2.9.0;php=8.3.7;sha256=" + sha(b"test phar")
+        directory = self.stage("composer", toolchainLock=lock)
+        self.assertTrue(os.access(directory / "tools/composer",os.X_OK))
+        self.assertEqual((directory/"composer/sample/demo/composer.json").read_bytes(), body)
+        installed = json.loads((directory/"composer.lock").read_text())["packages"][0]
+        self.assertEqual("/dependency-cache/composer/sample/demo", installed["dist"]["url"])
+        self.assertFalse(installed["transport-options"]["symlink"])
+        self.assertNotIn("source", installed)
+        for path, text in (("composer.json",body+b"x"),("../attack",body),("extra.php",body)):
+            self.content[source] = self.zip_archive({"root/"+path:text},commit)
+            with self.assertRaises(DependencyArchiveError):
+                self.stage("composer", toolchainLock=lock)
+
+    def test_cmake_compiler_wheel_and_hashed_fetchcontent(self):
+        name = "cmake-3.31.5-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
+        resource = "/packages/ab/cd/"+"e"*60+"/"+name
+        zipped = self.zip_archive({"cmake/data/bin/cmake":b"binary","cmake/data/share/info":b"data"})
+        self.content[auto.WHEELS,resource] = zipped
+        self.content["pypi.org","/pypi/cmake/3.31.5/json"] = json.dumps({"urls":[
+            {"url":"https://"+auto.WHEELS+resource, "digests":{"sha256":sha(zipped)}}]}).encode()
+        dependency = self.zip_archive({"abc-1.0/CMakeLists.txt":b"project(abc)"})
+        self.content[auto.CODELOAD,"/example/abc/zip/v1.0"] = dependency
+        self.add("CMakeLists.txt",'include(FetchContent)\nFetchContent_Declare(abc URL "https://github.com/example/abc/archive/refs/tags/v1.0.zip"\n URL_HASH SHA256='+sha(dependency)+')')
+        lock = "linux/amd64;gcc=14.3.0;cmake=3.31.5;sha256=" + sha(zipped)
+        directory = self.stage("cmake", toolchainLock=lock)
+        self.assertTrue(os.access(directory/"cmake/bin/cmake",os.X_OK))
+        self.assertEqual(b"project(abc)",(directory/"sources/ABC/CMakeLists.txt").read_bytes())
+        self.assertFalse((directory/name).exists())
+        with self.assertRaisesRegex(DependencyArchiveError,"locked SHA-256"):
+            self.stage("cmake",toolchainLock=lock.replace(sha(zipped),"0"*64))
+        self.env["SPK_WORKER_TARGET_PLATFORM"]="linux/arm64"
+        with self.assertRaisesRegex(DependencyArchiveError,"locked SHA-256"):
+            self.stage("cmake",toolchainLock=lock)
+
     def test_pnpm_metadata_and_yarn_mirror(self):
         self.pnpm()
         root = self.stage("pnpm")
@@ -265,10 +328,43 @@ wheels=[{{url="{url}",hash="sha256:{sha(wheel)}",size={len(wheel)}}}]
                  f'<artifact name="demo-1.0.jar"><sha256 value="{sha(b"demo")}"/></artifact>'
                  '</component></components></verification-metadata>')
         self.assertEqual((self.stage("gradle") / jar).read_bytes(), b"demo")
-        self.add("packages.lock.json", json.dumps({"version": 1, "dependencies": {"net8.0": {
+        self.add("packages.lock.json", "\ufeff" + json.dumps({"version": 1, "dependencies": {"net8.0": {
             "Demo": {"type": "Direct", "resolved": "1.0.0", "contentHash": sri(b"nuget")[7:]}}}}))
-        self.content[("api.nuget.org", "/v3-flatcontainer/demo/1.0.0/demo.1.0.0.nupkg")] = b"nuget"
-        self.assertEqual((self.stage("dotnet") / "nuget/demo.1.0.0.nupkg").read_bytes(), b"nuget")
+        self.nuget_registry(b"nuget")
+        folder = self.stage("dotnet")
+        self.assertEqual((folder / "nuget/demo.1.0.0.nupkg").read_bytes(), b"nuget")
+        self.assertFalse((folder / ".sspks-nuget-content").exists())
+
+    def nuget_registry(self, data):
+        host = "api.nuget.org"
+        source = "/v3-flatcontainer/demo/1.0.0/demo.1.0.0.nupkg"
+        catalog = "/v3/catalog0/data/2023.11.14.13.49.43/demo.1.0.0.json"
+        registration = (host, "/v3/registration5-gz-semver2/demo/1.0.0.json")
+        entry = "https://" + host + catalog
+        self.content[registration] = json.dumps({
+            "catalogEntry": entry, "packageContent": "https://" + host + source}).encode()
+        self.content[(host, catalog)] = json.dumps({
+            "@id": entry, "id": "Demo", "version": "1.0.0", "packageHashAlgorithm": "SHA512",
+            "packageHash": sri(data)[7:], "packageSize": len(data)}).encode()
+        self.content[(host, source)] = data
+        return registration, (host, source)
+
+    def test_signed_nuget_pins_download_separately_and_requires_sdk_content_check(self):
+        expected = sri(b"content")[7:]
+        group = {"Demo": {"type": "Direct", "resolved": "1.0.0", "contentHash": expected}}
+        self.add("packages.lock.json", json.dumps({"version": 1, "dependencies": {"net8.0": group, "net9.0": group}}))
+        registration, package = self.nuget_registry(b"signed")
+        folder = self.stage("dotnet")
+        self.assertEqual((folder / ".sspks-nuget-content").read_text(), "demo.1.0.0.nupkg " + expected + "\n")
+        self.assertEqual(self.requests.count(registration), 1)
+        self.assertEqual(self.requests.count(package), 1)
+        self.content[registration] = self.content[registration].replace(b"https://api.nuget.org/v3/", b"https://example.org/v3/")
+        with self.assertRaisesRegex(DependencyArchiveError, "Untrusted NuGet"):
+            self.stage("dotnet")
+        _, package = self.nuget_registry(b"different")
+        self.content[package] = b"corrupted"
+        with self.assertRaisesRegex(DependencyArchiveError, "checksum mismatch"):
+            self.stage("dotnet")
 
     def test_cargo_vendor_and_traversal(self):
         for file in ("demo-1.0.0/Cargo.toml", "demo-1.0.0/../bad"):

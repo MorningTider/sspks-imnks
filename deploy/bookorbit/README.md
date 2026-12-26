@@ -1,4 +1,6 @@
-# BookOrbit 原生套件升级验收
+# PostgreSQL 与 Drizzle 原生套件升级验收
+
+保留原目录供现有运维脚本调用。发行包使用[升级契约](../../server/src/main/resources/upgrade-contracts.json)绑定套件与[验收配置](../../worker/acceptance-extensions.json)中的迁移规则。多个套件可以复用同一份规则。命令行传入 `--package` 选择套件，只安装一份契约时可以省略。以下示例使用现有的 BookOrbit 契约。
 
 在受信任的 Worker 宿主上调用 `verify_schema_upgrade.py`。脚本使用 Python 3 标准库和本机 Docker 的 Unix 套接字。只使用审批后已存在本机的完整镜像 ID，拒绝标签，禁止自动拉取镜像。构建容器无需接触 Docker 套接字。
 
@@ -13,7 +15,7 @@ Worker 可在启动时设置 `DOCKER_HOST=unix:///Users/worker/.docker/run/docke
 
 ```sh
 python3 -B deploy/bookorbit/verify_schema_upgrade.py \
-  --stage "$CANDIDATE_PAYLOAD" \
+  --package bookorbit-native --stage "$CANDIDATE_PAYLOAD" \
   --previous-root "$RELEASED_PAYLOAD" \
   --source-commit "$APPROVED_SOURCE_COMMIT" \
   --package-version "$CANDIDATE_VERSION" \

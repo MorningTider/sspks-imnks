@@ -9,6 +9,14 @@ if [[ ${SPK_SCRIPT_TOOLS:-} == 1 ]]; then
     unset SPK_TOOLCHAIN_LOCK SPK_SCRIPT_TOOLS
 else
     export COREPACK_ENABLE_NETWORK=0 GOTOOLCHAIN=local
+    case ";$SPK_TOOLCHAIN_LOCK;" in
+        *';cmake='*) export PATH="/dependency-cache/cmake/bin:$PATH" ;;
+        *';composer='*)
+            export PATH="/dependency-cache/tools:$PATH" COMPOSER_DISABLE_NETWORK=1
+            export COMPOSER_HOME=/tmp/sspks-composer
+            ;;
+        *';dotnet='*) export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 ;;
+    esac
 fi
 if [[ -n ${SPK_TOOLCHAIN_LOCK:-} && -f /sspks-manager.tgz ]]; then
     directory=$(mktemp -d /output/tools.XXXXXXXX)
@@ -39,6 +47,10 @@ probe() {
         gradle) gradle --offline --version ;;
         go) go version ;;
         rust) rustc --version ;;
+        gcc) gcc -dumpfullversion ;;
+        cmake|dotnet) "$1" --version ;;
+        php) php -r 'echo PHP_VERSION;' ;;
+        composer) composer --no-ansi --no-plugins --version ;;
         *) exit 2 ;;
     esac
 }
@@ -51,6 +63,7 @@ for pair in "${tools[@]:1}"; do
         exit 2
     fi
     if [[ "$name" == gradle ]]; then result=$(grep '^Gradle ' <<< "$result"); fi
+    if [[ "$name" == composer ]]; then result=$(grep '^Composer version ' <<< "$result"); fi
     if [[ "$name" == maven ]]; then result=$(grep 'Apache Maven ' <<< "$result" | sed -E 's/\x1B\[[0-9;]*m//g'); fi
     if [[ ! "$result" =~ ([0-9]+(\.[0-9]+)+) ]]; then
         echo "Could not verify version of $name." >&2
@@ -64,5 +77,78 @@ for pair in "${tools[@]:1}"; do
     fi
     echo "Verified $name $actual"
 done
+
+# Use the locked SDK's own package reader for signed NuGet content. Run before
+# loading project files, in a separate directory inside the offline container.
+if [[ ";${SPK_TOOLCHAIN_LOCK:-};" == *';dotnet='* && -s /dependency-cache/.sspks-nuget-content ]]; then
+    checkdir=$(mktemp -d /tmp/nuget-check.XXXXXXXX)
+    cd "$checkdir"
+    sdk=$(dotnet --version)
+    [[ "$sdk" =~ ^([0-9]+)\. ]] || exit 2
+    major=${BASH_REMATCH[1]}
+    (( major >= 6 )) || { echo "Signed dependency checks require .NET SDK 6 or newer." >&2; exit 2; }
+    export VerifiedSdkMajor="$major"
+    cat >Verify.csproj <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net$(VerifiedSdkMajor).0</TargetFramework>
+    <NuGetAudit>false</NuGetAudit><UseAppHost>false</UseAppHost>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="NuGet.Packaging" HintPath="$(MSBuildBinPath)/NuGet.Packaging.dll"/>
+    <Reference Include="NuGet.Frameworks" HintPath="$(MSBuildBinPath)/NuGet.Frameworks.dll"/>
+    <Reference Include="NuGet.Common" HintPath="$(MSBuildBinPath)/NuGet.Common.dll"/>
+  </ItemGroup>
+</Project>
+XML
+    cat >Program.cs <<'CS'
+using System;
+using System.IO;
+using System.Threading;
+using NuGet.Packaging;
+foreach (var line in File.ReadLines("/dependency-cache/.sspks-nuget-content"))
+{
+    var fields = line.Split(' ');
+    if (fields.Length != 2 || fields[0] != Path.GetFileName(fields[0])) return 2;
+    using var source = File.OpenRead(Path.Combine("/dependency-cache/nuget", fields[0]));
+    using var reader = new PackageArchiveReader(source);
+    if (reader.GetContentHash(CancellationToken.None, () => "") != fields[1])
+    {
+        Console.Error.WriteLine("NuGet lock content hash mismatch: " + fields[0]);
+        return 2;
+    }
+}
+Console.WriteLine("Verified NuGet content hashes against packages.lock.json");
+return 0;
+CS
+    dotnet restore --source "$checkdir" >/dev/null
+    dotnet run --no-restore
+fi
 cd "$work"
+if [[ -n ${SPK_TOOLCHAIN_LOCK:-} ]]; then
+    case ";$SPK_TOOLCHAIN_LOCK;" in
+        *';cmake='*)
+            if [[ -d /dependency-cache/sources ]]; then
+                cmake() {
+                    local directory
+                    local -a options=()
+                    if [[ ${1:-} == -S ]]; then
+                        options+=(-DFETCHCONTENT_FULLY_DISCONNECTED=ON)
+                        for directory in /dependency-cache/sources/*; do
+                            options+=("-DFETCHCONTENT_SOURCE_DIR_${directory##*/}=$directory")
+                        done
+                    fi
+                    command cmake "$@" "${options[@]}"
+                }
+                export -f cmake
+            fi
+            ;;
+        *';composer='*)
+            if [[ -f /dependency-cache/composer.lock ]]; then
+                [[ -f composer.lock && ! -L composer.lock ]] || exit 2
+                cp /dependency-cache/composer.lock composer.lock
+            fi
+            ;;
+    esac
+fi
 exec /bin/bash /build-application.sh "$@"

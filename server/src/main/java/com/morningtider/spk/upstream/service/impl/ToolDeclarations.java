@@ -219,6 +219,35 @@ final class ToolDeclarations {
                 json(sdk, "dotnet").at("/sdk/version").asText(null),
                 sdk + " sdk.version");
         }
+        if (requirements
+                .stream()
+                .noneMatch(item -> item.tool().equals("dotnet"))) {
+            for (String file : files) {
+                if (file.endsWith(".csproj")) targetFramework(prefix + file);
+            }
+        }
+    }
+
+    /** 未指定 SDK 时，为单一目标框架匹配同系列 SDK，以使用随镜像提供的离线引用包。 */
+    private void targetFramework(String file) {
+        try {
+            Element root = UpstreamAnalysisServiceImpl.parsePom(manifestText(file));
+            for (Node child = root.getFirstChild();
+                child != null;
+                child = child.getNextSibling()) {
+                if (!(child instanceof Element group) ||
+                    !"PropertyGroup".equals(group.getLocalName())) continue;
+                String value = UpstreamAnalysisServiceImpl.directText(group,
+                    "TargetFramework");
+                if (value.matches("net[0-9]{1,8}[.][0-9]{1,8}")) add("dotnet",
+                    value.substring(3),
+                    file + " TargetFramework");
+            }
+        } catch (IOException
+            | SAXException
+            | ParserConfigurationException ignored) {
+            add("dotnet", "?", file);
+        }
     }
 
     static String packageManager(JsonNode manifest) {
@@ -245,9 +274,15 @@ final class ToolDeclarations {
         }
     }
 
+    /** 仅在解析清单时跳过 UTF-8 字节序标记，保留提交中的原始内容。 */
+    private String manifestText(String file) {
+        String text = manifests.getOrDefault(file, "");
+        return text.startsWith("\uFEFF") ? text.substring(1) : text;
+    }
+
     private JsonNode json(String file, String tool) {
         try {
-            JsonNode result = mapper.readTree(manifests.getOrDefault(file, ""));
+            JsonNode result = mapper.readTree(manifestText(file));
             if (result != null && result.isObject()) return result;
         } catch (IOException ignored) {
             // 只向报告写入来源，不透出原始 JSON。

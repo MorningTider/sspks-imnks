@@ -127,6 +127,91 @@ class ToolDeclarationsTest {
     }
 
     @Test
+    void usesDotnetTargetFrameworkOnlyWhenNoSdkIsSpecified() {
+        String file = "site/App.csproj";
+        String body =
+            "\uFEFF<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>";
+        assertEquals(List.of(new ToolRequirement("dotnet", "8.0", file + " TargetFramework")),
+            ToolDeclarations.inspect(new ObjectMapper(),
+                "site",
+                List.of("dotnet"),
+                List.of("App.csproj"),
+                Map.of(file, body)));
+        assertEquals(List.of(new ToolRequirement("dotnet",
+                    "9.0.201",
+                    "global.json sdk.version")),
+            ToolDeclarations.inspect(new ObjectMapper(),
+                "site",
+                List.of("dotnet"),
+                List.of("App.csproj"),
+                Map.of(file,
+                    body,
+                    "global.json",
+                    "{\"sdk\":{\"version\":\"9.0.201\"}}")));
+    }
+
+    @Test
+    void onlyInfersExplicitInstalledCmakeBinary() {
+        String single =
+            "project(Demo)\nadd_executable(api src/main.cpp)\ninstall(TARGETS api RUNTIME DESTINATION bin)\n";
+        for (String extra : List.of("",
+            "add_executable(other a.c)",
+            "add_subdirectory(nested)",
+            "set_target_properties(api PROPERTIES OUTPUT_NAME other)")) {
+            List<BuildLocation> locations = service.buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of("CMakeLists.txt"),
+                    Map.of("CMakeLists.txt", single + extra),
+                    List.of(),
+                    false));
+            assertEquals(extra.isEmpty() ? List.of("dist/bin/api") : List.of(),
+                locations.getFirst().outputs());
+        }
+    }
+
+    @Test
+    void ancestorSdkPinDoesNotIntroduceAPhantomBuildLocation() {
+        List<BuildLocation> locations = service.buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of("global.json"),
+                Map.of("global.json",
+                    "\uFEFF{\"sdk\":{\"version\":\"8.0.413\"}}",
+                    "src/Api.csproj",
+                    "<Project/>"),
+                List.of("src/Api.csproj"),
+                false));
+        assertEquals(1, locations.size());
+        assertEquals("src", locations.getFirst().workDirectory());
+        assertEquals(List.of("dotnet 8.0.413"),
+            constraints(locations.getFirst(), "dotnet"));
+        assertTrue(locations.getFirst().checks().isEmpty());
+    }
+
+    @Test
+    void boundsDynamicRootProjectReadsAndFlagsAmbiguousTargets(@TempDir Path repository) throws Exception {
+        git(repository, "init", "--quiet", "--template=");
+        for (int i = 0; i < 25; i++) {
+            Files.writeString(repository.resolve("App" + i + ".csproj"),
+                "<Project/>");
+        }
+        git(repository, "add", ".");
+        git(repository,
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "--no-gpg-sign",
+            "-qm",
+            "fixed");
+        HttpsGitVersionLookup lookup = new HttpsGitVersionLookup();
+        ReflectionTestUtils.setField(lookup, "httpsProxy", "");
+        ReflectionTestUtils.setField(lookup, "caFile", "");
+        HttpsGitVersionLookup.BuildFiles files = lookup.inspectCommit(repository,
+            git(repository, "rev-parse", "HEAD"),
+            null);
+        assertTrue(files.nestedScanTruncated());
+        assertEquals(24, files.manifests().size());
+        assertFalse(service.buildLocations(files).getFirst().checks().isEmpty());
+    }
+
+    @Test
     void readsOnlyRegularFilesInFixedGitTree(@TempDir Path repository) throws Exception {
         git(repository, "init", "--quiet", "--template=");
         Files.writeString(repository.resolve(".nvmrc"), "v22");

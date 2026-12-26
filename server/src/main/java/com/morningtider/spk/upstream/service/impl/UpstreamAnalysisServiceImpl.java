@@ -22,9 +22,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.TreeSet;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import javax.xml.XMLConstants;
@@ -326,6 +329,10 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         TreeSet<String> entries = new TreeSet<>();
         TreeSet<String> outputs = new TreeSet<>();
         List<String> checks = new ArrayList<>();
+        if (files
+                .stream()
+                .filter(name -> name.endsWith(".csproj"))
+                .count() > 1) checks.add("同一目录有多个 .NET 项目，请指定构建目标");
         if (files.contains("package.json")) {
             if (!files.contains("pnpm-lock.yaml") &&
                 !files.contains("package-lock.json") &&
@@ -369,6 +376,11 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
                     name.matches("[A-Za-z0-9_-]{1,80}")) addPath(outputs, "target/release/" + name);
             }
             if (!files.contains("Cargo.lock")) checks.add("缺少 Cargo.lock");
+            if (cargo.hasErrors()) checks.add("Cargo.toml 格式错误");
+            if (cargo.contains("workspace")) checks.add("Cargo 工作区需要确认目标程序");
+        }
+        if (files.contains("CMakeLists.txt")) {
+            installedExecutable(manifests.getOrDefault(prefix + "CMakeLists.txt", "")).ifPresent(outputs::add);
         }
         if (files.contains("go.mod")) {
             manifests
@@ -408,6 +420,36 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
                 manifests));
     }
 
+    // 只识别唯一且显式安装的可执行文件，含条件、变量目标和子目录的构建交给用户确认。
+    private static Optional<String> installedExecutable(String source) {
+        String name = null;
+        String path = null;
+        Pattern command = Pattern.compile("(?i)add_executable\\s*\\(\\s*([a-z0-9_][a-z0-9_-]{0,79})\\s+[a-z0-9_./ +_-]+\\)");
+        Pattern install = Pattern.compile("(?i)install\\s*\\(\\s*TARGETS\\s+([a-z0-9_][a-z0-9_-]{0,79})\\s+(?:RUNTIME\\s+)?DESTINATION\\s+(bin|sbin)\\s*\\)");
+        if (source.contains("#[") || source.contains("[[")) return Optional.empty();
+        for (String raw : source.lines().toList()) {
+            String line = raw.split("#", 2)[0].strip();
+            if (line.isEmpty()) continue;
+            String lower = line.toLowerCase(Locale.ROOT);
+            if (lower.matches("(?:add_subdirectory|include|if|foreach|macro|function)\\s*\\(.*") ||
+                lower.contains("output_name") ||
+                lower.contains("executable_suffix")) return Optional.empty();
+            if (lower.startsWith("add_executable")) {
+                Matcher match = command.matcher(line);
+                if (name != null || !match.matches()) return Optional.empty();
+                name = match.group(1);
+            }
+            if (lower.startsWith("install")) {
+                Matcher match = install.matcher(line);
+                if (path != null ||
+                    !match.matches() ||
+                    !match.group(1).equals(name)) return Optional.empty();
+                path = "dist/" + match.group(2) + "/" + name;
+            }
+        }
+        return Optional.ofNullable(path);
+    }
+
     private static boolean needsGoChecksum(String module) {
         return (module == null ||
             module.isBlank() ||
@@ -438,8 +480,8 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         }
         if (files.contains("package.json") && files.contains("yarn.lock")) templates.add("yarn");
         if (files.contains("composer.json")) templates.add("composer");
-        if (files.contains("global.json") ||
-            files.stream().anyMatch(name -> name.endsWith(".csproj"))) templates.add("dotnet");
+        // global.json 由子项目继承，只约束 SDK，不能单独作为构建入口。
+        if (files.stream().anyMatch(name -> name.endsWith(".csproj"))) templates.add("dotnet");
         if (files.contains("pyproject.toml") || files.contains("setup.py")) {
             templates.add("python");
         } else if (files.contains("requirements.txt") ||

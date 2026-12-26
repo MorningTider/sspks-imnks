@@ -9,15 +9,28 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import sspks_probe_qb as qb
+import sspks_probe_http as qb
+from sspks_probe_steps import snapshot, extract
+from sspks_app_probe import EXTENSIONS
+
+
+SPEC = EXTENSIONS["qBittorrent"]
+PROFILE = SPEC["backup"]["roots"][0]
 
 
 class QueueTests(unittest.TestCase):
     def setUp(self):
-        self.folder = Path("/tmp/samples")
-        self.jobs = {"old": ("first.txt", 0)}
-        self.row = dict(hash="old", name="first.txt", progress=0, save_path=str(self.folder),
+        self.client = qb.Client(SPEC["http"], {"live": "/tmp", "oldincomplete": 2, "oldcomplete": 1,
+                                                "incompleteId": "old", "completeId": "two"})
+        self.row = dict(hash="old", name="incomplete.txt", progress=0, save_path="/tmp/samples",
                         state="stoppedDL", priority=2)
+        self.job = dict(self.row, hash="two", name="complete.txt", priority=1, progress=1, state="stoppedUP")
+        self.settings = SPEC["http"]["groups"]["restore"][0]["expect"]
+
+    def verify(self, records):
+        with patch.object(qb.time, "sleep"), patch.object(self.client, "send",
+                side_effect=lambda step: (200, json.dumps(self.settings if step["id"] == "preferences" else records))):
+            self.client.group("restore")
 
     def test_trackerless_task_hashes(self):
         data, torrent, identifier = qb.fixture("fixture.txt")
@@ -29,57 +42,61 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(hashlib.sha1(torrent[7:-1]).hexdigest(), identifier)
 
     def test_wrong_identity_path_progress_or_running_task_cannot_pass(self):
-        self.assertEqual(qb.snapshot([self.row], self.folder, self.jobs), {"old": 2})
-        self.assertIsNone(qb.snapshot([], self.folder, self.jobs))
+        self.verify([self.row, self.job])
+        with self.assertRaisesRegex(ValueError, "resume"):
+            self.verify([])
         for key, value in dict(hash="different", name="lost", progress=1, save_path="/tmp",
                                state="downloading").items():
-            with self.subTest(key=key):
-                self.assertIsNone(qb.snapshot([{**self.row, key: value}], self.folder, self.jobs))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "resume"):
+                self.verify([{**self.row, key: value}, self.job])
 
     def test_restored_preferences_and_queue_must_match(self):
-        settings = dict(qb.SETTINGS, web_ui_port=qb.PORT)
-        with patch.object(qb, "request", side_effect=[json.dumps(settings), json.dumps([self.row])]):
-            with self.assertRaisesRegex(ValueError, "qb-queue"):
-                qb.verify(self.folder, self.jobs, {"old": 1})
+        with self.assertRaisesRegex(ValueError, "resume"):
+            self.verify([{**self.row, "priority": 1}, self.job])
         for key in ("web_ui_port", "max_active_downloads"):
-            with patch.object(qb, "request", return_value=json.dumps({**settings, key: 0})):
-                with self.assertRaisesRegex(ValueError, "qb-preferences"):
-                    qb.verify(self.folder, self.jobs)
+            with patch.object(self.client, "send", return_value=(200, json.dumps({**self.settings, key: 0}))):
+                with self.assertRaisesRegex(ValueError, "preferences"):
+                    self.client.group("restore")
 
 
 class RestoreTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.state = Path(scratch.name)
+        self.state = Path(scratch.name).resolve()
         self.snapshot = self.state / ".sspks-snapshots/qBittorrent-sample.tar"
         self.snapshot.parent.mkdir()
         self.snapshot.with_suffix(".json").write_text(json.dumps(
             dict(package="qBittorrent", version="5.3.2-2", file=self.snapshot.name)))
 
+    def restore(self):
+        file = snapshot(self.state, "qBittorrent", os.environ["SSPKS_TARGET_VERSION"])
+        extract(file, self.state / "restored", SPEC["backup"], {})
+        return file, self.state / "restored" / PROFILE
+
     def archive(self, *extra):
         with tarfile.open(self.snapshot, "w") as archive:
             for entry in ("config/qBittorrent.conf", "data/BT_backup/task.fastresume", *extra):
-                item = tarfile.TarInfo(qb.PROFILE + "/" + entry)
+                item = tarfile.TarInfo(PROFILE + "/" + entry)
                 item.size = 1
                 archive.addfile(item, io.BytesIO(b"x"))
 
     @patch.dict(os.environ, SSPKS_TARGET_VERSION="5.3.2-2")
     def test_actual_resume_is_read_from_snapshot(self):
         self.archive()
-        snapshot, profile = qb.restore_fixture(self.state)
+        snapshot, profile = self.restore()
         self.assertEqual(snapshot, self.snapshot)
         self.assertEqual((profile / "data/BT_backup/task.fastresume").read_bytes(), b"x")
 
     @patch.dict(os.environ, SSPKS_TARGET_VERSION="5.3.2-2")
     def test_unexpected_archive_path_is_not_extracted(self):
         self.archive("../../outside")
-        with self.assertRaisesRegex(ValueError, "qb-backup-entry"):
-            qb.restore_fixture(self.state)
+        with self.assertRaisesRegex(ValueError, "unsafe-backup"):
+            self.restore()
         self.assertFalse((self.state / "outside").exists())
 
     @patch.dict(os.environ, SSPKS_TARGET_VERSION="5.3.2-3")
     def test_other_revision_is_not_accepted(self):
         self.archive()
-        with self.assertRaisesRegex(ValueError, "qb-backup-version"):
-            qb.restore_fixture(self.state)
+        with self.assertRaisesRegex(ValueError, "backup-version"):
+            self.restore()

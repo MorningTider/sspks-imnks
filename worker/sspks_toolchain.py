@@ -25,6 +25,9 @@ CATALOG = {
     "gradle": ("gradle", {"gradle", "jdk"}, set()),
     "go": ("golang", {"go"}, set()),
     "cargo": ("rust", {"cargo", "rust"}, set()),
+    "composer": ("php", {"php", "composer"}, set()),
+    "cmake": ("gcc", {"gcc", "cmake"}, set()),
+    "dotnet": ("mcr.microsoft.com/dotnet/sdk", {"dotnet"}, set()),
 }
 
 
@@ -36,7 +39,12 @@ def parse_lock(step):
     versions = {}
     for field in fields:
         name, _, value = field.partition("=")
-        valid = re.fullmatch("[0-9a-f]{128}", value) if name in ("sha512", "native512") else VERSION.fullmatch(value)
+        if name == "sha256":
+            valid = re.fullmatch("[0-9a-f]{64}", value)
+        elif name in ("sha512", "native512"):
+            valid = re.fullmatch("[0-9a-f]{128}", value)
+        else:
+            valid = VERSION.fullmatch(value)
         check(valid and name not in versions, "Duplicate tool or invalid version lock.")
         versions[name] = value
     return versions
@@ -80,13 +88,20 @@ def validate_pin(step):
     check(step.get("executor") == executor and not step.get("dependencyArchiveSha256")
           and not step.get("dependencyInput"), "Automatic tools cannot override an executor or a fixed archive.")
     image = step.get("image") or ""
-    check(re.fullmatch(r"docker\.io/library/" + repo + r"@sha256:[0-9a-f]{64}", image),
+    repository = repo if "/" in repo else "docker.io/library/" + repo
+    check(re.fullmatch(re.escape(repository) + r"@sha256:[0-9a-f]{64}", image),
           "An automatic image must be pinned to its official repository.")
     versions = parse_lock(step)
+    supplemental = versions.pop("sha256", None)
+    check(bool(supplemental) == (template in ("composer", "cmake")),
+          "Additional tool digest missing or not supported for this template.")
     if "native512" in versions:
         check(template == "pnpm" and "sha512" not in versions, "Invalid native package manager lock.")
     checksum = versions.pop("sha512", None) or versions.pop("native512", None)
     check(required <= versions.keys() <= (required | optional), "Incomplete or unexpected tool lock.")
+    if template in ("composer", "cmake", "dotnet"):
+        check(all(re.fullmatch(r"[0-9]{1,8}(?:[.][0-9]{1,8}){2}", version) for version in versions.values()),
+              "Lock the full compiler and tool release numbers.")
     check(bool(checksum) == (repo == "node" and template in versions), "Node package manager digest mismatch.")
     return versions, checksum
 
@@ -122,13 +137,15 @@ def prepare_tools(stages, workspace, log_stage, deadline, *, replay=False):
     try:
         check(not replay, "Replay cannot download automatic tools or project dependencies.")
         allowed = {x.strip() for x in os.getenv("SPK_BUILD_IMAGE_REGISTRIES", "").split(",") if x.strip()}
-        check(os.getenv("SPK_TOOLCHAIN_PUBLIC_ENABLED", "true").lower() == "true"
-              and (not allowed or "docker.io" in allowed), "Public toolchain discovery is disabled on this Worker.")
+        check(os.getenv("SPK_TOOLCHAIN_PUBLIC_ENABLED", "true").lower() == "true",
+              "Public toolchain discovery is disabled on this Worker.")
         images = {}
         for step in stages:
             if step.get("autoToolchain") or step.get("toolchainLock"):
                 validate_pin(step)
-                log("Toolchain " + step["toolchainLock"].split(";sha512=")[0].split(";native512=")[0])
+                check(not allowed or step["image"].split("/")[0] in allowed,
+                      "The locked registry is disabled on this Worker.")
+                log("Toolchain " + step["toolchainLock"].split(";sha512=")[0].split(";native512=")[0].split(";sha256=")[0])
                 images[step["image"]] = None
         for image in images:
             retry(hydrate, deadline, log)
@@ -167,7 +184,7 @@ def prepare_inputs(workspace, index, step, commit, environment, deadline, log_pa
             environment["SPK_WORKER_SCRIPT_TOOLS"] = "1"
             return
         versions, checksum = validate_pin(step)
-        environment["SPK_WORKER_TOOLCHAIN"] = step["toolchainLock"].split(";sha512=")[0].split(";native512=")[0]
+        environment["SPK_WORKER_TOOLCHAIN"] = ";".join([worker_target_platform(), *(k + "=" + v for k, v in versions.items())])
         environment.pop("SPK_WORKER_DEPENDENCY_ROOT", None)
         if checksum:
             retry(prepare_manager, deadline, log)

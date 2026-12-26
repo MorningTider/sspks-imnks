@@ -99,7 +99,8 @@ test("顶栏只保留统一接入，同仓库忽略大小写和 .git/，打开�
     assert.doesNotMatch(html, /仅检测新版本|启用检测/);
     assert.match(html, /自动接入/);
     assert.match(html, /自动匹配已同步的群晖/);
-    assert.match(html, /原生优先.*立即构建、校验并自动发布/);
+    assert.match(html, /原生优先.*立即构建，验收和自动审批通过后发布/);
+    assert.match(html, /SPK_DATA_DIR 的快照.*外部数据库和容器卷需单独配置/);
     state.quickUrl.value = "https://GitHub.com/Owner/EXAMPLE.git/";
     await Promise.all([state.connectRepository(), state.connectRepository()]);
     assert.deepEqual(calls, [[path, "GET", undefined]]);
@@ -711,9 +712,37 @@ test("自动接入按目录和目标架构解析工具版本，固定镜像和�
     assert.equal(url, setupPath);
     assert.equal(body.fallback, null);
     assert.equal(body.recipe.stages[0].image, resolution.image);
+    assert.match(body.recipe.serviceScript, /SPK_DATA_DIR="\$SYNOPKG_PKGVAR"\/'data'/);
+    assert.deepEqual(body.recipe.upgradePolicy, {
+        paths: ["data"],
+        rules: { lifecycle: { persistentPaths: ["data"], verifyStart: true, verifyStop: true, allowRestore: true } },
+    });
+    assert.equal(body.recipe.cleanupAfterUpgrade, false);
     assert.equal(body.recipe.stages[0].autoToolchain, "go");
     assert.equal(body.recipe.stages[0].toolchainLock, resolution.lock);
 });
+
+for (const [template, output, artifactPath, launch, tool] of [
+    ["cargo", "target/release/shelf", "target/release/shelf", "./shelf", "rust"],
+    ["cmake", "dist/bin/lantern", "dist", "./dist/bin/lantern", "cmake"],
+]) {
+    test(template + " 唯一的可执行产物直接进入组包与升级策略", async (t) => {
+        const inputs = analysis();
+        inputs[2].buildLocations = [{
+            workDirectory: ".", templates: [template], outputs: [output],
+            tools: [{tool, constraint:"*", evidence: template}],
+        }];
+        const match = {...resolution, template, versions: {[tool]:"1.2.3"}, lock: "linux/amd64;" + tool + "=1.2.3"};
+        const calls = requests(t, [empty, tagCandidate, ...inputs, match, enabled]);
+        const {state} = await form(Automation, {project:tag, quick:true});
+        await state.load(true);
+        const [url, , body] = calls.at(-1);
+        assert.equal(url, setupPath);
+        assert.equal(body.recipe.stages[0].artifactPath, artifactPath);
+        assert.ok(body.recipe.serviceScript.includes("exec " + launch));
+        assert.deepEqual(body.recipe.upgradePolicy.paths, ["data"]);
+    });
+}
 
 test("匹配固定预设时不附加自动标记", async (t) => {
     const inputs = sourceTools();

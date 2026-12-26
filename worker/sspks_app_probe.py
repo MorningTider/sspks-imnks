@@ -1,4 +1,4 @@
-"""Run a trusted application-specific exercise on two read-only, untrusted Linux payloads."""
+"""Run a trusted declarative exercise on two read-only, untrusted Linux payloads."""
 import argparse
 import importlib.util
 import json
@@ -10,30 +10,41 @@ import sys
 import tempfile
 
 
-# Backwards-compatible, distribution-owned checks. Project policies cannot name a Python module.
-def extensions():
-    path = Path(__file__).with_name("acceptance-extensions.json")
-    if not path.exists() and Path(__file__) == Path("/exercise.py"):
-        return {}
-    rules = json.loads(path.read_bytes())
-    if not all(re.fullmatch("[a-z0-9_]+", item["module"])
-               and item["phase"] in {"build", "verify"}
-               and item["runtime"] in {"standard", "unix-user", "python-node"} for item in rules.values()):
-        raise ValueError("invalid extension inventory")
+# Candidate files and project API requests cannot add or select executable modules.
+CONFIG = Path(__file__).with_name("acceptance-extensions.json")
+MODULES = ("sspks_probe_http.py", "sspks_probe_steps.py", "sspks_probe_pg.py")
+
+
+def extensions(source):
+    profiles = source["profiles"]
+    rules = {}
+    for package, name in source["bindings"].items():
+        spec = profiles[name]
+        if (not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}", package)
+                or "module" in spec or spec["phase"] not in {"build", "verify"}
+                or spec["runtime"] not in {"standard", "unix-user"}):
+            raise ValueError("invalid extension inventory")
+        for key in ("runnerImage", "nodeImage"):
+            if key in spec and not re.fullmatch(r"sha256:[a-f0-9]{64}", spec[key]):
+                raise ValueError("use a locally reviewed image digest")
+        if ("node" in spec.get("aliases", {}).values()) != ("nodeImage" in spec):
+            raise ValueError("incomplete runtime alias")
+        if "postgres" in spec:
+            if type(spec["postgres"]["major"]) is not int or spec["runtime"] != "unix-user":
+                raise ValueError("invalid cluster exercise")
+        else:
+            groups = spec["http"]["groups"]
+            if not all(groups.get(key) for key in ("seed", "verify", "restart", "restore")) or not spec["backup"]:
+                raise ValueError("incomplete service exercise")
+        rules[package] = spec
     return rules
 
 
-EXTENSIONS = extensions()
-PROBES = {name: entry["module"] for name, entry in EXTENSIONS.items()}
+CONFIGURATION = {} if Path(__file__) == Path("/exercise.py") else json.loads(CONFIG.read_bytes())
+EXTENSIONS = {} if Path(__file__) == Path("/exercise.py") else extensions(CONFIGURATION)
 # Official multi-platform manifest IDs. The worker must have their amd64 images.
 RUNNER = "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
-PYTHON = "sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85"
-NODE = "sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e"
 HERE = Path(__file__).resolve().parent
-
-
-def probe_file(package):
-    return HERE / ("sspks_probe_" + PROBES[package] + ".py")
 
 
 def load(path):
@@ -46,6 +57,26 @@ def load(path):
 def check(condition, reason):
     if not condition:
         raise ValueError(reason)
+
+
+def diagnostic(exc):
+    """Only built-in categories and locations in trusted, mounted modules may leave Docker."""
+    if isinstance(exc, ValueError) and re.fullmatch(r"(?:probe|pg)-[a-z0-9-]{1,55}", str(exc)):
+        return str(exc)
+    category = next((kind.__name__.lower() for kind in
+                     (FileNotFoundError, FileExistsError, PermissionError, OSError, subprocess.TimeoutExpired,
+                      KeyError, IndexError, TypeError, ValueError, AttributeError, ImportError, RuntimeError)
+                     if isinstance(exc, kind)), "exception")
+    source = "exercise"
+    line = 0
+    frame = exc.__traceback__
+    while frame is not None:
+        location = Path(frame.tb_frame.f_code.co_filename)
+        if location.name in (*MODULES, "exercise.py", "sspks_app_probe.py"):
+            source = location.stem.removeprefix("sspks_probe_").removeprefix("sspks_")
+            line = frame.tb_lineno
+        frame = frame.tb_next
+    return f"probe-{source.replace('_', '-')}-{line}-{category}"
 
 
 def exercise():
@@ -64,12 +95,15 @@ def exercise():
         os.dup2(sink.fileno(), 1)
         os.dup2(sink.fileno(), 2)
         try:
-            load(Path("/adapter.py")).run(Path("/previous"), Path("/target"), state)
+            package, profile = json.loads(Path("/profile.json").read_bytes())
+            roots = (Path("/previous"), Path("/target"), state)
+            if "postgres" in profile:
+                load(Path("/sspks_probe_pg.py")).run(*roots, profile["postgres"])
+            else:
+                sys.modules["sspks_probe_http"] = load(Path("/sspks_probe_http.py"))
+                load(Path("/sspks_probe_steps.py")).Exercise(package, profile, *roots).run()
         except Exception as exc:
-            reason = str(exc)
-            if not isinstance(exc, ValueError) or not re.fullmatch(r"[a-z0-9_]{1,16}-[a-z0-9-]{1,55}", reason):
-                reason = "application-check"
-            os.write(result, reason.encode())
+            os.write(result, diagnostic(exc).encode())
             return
     os.write(result, b"passed")
 
@@ -82,29 +116,33 @@ def mount(path, destination):
 
 def run(gate, args, work):
     uid, gid = os.getuid() or 1000, os.getgid() or 1000
-    runtime = EXTENSIONS[args.package]["runtime"]
-    image = PYTHON if runtime == "python-node" else RUNNER
+    spec = EXTENSIONS[args.package]
+    image = spec.get("runnerImage", RUNNER)
     gate.verify_image(image, amd64=True)
     shim = work / "python3"
     shim.write_text('#!/bin/sh\nexec /usr/local/bin/python3 -IB "$@"\n')
     shim.chmod(0o555)
+    profile = work / "profile.json"
+    profile.write_text(json.dumps([args.package, spec]))
+    profile.chmod(0o444)
     mounts = []
     for path, target in [(args.previous, "/previous"), (args.target, "/target"),
                          (args.previous_scripts, "/previous-scripts"), (args.target_scripts, "/target-scripts"),
-                         (Path(__file__), "/exercise.py"), (probe_file(args.package), "/adapter.py"),
+                         (Path(__file__), "/exercise.py"), (profile, "/profile.json"),
+                         *((HERE / name, "/" + name) for name in MODULES),
                          (shim, "/usr/bin/python3")]:
         mounts.extend(mount(path, target))
     common = ["--network", "none", "--platform", "linux/amd64", "--user", f"{uid}:{gid}"]
-    if runtime == "python-node":
-        gate.verify_image(NODE, amd64=True)
+    if node_image := spec.get("nodeImage"):
+        gate.verify_image(node_image, amd64=True)
         # This client reads only the executable of the pinned official image.
         node = work / "node"
-        with gate.container(*common, "--entrypoint", "/bin/sleep", NODE, "120") as source:
+        with gate.container(*common, "--entrypoint", "/bin/sleep", node_image, "120") as source:
             gate.docker("cp", source + ":/usr/local/bin/node", str(node), timeout=90)
         check(not node.is_symlink() and node.is_file(), "node")
         node.chmod(0o555)
         mounts.extend(mount(node, "/node"))
-    if runtime == "unix-user":
+    if spec["runtime"] == "unix-user":
         passwd = work / "passwd"
         passwd.write_text(f"root:x:0:0:root:/root:/bin/false\nsspks:x:{uid}:{gid}:Upgrade test:/tmp:/bin/false\n")
         passwd.chmod(0o444)
@@ -123,7 +161,7 @@ def run(gate, args, work):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--package", choices=PROBES, required=True)
+    parser.add_argument("--package", choices=EXTENSIONS, required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--cleanup", required=True, choices=("0", "1"))
     for name in ("previous", "previous-scripts", "target", "target-scripts"):

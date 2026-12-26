@@ -1,6 +1,7 @@
-"""Private probe for the disposable, network-isolated BookOrbit test container."""
+"""Private profile interpreter for the disposable, network-isolated migration container."""
 from contextlib import contextmanager
 import http.client
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -13,12 +14,20 @@ import time
 
 
 STATE = Path("/tmp/acceptance")
-BOOKS = STATE / "books"
-PORT = 18430
-ROOT = "http://127.0.0.1:" + str(PORT)
-SAMPLE = "第一章 升级验收\n原生书库只读比对\n第二章 测试\n保留原始字节\n".encode()
-GUARD = "upgrade-guard.json"
-RESULT = "schema-upgrade-result.json"
+HERE = Path(__file__).resolve().parent
+WORKER = HERE if (HERE / "sspks_probe_http.py").exists() else HERE.parent.parent / "worker"
+spec = importlib.util.spec_from_file_location("loopback", WORKER / "sspks_probe_http.py")
+loopback = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(loopback)
+
+
+def configure(profile, package):
+    global PROFILE, PACKAGE, PROTECTION, PORT, GUARD, RESULT, CONFIG
+    PROFILE, PACKAGE = profile, package
+    PROTECTION = PROFILE["protection"]
+    PORT = PROFILE["http"]["port"]
+    GUARD, RESULT = PROTECTION["pointer"], PROTECTION["result"]
+    CONFIG = PROTECTION["requiredEntries"][0]
 
 
 class Failure(Exception):
@@ -30,73 +39,35 @@ def require(condition, step):
         raise Failure(step)
 
 
-def request(path, status, data=None, token=None, headers=None):
-    connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=40)
-    fields = dict(headers or {})
-    if token:
-        fields["Authorization"] = "Bearer " + token
-    if isinstance(data, dict):
-        fields["Content-Type"] = "application/json"
-        data = json.dumps(data).encode()
-    try:
-        connection.request("POST" if data is not None else "GET", "/api/v1/" + path, data, fields)
-        response = connection.getresponse()
-        require(response.status == status, "http-" + str(response.status))
-        return response.read(2 * 1024 * 1024)
-    finally:
-        connection.close()
-
-
-def upload(library, token, name):
-    boundary = secrets.token_hex(24)
-    sample = SAMPLE + name.encode()
-    content = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}.txt"\r\n'
-               'Content-Type: text/plain\r\n\r\n').encode() + sample + f"\r\n--{boundary}--\r\n".encode()
-    result = request(f"libraries/{library}/upload", 201, content, token,
-                     {"Content-Type": "multipart/form-data; boundary=" + boundary})
-    book = json.loads(result)["bookId"]
-    verify_book(book, token, name)
-    return book
-
-
-def verify_book(book, token, name):
-    require(type(book) is int and book > 0, "invalid-book")
-    detail = json.loads(request(f"books/{book}", 200, token=token))
-    file_id = next(item["id"] for item in detail["files"] if item["format"] == "txt")
-    path = f"books/files/{file_id}/serve"
-    require(request(path, 200, token=token) == SAMPLE + name.encode(), "content")
-    require(request(path, 206, token=token, headers={"Range": "bytes=0-11"}) == SAMPLE[:12], "range")
+def scratch(config):
+    return {**config, "storage": str(STATE / PROFILE["storage"]),
+            "url": "http://127.0.0.1:" + str(PORT), "port": str(PORT), "state": str(STATE),
+            "databaseUrl": "postgresql://probe:" + config["db"] + "@127.0.0.1:5432/" + PROFILE["database"]}
 
 
 def exercise(previous, config):
-    account = {"username": "schema_probe", "password": config["password"]}
-    if previous:
-        require(json.loads(request("auth/setup-status", 200))["needsSetup"] is True, "not-clean")
-        request("auth/setup", 201, dict(account, name="Schema Probe", email="probe@example.test"),
-                headers={"x-setup-token": config["bootstrap"]})
-    credentials = json.loads(request("auth/login", 200, dict(account, clientKind="native")))
-    token = credentials["accessToken"]
-    require(bool(token), "login")
+    values = scratch(config)
+    plan = PROFILE["http"]
     sample = STATE / "sample.json"
+    old = {}
+    if not previous:
+        old = json.loads(sample.read_bytes())
+        require(set(old) == set(plan["preserve"]), "content")
+        values.update(old)
+    try:
+        loopback.Client(plan, values).group("seed" if previous else "verify")
+    except loopback.Failure as exc:
+        reason = str(exc).removeprefix("probe-")
+        raise Failure(reason if reason in ("content", "range", "login", "not-clean") else "probe-failed") from None
     if previous:
-        library = json.loads(request("libraries", 201, {
-            "name": "隔离升级验收", "icon": "book", "folders": [str(BOOKS)], "watch": False,
-        }, token))["id"]
-        book = upload(library, token, "before")
-        sample.write_text(json.dumps([library, book]))
+        sample.write_text(json.dumps({key: values[key] for key in plan["preserve"]}))
     else:
-        library, book = json.loads(sample.read_text())
-        verify_book(book, token, "before")
-        require(upload(library, token, "after") != book, "new-import")
+        key = plan["distinct"]
+        require(old[key] != values[key], "new-import")
 
 
 def application_env(config):
-    return {
-        "LIBRARY_BROWSE_ROOT": str(BOOKS), "COVER_SLOTS_BACKFILL_MODE": "skip",
-        "APP_URL": ROOT, "JWT_SECRET": config["jwt"], "SETUP_BOOTSTRAP_TOKEN": config["bootstrap"],
-        "AI_ENCRYPTION_KEY": config["key"], "PODCAST_ENCRYPTION_KEY": config["key"],
-        "DATABASE_URL": "postgresql://probe:" + config["db"] + "@127.0.0.1:5432/bookorbit_spk_pathcheck_acceptance",
-    }
+    return loopback.render(PROFILE["env"], scratch(config))
 
 
 def wait_healthy(process):
@@ -104,34 +75,33 @@ def wait_healthy(process):
     while time.monotonic() < deadline:
         require(process is None or process.poll() is None, "service-exit")
         try:
-            if json.loads(request("health", 200))["status"] == "ok":
-                return
-        except (OSError, http.client.HTTPException, Failure):
+            loopback.Client({"port": PORT, "timeout": 40}, {}).execute({
+                "id": "ready", "path": PROTECTION["health"], "expect": PROTECTION["response"]})
+            return
+        except (OSError, http.client.HTTPException, loopback.Failure):
             pass
         time.sleep(1)
     raise Failure("health-timeout")
 
 
 def probe(root, config, migrate):
-    for name in ("home", "data", "books"):
+    for name in ("home", "data", PROFILE["storage"]):
         (STATE / name).mkdir(mode=0o700, parents=True, exist_ok=True)
     env = {
         **application_env(config),
         "PATH": str(root / "bin") + ":/usr/bin:/bin", "LD_LIBRARY_PATH": str(root / "lib"),
-        "HOME": str(STATE / "home"), "NODE_ENV": "production", "HOST": "127.0.0.1",
-        "APP_DATA_PATH": str(STATE / "data"), "BOOKS_PATH": str(BOOKS),
-        "BOOK_DOCK_PATH": str(STATE / "data/bookdock"), "PORT": str(PORT),
-        "FFMPEG_PATH": str(root / "bin/ffmpeg"), "FFPROBE_PATH": str(root / "bin/ffprobe"),
+        "HOME": str(STATE / "home"),
+        **loopback.render(PROFILE["directEnv"], dict(scratch(config), root=str(root))),
     }
-    options = dict(cwd=root / "app", env=env, stdout=subprocess.DEVNULL,
+    options = dict(cwd=root / PROFILE["workingDirectory"], env=env, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
-    node = [str(root / "bin/node"), "--max-old-space-size=512"]
+    program = [str(root / PROFILE["program"]), *PROFILE["arguments"]]
     if migrate:
-        result = subprocess.run(node + ["dist/scripts/migrate.js"], timeout=180, **options)
+        result = subprocess.run(program + [PROFILE["migration"]], timeout=180, **options)
         if result.returncode:
             raise SystemExit(41)
         return
-    service = subprocess.Popen(node + ["dist/main.js"], **options)
+    service = subprocess.Popen(program + [PROFILE["launch"]], **options)
     try:
         wait_healthy(service)
         exercise(root == Path("/previous"), config)
@@ -144,7 +114,7 @@ def probe(root, config, migrate):
 
 def original_files(config):
     service = {"schemaVersion": 1, "mode": "isolated", "port": PORT, "environment": application_env(config)}
-    return {"service.json": json.dumps(service).encode(),
+    return {CONFIG: json.dumps(service).encode(),
             GUARD: b'{"oldMigrationSha256":"previous-run"}',
             RESULT: b'{"passed":true,"sourceCommit":"previous-run"}'}
 
@@ -161,8 +131,8 @@ def private(path, directory=False):
 def check_backup(files, previous):
     private(STATE / GUARD)
     guard = json.loads((STATE / GUARD).read_bytes())
-    backup = Path(guard["configurationBackup"])
-    require(guard["oldMigrationSha256"] == previous and backup.parent == STATE / "backups"
+    backup = Path(guard[PROTECTION["pointerField"]])
+    require(guard["oldMigrationSha256"] == previous and backup.parent == STATE / PROTECTION["parent"]
             and backup.name != "..", "backup-pointer")
     private(backup.parent, directory=True)
     private(backup, directory=True)
@@ -170,8 +140,8 @@ def check_backup(files, previous):
     for name, expected in files.items():
         private(backup / name)
         require((backup / name).read_bytes() == expected, "backup-contents")
-    private(STATE / "service.json")
-    require((STATE / "service.json").read_bytes() == files["service.json"], "service-config")
+    private(STATE / CONFIG)
+    require((STATE / CONFIG).read_bytes() == files[CONFIG], "service-config")
     return backup
 
 
@@ -196,11 +166,11 @@ def lifecycle_env(root):
 
 def lifecycle_command(root, action, expected=0, protection=None):
     if protection:
-        command = [sys.executable, "-IB", "/protection/sspks-upgrade", "bookorbit-native", protection, "1", action]
+        command = [sys.executable, "-IB", "/protection/sspks-upgrade", PACKAGE, protection, "1", action]
     elif action in ("preupgrade", "postupgrade"):
         command = ["/bin/sh", "/hooks/" + action]
     else:
-        command = [sys.executable, "-IB", str(root / "native-service.py"), action,
+        command = [sys.executable, "-IB", str(root / PROFILE["controller"]), action,
                    "--root", str(root), "--state", str(STATE)]
     result = subprocess.run(command, cwd=root, env=lifecycle_env(root), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, timeout=300)
@@ -217,7 +187,7 @@ def native_service(root):
     rosetta = os.readlink("/proc/1/exe") == "/run/rosetta/rosetta"
     process = None
     if rosetta:
-        process = subprocess.Popen([sys.executable, "-IB", str(root / "native-service.py"), "supervise",
+        process = subprocess.Popen([sys.executable, "-IB", str(root / PROFILE["controller"]), "supervise",
                                     "--root", str(root), "--state", str(STATE)], cwd=root, env=lifecycle_env(root),
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
@@ -239,9 +209,9 @@ def native_service(root):
 def check_cleanup(files, backup, receipt):
     require(not os.path.lexists(backup) and not os.path.lexists(STATE / GUARD)
             and not os.path.lexists(STATE / ".sspks-upgrade-pending"), "protection-cleanup")
-    private(STATE / "service.json")
+    private(STATE / CONFIG)
     private(STATE / RESULT)
-    require((STATE / "service.json").read_bytes() == files["service.json"]
+    require((STATE / CONFIG).read_bytes() == files[CONFIG]
             and (STATE / RESULT).read_bytes() == receipt, "protection-retained")
 
 
@@ -287,13 +257,15 @@ if __name__ == "__main__":
         require(os.geteuid() != 0 and Path("/.dockerenv").exists() and live == {"lo"}, "not-isolated")
         os.umask(0o077)
         action, source = sys.argv[1:]
+        config = json.load(sys.stdin)
+        configure(config["profile"], config["package"])
         require(source in ("previous", "target"), "arguments")
         if action in ("migrate", "http"):
-            probe(Path("/") / source, json.load(sys.stdin), action == "migrate")
+            probe(Path("/") / source, config, action == "migrate")
         else:
             require((action, source) in (("preupgrade", "previous"), ("postupgrade", "target"),
                                          ("retry", "target")), "arguments")
-            lifecycle(action, Path("/") / source, json.load(sys.stdin))
+            lifecycle(action, Path("/") / source, config)
     except Failure as error:
         raise SystemExit(str(error))
     except OSError as error:
