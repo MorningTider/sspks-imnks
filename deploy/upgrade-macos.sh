@@ -28,6 +28,15 @@ idle() {
         SELECT (SELECT count(*) FROM spk_build_tasks WHERE state IN ('RUNNING','QUEUED','CANCELLING'))
           + (SELECT count(*) FROM upstream_workflow_runs WHERE state IN ('RUNNING','QUEUED'))
           + (SELECT count(*) FROM spk_build_image_preparations WHERE state IN ('RUNNING','QUEUED'));")
+    # 老版本没有自动验收表。独立重验不属于流水线任务，单独核对未过期的租约。
+    local verification
+    verification=$(cd "$app/data" && sqlite3 -readonly "$database" "
+        SELECT count(*) FROM sqlite_master WHERE type='table' AND name='spk_verification_reports';")
+    if [[ $active = 0 && $verification = 1 ]]; then
+        active=$(cd "$app/data" && sqlite3 -readonly "$database" "
+            SELECT count(*) FROM spk_verification_reports
+            WHERE status='RUNNING' AND created_at > (strftime('%s','now') - 1200) * 1000;")
+    fi
     [[ $active = 0 ]] || { echo "Active tasks detected, upgrade cancelled." >&2; return 1; }
 }
 start_service() {

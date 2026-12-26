@@ -30,6 +30,7 @@ import com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
+import com.morningtider.spk.verification.service.VerificationService;
 import jakarta.annotation.Resource;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -47,6 +48,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Component
 class WorkflowReviews {
+
+    @Resource
+    private VerificationService verification;
 
     @Resource
     private WorkflowMatrix matrix;
@@ -436,6 +440,7 @@ class WorkflowReviews {
         }
         transactions.executeWithoutResult(status -> {
             if (runs.cancellation(runId) != null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
+            verification.requireEvidence(runId, artifacts);
             matrix.authorize(runId, artifacts, false);
             publication.requireEvidence(runId, gates);
             for (String id : artifacts) {

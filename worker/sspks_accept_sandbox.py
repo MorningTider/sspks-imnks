@@ -1,0 +1,117 @@
+"""The trusted parent owns Docker. The disposable child has only read-only package mounts."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+
+def inside():
+    import importlib.util
+    live = {flag.parent.name for flag in Path("/sys/class/net").glob("*/flags")
+            if int(flag.read_text().strip(), 16) & 1}
+    if (os.geteuid() == 0 or live != {"lo"} or not Path("/.dockerenv").exists()
+            or os.environ.get("SSPKS_TEST") != "isolated"):
+        raise SystemExit(1)
+    os.umask(0o077)
+    spec = importlib.util.spec_from_file_location("runtime", "/runtime.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    state = Path("/tmp/state")
+    state.mkdir()
+    input_data = json.loads(sys.stdin.buffer.read(128 * 1024))
+    result = os.dup(1)
+    with open(os.devnull, "wb") as sink:
+        os.dup2(sink.fileno(), 1)
+        os.dup2(sink.fileno(), 2)
+        rows = module.run(input_data, state)
+    with os.fdopen(result, "w") as stream:
+        json.dump(rows, stream, ensure_ascii=False)
+
+
+def decode(raw, plan):
+    from sspks_accept_runtime import SUCCESS, FAILURE
+
+    if len(raw) > 128 * 1024:
+        raise ValueError("invalid-report")
+    checks = json.loads(raw)
+    allowed = set(SUCCESS) | {"api." + step["id"] for step in plan.get("checks", [])}
+    done, retry = set(), None
+    for item in checks:
+        key, status = item["id"], item["status"]
+        if key not in allowed or key in done or status not in {"PASSED", "FAILED", "UNCOVERED", "SKIPPED"}:
+            raise ValueError("invalid-report")
+        done.add(key)
+        if status == "FAILED":
+            item["detail"] = FAILURE[key.split(".")[0]]
+        elif status == "PASSED":
+            item["detail"] = SUCCESS.get(key, "接口响应符合预期")
+        elif status == "SKIPPED":
+            item["detail"] = "前序检查未完成"
+        elif item["detail"] not in {"旧版未产生可恢复的文件", "未指定监听端口", "未指定端口或健康检查路径",
+                                    "未指定持久化路径", "未指定 SQLite 数据库", "没有可执行的接口步骤"}:
+            item["detail"] = "未取得足够的运行证据"
+        code = item.pop("code", None)
+        if status == "FAILED" and code in {"PORT_BUSY", "START_TIMEOUT", "READY_TIMEOUT"}:
+            retry = code
+        if set(item) != {"id", "status", "detail"}:
+            raise ValueError("invalid-report")
+    if done != allowed:
+        raise ValueError("incomplete-report")
+    return checks, retry
+
+
+def runner_image(gate, digest, architecture):
+    # Pull a platform-owned immutable manifest on first use. Never resolve a project image.
+    reference = "docker.io/library/python@" + digest
+    platform = "linux/" + architecture
+    def present(name):
+        return gate.docker("image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", name) == digest + " " + platform
+    try:
+        if present(digest):
+            return digest
+    except gate.Refused:
+        pass
+    gate.docker("pull", "--platform", platform, reference, timeout=120)
+    if not present(reference):
+        raise ValueError("runner")
+    return reference
+
+
+def run(gate, plan, previous, target, work, architecture):
+    from sspks_app_probe import RUNNER, mount
+    from sspks_accept_services import dependencies
+
+    here = Path(__file__).resolve().parent
+    image = runner_image(gate, RUNNER, architecture)
+    uid, gid = os.getuid() or 1000, os.getgid() or 1000
+    shim = work / "interpreter"
+    shim.write_text('#!/bin/sh\nexec /usr/local/bin/python3 -IB "$@"\n')
+    shim.chmod(0o555)
+    options = ["--network", "none", "--init", "--cpus=2", "--log-driver=none", "--platform", "linux/" + architecture, "--user", f"{uid}:{gid}",
+               "--tmpfs", "/var/packages:rw,nosuid,nodev,noexec,mode=1777,size=16m", "--env", "SSPKS_TEST=isolated"]
+    for folder, dest in ((previous, "/previous"), (target, "/target")):
+        options.extend(mount(folder / "payload", dest))
+        options.extend(mount(folder / "scripts", dest + "-scripts"))
+    options.extend(mount(shim, "/usr/bin/python3"))
+    options.extend(mount(here / "sspks_accept_runtime.py", "/runtime.py"))
+    options.extend(mount(Path(__file__), "/gate.py"))
+    started = time.monotonic()
+    with gate.container(*options, "--entrypoint", "/bin/sleep", image, "885",
+                        scratch="/tmp:rw,nosuid,nodev,exec,mode=1777,size=1536m") as container:
+        with dependencies(gate, container, plan.get("services", [])) as (env, records):
+            raw = gate.docker("exec", "-i", container, "/usr/local/bin/python3", "-IBS", "/gate.py", "--inside",
+                              timeout=max(1, int(840 - (time.monotonic() - started))),
+                              data=json.dumps(dict(plan, serviceEnv=env), ensure_ascii=False))
+            checks, retry = decode(raw, plan)
+        if records:
+            checks.extend(records)
+            checks.append({"id": "services", "status": "PASSED", "detail": "临时服务已完成独立读写检查"})
+        return checks, retry
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--inside"]:
+    inside()

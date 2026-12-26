@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.verification.mapper.VerificationMapper">
+    <select id="policy" resultType="com.morningtider.spk.verification.mapper.VerificationMapper$Policy">
+        SELECT COALESCE(v.revision,0), v.policy_json
+        FROM upstream_projects p LEFT JOIN spk_verification_policies v ON p.id=v.project_id WHERE p.id=#{project}
+    </select>
+    <insert id="save">
+        <choose>
+            <when test="revision == 0">
+                INSERT INTO spk_verification_policies(project_id,revision,policy_json,actor,updated_at)
+                VALUES (#{project},1,#{json},#{actor},#{time})
+                ON CONFLICT(project_id) DO NOTHING
+            </when>
+            <otherwise>
+                UPDATE spk_verification_policies SET revision=revision+1, policy_json=#{json},
+                    actor=#{actor}, updated_at=#{time} WHERE project_id=#{project} AND revision=#{revision}
+            </otherwise>
+        </choose>
+    </insert>
+    <select id="artifact" resultType="com.morningtider.spk.verification.dto.VerificationDto$Artifact">
+        SELECT id,package_id,version,sha256 FROM spk_artifacts
+        WHERE state NOT IN ('ARCHIVED','PURGING','PURGED','DELETING')
+          AND id IN (
+              SELECT artifact_id FROM spk_build_tasks WHERE project_id=#{project} AND state='SUCCEEDED'
+              UNION SELECT artifact_id FROM upstream_workflow_runs WHERE project_id=#{project}
+              UNION SELECT artifact_id FROM spk_verification_reports WHERE project_id=#{project} AND run_id IS NOT NULL
+          )
+        <if test="id != null">AND id=#{id}</if>
+        ORDER BY created_at DESC,id DESC LIMIT 1
+    </select>
+    <select id="reports" resultType="com.morningtider.spk.verification.entity.VerificationReportDo">
+        SELECT id,artifact_id,created_at,run_id,status,message,report_json,ai_status,revision
+        FROM spk_verification_reports WHERE project_id=#{project}
+        ORDER BY created_at DESC,id DESC LIMIT 20
+    </select>
+    <insert id="queue">
+        INSERT INTO spk_verification_reports(id,project_id,artifact_id,sha256,revision,actor,created_at,status,message,ai_status)
+        SELECT #{row.id},#{row.projectId},#{row.artifactId},#{row.sha256},#{row.revision},#{row.actor},
+            #{row.createdAt},#{row.status},#{row.message},#{row.aiStatus}
+        WHERE NOT EXISTS (SELECT 1 FROM spk_verification_reports WHERE project_id=#{row.projectId}
+            AND run_id IS NULL AND status='RUNNING' AND created_at &gt; #{cutoff})
+    </insert>
+    <update id="finish">
+        UPDATE spk_verification_reports SET status=#{row.status},message=#{row.message},ai_status=#{row.aiStatus},
+            report_json=#{row.reportJson},fingerprint=#{row.fingerprint},generated_checks=#{row.generatedChecks}
+        WHERE id=#{row.id} AND status='RUNNING'
+    </update>
+    <select id="cached" resultType="string">
+        SELECT generated_checks FROM spk_verification_reports
+        WHERE project_id=#{project} AND revision=#{revision} AND fingerprint=#{fingerprint}
+          AND status IN ('PASSED','UNCOVERED') AND generated_checks IS NOT NULL
+          AND json_array_length(generated_checks) &gt; 0
+          AND NOT EXISTS (
+              SELECT 1 FROM json_each(generated_checks) g
+              WHERE NOT EXISTS (
+                  SELECT 1 FROM json_each(report_json, '$.checks') c
+                  WHERE json_extract(c.value,'$.id')='api.' || json_extract(g.value,'$.id')
+                    AND json_extract(c.value,'$.status')='PASSED'
+              )
+          )
+        ORDER BY created_at DESC LIMIT 1
+    </select>
+    <!-- 未入库的下载暂存包按运行和摘要绑定。独立重跑必须晚于本次运行且匹配同一制品。 -->
+    <select id="blocked" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM upstream_workflow_runs r
+            JOIN spk_artifacts a ON a.id IN
+            <foreach collection="artifacts" item="id" open="(" separator="," close=")">#{id}</foreach>
+            LEFT JOIN spk_verification_policies p ON p.project_id=r.project_id
+            WHERE r.id=#{runId}
+              AND COALESCE((
+                SELECT CASE WHEN v.status='UNCOVERED' AND v.report_json IS NULL AND NOT #{externalOnly}
+                    THEN 'MISSING' ELSE v.status END
+                FROM spk_verification_reports v
+                WHERE v.project_id=r.project_id AND v.revision=COALESCE(p.revision,0)
+                  AND v.sha256=a.sha256 COLLATE NOCASE AND (v.artifact_id=a.id OR v.artifact_id IS NULL)
+                  AND (v.run_id=r.id
+                     OR (v.run_id IS NULL AND v.artifact_id=a.id AND v.created_at &gt;= r.created_at)
+                     OR EXISTS (SELECT 1 FROM upstream_workflow_runs child
+                           WHERE child.id=v.run_id AND child.project_id=r.project_id AND child.state='SUCCEEDED'
+                             AND json_extract(child.candidate_json,'$.parentRunId')=r.id))
+                ORDER BY v.created_at DESC,v.rowid DESC LIMIT 1
+              ), CASE WHEN #{externalOnly} AND p.revision IS NULL THEN 'UNCOVERED' ELSE 'MISSING' END)
+              NOT IN ('PASSED','UNCOVERED')
+        )
+    </select>
+</mapper>

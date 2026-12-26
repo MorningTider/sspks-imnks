@@ -1,0 +1,367 @@
+"""Project-independent acceptance entrypoint for verified SPK candidates."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from types import SimpleNamespace
+
+import sspks_accept_discovery as discovery
+from sspks_accept_plan import MODULES, SERVICES, encoded, fingerprint, parse, read_policy, require
+import sspks_accept_sandbox as sandbox
+import sspks_app_probe as extensions
+import sspks_upgrade_contract as store
+
+HINTS = {
+    "service-image": "依赖服务镜像不可用，请核对来源连通性和版本。",
+    "service-start": "临时依赖服务未就绪，请核对服务版本和可用资源。",
+    "service-data": "临时依赖服务未通过读写检查。",
+    "PORT_BUSY": "端口已占用，检查应用与依赖是否使用相同端口。",
+    "START_TIMEOUT": "启动超时，核对入口、运行时和就绪时间。",
+    "READY_TIMEOUT": "服务未就绪，请核对端口和健康检查路径。",
+    "api": "核对接口阶段、响应状态和变量提取字段。",
+    "process": "核对启动脚本、运行环境及服务权限。",
+    "backup": "核对备份数据及还原后的旧版启动结果。",
+    "sqlite": "检查迁移前后的表和外键，保留原始数据库。",
+    "upgrade": "检查升级脚本、迁移状态和待处理副本。",
+    "files": "检查持久化路径与升级前后的文件内容。",
+    "extension": "附加升级演练失败，请核对运行环境和应用协议。",
+    "runner": "隔离运行环境不可用，请检查 Docker、平台镜像及目标架构。",
+    "timeout": "隔离演练超时，已经停止执行。",
+    "baseline": "已发布旧版无法读取或与登记的摘要、版本或架构不符。",
+    "history": "未能只读查询历史安装包，无法判断是否存在旧版。",
+}
+
+
+def check(report, name, status, detail):
+    report["checks"].append({"id": name, "status": status, "detail": detail})
+
+
+def failure(report, key, message):
+    check(report, key, "FAILED", message)
+    report["status"] = "FAILED"
+    if message not in report["diagnostics"]:
+        report["diagnostics"].append(message)
+    return report
+
+
+def classify(report, plan, needs_runtime):
+    states = {item["id"]: item["status"] for item in report["checks"]}
+    required = set(plan.get("required", []))
+    if plan.get("mode") == "REQUIRED":
+        required.update(("process", "restart"))
+    if needs_runtime:
+        required.add("process")
+    for option, module in (("checks", "api"), ("services", "services"), ("healthPath", "http"),
+                           ("port", "tcp"), ("dataPaths", "files"), ("sqlitePaths", "sqlite")):
+        if plan.get(option):
+            required.add(module)
+    missing = sorted(key for key in required if states.get(key) != "PASSED")
+    if missing:
+        failure(report, "coverage", "以下必检项未通过：" + "、".join(missing))
+    for key, status in states.items():
+        if status == "FAILED":
+            report["status"] = "FAILED"
+            hint = HINTS.get(key)
+            if hint and hint not in report["diagnostics"]:
+                report["diagnostics"].append(hint)
+    if report["status"] != "FAILED":
+        report["status"] = "UNCOVERED" if "UNCOVERED" in states.values() else "PASSED"
+    return report
+
+
+def evidence(target, source, digest):
+    rows = []
+    for files, label in ((discovery.walk(target / "scripts"), "scripts"),
+                         (discovery.walk(target / "payload"), "payload")):
+        rows.extend(discovery.collect(files, label))
+    if source:
+        require(source.is_dir() and not source.is_symlink(), "source")
+        rows.extend(discovery.collect(discovery.walk(source), "source"))
+    rows.extend(discovery.cached(digest))
+    return rows
+
+
+def properties(target, info, rows):
+    for port in re.findall(r"""(?m)^adminport\s*=\s*["']([0-9]{1,5})["']""", info):
+        if 0 < int(port) <= 65535:
+            rows.insert(0, {"kind": "port", "source": "INFO", "value": port})
+    script = target / "scripts/start-stop-status"
+    startup = script.is_file() and bool(re.search(rb"\b(?:start|status)\b", script.read_bytes()))
+    if re.search(r"(?im)^install_dep_packages\s*=.*\b(?:ContainerManager|Docker)\b", info):
+        rows.insert(0, {"kind": "container", "source": "INFO", "value": "external-runtime"})
+        startup = False
+    return startup
+
+
+def inspect_archive(artifact, expected, target, source):
+    with tarfile.open(artifact, "r:") as archive:
+        package, version, arch = store.identity(archive)
+        require(package and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", package)
+                and version and arch and re.fullmatch("[A-Za-z0-9_ -]{1,512}", arch), "identity")
+        store.version_key(version)
+        item = next(m for m in archive if Path(m.name) == Path("INFO"))
+        info = archive.extractfile(item).read().decode()
+    store.extract(artifact, target / "payload", expected, artifact.stat().st_size, expected=(package, version, arch))
+    require((target / "payload").is_dir(), "payload")
+    rows = evidence(target, source, expected)
+    start = properties(target, info, rows)
+    return package, version, arch, rows[:140], start
+
+
+def previous_candidate(package, version, arch):
+    rows = store.baselines(store.data_root({}), package, store.version_key(version), arch, numeric=True)
+    return max(rows, key=lambda row: store.version_key(row[1]), default=None)
+
+
+def delivery_evidence(root, contract, version):
+    # This check binds the report to the final bytes. It never substitutes for a live exercise.
+    def material(key, limit):
+        path = root / contract[key]
+        require(path.resolve(strict=True) == path.absolute() and path.is_file() and path.stat().st_size <= limit)
+        return path.read_bytes()
+
+    meta = parse(material("metadata", 1 << 20))
+    receipt_path = root / contract["receipt"]
+    if not receipt_path.exists() and not receipt_path.is_symlink() and "schemaUpgradeAcceptanceSha256" not in meta:
+        return False
+    raw = material("receipt", 1 << 20)
+    receipt = parse(raw)
+    require(meta["packageVersion"] == version and meta["schemaUpgradeAcceptanceSha256"] == hashlib.sha256(raw).hexdigest()
+            and meta["payloadInventorySha256"] == hashlib.sha256(material("inventory", 64 << 20)).hexdigest()
+            and receipt["kind"] == contract["kind"] and receipt["passed"] is True
+            and all(receipt[key] == meta[key] for key in ("packageVersion", "sourceCommit",
+                                                          "applicationMigrationSha256", "payloadInventorySha256"))
+            and all(receipt["checks"][key] is True for key in contract["checks"])
+            and all(receipt[key] == value for key, value in contract["requirements"].items()))
+    return True
+
+
+def prepare(report, policy, rows, startup, extra, dedicated):
+    fulfilled = {"archive"}
+    if extra:
+        fulfilled.update(("process", "restart", "upgrade", "backup"))
+    explicit = bool(policy.get("entrypoint") or policy.get("checks") or policy.get("services")
+                    or policy.get("healthPath") or policy.get("port") or policy.get("dataPaths")
+                    or policy.get("sqlitePaths") or set(policy.get("required", [])) - fulfilled)
+    # Old signed delivery checks are still mandatory. Their runtime cannot be inferred
+    # from a subset of the app's internal ports or configuration files.
+    plan = dict(policy) if (extra or dedicated) and not explicit else discovery.propose(policy, rows)
+    runnable = bool(plan.get("entrypoint") or (startup and (explicit or not (extra or dedicated))))
+    caps = {"archive"}
+    if extra:
+        caps.update(("extension", "process", "restart", "backup", "upgrade"))
+    if runnable:
+        caps.update(("process", "restart", "upgrade", "backup"))
+        if business_checks(plan.get("checks", [])):
+            caps.add("business")
+    for option, module in (("port", "tcp"), ("healthPath", "http"), ("checks", "api"),
+                           ("dataPaths", "files"), ("sqlitePaths", "sqlite"), ("services", "services")):
+        if plan.get(option):
+            caps.add(module)
+    caps.update(r["value"] for r in rows if r["kind"] == "dependency")
+    if any(r["kind"] == "operation" for r in rows):
+        caps.add("api")
+    if dedicated:
+        caps.add("delivery")
+    if runnable:
+        expected = SERVICES & caps
+        declared = {item["kind"] for item in plan.get("services", [])}
+        for service in sorted(expected - declared):
+            report["diagnostics"].append(f"识别到 {service} 依赖，未确定唯一版本，未创建临时服务。")
+            check(report, "dependency." + service, "UNCOVERED", "只有依赖线索，缺少可验证的版本。")
+        if "port" not in plan and any(row["kind"] == "port" for row in rows):
+            report["diagnostics"].append("发现多个端口，未自动选择，请在策略中指定应用端口。")
+    report.update(plan=plan, capabilities=sorted(caps))
+    return runnable, explicit
+
+
+def run_supplement(gate, report, previous, target, work, standalone):
+    package = report["packageId"]
+    args = SimpleNamespace(package=package, version=report["version"],
+                           cleanup=store.cleanup_mode(target, package),
+                           previous=previous / "payload", target=target / "payload",
+                           previous_scripts=previous / "scripts", target_scripts=target / "scripts")
+    extensions.run(gate, args, work)
+    for key, label in (("extension", "已有附加业务检查"), ("process", "进程启停"),
+                       ("upgrade", "旧数据读写"), ("restart", "重启复读"), ("backup", "备份还原")):
+        if standalone or key == "extension":
+            check(report, key, "PASSED", label + "通过")
+
+
+def business_checks(steps):
+    """Link an actual sample write to a later assertion on that sample."""
+    def sample(value):
+        if isinstance(value, list):
+            return any(sample(item) for item in value)
+        if isinstance(value, dict):
+            return any(sample(item) for item in value.values())
+        return isinstance(value, str) and "{{sample}}" in value
+
+    writes = [step for step in steps if step["phase"] == "SEED" and step.get("method") in {"POST", "PUT", "PATCH"}
+              and step.get("status", 200) < 300 and sample(step.get("body"))]
+    reads = [step for step in steps if step["phase"] in {"VERIFY", "RESTART", "RESTORE"}
+             and step.get("status", 200) < 300 and sample(step.get("expect"))]
+    return {item["id"] for item in writes + reads} if writes and reads else set()
+
+
+def record_business(report, results):
+    steps = report["plan"].get("checks", [])
+    keys = business_checks(steps)
+    passed = {row["id"] for row in results if row["status"] == "PASSED"}
+    if keys and all("api." + key in passed for key in keys):
+        phases = {step["phase"] for step in steps if step["id"] in keys}
+        labels = [name for phase, name in (("VERIFY", "升级"), ("RESTART", "重启"), ("RESTORE", "恢复")) if phase in phases]
+        check(report, "business", "PASSED", "旧版写入的随机样本已在" + "、".join(labels) + "后读回并比对。")
+    elif keys:
+        check(report, "business", "SKIPPED", "写入或读取样本的接口步骤未全部通过。")
+    else:
+        check(report, "business", "UNCOVERED", "未配置旧版写入 {{sample}} 并在升级、重启或恢复后比对响应的步骤。")
+
+
+def run_plan(gate, report, previous, target, work, architecture):
+    options = report["plan"]
+    if (options.get("checks") or options.get("healthPath")) and not options.get("port"):
+        return failure(report, "api", "未识别到接口端口，请在策略中填写端口。")
+    plan = dict(options, packageId=report["packageId"], version=report["version"],
+                previousVersion=report["previousVersion"] or report["version"], capabilities=report["capabilities"])
+    deadline = time.monotonic() + 830
+    for attempt in range(options.get("retries", 1) + 1):
+        folder = work / ("attempt-" + str(attempt))
+        folder.mkdir()
+        try:
+            results, retry = sandbox.run(gate, plan, previous, target, folder, architecture)
+        except ValueError as exc:
+            key = str(exc)
+            if key not in ("service-image", "service-start", "service-data"):
+                raise
+            results = [{"id": "services", "status": "FAILED", "detail": HINTS[key]}]
+            retry = key if key != "service-data" else None
+        failures = [r for r in results if r["status"] == "FAILED"]
+        if retry:
+            report["diagnostics"].append(HINTS[retry])
+        if not retry or not failures or attempt >= options.get("retries", 1) or time.monotonic() >= deadline - 90:
+            break
+        plan["startupSeconds"] = min(120, plan.get("startupSeconds", 30) * 2)
+        report["diagnostics"].append(f"第 {attempt + 1} 次遇到临时故障，重新创建隔离环境，就绪时限调整为 {plan['startupSeconds']} 秒。")
+    report["checks"].extend(results)
+    record_business(report, results)
+    if any(key["status"] == "FAILED" for key in results):
+        report["status"] = "FAILED"
+
+
+def inspect(artifact, digest, policy, work, *, preview=False, source=None):
+    require(re.fullmatch("[0-9a-f]{64}", digest), "digest")
+    target = work / "target"
+    target.mkdir()
+    package, version, arch, rows, startup = inspect_archive(artifact, digest, target, source)
+    report = {"schemaVersion": 1, "packageId": package, "version": version, "sha256": digest,
+              "previousVersion": None, "scope": "STATIC", "status": "PREVIEW" if preview else "UNCOVERED",
+              "checks": [], "diagnostics": [], "evidence": rows, "fingerprint": fingerprint([1, package, arch, rows]),
+              "plan": policy, "capabilities": ["archive"]}
+    check(report, "archive", "PASSED", "安装包摘要、标识、文件结构及可解包性已核对")
+    contracts, script = store.runtime()
+    extra = package in extensions.EXTENSIONS
+    runnable, explicit = prepare(report, policy, rows, startup, extra, package in contracts)
+    if package in contracts:
+        try:
+            present = delivery_evidence(target / "payload", contracts[package], version)
+        except (OSError, ValueError, KeyError, TypeError):
+            return failure(report, "delivery", "随包迁移报告或清单与制品不符。")
+        if present:
+            check(report, "delivery", "PASSED", "随包迁移报告与版本、提交及文件清单摘要一致。")
+        else:
+            check(report, "delivery", "UNCOVERED", "包内缺少独立迁移回执，请核对组包验收记录。")
+    if not (extra or runnable or policy.get("requireBaseline")):
+        check(report, "process", "UNCOVERED", "没有可直接在隔离环境运行的服务入口")
+        return report if preview else classify(report, policy, explicit)
+    try:
+        baseline = previous_candidate(package, version, arch)
+    except (store.UpgradeError, TypeError, ValueError, OSError, KeyError, sqlite3.Error):
+        return failure(report, "history", HINTS["history"])
+    if baseline:
+        path, old_version, old_digest, size = baseline
+        report["previousVersion"] = old_version
+        report["scope"] = "CROSS"
+    else:
+        report["scope"] = "REPLAY"
+        report["diagnostics"].append("无同架构已发布旧版，同版重放无法验证跨版本迁移。")
+    if preview:
+        for module in report["capabilities"]:
+            if module in MODULES - {"archive"}:
+                check(report, module, "SKIPPED", "计划预览，尚未执行")
+        return report
+    if not baseline and policy.get("requireBaseline"):
+        return failure(report, "baseline", "策略要求有可用的同架构已发布旧版。")
+    if not (extra or runnable):
+        report["scope"] = "STATIC"
+        return failure(report, "process", "无法执行必需的升级检查。")
+    previous = target
+    if baseline:
+        previous = work / "previous"
+        previous.mkdir()
+        try:
+            store.extract(path, previous / "payload", old_digest, size, expected=(package, old_version, arch))
+        except (OSError, ValueError, tarfile.TarError, TypeError):
+            return failure(report, "baseline", HINTS["baseline"])
+    platform = {"x86_64": "amd64", "noarch": "amd64", "armv8": "arm64", "arm64": "arm64", "aarch64": "arm64"}.get(arch)
+    if not platform:
+        return failure(report, "architecture", "当前隔离运行环境未覆盖该目标架构。")
+    if extra and platform != "amd64":
+        return failure(report, "architecture", "附加检查的运行镜像与架构不匹配。")
+    gate = store.load_verifier(script)
+    stage = "extension" if extra else "runner"
+    try:
+        with gate.cancel_on_term():
+            if extra:
+                run_supplement(gate, report, previous, target, work, not runnable)
+            if runnable:
+                stage = "runner"
+                run_plan(gate, report, previous, target, work, platform)
+    except subprocess.TimeoutExpired:
+        return failure(report, "timeout", HINTS["timeout"])
+    except (gate.Refused, ValueError, KeyError, OSError, TypeError, subprocess.SubprocessError):
+        return failure(report, stage, HINTS[stage])
+    if explicit and not runnable:
+        return failure(report, "process", "没有可执行配置的通用入口。")
+    return classify(report, policy, explicit)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--validate-policy", type=Path)
+    parser.add_argument("--artifact", type=Path)
+    parser.add_argument("--policy", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--source", type=Path)
+    parser.add_argument("--sha256")
+    parser.add_argument("--preview", action="store_true")
+    args = parser.parse_args()
+    try:
+        if args.validate_policy:
+            read_policy(args.validate_policy)
+            return 0
+        require(args.artifact and args.policy and args.output and args.sha256, "arguments")
+        policy = read_policy(args.policy)
+        with tempfile.TemporaryDirectory(prefix="acceptance-") as temporary:
+            report = inspect(args.artifact, args.sha256, policy, Path(temporary),
+                             preview=args.preview, source=args.source)
+        data = encoded(report)
+        require(len(data) <= 256 * 1024, "report")
+        with args.output.open("xb") as result:
+            result.write(data)
+        return 2 if report["status"] == "FAILED" else 0
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, tarfile.TarError, sqlite3.Error):
+        print("无法核实验收配置、安装包或执行环境", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -22,6 +22,9 @@ import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
 import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
 import com.morningtider.spk.upstream.service.impl.WorkflowResources.VerifiedPackage;
+import com.morningtider.spk.verification.dto.VerificationDto.Report;
+import com.morningtider.spk.verification.dto.VerificationDto.Target;
+import com.morningtider.spk.verification.service.VerificationService;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -59,7 +62,7 @@ class WorkflowExecution {
     private UpstreamWorkflowSpkSources spkSources;
 
     @Resource
-    private WorkflowPostgresUpgrade postgresUpgrade;
+    private VerificationService verification;
 
     @Resource
     private TransactionTemplate transactions;
@@ -368,13 +371,18 @@ class WorkflowExecution {
                         : device.unique()) +
                     " " +
                     step.value();
-                if ("postgresql18".equals(info.fields().get("package"))) {
-                    yield postgresUpgrade.verify(verified,
-                        slot,
+                Report result = verification.verify(run.getProjectId(),
+                    run.getId(),
+                    new Target(file,
                         artifactId,
-                        summary);
-                }
-                yield slot.result("SUCCEEDED", artifactId, null, summary);
+                        verified.sha256(),
+                        info.fields().get("package"),
+                        info.fields().get("version")));
+                boolean allowed = Set.of("PASSED", "UNCOVERED").contains(result.status());
+                yield slot.result(allowed ? "SUCCEEDED" : "FAILED",
+                    allowed ? artifactId : null,
+                    allowed ? null : slot.buildId(),
+                    summary + "。" + result.message());
             }
             case CHECK_PACKAGE -> {
                 String actual = SpkInspector.inspectPackageInfo(flowResources.packageFile(run, input, artifactId).file())

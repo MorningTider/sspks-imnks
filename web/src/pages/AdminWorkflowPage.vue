@@ -137,6 +137,7 @@ const props = defineProps<{
 const emit = defineEmits<{
     openProject: [projectId: string];
     openLibrary: [projectId: string];
+    openAcceptance: [projectId: string];
     openArtifact: [artifactId: string];
     openBuild: [task: BuildTask];
     editorState: [active: boolean];
@@ -258,12 +259,12 @@ const nodeTypes: Record<
     VERIFY_SPK: {
         name: "校验套件",
         input: "下载或构建的 SPK",
-        output: "目标 DSM 兼容性与摘要校验结果",
+        output: "摘要、DSM 兼容性及自动验收结果",
         color: "blue",
     },
     DEVICE_ACCEPTANCE: {
         name: "实机验收",
-        input: "已入库并通过静态校验的单个 SPK",
+        input: "已入库并通过套件校验的单个 SPK",
         output: "测试设备安装或升级验收通过的 SPK",
         color: "amber",
     },
@@ -2749,6 +2750,10 @@ function applyPackageProfile(revision: PipelineRevision) {
 function openProjectSettings() {
     emit("openProject", projectId.value);
 }
+function openAcceptance(id: string) {
+    if (!busy.value && (!projectId.value || !dirty.value))
+        emit("openAcceptance", id);
+}
 function openLibrary() {
     if (!busy.value && !dirty.value) emit("openLibrary", projectId.value);
 }
@@ -3043,6 +3048,14 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                                     执行记录
                                 </button>
                                 <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="busy"
+                                    @click="openAcceptance(project.id)"
+                                >
+                                    自动验收
+                                </button>
+                                <button
                                     v-if="project.source === 'WORKSPACE'"
                                     type="button"
                                     class="secondary danger-action"
@@ -3127,6 +3140,14 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                                 @click="failureNotificationsOpen = true"
                             >
                                 失败通知设置
+                            </button>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="busy || dirty"
+                                @click="openAcceptance(projectId)"
+                            >
+                                自动验收
                             </button>
                             <button
                                 type="button"
@@ -4388,9 +4409,17 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                             v-else-if="selectedStep.kind === 'VERIFY_SPK'"
                         >
                             <p class="verification-hint">
-                                发布前检查 SPK
-                                结构和套件声明。校验通过不代表已在设备上安装测试。
+                                检查 SPK 结构、摘要和 DSM
+                                兼容性后，按项目策略执行自动验收。验收失败会阻止后续步骤，非必测项未覆盖时可继续。需要在群晖上安装测试时，请添加实机验收节点。
                             </p>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="busy || dirty"
+                                @click="openAcceptance(projectId)"
+                            >
+                                查看自动验收策略与报告
+                            </button>
                             <button
                                 v-if="followingApproval"
                                 type="button"

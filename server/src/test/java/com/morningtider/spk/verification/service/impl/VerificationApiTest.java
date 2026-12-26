@@ -1,0 +1,312 @@
+package com.morningtider.spk.verification.service.impl;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.ai.dto.AiProviderDto;
+import com.morningtider.spk.ai.service.AiProviderService;
+import com.morningtider.spk.artifact.dto.SpkFileVerification;
+import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.verification.dto.VerificationDto.Report;
+import com.morningtider.spk.verification.dto.VerificationDto.Target;
+import com.morningtider.spk.verification.exception.VerificationException;
+import com.morningtider.spk.verification.service.VerificationService;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+
+/** 使用真实权限、路由和数据库，临时命令模拟隔离工具。 */
+@SpringBootTest(properties = {
+        "platform.admin-password=upstream-acceptance-test",
+        "platform.repository-base-url=https://repo.example/",
+        "platform.upstream.workflow-runner.enabled=false",
+        "platform.upstream.check-cron=-",
+        "SPK_DEFAULT_WORKFLOW_ONLY=false",
+        "spring.datasource.url=jdbc:sqlite::memory:",
+        "spring.datasource.hikari.maximum-pool-size=1",
+        "platform.local-build.python=python3",
+    })
+@AutoConfigureMockMvc
+class VerificationApiTest {
+
+    @TempDir
+    static Path root;
+
+    @Autowired
+    MockMvc mvc;
+
+    @Autowired
+    VerificationService service;
+
+    @Autowired
+    JdbcTemplate db;
+
+    @Autowired
+    ObjectMapper mapper;
+
+    @MockitoBean
+    AiProviderService providers;
+
+    @MockitoBean
+    PackageStore packages;
+
+    private static final String URL =
+        "/api/admin/upstream/projects/example/auto-acceptance";
+    private static final String SHA = "ab".repeat(32);
+    private Target target;
+
+    @DynamicPropertySource
+    static void configure(DynamicPropertyRegistry registry) {
+        registry.add("platform.storage", () -> root.resolve("spk").toString());
+        registry.add("platform.local-build.tools-directory", () ->
+            root.toString());
+        registry.add("platform.local-build.state-directory", () ->
+            root.resolve("state").toString());
+    }
+
+    @BeforeEach
+    void setup() throws Exception {
+        Files.writeString(root.resolve("sspks_acceptance.py"),
+            VerificationToolTest.WRITER);
+        Path file = Files.writeString(root.resolve("artifact.spk"), "fixture");
+        target = new Target(file, "artifact", SHA, "example", "1.0-1");
+        db.update("DELETE FROM spk_verification_reports");
+        db.update("DELETE FROM spk_verification_policies");
+        db.update("INSERT OR IGNORE INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch) VALUES ('example','example','sample/sample','BRANCH','main','main')");
+        db.update("INSERT OR IGNORE INTO spk_artifacts(id,package_id,version,arch,display_name,sha256,size_bytes,state,created_at) VALUES('artifact','example','1.0-1','x86_64','example',?,10,'PUBLISHED','2026-01-01')",
+            SHA);
+        when(packages.verifyFile("artifact")).thenReturn(new SpkFileVerification("artifact", file, SHA, null));
+    }
+
+    @Test
+    void releaseGateChecksFreshEvidenceFromSameRunOrCompletedChild() throws Exception {
+        db.update("""
+            INSERT INTO upstream_workflow_runs (id,project_id,revision,steps_json,candidate_json,state,next_step,artifact_id,created_at,available_at)
+            VALUES ('release','example','1','[]','{}','WAITING',0,'artifact',10,10),
+                   ('child','example','1','[]','{"parentRunId":"release"}','SUCCEEDED',0,'artifact',10,10)
+            """);
+        try {
+            List<String> artifacts = List.of("artifact");
+            assertThrows(VerificationException.class, () ->
+                service.requireEvidence("release", artifacts));
+            service.verify("example", "other", target);
+            assertThrows(VerificationException.class, () ->
+                service.requireEvidence("release", artifacts));
+            service.verify("example", "child", target);
+            service.requireEvidence("release", artifacts);
+            service.save("example",
+                0,
+                mapper.createObjectNode().put("mode", "AUTO"),
+                "admin");
+            assertThrows(VerificationException.class, () ->
+                service.requireEvidence("release", artifacts));
+            service.verify("example",
+                "release",
+                new Target(target.file(), null, SHA, "example", "1.0-1"));
+            service.requireEvidence("release", artifacts);
+            Files.writeString(root.resolve("sspks_acceptance.py"),
+                "raise SystemExit(2)");
+            assertEquals("FAILED",
+                service.verify("example", "release", target).status());
+            assertThrows(VerificationException.class, () ->
+                service.requireEvidence("release", artifacts));
+            Files.writeString(root.resolve("sspks_acceptance.py"),
+                VerificationToolTest.WRITER);
+            service.run("example", 1, "artifact", "admin");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
+            while (System.nanoTime() < deadline &&
+                    service
+                        .read("example")
+                        .reports()
+                        .stream()
+                        .anyMatch(row -> row.status().equals("RUNNING")))
+                Thread.sleep(25);
+            service.requireEvidence("release", artifacts);
+        } finally {
+            db.update("DELETE FROM upstream_workflow_runs WHERE project_id='example'");
+        }
+    }
+
+    @Test
+    void validatesAuthorizationRevisionProjectArtifactAndIndependentReplay() throws Exception {
+        mvc.perform(get(URL).with(user("visitor").roles("USER"))).andExpect(status().isForbidden());
+        mvc.perform(get(URL).with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.policy.mode").value("AUTO"))
+            .andExpect(jsonPath("$.data.revision").value(0))
+            .andExpect(jsonPath("$.data.available").value(true))
+            .andExpect(jsonPath("$.data.artifact").doesNotExist());
+        mvc.perform(put(URL)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"revision":0,"policy":{"invalid":0}}
+                    """)).andExpect(status().isBadRequest());
+        String draft = """
+        {"revision":0,"policy":{"mode":"AUTO","required":["archive"]}}
+        """;
+        mvc.perform(put(URL)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.revision").value(1));
+        mvc.perform(put(URL)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft)).andExpect(status().isConflict());
+        String preview = """
+        {"revision":1,"policy":{"mode":"AUTO"},"artifactId":"artifact"}
+        """;
+        mvc.perform(post(URL + "/preview")
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(preview)).andExpect(status().isConflict());
+        Report performed = service.verify("example", "flow", target);
+        assertEquals("PASSED", performed.status());
+        assertTrue(performed.message().contains("未验证跨版本"));
+        mvc.perform(post(URL + "/preview")
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(preview))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.status").value("PREVIEW"));
+        mvc.perform(get(URL).with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.artifact.id").value("artifact"))
+            .andExpect(jsonPath("$.data.reports.length()").value(1))
+            .andExpect(jsonPath("$.data.reports[0].report.plan.required[0]").value("archive"));
+        mvc.perform(post(URL + "/run")
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"revision":1,"artifactId":"artifact"}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.status").value("RUNNING"));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
+        while (System.nanoTime() < deadline &&
+                service
+                    .read("example")
+                    .reports()
+                    .stream()
+                    .anyMatch(row -> row.status().equals("RUNNING")))
+            Thread.sleep(25);
+        List<Report> rows = service.read("example").reports();
+        assertEquals(2, rows.size());
+        assertTrue(rows.stream().allMatch(row -> row.status().equals("PASSED")));
+        assertEquals("PUBLISHED",
+            db.queryForObject("SELECT state FROM spk_artifacts WHERE id='artifact'",
+                String.class));
+        Files.writeString(root.resolve("sspks_acceptance.py"),
+            "raise SystemExit(2)");
+        assertEquals("FAILED",
+            service.verify("example", "flow2", target).status());
+    }
+
+    @Test
+    void aiOnlySeesTypedMetadataAndValidatedPlansCanBeReused() throws Exception {
+        Files.writeString(root.resolve("sspks_acceptance.py"),
+            VerificationToolTest.WRITER +
+                """
+                if status=='PREVIEW':
+                    report['plan'].setdefault('checks', [dict(id='read1',method='GET',path='/health',phase='VERIFY')])
+                if status=='PASSED' and report['plan'].get('checks'):
+                    report['checks'].append(dict(id='api',status='PASSED',detail='ok'))
+                    for step in report['plan']['checks']:
+                        report['checks'].append(dict(id='api.'+step['id'],status='PASSED',detail='ok'))
+                    report['checks'].append(dict(id='sqlite',status='UNCOVERED',detail='not configured'))
+                    report['status']='UNCOVERED'
+                output.write_text(json.dumps(report))
+                """);
+        when(providers.list()).thenReturn(List.of(new AiProviderDto("fixture",
+                    "model",
+                    "https://example.invalid",
+                    5,
+                    true,
+                    true,
+                    false,
+                    "OPENAI",
+                    List.of())));
+        ObjectNode config = mapper
+            .createObjectNode()
+            .put("ai", true)
+            .put("port", 8080)
+            .put("aiProvider", "fixture")
+            .put("healthPath", "/sensitive");
+        service.save("example", 0, config, "admin");
+        ObjectNode choice = mapper
+            .createObjectNode()
+            .put("finish_reason", "stop");
+        choice.putObject("message").put("content",
+            """
+            {"checks":[{"operation":0,"phase":"VERIFY"}]}
+            """);
+        when(providers.chatDraft(eq("example"), eq("fixture"), isNull(), any())).thenReturn(choice);
+        Report first = service.verify("example", "flow1", target);
+        assertEquals("GENERATED", first.aiStatus());
+        assertEquals("UNCOVERED", first.status());
+        assertEquals("/health",
+            first.report().plan().path("checks").get(0).path("path").asText());
+        assertEquals("/private-route",
+            first.report().plan().path("checks").get(1).path("path").asText());
+        Report replay = service.verify("example", "flow2", target);
+        assertEquals("REUSED", replay.aiStatus());
+        ArgumentCaptor<ObjectNode> argument = ArgumentCaptor.forClass(ObjectNode.class);
+        verify(providers).chatDraft(eq("example"),
+            eq("fixture"),
+            isNull(),
+            argument.capture());
+        String text = argument.getValue().toString();
+        assertTrue(text.contains("READ"));
+        assertFalse(text.contains("private-route"));
+        assertFalse(text.contains("sensitive"));
+        db.update("UPDATE spk_verification_reports SET report_json=json_remove(report_json,'$.checks[3]')");
+        Report missing = service.verify("example", "flow-missing", target);
+        assertEquals("GENERATED", missing.aiStatus());
+        service.save("example", 1, config, "admin");
+        choice.putObject("message").put("content",
+            """
+            {"checks":[{"operation":0,"phase":"VERIFY","path":"https://foreign.invalid"}]}
+            """);
+        Report invalid = service.verify("example", "flow3", target);
+        assertEquals("REJECTED", invalid.aiStatus());
+        assertFalse(invalid.report().plan().has("checks"));
+    }
+}

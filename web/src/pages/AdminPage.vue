@@ -63,6 +63,9 @@ const AdminSigningPage = defineAsyncComponent(
 const AdminDevicesPage = defineAsyncComponent(
     () => import("./AdminDevicesPage.vue"),
 );
+const AdminAutoAcceptancePage = defineAsyncComponent(
+    () => import("./AdminAutoAcceptancePage.vue"),
+);
 const AdminAcceptancePage = defineAsyncComponent(
     () => import("./AdminAcceptancePage.vue"),
 );
@@ -152,6 +155,7 @@ const menuGroups = [
             { id: "upstream", label: "上游资源" },
             { id: "build-environments", label: "构建环境" },
             { id: "workflow", label: "流水线编排" },
+            { id: "auto-acceptance", label: "自动验收" },
             { id: "workflow-library", label: "模板市场与迁移" },
             { id: "project-space", label: "项目空间" },
             { id: "run-monitor", label: "运行监控" },
@@ -320,9 +324,11 @@ function openMonitoredRun(projectId, runId, nodeId = "", keyword = "") {
                 ? "返回执行记录"
                 : section.value === "acceptance"
                   ? "返回验收任务"
-                  : section.value === "workflow-logs"
-                    ? "返回日志检索"
-                    : "返回运行监控",
+                  : section.value === "auto-acceptance"
+                    ? "返回自动验收"
+                    : section.value === "workflow-logs"
+                      ? "返回日志检索"
+                      : "返回运行监控",
     };
     window.scrollTo(0, 0);
 }
@@ -626,12 +632,19 @@ onMounted(() =>
                     [
                         'workflow',
                         'acceptance',
+                        'auto-acceptance',
                         'schedules',
                         'run-monitor',
                         'workflow-logs',
                     ].includes(section)
                 "
             >
+                <div v-if="section === 'auto-acceptance'" v-show="!listTrace">
+                    <AdminAutoAcceptancePage
+                        :initial-project-id="initialProjectId"
+                        @track="openMonitoredRun"
+                    />
+                </div>
                 <div v-if="section === 'acceptance'" v-show="!listTrace">
                     <AdminAcceptancePage
                         :active="!listTrace"
@@ -667,6 +680,9 @@ onMounted(() =>
                     :initial-entry-id="initialEntryId"
                     :initial-draft-id="initialDraftId"
                     @open-library="openWorkflowLibrary"
+                    @open-acceptance="
+                        openProjectSection('auto-acceptance', $event)
+                    "
                     :initial-run-id="listTrace?.runId ?? initialRunId"
                     :initial-node-id="listTrace?.nodeId ?? initialNodeId"
                     :initial-keyword="listTrace?.keyword ?? initialKeyword"

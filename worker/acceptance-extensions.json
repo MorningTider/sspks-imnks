@@ -1,0 +1,7 @@
+{
+    "qBittorrent": {"module":"qb","phase":"build","runtime":"standard"},
+    "siyuan-native": {"module":"siyuan","phase":"build","runtime":"standard"},
+    "EmbyServerSSPKS": {"module":"emby","phase":"build","runtime":"standard"},
+    "MoviePilot": {"module":"movie","phase":"build","runtime":"python-node"},
+    "postgresql18": {"module":"pg","phase":"verify","runtime":"unix-user","standalone":true}
+}

@@ -1,6 +1,7 @@
 """Run a trusted application-specific exercise on two read-only, untrusted Linux payloads."""
 import argparse
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -9,8 +10,21 @@ import sys
 import tempfile
 
 
-PROBES = {"qBittorrent": "qb", "siyuan-native": "siyuan", "EmbyServerSSPKS": "emby",
-          "MoviePilot": "movie", "postgresql18": "pg"}
+# Backwards-compatible, distribution-owned checks. Project policies cannot name a Python module.
+def extensions():
+    path = Path(__file__).with_name("acceptance-extensions.json")
+    if not path.exists() and Path(__file__) == Path("/exercise.py"):
+        return {}
+    rules = json.loads(path.read_bytes())
+    if not all(re.fullmatch("[a-z0-9_]+", item["module"])
+               and item["phase"] in {"build", "verify"}
+               and item["runtime"] in {"standard", "unix-user", "python-node"} for item in rules.values()):
+        raise ValueError("invalid extension inventory")
+    return rules
+
+
+EXTENSIONS = extensions()
+PROBES = {name: entry["module"] for name, entry in EXTENSIONS.items()}
 # Official multi-platform manifest IDs. The worker must have their amd64 images.
 RUNNER = "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
 PYTHON = "sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85"
@@ -53,7 +67,7 @@ def exercise():
             load(Path("/adapter.py")).run(Path("/previous"), Path("/target"), state)
         except Exception as exc:
             reason = str(exc)
-            if not isinstance(exc, ValueError) or not re.fullmatch(r"(?:qb|siyuan|emby|movie|pg)-[a-z0-9-]{1,55}", reason):
+            if not isinstance(exc, ValueError) or not re.fullmatch(r"[a-z0-9_]{1,16}-[a-z0-9-]{1,55}", reason):
                 reason = "application-check"
             os.write(result, reason.encode())
             return
@@ -68,7 +82,8 @@ def mount(path, destination):
 
 def run(gate, args, work):
     uid, gid = os.getuid() or 1000, os.getgid() or 1000
-    image = PYTHON if args.package == "MoviePilot" else RUNNER
+    runtime = EXTENSIONS[args.package]["runtime"]
+    image = PYTHON if runtime == "python-node" else RUNNER
     gate.verify_image(image, amd64=True)
     shim = work / "python3"
     shim.write_text('#!/bin/sh\nexec /usr/local/bin/python3 -IB "$@"\n')
@@ -80,7 +95,7 @@ def run(gate, args, work):
                          (shim, "/usr/bin/python3")]:
         mounts.extend(mount(path, target))
     common = ["--network", "none", "--platform", "linux/amd64", "--user", f"{uid}:{gid}"]
-    if args.package == "MoviePilot":
+    if runtime == "python-node":
         gate.verify_image(NODE, amd64=True)
         # This client reads only the executable of the pinned official image.
         node = work / "node"
@@ -89,7 +104,7 @@ def run(gate, args, work):
         check(not node.is_symlink() and node.is_file(), "node")
         node.chmod(0o555)
         mounts.extend(mount(node, "/node"))
-    if args.package == "postgresql18":
+    if runtime == "unix-user":
         passwd = work / "passwd"
         passwd.write_text(f"root:x:0:0:root:/root:/bin/false\nsspks:x:{uid}:{gid}:Upgrade test:/tmp:/bin/false\n")
         passwd.chmod(0o444)
@@ -101,7 +116,7 @@ def run(gate, args, work):
                         scratch="/tmp:rw,nosuid,nodev,exec,mode=1777,size=1536m") as container:
         result = gate.docker("exec", container, "/usr/local/bin/python3", "-IBS", "/exercise.py",
                              "--inside", timeout=810)
-        if re.fullmatch(r"(?:qb|siyuan|emby|movie|pg)-[a-z0-9-]{1,55}", result):
+        if re.fullmatch(r"[a-z0-9_]{1,16}-[a-z0-9-]{1,55}", result):
             raise ValueError(result)
         check(result == "passed", "application-check")
 

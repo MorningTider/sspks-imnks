@@ -1,0 +1,35 @@
+package com.morningtider.spk.verification.exception;
+
+import com.morningtider.spk.common.component.ServiceCode;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import org.springframework.http.HttpStatus;
+
+/**
+ * 通用验收的固定错误码，禁止在错误中返回工作区路径及应用输出。
+ */
+@Getter
+@AllArgsConstructor
+public enum VerificationErrorCode implements ServiceCode {
+    PROJECT("0220001", HttpStatus.NOT_FOUND, "项目不存在或无权访问。"),
+    CHANGED("0220002", HttpStatus.CONFLICT, "验收配置已改变，请刷新后重试。"),
+    POLICY("0220003",
+        HttpStatus.BAD_REQUEST,
+        "验收配置无效，请核对字段、检查项、依赖版本与 AI 服务。"),
+    TOOL("0220004",
+        HttpStatus.SERVICE_UNAVAILABLE,
+        "验收工具未就绪或执行异常，请检查本机验收环境。"),
+    ARTIFACT("0220005",
+        HttpStatus.CONFLICT,
+        "该项目的安装包已不可用，请刷新后重试。"),
+    EVIDENCE("0220007",
+        HttpStatus.CONFLICT,
+        "该制品缺少当前策略下有效的验收报告。请在「自动验收」重跑对应版本，通过后重新审批或重试节点。"),
+    BUSY("0220006",
+        HttpStatus.CONFLICT,
+        "已有验收任务正在执行，请稍后查看报告。");
+
+    private final String code;
+    private final HttpStatus status;
+    private final String message;
+}

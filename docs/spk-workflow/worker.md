@@ -18,7 +18,7 @@
 
 1. 在专用 Linux 构建账号下准备无根 Docker、Git、Bash 和 Python。建议使用 Python 3.12 或 3.13 并安装 Pillow 和 packaging。先验证 `python3 -c 'import tarfile, PIL.Image; assert hasattr(tarfile, "data_filter")'` 和 `docker info`。
 2. 为平台设置 `SPK_WORKER_PASSWORD`，值为独立生成的 64 位小写十六进制字符串。空值禁用本机账号 `spk-worker`。在执行端将同一凭证存入 `/etc/sspks-worker-password`，由 root 持有，权限 `0600`。systemd 通过 `LoadCredential` 提供给执行端。凭证与管理员账号分开使用。
-3. 从同批发布包安装 [worker 目录](../../worker/)里的入口、`sspks_*.py`、`sspks_*.sh` 和两张默认图标至 `/opt/sspks-platform/`。将 `upgrade-contracts.json`、`verify_schema_upgrade.py` 和 `native_probe.py` 放在同一目录，保留脚本执行权限。在该目录运行 `python3 -B sspks_upgrade_contract.py --check-runtime` 核对升级验收文件。安装上表的服务与定时器，创建 `sspks-worker` 专用账号。
+3. 从同批发布包安装 [worker 目录](../../worker/)里的入口、`sspks_*.py`、`sspks_*.sh` 和两张默认图标至 `/opt/sspks-platform/`。将 `worker/acceptance-extensions.json`、`upgrade-contracts.json`、`verify_schema_upgrade.py` 和 `native_probe.py` 放在同一目录，保留脚本执行权限。在该目录运行 `python3 -B sspks_upgrade_contract.py --check-runtime` 核对升级验收文件。安装上表的服务与定时器，创建 `sspks-worker` 专用账号。
 4. 在 `/etc/sspks-worker.env` 设置 `DOCKER_HOST=unix:///run/user/<实际 UID>/docker.sock` 和 `XDG_RUNTIME_DIR=/run/user/<实际 UID>`。本机 API 端口默认 8090，可用 `SPK_WORKER_API_PORT` 修改。按需配置[镜像](#构建镜像缓存)和[依赖目录](#构建依赖缓存)。
 5. 重启已更新配置的平台，执行 `sudo systemctl daemon-reload` 和 `sudo systemctl enable --now sspks-build-worker.timer`。在「运行监控」检查在线时间、可用内存、预检和支持的能力。
 

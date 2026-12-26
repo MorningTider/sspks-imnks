@@ -11,6 +11,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
+import com.morningtider.spk.verification.service.VerificationService;
 import jakarta.annotation.Resource;
 import java.util.HashMap;
 import java.util.List;
@@ -21,6 +22,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 /** 同批制品必须全部满足当前发布条件。任意一项失败即撤销本次事务。 */
 @Component
 public class WorkflowPublication {
+
+    @Resource
+    private VerificationService verification;
 
     @Resource
     private WorkflowMatrix matrix;
@@ -87,6 +91,7 @@ public class WorkflowPublication {
             if (runs.cancellation(runId) != null) {
                 throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
             }
+            verification.requireEvidence(runId, ids);
             matrix.authorize(runId, ids, true);
             requireEvidence(runId, gates);
             for (String id : ids) {

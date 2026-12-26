@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import sspks_acceptance as acceptance
 import sspks_app_probe as runner
 import sspks_upgrade_contract as gate
 
@@ -149,14 +150,17 @@ class ApplicationUpgradeTest(unittest.TestCase):
         self.assertFalse(list(self.root.glob("application-upgrade-*")))
 
     def test_finished_package_must_match_verified_digest_and_id(self):
-        with self.assertRaises(gate.UpgradeError):
-            gate.verify_postgresql(self.artifact, hashlib.sha256(self.artifact.read_bytes()).hexdigest())
         digest = build(self.artifact, name="postgresql18", version="18.6-10021", mode=None)
-        with self.assertRaisesRegex(gate.UpgradeError, "摘要"):
-            gate.verify_postgresql(self.artifact, "0" * 64)
+        self.assertIsNone(self.verify())
         self.invoke.assert_not_called()
-        self.assertEqual(gate.verify_postgresql(self.artifact, digest), "SSPKS_UPGRADE_REPLAY")
-        self.invoke.assert_called_once()
+        with patch.object(runner, "run") as run:
+            with tempfile.TemporaryDirectory() as work, self.assertRaisesRegex(gate.UpgradeError, "摘要"):
+                acceptance.inspect(self.artifact, "0" * 64, {}, Path(work))
+            run.assert_not_called()
+            with tempfile.TemporaryDirectory() as work:
+                result = acceptance.inspect(self.artifact, digest, {}, Path(work))
+            self.assertEqual((result["scope"], result["status"]), ("REPLAY", "PASSED"))
+            run.assert_called_once()
 
     def test_untrusted_output_cannot_mark_the_run_successful(self):
         args = SimpleNamespace(package="qBittorrent", previous=self.root, target=self.root,

@@ -1,0 +1,215 @@
+"""Use actual SPK files and a read-only catalog, with no package-specific registration."""
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import sspks_acceptance as runner
+import sspks_accept_discovery as discovery
+import sspks_accept_plan as policy
+import test_accept_runtime as fixture
+
+integration = unittest.skipUnless(os.getenv("SSPKS_ACCEPTANCE_INTEGRATION") == "1", "requires isolated Docker")
+CLI = Path(runner.__file__).resolve()
+
+
+class ArchiveTest(unittest.TestCase):
+    def setUp(self):
+        app = fixture.RuntimeTest("test_service_migrates_samples_and_restores_old_database")
+        self.addCleanup(app.doCleanups)
+        with patch.object(fixture, "new_port", return_value=18901):
+            app.setUp()
+        self.work = app.work
+        self.plan = {key: value for key, value in app.plan.items()
+                     if key not in ("packageId", "version", "previousVersion")}
+        self.plan.update(startupSeconds=10, retries=0, mode="REQUIRED", requireBaseline=True)
+        for root, scripts in ((app.previous, app.old_scripts), (app.target, app.scripts)):
+            fixture.executable(root / "service", "#!/usr/local/bin/python3 -B\n" + fixture.APP)
+            fixture.executable(scripts / "start-stop-status", """#!/bin/sh
+set -eu
+pidfile="$SYNOPKG_PKGVAR/pid"
+case "$1" in
+  start) "$SYNOPKG_PKGDEST/service" >/dev/null 2>&1 & echo "$!" >"$pidfile" ;;
+  stop) kill "$(cat "$pidfile")"; rm "$pidfile" ;;
+  status) kill -0 "$(cat "$pidfile")" ;;
+esac
+""")
+            (root / "openapi.json").write_text('{"paths":{"/health":{"get":{"responses":{"200":{}}}}}}')
+        old, old_hash = self.spk("old", app.previous, app.old_scripts)
+        self.artifact, self.digest = self.spk("new", app.target, app.scripts)
+        self.db = self.work / "test.db"
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("CREATE TABLE spk_artifacts(id,version,sha256,size_bytes,arch,package_id,state)")
+            db.execute("INSERT INTO spk_artifacts VALUES ('old','1-1',?,?,'x86_64','unknown-example','PUBLISHED')",
+                       (old_hash, old.stat().st_size))
+            db.commit()
+        self.env = dict(os.environ, SPK_UPGRADE_DATABASE=str(self.db), SPK_UPGRADE_ARTIFACTS=str(self.work),
+                        SPK_UPGRADE_DATA_ROOT=str(self.work))
+        self.app = app
+
+    def spk(self, name, root, scripts):
+        version = (root / "version").read_text()
+        info = self.work / "INFO"
+        info.write_text(f'package="unknown-example"\nversion="{version}"\narch="x86_64"\nadminport="18901"\n')
+        payload = self.work / "package.tgz"
+        with tarfile.open(payload, "w:gz") as tar:
+            for item in sorted(root.iterdir()):
+                tar.add(item, arcname=item.name)
+        artifact = self.work / (name + ".spk")
+        with tarfile.open(artifact, "w") as tar:
+            for item in (info, payload, scripts):
+                tar.add(item, arcname="scripts" if item == scripts else item.name)
+        return artifact, hashlib.sha256(artifact.read_bytes()).hexdigest()
+
+    def verify(self, config, *args, code=0):
+        output, spec = self.work / "report", self.work / "policy"
+        spec.write_bytes(policy.encoded(config))
+        result = subprocess.run([sys.executable, "-B", CLI, "--policy", spec, "--artifact", self.artifact,
+                                 "--sha256", self.digest, "--output", output, *args], env=self.env,
+                                capture_output=True, text=True, timeout=250)
+        report = json.loads(output.read_bytes()) if output.exists() else {}
+        self.assertEqual(code, result.returncode, [result.stderr, report.get("checks"), report.get("diagnostics")])
+        return report
+
+    def test_preview_discovers_plan_without_running(self):
+        result = self.verify({}, "--preview")
+        self.assertEqual(("PREVIEW", "CROSS", "1-1"), tuple(result[k] for k in ("status", "scope", "previousVersion")))
+        self.assertEqual(18901, result["plan"]["port"])
+        self.assertEqual("/health", result["plan"]["checks"][0]["path"])
+        self.assertNotIn("PASSED", [item["status"] for item in result["checks"][1:]])
+
+    def test_wrong_digest_cannot_run(self):
+        self.digest = "0" * 64
+        self.assertFalse(self.verify({}, "--preview", code=2))
+
+    def test_explicit_runtime_is_never_optional(self):
+        (self.app.scripts / "start-stop-status").unlink()
+        self.artifact, self.digest = self.spk("static", self.app.target, self.app.scripts)
+        self.assertEqual("FAILED", self.verify({"mode": "REQUIRED"}, code=2)["status"])
+
+    def test_untrusted_sources_do_not_supply_additional_programs(self):
+        (self.app.target / "acceptance-extensions.json").write_text('{"unknown-example":{"module":"test"}}')
+        (self.app.target / "config.yml").write_text("port: 1234")
+        self.artifact, self.digest = self.spk("injected", self.app.target, self.app.scripts)
+        report = self.verify({}, "--preview")
+        self.assertNotIn("extension", report["capabilities"])
+        self.assertEqual(18901, report["plan"]["port"])
+
+    def test_missing_mandatory_baseline(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE spk_artifacts SET state='WITHDRAWN'")
+            db.commit()
+        result = self.verify(self.plan, code=2)
+        self.assertEqual("FAILED", result["status"])
+        self.assertEqual("baseline", result["checks"][-1]["id"])
+
+    def test_corrupt_baseline_cannot_fall_back_to_replay(self):
+        (self.work / "old.spk").write_bytes(b"bad")
+        self.assertEqual("baseline", self.verify({}, code=2)["checks"][-1]["id"])
+
+    def test_static_only_does_not_claim_functional_coverage(self):
+        (self.app.scripts / "start-stop-status").unlink()
+        self.artifact, self.digest = self.spk("static", self.app.target, self.app.scripts)
+        self.assertEqual("UNCOVERED", self.verify({})["status"])
+
+    @integration
+    def test_verified_spk_across_versions(self):
+        result = self.verify(self.plan)
+        self.assertEqual("CROSS", result["scope"])
+        self.assertEqual("PASSED", result["status"], result["checks"])
+        self.assertIn("api.recover", {item["id"] for item in result["checks"]})
+        self.assertIn("business", {item["id"] for item in result["checks"] if item["status"] == "PASSED"})
+
+    @integration
+    def test_zero_config_runs_discovered_service_and_health(self):
+        result = self.verify({})
+        states = {item["id"]: item["status"] for item in result["checks"]}
+        self.assertEqual("UNCOVERED", result["status"])
+        self.assertEqual("UNCOVERED", states["business"])
+        for key in ("process", "tcp", "http", "api", "upgrade", "restart", "backup"):
+            self.assertEqual("PASSED", states[key], key)
+
+    @integration
+    def test_broken_business_assertion_blocks_release(self):
+        self.plan["checks"][1]["expect"]["version"] = "wrong"
+        result = self.verify(self.plan, code=2)
+        self.assertEqual("FAILED", result["status"])
+        self.assertIn("api.read", {r["id"] for r in result["checks"] if r["status"] == "FAILED"})
+
+
+class PolicyTest(unittest.TestCase):
+    def test_health_only_cannot_fulfill_required_business_proof(self):
+        report = {"plan": {"checks": [{"id": "health", "phase": "VERIFY", "path": "/health"}]},
+                  "checks": [{"id": "api", "status": "PASSED"}], "diagnostics": [], "status": "UNCOVERED"}
+        runner.record_business(report, [])
+        runner.classify(report, {"required": ["business"]}, False)
+        self.assertEqual("FAILED", report["status"])
+
+    def test_bounded_and_local(self):
+        first = dict(id="read", path="/read", phase="VERIFY")
+        for invalid in ({"port": True}, {"startupSeconds": 125}, {"retries": 3}, {"script": "ls"},
+                        {"entrypoint": ["../old"]}, {"sqlitePaths": ["/etc/database"]},
+                        {"services": [dict(kind="mysql", version="latest")]}, {"required": ["any"]},
+                        {"checks": [first, first]}, {"checks": [dict(first, path="//external")]},
+                        {"checks": [dict(first, path="/%2e%2e/a")]},
+                        {"checks": [dict(first, headers={"Host": "remote"})]},
+                        {"checks": [dict(first, body={"password": "literal"})]},
+                        {"checks": [dict(first, body={"name": "{{missing}}"})]}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                policy.validate(invalid)
+        with self.assertRaises(ValueError):
+            policy.parse('{"mode":"AUTO","mode":"REQUIRED"}')
+
+    def test_project_inference_never_imports_commands_or_secrets(self):
+        data = [("package.json", b'{"scripts":{"test":"secret"},"dependencies":{"redis":"*"}}'),
+                ("compose.yml", b"image: redis:7.2-alpine\npassword: secret"),
+                ("Dockerfile", b"EXPOSE 8100"), ("pyproject.toml", b"fastapi"),
+                ("openapi.yml", b"paths:\n  /ready:\n    get:\n      responses:\n        '200':\n"),
+                ("start-stop-status", b'echo "$SYNOPKG_PKGVAR/db/main.sqlite"')]
+        facts = discovery.collect(data, "source")
+        result = discovery.propose({}, facts)
+        self.assertNotIn("secret", json.dumps(facts))
+        self.assertEqual(8100, result["port"])
+        self.assertEqual("/ready", result["healthPath"])
+        self.assertEqual(["db/main.sqlite"], result["sqlitePaths"])
+        self.assertEqual([{"kind": "redis", "version": "7.2"}], result["services"])
+        self.assertEqual(9000, discovery.propose({"port": 9000}, facts)["port"])
+        self.assertNotIn("port", discovery.propose({}, discovery.collect(data + [("config.yml", b"port: 90")], "git")))
+
+    def test_pinned_git_facts_follow_two_distinct_archives(self):
+        with tempfile.TemporaryDirectory() as location, patch.dict(os.environ, {"SPK_UPGRADE_DATA_ROOT": location}):
+            root = Path(location)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
+            git("init", "--quiet")
+            (root / "go.mod").write_text("module test")
+            git("add", "go.mod")
+            git("-c", "user.email=test@example.invalid", "-c", "user.name=test",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "sample")
+            commit = git("rev-parse", "HEAD^{tree}")
+            (root / "go.mod").unlink()
+            artifact = root / "archive"
+            artifact.write_bytes(b"first")
+            discovery.remember(root, commit, artifact, None)
+            artifact.write_bytes(b"second")
+            discovery.remember(root, commit, artifact, hashlib.sha256(b"first").hexdigest())
+            self.assertEqual([dict(kind="language", source="git/go.mod", value="Go")],
+                             discovery.cached(hashlib.sha256(b"second").hexdigest()))
+
+    def test_incomplete_required_checks_fail_and_transient_fault_retries_once(self):
+        report = {"plan": {"retries": 1}, "packageId": "x", "version": "2", "capabilities": [],
+                  "previousVersion": None, "checks": [], "diagnostics": [], "status": "UNCOVERED"}
+        with tempfile.TemporaryDirectory() as directory, patch.object(runner.sandbox, "run", side_effect=[
+                ([{"id": "process", "status": "FAILED"}], "START_TIMEOUT"),
+                ([{"id": "process", "status": "PASSED"}], None)]) as run:
+            runner.run_plan(None, report, None, None, Path(directory), "amd64")
+        self.assertEqual(2, run.call_count)
+        self.assertEqual("FAILED", runner.classify(report, {"mode": "REQUIRED"}, True)["status"])

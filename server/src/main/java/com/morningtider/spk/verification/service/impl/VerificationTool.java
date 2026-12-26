@@ -1,0 +1,255 @@
+package com.morningtider.spk.verification.service.impl;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.support.BuildUpgradeEnvironment;
+import com.morningtider.spk.verification.dto.VerificationDto.Check;
+import com.morningtider.spk.verification.dto.VerificationDto.Findings;
+import com.morningtider.spk.verification.dto.VerificationDto.Target;
+import com.morningtider.spk.verification.exception.VerificationErrorCode;
+import com.morningtider.spk.verification.exception.VerificationException;
+import jakarta.annotation.Resource;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import org.springframework.util.FileSystemUtils;
+
+/**
+ * 只执行平台分发的隔离工具。受检应用没有宿主机参数、路径或环境变量的控制权。
+ */
+@Component
+class VerificationTool {
+
+    private static final Set<String> ENVIRONMENT = Set.of("PATH",
+        "HOME",
+        "DOCKER_HOST",
+        "SPK_UPGRADE_DATA_ROOT");
+    private static final int MAX_BYTES = 256 * 1024;
+
+    @Resource
+    private ObjectMapper mapper;
+
+    @Value("${platform.local-build.enabled:false}")
+    private boolean localBuild;
+
+    @Value("${platform.local-build.tools-directory}")
+    private Path toolsDirectory;
+
+    @Value("${platform.local-build.state-directory}")
+    private Path stateDirectory;
+
+    @Value("${platform.local-build.python}")
+    private String python;
+
+    @Value("${spring.datasource.url}")
+    private String datasource;
+
+    @Value("${platform.storage}")
+    private Path storage;
+
+    private Path script() {
+        return toolsDirectory.toAbsolutePath().resolve("sspks_acceptance.py");
+    }
+
+    boolean available() {
+        return Files.isRegularFile(script(), LinkOption.NOFOLLOW_LINKS);
+    }
+
+    boolean externalOnly() {
+        return !localBuild && !available();
+    }
+
+    void validate(JsonNode policy) {
+        invoke(policy, null, false);
+    }
+
+    Findings invoke(JsonNode policy, Target target, boolean preview) {
+        if (!available()) throw new VerificationException(VerificationErrorCode.TOOL);
+        try {
+            Path state = Files.createDirectories(stateDirectory.toAbsolutePath());
+            Path work = Files.createTempDirectory(state, "verification-");
+            try {
+                return execute(work, policy, target, preview);
+            } finally {
+                FileSystemUtils.deleteRecursively(work);
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new VerificationException(VerificationErrorCode.TOOL,
+                interrupted);
+        } catch (IOException failure) {
+            throw new VerificationException(VerificationErrorCode.TOOL,
+                failure);
+        }
+    }
+
+    private Findings execute(Path work,
+        JsonNode policy,
+        Target target,
+        boolean preview) throws IOException, InterruptedException {
+        Path output = work.resolve("report.json");
+        Path input = work.resolve("policy.json");
+        mapper.writeValue(input.toFile(), policy);
+        ProcessBuilder command = new ProcessBuilder(python,
+            "-B",
+            script().toString());
+        if (target == null) {
+            command
+                .command()
+                .addAll(List.of("--validate-policy", input.toString()));
+        } else {
+            String digest = target.sha256().toLowerCase(Locale.ROOT);
+            if (!digest.matches("[0-9a-f]{64}")) throw new VerificationException(VerificationErrorCode.ARTIFACT);
+            command
+                .command()
+                .addAll(List.of("--artifact",
+                        target.file().toAbsolutePath().toString(),
+                        "--sha256",
+                        digest,
+                        "--policy",
+                        input.toString(),
+                        "--output",
+                        output.toString()));
+            if (preview) command.command().add("--preview");
+        }
+        Map<String, String> environment = command.environment();
+        environment.keySet().retainAll(ENVIRONMENT);
+        BuildUpgradeEnvironment.configure(environment, storage, datasource);
+        environment.put("TMPDIR", work.toString());
+        command
+            .directory(work.toFile())
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            .redirectError(ProcessBuilder.Redirect.DISCARD);
+        Process helper = command.start();
+        try {
+            helper.getOutputStream().close();
+            // 节点租约 20 分钟，预留静态分析、模型调用、清理和报告持久化的时间。
+            if (!helper.waitFor(target == null ? 15 : preview ? 90 : 940,
+                    TimeUnit.SECONDS)) {
+                throw new VerificationException(VerificationErrorCode.TOOL);
+            }
+            if (target == null) {
+                if (helper.exitValue() != 0) throw new VerificationException(VerificationErrorCode.POLICY);
+                return null;
+            }
+            if (!Files.isRegularFile(output, LinkOption.NOFOLLOW_LINKS) ||
+                Files.size(output) > MAX_BYTES) {
+                throw new VerificationException(VerificationErrorCode.TOOL);
+            }
+            Findings report = mapper.readValue(output.toFile(), Findings.class);
+            validateReport(report, target, policy, preview, helper.exitValue());
+            return report;
+        } finally {
+            if (helper.isAlive()) terminate(helper);
+        }
+    }
+
+    private void validateReport(Findings report,
+        Target target,
+        JsonNode policy,
+        boolean preview,
+        int exit) {
+        if (report == null ||
+            report.schemaVersion() != 1 ||
+            !target.sha256().equalsIgnoreCase(report.sha256()) ||
+            !target.packageId().equals(report.packageId()) ||
+            !target.version().equals(report.version()) ||
+            report.fingerprint() == null ||
+            !report.fingerprint().matches("[0-9a-f]{64}") ||
+            report.scope() == null ||
+            report.status() == null ||
+            !Set.of("CROSS", "REPLAY", "STATIC").contains(report.scope()) ||
+            report.checks() == null ||
+            report.capabilities() == null ||
+            report.evidence() == null ||
+            report.diagnostics() == null ||
+            report.plan() == null ||
+            !report.plan().isObject() ||
+            report
+                .checks()
+                .stream()
+                .anyMatch(check ->
+                        check == null ||
+                        check.status() == null ||
+                        check.id() == null ||
+                        !Set.of("PASSED",
+                            "FAILED",
+                            "UNCOVERED",
+                            "SKIPPED").contains(check.status()))) {
+            throw new VerificationException(VerificationErrorCode.TOOL);
+        }
+        boolean accepted = switch (report.status()) {
+            case "FAILED" -> exit == 2;
+            case "PREVIEW" -> preview && exit == 0;
+            case "PASSED", "UNCOVERED" -> !preview &&
+                exit == 0 &&
+                satisfies(report, policy);
+            default -> false;
+        };
+        if (!accepted) throw new VerificationException(VerificationErrorCode.TOOL);
+    }
+
+    // 工具输出与退出码均须符合已保存的要求，缺少验收证据时不得仅凭总状态放行。
+    private boolean satisfies(Findings report, JsonNode policy) {
+        if (report
+                .checks()
+                .stream()
+                .anyMatch(check -> "FAILED".equals(check.status()))) return false;
+        Set<String> passed = report
+            .checks()
+            .stream()
+            .filter(check -> "PASSED".equals(check.status()))
+            .map(Check::id)
+            .collect(Collectors.toSet());
+        if (!passed.contains("archive")) return false;
+        if (!policy.path("checks").isEmpty() && !passed.contains("api")) return false;
+        for (JsonNode step : policy.path("checks")) {
+            if (!passed.contains("api." + step.path("id").asText())) return false;
+        }
+        if ("CROSS".equals(report.scope()) &&
+            (report.previousVersion() == null ||
+                report.previousVersion().isBlank() ||
+                report.version().equals(report.previousVersion()))) return false;
+        if (policy.path("requireBaseline").asBoolean() &&
+            !"CROSS".equals(report.scope())) return false;
+        for (JsonNode required : policy.path("required")) {
+            if (!passed.contains(required.asText())) return false;
+        }
+        return (!"REQUIRED".equals(policy.path("mode").asText()) ||
+            (passed.contains("process") && passed.contains("restart")));
+    }
+
+    private void terminate(Process helper) throws InterruptedException {
+        List<ProcessHandle> children;
+        try {
+            children = helper.descendants().toList();
+        } catch (RuntimeException unavailable) {
+            // 部分沙箱禁用进程列表，仍需通知持有容器的工具进程执行清理。
+            children = List.of();
+        }
+        // 先让平台工具处理 SIGTERM，回收临时容器。
+        helper.destroy();
+        try {
+            helper.waitFor(20, TimeUnit.SECONDS);
+        } finally {
+            children
+                .reversed()
+                .stream()
+                .filter(ProcessHandle::isAlive)
+                .forEach(ProcessHandle::destroyForcibly);
+            if (helper.isAlive()) {
+                helper.destroyForcibly();
+                helper.waitFor(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+}

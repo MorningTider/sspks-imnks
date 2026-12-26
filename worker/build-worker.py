@@ -52,6 +52,7 @@ from sspks_core import (
     stage_log_report,
 )
 from sspks_upgrade_contract import UpgradeError, prepare_finished_upgrade
+from sspks_accept_discovery import remember
 from sspks_package import (
     spk_validation_diagnostic,
     assemble_spk,
@@ -173,6 +174,13 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         "SPK_BUILDKIT_PIDS": str(budget["builderPids"]),
         "SPK_CONTAINER_PIDS": str(budget["containerPids"]),
     })
+
+    def completed(path, recipe=None):
+        # A restored Git archive has a verified tree object, but may have no commit object.
+        tree = environment.get("SPK_WORKER_VERIFIED_TREE") or commit
+        remember(workspace, tree, path, application_archive)
+        return path, recipe
+
     if application_archive is not None:
         if pipeline is None or pipeline["id"] != task["pipelineRevisionId"]:
             raise ValueError("Packaging revision does not match the claimed task")
@@ -194,7 +202,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         log_stage("assemble-spk")
         artifact = workspace / "package.spk"
         assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd)
-        return artifact, None
+        return completed(artifact)
     if task.get("source") == "WORKSPACE":
         if (task["repository"] or commit != "0" * 40 or source_archive is not None
                 or (script is None and (pipeline is None or pipeline.get("schemaVersion", 1) < STEP_PIPELINE_SCHEMA_VERSION))
@@ -319,13 +327,13 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
                     for entry in sorted(payload.iterdir()):
                         require_active_attempt()
                         archive.add(entry, arcname=entry.name)
-                return archive_path, None
+                return completed(archive_path)
             if payload_icon:
                 log_stage("render-icon")
                 write_payload_icons(payload, package_icon.removeprefix("payload:"), metadata)
             log_stage("assemble-spk")
             assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd)
-            return artifact, None
+            return completed(artifact)
         command.extend(("", pipeline["template"], pipeline["workDirectory"],
                         pipeline["artifactPath"], str(metadata)))
         environment["SPK_WORKER_PAYLOAD_ONLY"] = "1"
@@ -351,12 +359,12 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         with tarfile.open(build_output, "r:") as archive:
             archive.extractall(payload, filter="data")
         assemble_spk(payload, pipeline, metadata, artifact, log_stage, environment, lock_fd)
-        return artifact, None
+        return completed(artifact)
     log_stage("validate-spk")
     validate_spk(artifact, native=native_package_required)
     prepare_finished_upgrade(artifact, environment, lock_fd)
     log_stage("read-recipe-digest")
-    return artifact, recipe_digest.read_text().strip()
+    return completed(artifact, recipe_digest.read_text().strip())
 
 
 def report_http_preflight(password, check):

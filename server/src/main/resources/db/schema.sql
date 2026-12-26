@@ -2637,3 +2637,60 @@ CREATE TABLE IF NOT EXISTS spk_script_replays (
     result_sha256 TEXT,
     approved_by TEXT
 );
+
+-- 通用验收配置按项目乐观更新。仅保存计划声明，不保存应用响应、样本或 AI 密钥。
+CREATE TABLE IF NOT EXISTS spk_verification_policies (
+    project_id TEXT PRIMARY KEY REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    policy_json TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+-- 记录本次验收绑定的版本摘要，保留历史结论，不阻止正常清理旧 SPK。
+CREATE TABLE IF NOT EXISTS spk_verification_reports (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    run_id TEXT,
+    artifact_id TEXT,
+    sha256 TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('RUNNING','PASSED','FAILED','UNCOVERED')),
+    message TEXT NOT NULL,
+    ai_status TEXT NOT NULL,
+    report_json TEXT,
+    fingerprint TEXT,
+    generated_checks TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_verification_reports_recent
+    ON spk_verification_reports(project_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_verification_reports_plans
+    ON spk_verification_reports(project_id, revision, fingerprint, created_at DESC)
+    WHERE generated_checks IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_verification_reports_release
+    ON spk_verification_reports(project_id, revision, sha256 COLLATE NOCASE, created_at DESC);
+
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_verification_policies','','项目自动验收策略'),
+    ('spk_verification_policies','project_id','所属上游项目'),
+    ('spk_verification_policies','revision','并发更新与证据复核使用的修订号'),
+    ('spk_verification_policies','policy_json','经执行工具校验的声明式配置'),
+    ('spk_verification_policies','actor','最后修改人'),
+    ('spk_verification_policies','updated_at','修改时间（Unix 毫秒）'),
+    ('spk_verification_reports','','隔离验收执行记录与结论'),
+    ('spk_verification_reports','id','验收记录标识'),
+    ('spk_verification_reports','project_id','所属上游项目'),
+    ('spk_verification_reports','run_id','流水线运行标识，独立重跑时为空'),
+    ('spk_verification_reports','artifact_id','制品标识，下载暂存包尚未入库时为空'),
+    ('spk_verification_reports','sha256','已核验的安装包摘要'),
+    ('spk_verification_reports','revision','执行所用的策略修订，默认值为零'),
+    ('spk_verification_reports','actor','发起人或系统工作流'),
+    ('spk_verification_reports','created_at','开始时间（Unix 毫秒）'),
+    ('spk_verification_reports','status','执行状态或验收结果'),
+    ('spk_verification_reports','message','界面提示'),
+    ('spk_verification_reports','ai_status','模型辅助检查的应用状态'),
+    ('spk_verification_reports','report_json','验收计划、依据、检查结果和诊断'),
+    ('spk_verification_reports','fingerprint','制品分析证据指纹'),
+    ('spk_verification_reports','generated_checks','经校验的模型补充检查，仅可复用成功记录');

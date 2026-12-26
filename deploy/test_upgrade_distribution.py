@@ -13,6 +13,15 @@ CONTRACT = "sspks_upgrade_contract.py"
 CONFIG = "upgrade-contracts.json"
 PROBES = {"sspks_app_probe.py", "sspks_probe_movie.py", "sspks_probe_siyuan.py",
           "sspks_probe_emby.py", "sspks_probe_qb.py", "sspks_probe_pg.py"}
+PROBES.update({
+    "sspks_acceptance.py",
+    "sspks_accept_discovery.py",
+    "sspks_accept_plan.py",
+    "sspks_accept_runtime.py",
+    "sspks_accept_sandbox.py",
+    "sspks_accept_services.py",
+    "acceptance-extensions.json",
+})
 FILES = {
     **{name: ROOT / "worker" / name for name in PROBES},
     "sspks_upgrade_rehearsal.py": ROOT / "worker/sspks_upgrade_rehearsal.py",
@@ -58,6 +67,23 @@ class UpgradeDistributionTest(unittest.TestCase):
                        cwd=self.source, stdout=subprocess.DEVNULL, stderr=stderr, check=True)
         return output
 
+    def test_macos_preflight_guards_manual_verification_in_new_database(self):
+        app = self.root / "platform"
+        (app / "data").mkdir(parents=True)
+        script = (self.source / "deploy/upgrade-macos.sh").read_text()
+        check = 'set -eu; app=$1\n' + script[script.index("idle() {"):script.index("start_service() {")] + 'idle\n'
+        db = app / "data/platform.db"
+
+        def preflight(sql):
+            subprocess.run(["sqlite3", db, sql], check=True)
+            return subprocess.run(["bash", "-c", check, "idle", app], capture_output=True).returncode
+
+        self.assertEqual(0, preflight("CREATE TABLE spk_build_tasks(state); CREATE TABLE upstream_workflow_runs(state);"
+                                      "CREATE TABLE spk_build_image_preparations(state);"))
+        self.assertNotEqual(0, preflight("CREATE TABLE spk_verification_reports(status,created_at);"
+                                         "INSERT INTO spk_verification_reports VALUES('RUNNING',strftime('%s','now')*1000);"))
+        self.assertEqual(0, preflight("UPDATE spk_verification_reports SET created_at=0;"))
+
     def test_macos_runtime_and_manifest(self):
         release = self.stage("stage-macos.sh")
         manifest = (release / "SHA256SUMS").read_text().splitlines()
@@ -72,6 +98,12 @@ class UpgradeDistributionTest(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError) as failure:
             self.stage("stage-macos.sh", stderr=subprocess.PIPE)
         self.assertIn("缺少应用升级验收脚本", failure.exception.stderr.decode())
+        self.assertFalse((self.root / "release/SHA256SUMS").exists())
+
+    def test_macos_rejects_missing_verification_tool(self):
+        (self.source / "worker/sspks_accept_runtime.py").unlink()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.stage("stage-macos.sh", stderr=subprocess.PIPE)
         self.assertFalse((self.root / "release/SHA256SUMS").exists())
 
     def test_systemd_archive_and_runtime_rollback_list(self):
