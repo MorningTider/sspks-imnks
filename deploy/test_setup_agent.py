@@ -125,7 +125,7 @@ class SetupAgentTest(unittest.TestCase):
         root = Path(temp.name)
         config = root / "openssl.cnf"
         config.write_text("[req]\nprompt=no\ndistinguished_name=name\nx509_extensions=ext\n"
-                          "[name]\nCN=localhost\n[ext]\nsubjectAltName=IP:127.0.0.1\n"
+                          "[name]\nCN=localhost\n[ext]\nsubjectAltName=IP:127.0.0.1,IP:100.100.1.2\n"
                           "basicConstraints=critical,CA:TRUE\n")
         cert = root / "public.pem"
         key = root / "key.pem"
@@ -204,6 +204,48 @@ class SetupAgentTest(unittest.TestCase):
         self.wait_for(lambda: not self.running(), "测试子进程未释放独占锁")
         stop.unlink()
         (self.state / "test-ready").unlink(missing_ok=True)
+
+    def test_dsm_userspace_transport_pairs_and_reports_without_exposing_token(self):
+        # Only relay opaque TLS records. This fixture must never receive a token on argv.
+        cli = self.home / "tailscale"
+        cli.write_text(f"""#!{sys.executable}
+import os, select, socket, sys
+if sys.argv[1:] != ["nc", "100.100.1.2", "{self.server.server_port}"]:
+    raise SystemExit(1)
+with socket.socket(fileno=0) as client, socket.create_connection(("127.0.0.1", {self.server.server_port})) as upstream:
+    while True:
+        ready, _, _ = select.select([client, upstream], [], [], 3)
+        if not ready:
+            break
+        for side in ready:
+            block = side.recv(65536)
+            if not block:
+                raise SystemExit(0)
+            (upstream if side is client else client).sendall(block)
+""")
+        cli.chmod(0o700)
+        simulated = AGENT.replace('Path("/var/packages/Tailscale/target/bin/tailscale")', f'Path({str(cli)!r})')
+        simulated = simulated.replace('Path("/sys/class/net/tailscale0")', f'Path({str(self.home / "no-tun")!r})')
+        simulated = simulated.replace('direct = socket.create_connection((host, port), timeout=3)', 'raise socket.timeout()')
+        self.install(agent=TEST_CLOCK + simulated, url=f"https://100.100.1.2:{self.server.server_port}")
+        self.assertEqual([op for op, _ in self.server.requests], ["pair", "report"])
+        (self.state / "test-tick").touch()
+        self.wait_for(lambda: len(self.server.requests) > 2, "后续上报失败")
+        self.assertEqual([op for op, _ in self.server.requests], ["pair", "report", "report"])
+
+    def test_python38_socket_timeout_is_network_failure(self):
+        # Up through Python 3.9 socket.timeout was a separate OSError.
+        self.install(14, prelude="""
+class LegacyTimeout(OSError):
+    pass
+socket.timeout = LegacyTimeout
+def fail(*args, **kwargs):
+    raise socket.timeout("timed out")
+socket.create_connection = fail
+""")
+        self.assertTrue((self.state / "pending.json").exists())
+        self.assertFalse((self.state / "agent.json").exists())
+        self.assertEqual(self.server.requests, [])
 
     def test_pair_first_report_singleton_and_offline_restart(self):
         self.install()

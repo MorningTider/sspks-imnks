@@ -18,6 +18,28 @@ class AgentTest(unittest.TestCase):
         self.config = {"url": "https://nas.example:8443", "device": "04dc788e-1973-4ec9-bcd9-6486453fb6c9"}
         self.code = "pair_" + "a"*43
 
+    @patch("sspks_agent.os.access", return_value=True)
+    @patch("sspks_agent.Path.is_file", return_value=True)
+    @patch("sspks_agent.Path.exists", return_value=False)
+    def test_dsm_transport_only_for_literal_tailnet_ip_without_interface(self, exists, is_file, access):
+        for host in ("localhost", "127.0.0.1", "100.63.255.255", "100.128.0.0", "nas.example", "::1"):
+            self.assertFalse(agent.userspace_available(host))
+        self.assertTrue(agent.userspace_available("100.100.1.2"))
+        access.return_value = False
+        self.assertFalse(agent.userspace_available("100.100.1.2"))
+        access.return_value = True
+        exists.return_value = True
+        self.assertFalse(agent.userspace_available("100.100.1.2"))
+
+    @patch("sspks_agent.subprocess.Popen")
+    @patch("sspks_agent.socket.create_connection")
+    def test_no_retry_after_tcp_connect_or_certificate_failure(self, direct, client):
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            with agent.platform_socket("100.100.1.2", 443):
+                raise ssl.SSLCertVerificationError()
+        direct.assert_called_once()
+        client.assert_not_called()
+
     @patch("sspks_agent.http.client.HTTPSConnection")
     def test_verifies_certificate_and_never_follows_redirects(self, connect):
         response = connect.return_value.getresponse.return_value

@@ -2,15 +2,18 @@
 """默认只读上报。隔离 TEST 设备可独立启动固定协议验收客户端。"""
 import argparse
 import contextlib
+import errno
 import fcntl
 import getpass
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import ssl
 import stat
 import subprocess
@@ -43,6 +46,68 @@ def endpoint(config):
     return parsed
 
 
+TAILSCALE = Path("/var/packages/Tailscale/target/bin/tailscale")
+TAILNET_V4 = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+def userspace_available(host):
+    # Only the configured platform's literal tailnet address can use the DSM package.
+    try:
+        address = ipaddress.IPv4Address(host)
+    except ipaddress.AddressValueError:
+        return False
+    return (address in TAILNET_V4 and not Path("/sys/class/net/tailscale0").exists()
+            and TAILSCALE.is_file() and os.access(TAILSCALE, os.X_OK))
+
+
+@contextlib.contextmanager
+def platform_socket(host, port):
+    # A DSM with no TUN may still have a working route. Only retry before TLS or any request.
+    try:
+        direct = socket.create_connection((host, port), timeout=3)
+    except (socket.timeout, ConnectionError):
+        pass
+    except OSError as error:
+        if error.errno not in (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH,
+                               errno.EADDRNOTAVAIL, errno.EHOSTDOWN):
+            raise
+    else:
+        with direct:
+            direct.settimeout(20)
+            yield direct
+        return
+
+    local, peer = socket.socketpair()
+    with local, peer:
+        local.settimeout(20)
+        # Use the installed client as a byte stream. Only the Python TLS client sees credentials.
+        client = subprocess.Popen([str(TAILSCALE), "nc", host, str(port)], stdin=peer, stdout=peer,
+                                  stderr=subprocess.DEVNULL, env={"PATH": os.defpath})
+        peer.close()
+        try:
+            yield local
+        finally:
+            local.close()
+            if client.poll() is None:
+                client.terminate()
+            try:
+                client.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                client.kill()
+                client.wait()
+
+
+@contextlib.contextmanager
+def platform_connection(parsed, context):
+    connection = http.client.HTTPSConnection(parsed.hostname, parsed.port, timeout=20, context=context)
+    with contextlib.ExitStack() as stack:
+        if userspace_available(parsed.hostname):
+            stream = stack.enter_context(platform_socket(parsed.hostname, parsed.port or 443))
+            connection.sock = context.wrap_socket(stream, server_hostname=parsed.hostname)
+        stack.callback(connection.close)
+        yield connection
+
+
 @contextlib.contextmanager
 def request(config, operation, body, token):
     parsed = endpoint(config)
@@ -53,8 +118,7 @@ def request(config, operation, body, token):
         raise Invalid("采集结果超出平台限制")
     context = ssl.create_default_context(cafile=config.get("ca"))
     context.minimum_version = ssl.TLSVersion.TLSv1_2
-    connection = http.client.HTTPSConnection(parsed.hostname, parsed.port, timeout=20, context=context)
-    try:
+    with platform_connection(parsed, context) as connection:
         # HTTPSConnection 不跟随重定向，也不将响应中的字段用作本机命令。
         connection.request("POST", "/api/device-agent/" + config["device"] + "/" + operation,
                            data, {"Content-Type": "application/json", "Authorization": "Bearer " + token})
@@ -64,8 +128,6 @@ def request(config, operation, body, token):
         if result.status != 200:
             raise Invalid("平台拒绝此次上报，请核对系统时钟、地址与协议")
         yield result
-    finally:
-        connection.close()
 
 
 def send(config, operation, body, token):

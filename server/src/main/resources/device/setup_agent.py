@@ -188,12 +188,12 @@ def configure(data, directory, runner):
                 raise SystemExit(16)
     except ssl.SSLError:
         raise SystemExit(13)
-    except (ConnectionError, TimeoutError, http.client.HTTPException, socket.gaierror):
+    except (ConnectionError, TimeoutError, socket.timeout, http.client.HTTPException, socket.gaierror):
         raise SystemExit(14)
     except (agent.Invalid, ValueError, KeyError):
         raise SystemExit(15)
     except OSError as error:
-        if error.errno in (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL):
+        if error.errno in (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EHOSTDOWN, errno.EADDRNOTAVAIL):
             raise SystemExit(14)
         raise
 

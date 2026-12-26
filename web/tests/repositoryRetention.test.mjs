@@ -456,6 +456,33 @@ test("同名套件能按 ID 区分，版本页明确下架保留，已清理包�
     await cancel;
 });
 
+const withdrawn = {
+    ...artifact,
+    id: "withdrawn-id",
+    version: "1.8-1",
+    state: "WITHDRAWN",
+};
+
+test("列表仅为已撤回旧版提供删除入口，且确认时说明同架构更新版本要求", async () => {
+    const { state, render } = await packageForm(
+        "/src/pages/AdminPackagesPage.vue",
+        { section: "packages" },
+    );
+    state.selectedPackage.value = withdrawn;
+    state.data.value = {
+        items: [{ ...artifact, state: "PUBLISHED" }, withdrawn],
+        total: 2,
+        page: 1,
+        pageSize: 25,
+        versionCounts: { "example-test": 2 },
+    };
+    assert.equal((await render()).match(/删除版本/g)?.length, 1);
+    const cancel = state.deleteVersion(withdrawn);
+    assert.match(pendingConfirmation.value.message, /1.8-1.*同架构.*已撤回/);
+    finishAdminConfirmation(false);
+    await cancel;
+});
+
 test("详情切换到另一历史版本后删除确认收到当前版本的完整包信息", async (t) => {
     const latest = {
         ...artifact,
@@ -466,7 +493,9 @@ test("详情切换到另一历史版本后删除确认收到当前版本的完�
     const calls = [];
     t.mock.method(globalThis, "fetch", async (path, options) => {
         calls.push(options.method ?? "GET");
-        const data = path.includes("/versions?") ? [latest, artifact] : null;
+        const data = path.includes("/versions?")
+            ? [latest, artifact, withdrawn]
+            : null;
         return Response.json({ data });
     });
     let selected;
@@ -494,5 +523,11 @@ test("详情切换到另一历史版本后删除确认收到当前版本的完�
     );
     state.deleteHistory();
     assert.deepEqual(selected, artifact);
+    await state.showHistory(withdrawn);
+    const html = await render();
+    assert.match(html, /删除版本/);
+    assert.doesNotMatch(html, /发布此版本/);
+    state.deleteHistory();
+    assert.deepEqual(selected, withdrawn);
     assert.ok(calls.every((method) => method === "GET"));
 });

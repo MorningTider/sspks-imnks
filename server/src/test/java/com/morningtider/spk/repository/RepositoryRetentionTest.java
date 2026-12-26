@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -879,6 +880,50 @@ class RepositoryRetentionTest {
 
     private Path index(Path file) {
         return file.resolveSibling(file.getFileName() + ".dsm-v1.json");
+    }
+
+    @Test
+    void deletesOnlyTheWithdrawnVersionAfterANewerReleaseForTheSameArchitecture() throws Exception {
+        String old = published("example", "3.3.9-1");
+        Path file = packages.file(old);
+        packages.state(old, "WITHDRAWN", "admin");
+        String newer = published("example", "3.3.10-3");
+        jdbc.update("INSERT INTO spk_dsm_acceptance_sources VALUES ('test','token',?,?)",
+            old,
+            Long.MAX_VALUE);
+        mvc.perform(deleteVersion(old)).andExpect(status().isConflict());
+        assertTrue(Files.exists(file));
+        jdbc.update("UPDATE spk_dsm_acceptance_sources SET expires_at=0 WHERE artifact_id=?",
+            old);
+        mvc.perform(deleteVersion(old)).andExpect(status().isOk());
+        assertFalse(Files.exists(file));
+        assertEquals(0,
+            jdbc.queryForObject("SELECT COUNT(*) FROM spk_artifacts WHERE id=?",
+                Integer.class,
+                old));
+        assertEquals("PUBLISHED", packages.find(newer, true).getState());
+        assertTrue(Files.exists(packages.file(newer)));
+    }
+
+    @Test
+    void protectsWithdrawnVersionWithoutAHigherPublishedVersionOfTheSamePackageAndArchitecture() throws Exception {
+        String lower = published("example", "3.3.9-9");
+        String old = published("example", "3.3.10-1");
+        Path file = packages.file(old);
+        packages.state(old, "WITHDRAWN", "admin");
+        published("other", "3.3.11-1");
+        published("example", "3.3.11-2", "armv8", "");
+        packages.state(published("example", "3.3.11-3"), "UNLISTED", "admin");
+        mvc.perform(deleteVersion(old)).andExpect(status().isConflict());
+        mvc.perform(deleteVersion(lower)).andExpect(status().isConflict());
+        assertEquals("WITHDRAWN", packages.find(old, false).getState());
+        assertTrue(Files.exists(file));
+    }
+
+    private MockHttpServletRequestBuilder deleteVersion(String id) {
+        return delete("/api/admin/packages/{id}", id)
+            .with(user("operator").roles("ADMIN"))
+            .with(csrf());
     }
 
     private String published(String name, String version) throws Exception {

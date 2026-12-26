@@ -146,14 +146,31 @@
         WHERE artifact_id = #{id} AND new_state = 'PURGING'
         ORDER BY rowid DESC LIMIT 1
     </select>
-    <update id="claimDeletion">
+    <sql id="samePackageRelease">
+        p.package_id = a.package_id AND p.arch = a.arch AND p.state = 'PUBLISHED'
+    </sql>
+    <select id="publishedReplacements" resultType="com.morningtider.spk.artifact.mapper.SpkArtifactMapper$Replacement">
+        SELECT p.id, p.version AS publishedVersion, a.version AS withdrawnVersion
+        FROM spk_artifacts a JOIN spk_artifacts p ON <include refid="samePackageRelease"/>
+        WHERE a.id = #{id} AND a.state = 'WITHDRAWN'
+    </select>
+    <update id="claimUnreferencedDeletion">
         UPDATE spk_artifacts AS a SET state = 'DELETING'
-        WHERE a.id = #{id} AND a.state IN ('DRAFT', 'APPROVED', 'ARCHIVED', 'UNLISTED')
+        WHERE a.id = #{id}
           AND <include refid="noActiveSourceReference"/>
-          AND (a.state = 'UNLISTED' OR NOT EXISTS (
-              SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
-              AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED')
-          ))
+          AND (
+              a.state = 'UNLISTED'
+              <if test="replacement != null">
+                  OR (a.state = 'WITHDRAWN' AND a.version = #{replacement.withdrawnVersion} AND EXISTS (
+                      SELECT 1 FROM spk_artifacts p WHERE <include refid="samePackageRelease"/>
+                        AND p.id = #{replacement.id} AND p.version = #{replacement.publishedVersion}
+                  ))
+              </if>
+              OR (a.state IN ('DRAFT', 'APPROVED', 'ARCHIVED') AND NOT EXISTS (
+                  SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
+                  AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED')
+              ))
+          )
           AND NOT EXISTS (
               SELECT 1 FROM upstream_workflow_runs r
               LEFT JOIN upstream_workflow_runtime n ON n.run_id = r.id

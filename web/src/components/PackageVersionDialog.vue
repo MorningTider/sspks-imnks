@@ -470,6 +470,7 @@ function approveHistory() {
                     <button
                         v-if="
                             history.state === 'UNLISTED' ||
+                            history.state === 'WITHDRAWN' ||
                             history.state === 'DELETING'
                         "
                         type="button"

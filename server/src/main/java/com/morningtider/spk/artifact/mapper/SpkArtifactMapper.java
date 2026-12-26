@@ -2,6 +2,7 @@ package com.morningtider.spk.artifact.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
+import com.morningtider.spk.artifact.support.SpkVersion;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -11,8 +12,47 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
-    /** 将未被使用的版本标记为删除中。 */
-    int claimDeletion(@Param("id") String id);
+    /** 已撤回版本与同一套件、同一架构的已发布版本。 */
+    record Replacement(String id,
+        String publishedVersion,
+        String withdrawnVersion) {}
+
+    /**
+     * 读取已撤回版本可用的替代版本。
+     *
+     * @param id 待删除安装包标识
+     * @return 同架构的已发布版本和待删除版本号
+     */
+    List<Replacement> publishedReplacements(@Param("id") String id);
+
+    /**
+     * 按 DSM 数字段比较版本号，只有存在更新版本时才允许删除已撤回版本。
+     *
+     * @param id 待删除安装包标识
+     * @return 标记为删除中的行数
+     */
+    default int claimDeletion(String id) {
+        Replacement replacement = publishedReplacements(id)
+            .stream()
+            .filter(pair ->
+                    SpkVersion.isNumeric(pair.publishedVersion()) &&
+                    SpkVersion.isNumeric(pair.withdrawnVersion()) &&
+                    SpkVersion.compare(pair.publishedVersion(),
+                        pair.withdrawnVersion()) > 0)
+            .findFirst()
+            .orElse(null);
+        return claimUnreferencedDeletion(id, replacement);
+    }
+
+    /**
+     * 核对引用、状态和替代版本后将未使用的安装包标记为删除中。
+     *
+     * @param id 待删除安装包标识
+     * @param replacement 版本比较通过的已发布版本，没有时为空
+     * @return 标记为删除中的行数
+     */
+    int claimUnreferencedDeletion(@Param("id") String id,
+        @Param("replacement") Replacement replacement);
 
     /**
      * 清除最后一个可用版本移除后的套件清理策略，避免将来同标识的新包继承开关。

@@ -214,10 +214,14 @@ async function purgeArchived(item: AdminArtifact) {
 }
 
 async function deleteVersion(item: AdminArtifact) {
+    const requirement =
+        item.state === "WITHDRAWN"
+            ? "同一套件同架构的更高版本处于「已发布」状态时，才可删除已撤回版本。"
+            : "";
     if (
         !(await confirmAdmin({
             title: "删除安装包版本",
-            message: `${versionSummary(item)}。确认永久删除此版本及对应的 SPK 文件？引用此版本的验收源和上游资源会失效。`,
+            message: `${versionSummary(item)}。${requirement}确认永久删除此版本及对应的 SPK 文件？引用此版本的验收源和上游资源会失效。`,
             confirmLabel: "删除版本",
         }))
     )
@@ -579,6 +583,7 @@ function unlist(item: AdminArtifact) {
                                                 'APPROVED',
                                                 'DELETING',
                                                 'UNLISTED',
+                                                'WITHDRAWN',
                                             ].includes(item.state)
                                         "
                                         type="button"

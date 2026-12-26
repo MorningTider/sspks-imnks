@@ -6,7 +6,7 @@ import sys
 if sys.version_info < (3, 8):
     sys.exit(19)
 import argparse, base64, contextlib, fcntl, getpass, hashlib, http.client, importlib.util
-import json, os, pathlib, re, secrets, signal, ssl, stat, subprocess, tempfile, time, urllib.parse
+import errno, ipaddress, json, os, pathlib, socket, re, secrets, signal, ssl, stat, subprocess, tempfile, time, urllib.parse
 ssl.create_default_context().minimum_version = ssl.TLSVersion.TLSv1_2
 if not (ssl.HAS_TLSv1_2 and sys.executable and os.O_NOFOLLOW and fcntl.flock):
     sys.exit(20)

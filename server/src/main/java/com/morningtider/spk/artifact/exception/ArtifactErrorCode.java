@@ -132,7 +132,7 @@ public enum ArtifactErrorCode implements ServiceCode {
         "升级验收后制品、源码或已发布版本发生变化，请重新核验"),
     SPK_DELETE_INELIGIBLE("0010024",
         HttpStatus.CONFLICT,
-        "安装包仍被流水线、验收源或渠道订阅引用，或当前状态不允许删除。请先下架已发布版本并撤销相关引用");
+        "请检查安装包状态和流水线、验收源、渠道订阅的引用。已发布版本需先下架，已撤回版本需有同架构的更高版本处于「已发布」状态");
 
     private final String code;
     private final HttpStatus status;
