@@ -463,7 +463,7 @@ const withdrawn = {
     state: "WITHDRAWN",
 };
 
-test("列表仅为已撤回旧版提供删除入口，且确认时说明同架构更新版本要求", async () => {
+test("已发布版本不能直接删除，撤回版本的确认框标明目标及文件删除后果", async () => {
     const { state, render } = await packageForm(
         "/src/pages/AdminPackagesPage.vue",
         { section: "packages" },
@@ -478,9 +478,74 @@ test("列表仅为已撤回旧版提供删除入口，且确认时说明同架�
     };
     assert.equal((await render()).match(/删除版本/g)?.length, 1);
     const cancel = state.deleteVersion(withdrawn);
-    assert.match(pendingConfirmation.value.message, /1.8-1.*同架构.*已撤回/);
+    assert.match(
+        pendingConfirmation.value.message,
+        /example-test.*1\.8-1.*armv8.*1\.5 MiB.*已撤回.*永久删除.*SPK 文件.*无法恢复/,
+    );
+    assert.doesNotMatch(pendingConfirmation.value.message, /更高版本/);
     finishAdminConfirmation(false);
     await cancel;
+});
+
+test("全部版本已撤回时逐个确认删除，删除最后一个版本后回到套件列表", async (t) => {
+    const { state, render } = await packageForm(
+        "/src/pages/AdminPackagesPage.vue",
+        { section: "packages" },
+    );
+    const latest = { ...artifact, state: "WITHDRAWN" };
+    let items = [latest, withdrawn];
+    const page = () => ({ items, total: items.length, page: 1, pageSize: 25 });
+    state.selectedPackage.value = latest;
+    state.data.value = page();
+    const deleted = [];
+    const reads = [];
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (url === "/api/public/csrf")
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "test" },
+            });
+        if (options.method === "DELETE") {
+            deleted.push(url);
+            items = items.filter(
+                (item) => url !== "/api/admin/packages/" + item.id,
+            );
+            return Response.json({ data: null });
+        }
+        reads.push(url);
+        return Response.json({ data: page() });
+    });
+    assert.equal((await render()).match(/删除版本/g)?.length, 2);
+    for (const [index, target] of [latest, withdrawn].entries()) {
+        const deleting = state.deleteVersion(target);
+        assert.ok(pendingConfirmation.value.message.includes(target.version));
+        assert.equal(deleted.length, index);
+        finishAdminConfirmation(true);
+        await deleting;
+        assert.equal(deleted.at(-1), "/api/admin/packages/" + target.id);
+        assert.equal(state.error.value, "");
+        assert.ok(!(await render()).includes(target.version));
+    }
+    assert.equal(deleted.length, 2);
+    assert.equal(state.selectedPackage.value, undefined);
+    assert.match(reads.at(-1), /grouped=true/);
+});
+
+test("已撤回版本仍被引用时，保留列表并显示服务端拒绝删除的原因", async (t) => {
+    const { state, render } = await packageForm(
+        "/src/pages/AdminPackagesPage.vue",
+        { section: "packages" },
+    );
+    state.selectedPackage.value = withdrawn;
+    state.data.value = { items: [withdrawn], total: 1, page: 1, pageSize: 25 };
+    t.mock.method(globalThis, "fetch", async (url) =>
+        url === "/api/public/csrf"
+            ? Response.json({ data: { headerName: "X-CSRF", token: "test" } })
+            : Response.json({ msg: "验收源正在使用此版本" }, { status: 409 }),
+    );
+    const deleting = state.deleteVersion(withdrawn);
+    finishAdminConfirmation(true);
+    await deleting;
+    assert.match(await render(), /验收源正在使用此版本.*1\.8-1.*删除版本/s);
 });
 
 test("详情切换到另一历史版本后删除确认收到当前版本的完整包信息", async (t) => {

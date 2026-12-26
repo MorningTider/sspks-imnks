@@ -96,16 +96,19 @@
           AND julianday(a.created_at) &lt; julianday(#{before})
           AND <include refid="unreferencedArtifact"/>
     </sql>
-    <sql id="noActiveSourceReference">
-        NOT EXISTS (SELECT 1 FROM spk_release_subscriptions s
-                    WHERE s.artifact_id = a.id OR s.previous_id = a.id)
-        AND NOT EXISTS (SELECT 1 FROM spk_dsm_acceptance_sources s
-                    WHERE s.artifact_id = a.id AND s.expires_at &gt; strftime('%s','now') * 1000)
-        AND NOT EXISTS (SELECT 1 FROM spk_device_acceptance_sources s
-                    WHERE s.artifact_id = a.id AND s.expires_at &gt; strftime('%s','now') * 1000)
+    <sql id="channelReference">
+        EXISTS (SELECT 1 FROM spk_release_subscriptions s
+                WHERE s.artifact_id = a.id OR s.previous_id = a.id)
+    </sql>
+    <sql id="activeAcceptanceSource">
+        (EXISTS (SELECT 1 FROM spk_dsm_acceptance_sources s
+                 WHERE s.artifact_id = a.id AND s.expires_at &gt; strftime('%s','now') * 1000)
+         OR EXISTS (SELECT 1 FROM spk_device_acceptance_sources s
+                    WHERE s.artifact_id = a.id AND s.expires_at &gt; strftime('%s','now') * 1000))
     </sql>
     <sql id="unreferencedArtifact">
-          <include refid="noActiveSourceReference"/>
+          NOT <include refid="channelReference"/>
+          AND NOT <include refid="activeAcceptanceSource"/>
           AND NOT EXISTS (SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
               AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED'))
           AND NOT EXISTS (SELECT 1 FROM spk_build_tasks t WHERE t.artifact_id = a.id)
@@ -146,32 +149,23 @@
         WHERE artifact_id = #{id} AND new_state = 'PURGING'
         ORDER BY rowid DESC LIMIT 1
     </select>
-    <sql id="samePackageRelease">
-        p.package_id = a.package_id AND p.arch = a.arch AND p.state = 'PUBLISHED'
-    </sql>
-    <select id="publishedReplacements" resultType="com.morningtider.spk.artifact.mapper.SpkArtifactMapper$Replacement">
-        SELECT p.id, p.version AS publishedVersion, a.version AS withdrawnVersion
-        FROM spk_artifacts a JOIN spk_artifacts p ON <include refid="samePackageRelease"/>
-        WHERE a.id = #{id} AND a.state = 'WITHDRAWN'
-    </select>
-    <update id="claimUnreferencedDeletion">
-        UPDATE spk_artifacts AS a SET state = 'DELETING'
-        WHERE a.id = #{id}
-          AND <include refid="noActiveSourceReference"/>
-          AND (
-              a.state = 'UNLISTED'
-              <if test="replacement != null">
-                  OR (a.state = 'WITHDRAWN' AND a.version = #{replacement.withdrawnVersion} AND EXISTS (
-                      SELECT 1 FROM spk_artifacts p WHERE <include refid="samePackageRelease"/>
-                        AND p.id = #{replacement.id} AND p.version = #{replacement.publishedVersion}
-                  ))
-              </if>
+    <sql id="manualDeletionBlocker">
+        CASE
+          WHEN a.state = 'PUBLISHED' THEN 'PUBLISHED'
+          WHEN NOT (
+              a.state IN ('UNLISTED', 'WITHDRAWN')
               OR (a.state IN ('DRAFT', 'APPROVED', 'ARCHIVED') AND NOT EXISTS (
                   SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
                   AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED')
               ))
-          )
-          AND NOT EXISTS (
+          ) THEN 'STATE'
+          WHEN <include refid="channelReference"/> THEN 'CHANNEL'
+          WHEN <include refid="activeAcceptanceSource"/> THEN 'SOURCE'
+          WHEN EXISTS (SELECT 1 FROM spk_build_tasks t WHERE t.artifact_id = a.id
+                       AND t.state IN ('QUEUED', 'RUNNING', 'CANCELLING')) THEN 'BUILD'
+          WHEN EXISTS (SELECT 1 FROM spk_acceptance_tasks t WHERE t.artifact_id = a.id
+                       AND t.state IN ('AWAITING_AUTH', 'QUEUED', 'PREFLIGHT', 'INSTALLING', 'RECONCILING')) THEN 'ACCEPTANCE'
+          WHEN EXISTS (
               SELECT 1 FROM upstream_workflow_runs r
               LEFT JOIN upstream_workflow_runtime n ON n.run_id = r.id
               WHERE r.state IN ('QUEUED', 'RUNNING', 'WAITING')
@@ -191,8 +185,24 @@
                                 AND json_extract(input.value, '$.literal') = a.id
                         ))
                 ))
-          )
+          ) THEN 'WORKFLOW'
+        END
+    </sql>
+    <update id="claimDeletion">
+        UPDATE spk_artifacts AS a SET state = 'DELETING'
+        WHERE a.id = #{id} AND (<include refid="manualDeletionBlocker"/>) IS NULL
     </update>
+    <select id="deletionBlocker" resultType="com.morningtider.spk.artifact.mapper.SpkArtifactMapper$DeletionBlocker">
+        SELECT <include refid="manualDeletionBlocker"/> FROM spk_artifacts a WHERE a.id = #{id}
+    </select>
+    <select id="deletedPublicationVersion" resultType="string">
+        SELECT version FROM spk_deleted_publication_highs WHERE package_id = #{packageId} AND arch = #{arch}
+    </select>
+    <insert id="rememberPublicationVersion">
+        INSERT INTO spk_deleted_publication_highs (package_id, arch, version)
+        VALUES (#{packageId}, #{arch}, #{version})
+        ON CONFLICT (package_id, arch) DO UPDATE SET version = excluded.version
+    </insert>
     <update id="unlinkBuilds">
         UPDATE spk_build_tasks SET artifact_id = NULL, state = 'OUTPUT_DELETED', automatic_task = 0
         WHERE artifact_id = #{id}
@@ -226,7 +236,9 @@
     <delete id="deleteRuntimeChecks">DELETE FROM spk_runtime_checks WHERE artifact_id = #{id}</delete>
     <delete id="deletePublicationEvents">DELETE FROM spk_publication_events WHERE artifact_id = #{id}</delete>
     <select id="publicationVersions" resultType="string">
-        SELECT DISTINCT a.version
+        SELECT version FROM spk_deleted_publication_highs WHERE package_id = #{package}
+        UNION
+        SELECT a.version
         FROM spk_artifacts a
         WHERE a.package_id = #{package}
           <if test="exceptArtifact != null">AND a.id != #{exceptArtifact}</if>
@@ -235,7 +247,9 @@
                   AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED')))
     </select>
     <select id="publicationVariants" resultType="com.morningtider.spk.artifact.mapper.SpkArtifactMapper$PublishedVariant">
-        SELECT DISTINCT a.version, a.arch
+        SELECT version, arch FROM spk_deleted_publication_highs WHERE package_id = #{package}
+        UNION
+        SELECT a.version, a.arch
         FROM spk_artifacts a
         WHERE a.package_id = #{package} AND a.id != #{exceptArtifact}
           AND (a.state = 'PUBLISHED'

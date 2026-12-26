@@ -22,6 +22,14 @@ CREATE TABLE IF NOT EXISTS spk_artifacts (
     UNIQUE(package_id, version, arch)
 );
 
+-- 手动删除最后一个已发布过的版本后，自动发布仍需避免降级。
+CREATE TABLE IF NOT EXISTS spk_deleted_publication_highs (
+    package_id TEXT NOT NULL,
+    arch TEXT NOT NULL,
+    version TEXT NOT NULL,
+    PRIMARY KEY (package_id, arch)
+);
+
 -- 套件源版本回退后暂停该套件的自动公开发布。
 CREATE TABLE IF NOT EXISTS spk_automatic_publication_holds (
     package_id TEXT PRIMARY KEY,
@@ -826,6 +834,10 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_artifacts', 'excluded_models', '排除的群晖机型'),
     ('spk_artifacts', 'excluded_architectures', '排除的处理器架构'),
 
+    ('spk_deleted_publication_highs', '', '已删除的公开安装包按套件和架构保留的最高数字版本，仅用于自动发布比较。'),
+    ('spk_deleted_publication_highs', 'package_id', '套件标识'),
+    ('spk_deleted_publication_highs', 'arch', '套件声明的目标架构'),
+    ('spk_deleted_publication_highs', 'version', '已删除的最高公开发布版本号'),
     ('spk_automatic_publication_holds', '', '套件源版本回退后的自动发布暂停状态。'),
     ('spk_automatic_publication_holds', 'package_id', '暂停自动发布的套件标识'),
     ('spk_automatic_publication_holds', 'held_by', '执行暂停操作的账号'),

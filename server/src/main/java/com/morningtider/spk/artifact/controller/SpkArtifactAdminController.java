@@ -138,7 +138,7 @@ public class SpkArtifactAdminController {
         return ResultUtils.success();
     }
 
-    /** 永久删除指定未发布版本及安装包文件。 */
+    /** 永久删除指定的未发布、已下架或已撤回版本及安装包文件。 */
     @DeleteMapping("/{id}")
     public Result<Void> delete(@PathVariable String id) {
         packages.deleteUnpublished(id);

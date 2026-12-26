@@ -663,10 +663,20 @@ public class PackageStoreImpl implements PackageStore {
         boolean pending = Boolean.TRUE.equals(transactionTemplate.execute(status -> {
                 SpkArtifactDo record = artifactService.getById(id);
                 if (record == null) return false;
-                if (!"DELETING".equals(record.getState()) &&
-                    artifactMapper.claimDeletion(id) != 1) {
-                    throw new ArtifactException(ArtifactErrorCode.SPK_DELETE_INELIGIBLE);
+                if ("DELETING".equals(record.getState())) return true;
+                if (artifactMapper.claimDeletion(id) != 1) {
+                    throw new ArtifactException(switch (artifactMapper.deletionBlocker(id)) {
+                            case PUBLISHED -> ArtifactErrorCode.SPK_DELETE_PUBLISHED;
+                            case CHANNEL -> ArtifactErrorCode.SPK_DELETE_CHANNEL;
+                            case SOURCE -> ArtifactErrorCode.SPK_DELETE_SOURCE;
+                            case BUILD -> ArtifactErrorCode.SPK_DELETE_BUILD;
+                            case ACCEPTANCE -> ArtifactErrorCode.SPK_DELETE_ACCEPTANCE;
+                            case WORKFLOW -> ArtifactErrorCode.SPK_DELETE_WORKFLOW;
+                            case STATE -> ArtifactErrorCode.SPK_DELETE_INELIGIBLE;
+                            case null -> ArtifactErrorCode.SPK_STATE_CONFLICT;
+                        });
                 }
+                rememberDeletedPublication(record);
                 return true;
             }));
         if (!pending) return;
@@ -688,6 +698,19 @@ public class PackageStoreImpl implements PackageStore {
             artifactMapper.clearUnusedRetention(record.getPackageId());
             platformEvents.record("PACKAGE", id, "DELETED", null);
         });
+    }
+
+    // 与删除标记在同一写事务内更新，避免并发删除较旧版本时降低自动发布的版本要求。
+    private void rememberDeletedPublication(SpkArtifactDo record) {
+        if (!List.of("WITHDRAWN", "UNLISTED").contains(record.getState()) ||
+            !SpkVersion.isNumeric(record.getVersion())) {
+            return;
+        }
+        String previous = artifactMapper.deletedPublicationVersion(record);
+        if (previous == null ||
+            SpkVersion.compare(record.getVersion(), previous) > 0) {
+            artifactMapper.rememberPublicationVersion(record);
+        }
     }
 
     private void deleteArtifactFiles(String id) {

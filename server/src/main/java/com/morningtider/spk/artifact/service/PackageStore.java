@@ -161,7 +161,7 @@ public interface PackageStore {
         Predicate<SpkArtifactDto> publishedPurgeAllowed);
 
     /**
-     * 删除从未发布的安装包版本及其存储文件。
+     * 删除未被使用的未发布、已下架或已撤回版本及其存储文件。
      *
      * @param id 安装包标识
      */

@@ -2,7 +2,6 @@ package com.morningtider.spk.artifact.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
-import com.morningtider.spk.artifact.support.SpkVersion;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -12,47 +11,47 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
-    /** 已撤回版本与同一套件、同一架构的已发布版本。 */
-    record Replacement(String id,
-        String publishedVersion,
-        String withdrawnVersion) {}
-
     /**
-     * 读取已撤回版本可用的替代版本。
+     * 按状态和引用检查结果将安装包标记为删除中。
      *
      * @param id 待删除安装包标识
-     * @return 同架构的已发布版本和待删除版本号
+     * @return 成功标记的行数
      */
-    List<Replacement> publishedReplacements(@Param("id") String id);
+    int claimDeletion(@Param("id") String id);
 
-    /**
-     * 按 DSM 数字段比较版本号，只有存在更新版本时才允许删除已撤回版本。
-     *
-     * @param id 待删除安装包标识
-     * @return 标记为删除中的行数
-     */
-    default int claimDeletion(String id) {
-        Replacement replacement = publishedReplacements(id)
-            .stream()
-            .filter(pair ->
-                    SpkVersion.isNumeric(pair.publishedVersion()) &&
-                    SpkVersion.isNumeric(pair.withdrawnVersion()) &&
-                    SpkVersion.compare(pair.publishedVersion(),
-                        pair.withdrawnVersion()) > 0)
-            .findFirst()
-            .orElse(null);
-        return claimUnreferencedDeletion(id, replacement);
+    /** 手动删除时阻止操作的状态或引用。 */
+    enum DeletionBlocker {
+        PUBLISHED,
+        STATE,
+        CHANNEL,
+        SOURCE,
+        BUILD,
+        ACCEPTANCE,
+        WORKFLOW,
     }
 
     /**
-     * 核对引用、状态和替代版本后将未使用的安装包标记为删除中。
+     * 删除未获准时读取具体原因，使用与标记删除相同的判断条件。
      *
-     * @param id 待删除安装包标识
-     * @param replacement 版本比较通过的已发布版本，没有时为空
-     * @return 标记为删除中的行数
+     * @param id 安装包标识
+     * @return 首个阻止原因，版本已变化时可为空
      */
-    int claimUnreferencedDeletion(@Param("id") String id,
-        @Param("replacement") Replacement replacement);
+    DeletionBlocker deletionBlocker(@Param("id") String id);
+
+    /**
+     * 查询同一套件、架构已删除的最高发布版本。
+     *
+     * @param artifact 待删除的安装包
+     * @return 历史最高数字版本，尚未记录时为空
+     */
+    String deletedPublicationVersion(SpkArtifactDo artifact);
+
+    /**
+     * 为自动发布保留版本比较依据，不保留已删除的安装包标识或文件。
+     *
+     * @param artifact 同一套件、架构中已删除的最高发布版本
+     */
+    void rememberPublicationVersion(SpkArtifactDo artifact);
 
     /**
      * 清除最后一个可用版本移除后的套件清理策略，避免将来同标识的新包继承开关。

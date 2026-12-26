@@ -214,14 +214,10 @@ async function purgeArchived(item: AdminArtifact) {
 }
 
 async function deleteVersion(item: AdminArtifact) {
-    const requirement =
-        item.state === "WITHDRAWN"
-            ? "同一套件同架构的更高版本处于「已发布」状态时，才可删除已撤回版本。"
-            : "";
     if (
         !(await confirmAdmin({
             title: "删除安装包版本",
-            message: `${versionSummary(item)}。${requirement}确认永久删除此版本及对应的 SPK 文件？引用此版本的验收源和上游资源会失效。`,
+            message: `${versionSummary(item)} · ${stateLabel(item.state)}。确认永久删除此版本记录及对应的 SPK 文件？删除后无法恢复。流水线、验收源或渠道订阅仍在使用的版本无法删除。`,
             confirmLabel: "删除版本",
         }))
     )

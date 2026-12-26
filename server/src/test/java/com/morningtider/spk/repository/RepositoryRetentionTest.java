@@ -891,7 +891,9 @@ class RepositoryRetentionTest {
         jdbc.update("INSERT INTO spk_dsm_acceptance_sources VALUES ('test','token',?,?)",
             old,
             Long.MAX_VALUE);
-        mvc.perform(deleteVersion(old)).andExpect(status().isConflict());
+        mvc.perform(deleteVersion(old))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010046"));
         assertTrue(Files.exists(file));
         jdbc.update("UPDATE spk_dsm_acceptance_sources SET expires_at=0 WHERE artifact_id=?",
             old);
@@ -906,18 +908,121 @@ class RepositoryRetentionTest {
     }
 
     @Test
-    void protectsWithdrawnVersionWithoutAHigherPublishedVersionOfTheSamePackageAndArchitecture() throws Exception {
-        String lower = published("example", "3.3.9-9");
-        String old = published("example", "3.3.10-1");
+    void deletesAllWithdrawnVersionsAndKeepsAutomaticPublicationMonotonic() throws Exception {
+        String oldest = published("qBittorrent", "5.3.1-4", "x86_64", "");
+        String middle = published("qBittorrent", "5.3.1-5", "x86_64", "");
+        String newest = published("qBittorrent", "5.3.2-1", "x86_64", "");
+        String other = published("other", "1.0");
+        retention.save("qBittorrent", LATEST, "admin");
+        List<String> versions = List.of(middle, newest, oldest);
+        for (String id : versions) {
+            packages.state(id, "WITHDRAWN", "admin");
+        }
+        assertTrue(ids("qBittorrent", LATEST).isEmpty());
+        for (String id : versions) {
+            Path file = storage.resolve("spks").resolve(id + ".spk");
+            assertTrue(Files.isRegularFile(file));
+            Files.writeString(index(file), "{}");
+            mvc.perform(deleteVersion(id)).andExpect(status().isOk());
+            assertFalse(Files.exists(file));
+            assertFalse(Files.exists(index(file)));
+            assertFalse(packages
+                    .versionsForAdmin("qBittorrent")
+                    .stream()
+                    .anyMatch(item -> id.equals(item.getId())));
+        }
+        assertTrue(packages.versionsForAdmin("qBittorrent").isEmpty());
+        assertNull(mapper.selectById("qBittorrent"));
+        assertFalse(packages.advancesPublishedVersion("qBittorrent", "5.3.1-9"));
+        assertFalse(packages.advancesPublishedVersion("qBittorrent", "5.3.2-1"));
+        assertTrue(packages.advancesPublishedVersion("qBittorrent", "5.3.2-2"));
+        assertTrue(packages.advancesPublishedVersion("other", "1.1"));
+        mvc.perform(deleteVersion(other))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010044"));
+        assertTrue(Files.exists(packages.file(other)));
+        String same = upload("qBittorrent", "5.3.2-1", "x86_64", "");
+        packages.state(same, "APPROVED", "admin");
+        assertFalse(packages.publishReviewed(packages.verifyFile(same), "workflow"));
+        String different = upload("qBittorrent", "5.3.2-1", "armv8", "");
+        packages.state(different, "APPROVED", "admin");
+        assertTrue(packages.publishReviewed(packages.verifyFile(different), "workflow"));
+    }
+
+    @Test
+    void refusesToDeleteWithdrawnVersionWhileBuildOrDeviceAcceptanceIsActive() throws Exception {
+        String id = published("inuse", "1.0");
+        Path file = packages.file(id);
+        packages.state(id, "WITHDRAWN", "admin");
+        jdbc.update("""
+            INSERT INTO spk_build_tasks(id,project_id,repository,source,ref_name,commit_sha,image,state,queued_at,artifact_id)
+            VALUES ('build','project','','WORKSPACE','','','','RUNNING','',?)
+            """,
+            id);
+        mvc.perform(deleteVersion(id))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010047"));
+        assertTrue(Files.exists(file));
+        jdbc.update("UPDATE spk_build_tasks SET state='SUCCEEDED' WHERE id='build'");
+        jdbc.update("""
+            INSERT INTO spk_acceptance_tasks(id,project_id,run_id,node_id,artifact_id,package_id,version,sha256,
+                device_id,device_name,host,state,message,created_at,deadline,revision,policy_json,checks_json,
+                device_key,identity_hash,target_count,cancel_requested)
+            VALUES ('accept','project','run','node',?,'inuse','1.0','','device','nas','host','INSTALLING','',
+                1,2,1,'{}','{}','key','hash',1,0)
+            """,
+            id);
+        mvc.perform(deleteVersion(id))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010048"));
+        assertTrue(Files.exists(file));
+        assertEquals("WITHDRAWN", packages.find(id, false).getState());
+        jdbc.update("UPDATE spk_acceptance_tasks SET state='PASSED' WHERE id='accept'");
+        mvc.perform(deleteVersion(id)).andExpect(status().isOk());
+        assertFalse(Files.exists(file));
+        assertEquals("OUTPUT_DELETED",
+            jdbc.queryForObject("SELECT state FROM spk_build_tasks WHERE id='build'",
+                String.class));
+    }
+
+    @Test
+    void reportsChannelRollbackAndWaitingWorkflowReferencesBeforeDeleting() throws Exception {
+        String old = published("used", "1.0");
+        String current = published("used", "2.0");
         Path file = packages.file(old);
         packages.state(old, "WITHDRAWN", "admin");
-        published("other", "3.3.11-1");
-        published("example", "3.3.11-2", "armv8", "");
-        packages.state(published("example", "3.3.11-3"), "UNLISTED", "admin");
-        mvc.perform(deleteVersion(old)).andExpect(status().isConflict());
-        mvc.perform(deleteVersion(lower)).andExpect(status().isConflict());
-        assertEquals("WITHDRAWN", packages.find(old, false).getState());
+        jdbc.update("""
+            INSERT INTO spk_devices(id,name,environment,group_name,host,fallback_host,port,username,auth_type,
+                timeout_seconds,enabled,sync_minutes,revision)
+            VALUES ('nas','test','TEST','','nas.local','',22,'operator','PASSWORD',10,1,30,1)
+            """);
+        jdbc.update("""
+            INSERT INTO spk_release_subscriptions(device_id,package_id,token_hash,model,architecture,
+                channel,artifact_id,sha256,previous_id,paused,actor,updated_at,revision)
+            VALUES ('nas','used','hash','model','geminilake','TEST',?,'sha',?,1,'admin',0,'1')
+            """,
+            current,
+            old);
+        mvc.perform(deleteVersion(old))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010045"));
+        jdbc.update("DELETE FROM spk_release_subscriptions WHERE device_id='nas'");
+        jdbc.update("""
+            INSERT INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch)
+            VALUES ('project','p','','WORKSPACE','','')
+            """);
+        jdbc.update("""
+            INSERT INTO upstream_workflow_runs(id,project_id,revision,steps_json,candidate_json,state,next_step,created_at,available_at)
+            VALUES ('run','project','revision',json_array(json_object('kind','USE_SPK','value',?)),'{}','WAITING',0,0,0)
+            """,
+            old);
+        mvc.perform(deleteVersion(old))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010049"));
         assertTrue(Files.exists(file));
+        jdbc.update("UPDATE upstream_workflow_runs SET state='SUCCEEDED' WHERE id='run'");
+        mvc.perform(deleteVersion(old)).andExpect(status().isOk());
+        assertFalse(Files.exists(file));
     }
 
     private MockHttpServletRequestBuilder deleteVersion(String id) {
