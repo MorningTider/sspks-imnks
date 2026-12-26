@@ -10,6 +10,7 @@ import {
     type Device,
     type PairCode,
 } from "../api/devices";
+import { requestErrorCode } from "../api/request";
 import { canUseAgent } from "../utils/deviceInventory";
 import { confirmAdmin } from "../utils/adminConfirmation";
 import AdminFormDialog from "./AdminFormDialog.vue";
@@ -28,6 +29,15 @@ const expanded = ref(false);
 const setupOpen = ref(false);
 const setupPassword = ref("");
 const setupFailure = ref("");
+const setupErrorCode = ref<string>();
+const repairEmpty = ref(false);
+const canRepairEmpty = computed(
+    () =>
+        setupOpen.value &&
+        agent.value?.paired === false &&
+        (setupErrorCode.value === "0100048" ||
+            setupErrorCode.value === "0100049"),
+);
 const checking = ref(false);
 const checked = ref(false);
 const notice = ref("");
@@ -133,7 +143,12 @@ function openSetup() {
 function closeSetup() {
     setupOpen.value = false;
     setupPassword.value = "";
+    resetSetupFeedback();
+}
+function resetSetupFeedback() {
     setupFailure.value = "";
+    setupErrorCode.value = undefined;
+    repairEmpty.value = false;
     checked.value = false;
 }
 async function checkEnvironment() {
@@ -146,15 +161,16 @@ async function checkEnvironment() {
     )
         return;
     const target = props.device;
-    checked.value = false;
-    setupFailure.value = "";
+    resetSetupFeedback();
     working.value = true;
     checking.value = true;
     try {
         await checkAgent(target.id);
-        if (!disposed && props.device === target) checked.value = true;
+        if (!disposed && setupOpen.value && props.device === target)
+            checked.value = true;
     } catch (error) {
-        if (disposed || props.device !== target) return;
+        if (disposed || !setupOpen.value || props.device !== target) return;
+        setupErrorCode.value = requestErrorCode(error);
         setupFailure.value =
             error instanceof Error && !(error instanceof TypeError)
                 ? error.message
@@ -165,10 +181,14 @@ async function checkEnvironment() {
     }
 }
 // 响应丢失时 NAS 上可能已启动，仅查询状态，不重发写入请求。
-async function checkAfterFailure(target: Device, reason: string) {
+async function checkAfterFailure(
+    target: Device,
+    reason: string,
+    errorCode?: string,
+) {
     const wasPaired = agent.value?.paired;
     const current = await agentStatus(target.id).catch(() => null);
-    if (disposed || props.device !== target) return;
+    if (disposed || !setupOpen.value || props.device !== target) return;
     if (!current) {
         closeSetup();
         problem.value = "无法确认配置结果，请先刷新状态，再决定是否重试。";
@@ -183,6 +203,7 @@ async function checkAfterFailure(target: Device, reason: string) {
         return;
     }
     setupFailure.value = reason;
+    setupErrorCode.value = errorCode;
 }
 async function confirmSetup() {
     if (
@@ -195,13 +216,13 @@ async function confirmSetup() {
     )
         return;
     const target = props.device;
-    checked.value = false;
+    const repair = canRepairEmpty.value && repairEmpty.value;
     const password = setupPassword.value;
     setupPassword.value = "";
-    setupFailure.value = "";
+    resetSetupFeedback();
     working.value = true;
     try {
-        const status = await setupAgent(target, password);
+        const status = await setupAgent(target, password, repair);
         if (disposed || props.device !== target) return;
         setStatus(status);
         closeSetup();
@@ -216,7 +237,7 @@ async function confirmSetup() {
             !error.message.includes(password)
                 ? error.message
                 : "无法确认配置结果，请检查 NAS 上的启动状态后重试。";
-        await checkAfterFailure(target, reason);
+        await checkAfterFailure(target, reason, requestErrorCode(error));
     } finally {
         working.value = false;
     }
@@ -446,7 +467,8 @@ onUnmounted(() => {
                 <p v-else>
                     通过已信任的 SSH 连接将 Agent 写入该账号的
                     <code>~/.sspks-agent/{{ device.id }}/</code>
-                    并启动。NAS 重启后，可在此点击「重新启动」。
+                    并启动。新建的 Agent 目录自动设为 0700。NAS
+                    重启后，可在此点击「重新启动」。
                     <strong v-if="pending">未使用的配对码将失效。</strong>
                 </p>
                 <p>
@@ -469,6 +491,21 @@ onUnmounted(() => {
                         >仅检查 Python 和目录权限，不会配对或启动。</span
                     >
                 </div>
+                <p v-if="setupFailure" class="error" role="alert">
+                    {{ setupFailure }}
+                </p>
+                <label v-if="canRepairEmpty" class="repair">
+                    <input
+                        v-model="repairEmpty"
+                        type="checkbox"
+                        :disabled="working || blocked"
+                    />
+                    <span>
+                        允许将属于此 SSH 账号的空 Agent 目录权限收紧至
+                        0700，仅该账号可访问。
+                        不修改家目录、符号链接或已有文件。
+                    </span>
+                </label>
                 <label>
                     当前工作台管理员密码
                     <input
@@ -480,9 +517,6 @@ onUnmounted(() => {
                         :disabled="working"
                     />
                 </label>
-                <p v-if="setupFailure" class="error" role="alert">
-                    {{ setupFailure }}
-                </p>
                 <button
                     type="submit"
                     :disabled="
@@ -494,7 +528,9 @@ onUnmounted(() => {
                             ? "正在连接并等待新快照…"
                             : agent?.paired
                               ? "确认重新启动"
-                              : "确认配置并启动"
+                              : canRepairEmpty && repairEmpty
+                                ? "收紧空目录权限并启动"
+                                : "确认配置并启动"
                     }}
                 </button>
             </form>
@@ -546,6 +582,11 @@ onUnmounted(() => {
 .setup label {
     display: grid;
     gap: 6px;
+}
+.setup .repair {
+    grid-template-columns: auto 1fr;
+    align-items: baseline;
+    cursor: pointer;
 }
 .target {
     display: grid;

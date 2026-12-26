@@ -264,20 +264,147 @@ class SetupAgentTest(unittest.TestCase):
         self.assertTrue((self.state / "agent.json").read_bytes() == stored)
         self.assertEqual([op for op, _ in self.server.requests], ["pair", "report"])
 
-    def test_rejects_shared_directory_and_symlink(self):
+    def test_repair_parent_requires_explicit_consent_and_first_pairing(self):
+        base = self.state.parent
+        base.mkdir()
+        base.chmod(0o755)
+        self.home.chmod(0o755)
+        self.check(30)
+        self.install(30)
+        self.install(30, repairEmpty="true")
+        self.install(30, repairEmpty=1)
+        self.install(30, repairEmpty=True, code="")
+        self.install(15, repairEmpty=True, code="invalid")
+        self.assertEqual(base.stat().st_mode & 0o7777, 0o755)
+        self.assertEqual(list(base.iterdir()), [])
+        self.assertEqual(self.server.requests, [])
+        self.install(repairEmpty=True)
+        self.assertEqual(self.home.stat().st_mode & 0o7777, 0o755)
+        self.assertEqual(base.stat().st_mode & 0o7777, 0o700)
+        self.assertEqual([op for op, _ in self.server.requests], ["pair", "report"])
+
+    def test_repair_empty_device_directory_only(self):
+        self.state.parent.mkdir(mode=0o700)
+        self.state.mkdir()
+        self.state.chmod(0o777)
+        self.check(31)
+        self.install(31, repairEmpty=False)
+        self.assertEqual(self.state.stat().st_mode & 0o7777, 0o777)
+        self.assertEqual(list(self.state.iterdir()), [])
+        self.install(repairEmpty=True)
+        self.assertEqual(self.state.stat().st_mode & 0o7777, 0o700)
+        self.assertEqual([op for op, _ in self.server.requests], ["pair", "report"])
+
+    def test_fresh_directories_inheriting_broad_permissions_are_secured_before_use(self):
+        self.install(prelude="""
+_mkdir = Path.mkdir
+def inherit_permissions(path, *args, **kwargs):
+    existed = path.exists()
+    _mkdir(path, *args, **kwargs)
+    if not existed:
+        path.chmod(0o755)
+Path.mkdir = inherit_permissions
+""")
+        for path in (self.state.parent, self.state):
+            self.assertEqual(path.stat().st_mode & 0o7777, 0o700)
+        self.assertEqual([op for op, _ in self.server.requests], ["pair", "report"])
+
+    def test_repair_refuses_nonempty_directories_and_symlinks_at_both_levels(self):
+        other = self.home / "elsewhere"
+        other.mkdir()
+        other.chmod(0o755)
+        for path in (self.state.parent, self.state):
+            path.symlink_to(other)
+            self.check(29)
+            self.install(29, repairEmpty=True)
+            self.assertTrue(path.is_symlink())
+            self.assertEqual(other.stat().st_mode & 0o7777, 0o755)
+            self.assertEqual(list(other.iterdir()), [])
+            path.unlink()
+            path.mkdir()
+            path.chmod(0o755)
+            marker = path / ".existing"
+            marker.write_text("preserve")
+            self.check(11)
+            self.install(11, repairEmpty=True)
+            self.assertEqual(path.stat().st_mode & 0o7777, 0o755)
+            self.assertEqual(list(path.iterdir()), [marker])
+            self.assertEqual(marker.read_text(), "preserve")
+            path.chmod(0o700)
+        self.assertEqual(self.server.requests, [])
+
+    def test_repair_rejects_special_bits_missing_owner_access_wrong_owner_and_failed_chmod(self):
+        base = self.state.parent
+        base.mkdir()
+        for mode in (0o1755, 0o555):
+            base.chmod(mode)
+            self.check(11)
+            self.install(11, repairEmpty=True)
+            self.assertEqual(base.stat().st_mode & 0o7777, mode)
+        base.chmod(0o755)
+        self.install(24, "os.getuid = lambda: -1", repairEmpty=True)
+        self.install(11, "os.fchmod = lambda fd, mode: None", repairEmpty=True)
+        self.install(25, "def denied(fd, mode): raise PermissionError(errno.EACCES, 'private')\nos.fchmod = denied",
+                     repairEmpty=True)
+        self.assertEqual(base.stat().st_mode & 0o7777, 0o755)
+        self.assertEqual(list(base.iterdir()), [])
+        self.assertEqual(self.server.requests, [])
+
+    def test_concurrent_creation_does_not_count_as_new_and_open_rechecks_identity(self):
+        base = self.state.parent
+        self.install(23, """
+def race(path, *args, **kwargs):
+    os.mkdir(path)
+    path.chmod(0o755)
+    os.mkdir(path)
+Path.mkdir = race
+""")
+        self.assertEqual(base.stat().st_mode & 0o7777, 0o755)
+        self.install(11, """
+_open = os.open
+def swap(path, flags, *args, **kwargs):
+    assert flags & os.O_NOFOLLOW and flags & os.O_DIRECTORY
+    path.rename(path.with_name("original"))
+    path.mkdir()
+    path.chmod(0o755)
+    return _open(path, flags, *args, **kwargs)
+os.open = swap
+""", repairEmpty=True)
+        for path in (base, self.home / "original"):
+            self.assertEqual(path.stat().st_mode & 0o7777, 0o755)
+            self.assertEqual(list(path.iterdir()), [])
+        self.assertEqual(self.server.requests, [])
+
+    def test_rechecks_emptiness_after_chmod_before_writing_any_files(self):
+        base = self.state.parent
+        base.mkdir()
+        base.chmod(0o755)
+        self.install(11, """
+_chmod = os.fchmod
+def insert(fd, mode):
+    (Path.home() / ".sspks-agent" / "intruder").touch()
+    _chmod(fd, mode)
+os.fchmod = insert
+""", repairEmpty=True)
+        self.assertEqual(list(base.iterdir()), [base / "intruder"])
+        self.assertEqual(self.server.requests, [])
+
+    def test_repair_rejects_parent_replaced_by_link_to_same_directory(self):
         self.state.parent.mkdir(mode=0o700)
         self.state.mkdir()
         self.state.chmod(0o755)
-        self.check(11)
-        self.install(11)
-        self.assertEqual(self.state.stat().st_mode & 0o777, 0o755)
-        self.state.rmdir()
-        other = self.home / "elsewhere"
-        other.mkdir(mode=0o700)
-        self.state.symlink_to(other)
-        self.check(11)
-        self.install(11)
-        self.assertEqual(list(other.iterdir()), [])
+        self.install(29, """
+_open = os.open
+def swap_parent(path, flags, *args, **kwargs):
+    fd = _open(path, flags, *args, **kwargs)
+    moved = path.parent.with_name("moved")
+    path.parent.rename(moved)
+    path.parent.symlink_to(moved)
+    return fd
+os.open = swap_parent
+""", repairEmpty=True)
+        self.assertEqual(self.state.stat().st_mode & 0o7777, 0o755)
+        self.assertEqual(list(self.state.iterdir()), [])
         self.assertEqual(self.server.requests, [])
 
     def test_preflight_never_creates_directories_or_opens_credentials(self):

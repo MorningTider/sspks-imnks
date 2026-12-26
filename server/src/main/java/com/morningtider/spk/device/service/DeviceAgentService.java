@@ -24,11 +24,13 @@ public interface DeviceAgentService {
      * @param id 设备标识
      * @param actor 当前工作台账号
      * @param authorization 重新认证和目标确认
+     * @param repairEmpty 是否允许收紧现有空 Agent 目录的权限，仅适用于首次配置
      * @return 最新上报状态
      */
     DeviceAgentStatusDto setup(String id,
         String actor,
-        Authorization authorization);
+        Authorization authorization,
+        boolean repairEmpty);
 
     /**
      * 为启用设备生成一次性配对码。

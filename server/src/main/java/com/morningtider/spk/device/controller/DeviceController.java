@@ -32,6 +32,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -95,13 +96,18 @@ public class DeviceController {
      * @param id 设备标识
      * @param request 目标设备与本次授权
      * @param actor 当前工作台账号
+     * @param repairEmpty 首次安装时是否允许收紧已有空目录的权限
      * @return 收到新快照后的 Agent 状态
      */
     @PostMapping("/{id}/agent/setup")
     public Result<DeviceAgentStatusVo> agentSetup(@PathVariable String id,
         @RequestBody TerminalVo.Open request,
-        Principal actor) {
-        return agentView(agents.setup(id, actor.getName(), request.authorization()));
+        Principal actor,
+        @RequestParam(defaultValue = "false") boolean repairEmpty) {
+        return agentView(agents.setup(id,
+                actor.getName(),
+                request.authorization(),
+                repairEmpty));
     }
 
     private Result<DeviceAgentStatusVo> agentView(DeviceAgentStatusDto a) {

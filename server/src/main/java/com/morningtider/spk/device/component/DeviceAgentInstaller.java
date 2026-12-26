@@ -2,6 +2,7 @@ package com.morningtider.spk.device.component;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.device.entity.DeviceDo;
 import com.morningtider.spk.device.exception.DeviceErrorCode;
 import com.morningtider.spk.device.exception.DeviceException;
@@ -19,7 +20,6 @@ import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.util.Arrays;
 import java.util.Base64;
-import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
@@ -90,20 +90,23 @@ public class DeviceAgentInstaller {
      * @param target 已授权的设备
      * @param source 服务端验证的配置和脚本
      * @param code 本次配对码，已绑定时为空
+     * @param repairEmpty 是否已授权收紧本账号持有的空 Agent 目录
      */
-    public void install(DeviceDo target, Source source, String code) {
-        Map<String, String> config = Map.of("device",
-            target.getId(),
-            "url",
-            source.url(),
-            "ca",
-            source.ca(),
-            "code",
-            code,
-            "agent",
-            source.agent(),
-            "inventory",
-            source.inventory());
+    public void install(DeviceDo target,
+        Source source,
+        String code,
+        boolean repairEmpty) {
+        ObjectNode config = json
+            .createObjectNode()
+            .put("device", target.getId())
+            .put("url", source.url())
+            .put("ca", source.ca())
+            .put("code", code)
+            .put("agent", source.agent())
+            .put("inventory", source.inventory());
+        if (repairEmpty && !code.isEmpty()) {
+            config.put("repairEmpty", true);
+        }
         try {
             String encoded = Base64.getEncoder().encodeToString(json.writeValueAsBytes(config));
             byte[] input = (source.installer() +
@@ -183,6 +186,9 @@ public class DeviceAgentInstaller {
             case 26 -> DeviceErrorCode.SETUP_READ_ONLY;
             case 27 -> DeviceErrorCode.SETUP_CAPACITY;
             case 28 -> DeviceErrorCode.SETUP_STORAGE;
+            case 29 -> DeviceErrorCode.SETUP_LINK;
+            case 30 -> DeviceErrorCode.SETUP_SHARED_BASE;
+            case 31 -> DeviceErrorCode.SETUP_SHARED_DEVICE;
             case 12 -> DeviceErrorCode.SETUP_IDENTITY;
             case 13 -> DeviceErrorCode.SETUP_TLS;
             case 14 -> DeviceErrorCode.SETUP_NETWORK;

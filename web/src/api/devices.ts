@@ -144,16 +144,26 @@ export const agentStatus = (id: string) =>
     send<DeviceAgent>(endpoint(id) + "/agent");
 export const checkAgent = (id: string) =>
     request<void>(endpoint(id) + "/agent/check", { method: "POST" });
-export const setupAgent = (device: Device, password: string) =>
-    send<DeviceAgent>(endpoint(device.id) + "/agent/setup", "POST", {
-        username: device.username,
-        host: device.host,
-        port: device.port,
-        fingerprint: device.fingerprint,
-        environment: device.environment,
-        password,
-        productionConfirmed: device.environment === "PRODUCTION",
-    });
+export const setupAgent = (
+    device: Device,
+    password: string,
+    repairEmpty = false,
+) =>
+    send<DeviceAgent>(
+        endpoint(device.id) +
+            "/agent/setup" +
+            (repairEmpty ? "?repairEmpty=true" : ""),
+        "POST",
+        {
+            username: device.username,
+            host: device.host,
+            port: device.port,
+            fingerprint: device.fingerprint,
+            environment: device.environment,
+            password,
+            productionConfirmed: device.environment === "PRODUCTION",
+        },
+    );
 export const pairAgent = (id: string) =>
     send<PairCode>(endpoint(id) + "/agent/pair", "POST");
 export const detachAgent = (id: string) =>

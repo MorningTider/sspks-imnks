@@ -321,3 +321,104 @@ test("只读检查不发送管理员密码或写入请求，失败后可以再�
     state.closeSetup();
     assert.equal(state.checked.value, false);
 });
+
+function directoryFailure(errorCode) {
+    return Response.json(
+        { code: "1", errorCode, msg: "Agent 目录权限需要收紧" },
+        { status: 409 },
+    );
+}
+
+test("检查发现空目录后只有明确勾选并重新授权才会收紧权限", async (t) => {
+    let step = 0;
+    const { state, requests, render, onSync } = await panel(t, {
+        post: () => {
+            if (++step === 1) return directoryFailure("0100048");
+            if (step === 2) return directoryFailure("0100049");
+            return Response.json({ data: active() });
+        },
+    });
+    state.openSetup();
+    await state.checkEnvironment();
+    assert.equal(state.repairEmpty.value, false);
+    const html = await render();
+    assert.match(
+        html,
+        /type="checkbox".*空 Agent 目录.*0700.*不修改家目录、符号链接或已有文件/s,
+    );
+    assert.match(html, /确认配置并启动/);
+    state.setupPassword.value = "test";
+    await state.confirmSetup();
+    assert.equal(requests[2].path, url + "/setup");
+    assert.equal(state.setupPassword.value, "");
+    assert.equal(state.repairEmpty.value, false);
+    assert.equal(state.canRepairEmpty.value, true);
+    state.repairEmpty.value = true;
+    assert.match(await render(), /收紧空目录权限并启动/);
+    await state.confirmSetup();
+    assert.equal(requests.length, 4);
+    state.setupPassword.value = "new-password";
+    await state.confirmSetup();
+    assert.deepEqual(requests.at(-1), {
+        path: url + "/setup?repairEmpty=true",
+        method: "POST",
+        body: { ...requests[2].body, password: "new-password" },
+    });
+    assert.equal(state.repairEmpty.value, false);
+    assert.equal(state.canRepairEmpty.value, false);
+    assert.equal(onSync.mock.callCount(), 1);
+});
+
+test("复查、关闭和重复失败都清空空目录修复选择", async (t) => {
+    const { state, requests, render } = await panel(t, {
+        post: () => directoryFailure("0100048"),
+    });
+    state.openSetup();
+    await state.checkEnvironment();
+    state.repairEmpty.value = true;
+    await state.checkEnvironment();
+    assert.equal(state.repairEmpty.value, false);
+    state.repairEmpty.value = true;
+    state.setupPassword.value = "test";
+    await state.confirmSetup();
+    assert.equal(state.repairEmpty.value, false);
+    assert.equal(state.setupPassword.value, "");
+    state.repairEmpty.value = true;
+    state.closeSetup();
+    state.openSetup();
+    assert.equal(state.repairEmpty.value, false);
+    assert.doesNotMatch(await render(), /type="checkbox"/);
+    state.setupPassword.value = "test";
+    await state.confirmSetup();
+    assert.deepEqual(
+        requests.filter((r) => r.method === "POST").map((r) => r.path),
+        [
+            url + "/check",
+            url + "/check",
+            url + "/setup?repairEmpty=true",
+            url + "/setup",
+        ],
+    );
+});
+
+test("仅按空目录错误码和未配对状态提供修复，其他错误与重启不附加参数", async (t) => {
+    for (const [initial, errorCode] of [
+        [waiting, "0100028"],
+        [waiting, undefined],
+        [waiting, 100048],
+        [offline, "0100048"],
+    ]) {
+        const { state, requests, render } = await panel(t, {
+            initial,
+            post: () => directoryFailure(errorCode),
+        });
+        state.openSetup();
+        await state.checkEnvironment();
+        assert.doesNotMatch(await render(), /type="checkbox"/);
+        state.repairEmpty.value = true;
+        state.setupPassword.value = "test";
+        await state.confirmSetup();
+        assert.equal(requests[2].path, url + "/setup");
+        assert.doesNotMatch(await render(), /type="checkbox"/);
+    }
+});

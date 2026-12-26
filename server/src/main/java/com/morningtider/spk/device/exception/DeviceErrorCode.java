@@ -78,7 +78,7 @@ public enum DeviceErrorCode implements ServiceCode {
         "在 DSM 系统和 Python 套件目录中未找到 Python 3。请检查套件是否已安装，以及 SSH 账号是否可以访问套件目录"),
     SETUP_DIRECTORY("0100028",
         HttpStatus.BAD_GATEWAY,
-        "Agent 目录是符号链接或开放了组或其他用户权限。请检查 .sspks-agent 和设备子目录，均须为当前账号专用的真实目录（0700）"),
+        "Agent 目录权限过宽，无法安全自动收紧。请核对 .sspks-agent 和设备子目录中的内容及权限，均须为当前账号专用（0700）"),
     SETUP_IDENTITY("0100029",
         HttpStatus.CONFLICT,
         "NAS 存在其他配对或缺少匹配的凭证，请核对本机 Agent 状态"),
@@ -130,7 +130,16 @@ public enum DeviceErrorCode implements ServiceCode {
         "Agent 所在存储卷空间或账号配额不足。请检查可用空间、文件数限制及用户配额"),
     SETUP_STORAGE("0100046",
         HttpStatus.BAD_GATEWAY,
-        "Agent 本地文件操作失败。请检查 NAS 存储卷状态及文件锁支持");
+        "Agent 本地文件操作失败。请检查 NAS 存储卷状态及文件锁支持"),
+    SETUP_LINK("0100047",
+        HttpStatus.BAD_GATEWAY,
+        "Agent 路径包含符号链接。请检查 .sspks-agent 和设备子目录，平台不会跟随链接或修改链接目标"),
+    SETUP_SHARED_BASE("0100048",
+        HttpStatus.BAD_GATEWAY,
+        "SSH 账号的 ~/.sspks-agent 目录为空，但组或其他用户也有访问权限。需要将该目录权限收紧至 0700"),
+    SETUP_SHARED_DEVICE("0100049",
+        HttpStatus.BAD_GATEWAY,
+        "当前设备的 Agent 子目录为空，但组或其他用户也有访问权限。需要将该目录权限收紧至 0700");
 
     private final String code;
     private final HttpStatus status;

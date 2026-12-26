@@ -40,7 +40,42 @@ def writable(path):
         raise SystemExit(27)
 
 
-def state_directory(device, create=False):
+def secure_empty(path, info, parent, is_base, allowed):
+    # Only remove group/other permissions. Never grant owner access or clear special bits.
+    if info.st_mode & 0o7700 != 0o700:
+        raise SystemExit(11)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        def verify(mode):
+            opened = os.fstat(fd)
+            if (not os.path.samestat(info, opened) or opened.st_uid != os.getuid()
+                    or not stat.S_ISDIR(opened.st_mode) or stat.S_IMODE(opened.st_mode) != mode):
+                raise SystemExit(11)
+            with os.scandir(fd) as entries:
+                if next(entries, None) is not None:
+                    raise SystemExit(11)
+            # Only HOME is allowed to be a symlink, even if a replacement points to the same inode.
+            current_parent = os.stat(path.parent, follow_symlinks=is_base)
+            named = path.lstat()
+            if stat.S_ISLNK(current_parent.st_mode) or stat.S_ISLNK(named.st_mode):
+                raise SystemExit(29)
+            if not is_base and (current_parent.st_uid != os.getuid() or current_parent.st_mode & 0o077):
+                raise SystemExit(11)
+            if (not os.path.samestat(parent, current_parent) or not os.path.samestat(opened, named)
+                    or named.st_uid != opened.st_uid or named.st_mode != opened.st_mode):
+                raise SystemExit(11)
+
+        verify(stat.S_IMODE(info.st_mode))
+        if not allowed:
+            writable(path)
+            raise SystemExit(30 if is_base else 31)
+        os.fchmod(fd, 0o700)
+        verify(0o700)
+    finally:
+        os.close(fd)
+
+
+def state_directory(device, create=False, repair_empty=False):
     if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", device):
         raise SystemExit(12)
     home = Path(os.environ.get("HOME", ""))
@@ -48,7 +83,8 @@ def state_directory(device, create=False):
         raise SystemExit(22)
     # DSM can link homes to a volume. Follow HOME, but never either Agent directory.
     try:
-        if not stat.S_ISDIR(home.stat().st_mode):
+        home_info = home.stat()
+        if not stat.S_ISDIR(home_info.st_mode):
             raise SystemExit(22)
     except OSError as error:
         if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
@@ -58,25 +94,32 @@ def state_directory(device, create=False):
         raise SystemExit(25)
     base = home / ".sspks-agent"
     directory = base / device
+    parent = home_info
     for path in (base, directory):
+        created = False
         try:
             info = path.lstat()
         except FileNotFoundError:
             writable(path.parent)
             if not create:
                 return None
-            path.mkdir(mode=0o700, exist_ok=True)
+            # A concurrent creator must never qualify for automatic repair.
+            path.mkdir(mode=0o700)
+            created = True
             info = path.lstat()
         if stat.S_ISLNK(info.st_mode):
-            raise SystemExit(11)
+            raise SystemExit(29)
         if not stat.S_ISDIR(info.st_mode):
             raise SystemExit(23)
         if info.st_uid != os.getuid():
             raise SystemExit(24)
-        if info.st_mode & 0o077:
+        if os.path.samestat(home_info, info) or os.path.samestat(parent, info):
             raise SystemExit(11)
+        if info.st_mode & 0o077:
+            secure_empty(path, info, parent, is_base=path == base, allowed=create and (created or repair_empty))
         if not os.access(path, os.X_OK):
             raise SystemExit(25)
+        parent = info
     writable(directory)
     return directory
 
@@ -183,7 +226,10 @@ def install(encoded):
     sys.dont_write_bytecode = True
     data = json.loads(base64.b64decode(encoded, validate=True))
     try:
-        directory = state_directory(data["device"], create=bool(data["code"]))
+        if data["code"] and not re.fullmatch(r"pair_[A-Za-z0-9_-]{43}", data["code"]):
+            raise SystemExit(15)
+        directory = state_directory(data["device"], create=bool(data["code"]),
+                                    repair_empty=data.get("repairEmpty") is True)
         if directory is None:
             raise SystemExit(12)
         fd = os.open(directory / ".runner", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)

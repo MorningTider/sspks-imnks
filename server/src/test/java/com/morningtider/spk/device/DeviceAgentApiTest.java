@@ -407,6 +407,10 @@ class DeviceAgentApiTest {
     }
 
     private String code(byte[] input) throws Exception {
+        return code(input, false);
+    }
+
+    private String code(byte[] input, boolean repairEmpty) throws Exception {
         String text = new String(input, StandardCharsets.UTF_8);
         assertFalse(text.contains("local-agent-test"));
         assertFalse(text.contains("test-ciphertext"));
@@ -415,7 +419,8 @@ class DeviceAgentApiTest {
         assertTrue(text.startsWith(prefix));
         assertTrue(text.endsWith("')\n"));
         JsonNode payload = json.readTree(Base64.getDecoder().decode(text.substring(prefix.length(), text.length() - 3)));
-        assertEquals(6, payload.size());
+        assertEquals(repairEmpty ? 7 : 6, payload.size());
+        assertEquals(repairEmpty, payload.path("repairEmpty").asBoolean(false));
         assertEquals(id, payload.get("device").asText());
         assertEquals("https://agent.example", payload.get("url").asText());
         assertEquals("", payload.get("ca").asText());
@@ -474,6 +479,29 @@ class DeviceAgentApiTest {
     }
 
     @Test
+    void tighteningAnExistingEmptyAgentDirectoryRequiresExplicitInitialSetupAuthorization() throws Exception {
+        ObjectNode auth = confirmation();
+        ssh.hook = input -> {
+            throw new AssertionError("管理员认证失败不得配置目录");
+        };
+        mvc.perform(setup(auth.deepCopy().put("password", "wrong")).param("repairEmpty",
+                "true")).andExpect(status().isForbidden());
+        ssh.hook = input -> {
+            assertTrue(code(input, true).startsWith("pair_"));
+            return 11;
+        };
+        mvc.perform(setup(auth).param("repairEmpty", "true"))
+            .andExpect(status().isBadGateway())
+            .andExpect(jsonPath("$.errorCode").value("0100028"));
+        assertNull(records.selectById(id));
+        response(send(agent + "/pair", issue(), key(TOKEN)));
+        ssh.hook = input -> {
+            throw new AssertionError("已配对设备不可修复已有目录权限");
+        };
+        mvc.perform(setup(auth).param("repairEmpty", "true")).andExpect(status().isForbidden());
+    }
+
+    @Test
     void setupRequiresNewSnapshotAndCannotOverwriteConcurrentPairing() throws Exception {
         ObjectNode auth = confirmation();
         String previous = issue();
@@ -487,7 +515,8 @@ class DeviceAgentApiTest {
                     "admin",
                     json
                         .treeToValue(auth, TerminalVo.Open.class)
-                        .authorization()));
+                        .authorization(),
+                    false));
             agents.pair(id,
                 AgentCredential.digest(value),
                 AgentCredential.digest(TOKEN));
@@ -522,7 +551,10 @@ class DeviceAgentApiTest {
             Map.entry(25, "0100043"),
             Map.entry(26, "0100044"),
             Map.entry(27, "0100045"),
-            Map.entry(28, "0100046"));
+            Map.entry(28, "0100046"),
+            Map.entry(29, "0100047"),
+            Map.entry(30, "0100048"),
+            Map.entry(31, "0100049"));
         for (Map.Entry<Integer, String> failure : failures.entrySet()) {
             ssh.hook = input -> failure.getKey();
             mvc.perform(setup(auth))

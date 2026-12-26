@@ -97,13 +97,15 @@ public class DeviceAgentServiceImpl implements DeviceAgentService {
     @Override
     public DeviceAgentStatusDto setup(String id,
         String actor,
-        Authorization authorization) {
+        Authorization authorization,
+        boolean repairEmpty) {
         DeviceDo target = targets.selectById(id);
         if (!sshAuthorization.authorized(actor, target, authorization, false)) throw new DeviceException(DeviceErrorCode.SETUP_DENIED);
         if (!configuring.add(id)) throw new DeviceException(DeviceErrorCode.SETUP_BUSY);
         try {
             DeviceAgentStatusDto before = status(id);
             if (before.online()) throw new DeviceException(DeviceErrorCode.SETUP_RUNNING);
+            if (repairEmpty && before.paired()) throw new DeviceException(DeviceErrorCode.SETUP_DENIED);
             DeviceAgentInstaller.Source source = installer.prepare();
             DeviceDo current = targets.selectById(id);
             if (current == null || current.getRevision() != target.getRevision()) throw new DeviceException(DeviceErrorCode.CHANGED);
@@ -111,7 +113,7 @@ public class DeviceAgentServiceImpl implements DeviceAgentService {
             String code = before.paired() ? "" : issueCode(id).code();
             try {
                 long started = System.currentTimeMillis();
-                installer.install(target, source, code);
+                installer.install(target, source, code, repairEmpty);
                 DeviceAgentStatusDto after = status(id);
                 if (!after.paired() ||
                     !after.online() ||

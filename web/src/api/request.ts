@@ -10,11 +10,17 @@ interface CsrfToken {
 
 class RequestFailure extends Error {
     readonly status: number;
-    constructor(message: string, status: number) {
+    readonly errorCode?: string;
+    constructor(message: string, status: number, errorCode?: string) {
         super(message);
         this.status = status;
+        this.errorCode = errorCode;
     }
 }
+export function requestErrorCode(error: unknown) {
+    return error instanceof RequestFailure ? error.errorCode : undefined;
+}
+
 export function authorizationDenied(error: unknown) {
     return (
         error instanceof RequestFailure &&
@@ -39,6 +45,7 @@ export async function request<T>(
         throw new RequestFailure(
             body?.msg || body?.message || "请求失败：" + response.status,
             response.status,
+            typeof body?.errorCode === "string" ? body.errorCode : undefined,
         );
     }
     if (
