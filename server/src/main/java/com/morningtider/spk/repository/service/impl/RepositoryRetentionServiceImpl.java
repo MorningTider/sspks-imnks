@@ -11,8 +11,11 @@ import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
 import com.morningtider.spk.repository.dto.RetentionPolicyDto;
+import com.morningtider.spk.repository.dto.RetentionRunDto;
 import com.morningtider.spk.repository.entity.RetentionArtifactDo;
 import com.morningtider.spk.repository.entity.RetentionPolicyDo;
+import com.morningtider.spk.repository.exception.RepositoryErrorCode;
+import com.morningtider.spk.repository.exception.RepositoryException;
 import com.morningtider.spk.repository.mapper.RepositoryRetentionMapper;
 import com.morningtider.spk.repository.service.RepositoryRetentionService;
 import jakarta.annotation.Resource;
@@ -38,6 +41,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.beans.factory.annotation.Value;
@@ -57,6 +61,8 @@ public class RepositoryRetentionServiceImpl
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final String ACTOR = "system:repository-retention";
+    private static final int PREVIEW_LIMIT = 100;
+    private final Set<String> running = ConcurrentHashMap.newKeySet();
 
     @Resource
     private RepositoryRetentionMapper retention;
@@ -150,7 +156,7 @@ public class RepositoryRetentionServiceImpl
             .sum();
         List<Item> items = candidates
             .stream()
-            .limit(100)
+            .limit(PREVIEW_LIMIT)
             .map(Candidate::artifact)
             .map(a ->
                 new Item(a.id(),
@@ -165,14 +171,84 @@ public class RepositoryRetentionServiceImpl
     }
 
     @Override
+    public Status runNow(String packageId,
+        RetentionRunDto request,
+        String actor) {
+        requirePackage(packageId);
+        if (!running.add(packageId)) {
+            throw new RepositoryException(RepositoryErrorCode.RETENTION_RUNNING);
+        }
+        try {
+            RetentionPolicyDo row = retention.selectById(packageId);
+            if (row == null || !row.isEnabled()) {
+                throw new RepositoryException(RepositoryErrorCode.RETENTION_POLICY_REQUIRED);
+            }
+            if (!toDto(row).equals(request.policy())) {
+                throw new RepositoryException(RepositoryErrorCode.RETENTION_PREVIEW_STALE);
+            }
+            Instant now = Instant.now();
+            List<RetentionArtifactDo> snapshot = retention.published(packageId,
+                row.getKeepHistory() + 1,
+                now.toEpochMilli());
+            List<Candidate> plan = candidates(snapshot, request.policy(), now);
+            Set<String> confirmed = new HashSet<>(request.artifactIds());
+            if (plan.isEmpty() ||
+                plan.size() > PREVIEW_LIMIT ||
+                plan.size() != request.artifactIds().size() ||
+                plan
+                    .stream()
+                    .anyMatch(candidate ->
+                            !confirmed.contains(candidate.artifact().id()))) {
+                throw new RepositoryException(RepositoryErrorCode.RETENTION_PREVIEW_STALE);
+            }
+            Set<String> verified = new HashSet<>();
+            for (Candidate candidate : plan) {
+                verifyCandidate(candidate, verified);
+            }
+            // 所有文件核验完再开启写事务。任一版本失去资格，则整批撤销领取，不删除文件。
+            transactions.executeWithoutResult(status -> {
+                if (retention.claimManualRun(row) != 1 ||
+                    !retention
+                        .published(packageId,
+                            row.getKeepHistory() + 1,
+                            now.toEpochMilli())
+                        .equals(snapshot)) {
+                    throw new RepositoryException(RepositoryErrorCode.RETENTION_PREVIEW_STALE);
+                }
+                row.setRevision(row.getRevision() + 1);
+                for (Candidate candidate : plan) {
+                    if (!claim(candidate, row, now, actor)) {
+                        throw new RepositoryException(RepositoryErrorCode.RETENTION_PREVIEW_STALE);
+                    }
+                }
+            });
+            int deleted = 0;
+            for (Candidate candidate : plan) {
+                if (purgeClaimed(candidate, row, now, actor)) {
+                    deleted++;
+                }
+            }
+            finishRun(row, now, deleted, plan.size() - deleted);
+            return status(packageId);
+        } finally {
+            running.remove(packageId);
+        }
+    }
+
+    @Override
     public void runDue(Instant now) {
         for (RetentionPolicyDo row : retention.due(now.toEpochMilli())) {
+            if (!running.add(row.getPackageId())) {
+                continue;
+            }
             try {
                 runPackage(row, now);
             } catch (RuntimeException error) {
                 log.error("套件 {} 的清理调度失败，异常类型 {}",
                     row.getPackageId(),
                     error.getClass().getSimpleName());
+            } finally {
+                running.remove(row.getPackageId());
             }
         }
     }
@@ -198,20 +274,14 @@ public class RepositoryRetentionServiceImpl
                 toDto(row),
                 now)) {
                 try {
-                    verify(candidate.release(), verified);
-                    for (Release retained : candidate.newer()) {
-                        verify(retained, verified);
-                    }
+                    verifyCandidate(candidate, verified);
                     if (Boolean.TRUE.equals(transactions.execute(status ->
-                                claim(candidate, row, now)))) {
-                        String id = candidate.artifact().id();
-                        packages.purge(id,
-                            ACTOR,
-                            artifact ->
-                                !retention
-                                    .pending(row, id, now.toEpochMilli())
-                                    .isEmpty() && unchanged(candidate.release()));
-                        deleted++;
+                                claim(candidate, row, now, ACTOR)))) {
+                        if (purgeClaimed(candidate, row, now, ACTOR)) {
+                            deleted++;
+                        } else {
+                            failed++;
+                        }
                     }
                 } catch (RuntimeException error) {
                     failed++;
@@ -226,11 +296,45 @@ public class RepositoryRetentionServiceImpl
                 row.getPackageId(),
                 error.getClass().getSimpleName());
         }
+        finishRun(row, now, deleted, failed);
+    }
+
+    private boolean purgeClaimed(Candidate candidate,
+        RetentionPolicyDo row,
+        Instant now,
+        String actor) {
+        String id = candidate.artifact().id();
+        try {
+            packages.purge(id,
+                actor,
+                artifact ->
+                    !retention.pending(row, id, now.toEpochMilli()).isEmpty() &&
+                    unchanged(candidate.release()));
+            return true;
+        } catch (RuntimeException error) {
+            log.warn("安装包 {} 清理失败，异常类型 {}",
+                id,
+                error.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private void finishRun(RetentionPolicyDo row,
+        Instant now,
+        int deleted,
+        int failed) {
         retention.finishRun(row, now.toString(), deleted, failed);
         log.info("套件 {} 公开版本清理完成，成功 {} 个，失败 {} 个",
             row.getPackageId(),
             deleted,
             failed);
+    }
+
+    private void verifyCandidate(Candidate candidate, Set<String> verified) {
+        verify(candidate.release(), verified);
+        for (Release retained : candidate.newer()) {
+            verify(retained, verified);
+        }
     }
 
     /**
@@ -310,12 +414,20 @@ public class RepositoryRetentionServiceImpl
     private List<Candidate> candidates(String packageId,
         RetentionPolicyDto policy,
         Instant now) {
+        return candidates(retention.published(packageId,
+                policy.keepHistory() + 1,
+                now.toEpochMilli()),
+            policy,
+            now);
+    }
+
+    private List<Candidate> candidates(List<RetentionArtifactDo> published,
+        RetentionPolicyDto policy,
+        Instant now) {
         int retained = policy.keepHistory() + 1;
         Instant cutoff = now.minus(policy.minimumAgeDays(), ChronoUnit.DAYS);
         Map<Target, Map<String, List<Release>>> groups = new LinkedHashMap<>();
-        for (RetentionArtifactDo row : retention.published(packageId,
-            retained,
-            now.toEpochMilli())) {
+        for (RetentionArtifactDo row : published) {
             if (row.publishedAt() == null ||
                 !SpkVersion.isNumeric(row.version()) ||
                 !row.id().matches("[a-zA-Z0-9_-]{1,36}")) {
@@ -372,7 +484,8 @@ public class RepositoryRetentionServiceImpl
 
     private boolean claim(Candidate candidate,
         RetentionPolicyDo policy,
-        Instant now) {
+        Instant now,
+        String actor) {
         RetentionArtifactDo artifact = candidate.artifact();
         if (packages.find(artifact.id(), false).isPublicReleaseBlocked() ||
             !unchanged(candidate.release()) ||
@@ -393,7 +506,7 @@ public class RepositoryRetentionServiceImpl
         event.setArtifactId(artifact.id());
         event.setPreviousState("PUBLISHED");
         event.setNewState("PURGING");
-        event.setActor(ACTOR);
+        event.setActor(actor);
         Instant claimed = Instant.now();
         event.setOccurredAt(claimed.toString());
         publications.insert(event);

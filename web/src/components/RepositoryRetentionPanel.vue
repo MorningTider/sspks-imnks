@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import {
     getRetentionPolicy,
     previewRetention,
+    runRetention,
     saveRetentionPolicy,
     type RetentionPolicy,
     type RetentionPreview,
@@ -14,11 +15,12 @@ import { formatDateTime } from "../utils/dateTime";
 import AdminFormDialog from "./AdminFormDialog.vue";
 
 const props = defineProps<{ packageId: string; displayName: string }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; changed: [] }>();
 const status = ref<RetentionStatus>();
 const draft = ref<RetentionPolicy>();
 const reviewed = ref<{ policy: RetentionPolicy; result: RetentionPreview }>();
-const busy = ref<"load" | "preview" | "save" | "">("");
+type Action = "load" | "preview" | "save" | "run";
+const busy = ref<Action | "">("");
 const error = ref("");
 const saved = ref("");
 
@@ -71,6 +73,19 @@ const canSave = computed(
         changed.value &&
         (!draft.value?.enabled || !!preview.value),
 );
+const canRun = computed(() => {
+    const result = preview.value;
+    return (
+        !busy.value &&
+        !invalid.value &&
+        !changed.value &&
+        status.value?.enabled &&
+        result &&
+        result.count > 0 &&
+        result.count <= 100 &&
+        result.items.length === result.count
+    );
+});
 const saveLabel = computed(() => {
     if (draft.value?.enabled && !status.value?.enabled) return "保存并启用";
     if (!draft.value?.enabled && status.value?.enabled) return "保存并停用";
@@ -85,12 +100,10 @@ function apply(value: RetentionStatus | null) {
     const { enabled, keepHistory, minimumAgeDays, dailyTime } = value;
     draft.value = { enabled, keepHistory, minimumAgeDays, dailyTime };
     reviewed.value = undefined;
+    return value;
 }
 
-async function perform(
-    action: "load" | "preview" | "save",
-    task: () => Promise<void>,
-) {
+async function perform(action: Action, task: () => Promise<void>) {
     if (busy.value) return;
     error.value = "";
     saved.value = "";
@@ -108,9 +121,9 @@ async function perform(
 }
 
 function load() {
-    return perform("load", async () =>
-        apply(await getRetentionPolicy(props.packageId)),
-    );
+    return perform("load", async () => {
+        apply(await getRetentionPolicy(props.packageId));
+    });
 }
 
 function review() {
@@ -125,7 +138,36 @@ function review() {
             result.items.some((item) => item.packageId !== props.packageId)
         )
             throw new Error("预览与当前套件不符，请重新预览。");
+        const ids = result.items.map((item) => item.id);
+        if (
+            ids.some((id) => !id?.trim()) ||
+            new Set(ids).size !== ids.length ||
+            (result.count <= 100 && result.count !== ids.length)
+        )
+            throw new Error("清理预览明细不完整，请重新预览。");
         reviewed.value = { policy, result };
+    });
+}
+
+function runNow() {
+    const result = preview.value;
+    if (!canRun.value || !draft.value || !result) return;
+    const packageId = props.packageId;
+    const policy = { ...draft.value };
+    const artifactIds = result.items.map((item) => item.id);
+    return perform("run", async () => {
+        const confirmed = await confirmAdmin({
+            title: "确认立即清理",
+            message: `将按已保存的策略立即清理「${props.displayName}」（套件 ID ${packageId}）预览中的 ${result.count} 个安装包，合计 ${formatFileSize(result.sizeBytes)}。删除后无法恢复。每日 ${policy.dailyTime} 的清理计划保持不变。`,
+            confirmLabel: "立即清理",
+        });
+        if (!confirmed || changed.value || preview.value !== result) return;
+        reviewed.value = undefined;
+        const { lastDeleted, lastFailed } = apply(
+            await runRetention(packageId, policy, artifactIds),
+        );
+        emit("changed");
+        saved.value = `本次清理 ${lastDeleted} 个，失败 ${lastFailed} 个。定时清理计划不变。`;
     });
 }
 
@@ -163,7 +205,7 @@ onMounted(load);
     <AdminFormDialog
         :model-value="true"
         title="已发布版本清理策略"
-        :busy="busy === 'save'"
+        :busy="busy === 'save' || busy === 'run'"
         @update:model-value="emit('close')"
     >
         <section
@@ -200,7 +242,8 @@ onMounted(load);
             <form v-if="draft" @submit.prevent="save">
                 <p>
                     仅适用于此套件的已发布版本。按架构、DSM
-                    版本范围、机型及正式版或测试版分组，每组始终保留数字版本号最高的一版。
+                    版本范围、机型及正式版或测试版分组，每组保留最新版和指定数量的历史版本。
+                    每天到点检查，发布新版本后不会立即清理。
                     已下架的文件仍占用空间，可在「查看版本」中单独删除。
                 </p>
                 <fieldset :disabled="!!busy">
@@ -218,7 +261,10 @@ onMounted(load);
                             step="1"
                             required
                         />
-                        <small>填 0 不额外保留历史版本</small>
+                        <small v-if="!invalid"
+                            >含最新版，每组至少保留
+                            {{ draft.keepHistory + 1 }} 个版本</small
+                        >
                     </label>
                     <label>
                         发布保护期（天）
@@ -262,15 +308,21 @@ onMounted(load);
                     <span v-else-if="draft.enabled && changed && !preview"
                         >请先预览，确认后再保存。</span
                     >
+                    <span v-else-if="busy === 'run'" role="status"
+                        >正在清理…</span
+                    >
                     <span v-else-if="saved && !changed" role="status">{{
                         saved
                     }}</span>
+                    <span v-else-if="draft.enabled && !changed && !preview"
+                        >预览后可立即清理。</span
+                    >
                 </div>
             </form>
             <p v-if="error" role="alert" class="error">
                 {{ error }}
                 <button
-                    v-if="!status"
+                    v-if="!status || !changed"
                     type="button"
                     class="secondary"
                     @click="load"
@@ -317,6 +369,23 @@ onMounted(load);
                             </tr>
                         </tbody>
                     </table>
+                </div>
+                <div
+                    v-if="status?.enabled && !changed && preview.count"
+                    class="actions"
+                >
+                    <p v-if="preview.count > 100">
+                        一次最多确认 100 个安装包。请等待每日清理。
+                    </p>
+                    <button
+                        v-else
+                        type="button"
+                        class="secondary danger-action"
+                        :disabled="!canRun"
+                        @click="runNow"
+                    >
+                        立即清理 {{ preview.count }} 个安装包
+                    </button>
                 </div>
             </div>
         </section>
@@ -388,6 +457,10 @@ small {
 .preview strong {
     margin-right: 8px;
     color: var(--admin-ink);
+}
+.preview .actions {
+    margin-top: 12px;
+    justify-content: flex-end;
 }
 .config-table {
     max-height: 22rem;

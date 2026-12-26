@@ -105,6 +105,7 @@ test("客户端版本锁区分容器内的编译环境，按显示名称筛选",
     state.text.value = "客户端";
     const content = await render();
     assert.match(content, /BuildKit 客户端/);
+    assert.match(content, /已审批镜像探测/);
     assert.match(content, /buildx 0.20/);
     assert.doesNotMatch(content, /整理归档/);
 });
@@ -121,6 +122,9 @@ test("构建环境显示来源和近期锁，摘要可筛选，预览仅查询�
     assert.match(content, /dotnet · 仅预设/);
     assert.match(content, /pnpm 9.2.0/);
     assert.match(content, /前端构建/);
+    assert.match(content, /工具目录匹配/);
+    state.text.value = "工具目录匹配";
+    assert.match(await render(), /前端构建/);
     assert.doesNotMatch(content, /e{128}/);
     state.text.value = "another";
     assert.match(await render(), /没有匹配的版本锁/);

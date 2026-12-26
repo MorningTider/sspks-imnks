@@ -40,11 +40,14 @@ export function getRetentionPolicy(packageId: string) {
     return request<RetentionStatus>(policyPath(packageId));
 }
 
-function policyRequest(method: "PUT" | "POST", policy: RetentionPolicy) {
+function policyRequest(
+    method: "PUT" | "POST",
+    body: RetentionPolicy | { policy: RetentionPolicy; artifactIds: string[] },
+) {
     return {
         method,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(policy),
+        body: JSON.stringify(body),
     };
 }
 
@@ -62,5 +65,16 @@ export function saveRetentionPolicy(
     return request<RetentionStatus>(
         policyPath(packageId),
         policyRequest("PUT", policy),
+    );
+}
+
+export function runRetention(
+    packageId: string,
+    policy: RetentionPolicy,
+    artifactIds: string[],
+) {
+    return request<RetentionStatus>(
+        policyPath(packageId, "/run"),
+        policyRequest("POST", { policy, artifactIds }),
     );
 }

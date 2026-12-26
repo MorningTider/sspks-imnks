@@ -48,6 +48,26 @@ public class DeviceAgentInstaller {
     private ObjectMapper json;
 
     /**
+     * 使用与安装时相同的解释器和检查逻辑，仅发送脚本和设备标识。
+     *
+     * @param target 已启用并已信任的设备
+     */
+    public void check(DeviceDo target) {
+        try {
+            String input =
+                script("setup_agent.py") +
+                "\ncheck(" +
+                json.writeValueAsString(target.getId()) +
+                ")\n";
+            int status = ssh.installAgent(target,
+                input.getBytes(StandardCharsets.UTF_8));
+            if (status != 0) throw new DeviceException(error(status));
+        } catch (IOException failure) {
+            throw new DeviceException(DeviceErrorCode.SETUP_FAILED, failure);
+        }
+    }
+
+    /**
      * 签发配对码之前，检查服务端配置及内置文件。
      *
      * @return 可发送给设备的公开配置和脚本
@@ -156,6 +176,13 @@ public class DeviceAgentInstaller {
             case 20 -> DeviceErrorCode.SETUP_PYTHON_RUNTIME;
             case 21, 126 -> DeviceErrorCode.SETUP_PYTHON_PERMISSION;
             case 11 -> DeviceErrorCode.SETUP_DIRECTORY;
+            case 22 -> DeviceErrorCode.SETUP_HOME;
+            case 23 -> DeviceErrorCode.SETUP_PATH_CONFLICT;
+            case 24 -> DeviceErrorCode.SETUP_OWNER;
+            case 25 -> DeviceErrorCode.SETUP_ACCESS;
+            case 26 -> DeviceErrorCode.SETUP_READ_ONLY;
+            case 27 -> DeviceErrorCode.SETUP_CAPACITY;
+            case 28 -> DeviceErrorCode.SETUP_STORAGE;
             case 12 -> DeviceErrorCode.SETUP_IDENTITY;
             case 13 -> DeviceErrorCode.SETUP_TLS;
             case 14 -> DeviceErrorCode.SETUP_NETWORK;

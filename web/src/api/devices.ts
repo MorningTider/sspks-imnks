@@ -142,6 +142,8 @@ export interface PairCode {
 }
 export const agentStatus = (id: string) =>
     send<DeviceAgent>(endpoint(id) + "/agent");
+export const checkAgent = (id: string) =>
+    request<void>(endpoint(id) + "/agent/check", { method: "POST" });
 export const setupAgent = (device: Device, password: string) =>
     send<DeviceAgent>(endpoint(device.id) + "/agent/setup", "POST", {
         username: device.username,

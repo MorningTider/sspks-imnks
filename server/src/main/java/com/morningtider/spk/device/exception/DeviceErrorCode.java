@@ -78,7 +78,7 @@ public enum DeviceErrorCode implements ServiceCode {
         "在 DSM 系统和 Python 套件目录中未找到 Python 3。请检查套件是否已安装，以及 SSH 账号是否可以访问套件目录"),
     SETUP_DIRECTORY("0100028",
         HttpStatus.BAD_GATEWAY,
-        "无法写入 Agent 目录，请检查 SSH 账号的家目录及权限"),
+        "Agent 目录是符号链接或开放了组或其他用户权限。请检查 .sspks-agent 和设备子目录，均须为当前账号专用的真实目录（0700）"),
     SETUP_IDENTITY("0100029",
         HttpStatus.CONFLICT,
         "NAS 存在其他配对或缺少匹配的凭证，请核对本机 Agent 状态"),
@@ -109,7 +109,28 @@ public enum DeviceErrorCode implements ServiceCode {
         "已找到 Python，但隔离运行检查失败。请检查 Python 套件、标准库、SSL 和 TLS 1.2 支持"),
     SETUP_PYTHON_PERMISSION("0100039",
         HttpStatus.BAD_GATEWAY,
-        "已找到 Python，但当前 SSH 账号没有执行权限。请检查套件目录和解释器的访问权限");
+        "已找到 Python，但当前 SSH 账号没有执行权限。请检查套件目录和解释器的访问权限"),
+    SETUP_HOME("0100040",
+        HttpStatus.BAD_GATEWAY,
+        "SSH 账号的家目录不存在或路径无效。请检查 DSM 用户家目录服务及所在存储卷是否可用"),
+    SETUP_PATH_CONFLICT("0100041",
+        HttpStatus.BAD_GATEWAY,
+        "Agent 路径被其他类型的文件占用。请检查 .sspks-agent、设备子目录及其中的文件是否冲突"),
+    SETUP_OWNER("0100042",
+        HttpStatus.BAD_GATEWAY,
+        "Agent 目录属于其他账号。请核对 SSH 账号及 .sspks-agent 和设备子目录的所有者"),
+    SETUP_ACCESS("0100043",
+        HttpStatus.BAD_GATEWAY,
+        "SSH 账号访问 Agent 目录或文件时被拒绝。请检查家目录和 Agent 目录的写入、进入权限及 DSM 访问控制列表（ACL）"),
+    SETUP_READ_ONLY("0100044",
+        HttpStatus.BAD_GATEWAY,
+        "Agent 所在存储卷为只读。请检查 DSM 存储卷状态，恢复可写后重试"),
+    SETUP_CAPACITY("0100045",
+        HttpStatus.BAD_GATEWAY,
+        "Agent 所在存储卷空间或账号配额不足。请检查可用空间、文件数限制及用户配额"),
+    SETUP_STORAGE("0100046",
+        HttpStatus.BAD_GATEWAY,
+        "Agent 本地文件操作失败。请检查 NAS 存储卷状态及文件锁支持");
 
     private final String code;
     private final HttpStatus status;

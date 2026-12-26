@@ -42,6 +42,13 @@ public interface DeviceService {
     void delete(String id);
 
     /**
+     * 通过已信任的 SSH 连接只读检查 Agent 运行环境，不签发配对码。
+     *
+     * @param id 设备标识
+     */
+    void checkAgent(String id);
+
+    /**
      * 测试连接，仅握手，不提交凭证。
      *
      * @param id 设备标识

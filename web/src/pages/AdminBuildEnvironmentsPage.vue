@@ -41,6 +41,11 @@ const loading = ref(false);
 const matching = ref(false);
 const result = ref<ToolchainResolution>();
 const tools = computed(() => toolsByTemplate[template.value] ?? []);
+function lockSource(template: string) {
+    return template === "buildkit" || template === "script"
+        ? "已审批镜像探测"
+        : "工具目录匹配";
+}
 const locks = computed(() => {
     const keyword = text.value.trim().toLowerCase();
     return (overview.value?.locks ?? []).filter((entry) =>
@@ -50,6 +55,7 @@ const locks = computed(() => {
             entry.image,
             entry.template,
             toolchainLabel(entry.template),
+            lockSource(entry.template),
             entry.lock,
         ].some((value) => value.toLowerCase().includes(keyword)),
     );
@@ -244,13 +250,13 @@ onMounted(load);
     </section>
     <section class="card catalog" v-if="activePanel === 'catalog' && overview">
         <header class="bar">
-            <h2>自动锁定的构建步骤 · {{ locks.length }}</h2>
+            <h2>构建步骤版本锁 · {{ locks.length }}</h2>
             <div class="links">
                 <input
                     v-model="text"
                     type="search"
                     aria-label="筛选版本锁"
-                    placeholder="步骤、架构、工具或摘要"
+                    placeholder="步骤、来源、架构、工具或摘要"
                 />
                 <button
                     type="button"
@@ -263,8 +269,8 @@ onMounted(load);
             </div>
         </header>
         <p class="muted">
-            最近 50 条记录显示每个步骤锁定的工具和镜像。BuildKit
-            客户端只列出执行脚本用的工具。内层编译镜像请查看构建日志的「准备并核验工具链」阶段。
+            这里显示最近 50 条已保存的匹配或探测结果，无需在此填写版本。BuildKit
+            客户端只列出运行脚本的工具。项目使用的编译镜像请查看构建日志的「准备并核验工具链」阶段。
         </p>
         <p v-if="!locks.length" role="status">
             {{
@@ -278,7 +284,7 @@ onMounted(load);
                 <thead>
                     <tr>
                         <th scope="col">步骤 / 修订</th>
-                        <th scope="col">模板 / 架构</th>
+                        <th scope="col">来源 / 环境</th>
                         <th scope="col">锁定工具</th>
                         <th scope="col">目标镜像摘要</th>
                     </tr>
@@ -295,8 +301,11 @@ onMounted(load);
                             }}</small>
                         </th>
                         <td>
-                            {{ toolchainLabel(entry.template)
-                            }}<small>{{ entry.lock.split(";")[0] }}</small>
+                            {{ lockSource(entry.template) }}
+                            <small
+                                >{{ toolchainLabel(entry.template) }} ·
+                                {{ entry.lock.split(";")[0] }}</small
+                            >
                         </td>
                         <td>
                             <div class="versions">

@@ -30,6 +30,10 @@
         UPDATE spk_package_retention SET next_run_at = #{next}
         WHERE <include refid="activePolicy"/>
     </update>
+    <update id="claimManualRun">
+        UPDATE spk_package_retention SET revision = revision + 1
+        WHERE <include refid="activePolicy"/>
+    </update>
     <update id="finishRun">
         UPDATE spk_package_retention
         SET last_run_at = #{started}, last_deleted = #{deleted}, last_failed = #{failed}

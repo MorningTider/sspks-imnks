@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import {
     agentStatus,
+    checkAgent,
     pairAgent,
     detachAgent,
     setupAgent,
@@ -27,6 +28,8 @@ const expanded = ref(false);
 const setupOpen = ref(false);
 const setupPassword = ref("");
 const setupFailure = ref("");
+const checking = ref(false);
+const checked = ref(false);
 const notice = ref("");
 const now = ref(Date.now());
 const canSetup = computed(
@@ -131,6 +134,35 @@ function closeSetup() {
     setupOpen.value = false;
     setupPassword.value = "";
     setupFailure.value = "";
+    checked.value = false;
+}
+async function checkEnvironment() {
+    if (
+        !setupOpen.value ||
+        !canSetup.value ||
+        props.blocked ||
+        working.value ||
+        disposed
+    )
+        return;
+    const target = props.device;
+    checked.value = false;
+    setupFailure.value = "";
+    working.value = true;
+    checking.value = true;
+    try {
+        await checkAgent(target.id);
+        if (!disposed && props.device === target) checked.value = true;
+    } catch (error) {
+        if (disposed || props.device !== target) return;
+        setupFailure.value =
+            error instanceof Error && !(error instanceof TypeError)
+                ? error.message
+                : "未能检查 NAS 环境，请检查连接后重试。";
+    } finally {
+        checking.value = false;
+        working.value = false;
+    }
 }
 // 响应丢失时 NAS 上可能已启动，仅查询状态，不重发写入请求。
 async function checkAfterFailure(target: Device, reason: string) {
@@ -163,6 +195,7 @@ async function confirmSetup() {
     )
         return;
     const target = props.device;
+    checked.value = false;
     const password = setupPassword.value;
     setupPassword.value = "";
     setupFailure.value = "";
@@ -420,6 +453,22 @@ onUnmounted(() => {
                     Agent
                     以普通用户身份每分钟上报只读清单，不安装套件、不提权。启动成功后将采用新快照。
                 </p>
+                <div class="agent-row">
+                    <button
+                        class="secondary"
+                        type="button"
+                        :disabled="working || blocked || !canSetup"
+                        @click="checkEnvironment"
+                    >
+                        {{ checking ? "检查中…" : "检查安装环境" }}
+                    </button>
+                    <span v-if="checked" role="status"
+                        >Python 和目录权限检查通过，未写入文件。</span
+                    >
+                    <span v-else
+                        >仅检查 Python 和目录权限，不会配对或启动。</span
+                    >
+                </div>
                 <label>
                     当前工作台管理员密码
                     <input
@@ -441,7 +490,7 @@ onUnmounted(() => {
                     "
                 >
                     {{
-                        working
+                        working && !checking
                             ? "正在连接并等待新快照…"
                             : agent?.paired
                               ? "确认重新启动"

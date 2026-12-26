@@ -427,6 +427,35 @@ class DeviceAgentApiTest {
     }
 
     @Test
+    void checkIsReadOnlyAndUsesOnlyTrustedDevices() throws Exception {
+        String path = admin + "/check";
+        ssh.hook = input -> {
+            throw new AssertionError("未信任设备不可连接");
+        };
+        mvc.perform(auth(post(path))).andExpect(status().isConflict());
+        confirmation();
+        mvc.perform(post(path).session(session)).andExpect(status().isForbidden());
+        String expected =
+            new ClassPathResource("device/setup_agent.py").getContentAsString(StandardCharsets.UTF_8) +
+            "\ncheck(\"" +
+            id +
+            "\")\n";
+        ssh.hook = input -> {
+            assertEquals(expected, new String(input, StandardCharsets.UTF_8));
+            return 0;
+        };
+        mvc.perform(auth(post(path))).andExpect(status().isOk());
+        assertNull(records.selectById(id));
+        String previous = issue();
+        ssh.hook = input -> 22;
+        mvc.perform(auth(post(path)))
+            .andExpect(status().isBadGateway())
+            .andExpect(jsonPath("$.errorCode").value("0100040"));
+        assertEquals(AgentCredential.digest(previous),
+            records.selectById(id).getPairDigest());
+    }
+
+    @Test
     void setupRequiresFreshAdministratorAuthorizationAndConfirmedTarget() throws Exception {
         ObjectNode auth = confirmation();
         ssh.hook = input -> {
@@ -480,16 +509,20 @@ class DeviceAgentApiTest {
     }
 
     @Test
-    void setupReportsInterpreterFailureWithoutLeavingUnusedPairing() throws Exception {
+    void setupReportsInterpreterAndStorageFailuresWithoutLeavingUnusedPairing() throws Exception {
         ObjectNode auth = confirmation();
-        Map<Integer, String> failures = Map.of(10,
-            "0100027",
-            19,
-            "0100037",
-            20,
-            "0100038",
-            21,
-            "0100039");
+        Map<Integer, String> failures = Map.ofEntries(Map.entry(10, "0100027"),
+            Map.entry(11, "0100028"),
+            Map.entry(19, "0100037"),
+            Map.entry(20, "0100038"),
+            Map.entry(21, "0100039"),
+            Map.entry(22, "0100040"),
+            Map.entry(23, "0100041"),
+            Map.entry(24, "0100042"),
+            Map.entry(25, "0100043"),
+            Map.entry(26, "0100044"),
+            Map.entry(27, "0100045"),
+            Map.entry(28, "0100046"));
         for (Map.Entry<Integer, String> failure : failures.entrySet()) {
             ssh.hook = input -> failure.getKey();
             mvc.perform(setup(auth))

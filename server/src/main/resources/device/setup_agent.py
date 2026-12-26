@@ -1,5 +1,6 @@
-"""Via trusted SSH stdin only. The server appends install(base64_json)."""
+"""Via trusted SSH stdin only. The server appends check(device) or install(base64_json)."""
 import base64
+import errno
 import fcntl
 import http.client
 import importlib.util
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
 import ssl
 import stat
 import subprocess
@@ -15,11 +17,76 @@ import sys
 import tempfile
 
 
-def private_dir(path):
-    path.mkdir(mode=0o700, exist_ok=True)
-    info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise SystemExit(11)
+def storage_error(error):
+    # Return only a fixed status, never a remote path or the original exception.
+    if error.errno in (errno.EEXIST, errno.EISDIR, errno.ENOTDIR, errno.ELOOP):
+        return 23
+    if error.errno in (errno.EACCES, errno.EPERM):
+        return 25
+    if error.errno == errno.EROFS:
+        return 26
+    if error.errno in (errno.ENOSPC, errno.EDQUOT):
+        return 27
+    return 28
+
+
+def writable(path):
+    volume = os.statvfs(path)
+    if volume.f_flag & os.ST_RDONLY:
+        raise SystemExit(26)
+    if not os.access(path, os.W_OK | os.X_OK):
+        raise SystemExit(25)
+    if (volume.f_blocks and not volume.f_bavail) or (volume.f_files and not volume.f_favail):
+        raise SystemExit(27)
+
+
+def state_directory(device, create=False):
+    if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", device):
+        raise SystemExit(12)
+    home = Path(os.environ.get("HOME", ""))
+    if not home.is_absolute() or home == home.parent:
+        raise SystemExit(22)
+    # DSM can link homes to a volume. Follow HOME, but never either Agent directory.
+    try:
+        if not stat.S_ISDIR(home.stat().st_mode):
+            raise SystemExit(22)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            raise SystemExit(22)
+        raise
+    if not os.access(home, os.X_OK):
+        raise SystemExit(25)
+    base = home / ".sspks-agent"
+    directory = base / device
+    for path in (base, directory):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            writable(path.parent)
+            if not create:
+                return None
+            path.mkdir(mode=0o700, exist_ok=True)
+            info = path.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            raise SystemExit(11)
+        if not stat.S_ISDIR(info.st_mode):
+            raise SystemExit(23)
+        if info.st_uid != os.getuid():
+            raise SystemExit(24)
+        if info.st_mode & 0o077:
+            raise SystemExit(11)
+        if not os.access(path, os.X_OK):
+            raise SystemExit(25)
+    writable(directory)
+    return directory
+
+
+def check(device):
+    """Read-only preflight. A missing directory only needs a writable parent."""
+    try:
+        state_directory(device)
+    except OSError as error:
+        raise SystemExit(storage_error(error))
 
 
 def replace(path, text):
@@ -78,12 +145,14 @@ def configure(data, directory, runner):
                 raise SystemExit(16)
     except ssl.SSLError:
         raise SystemExit(13)
-    except (ConnectionError, TimeoutError, http.client.HTTPException):
+    except (ConnectionError, TimeoutError, http.client.HTTPException, socket.gaierror):
         raise SystemExit(14)
     except (agent.Invalid, ValueError, KeyError):
         raise SystemExit(15)
     except OSError as error:
-        raise SystemExit(11 if error.filename else 14)
+        if error.errno in (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL):
+            raise SystemExit(14)
+        raise
 
     # Keep the singleton lock across exec. Do not leave SSH streams or credentials attached.
     try:
@@ -113,15 +182,10 @@ def install(encoded):
     os.umask(0o077)
     sys.dont_write_bytecode = True
     data = json.loads(base64.b64decode(encoded, validate=True))
-    if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", data["device"]):
-        raise SystemExit(12)
-    base = Path.home() / ".sspks-agent"
-    directory = base / data["device"]
     try:
-        private_dir(base)
-        if not data["code"] and not directory.exists():
+        directory = state_directory(data["device"], create=bool(data["code"]))
+        if directory is None:
             raise SystemExit(12)
-        private_dir(directory)
         fd = os.open(directory / ".runner", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "r+") as lock:
             try:
@@ -129,5 +193,5 @@ def install(encoded):
             except BlockingIOError:
                 raise SystemExit(18)
             configure(data, directory, lock.fileno())
-    except OSError:
-        raise SystemExit(11)
+    except OSError as error:
+        raise SystemExit(storage_error(error))

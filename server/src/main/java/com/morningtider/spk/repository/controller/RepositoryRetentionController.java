@@ -3,6 +3,7 @@ package com.morningtider.spk.repository.controller;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.repository.dto.RetentionPolicyDto;
+import com.morningtider.spk.repository.dto.RetentionRunDto;
 import com.morningtider.spk.repository.service.RepositoryRetentionService;
 import com.morningtider.spk.repository.vo.RepositoryRetentionVo;
 import com.morningtider.spk.repository.vo.RepositoryRetentionVo.PreviewVo;
@@ -19,7 +20,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 仅限管理员查看、预览及配置已发布安装包的每日清理。
+ * 仅限管理员查看、预览、配置及执行已发布安装包的清理。
  */
 @RestController
 @RequestMapping("/api/admin/repository/retention")
@@ -67,5 +68,20 @@ public class RepositoryRetentionController {
     public Result<PreviewVo> preview(@RequestParam @Pattern(regexp = PACKAGE_ID) String packageId,
         @RequestBody @Valid RetentionPolicyDto policy) {
         return ResultUtils.success(PreviewVo.from(retention.preview(packageId, policy)));
+    }
+
+    /**
+     * 按已启用的策略立即清理管理员确认的完整预览清单。
+     *
+     * @param packageId 套件标识
+     * @param request 已确认的策略和安装包标识
+     * @param principal 当前管理员身份
+     * @return 清理后的策略与执行摘要
+     */
+    @PostMapping("/run")
+    public Result<RepositoryRetentionVo> run(@RequestParam @Pattern(regexp = PACKAGE_ID) String packageId,
+        @RequestBody @Valid RetentionRunDto request,
+        Principal principal) {
+        return ResultUtils.success(RepositoryRetentionVo.from(retention.runNow(packageId, request, principal.getName())));
     }
 }

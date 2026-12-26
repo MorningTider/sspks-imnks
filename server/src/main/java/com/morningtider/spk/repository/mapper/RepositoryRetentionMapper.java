@@ -48,6 +48,14 @@ public interface RepositoryRetentionMapper
         @Param("next") long next);
 
     /**
+     * 以原策略修订号领取手动任务，保留定时任务的到期时刻。
+     *
+     * @param policy 管理员确认的策略快照
+     * @return 领取成功时为一
+     */
+    int claimManualRun(@Param("policy") RetentionPolicyDo policy);
+
+    /**
      * 记录本次执行摘要。
      *
      * @param policy 领取成功后的套件策略

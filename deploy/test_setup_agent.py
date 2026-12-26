@@ -157,17 +157,23 @@ class SetupAgentTest(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.addCleanup(self.stop_runner)
 
-    def install(self, expected=0, **options):
+    def invoke(self, call, expected, prelude):
+        script = INSTALLER + "\n" + prelude + "\n" + call + "\n"
+        result = run_installer(self.home, script)
+        # 避免断言失败时将潜在敏感内容写入测试日志。
+        self.assertEqual(result.returncode, expected)
+        self.assertEqual((len(result.stdout), len(result.stderr)), (0, 0))
+
+    def check(self, expected=0, prelude="", device=None):
+        self.invoke("check(" + json.dumps(device or self.device) + ")", expected, prelude)
+
+    def install(self, expected=0, prelude="", **options):
         data = dict(device=self.device, url="https://127.0.0.1:" + str(self.server.server_port),
                     ca=self.ca, code=CODE, agent=TEST_CLOCK + AGENT,
                     inventory="cat <<'TEST'\n" + INVENTORY + "TEST\n")
         data.update(options)
         encoded = base64.b64encode(json.dumps(data).encode("utf-8")).decode("ascii")
-        script = INSTALLER + "\ninstall('" + encoded + "')\n"
-        result = run_installer(self.home, script)
-        # 避免断言失败时将潜在敏感内容写入测试日志。
-        self.assertEqual(result.returncode, expected)
-        self.assertEqual((len(result.stdout), len(result.stderr)), (0, 0))
+        self.invoke("install('" + encoded + "')", expected, prelude)
         if expected == 0:
             self.wait_for((self.state / "test-ready").is_file, "后台进程未进入轮询")
             self.assertTrue(self.running())
@@ -262,13 +268,84 @@ class SetupAgentTest(unittest.TestCase):
         self.state.parent.mkdir(mode=0o700)
         self.state.mkdir()
         self.state.chmod(0o755)
+        self.check(11)
         self.install(11)
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o755)
         self.state.rmdir()
         other = self.home / "elsewhere"
         other.mkdir(mode=0o700)
         self.state.symlink_to(other)
+        self.check(11)
         self.install(11)
         self.assertEqual(list(other.iterdir()), [])
+        self.assertEqual(self.server.requests, [])
+
+    def test_preflight_never_creates_directories_or_opens_credentials(self):
+        self.check(12, device="../invalid")
+        self.check()
+        self.assertFalse(self.state.parent.exists())
+        self.state.parent.mkdir(mode=0o700)
+        self.check()
+        self.assertEqual(list(self.state.parent.iterdir()), [])
+        self.state.mkdir(mode=0o700)
+        state_file = self.state / "agent.json"
+        state_file.write_text("private-test-detail")
+        state_file.chmod(0o000)
+        self.check()
+        self.assertEqual(list(self.state.iterdir()), [state_file])
+        self.assertEqual(state_file.stat().st_mode & 0o777, 0)
+        self.assertEqual(self.server.requests, [])
+
+    def test_follows_home_link_but_rejects_invalid_or_missing_home(self):
+        link = self.home / "homes"
+        volume = self.home / "volume"
+        link.symlink_to(volume)
+        redirect = 'os.environ["HOME"] = ' + repr(str(link))
+        for prelude in ('del os.environ["HOME"]', 'os.environ["HOME"] = "."', redirect):
+            self.check(22, prelude)
+            self.install(22, prelude)
+        self.assertEqual(self.server.requests, [])
+        volume.mkdir()
+        self.state = volume / ".sspks-agent" / self.device
+        self.check(prelude=redirect)
+        self.assertFalse(self.state.parent.exists())
+        self.install(prelude=redirect)
+        self.assertTrue(link.is_symlink())
+
+    def test_existing_path_conflicts_and_access_denials_are_distinct(self):
+        base = self.state.parent
+        base.touch()
+        self.check(23)
+        self.install(23)
+        self.assertTrue(base.is_file())
+        base.unlink()
+        base.mkdir(mode=0o700)
+        for status, prelude in (
+            (24, "os.getuid = lambda: -1"),
+            (25, "os.access = lambda path, mode: not (mode & os.W_OK)"),
+            (25, "os.access = lambda path, mode: not (mode & os.X_OK)"),
+            (26, "import types\nos.statvfs = lambda path: types.SimpleNamespace(f_flag=os.ST_RDONLY)"),
+            (27, "import types\nos.statvfs = lambda path: types.SimpleNamespace(f_flag=0, f_blocks=1, f_bavail=0)"),
+        ):
+            with self.subTest(status=status):
+                self.check(status, prelude)
+                self.install(status, prelude)
+                self.assertEqual(list(base.iterdir()), [])
+        self.assertEqual(self.server.requests, [])
+
+    def test_storage_failures_during_install_do_not_become_network_or_pairing_errors(self):
+        for error, status in (("EROFS", 26), ("ENOSPC", 27), ("EDQUOT", 27), ("EACCES", 25), ("EIO", 28)):
+            # 模拟只读检查通过后，写入或文件锁仍因存储状态变化而失败。异常不带 filename。
+            prelude = f"""
+_open = os.open
+def fail_lock(path, *args, **kwargs):
+    if Path(path).name == ".lock":
+        raise OSError(errno.{error}, "private-test-detail")
+    return _open(path, *args, **kwargs)
+os.open = fail_lock
+"""
+            with self.subTest(error=error):
+                self.install(status, prelude)
         self.assertEqual(self.server.requests, [])
 
 

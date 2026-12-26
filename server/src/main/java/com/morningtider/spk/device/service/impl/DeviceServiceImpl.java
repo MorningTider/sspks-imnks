@@ -3,6 +3,7 @@ package com.morningtider.spk.device.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.device.component.DeviceAgentInstaller;
 import com.morningtider.spk.device.component.DeviceCredentials;
 import com.morningtider.spk.device.component.DeviceSshClient;
 import com.morningtider.spk.device.dto.DeviceConnectionChanged;
@@ -50,6 +51,9 @@ public class DeviceServiceImpl implements DeviceService {
 
     @Resource
     private DeviceSshClient ssh;
+
+    @Resource
+    private DeviceAgentInstaller agentInstaller;
 
     @Resource
     private ObjectMapper json;
@@ -155,6 +159,11 @@ public class DeviceServiceImpl implements DeviceService {
     public void delete(String id) {
         if (records.deleteById(id) == 0) throw new DeviceException(DeviceErrorCode.MISSING);
         events.publishEvent(new DeviceConnectionChanged(id));
+    }
+
+    @Override
+    public void checkAgent(String id) {
+        agentInstaller.check(trusted(id));
     }
 
     @Override

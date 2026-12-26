@@ -1,11 +1,12 @@
 package com.morningtider.spk.repository.service;
 
 import com.morningtider.spk.repository.dto.RetentionPolicyDto;
+import com.morningtider.spk.repository.dto.RetentionRunDto;
 import java.time.Instant;
 import java.util.List;
 
 /**
- * 已发布安装包的保留策略。预览不修改仓库，只有定时任务可以领取已发布的版本。
+ * 已发布安装包的保留策略。预览不修改仓库，清理须由定时任务或管理员确认执行。
  */
 public interface RepositoryRetentionService {
     /**
@@ -34,6 +35,16 @@ public interface RepositoryRetentionService {
      * @return 汇总信息及最多一百条明细
      */
     Preview preview(String packageId, RetentionPolicyDto policy);
+
+    /**
+     * 核对已保存策略与完整清单后立即执行，不调整每日任务时间。
+     *
+     * @param packageId 套件标识
+     * @param request 管理员确认的完整预览
+     * @param actor 操作管理员
+     * @return 策略和本次执行摘要
+     */
+    Status runNow(String packageId, RetentionRunDto request, String actor);
 
     /**
      * 领取并执行已到期的清理任务。

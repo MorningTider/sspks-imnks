@@ -78,6 +78,18 @@ public class DeviceController {
     }
 
     /**
+     * 只读核对配置 Agent 所需的 Python、家目录及目录权限。
+     *
+     * @param id 设备标识
+     * @return 检查成功时不返回设备路径或配对数据
+     */
+    @PostMapping("/{id}/agent/check")
+    public Result<Void> agentCheck(@PathVariable String id) {
+        devices.checkAgent(id);
+        return ResultUtils.success();
+    }
+
+    /**
      * 管理员重新认证后，通过 SSH 配置或重启本机采集程序。
      *
      * @param id 设备标识

@@ -51,7 +51,7 @@ const preview = {
     ],
 };
 
-async function setup(t, handle) {
+async function setup(t, handle, onChanged) {
     const requests = [];
     t.mock.method(globalThis, "fetch", async (url, options) => {
         if (url === "/api/public/csrf") {
@@ -69,7 +69,7 @@ async function setup(t, handle) {
         }
         const body = options.body && JSON.parse(options.body);
         requests.push({ url, method, body });
-        if (handle) return handle(method);
+        if (handle) return handle(method, url);
         return Response.json({
             data: method === "POST" ? preview : { ...status, ...body },
         });
@@ -83,7 +83,9 @@ async function setup(t, handle) {
         },
     };
     const render = () =>
-        renderToString(h(component, { packageId, displayName: "示例" }));
+        renderToString(
+            h(component, { packageId, displayName: "示例", onChanged }),
+        );
     await render();
     await state.load();
     return { state, render, requests };
@@ -256,6 +258,104 @@ test("只读预览显示总数、空间、明细和最近结果，保存前复�
     await state.save();
     assert.equal(requests.at(-1).body.enabled, false);
     assert.equal(pendingConfirmation.value, undefined);
+});
+
+test("立即清理要确认已保存策略和完整预览，成功后更新结果并通知刷新", async (t) => {
+    const enabled = { ...status, enabled: true };
+    const result = { ...preview, count: 1, sizeBytes: 4096 };
+    let updates = 0;
+    const { state, render, requests } = await setup(
+        t,
+        (method, url) => {
+            if (method === "GET") return Response.json({ data: enabled });
+            if (url === path + "/preview" + query)
+                return Response.json({ data: result });
+            return Response.json({
+                data: {
+                    ...enabled,
+                    lastDeleted: 1,
+                    lastFailed: 0,
+                    lastRunAt: "2026-12-05T04:02:01Z",
+                },
+            });
+        },
+        () => updates++,
+    );
+    assert.match(
+        await render(),
+        /发布新版本后不会立即清理.*每组至少保留 3 个版本/s,
+    );
+    await state.runNow();
+    assert.equal(requests.length, 1);
+    await state.review();
+    assert.match(await render(), /立即清理 1 个安装包/);
+    state.draft.value.enabled = false;
+    await state.runNow();
+    state.draft.value.enabled = true;
+    state.draft.value.keepHistory = 3;
+    await state.review();
+    await state.runNow();
+    assert.equal(pendingConfirmation.value, undefined);
+    state.draft.value.keepHistory = 2;
+    await state.review();
+    const cancel = state.runNow();
+    assert.match(
+        pendingConfirmation.value.message,
+        /示例.*套件 ID demo.*1 个安装包.*4 KiB.*无法恢复.*03:00/,
+    );
+    finishAdminConfirmation(false);
+    await cancel;
+    assert.equal(requests.length, 4);
+    const run = state.runNow();
+    await state.runNow();
+    finishAdminConfirmation(true);
+    await run;
+    assert.equal(requests.length, 5);
+    assert.deepEqual(requests.at(-1), {
+        url: path + "/run" + query,
+        method: "POST",
+        body: { policy: { ...policy, enabled: true }, artifactIds: ["old"] },
+    });
+    assert.equal(updates, 1);
+    assert.equal(state.preview.value, undefined);
+    assert.match(await render(), /2026-12-05 12:02:01.*清理 1 个.*失败 0 个/s);
+});
+
+test("禁用、空列表、截断或重复明细不能立即清理，候选变化要重新预览", async (t) => {
+    let enabled = false;
+    let result = { ...preview, count: 1 };
+    const { state, render, requests } = await setup(t, (method, url) => {
+        if (method === "GET")
+            return Response.json({ data: { ...status, enabled } });
+        if (url === path + "/preview" + query)
+            return Response.json({ data: result });
+        return Response.json({ msg: "清理范围已变化" }, { status: 409 });
+    });
+    await state.review();
+    await state.runNow();
+    enabled = true;
+    await state.load();
+    for (const invalid of [
+        { ...preview, count: 0, items: [] },
+        preview,
+        { ...preview, count: 2 },
+        { ...preview, count: 2, items: [...preview.items, ...preview.items] },
+        { ...preview, count: 1, items: [{ ...preview.items[0], id: "" }] },
+    ]) {
+        result = invalid;
+        await state.review();
+        await state.runNow();
+        assert.equal(pendingConfirmation.value, undefined);
+    }
+    result = { ...preview, count: 1 };
+    await state.review();
+    const run = state.runNow();
+    finishAdminConfirmation(true);
+    await run;
+    assert.match(await render(), /清理范围已变化.*重新读取/s);
+    await state.runNow();
+    assert.equal(state.preview.value, undefined);
+    assert.equal(requests.filter((r) => r.url.includes("/run")).length, 1);
 });
 
 test("未完成预览、无效输入和预览失败均不能启用清理", async (t) => {

@@ -629,6 +629,7 @@ function unlist(item: AdminArtifact) {
         :package-id="retentionPackage.package_id"
         :display-name="retentionPackage.display_name"
         @close="closeRetention"
+        @changed="reloadPage"
     />
     <PackageVersionDialog
         v-if="activeArtifact"

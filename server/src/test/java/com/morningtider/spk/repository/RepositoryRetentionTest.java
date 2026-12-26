@@ -12,10 +12,12 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkPublicationEventDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.repository.dto.RetentionPolicyDto;
+import com.morningtider.spk.repository.dto.RetentionRunDto;
 import com.morningtider.spk.repository.entity.RetentionArtifactDo;
 import com.morningtider.spk.repository.entity.RetentionPolicyDo;
 import com.morningtider.spk.repository.mapper.RepositoryRetentionMapper;
@@ -30,6 +32,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -55,6 +58,7 @@ import org.springframework.test.context.support.DependencyInjectionTestExecution
 import org.springframework.test.context.support.DirtiesContextTestExecutionListener;
 import org.springframework.test.context.transaction.TransactionalTestExecutionListener;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -93,6 +97,9 @@ class RepositoryRetentionTest {
 
     @Resource
     private MockMvc mvc;
+
+    @Resource
+    private ObjectMapper json;
 
     @Resource
     private RepositoryRetentionService retention;
@@ -234,8 +241,179 @@ class RepositoryRetentionTest {
                     .with(csrf())
                     .contentType(MediaType.APPLICATION_JSON)
                     .content(BODY)).andExpect(status().is(expected));
+            mvc.perform(post(PATH + "/run" + parameter)
+                    .with(user("admin").roles("ADMIN"))
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsBytes(new RetentionRunDto(LATEST, List.of("test"))))).andExpect(status().is(expected));
         }
         assertEquals(0L, mapper.selectCount(null));
+    }
+
+    @Test
+    void manualRunRequiresAdminCsrfAndAnEnabledMatchingSavedPolicy() throws Exception {
+        String old = published("guarded", "1.0");
+        published("guarded", "2.0");
+        RetentionRunDto request = new RetentionRunDto(LATEST, List.of(old));
+        mvc.perform(run("guarded", request).with(csrf())).andExpect(status().isUnauthorized());
+        mvc.perform(run("guarded", request).with(user("reader")).with(csrf())).andExpect(status().isForbidden());
+        mvc.perform(run("guarded", request).with(user("admin").roles("ADMIN"))).andExpect(status().isForbidden());
+        mvc.perform(confirmed("guarded", request)).andExpect(status().isConflict());
+        retention.save("guarded",
+            new RetentionPolicyDto(false, 0, 0, "05:30"),
+            "owner");
+        mvc.perform(confirmed("guarded", request)).andExpect(status().isConflict());
+        retention.save("guarded",
+            new RetentionPolicyDto(true, 0, 0, "07:00"),
+            "owner");
+        mvc.perform(confirmed("guarded", request)).andExpect(status().isConflict());
+        retention.save("guarded", LATEST, "owner");
+        for (RetentionRunDto invalid : List.of(new RetentionRunDto(null, List.of(old)),
+            new RetentionRunDto(new RetentionPolicyDto(true, -1, 0, "05:30"),
+                List.of(old)),
+            new RetentionRunDto(LATEST, List.of()),
+            new RetentionRunDto(LATEST, List.of("bad/id")),
+            new RetentionRunDto(LATEST, Collections.nCopies(101, old)))) {
+            mvc.perform(confirmed("guarded", invalid)).andExpect(status().isBadRequest());
+        }
+        assertNull(retention.status("guarded").lastRunAt());
+        assertEquals("PUBLISHED", packages.find(old, false).getState());
+        assertTrue(Files.exists(packages.file(old)));
+    }
+
+    @Test
+    void manualRunRefusesTruncatedDuplicateOrChangedPreviewsAndRechecksRetainedFile() throws Exception {
+        String first = published("changed", "1.0");
+        String second = published("changed", "2.0");
+        retention.save("changed", LATEST, "admin");
+        RetentionRunDto before = new RetentionRunDto(LATEST,
+            ids("changed", LATEST));
+        String latest = published("changed", "3.0");
+        mvc.perform(confirmed("changed", before)).andExpect(status().isConflict());
+        mvc.perform(confirmed("changed",
+                new RetentionRunDto(LATEST, List.of(first, first)))).andExpect(status().isConflict());
+        mvc.perform(confirmed("changed",
+                new RetentionRunDto(LATEST, List.of(first, latest)))).andExpect(status().isConflict());
+        RetentionRunDto current = new RetentionRunDto(LATEST,
+            ids("changed", LATEST));
+        jdbc.update("INSERT INTO spk_dsm_acceptance_sources VALUES ('changed','token',?,?)",
+            first,
+            Long.MAX_VALUE);
+        sqlSession.clearCache();
+        mvc.perform(confirmed("changed", current)).andExpect(status().isConflict());
+        jdbc.update("UPDATE spk_dsm_acceptance_sources SET expires_at=0");
+        sqlSession.clearCache();
+        Path file = packages.file(latest);
+        byte[] bytes = Files.readAllBytes(file);
+        bytes[bytes.length - 1] ^= 1;
+        Files.write(file, bytes);
+        mvc.perform(confirmed("changed", current)).andExpect(status().isConflict());
+        assertNull(retention.status("changed").lastRunAt());
+        for (String id : List.of(first, second)) {
+            assertEquals("PUBLISHED", packages.find(id, false).getState());
+            assertTrue(Files.exists(packages.file(id)));
+        }
+    }
+
+    @Test
+    @DirtiesContext
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void manualRunCleansOnlyConfirmedVersionsAndKeepsScheduleAndOperator() throws Exception {
+        String old = published("bookorbit-native", "3.13.0-10101");
+        String second = published("bookorbit-native", "3.13.0-10102");
+        String third = published("bookorbit-native", "3.13.0-10103");
+        String latest = published("bookorbit-native", "3.13.0-10107");
+        String pending = published("bookorbit-native", "3.13.0-10100");
+        Path file = packages.file(old);
+        Path pendingFile = packages.file(pending);
+        markPublishedPurgePending(pending);
+        String other = published("unrelated", "1.0");
+        published("unrelated", "2.0");
+        retention.save("unrelated", LATEST, "owner");
+        RetentionPolicyDto keepThree = new RetentionPolicyDto(true,
+            2,
+            0,
+            "03:00");
+        retention.save("bookorbit-native", keepThree, "owner");
+        RetentionPolicyDo original = mapper.selectById("bookorbit-native");
+        RetentionRunDto request = new RetentionRunDto(keepThree,
+            ids("bookorbit-native", keepThree));
+        assertEquals(List.of(old), request.artifactIds());
+        mvc.perform(confirmed("bookorbit-native", request))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.packageId").value("bookorbit-native"))
+            .andExpect(jsonPath("$.data.keepHistory").value(2))
+            .andExpect(jsonPath("$.data.lastDeleted").value(1))
+            .andExpect(jsonPath("$.data.lastFailed").value(0))
+            .andExpect(jsonPath("$.data.lastRunAt").isString());
+        mvc.perform(confirmed("bookorbit-native", request)).andExpect(status().isConflict());
+        assertEquals(0, mapper.claimManualRun(original));
+        assertEquals(original.getNextRunAt(),
+            mapper.selectById("bookorbit-native").getNextRunAt());
+        assertEquals("owner",
+            mapper.selectById("bookorbit-native").getUpdatedBy());
+        assertFalse(Files.exists(file));
+        assertEquals("PURGED", packages.find(old, false).getState());
+        assertEquals(List.of("operator", "operator"),
+            packages
+                .publicationHistory(old)
+                .stream()
+                .filter(event -> event.newState().startsWith("PURG"))
+                .map(SpkPublicationEventDto::actor)
+                .toList());
+        assertTrue(Files.exists(pendingFile));
+        assertNull(retention.status("unrelated").lastRunAt());
+        for (String id : List.of(second, third, latest, other)) {
+            assertEquals("PUBLISHED", packages.find(id, false).getState());
+        }
+    }
+
+    @Test
+    @DirtiesContext
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void simultaneousManualRunsClaimTheWholePreviewOnce() throws Exception {
+        String first = published("concurrent", "1.0");
+        String second = published("concurrent", "2.0");
+        published("concurrent", "3.0");
+        retention.save("concurrent", LATEST, "admin");
+        RetentionRunDto request = new RetentionRunDto(LATEST,
+            ids("concurrent", LATEST));
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            Future<Integer> one = executor.submit(() ->
+                mvc
+                    .perform(confirmed("concurrent", request))
+                    .andReturn()
+                    .getResponse()
+                    .getStatus());
+            Future<Integer> two = executor.submit(() ->
+                mvc
+                    .perform(confirmed("concurrent", request))
+                    .andReturn()
+                    .getResponse()
+                    .getStatus());
+            assertEquals(List.of(200, 409),
+                List.of(one.get(), two.get()).stream().sorted().toList());
+        }
+        assertEquals(2, retention.status("concurrent").lastDeleted());
+        for (String id : List.of(first, second)) {
+            assertEquals("PURGED", packages.find(id, false).getState());
+            assertEquals(4, packages.publicationHistory(id).size());
+        }
+    }
+
+    private MockHttpServletRequestBuilder run(String packageId,
+        RetentionRunDto request) throws IOException {
+        return post(PATH + "/run")
+            .param("packageId", packageId)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsBytes(request));
+    }
+
+    private MockHttpServletRequestBuilder confirmed(String packageId,
+        RetentionRunDto request) throws IOException {
+        return run(packageId, request)
+            .with(user("operator").roles("ADMIN"))
+            .with(csrf());
     }
 
     @Test

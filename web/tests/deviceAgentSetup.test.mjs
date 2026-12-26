@@ -289,3 +289,35 @@ test("已配对但启动失败时保留诊断，后续只提供重新启动", as
     assert.doesNotMatch(html, /type="password"|>\s*一键配置\s*<\/button>/);
     assert.equal(onSync.mock.callCount(), 0);
 });
+
+test("只读检查不发送管理员密码或写入请求，失败后可以再次检查", async (t) => {
+    let denied = true;
+    const { state, render, requests, onSync } = await panel(t, {
+        post: () =>
+            denied
+                ? Response.json(
+                      { code: "1", msg: "家目录不可用" },
+                      { status: 502 },
+                  )
+                : Response.json({ code: "0", data: null }),
+    });
+    await state.checkEnvironment();
+    assert.equal(requests.length, 1);
+    state.openSetup();
+    state.setupPassword.value = "test-password";
+    await state.checkEnvironment();
+    assert.match(await render(), /家目录不可用/);
+    denied = false;
+    await state.checkEnvironment();
+    assert.match(await render(), /Python 和目录权限检查通过/);
+    assert.equal(state.setupFailure.value, "");
+    assert.equal(requests.length, 3);
+    for (const request of requests.slice(1)) {
+        assert.equal(request.path, url + "/check");
+        assert.equal(request.method, "POST");
+        assert.equal(request.body, undefined);
+    }
+    assert.equal(onSync.mock.callCount(), 0);
+    state.closeSetup();
+    assert.equal(state.checked.value, false);
+});
