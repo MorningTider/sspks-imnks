@@ -11,7 +11,6 @@ import com.morningtider.spk.build.dto.BuildLogMetrics;
 import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
-import com.morningtider.spk.platform.dto.GitFetchSettings;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -112,6 +111,20 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
         @Param("scriptValueTransfers") boolean scriptValueTransfers,
         @Param("platform") String platform);
 
+    /** 按相同条件返回有限候选，避免单项重负载堵塞其他任务。 */
+    List<BuildTaskDo> selectCandidates(@Param("platformPipeline") boolean platformPipeline,
+        @Param("spkVersionOverride") boolean spkVersionOverride,
+        @Param("pipelineSchemaVersion") int pipelineSchemaVersion,
+        @Param("upgradeHooks") boolean upgradeHooks,
+        @Param("httpsGit") boolean httpsGit,
+        @Param("composePipeline") boolean composePipeline,
+        @Param("scriptTasks") boolean scriptTasks,
+        @Param("scriptFileTransfers") boolean scriptFileTransfers,
+        @Param("scriptValueTransfers") boolean scriptValueTransfers,
+        @Param("platform") String platform,
+        @Param("limit") int limit,
+        @Param("offset") int offset);
+
     /** 读取任务固定的脚本配置。 */
     BuildScriptDto script(@Param("id") String id);
 
@@ -151,7 +164,7 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
         @Param("revision") long revision,
         @Param("seconds") int seconds,
         @Param("hardUntil") long hardUntil,
-        @Param("git") GitFetchSettings git);
+        @Param("git") String git);
 
     /** 按当前尝试读取准确排队时间，旧尝试可能没有数据。 */
     BuildClaimTimingDto claimTiming(@Param("id") String id,

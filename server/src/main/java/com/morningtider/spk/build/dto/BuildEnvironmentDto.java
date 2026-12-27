@@ -1,6 +1,12 @@
 package com.morningtider.spk.build.dto;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.morningtider.spk.build.exception.BuildErrorCode;
+import com.morningtider.spk.build.exception.BuildException;
 
 /**
  * 当前构建执行方式最近一次环境预检的状态。
@@ -18,7 +24,40 @@ public record BuildEnvironmentDto(String executor,
         Long availableMemoryBytes,
         Long minimumAvailableMemoryBytes,
         @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
-        DockerUsage docker) {
+        DockerUsage docker,
+        Resources resources) {
+        /** 兼容只上报 Docker 存储统计的预检。 */
+        public Check(State state,
+            Long freeBytes,
+            Long minimumFreeBytes,
+            Long availableMemoryBytes,
+            Long minimumAvailableMemoryBytes,
+            DockerUsage docker) {
+            this(state,
+                freeBytes,
+                minimumFreeBytes,
+                availableMemoryBytes,
+                minimumAvailableMemoryBytes,
+                docker,
+                null);
+        }
+
+        /**
+         * 保留最近预检和磁盘统计，更新本次心跳的实时用量。
+         *
+         * @param sample 主机与当前任务的采样
+         * @return 包含新采样的预检结果
+         */
+        public Check withResources(Resources sample) {
+            return new Check(state,
+                freeBytes,
+                minimumFreeBytes,
+                availableMemoryBytes,
+                minimumAvailableMemoryBytes,
+                docker,
+                sample);
+        }
+
         /**
          * 兼容没有 Docker 统计的本机执行器和历史预检。
          */
@@ -43,6 +82,7 @@ public record BuildEnvironmentDto(String executor,
         public boolean valid() {
             if (state == null ||
                 (docker != null && !docker.valid()) ||
+                (resources != null && !resources.valid()) ||
                 !validMeasurement(freeBytes, minimumFreeBytes) ||
                 !validMeasurement(availableMemoryBytes,
                     minimumAvailableMemoryBytes)) {
@@ -66,6 +106,84 @@ public record BuildEnvironmentDto(String executor,
                     minimum != null &&
                     available >= 0 &&
                     minimum > 0));
+        }
+    }
+
+    /**
+     * 主机按摘要聚合。使用率按百分比计，任务 CPU 为毫核，无法观测的数值为空。
+     */
+    public record Resources(String hostId,
+        String os,
+        Integer cpuCores,
+        Integer cpuPercent,
+        Long memoryBytes,
+        Long availableBytes,
+        Long diskBytes,
+        Integer dockerCores,
+        Long dockerMemoryBytes,
+        Long dockerUsedBytes,
+        Integer dockerCpuPercent,
+        Long taskMemoryBytes,
+        Integer taskCpuMillis) {
+        private static final JsonMapper JSON = JsonMapper.builder()
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,
+                DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
+
+        /**
+         * 解析预检和心跳表单中的可选采样，拒绝未知字段和异常单位。
+         *
+         * @param value 资源 JSON，旧客户端省略
+         * @return 已校验的资源采样
+         * @throws BuildException 无法解析或资源数值越界
+         */
+        public static Resources parse(String value) {
+            if (value == null) return null;
+            if (value.length() > 2048) throw new BuildException(BuildErrorCode.BUILD_ENVIRONMENT_REPORT_INVALID);
+            try {
+                Resources result = JSON.readValue(value, Resources.class);
+                if (result == null || !result.valid()) throw new BuildException(BuildErrorCode.BUILD_ENVIRONMENT_REPORT_INVALID);
+                return result;
+            } catch (JsonProcessingException exception) {
+                throw new BuildException(BuildErrorCode.BUILD_ENVIRONMENT_REPORT_INVALID,
+                    exception);
+            }
+        }
+
+        /**
+         * 只接收主机摘要和合法的资源规模，不接收主机名、进程或容器标识。
+         *
+         * @return 数值及其相互关系是否有效
+         */
+        public boolean valid() {
+            return (hostId != null &&
+                hostId.matches("[a-f0-9]{64}") &&
+                ("macos".equals(os) || "linux".equals(os)) &&
+                inRange(cpuCores, 1, 32768) &&
+                inRange(dockerCores, 1, 32768) &&
+                inRange(cpuPercent, 0, 100) &&
+                inRange(dockerCpuPercent, 0, 100) &&
+                inRange(taskCpuMillis, 0, 32768000) &&
+                bytes(memoryBytes, 1) &&
+                bytes(availableBytes, 0) &&
+                bytes(diskBytes, 1) &&
+                bytes(dockerMemoryBytes, 1) &&
+                bytes(dockerUsedBytes, 0) &&
+                bytes(taskMemoryBytes, 0) &&
+                (availableBytes == null ||
+                    memoryBytes == null ||
+                    availableBytes <= memoryBytes));
+        }
+
+        private static boolean inRange(Integer value, int low, int high) {
+            return value == null || (value >= low && value <= high);
+        }
+
+        private static boolean bytes(Long value, long low) {
+            return (value == null ||
+                (value >= low && value <= 9_007_199_254_740_991L));
         }
     }
 

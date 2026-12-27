@@ -50,7 +50,65 @@ stop_service() {
     done
     return 1
 }
+# 可选。池须已用当前版本初始化，启动脚本保持原来的网络、工作目录和既有注册。
+prepare_pool() {
+    [[ -n ${SSPKS_POOL_NAME:-} ]] || return 0
+    [[ $SSPKS_POOL_NAME =~ ^[a-z][a-z0-9-]{0,63}$ ]]
+    PYTHONPATH="$stage/runtime" "$app/venv/bin/python" -B - "$app" "$SSPKS_POOL_NAME" "$1" <<'PY'
+from pathlib import Path
+import re
+import sys
+from sspks_pool import owned, pool_members
+
+app, name, output = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+pool = app / name
+members = pool_members(pool)
+owned(pool / "registrations.env", False)
+registration = (pool / "registrations.env").read_text(encoding="ascii").strip()
+prefix = "export SPK_WORKER_REGISTRATIONS="
+if not registration.startswith(prefix) or sorted(registration[len(prefix):].split(",")) != sorted(
+    key + "=" + (folder / "worker-password").read_text(encoding="ascii").strip()
+    for key, folder in members.items()
+):
+    raise SystemExit("Pool registrations do not match private credentials")
+for service, lines in {
+    "platform": [
+        'pool_entries=$(<"$app/' + name + '/registrations.env")',
+        'export SPK_WORKER_REGISTRATIONS="${SPK_WORKER_REGISTRATIONS:+$SPK_WORKER_REGISTRATIONS,}${pool_entries#*=}"',
+        'unset pool_entries',
+    ],
+    "worker": ['export SPK_WORKER_POOL="$app/' + name + '"'],
+}.items():
+    filename = "run-" + service + ".sh"
+    source = (app / filename).read_text()
+    start, end = "# SSPKS pool begin", "# SSPKS pool end"
+    source = re.sub("(?ms)^" + start + "\n.*?^" + end + "\n", "", source)
+    if len(re.findall(r"(?m)^exec ", source)) != 1 or not re.search(r"(?m)^app=", source):
+        raise SystemExit("Unsupported launcher: " + filename)
+    block = "\n".join([start, *lines, end, ""])
+    target = output / filename
+    with target.open("x", encoding="utf-8") as handle:
+        handle.write(re.sub(r"(?m)^exec ", lambda _: block + "exec ", source))
+    target.chmod(0o700)
+print("Validated Worker pool size:", len(members))
+PY
+    /bin/bash -n "$1/run-worker.sh"
+    /bin/bash -n "$1/run-platform.sh"
+}
+# 启动脚本可能包含本机凭证。临时副本只保存在安装目录，不能随发行包转移。
+launch=
+cleanup_launch() {
+    [[ -n "$launch" ]] || return 0
+    rm -f "$launch/run-worker.sh" "$launch/run-platform.sh"
+    rmdir "$launch"
+    launch=
+}
 idle
+if [[ -n ${SSPKS_POOL_NAME:-} ]]; then
+    trap cleanup_launch EXIT
+    launch=$(mktemp -d "$app/.pool-launch.XXXXXX")
+    prepare_pool "$launch"
+fi
 if [[ ${CHECK_ONLY:-0} == 1 ]]; then echo "Preflight ok"; exit 0; fi
 sudo -v
 previous=$(mktemp -d "$app/rollback.XXXXXX")
@@ -59,12 +117,16 @@ platform_stopped=0
 new_platform=0
 rollback() {
     set +e
+    cleanup_launch
     if ((new_platform)); then stop_service platform; fi
     for part in web runtime; do
         if [[ -d "$previous/$part" ]]; then
             if [[ -d "$app/$part" ]]; then mv "$app/$part" "$stage/failed-$part"; fi
             mv "$previous/$part" "$app/$part"
         fi
+    done
+    for script in run-worker.sh run-platform.sh; do
+        if [[ -f "$previous/$script" ]]; then mv -f "$previous/$script" "$app/$script"; fi
     done
     if ((platform_stopped)); then start_service platform; fi
     if ((worker_stopped)); then start_service worker; fi
@@ -76,6 +138,13 @@ idle
 stop_service platform
 platform_stopped=1
 idle
+if [[ -n ${SSPKS_POOL_NAME:-} ]]; then
+    for script in run-worker.sh run-platform.sh; do
+        mv "$app/$script" "$previous/$script"
+        mv "$launch/$script" "$app/$script"
+    done
+    cleanup_launch
+fi
 for part in runtime web; do
     mv "$app/$part" "$previous/$part"
     mv "$stage/$part" "$app/$part"

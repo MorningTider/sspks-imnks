@@ -71,28 +71,26 @@ class WorkflowQueueing {
         String trigger,
         Map<String, JsonNode> parameters) {
         UpstreamCandidateDto candidate = checked.candidate();
-        // 只有按变更触发的调度可跳过同名标签。显式执行、分支和每次到点运行不受影响。
+        // 先按仓库和入口查已处理版本，避免仅编辑流程就重复适配工具链和下载源码。
         if (executionId == null &&
             "CRON".equals(trigger) &&
-            candidate.ref() != null &&
-            List.of("RELEASE", "TAG", "LATEST_TAG").contains(candidate.source()) &&
-            workflows.tagOnly(workflow.getProjectId())) {
-            String previous = runs.existingTagRun(workflow.getProjectId(),
-                entry == null ? null : entry.id(),
-                checked.repository(),
-                candidate.ref());
-            if (previous != null) return new EnqueuedRun(runs.selectById(previous),
-                false,
-                true);
+            candidate.ref() != null) {
+            boolean tag = List.of("RELEASE", "TAG", "LATEST_TAG").contains(candidate.source());
+            if (!tag || workflows.tagOnly(workflow.getProjectId())) {
+                String previous = runs.existingVersionRun(workflow.getProjectId(),
+                    entry == null ? null : entry.id(),
+                    checked.repository(),
+                    candidate.ref(),
+                    tag ? null : candidate.commitSha(),
+                    candidate.source());
+                if (previous != null) {
+                    return new EnqueuedRun(runs.selectById(previous),
+                        false,
+                        tag);
+                }
+            }
         }
-        UpstreamCandidateDto pinned = new UpstreamCandidateDto(candidate.source(),
-            candidate.ref(),
-            candidate.commitSha(),
-            candidate
-                .assets()
-                .stream()
-                .sorted(Comparator.comparing(UpstreamAssetDto::name).thenComparing(UpstreamAssetDto::downloadUrl))
-                .toList());
+        UpstreamCandidateDto pinned = pin(candidate);
         String candidateJson = flowSnapshots.write(pinned);
         String id =
             executionId == null
@@ -103,6 +101,17 @@ class WorkflowQueueing {
                 : executionId;
         // 仅变更触发的定时任务继承迁移前的运行记录。新输入仍以当前修订入队。
         if (executionId == null && "CRON".equals(trigger)) {
+            UpstreamWorkflowRunDo current = runs.selectById(id);
+            if (current != null) return new EnqueuedRun(current, false, false);
+            // 指定入口和纯脚本手动首跑使用事件 ID。补试后仍要识别该运行，避免另建重复批次。
+            String manual = runs.matchingManualRun(workflow.getProjectId(),
+                workflow.getRevision(),
+                entry == null ? null : entry.id(),
+                checked.repository(),
+                candidateJson);
+            if (manual != null) return new EnqueuedRun(runs.selectById(manual),
+                false,
+                false);
             for (String prior : workflows.previousToolchainRevisions(workflow.getProjectId(),
                 workflow.getRevision())) {
                 UpstreamWorkflowRunDo run = runs.selectById(candidateRunId(workflow.getProjectId(),
@@ -153,6 +162,17 @@ class WorkflowQueueing {
         run.setAvailableAt(now);
         int inserted = runs.enqueue(run);
         return new EnqueuedRun(runs.selectById(id), inserted == 1, false);
+    }
+
+    static UpstreamCandidateDto pin(UpstreamCandidateDto candidate) {
+        return new UpstreamCandidateDto(candidate.source(),
+            candidate.ref(),
+            candidate.commitSha(),
+            candidate
+                .assets()
+                .stream()
+                .sorted(Comparator.comparing(UpstreamAssetDto::name).thenComparing(UpstreamAssetDto::downloadUrl))
+                .toList());
     }
 
     private String candidateRunId(String projectId,

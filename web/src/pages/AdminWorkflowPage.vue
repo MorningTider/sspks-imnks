@@ -1188,7 +1188,10 @@ function defaultValue(kind: WorkflowKind) {
 
 function useConfiguration(value: WorkflowConfiguration) {
     scheduleEditorKey.value++;
-    value.tagOnly ??= false;
+    value.tagOnly ??= !independent.value;
+    for (const entry of value.entries ?? []) {
+        if (entry.mode === "CRON") entry.newVersionOnly ??= !independent.value;
+    }
     // 停用后重新启用时，固定间隔会从保存时重新起算。
     if (!value.scheduled && value.calendar?.frequency === "INTERVAL") {
         value.calendar.nextCheckAt = null;
@@ -1223,7 +1226,7 @@ function addEntry() {
         enabled: true,
         roots: entryRoots.value.length === 1 ? [entryRoots.value[0].id] : [],
         calendar: defaultCalendar(),
-        newVersionOnly: true,
+        newVersionOnly: !independent.value,
     });
     selectTrigger(id);
 }
@@ -2161,7 +2164,7 @@ function completeWorkflow() {
             throw new Error("流水线修订已变化，请重新打开项目后再补全。");
 
         // 保留已保存的单节点快照，手动保存前仍按原流程调度。
-        draft.tagOnly ??= false;
+        draft.tagOnly ??= current.tagOnly ?? !independent.value;
         configuration.value = draft;
         const build = draft.steps.find(
             (step) => step.kind === "BUILD_APPLICATION",
@@ -3581,6 +3584,14 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                         <small v-else-if="configuration.calendar"
                             >停用后保留上次保存的时间，未保存的时间调整不会生效。</small
                         >
+                        <small
+                            v-if="
+                                configuration.scheduled &&
+                                !independent &&
+                                !taggedSource
+                            "
+                            >定时先检查上游提交。跳过同一入口已成功或正在构建的提交，手动运行可重新构建。</small
+                        >
                         <details v-if="!independent && !configuration.revision">
                             <summary>旧版自动构建策略</summary>
                             <BuildAutomationPanel :project-id="projectId" />
@@ -3609,8 +3620,8 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                         <small
                             >{{
                                 configuration.tagOnly
-                                    ? "同一入口已成功或正在构建的标签会跳过后续修复。需要时可手动构建。"
-                                    : "同名标签更新时重新构建。组包时建议启用 SPK 修订号递增。"
+                                    ? "定时先检查版本。跳过同一入口已成功或正在构建的标签，包括同名标签指向的新提交。手动运行可重新构建。"
+                                    : "定时跟踪同名标签的提交和附件变动。发生变化后重新构建，建议启用 SPK 修订号递增。"
                             }}
                         </small>
                     </label>

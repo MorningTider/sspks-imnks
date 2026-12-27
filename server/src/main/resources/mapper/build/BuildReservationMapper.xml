@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.build.mapper.BuildReservationMapper">
+    <update id="acquireWriter">
+        UPDATE spk_build_reservations SET sampled_at=sampled_at WHERE 0
+    </update>
+    <select id="usage" resultType="com.morningtider.spk.build.entity.BuildReservationDo$Usage">
+        WITH active AS (
+            SELECT t.lease_id, r.host_id, r.memory_bytes, r.cpu_millis, r.disk_bytes,
+                CASE WHEN r.sampled_at &gt; #{now} - 25000 THEN min(r.memory_bytes,r.measured_memory) ELSE 0 END AS measured
+            FROM spk_build_tasks t LEFT JOIN spk_build_reservations r ON r.attempt_id=substr(t.lease_id,-36)
+            WHERE t.state IN ('RUNNING','CANCELLING') AND t.lease_until &gt; #{now}
+            UNION ALL
+            SELECT i.lease_id, r.host_id, r.memory_bytes, r.cpu_millis, r.disk_bytes, 0
+            FROM spk_build_image_preparations i LEFT JOIN spk_image_reservations r
+                ON r.preparation_id=i.id AND r.attempt_id=substr(i.lease_id,-36)
+            WHERE i.state='RUNNING' AND i.lease_until &gt; #{now}
+        )
+        SELECT count(*) AS running,
+            count(CASE WHEN host_id=#{host} THEN 1 END) AS same_host,
+            coalesce(sum(CASE WHEN host_id=#{host} THEN memory_bytes END),0) AS memory_bytes,
+            coalesce(sum(CASE WHEN host_id=#{host} THEN cpu_millis END),0) AS cpu_millis,
+            coalesce(sum(CASE WHEN host_id=#{host} THEN disk_bytes END),0) AS disk_bytes,
+            count(*)-count(host_id) AS unknown,
+            count(CASE WHEN (CASE WHEN instr(lease_id,'~')=0 THEN 'spk-worker'
+                ELSE substr(lease_id,1,instr(lease_id,'~')-1) END)=#{worker} THEN 1 END) AS owned,
+            coalesce(sum(CASE WHEN host_id=#{host} THEN measured END),0) AS measured
+        FROM active
+    </select>
+    <select id="peak" resultType="com.morningtider.spk.build.entity.BuildReservationDo$Peak">
+        SELECT max(peak_memory) AS memory_bytes, max(peak_cpu) AS cpu_millis FROM (
+            SELECT r.peak_memory, r.peak_cpu
+            FROM spk_build_tasks t
+            JOIN spk_build_attempt_claims c ON c.task_id=t.id
+            JOIN spk_build_reservations r ON r.attempt_id=c.attempt_id
+            LEFT JOIN spk_build_targets p ON p.task_id=t.id
+            WHERE t.project_id=#{task.projectId} AND t.pipeline_revision_id IS #{task.pipelineRevisionId}
+                AND t.image=#{task.image} AND coalesce(p.platform,'linux/amd64')=#{task.targetPlatform}
+                AND (r.peak_memory IS NOT NULL OR r.peak_cpu IS NOT NULL)
+            ORDER BY c.claimed_at DESC LIMIT 8
+        )
+    </select>
+    <insert id="reserve">
+        INSERT INTO spk_build_reservations(attempt_id,host_id,memory_bytes,cpu_millis,disk_bytes)
+        VALUES(#{attempt},#{budget.hostId},#{budget.memoryBytes},#{budget.cpuMillis},#{budget.diskBytes})
+    </insert>
+    <insert id="reserveImage">
+        INSERT INTO spk_image_reservations(preparation_id,attempt_id,host_id,memory_bytes,cpu_millis,disk_bytes)
+        VALUES(#{id},#{attempt},#{budget.hostId},#{budget.memoryBytes},#{budget.cpuMillis},#{budget.diskBytes})
+        ON CONFLICT(preparation_id) DO UPDATE SET attempt_id=excluded.attempt_id,host_id=excluded.host_id,
+            memory_bytes=excluded.memory_bytes,cpu_millis=excluded.cpu_millis,disk_bytes=excluded.disk_bytes
+    </insert>
+    <update id="sample">
+        UPDATE spk_build_reservations
+        SET sampled_at=#{now}, measured_memory=#{memory},
+            peak_memory=CASE WHEN #{memory} IS NULL THEN peak_memory ELSE max(coalesce(peak_memory,0),#{memory}) END,
+            peak_cpu=CASE WHEN #{cpu} IS NULL THEN peak_cpu ELSE max(coalesce(peak_cpu,0),#{cpu}) END
+        WHERE host_id=#{host} AND attempt_id=substr(#{lease},-36)
+          AND EXISTS (SELECT 1 FROM spk_build_tasks t WHERE t.id=#{id} AND t.lease_id=#{lease}
+              AND t.state IN ('RUNNING','CANCELLING') AND t.lease_until &gt; #{now})
+    </update>
+</mapper>

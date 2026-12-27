@@ -10,7 +10,7 @@ public record UpstreamWorkflowEntryDto(String id,
     Mode mode,
     boolean enabled,
     List<String> roots,
-    boolean newVersionOnly,
+    Boolean newVersionOnly,
     UpstreamWorkflowCalendarDto calendar,
     Long nextAt,
     Long lastCheckedAt) {

@@ -356,6 +356,8 @@ td small {
 }
 
 .admin-brand .platform-version {
+    position: static;
+    line-height: 1.25;
     display: block;
     margin-top: 2px;
     font-size: 12px;

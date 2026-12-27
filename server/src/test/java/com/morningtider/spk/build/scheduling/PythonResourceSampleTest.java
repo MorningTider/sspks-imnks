@@ -1,0 +1,37 @@
+package com.morningtider.spk.build.scheduling;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * 长任务的本地资源报告只消费一次，观察失败不影响续租。
+ */
+class PythonResourceSampleTest {
+
+    @Test
+    void samplesAreConsumedOnlyOnceAndInvalidReportsAreIgnored(@TempDir Path exchange) throws IOException {
+        Path report = exchange.resolve("resources.json");
+        String body =
+            "{\"hostId\":\"" +
+            "a".repeat(64) +
+            "\",\"os\":\"macos\",\"taskCpuMillis\":1500}";
+        assertNull(PythonBuildExecutor.readResources(exchange));
+        Files.writeString(report, body);
+        assertEquals(1500,
+            PythonBuildExecutor.readResources(exchange).taskCpuMillis());
+        assertNull(PythonBuildExecutor.readResources(exchange));
+        Files.writeString(report, "{");
+        assertNull(PythonBuildExecutor.readResources(exchange));
+        Files.writeString(report, body + " ".repeat(2048));
+        assertNull(PythonBuildExecutor.readResources(exchange));
+        Files.createSymbolicLink(report,
+            Files.writeString(exchange.resolve("foreign"), body));
+        assertNull(PythonBuildExecutor.readResources(exchange));
+    }
+}

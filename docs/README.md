@@ -37,7 +37,7 @@
 | 系统管理 | 成员授权 | [项目成员和测试设备权限](project-access.md) |
 | AI 配置 | 模型服务、MCP 服务、MCP 接入令牌、Skill | [模型和外部工具](administration.md) · [AI 修复试构建](recipe-replay.md) |
 | 系统管理 | 资源与存储 | [用量统计、告警和清理预览](storage.md) |
-| 系统管理 | 账号设置、账号审计、平台事件、通知配置、系统设置 | [权限、配置和通知](administration.md) |
+| 系统管理 | 账号设置、账号审计、平台事件、通知配置、告警与通知重试、服务连接与代理、保留与归档、部署信息 | [权限、配置和通知](administration.md) |
 
 ## 按维护工作查找
 
@@ -46,6 +46,7 @@
 - [内外网下载分流](download-routing.md)说明网段、代理和分段下载验证。
 - [平台部署与升级](operations.md)涵盖 Compose、Linux systemd、已安装的 macOS 实例和旧站迁移。
 - [按目标架构分配 Worker](worker-architecture.md)说明任务领取、镜像准备和 ARM64 节点的配置。
+- [源码与依赖获取](spk-workflow/resources.md)说明版本检查、分批重试、脚本固定输入和 Mac 多 Worker 配置。
 - [Worker 与构建环境](spk-workflow/worker.md)涵盖执行端注册、镜像、离线依赖和 BuildKit。
 - [架构与开发](architecture.md)说明代码分工、数据位置、接口和测试命令。[开发规范](../AGENTS.md)约定代码提交要求。
 
@@ -65,6 +66,6 @@
 | --- | --- | --- |
 | NAS 上由套件创建的升级备份 | 新包安装后，服务启动且检查通过 | [组包节点的启停与升级](publishing.md#在-dsm-升级后自动清理备份) |
 | 平台已发布的历史 SPK | 到达该套件的每日清理时间 | [安装包列表的清理策略](publishing.md#保留最新版本和历史版本) |
-| 平台长期不用的草稿 | 先归档，恢复期满后管理员可清理 | [系统设置](administration.md#系统设置) |
+| 平台长期不用的草稿 | 先归档，恢复期满后管理员可清理 | [保留与归档](administration.md#系统设置) |
 
 项目入口的定时检查单独控制[何时查询上游](spk-workflow/configuration.md#定时触发)。它不会改变以上三种清理规则。

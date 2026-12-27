@@ -22,7 +22,9 @@ PROBES.update({
     "sspks_accept_services.py",
     "acceptance-extensions.json",
 })
+RESOURCES = set("sspks_resources.py sspks_downloads.py sspks_pool.py sspks_monitor.py sspks_git_acquire.py sspks_git_batches.py sspks_git_cache.py".split())
 FILES = {
+    **{name: ROOT / "worker" / name for name in RESOURCES},
     **{name: ROOT / "worker" / name for name in PROBES},
     "sspks_upgrade_rehearsal.py": ROOT / "worker/sspks_upgrade_rehearsal.py",
     CONTRACT: ROOT / "worker" / CONTRACT,
@@ -122,9 +124,11 @@ class UpgradeDistributionTest(unittest.TestCase):
         (release / "build-worker.py").write_text("from sspks_core import main")
         for source, verifier, expected in (
             ("from sspks_upgrade import install_hooks", None, set()),
-            (module, "# bookorbit only", set(FILES) - PROBES),
+            (module, "# bookorbit only", set(FILES) - PROBES - RESOURCES),
             (module, contract, set(FILES)),
         ):
+            if verifier == contract:
+                (release / "build-worker.py").write_text("from sspks_resources import Adapters\nfrom sspks_monitor import LiveResources")
             (release / "sspks_package.py").write_text(source)
             if verifier is not None:
                 (release / CONTRACT).write_text(verifier)

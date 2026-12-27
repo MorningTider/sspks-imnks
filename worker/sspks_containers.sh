@@ -149,6 +149,17 @@ create_step_container() {
     if [[ -n ${SPK_WORKER_PACKAGE_VERSION:-} ]]; then
         template_options+=(--env "SPK_PACKAGE_VERSION=$SPK_WORKER_PACKAGE_VERSION")
     fi
+    if [[ -n ${SPK_WORKER_RESOURCES:-} ]]; then
+        local resources
+        resources=$(resolve_worker_path "$SPK_WORKER_RESOURCES")
+        if [[ ! -d "$resources" || ! "${resources##*/}" =~ ^stage-[0-9]+-resources$ ||
+              "${resources%/*}" != "$(resolve_worker_path "$checkout")" ]]; then
+            echo "Invalid resource input path." >&2
+            exit 2
+        fi
+        template_options+=(--mount "type=bind,src=$resources,dst=/sspks-resources,readonly"
+                           --env "SPK_RESOURCES=/sspks-resources")
+    fi
     if [[ -n ${SPK_WORKER_RELEASE_ASSETS:-} ]]; then
         local manifest
         manifest=$(resolve_worker_path "$SPK_WORKER_RELEASE_ASSETS")

@@ -101,7 +101,14 @@ export interface ServicePolicy {
     rates: Price[] | null;
     budgets: Budget[] | null;
 }
-export interface Automation {
+export interface ResourceScheduling {
+    resourceScheduling: boolean;
+    maxBuildsPerHost: number;
+    cpuPressurePercent: number;
+    memoryHeadroomMiB: number;
+    dockerHeadroomMiB: number;
+}
+export interface Automation extends ResourceScheduling {
     revision: number;
     maxConcurrentBuilds: number;
     queueMinutes: number;

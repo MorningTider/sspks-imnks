@@ -13,9 +13,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.service.BuildPipelineService;
+import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
@@ -23,6 +25,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper;
+import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import com.morningtider.spk.upstream.service.impl.WorkflowQueueing.EnqueuedRun;
 import jakarta.annotation.Resource;
@@ -77,6 +80,12 @@ class WorkflowToolchainMigrationTest {
 
     @Resource
     private WorkflowQueueing queue;
+
+    @Resource
+    private BuildTaskService builds;
+
+    @Resource
+    private UpstreamProjectService projects;
 
     @Resource
     private MockMvc mvc;
@@ -280,6 +289,174 @@ class WorkflowToolchainMigrationTest {
         assertTrue(enqueue("d", "CRON").created());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = { "MANUAL", "CRON", "EVENT", "EVENT_RELEASE", "LEGACY" })
+    void scheduleRecoversTheSamePinnedBuildOnlyWithinItsOwnBudget(String trigger) throws Exception {
+        boolean event = trigger.startsWith("EVENT");
+        boolean branch = trigger.equals("EVENT") || trigger.equals("LEGACY");
+        String repository = "https://github.com/team/repo";
+        String kind = branch ? "BRANCH" : "RELEASE";
+        String ref = branch ? "main" : "v1.2.3";
+        if (!branch) db.update("UPDATE upstream_projects SET source='RELEASE',ref_name='' WHERE id='p'");
+        if (event) {
+            workflow.save("p",
+                new ObjectMapper().readValue("""
+                    {"scheduled":true,"tagOnly":false,"steps":[{"id":"script","kind":"SCRIPT","after":[],
+                     "script":{"image":"%s","workDirectory":".","command":"true"}}]}
+                    """.formatted(IMAGE),
+                    UpstreamWorkflowDto.class),
+                "admin");
+        } else {
+            bind(recipe(false, true));
+            db.update("INSERT OR IGNORE INTO upstream_workflow_tag_only(project_id) VALUES ('p')");
+        }
+        when(versions.preview(repository, kind, branch ? "main" : "", "main")).thenReturn(new UpstreamCandidateDto(kind, ref, "a".repeat(40)));
+        long tick = System.currentTimeMillis();
+        if (trigger.equals("LEGACY")) {
+            enqueue("a", "CRON");
+            db.update("UPDATE upstream_workflow_runs SET created_at=1 WHERE project_id='p'");
+        } else if (trigger.equals("CRON")) {
+            assertTrue(workflow.checkPlatformSchedule("p", tick++));
+        } else {
+            workflow.start("p");
+        }
+        UpstreamWorkflowDto.Run run = workflow.recent("p").getFirst();
+        String id = run.id();
+        String step = run.nodes().getLast().id();
+        if (!event) workflow.executeNext();
+        String build = null;
+        for (int attempt = 1; attempt <= 6; attempt++) {
+            workflow.executeNext();
+            BuildClaimDto claim = builds.claim(true,
+                true,
+                20,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                "recovery-worker",
+                "linux/amd64");
+            assertTrue(claim != null, () ->
+                workflow.recent("p").getFirst().message());
+            if (build == null) build = claim.task().id();
+            assertEquals(build, claim.task().id());
+            builds.finish(build,
+                claim.leaseId(),
+                null,
+                "source-transient",
+                List.of("claimed:0", "fetch-source:1", "source-transient:2"),
+                null,
+                null,
+                null,
+                null,
+                null);
+            db.update("UPDATE upstream_workflow_runs SET available_at=0 WHERE id=?",
+                id);
+            db.update("UPDATE upstream_workflow_runtime SET nodes_json=json_set(nodes_json,?,0) WHERE run_id=?",
+                "$." + step + ".readyAt",
+                id);
+            workflow.executeNext();
+            assertEquals("FAILED", workflow.recent("p").getFirst().state());
+            if (attempt < 4) {
+                workflow.retry("p", id, step);
+                continue;
+            }
+            if (attempt == 4) {
+                assertTrue(workflow.checkPlatformSchedule("p", tick++));
+                assertTrue(lastDecision().contains("分钟"), lastDecision());
+            }
+            db.update("UPDATE upstream_workflow_runtime SET nodes_json=json_set(nodes_json,?,1) WHERE run_id=?",
+                "$." + step + ".completedAt",
+                id);
+            assertTrue(workflow.checkPlatformSchedule("p", tick++));
+            if (attempt < 6) {
+                assertTrue(lastDecision().contains("已从失败节点补试"),
+                    lastDecision());
+                assertEquals("QUEUED", builds.progress(build).task().state());
+                assertTrue(workflow.checkPlatformSchedule("p", tick++));
+                assertTrue(lastDecision().contains("等待中的任务"),
+                    lastDecision());
+            } else {
+                assertTrue(lastDecision().contains("自动补试上限"),
+                    lastDecision());
+                assertEquals("FAILED", builds.progress(build).task().state());
+            }
+            assertEquals(1, workflow.recent("p").size());
+            assertEquals(id, workflow.recent("p").getFirst().id());
+        }
+    }
+
+    @Test
+    void lateResponseCannotReplaceTheNewerObservationOrCreateAnotherRun() {
+        bind(recipe(false, true));
+        long tick = System.currentTimeMillis();
+        when(versions.preview("https://github.com/team/repo",
+                "BRANCH",
+                "main",
+                "main"))
+            .thenAnswer(invocation -> {
+                assertTrue(workflow.checkPlatformSchedule("p", tick + 1));
+                return new UpstreamCandidateDto("BRANCH",
+                    "main",
+                    "a".repeat(40));
+            })
+            .thenReturn(new UpstreamCandidateDto("BRANCH", "main", "b".repeat(40)));
+        assertTrue(workflow.checkPlatformSchedule("p", tick));
+        assertEquals("b".repeat(40),
+            projects.latestCheck("p").candidate().commitSha());
+        assertEquals(1, workflow.recent("p").size());
+        assertEquals("SKIPPED",
+            db.queryForObject("SELECT outcome FROM upstream_workflow_schedule_checks WHERE scheduled_at=?",
+                String.class,
+                tick));
+    }
+
+    @Test
+    void neverRecoversCancelledMismatchedOrSupersededManualRuns() {
+        bind(recipe(false, true));
+        String id = enqueue("a", "MANUAL").run().getId();
+        db.update("UPDATE upstream_workflow_runs SET state='FAILED',created_at=1 WHERE id=?",
+            id);
+        UpstreamCandidateDto candidate = new UpstreamCandidateDto("BRANCH",
+            "main",
+            "a".repeat(40));
+        String repo = "https://github.com/team/repo";
+        UpstreamCheckDto unchanged = new UpstreamCheckDto(candidate,
+            "UNCHANGED",
+            "2026-02-02T00:00:00Z",
+            repo,
+            null);
+        workflow.enqueueScheduled("p",
+            new UpstreamCheckDto(candidate,
+                "UNCHANGED",
+                unchanged.checkedAt(),
+                repo,
+                "other"));
+        assertTrue(lastDecision().contains("凭证"), lastDecision());
+        String newer = enqueue("b", "CRON").run().getId();
+        db.update("UPDATE upstream_workflow_runs SET state='SUCCEEDED' WHERE id=?",
+            newer);
+        workflow.enqueueScheduled("p", unchanged);
+        assertTrue(lastDecision().contains("已有更新运行"), lastDecision());
+        db.update("INSERT INTO upstream_workflow_cancellations(run_id,root_id,actor,requested_at,completed_at) VALUES(?,?,'admin',2,3)",
+            id,
+            id);
+        workflow.enqueueScheduled("p", unchanged);
+        assertTrue(lastDecision().contains("取消"), lastDecision());
+        assertEquals(2, workflow.recent("p").size());
+        assertEquals(0,
+            db.queryForObject("SELECT count(*) FROM upstream_workflow_schedule_checks WHERE outcome='STARTED'",
+                Integer.class));
+    }
+
+    private String lastDecision() {
+        return db.queryForObject("SELECT detail FROM upstream_workflow_schedule_checks ORDER BY rowid DESC LIMIT 1",
+            String.class);
+    }
+
     @Test
     void scheduledCheckNeverRetriesTheFailedNodeOfAnOlderRevision() {
         String original = recipe(false, false);
@@ -298,13 +475,18 @@ class WorkflowToolchainMigrationTest {
                 "main",
                 "main")).thenReturn(new UpstreamCandidateDto("BRANCH", "main", "a".repeat(40)));
         assertTrue(workflow.checkPlatformSchedule("p", System.currentTimeMillis()));
-        assertEquals("该版本已存在运行记录。",
+        assertEquals("原运行已失败，执行批次或流程修订不同，不自动补试。",
             db.queryForObject("""
                 SELECT detail FROM upstream_workflow_schedule_checks
                 WHERE outcome='SKIPPED' AND run_id=?
                 """,
                 String.class,
                 failed));
+        EnqueuedRun current = enqueue("a", "MANUAL");
+        assertTrue(current.created());
+        db.update("UPDATE upstream_workflow_runs SET state='FAILED' WHERE id=?",
+            current.run().getId());
+        assertEquals(current.run().getId(), enqueue("a", "CRON").run().getId());
     }
 
     @Test

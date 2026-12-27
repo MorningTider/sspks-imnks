@@ -1,0 +1,343 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+import { h } from "vue";
+import { renderToString } from "vue/server-renderer";
+import {
+    activeStrategies,
+    availableStrategies,
+    budgetError,
+    fetchNodes,
+} from "../src/utils/resourceFetch.ts";
+import {
+    automationSections,
+    mergeSection,
+} from "../src/utils/automationSections.ts";
+
+const defaults = {
+    timeoutSeconds: 600,
+    lowSpeedSeconds: 90,
+    maxAttempts: 3,
+    archiveFallback: true,
+    archiveTimeoutSeconds: 420,
+    cacheEnabled: true,
+    cacheMaxMiB: 4096,
+    incremental: true,
+    batchEnabled: true,
+    batchSize: 180,
+    concurrency: 4,
+    adaptive: true,
+    resume: true,
+    backoff: "exponential",
+    strategies: [
+        "local-cache",
+        "git-fetch",
+        "git-batch-fetch",
+        "source-archive",
+    ],
+};
+const vite = await createServer({
+    root: fileURLToPath(new URL("../", import.meta.url)),
+    server: { middlewareMode: true, hmr: false, watch: null, ws: false },
+    optimizeDeps: { noDiscovery: true },
+});
+after(() => vite.close());
+async function mount(name, props = {}) {
+    const { default: Panel } = await vite.ssrLoadModule(
+        "/src/components/" + name + ".vue",
+    );
+    let state;
+    const wrapper = {
+        ...Panel,
+        setup(input, context) {
+            state ??= Panel.setup(input, context);
+            return state;
+        },
+    };
+    const render = () => renderToString(h(wrapper, props));
+    await render();
+    return { state, render };
+}
+function response(overrides = {}, scope = "global", inherited = defaults) {
+    const inheritedSources = Object.fromEntries(
+        Object.keys(defaults).map((key) => [
+            key,
+            scope === "global" ? "default" : "global",
+        ]),
+    );
+    const sources = {
+        ...inheritedSources,
+        ...Object.fromEntries(
+            Object.keys(overrides).map((key) => [key, scope]),
+        ),
+    };
+    return {
+        overrides,
+        inherited,
+        effective: { ...inherited, ...overrides },
+        sources,
+        inheritedSources,
+    };
+}
+const api = "/api/admin/platform/settings/resource-fetch";
+test("项目和节点只提交覆盖项，保留 false，恢复继承后发送空对象", async (t) => {
+    const requests = [];
+    const projects = "/api/admin/upstream/projects";
+    const overrides = { maxAttempts: 4, archiveFallback: false };
+    t.mock.method(globalThis, "fetch", async (path, options) => {
+        if (path === "/api/public/csrf")
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "test" },
+            });
+        if (path === projects)
+            return Response.json({ data: [{ id: "one", name: "示例" }] });
+        if (path === projects + "/one/workflow")
+            return Response.json({
+                data: {
+                    revision: "save",
+                    steps: [
+                        {
+                            kind: "BUILD_APPLICATION",
+                            id: "build",
+                            name: "编译",
+                        },
+                    ],
+                },
+            });
+        const body = options.body && JSON.parse(options.body);
+        requests.push([path, options.method ?? "GET", body]);
+        const data = path.includes("nodeId=")
+            ? response(body ?? {}, "node", { ...defaults, ...overrides })
+            : path.includes("projectId=")
+              ? response(body ?? overrides, "project")
+              : response();
+        return Response.json({ data });
+    });
+    const { state, render } = await mount("ResourceFetchSettingsPanel");
+    await state.load();
+    assert.match(await render(), /Git 总时限/);
+    await state.selectScope("project", "one");
+    assert.equal(state.effective.value.archiveFallback, false);
+    assert.equal(state.source("archiveFallback"), "项目");
+    assert.equal(state.source("cacheEnabled"), "全局");
+    state.toggle("maxAttempts");
+    await state.save();
+    assert.deepEqual(requests.at(-1), [
+        api + "?projectId=one",
+        "PUT",
+        { archiveFallback: false },
+    ]);
+    await state.selectScope("node", "one", "build");
+    assert.match(await render(), /编译/);
+    state.toggle("incremental");
+    state.update("incremental", {
+        target: { type: "select-one", value: "false" },
+    });
+    await state.save();
+    assert.deepEqual(requests.at(-1), [
+        api + "?projectId=one&nodeId=build",
+        "PUT",
+        { incremental: false },
+    ]);
+    state.reset();
+    assert.equal(state.effective.value.incremental, true);
+    assert.equal(state.effective.value.archiveFallback, false);
+    await state.save();
+    assert.deepEqual(requests.at(-1), [
+        api + "?projectId=one&nodeId=build",
+        "PUT",
+        {},
+    ]);
+});
+
+test("只展开本流水线内已保存的 Worker 节点，保留父子路径", () => {
+    const script = { id: "script", kind: "SCRIPT", name: "下载" };
+    const loop = {
+        id: "each",
+        kind: "FOR_EACH",
+        name: "架构",
+        call: { projectId: null, steps: [script] },
+    };
+    const steps = [
+        { id: "start", kind: "DETECT" },
+        loop,
+        {
+            ...loop,
+            id: "external",
+            call: { projectId: "other", steps: [script] },
+        },
+        script,
+    ];
+    assert.deepEqual(fetchNodes(steps), [
+        { id: "each/script", name: "架构 / 下载 · script" },
+        { id: "script", name: "下载 · script" },
+    ]);
+});
+
+test("所有策略组合均有直拉，缓存只在开头，归档只在末尾", () => {
+    const orders = availableStrategies();
+    assert.equal(new Set(orders.map((order) => order.join())).size, 12);
+    for (const order of orders) {
+        assert.equal(order.includes("git-fetch"), true);
+        assert.equal(new Set(order).size, order.length);
+        assert.ok(order.indexOf("local-cache") <= 0);
+        assert.ok(
+            !order.includes("source-archive") ||
+                order.at(-1) === "source-archive",
+        );
+    }
+    assert.deepEqual(
+        activeStrategies({
+            ...defaults,
+            archiveFallback: false,
+            cacheEnabled: false,
+            batchEnabled: false,
+        }),
+        ["git-fetch"],
+    );
+    assert.equal(budgetError(defaults), "");
+    assert.match(budgetError({ ...defaults, lowSpeedSeconds: 601 }), /低速/);
+    assert.match(budgetError({ ...defaults, timeoutSeconds: 601 }), /1020/);
+    assert.equal(
+        budgetError({
+            ...defaults,
+            timeoutSeconds: 601,
+            archiveFallback: false,
+        }),
+        "",
+    );
+});
+
+const automation = {
+    revision: 7,
+    maxConcurrentBuilds: 2,
+    resourceScheduling: false,
+    maxBuildsPerHost: 2,
+    cpuPressurePercent: 85,
+    memoryHeadroomMiB: 2048,
+    dockerHeadroomMiB: 1024,
+    queueMinutes: 45,
+    scheduleRetries: 3,
+    retryMinutes: 1,
+    transferAttempts: 2,
+    transferDelaySeconds: 1,
+    protectedIds: ["current"],
+    environments: [],
+    runtime: {
+        publisher: "owner",
+        warnings: {
+            overdueMinutes: 30,
+            consecutiveFailures: 4,
+            cacheFreeGiB: 4,
+        },
+        logDays: 90,
+        recoveryDays: 7,
+        buildSeconds: 600,
+        routes: [],
+    },
+    services: {
+        githubCredentialId: null,
+        zone: "Asia/Shanghai",
+        rates: null,
+        budgets: null,
+        maxDeliveries: 1,
+        httpSeconds: 3,
+        disabledHttp: [],
+        externalProxy: null,
+        dependencyProxy: null,
+    },
+};
+test("从历史载入某个菜单不会撤销其他菜单的配置", () => {
+    const changed = {
+        ...automation,
+        revision: 3,
+        protectedIds: [],
+        maxConcurrentBuilds: 8,
+        runtime: {
+            ...automation.runtime,
+            logDays: 365,
+            publisher: "old",
+            buildSeconds: 180,
+        },
+        services: {
+            ...automation.services,
+            zone: "UTC",
+            maxDeliveries: 5,
+            httpSeconds: 60,
+        },
+    };
+    const workers = mergeSection(automation, changed, "workers");
+    assert.deepEqual(workers, {
+        ...automation,
+        maxConcurrentBuilds: 8,
+        runtime: {
+            ...automation.runtime,
+            buildSeconds: 180,
+            clientGiB: undefined,
+            builderGiB: undefined,
+            builderCpus: undefined,
+            builderPids: undefined,
+            containerPids: undefined,
+        },
+    });
+    assert.equal(
+        mergeSection(automation, changed, "retention").runtime.logDays,
+        365,
+    );
+    assert.equal(
+        mergeSection(automation, changed, "discovery").services.zone,
+        "UTC",
+    );
+    assert.equal(
+        mergeSection(automation, changed, "monitoring").services.httpSeconds,
+        3,
+    );
+    assert.equal(
+        mergeSection(automation, changed, "network").services.maxDeliveries,
+        1,
+    );
+});
+test("自动化配置按职责分开渲染，旧页保留菜单链接", async () => {
+    const labels = {
+        workers: "全局并发构建上限",
+        routes: "添加来源规则",
+        publishing: "新增配方默认发布者",
+        retention: "日志保留（天）",
+        monitoring: "通知总尝试次数",
+        network: "流水线 HTTP（秒）",
+        discovery: "GitHub API 凭证",
+        budgets: "AI 计费与每日预算",
+        presets: "添加环境",
+    };
+    for (const section of Object.keys(automationSections)) {
+        const { state, render } = await mount("AutomationSettingsPanel", {
+            section,
+            presetsOnly: section === "presets",
+        });
+        state.limits.value = {
+            managed: [],
+            mirrors: [],
+            registries: [],
+            buildSeconds: 1800,
+        };
+        state.apply(structuredClone(automation));
+        const html = await render();
+        for (const [key, label] of Object.entries(labels)) {
+            assert.equal(
+                html.includes(label),
+                key === section,
+                section + " · " + label,
+            );
+        }
+    }
+    const { render } = await mount("PlatformSettingsPanel", {
+        links: [{ id: "resource-fetch", label: "源码与依赖获取" }],
+    });
+    const html = await render();
+    assert.match(html, /源码与依赖获取/);
+    assert.doesNotMatch(
+        html,
+        /Git 总时限|构建镜像缓存|草稿保留预览|全局并发构建上限/,
+    );
+});

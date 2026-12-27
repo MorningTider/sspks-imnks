@@ -16,7 +16,7 @@ public final class WorkflowRecovery {
      *
      * @param task 任务快照
      * @param expiredInQueue 当前尝试是否未被领取即已超时
-     * @param attempts 节点已执行次数，含首次执行
+     * @param recoveries 原运行已使用的调度补试次数
      * @param completedAt 上次完成时间
      * @param now 当前毫秒时间
      * @param policy 调度策略
@@ -24,7 +24,7 @@ public final class WorkflowRecovery {
      */
     public static String skipReason(BuildTaskDto task,
         boolean expiredInQueue,
-        int attempts,
+        int recoveries,
         Long completedAt,
         long now,
         AutomationSettings policy) {
@@ -37,13 +37,20 @@ public final class WorkflowRecovery {
             "source-transient".equals(task.failureStage());
         if (!transientSource &&
             (!"TIMED_OUT".equals(task.state()) || !expiredInQueue)) {
-            return "上次失败不适合自动补试，请查看失败节点。";
+            return "上次失败不属于源码传输中断或领取前排队超时，请检查失败节点后手动重试。";
         }
-        if (attempts < 1 || attempts > policy.scheduleRetries()) return "已达同版本自动补试上限。";
-        if (completedAt == null ||
-            now - completedAt <
-                Duration.ofMinutes(policy.retryMinutes()).toMillis()) {
-            return "尚未到达失败补试间隔。";
+        if (policy.scheduleRetries() == 0) return "调度自动补试已关闭。";
+        if (recoveries >= policy.scheduleRetries()) {
+            return ("已达同版本自动补试上限（" +
+                policy.scheduleRetries() +
+                " 次），请检查原运行。");
+        }
+        if (completedAt == null) return "缺少上次失败结束时间，不自动补试。";
+        if (now - completedAt <
+            Duration.ofMinutes(policy.retryMinutes()).toMillis()) {
+            return ("距上次失败不足 " +
+                policy.retryMinutes() +
+                " 分钟，等待下次定时检查。");
         }
         return null;
     }

@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.dto.PreparedSpk;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkOriginInput;
@@ -10,6 +11,8 @@ import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
+import com.morningtider.spk.build.component.BuildAdmission;
+import com.morningtider.spk.build.component.BuildAdmission.Decision;
 import com.morningtider.spk.build.component.BuildTaskDeletion;
 import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptLogDto;
@@ -47,9 +50,10 @@ import com.morningtider.spk.build.support.BuildUpgradeRehearsal;
 import com.morningtider.spk.build.support.WorkerLease;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog;
 import com.morningtider.spk.platform.dto.AutomationSettings;
-import com.morningtider.spk.platform.dto.GitFetchSettings;
+import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import com.morningtider.spk.platform.dto.RuntimePolicy.ExecutionBudget;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
+import com.morningtider.spk.platform.service.ResourceFetchService;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
@@ -107,6 +111,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     // SQLite 只允许一个有效的构建租约。阶段快照由下一次心跳重报。
 
     @Resource
+    private BuildAdmission admission;
+
+    @Resource
     private ToolchainCatalog toolchains;
 
     @Resource
@@ -117,6 +124,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private PlatformSettingsService platformSettings;
+
+    @Resource
+    private ResourceFetchService resourceFetchService;
+
+    @Resource
+    private ObjectMapper objectMapper;
 
     @Resource
     private BuildTaskDeletion taskDeletion;
@@ -397,8 +410,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 .findStages(pipelineRevisionId)
                 .stream()
                 .anyMatch(stage ->
-                        stage.command() != null &&
-                        stage.command().contains("SPK_RELEASE_ASSETS"))
+                    BuildReleaseAssetDto.needsSnapshot(stage.command()))
                 ? BuildReleaseAssetDto.snapshot(check)
                 : List.of();
         for (BuildReleaseAssetDto asset : assets) {
@@ -717,28 +729,36 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         boolean scriptValueTransfers,
         String worker,
         String targetPlatform) {
+        admission.lockQueue();
         long now = Instant.now().toEpochMilli();
         queueExpiry.expire(now);
         buildTaskMapper.pruneLiveOutput();
-        BuildTaskDo task = buildTaskMapper.selectClaimable(platformPipeline,
-            spkVersionOverride,
-            pipelineSchemaVersion,
-            upgradeHooks,
-            httpsGit,
-            composePipeline,
-            scriptTasks,
-            scriptFileTransfers,
-            scriptValueTransfers,
-            targetPlatform);
-        if (task == null) {
-            return null;
-        }
+        AutomationSettings settings = platformSettings.automation();
+        Decision decision = admission.select(worker,
+            settings,
+            offset ->
+                buildTaskMapper.selectCandidates(platformPipeline,
+                    spkVersionOverride,
+                    pipelineSchemaVersion,
+                    upgradeHooks,
+                    httpsGit,
+                    composePipeline,
+                    scriptTasks,
+                    scriptFileTransfers,
+                    scriptValueTransfers,
+                    targetPlatform,
+                    settings.resourceScheduling()
+                        ? BuildAdmission.PAGE_SIZE
+                        : 1,
+                    offset),
+            now);
+        if (decision == null) return null;
+        BuildTaskDo task = decision.task();
 
         BuildPipelineDo pipeline = platformPipeline
             ? pipelineMapper.findTaskExecutionRevision(task.getId())
             : null;
         String lease = WorkerLease.issue(worker);
-        AutomationSettings settings = platformSettings.automation();
         ExecutionBudget budget = settings
             .runtime()
             .budget(settings.revision(), buildTimeoutSeconds);
@@ -756,17 +776,19 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (claimed == 0) {
             return null;
         }
-        GitFetchSettings git = platformSettings.gitFetch();
+        ResourceFetchSettings fetch = resourceFetchService.forTask(task.getProjectId(),
+            task.getId());
         buildTaskMapper.saveClaimTiming(task.getId(),
             WorkerLease.token(lease),
             now,
             Math.max(0, now - Instant.parse(task.getQueuedAt()).toEpochMilli()));
+        admission.reserve(decision, lease, null);
         buildTaskMapper.saveAttemptPolicy(WorkerLease.token(lease),
             worker,
             settings.revision(),
             budget.buildSeconds(),
             hardUntil,
-            git);
+            objectMapper.valueToTree(fetch).toString());
         if (heartbeat) {
             buildTaskMapper.startHeartbeat(task.getId(), lease, hardUntil);
         }
@@ -790,7 +812,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             pipelineMapper.findTaskArchive(task.getId(),
                 BuildClaimDto.APPLICATION_INPUT),
             buildTaskMapper.releaseAssets(task.getId()),
-            git,
+            fetch.workerGit(),
+            fetch,
             budget);
     }
 
@@ -804,6 +827,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             (logTail != null && logTail.length() > 16384)) {
             throw invalidTrace();
         }
+        admission.lockQueue();
         long now = Instant.now().toEpochMilli();
         long until = now + Duration.ofSeconds(90).toMillis();
         if (buildTaskMapper.renewLease(id, leaseId, now, until) != 1) {

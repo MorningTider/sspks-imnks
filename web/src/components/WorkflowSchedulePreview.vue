@@ -107,7 +107,7 @@ onMounted(() => {
             <small v-else class="error"
                 >平台上游检查已停用，本入口不会自动检测。</small
             >
-            <small>在「系统设置 → 定时检查与发现」查看或修改。</small>
+            <small>在「构建与上游 → 定时检查与发现」查看或修改。</small>
         </template>
         <template v-if="dates.length">
             <small>{{ rule ? "预计触发时间" : "下次触发" }} · {{ zone }}</small>

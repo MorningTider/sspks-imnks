@@ -14,6 +14,19 @@
         UPDATE upstream_workflow_schedule_checks SET outcome = #{outcome}, detail = #{detail},
             ref = #{ref}, run_id = #{run} WHERE id = #{id} AND outcome = 'CHECKING'
     </update>
+    <select id="recoveries" resultType="int">
+        SELECT count(*) - CASE WHEN #{scheduled} AND min(checked_at) &lt;= #{createdAt} THEN 1 ELSE 0 END
+        FROM upstream_workflow_schedule_checks WHERE run_id = #{runId} AND outcome = 'STARTED'
+    </select>
+    <select id="superseded" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM upstream_workflow_schedule_checks c
+            JOIN upstream_workflow_schedule_checks newer
+              ON newer.project_id = c.project_id AND newer.entry_id = c.entry_id
+             AND newer.scheduled_at &gt; c.scheduled_at
+            WHERE c.id = #{id}
+        )
+    </select>
     <select id="retrySource" resultType="com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleCheckMapper$RetrySource">
         SELECT entry_id, entry_name, scheduled_at FROM upstream_workflow_schedule_checks
         WHERE id = #{id} AND project_id = #{project}

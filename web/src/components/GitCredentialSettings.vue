@@ -244,11 +244,11 @@ onMounted(load);
                     :disabled="busy"
             /></label>
             <p v-if="bound && !form.enabled" role="alert" class="error">
-                停用后 GitHub 版本检查将失败。可先在「系统设置 →
+                停用后 GitHub 版本检查将失败。可先在「构建与上游 →
                 定时检查与发现」切换为其他凭证或匿名查询。
             </p>
             <p v-else-if="bound" class="muted">
-                上游检查正在使用该凭证。更换令牌后，请保存并测试连接。更换主机前需先在系统设置中解除绑定。
+                上游检查正在使用该凭证。更换令牌后，请保存并测试连接。更换主机前需先在「定时检查与发现」中解除绑定。
             </p>
             <p class="muted" v-else-if="form.origin === GITHUB_API_ORIGIN">
                 请使用仅可读取公开仓库的专用令牌。在「定时检查与发现」设置平台默认凭证，或在「编辑项目」里为

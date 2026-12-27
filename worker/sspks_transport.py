@@ -75,7 +75,7 @@ def request(password, route, fields=(), timeout=90):
         f"{origin}/api/worker/builds{route}",
     ]
     for field in fields:
-        command.extend(("--form", field))
+        command.extend(("--form-string" if field.startswith("resources=") else "--form", field))
     response = subprocess.run(
         command,
         input=f'user = "{name}:{password}"\n',
@@ -104,7 +104,7 @@ def fetch_script_input(password, task_id, lease, name):
     return payload
 
 
-def send_heartbeats(password, task_id, lease, shutdown, cancelled, progress):
+def send_heartbeats(password, task_id, lease, shutdown, cancelled, progress, monitor=None):
     """Keep the active attempt alive during subprocess and upload work."""
     # Leave time for the final request and process-group teardown within the 90s lease.
     renewed = time.monotonic()
@@ -121,8 +121,17 @@ def send_heartbeats(password, task_id, lease, shutdown, cancelled, progress):
             with tempfile.NamedTemporaryFile() as tail:
                 tail.write(current[1].decode("utf-8", errors="replace").replace("\x00", "").encode())
                 tail.flush()
-                request(password, f"/{task_id}/heartbeat",
-                        [f"leaseId={lease}", f"phase={current[0]}", f"logTail=<{tail.name}"], timeout=8)
+                fields = [f"leaseId={lease}", f"phase={current[0]}", f"logTail=<{tail.name}"]
+                if monitor is not None and (resources := monitor.latest()):
+                    fields.append("resources=" + json.dumps(resources, separators=(",", ":")))
+                try:
+                    request(password, f"/{task_id}/heartbeat", fields, timeout=8)
+                except WorkerApiError as error:
+                    if error.status not in (400, 415, 422) or not fields[-1].startswith("resources="):
+                        raise
+                    # Older deployments may reject the optional metric payload.
+                    monitor = None
+                    request(password, f"/{task_id}/heartbeat", fields[:-1], timeout=8)
             previous = current
             renewed = sent
         except WorkerApiError as error:

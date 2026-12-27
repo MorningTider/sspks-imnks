@@ -14,14 +14,14 @@ class WorkflowRecoveryTest {
     private String reason(String state,
         String stage,
         boolean queued,
-        int attempts,
+        int recoveries,
         long elapsed) {
         BuildTaskDo record = new BuildTaskDo();
         record.setState(state);
         record.setFailureStage(stage);
         return WorkflowRecovery.skipReason(BuildTaskDto.from(record),
             queued,
-            attempts,
+            recoveries,
             1000L,
             1000 + elapsed,
             AutomationSettings.defaults());
@@ -29,12 +29,12 @@ class WorkflowRecoveryTest {
 
     @Test
     void respectsTheIntervalAndTwoRetryBudget() {
-        assertNotNull(reason("FAILED", "source-transient", false, 1, 299999));
+        assertNotNull(reason("FAILED", "source-transient", false, 0, 299999));
+        assertNull(reason("FAILED", "source-transient", false, 0, 300000));
         assertNull(reason("FAILED", "source-transient", false, 1, 300000));
-        assertNull(reason("FAILED", "source-transient", false, 2, 300000));
-        assertNotNull(reason("FAILED", "source-transient", false, 3, 300000));
-        assertNull(reason("TIMED_OUT", null, true, 2, 300001));
-        assertNotNull(reason("TIMED_OUT", null, false, 1, 300001));
+        assertNotNull(reason("FAILED", "source-transient", false, 2, 300000));
+        assertNull(reason("TIMED_OUT", null, true, 1, 300001));
+        assertNotNull(reason("TIMED_OUT", null, false, 0, 300001));
     }
 
     @Test
@@ -45,8 +45,8 @@ class WorkflowRecoveryTest {
             "upload-archive",
             "report-script",
             "custom-stage-1")) {
-            assertNotNull(reason("FAILED", stage, false, 1, 310000));
+            assertNotNull(reason("FAILED", stage, false, 0, 310000));
         }
-        assertNotNull(reason("CANCELLED", "source-transient", false, 1, 310000));
+        assertNotNull(reason("CANCELLED", "source-transient", false, 0, 310000));
     }
 }

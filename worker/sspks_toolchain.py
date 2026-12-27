@@ -11,6 +11,7 @@ from sspks_auto_dependencies import Blob, DependencyFetchUnavailable, NPM, Stage
 from sspks_core import DependencyArchiveError, require_active_attempt, worker_target_platform
 from sspks_dependencies import dependency_log
 from sspks_images import prepare_image
+from sspks_resources import retry_transient
 from sspks_script_tools import IMAGE_ID, MODES, PROBES, VERSION, inspect_source, required_tools
 
 
@@ -107,17 +108,7 @@ def validate_pin(step):
 
 
 def retry(action, deadline, log):
-    for attempt in range(3):
-        require_active_attempt()
-        check(time.monotonic() < deadline, "Automatic preparation exceeded the build deadline.")
-        try:
-            return action()
-        except DependencyFetchUnavailable as error:
-            delay = 2 ** attempt
-            if attempt == 2 or time.monotonic() + delay >= deadline:
-                raise
-            log(f"{error} Retrying download {attempt + 1}/2 in {delay}s.")
-            time.sleep(delay)
+    return retry_transient(action, deadline, log, DependencyFetchUnavailable)
 
 
 def prepare_tools(stages, workspace, log_stage, deadline, *, replay=False):

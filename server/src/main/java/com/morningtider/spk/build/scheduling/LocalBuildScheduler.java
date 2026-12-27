@@ -1,8 +1,10 @@
 package com.morningtider.spk.build.scheduling;
 
 import com.morningtider.spk.artifact.exception.ArtifactException;
+import com.morningtider.spk.build.component.BuildAdmission;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.Resources;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
@@ -39,6 +41,9 @@ public class LocalBuildScheduler {
 
     @Resource
     private BuildEnvironmentMonitor monitor;
+
+    @Resource
+    private BuildAdmission admission;
 
     @Value("${SPK_BUILD_TIMEOUT_SECONDS:900}")
     private int buildSeconds;
@@ -108,7 +113,7 @@ public class LocalBuildScheduler {
             if (image != null) {
                 images.finish(image.id(),
                     image.leaseId(),
-                    session.prepareImage(image.image()));
+                    session.prepareImage(image));
                 return;
             }
             int schema = session.schemaVersion();
@@ -123,6 +128,11 @@ public class LocalBuildScheduler {
                 return;
             }
             boolean pipeline = schema >= 2;
+            monitor.observe("local",
+                schema,
+                session.capacity(),
+                "正在匹配",
+                null);
             BuildClaimDto claim = tasks.claim(pipeline,
                 pipeline,
                 Math.max(schema, 1),
@@ -164,7 +174,9 @@ public class LocalBuildScheduler {
                     long requested = System.nanoTime();
                     tasks.heartbeat(task, lease, session.currentPhase());
                     lastRenewal.set(requested);
-                    monitor.active("local", task);
+                    Resources sample = session.currentResources();
+                    monitor.active("local", task, sample);
+                    if (sample != null) admission.sample(task, lease, sample);
                 } catch (BuildException failure) {
                     if (BuildErrorCode.BUILD_LEASE_LOST.getCode().equals(failure.getErrorCode())) {
                         session.cancel();

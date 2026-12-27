@@ -7,18 +7,23 @@ import {
     listGitCredentials,
     type GitCredential,
 } from "../api/gitCredentials";
+const props = defineProps<{
+    section: "discovery" | "network" | "budgets" | "monitoring";
+}>();
 const model = defineModel<ServicePolicy>({ required: true });
 const info = ref<ServiceInfo>();
 const failure = ref("");
 const githubCredentials = ref<GitCredential[]>([]);
 const status = ref("");
 const busy = ref(false);
-const durations = [
+const notificationTimers = [
     ["smtpConnect", "邮件连接", 30],
     ["smtpIo", "邮件读写", 30],
     ["webhookSeconds", "通知请求", 60],
     ["firstDelay", "首次退避", 3600],
     ["laterDelay", "后续退避", 86400],
+] as const;
+const networkTimers = [
     ["httpSeconds", "流水线 HTTP", 120],
     ["mcpSeconds", "MCP 请求", 60],
     ["catalogSeconds", "第三方目录", 120],
@@ -36,9 +41,10 @@ async function refresh() {
             (await request<ServiceInfo>(
                 "/api/admin/platform/settings/services",
             )) ?? undefined;
-        githubCredentials.value = (await listGitCredentials()).filter(
-            (c) => c.origin === GITHUB_API_ORIGIN && c.enabled,
-        );
+        if (props.section === "discovery")
+            githubCredentials.value = (await listGitCredentials()).filter(
+                (c) => c.origin === GITHUB_API_ORIGIN && c.enabled,
+            );
     } catch (e) {
         failure.value = e instanceof Error ? e.message : "无法加载服务配置";
     } finally {
@@ -92,14 +98,14 @@ function time(value: string | null) {
         ? new Date(value).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })
         : "—";
 }
-onMounted(refresh);
+if (props.section !== "monitoring") onMounted(refresh);
 </script>
 <template>
     <p v-if="failure" role="alert" class="error">
         {{ failure }} <button type="button" @click="refresh">重新读取</button>
     </p>
     <p v-if="busy">正在读取连接状态…</p>
-    <details>
+    <details v-if="section === 'discovery'" open>
         <summary>定时检查与发现</summary>
         <label
             >GitHub API 凭证
@@ -161,10 +167,12 @@ onMounted(refresh);
             刷新计划
         </button>
     </details>
-    <details>
-        <summary>连接、通知与重试</summary>
+    <details v-if="section === 'monitoring' || section === 'network'" open>
+        <summary>
+            {{ section === "monitoring" ? "通知与重试" : "连接时限与代理" }}
+        </summary>
         <div class="grid">
-            <label
+            <label v-if="section === 'monitoring'"
                 >通知总尝试次数<input
                     type="number"
                     required
@@ -172,7 +180,11 @@ onMounted(refresh);
                     max="5"
                     v-model.number="model.maxDeliveries"
             /></label>
-            <label v-for="[key, name, max] in durations" :key="key"
+            <label
+                v-for="[key, name, max] in section === 'network'
+                    ? networkTimers
+                    : notificationTimers"
+                :key="key"
                 >{{ name }}（秒）<input
                     type="number"
                     required
@@ -180,7 +192,9 @@ onMounted(refresh);
                     :max="max"
                     v-model.number="model[key]"
             /></label>
-            <label v-for="[key, name] in proxyFields" :key="key"
+            <label
+                v-for="[key, name] in section === 'network' ? proxyFields : []"
+                :key="key"
                 >{{ name }}代理<select v-model="model[key]">
                     <option :value="null">沿用部署出口</option>
                     <option v-for="id in info?.proxies" :key="id" :value="id">
@@ -189,32 +203,34 @@ onMounted(refresh);
                 </select></label
             >
         </div>
-        <p class="muted">
-            仅可选择部署授权的代理。页面登记的公共镜像需直连。停用 HTTP
-            连接后，引用它的节点将停止发送请求。
-        </p>
-        <div v-for="item in info?.connections" :key="item.id" class="row">
-            <label
-                ><input
-                    type="checkbox"
-                    v-model="model.disabledHttp"
-                    :value="item.id"
-                />停用 {{ item.id }} ·
-                {{ item.allowPath ? "允许相对路径" : "固定地址" }}</label
-            ><button
-                type="button"
-                :disabled="busy || model.disabledHttp.includes(item.id)"
-                @click="probe(item.id)"
-            >
-                测试已保存连接
-            </button>
-        </div>
-        <p v-if="!info?.connections.length" class="muted">
-            暂无部署授权的流水线 HTTP 连接
-        </p>
-        <p role="status">{{ status }}</p>
+        <template v-if="section === 'network'">
+            <p class="muted">
+                仅可选择部署授权的代理。页面登记的公共镜像需直连。停用 HTTP
+                连接后，引用它的节点将停止发送请求。
+            </p>
+            <div v-for="item in info?.connections" :key="item.id" class="row">
+                <label
+                    ><input
+                        type="checkbox"
+                        v-model="model.disabledHttp"
+                        :value="item.id"
+                    />停用 {{ item.id }} ·
+                    {{ item.allowPath ? "允许相对路径" : "固定地址" }}</label
+                ><button
+                    type="button"
+                    :disabled="busy || model.disabledHttp.includes(item.id)"
+                    @click="probe(item.id)"
+                >
+                    测试已保存连接
+                </button>
+            </div>
+            <p v-if="!info?.connections.length" class="muted">
+                暂无部署授权的流水线 HTTP 连接
+            </p>
+            <p role="status">{{ status }}</p></template
+        >
     </details>
-    <details>
+    <details v-if="section === 'budgets'" open>
         <summary>AI 计费与每日预算</summary>
         <p class="muted">
             按每百万令牌计价，项目按 UTC

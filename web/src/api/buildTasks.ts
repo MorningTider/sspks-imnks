@@ -1,3 +1,4 @@
+import { combineSourceFailures } from "../utils/buildLog";
 import { request } from "./request";
 
 export type BuildState =
@@ -562,10 +563,11 @@ export interface BuildAttemptPhase {
     queueMillis?: number | null;
 }
 
-export function listBuildPhases(id: string) {
-    return request<BuildAttemptPhase[]>(
+export async function listBuildPhases(id: string) {
+    const phases = await request<BuildAttemptPhase[]>(
         "/api/admin/builds/" + encodeURIComponent(id) + "/phases",
     );
+    return phases && combineSourceFailures(phases);
 }
 
 export function getBuildProgress(id: string) {

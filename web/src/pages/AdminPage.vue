@@ -1,8 +1,10 @@
 <script setup>
+import { automationSections } from "../utils/automationSections";
 import { computed, nextTick, ref, onMounted, defineAsyncComponent } from "vue";
 import { version as platformVersion } from "../../package.json";
 import { request } from "../api/request";
 import { getAdminSetup, logoutAccount } from "../api/adminAccount";
+import BuildEnvironmentStatus from "../components/BuildEnvironmentStatus.vue";
 import AccountAuditPanel from "../components/AccountAuditPanel.vue";
 import AccountRegistrationForm from "../components/AccountRegistrationForm.vue";
 import AdminPasswordForm from "../components/AdminPasswordForm.vue";
@@ -79,6 +81,15 @@ const AdminWorkflowLibraryPage = defineAsyncComponent(
 const BuildTaskPanel = defineAsyncComponent(
     () => import("../components/BuildTaskPanel.vue"),
 );
+const AutomationSettingsPanel = defineAsyncComponent(
+    () => import("../components/AutomationSettingsPanel.vue"),
+);
+const ResourceFetchSettingsPanel = defineAsyncComponent(
+    () => import("../components/ResourceFetchSettingsPanel.vue"),
+);
+const DraftRetentionPanel = defineAsyncComponent(
+    () => import("../components/DraftRetentionPanel.vue"),
+);
 const PlatformSettingsPanel = defineAsyncComponent(
     () => import("../components/PlatformSettingsPanel.vue"),
 );
@@ -148,13 +159,15 @@ const menuGroups = [
             { id: "releases", label: "发布渠道" },
             { id: "upload", label: "上传安装包" },
             { id: "sources", label: "第三方套件源" },
+            { id: "signing", label: "套件签名" },
+            { id: "publishing", label: "校验与发布保护" },
         ],
     },
     {
         title: "构建与上游",
         items: [
             { id: "upstream", label: "上游资源" },
-            { id: "build-environments", label: "构建环境" },
+            { id: "discovery", label: "定时检查与发现" },
             { id: "workflow", label: "流水线编排" },
             { id: "auto-acceptance", label: "自动验收" },
             { id: "workflow-library", label: "模板市场与迁移" },
@@ -164,6 +177,16 @@ const menuGroups = [
             { id: "approval-inbox", label: "待我审批" },
             { id: "schedules", label: "调度任务" },
             { id: "git-credentials", label: "Git 凭证" },
+        ],
+    },
+    {
+        title: "构建配置",
+        items: [
+            { id: "build-environments", label: "构建环境" },
+            { id: "resource-fetch", label: "源码与依赖获取" },
+            { id: "routes", label: "依赖镜像源" },
+            { id: "workers", label: "Worker 与队列" },
+            { id: "build-history", label: "构建任务记录" },
         ],
     },
     {
@@ -177,6 +200,7 @@ const menuGroups = [
         title: "AI 配置",
         items: [
             { id: "ai", label: "模型服务" },
+            { id: "budgets", label: "计费与预算" },
             { id: "ai-mcp", label: "MCP 服务" },
             { id: "mcp-access", label: "MCP 接入令牌" },
             { id: "ai-skills", label: "Skill" },
@@ -191,11 +215,23 @@ const menuGroups = [
             { id: "audit", label: "账号审计" },
             { id: "notifications", label: "通知配置" },
             { id: "storage", label: "资源与存储" },
-            { id: "signing", label: "套件签名" },
-            { id: "settings", label: "系统设置" },
+
+            { id: "monitoring", label: "告警与通知重试" },
+            { id: "retention", label: "保留与归档" },
+            { id: "network", label: "服务连接与代理" },
+            { id: "settings", label: "部署信息" },
         ],
     },
 ];
+const settingsLinks = menuGroups
+    .flatMap((group) => group.items)
+    .filter(
+        ({ id }) =>
+            Object.hasOwn(automationSections, id) ||
+            ["resource-fetch", "build-environments", "build-history"].includes(
+                id,
+            ),
+    );
 const memberMenu = [
     { id: "project-space", label: "项目空间" },
     { id: "approval-inbox", label: "待我审批" },
@@ -216,6 +252,16 @@ const activeTitle = computed(
         activeGroup.value?.items.find((item) => item.id === section.value)
             ?.label,
 );
+
+const workerStatus = ref(null);
+function locateWorkerSettings() {
+    const target = document.getElementById("worker-settings");
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "start" });
+}
+function refreshWorkerStatus() {
+    workerStatus.value?.refresh();
+}
 
 function showSection(id) {
     initialDraftId.value = "";
@@ -404,14 +450,7 @@ onMounted(() =>
         <aside
             class="admin-sidebar"
             :class="{
-                compact:
-                    user &&
-                    (workflowWorkspace ||
-                        section === 'devices' ||
-                        section === 'device-space' ||
-                        section === 'schedules' ||
-                        section === 'workflow-logs' ||
-                        section === 'build-history'),
+                compact: !!user,
                 expanded: menuVisible,
             }"
         >
@@ -495,10 +534,7 @@ onMounted(() =>
                     <h1>
                         {{
                             user?.administrator
-                                ? activeTitle ||
-                                  (section === "build-history"
-                                      ? "构建任务记录"
-                                      : "套件工作台")
+                                ? activeTitle || "套件工作台"
                                 : memberTitle
                         }}
                     </h1>
@@ -606,8 +642,34 @@ onMounted(() =>
             <PlatformEventsPanel v-else-if="section === 'events'" />
             <PlatformSettingsPanel
                 v-else-if="section === 'settings'"
-                @open-build-history="showSection('build-history')"
+                :links="settingsLinks"
+                @navigate="showSection"
             />
+            <ResourceFetchSettingsPanel
+                v-else-if="section === 'resource-fetch'"
+                :initial-project-id="initialProjectId"
+            />
+            <template v-else-if="Object.hasOwn(automationSections, section)">
+                <section class="card" v-if="section === 'workers'">
+                    <BuildEnvironmentStatus ref="workerStatus" management>
+                        <button
+                            type="button"
+                            class="secondary"
+                            @click="locateWorkerSettings"
+                        >
+                            调度设置
+                        </button>
+                    </BuildEnvironmentStatus>
+                </section>
+                <AutomationSettingsPanel
+                    :key="section"
+                    :section="section"
+                    :id="section === 'workers' ? 'worker-settings' : undefined"
+                    :tabindex="section === 'workers' ? -1 : undefined"
+                    @saved="refreshWorkerStatus"
+                />
+                <DraftRetentionPanel v-if="section === 'retention'" />
+            </template>
             <AdminBuildEnvironmentsPage
                 v-else-if="section === 'build-environments'"
             />

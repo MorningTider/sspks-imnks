@@ -169,9 +169,6 @@ onUnmounted(() => clearInterval(timer));
             </button>
         </div>
         <template v-if="view === 'checks'">
-            <p class="muted">
-                时间均为北京时间（UTC+8）。版本检查失败时还没有启动构建。已处理过的版本会关联原运行，跳过重复构建。
-            </p>
             <WorkflowScheduleHistory
                 :active="props.active"
                 @track="trackCheck"

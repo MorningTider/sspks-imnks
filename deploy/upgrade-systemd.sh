@@ -76,6 +76,12 @@ fi
 if [[ -f "$incoming/sspks_compose.py" ]]; then
     worker_files+=(sspks_compose.py)
 fi
+if [[ -f "$incoming/build-worker.py" ]] && grep -q 'sspks_monitor' "$incoming/build-worker.py"; then
+    worker_files+=(sspks_monitor.py)
+fi
+if [[ -f "$incoming/build-worker.py" ]] && grep -q 'sspks_resources' "$incoming/build-worker.py"; then
+    worker_files+=(sspks_resources.py sspks_downloads.py sspks_pool.py sspks_git_acquire.py sspks_git_batches.py sspks_git_cache.py)
+fi
 if [[ -f "$incoming/build-worker.py" ]] && grep -q 'sspks_toolchain' "$incoming/build-worker.py"; then
     worker_files+=(sspks_toolchain.py sspks_auto_dependencies.py sspks_maven.py sspks_tools.sh)
 fi
@@ -216,6 +222,11 @@ trap finish EXIT
 
 if [[ "$timer_was_active" == true ]]; then
     systemctl stop "$timer_unit"
+fi
+# 仅池模式定义了排空信号。旧单实例仍按原方式等待任务完成。
+if systemctl is-active --quiet "$worker_unit" &&
+   systemctl show -p DropInPaths --value "$worker_unit" | grep -Eq '/sspks-worker-pool[.]conf( |$)'; then
+    systemctl reload "$worker_unit"
 fi
 for ((attempt=0; attempt<60; attempt++)); do
     worker_state=$(systemctl show -p ActiveState --value "$worker_unit")

@@ -237,3 +237,23 @@ test("旧流程中的 BuildKit 源码归档可在保存前解除绑定", async (
     state.unbindSourceArchive(node);
     assert.deepEqual(node.values.inputs, []);
 });
+
+test("新上游流水线与定时入口默认跟踪新版，已有每次触发和同标签跟踪保持不变", async (t) => {
+    const { state, calls } = await editor(t, template());
+    state.useConfiguration({ steps: [], revision: null, scheduled: false });
+    state.addEntry();
+    assert.equal(state.configuration.value.tagOnly, true);
+    assert.equal(state.configuration.value.entries[0].newVersionOnly, true);
+    const entry = {
+        ...state.configuration.value.entries[0],
+        newVersionOnly: false,
+    };
+    state.useConfiguration({ ...monitor, tagOnly: false, entries: [entry] });
+    assert.equal(state.configuration.value.tagOnly, false);
+    assert.equal(state.configuration.value.entries[0].newVersionOnly, false);
+    state.projects.value[0].source = "WORKSPACE";
+    state.useConfiguration({ steps: [], revision: null, scheduled: false });
+    state.addEntry();
+    assert.equal(state.configuration.value.entries[0].newVersionOnly, false);
+    assert.deepEqual(calls, []);
+});

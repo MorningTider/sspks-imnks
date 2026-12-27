@@ -13,21 +13,28 @@ revision=$(git -C "$repo_dir" rev-parse HEAD)
 workspace=$(mktemp -d)
 trap 'rm -rf "$workspace"' EXIT
 mkdir "$workspace/source" "$workspace/release"
-git -C "$repo_dir" archive "$revision" server web worker deploy | tar -xf - -C "$workspace/source"
-source_dir="$workspace/source"
 release_dir="$workspace/release"
-
-mvn -f "$source_dir/server/pom.xml" package
-(
-    cd "$source_dir/web"
-    npm ci
-    npm run build
-)
+suffix=
+if [[ ${SSPKS_STAGE_WORKTREE:-0} == 1 ]]; then
+    # 与 macOS 暂存方式一致。复用本次已验证的工作区产物，不将未提交内容标记为正式提交。
+    source_dir="$repo_dir"
+    suffix="-worktree"
+    [[ -s "$source_dir/web/dist/index.html" ]]
+else
+    git -C "$repo_dir" archive "$revision" server web worker deploy | tar -xf - -C "$workspace/source"
+    source_dir="$workspace/source"
+    mvn -f "$source_dir/server/pom.xml" package
+    (
+        cd "$source_dir/web"
+        npm ci
+        npm run build
+    )
+fi
 
 jars=("$source_dir"/server/target/spk-platform-*.jar)
 [[ ${#jars[@]} == 1 && -s "${jars[0]}" ]]
 cp "${jars[0]}" "$release_dir/platform.jar"
-worker_files=(build-worker.py sspks_core.py sspks_package.py sspks_upgrade.py sspks_upgrade_rehearsal.py sspks_upgrade_contract.py sspks_database.py sspks_compose.py sspks_native.py sspks_recipe.py sspks_dependencies.py sspks_steps.py sspks_toolchain.py sspks_script_tools.py sspks_auto_dependencies.py sspks_maven.py sspks_tools.sh sspks_transport.py sspks_sources.py sspks_workspace.py sspks_images.py sspks_inputs.sh sspks_containers.sh sspks_outputs.sh build-spk.sh build-application.sh package-spk.py)
+worker_files=(build-worker.py sspks_core.py sspks_resources.py sspks_downloads.py sspks_pool.py sspks_monitor.py sspks_git_acquire.py sspks_git_batches.py sspks_git_cache.py sspks_package.py sspks_upgrade.py sspks_upgrade_rehearsal.py sspks_upgrade_contract.py sspks_database.py sspks_compose.py sspks_native.py sspks_recipe.py sspks_dependencies.py sspks_steps.py sspks_toolchain.py sspks_script_tools.py sspks_auto_dependencies.py sspks_maven.py sspks_tools.sh sspks_transport.py sspks_sources.py sspks_workspace.py sspks_images.py sspks_inputs.sh sspks_containers.sh sspks_outputs.sh build-spk.sh build-application.sh package-spk.py)
 worker_files+=(sspks_app_probe.py sspks_probe_{steps,http,pg}.py)
 worker_files+=(sspks_acceptance.py sspks_accept_discovery.py sspks_accept_openapi.py sspks_accept_plan.py sspks_accept_runtime.py sspks_accept_sandbox.py sspks_accept_services.py acceptance-extensions.json)
 worker_assets=(default-package-icon-64.png default-package-icon-256.png)
@@ -36,6 +43,7 @@ deployment_files=(
     sspks-platform.service
     sspks-build-worker.service
     sspks-build-worker.timer
+    sspks-worker-pool.conf
     sspks_backup.py
     sspks_agent.py
     sspks_recovery.py
@@ -64,7 +72,7 @@ printf '%s\n' "$revision" > "$release_dir/revision"
 cp "$source_dir/server/src/main/resources/device/"{inventory,paths}.sh "$source_dir/server/src/main/resources/acceptance/execute.py" "$release_dir/"
 cp "$source_dir/server/src/main/resources/upgrade-contracts.json" "$source_dir/deploy/bookorbit/"{verify_schema_upgrade,native_probe}.py "$release_dir/"
 release_files=(platform.jar web.tar.gz revision inventory.sh paths.sh execute.py upgrade-contracts.json verify_schema_upgrade.py native_probe.py "${worker_files[@]}" "${worker_assets[@]}" "${deployment_files[@]}")
-archive="sspks-systemd-${revision:0:12}.tar.gz"
+archive="sspks-systemd-${revision:0:12}${suffix}.tar.gz"
 (
     cd "$release_dir"
     python3 -B sspks_upgrade_contract.py --check-runtime

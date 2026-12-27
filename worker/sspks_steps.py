@@ -28,6 +28,7 @@ from sspks_core import (
     run_build_command,
 )
 from sspks_toolchain import prepare_inputs
+from sspks_downloads import stage_downloads
 from sspks_dependencies import (
     dependency_log,
     stage_dependency_directory,
@@ -220,6 +221,11 @@ def execute_step(executor, step, workspace, commit, metadata, environment,
     template, options = executor.prepare(step, workspace, index)
     stage_environment = {**environment, **options}
     deadline = step_limits(step, stage_environment, deadline)
+    try:
+        stage_downloads(step, workspace, index, stage_environment, deadline, log_path)
+    except DependencyArchiveError as error:
+        dependency_log(log_path, str(error))
+        raise
     if dependency := step.get("dependencyArchiveSha256"):
         try:
             directory = stage_dependency_directory(workspace, index, dependency, environment, deadline)

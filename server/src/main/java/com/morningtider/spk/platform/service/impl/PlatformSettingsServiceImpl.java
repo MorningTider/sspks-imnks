@@ -16,6 +16,7 @@ import com.morningtider.spk.platform.dto.RuntimePolicy.WarningLimits;
 import com.morningtider.spk.platform.mapper.AutomationSettingsMapper;
 import com.morningtider.spk.platform.mapper.GitFetchSettingsMapper;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
+import com.morningtider.spk.platform.service.ResourceFetchService;
 import com.morningtider.spk.storage.component.StorageMonitor;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import jakarta.annotation.Resource;
@@ -52,6 +53,9 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
 
     @Resource
     private GitFetchSettingsMapper gitFetchSettingsMapper;
+
+    @Resource
+    private ResourceFetchService resourceFetchService;
 
     @Resource
     private AutomationSettingsMapper automationSettings;
@@ -155,7 +159,7 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
             gitCredentials.resolveGithubApi(credential);
         }
         try {
-            String snapshot = mapper.writeValueAsString(settings.atRevision(settings.revision() + 1));
+            String snapshot = mapper.writeValueAsString(settings.atRevision(settings.revision() + 1, automation()));
             if (automationSettings.append(settings.revision(), snapshot) != 1) {
                 throw new BuildException(BuildErrorCode.BUILD_POLICY_CONFLICT);
             }
@@ -174,7 +178,7 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
 
     @Override
     public void saveGitFetch(GitFetchSettings settings) {
-        gitFetchSettingsMapper.update(settings);
+        resourceFetchService.saveLegacy(settings);
     }
 
     @Override

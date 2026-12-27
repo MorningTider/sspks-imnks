@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WorkerSchedulingFields from "./WorkerSchedulingFields.vue";
 import StageLimitsEditor from "./StageLimitsEditor.vue";
 import ServicePolicyFields from "./ServicePolicyFields.vue";
 import MirrorRegistry from "./MirrorRegistry.vue";
@@ -13,7 +14,22 @@ import { request } from "../api/request";
 import { confirmAdmin } from "../utils/adminConfirmation";
 import { fixedImage, parseToolVersions } from "../utils/toolVersions";
 
-const props = defineProps<{ presetsOnly?: boolean }>();
+import {
+    automationSections,
+    mergeSection,
+    type AutomationSection,
+} from "../utils/automationSections";
+
+const props = defineProps<{
+    presetsOnly?: boolean;
+    section?: AutomationSection;
+}>();
+const scope = computed(() =>
+    props.presetsOnly ? "presets" : (props.section ?? "workers"),
+);
+const needsLimits = computed(
+    () => scope.value === "routes" || scope.value === "workers",
+);
 const environmentPanel = ref<HTMLDetailsElement>();
 const environmentError = ref("");
 const toolLists = ref<string[]>([]);
@@ -45,7 +61,6 @@ const sources = computed(() =>
     ),
 );
 const queue = [
-    ["maxConcurrentBuilds", "全局并发构建上限", 1, 16],
     ["queueMinutes", "排队上限（分）", 1, 10080],
     ["scheduleRetries", "调度补试次数", 0, 5],
     ["retryMinutes", "补试间隔（分）", 0, 1440],
@@ -62,6 +77,13 @@ const resources = [
     ["logDays", "日志保留（天）", 1, 3650],
     ["recoveryDays", "归档可恢复（天）", 1, 3650],
 ] as const;
+const visibleResources = computed(() =>
+    resources.filter(
+        ([key]) =>
+            (key === "logDays" || key === "recoveryDays") ===
+            (scope.value === "retention"),
+    ),
+);
 const timers = [
     ["connectSeconds", "连接", 60],
     ["readSeconds", "读取", 300],
@@ -82,7 +104,15 @@ const executors = [
 const baseline = ref("");
 function apply(value: Automation) {
     environmentError.value = "";
-    for (const env of value.environments) env.platform ??= "";
+    if (scope.value === "workers") {
+        value.resourceScheduling ??= false;
+        value.maxBuildsPerHost ??= 2;
+        value.cpuPressurePercent ??= 85;
+        value.memoryHeadroomMiB ??= 2048;
+        value.dockerHeadroomMiB ??= 1024;
+    }
+    if (props.presetsOnly)
+        for (const env of value.environments) env.platform ??= "";
     policy.value = value;
     ids.value = value.protectedIds.join("\n");
     toolLists.value = value.environments.map((env) =>
@@ -132,7 +162,7 @@ async function load() {
     try {
         const [value, readOnly, changes, caps] = await Promise.all([
             readAutomation(),
-            props.presetsOnly
+            scope.value !== "publishing"
                 ? null
                 : request<string[]>(
                       "/api/admin/platform/settings/locked-packages",
@@ -140,11 +170,11 @@ async function load() {
             props.presetsOnly
                 ? null
                 : request<Revision[]>(automationUrl + "/revisions"),
-            props.presetsOnly
+            !needsLimits.value
                 ? null
                 : request<Limits>("/api/admin/platform/settings/limits"),
         ]);
-        if (!value || (!props.presetsOnly && !caps))
+        if (!value || (needsLimits.value && !caps))
             throw new Error("平台没有返回运行策略");
         apply(value);
         baseline.value = JSON.stringify(value);
@@ -169,9 +199,11 @@ async function restore() {
     try {
         const value = await readAutomation(prior.value);
         if (value) {
-            apply({ ...value, revision: policy.value.revision });
+            apply(mergeSection(JSON.parse(baseline.value), value, scope.value));
             message.value =
-                "已载入修订 " + prior.value + "，检查后保存为新修订。";
+                "仅载入本页在修订 " +
+                prior.value +
+                " 中的配置，检查后保存为新修订。";
         }
     } catch (e) {
         error.value = e instanceof Error ? e.message : "读取修订失败";
@@ -193,54 +225,60 @@ function addRoute() {
         });
 }
 async function save() {
-    const data = policy.value;
-    if (!data || busy.value) return;
+    if (!policy.value || busy.value) return;
+    const old = JSON.parse(baseline.value) as Automation;
+    const data = mergeSection(old, policy.value, scope.value);
     environmentError.value = error.value = message.value = "";
-    for (let index = 0; index < data.environments.length; index++) {
-        try {
-            data.environments[index].tools = validateEnvironment(index);
-        } catch (failure) {
-            environmentError.value =
-                "构建环境 " +
-                (index + 1) +
-                " · " +
-                (failure instanceof Error
-                    ? failure.message
-                    : "请核对工具版本。");
-            if (environmentPanel.value) {
-                environmentPanel.value.open = true;
-                environmentPanel.value.scrollIntoView({ block: "start" });
+    if (props.presetsOnly)
+        for (let index = 0; index < data.environments.length; index++) {
+            try {
+                data.environments[index].tools = validateEnvironment(index);
+            } catch (failure) {
+                environmentError.value =
+                    "构建环境 " +
+                    (index + 1) +
+                    " · " +
+                    (failure instanceof Error
+                        ? failure.message
+                        : "请核对工具版本。");
+                if (environmentPanel.value) {
+                    environmentPanel.value.open = true;
+                    environmentPanel.value.scrollIntoView({ block: "start" });
+                }
+                return;
             }
-            return;
         }
-    }
-    if (!props.presetsOnly) {
+    if (scope.value === "publishing") {
         data.protectedIds = Array.from(
             new Set(ids.value.split(/[\s,，]+/).filter(Boolean)),
         );
-        for (const [key] of resources)
-            if (!data.runtime[key]) data.runtime[key] = null;
         data.runtime.acceptanceFirmware =
             data.runtime.acceptanceFirmware?.trim() || null;
         data.runtime.publisher = data.runtime.publisher?.trim() || null;
+    }
+    if (scope.value === "workers" || scope.value === "retention")
+        for (const [key] of visibleResources.value)
+            if (!data.runtime[key]) data.runtime[key] = null;
+    if (scope.value === "discovery")
         for (const key of ["upstreamCron", "catalogCron", "zone"] as const)
             data.services[key] = data.services[key]?.trim() || null;
-        const old = JSON.parse(baseline.value) as Automation;
-        if (
-            (data.runtime.logDays !== old.runtime.logDays ||
-                data.runtime.recoveryDays !== old.runtime.recoveryDays ||
-                old.protectedIds.some(
-                    (id) => !data.protectedIds.includes(id),
-                )) &&
-            !(await confirmAdmin({
-                title: "确认策略变更",
-                message:
-                    "保留期限会影响已有日志和归档。移除平台保护后，后续审批将使用新的保护清单。",
-                confirmLabel: "保存新修订",
-            }))
-        )
-            return;
-    }
+
+    const warning =
+        data.runtime.logDays !== old.runtime.logDays ||
+        data.runtime.recoveryDays !== old.runtime.recoveryDays
+            ? "保留期限会影响已有日志和归档。"
+            : old.protectedIds.some((id) => !data.protectedIds.includes(id))
+              ? "移除平台保护后，后续审批将使用新的保护清单。"
+              : "";
+    if (
+        warning &&
+        !(await confirmAdmin({
+            title: "确认策略变更",
+            message: warning,
+            confirmLabel: "保存新修订",
+        }))
+    )
+        return;
     busy.value = true;
     try {
         await request(automationUrl, {
@@ -252,7 +290,7 @@ async function save() {
         if (!error.value) {
             message.value = props.presetsOnly
                 ? "预设已保存，已有配方保持不变。"
-                : "策略已生效，已领取任务保留原预算。";
+                : "已保存本页配置。";
             emit("saved");
         }
     } catch (e) {
@@ -266,20 +304,21 @@ onMounted(load);
 
 <template>
     <section class="card policy">
+        <p v-if="!policy && busy" role="status">正在读取策略…</p>
         <header>
-            <h2>{{ presetsOnly ? "环境预设" : "自动化与构建环境" }}</h2>
+            <h2>{{ automationSections[scope] }}</h2>
             <span v-if="policy">修订 {{ policy.revision }}</span>
             <button type="button" :disabled="busy" @click="load">
                 重新载入
             </button>
         </header>
-        <form
-            v-if="policy && (presetsOnly || limits)"
-            @submit.prevent="save"
-            @input="message = ''"
-        >
+        <form v-if="policy" @submit.prevent="save" @input="message = ''">
             <fieldset :disabled="busy">
-                <details v-if="!presetsOnly" open>
+                <WorkerSchedulingFields
+                    v-if="scope === 'workers'"
+                    v-model="policy"
+                />
+                <details v-if="scope === 'workers'" open>
                     <summary>队列与重试</summary>
                     <div class="fields">
                         <label
@@ -297,11 +336,13 @@ onMounted(load);
                     <p>
                         GitHub 限流或网络中断后按补试间隔自动补查，至少等待 1
                         分钟，后续间隔逐次翻倍，并遵守上游恢复时间。次数为 0
-                        时关闭补试。每个 Worker
-                        账号同时领取一个构建。提高全局上限前，请为各节点预留磁盘和内存。排队超时或源码传输中断的任务在下轮符合条件时补试。不会重放发布或通知。
+                        时关闭补试。
+                    </p>
+                    <p>
+                        同一版本手动或定时首跑失败后，仅在领取前排队超时、源码传输临时中断时，才会在达到间隔后的定时检查中补试原节点。手动重试不占用调度额度。脚本、验收或发布失败需人工处理。
                     </p>
                 </details>
-                <details v-if="!presetsOnly && limits">
+                <details v-if="scope === 'routes' && limits" open>
                     <summary>依赖源与下载时限</summary>
                     <p>
                         锁文件默认使用原站。映射只替换来源，保留路径和摘要。停用后停止访问该源。代理{{
@@ -382,7 +423,7 @@ onMounted(load);
                         添加来源规则
                     </button>
                 </details>
-                <details v-if="!presetsOnly">
+                <details v-if="scope === 'monitoring'" open>
                     <summary>运行监控告警</summary>
                     <p>
                         达到阈值后在运行监控中按项目合并提示，恢复后自动解除。触发和解除会写入平台事件，可在
@@ -421,7 +462,7 @@ onMounted(load);
                         /></label>
                     </div>
                 </details>
-                <details v-if="!presetsOnly">
+                <details v-if="scope === 'publishing'" open>
                     <summary>静态校验与供源预览</summary>
                     <div class="fields">
                         <label
@@ -436,17 +477,26 @@ onMounted(load);
                         DSM 查询传入的固件。
                     </p>
                 </details>
-                <details v-if="!presetsOnly && limits">
-                    <summary>执行额度与保留期限</summary>
-                    <p>
+                <details
+                    v-if="scope === 'workers' || scope === 'retention'"
+                    open
+                >
+                    <summary>
+                        {{ scope === "workers" ? "执行额度" : "保留期限" }}
+                    </summary>
+                    <p v-if="scope === 'workers' && limits">
                         空白沿用部署值。当前构建时限上限
                         {{ limits.buildSeconds }} 秒。运行镜像和 Worker
                         的目标架构必须一致，支持 Linux amd64 和
                         arm64。超出节点能力的任务无法领取。
                     </p>
-                    <div class="fields">
+                    <p v-else>空白沿用部署值。调整期限会影响已有日志和归档。</p>
+                    <div
+                        class="fields"
+                        :class="{ 'execution-limits': scope === 'workers' }"
+                    >
                         <label
-                            v-for="[key, label, min, max] in resources"
+                            v-for="[key, label, min, max] in visibleResources"
                             :key="key"
                             >{{ label
                             }}<input
@@ -454,7 +504,7 @@ onMounted(load);
                                 v-model.number="policy.runtime[key]"
                                 :min="min"
                                 :max="
-                                    key === 'buildSeconds'
+                                    key === 'buildSeconds' && limits
                                         ? limits.buildSeconds
                                         : max
                                 "
@@ -462,7 +512,11 @@ onMounted(load);
                         /></label>
                     </div>
                 </details>
-                <details ref="environmentPanel" :open="presetsOnly">
+                <details
+                    v-if="presetsOnly"
+                    ref="environmentPanel"
+                    :open="presetsOnly"
+                >
                     <summary>
                         构建环境 · {{ policy.environments.length }}
                     </summary>
@@ -537,7 +591,7 @@ onMounted(load);
                         添加环境
                     </button>
                 </details>
-                <details v-if="!presetsOnly">
+                <details v-if="scope === 'publishing'" open>
                     <summary>署名与发布保护</summary>
                     <p>部署锁定项（只读）　{{ locked.join("、") || "无" }}</p>
                     <div class="fields">
@@ -557,12 +611,19 @@ onMounted(load);
                     </div>
                 </details>
                 <ServicePolicyFields
-                    v-if="!presetsOnly"
+                    v-if="
+                        scope === 'discovery' ||
+                        scope === 'network' ||
+                        scope === 'monitoring' ||
+                        scope === 'budgets'
+                    "
+                    :section="scope"
                     :key="policy.revision"
                     v-model="policy.services"
                 />
                 <details v-if="!presetsOnly && revisions.length">
                     <summary>策略变更记录</summary>
+                    <p>各配置页共用修订号。载入和保存均只影响本页配置。</p>
                     <p v-for="entry in revisions" :key="entry.revision">
                         修订 {{ entry.revision }} ·
                         {{ entry.operator ?? "未记录操作人" }} ·
@@ -580,9 +641,10 @@ onMounted(load);
                     <button class="primary" type="submit">
                         {{ presetsOnly ? "保存预设" : "保存策略" }}
                     </button>
-                    <template v-if="!presetsOnly && policy.revision > 1"
+                    <template v-if="policy.revision > 1"
                         ><label
-                            >历史修订<input
+                            >{{ presetsOnly ? "预设修订" : "历史修订"
+                            }}<input
                                 type="number"
                                 v-model.number="prior"
                                 min="1"
@@ -621,6 +683,9 @@ footer {
     flex-wrap: wrap;
     gap: 12px;
 }
+header {
+    margin-bottom: 0;
+}
 header h2 {
     margin: 0 auto 0 0;
 }
@@ -639,6 +704,13 @@ summary {
     align-items: end;
     gap: 14px;
     margin: 16px 0;
+}
+.execution-limits {
+    grid-template-columns: repeat(
+        auto-fit,
+        minmax(min(100%, max(30%, 195px)), 1fr)
+    );
+    font-size: 14px;
 }
 .row {
     background: #f4f9f9;

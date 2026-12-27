@@ -105,11 +105,22 @@ class WorkflowScheduling {
             return false;
         }
         if (workflow.isScheduled() && check.candidate().commitSha() != null) {
-            String scheduledId = UpstreamCandidateDto.WORKSPACE.equals(check.candidate().source())
-                ? flowSnapshots.runId(projectId,
-                      "schedule:" + check.checkedAt())
-                : null;
-            flowQueueing.enqueue(workflow, check, scheduledId, null, "CRON");
+            if (UpstreamCandidateDto.WORKSPACE.equals(check.candidate().source())) {
+                String scheduledId = flowSnapshots.runId(projectId,
+                    "schedule:" + check.checkedAt());
+                flowQueueing.enqueue(workflow,
+                    check,
+                    scheduledId,
+                    null,
+                    "CRON");
+            } else {
+                // 调用方已经完成版本查询。与日历入口共用判定和记账，避免再访问上游。
+                String id = UUID.randomUUID().toString();
+                long now = System.currentTimeMillis();
+                if (scheduleChecks.begin(id, projectId, "", null, now, now) == 1) {
+                    finishScheduleCheck(id, projectId, null, now, check, null);
+                }
+            }
         }
         return true;
     }
@@ -315,7 +326,12 @@ class WorkflowScheduling {
         try {
             UpstreamCheckDto check = plan.workspace()
                 ? flowQueueing.workspaceCheck(plan.scheduledAt())
-                : projects.check(plan.projectId());
+                : projects.check(plan.projectId(),
+                      () ->
+                          scheduleChecks.checking(plan.id()) &&
+                          ((plan.entry() != null &&
+                              !Boolean.TRUE.equals(plan.entry().newVersionOnly())) ||
+                              !scheduleChecks.superseded(plan.id())));
             checking = false;
             transactions.executeWithoutResult(status -> {
                 if (scheduleChecks.checking(plan.id())) {
@@ -419,6 +435,17 @@ class WorkflowScheduling {
                 null);
             return;
         }
+        if ("SUPERSEDED".equals(check.change()) ||
+            ((entry == null || Boolean.TRUE.equals(entry.newVersionOnly())) &&
+                !UpstreamCandidateDto.WORKSPACE.equals(check.candidate().source()) &&
+                scheduleChecks.superseded(id))) {
+            scheduleChecks.finish(id,
+                "SKIPPED",
+                "同一入口已有更新的定时检查，忽略旧结果。",
+                ref,
+                null);
+            return;
+        }
         if (check.candidate().commitSha() == null) {
             scheduleChecks.finish(id,
                 "SKIPPED",
@@ -429,7 +456,7 @@ class WorkflowScheduling {
         }
         String execution =
             entry != null
-                ? entry.newVersionOnly() &&
+                ? Boolean.TRUE.equals(entry.newVersionOnly()) &&
                   !UpstreamCandidateDto.WORKSPACE.equals(check.candidate().source())
                     ? null
                     : flowSnapshots.runId(projectId,
@@ -443,36 +470,65 @@ class WorkflowScheduling {
             entry,
             "CRON");
         boolean started = queued.created();
-        String detail = started
-            ? "已加入运行队列。"
-            : queued.tagSkipped()
-              ? "仅跟踪新标签。该标签已有运行中或成功的记录，跳过本次构建。"
-              : "该版本已存在运行记录。";
-        if (!started &&
-            !queued.tagSkipped() &&
-            execution == null &&
-            workflow.getRevision().equals(queued.run().getRevision()) &&
-            "FAILED".equals(queued.run().getState())) {
-            String reason = retryFailedSchedule(queued.run(), check);
-            started = reason == null;
-            detail = started ? "已从失败节点补试，沿用固定输入。" : reason;
+        UpstreamWorkflowRunDo run = queued.run();
+        String detail;
+        if (started) {
+            detail = "已加入运行队列。";
+        } else if (runs.cancellation(run.getId()) != null) {
+            detail = "原运行已请求取消，不自动补试。";
+        } else if ("FAILED".equals(run.getState())) {
+            if (execution != null ||
+                !workflow.getRevision().equals(run.getRevision())) {
+                detail = "原运行已失败，执行批次或流程修订不同，不自动补试。";
+            } else {
+                String reason = retryFailedSchedule(run, check, entry);
+                started = reason == null;
+                detail = started ? "已从失败节点补试，沿用固定输入。" : reason;
+            }
+        } else {
+            String scope = queued.tagSkipped()
+                ? "仅跟踪新标签。该标签"
+                : "该版本";
+            detail =
+                scope +
+                ("SUCCEEDED".equals(run.getState())
+                    ? "已有成功记录，跳过本次构建。"
+                    : "已有排队、运行或等待中的任务，跳过本次构建。");
         }
-        scheduleChecks.finish(id,
-            started ? "STARTED" : "SKIPPED",
-            detail,
-            ref,
-            queued.run().getId());
+        if (scheduleChecks.finish(id,
+                started ? "STARTED" : "SKIPPED",
+                detail,
+                ref,
+                run.getId()) != 1) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RETRY_STATE);
+        }
     }
 
     private String retryFailedSchedule(UpstreamWorkflowRunDo run,
-        UpstreamCheckDto check) {
+        UpstreamCheckDto check,
+        UpstreamWorkflowEntryDto entry) {
         SourceSnapshot source = flowSnapshots.source(run);
         if (source.entry() == null ||
-            !"CRON".equals(source.entry().trigger()) ||
+            !("MANUAL".equals(source.entry().trigger()) ||
+                "CRON".equals(source.entry().trigger())) ||
+            source.parentRunId() != null ||
+            (source.parameters() != null && !source.parameters().isEmpty())) {
+            return "原运行的触发方式或额外输入不允许自动补试。";
+        }
+        if (!Objects.equals(source.entry().id(),
+                entry == null ? null : entry.id()) ||
+            !Objects.equals(source.entry().roots(),
+                entry == null ? List.of() : entry.roots()) ||
             !Objects.equals(source.repository(), check.repository()) ||
             !Objects.equals(source.credentialId(), check.credentialId()) ||
-            runs.cancellation(run.getId()) != null) {
-            return "触发方式、来源或取消状态不允许自动补试。";
+            !Objects.equals(source.candidate(),
+                WorkflowQueueing.pin(check.candidate()))) {
+            return "入口、仓库、凭证或固定版本与原运行不一致，不自动补试。";
+        }
+        if ("VERSION_DECREASED".equals(check.change()) ||
+            "BRANCH_REWRITTEN".equals(check.change()) ||
+            runs.hasNewerRun(run)) {
+            return "上游版本回退、分支改写或已有更新运行，不自动补试旧版本。";
         }
         List<Binding> graph = UpstreamWorkflowGraph.resolve(flowSnapshots.readSteps(run.getStepsJson()));
         Map<String, Slot> nodes = flowStateStore.nodes(run, graph);
@@ -483,7 +539,8 @@ class WorkflowScheduling {
         if (failed.size() != 1) return "多个节点失败或缺少失败快照，请检查运行记录。";
         Step step = failed.getFirst().step();
         Slot previous = nodes.get(step.id());
-        if (previous.buildId() == null ||
+        if (previous.attempts() < 1 ||
+            previous.buildId() == null ||
             !Set.of(Kind.BUILD_SPK,
                 Kind.BUILD_APPLICATION,
                 Kind.SCRIPT,
@@ -499,9 +556,13 @@ class WorkflowScheduling {
         boolean expiredInQueue =
             "TIMED_OUT".equals(task.state()) &&
             builds.expiredInQueue(task.id());
+        // 一次定时首跑不算补试。手动首跑和节点内部的重试均不占用调度额度。
+        int recoveries = scheduleChecks.recoveries(run.getId(),
+            "CRON".equals(source.entry().trigger()),
+            run.getCreatedAt());
         String reason = WorkflowRecovery.skipReason(task,
             expiredInQueue,
-            previous.attempts(),
+            recoveries,
             previous.completedAt(),
             System.currentTimeMillis(),
             settingsService.automation());

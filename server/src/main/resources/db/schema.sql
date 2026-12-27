@@ -1524,6 +1524,8 @@ CREATE TABLE IF NOT EXISTS upstream_workflow_schedule_checks (
     ref TEXT,
     run_id TEXT REFERENCES upstream_workflow_runs(id) ON DELETE SET NULL
 );
+CREATE INDEX IF NOT EXISTS idx_workflow_schedule_starts
+    ON upstream_workflow_schedule_checks(run_id) WHERE outcome = 'STARTED';
 CREATE INDEX IF NOT EXISTS idx_workflow_schedule_checks_history
     ON upstream_workflow_schedule_checks(project_id, entry_id, scheduled_at DESC);
 
@@ -1667,6 +1669,25 @@ INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description)
     ('platform_git_fetch_settings', 'max_attempts', '公开直连的最大尝试次数'),
     ('platform_git_fetch_settings', 'archive_fallback', '是否允许回退到官方归档'),
     ('platform_git_fetch_settings', 'archive_timeout_seconds', '归档下载和校验的总秒数');
+
+-- 旧库首次启动时不写入全局行，继续继承原有 Git 超时与回退配置。
+CREATE TABLE IF NOT EXISTS platform_resource_fetch_settings (
+    id INTEGER PRIMARY KEY,
+    project_id TEXT REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    node_id TEXT NOT NULL DEFAULT '',
+    settings_json TEXT NOT NULL CHECK (json_valid(settings_json) AND json_type(settings_json) = 'object'),
+    CHECK (project_id IS NOT NULL OR node_id = '')
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_resource_fetch_scope
+    ON platform_resource_fetch_settings(coalesce(project_id, ''), node_id);
+CREATE INDEX IF NOT EXISTS idx_resource_fetch_project
+    ON platform_resource_fetch_settings(project_id, node_id);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('platform_resource_fetch_settings', '', '平台、项目与流水线节点的资源拉取策略'),
+    ('platform_resource_fetch_settings', 'id', '策略行标识'),
+    ('platform_resource_fetch_settings', 'project_id', '所属项目，空值表示全局策略'),
+    ('platform_resource_fetch_settings', 'node_id', '流水线节点，空字符串表示全局或项目策略'),
+    ('platform_resource_fetch_settings', 'settings_json', '本级覆盖字段，未指定的字段继承上级');
 
 CREATE TABLE IF NOT EXISTS platform_automation_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -2694,3 +2715,43 @@ INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) V
     ('spk_verification_reports','report_json','验收计划、依据、检查结果和诊断'),
     ('spk_verification_reports','fingerprint','制品分析证据指纹'),
     ('spk_verification_reports','generated_checks','经校验的模型补充检查，仅可复用成功记录');
+
+-- 预留仅在绑定的有效租约期间计入负载，保留按尝试记录的实测峰值。
+CREATE TABLE IF NOT EXISTS spk_build_reservations (
+    attempt_id TEXT PRIMARY KEY REFERENCES spk_build_attempt_claims(attempt_id) ON DELETE CASCADE,
+    host_id TEXT,
+    memory_bytes INTEGER NOT NULL,
+    cpu_millis INTEGER NOT NULL,
+    disk_bytes INTEGER NOT NULL,
+    sampled_at INTEGER,
+    measured_memory INTEGER,
+    peak_memory INTEGER,
+    peak_cpu INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_build_claims_task_time ON spk_build_attempt_claims(task_id, claimed_at DESC);
+CREATE TABLE IF NOT EXISTS spk_image_reservations (
+    preparation_id TEXT PRIMARY KEY REFERENCES spk_build_image_preparations(id) ON DELETE CASCADE,
+    attempt_id TEXT NOT NULL,
+    host_id TEXT,
+    memory_bytes INTEGER NOT NULL,
+    cpu_millis INTEGER NOT NULL,
+    disk_bytes INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_build_reservations', '', '按构建尝试记录资源预留和采样峰值'),
+    ('spk_build_reservations', 'attempt_id', '构建领取标识'),
+    ('spk_build_reservations', 'host_id', '宿主分组摘要，旧节点为空'),
+    ('spk_build_reservations', 'memory_bytes', '预留内存字节'),
+    ('spk_build_reservations', 'cpu_millis', '预留 CPU 毫核'),
+    ('spk_build_reservations', 'disk_bytes', '预留工作空间字节'),
+    ('spk_build_reservations', 'sampled_at', '收到最近有归属的采样时间'),
+    ('spk_build_reservations', 'measured_memory', '采样时已使用的容器内存'),
+    ('spk_build_reservations', 'peak_memory', '采样内存峰值字节'),
+    ('spk_build_reservations', 'peak_cpu', '采样 CPU 峰值毫核'),
+    ('spk_image_reservations', '', '镜像预热当前尝试的资源预留'),
+    ('spk_image_reservations', 'preparation_id', '镜像预热任务'),
+    ('spk_image_reservations', 'attempt_id', '当前领取标识'),
+    ('spk_image_reservations', 'host_id', '宿主分组摘要，旧节点为空'),
+    ('spk_image_reservations', 'memory_bytes', '预留内存字节'),
+    ('spk_image_reservations', 'cpu_millis', '预留 CPU 毫核'),
+    ('spk_image_reservations', 'disk_bytes', '预留缓存空间字节');

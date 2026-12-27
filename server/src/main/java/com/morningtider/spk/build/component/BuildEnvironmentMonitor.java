@@ -5,10 +5,13 @@ import com.morningtider.spk.build.dto.BuildEnvironmentDto;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerStatus;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerUsage;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.Resources;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.support.WorkerLease;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -24,7 +27,28 @@ public class BuildEnvironmentMonitor {
 
     private static final Duration FRESHNESS = Duration.ofSeconds(90);
 
-    private final Map<String, Worker> workers = new ConcurrentHashMap<>();
+    private final Map<String, Activity> activities = new ConcurrentHashMap<>();
+    private final Map<String, Scheduling> decisions = new ConcurrentHashMap<>();
+
+    /**
+     * 领取时使用的并发计数、主机预留、当前任务额度及其依据。
+     */
+    public record Scheduling(String reason,
+        int hostRunning,
+        int hostLimit,
+        int globalRunning,
+        int globalLimit,
+        long reservedMemoryBytes,
+        int reservedCpuMillis,
+        long taskMemoryBytes,
+        int taskCpuMillis,
+        String basis) {}
+
+    private record Activity(int schema,
+        BuildCapacity capacity,
+        long lastSeen,
+        String activity,
+        String taskId) {}
 
     /** 已认证的工作节点，不包括任何令牌或工作区路径。 */
     public record Worker(String name,
@@ -41,9 +65,52 @@ public class BuildEnvironmentMonitor {
         String hostArchitecture,
         String targetPlatform,
         Check check,
-        Long checkedAt) {}
+        Long checkedAt,
+        Scheduling scheduling) {}
 
     private final Map<String, Observation> checks = new ConcurrentHashMap<>();
+
+    /**
+     * 调度器使用租约账号，本机监控保留既有显示名称。HTTP 模式允许同名远程账号。
+     */
+    private String monitorName(String name) {
+        return localBuild && WorkerLease.LOCAL_ACCOUNT.equals(name)
+            ? "local"
+            : name;
+    }
+
+    /** 按领取时使用的账号读取本次声明的资源上限。 */
+    public BuildCapacity capacity(String name) {
+        Activity current = activities.get(monitorName(name));
+        return current == null ? BuildCapacity.LEGACY : current.capacity();
+    }
+
+    /**
+     * 读取最近九十秒内的环境与资源数据。
+     *
+     * @param name 已认证 Worker 账号
+     * @return 最近采样，缺失或过期时返回 null
+     */
+    public Check freshCheck(String name) {
+        return freshCheck(name, Instant.now());
+    }
+
+    Check freshCheck(String name, Instant now) {
+        Observation value = checks.get(monitorName(name));
+        return value == null || value.checkedAt().plus(FRESHNESS).isBefore(now)
+            ? null
+            : value.check();
+    }
+
+    /**
+     * 保存节点最近一次领取决策。后续心跳和预检不覆盖判断依据。
+     *
+     * @param name 已认证 Worker 账号
+     * @param scheduling 最近调度结论
+     */
+    public void scheduling(String name, Scheduling scheduling) {
+        decisions.put(monitorName(name), scheduling);
+    }
 
     /** 只在领取和有效心跳后更新活动状态。 */
     public void observe(String name,
@@ -51,52 +118,86 @@ public class BuildEnvironmentMonitor {
         BuildCapacity capacity,
         String activity,
         String taskId) {
-        Observation observed = checks.get(name);
-        workers.put(name,
-            new Worker(name,
-                schema,
-                capacity.executionVersion(),
-                capacity.buildLimit(),
-                capacity.clientLimit(),
-                capacity.builderLimit(),
+        activities.put(monitorName(name),
+            new Activity(schema,
+                capacity,
                 System.currentTimeMillis(),
                 activity,
-                taskId,
-                capacity.snapshotter(),
-                capacity.controlledNetwork(),
-                capacity.hostArchitecture(),
-                capacity.targetPlatform(),
-                observed == null ? null : observed.check(),
-                observed == null ? null : observed.checkedAt().toEpochMilli()));
+                taskId));
     }
 
     /** 确认任务续租后刷新该节点。 */
     public void active(String name, String id) {
-        workers.computeIfPresent(name, (key, last) ->
-            new Worker(key,
-                last.schema(),
-                last.executionVersion(),
-                last.buildSeconds(),
-                last.clientGiB(),
-                last.builderGiB(),
+        active(name, id, null);
+    }
+
+    /**
+     * 接收有效租约的实时样本。未携带新样本的心跳只更新在线状态。
+     *
+     * @param name 认证账号
+     * @param id 构建任务
+     * @param resources 任务运行期间采集的资源
+     */
+    public void active(String name, String id, Resources resources) {
+        String key = monitorName(name);
+        if (resources != null) {
+            if (!resources.valid()) throw new BuildException(BuildErrorCode.BUILD_ENVIRONMENT_REPORT_INVALID);
+            Observation measured = checks.compute(key, (ignored, previous) -> {
+                Check prior =
+                    previous == null
+                        ? new Check(BuildEnvironmentDto.State.NO_RESPONSE,
+                              null,
+                              null,
+                              null,
+                              null)
+                        : previous.check();
+                if (prior.resources() != null &&
+                    !prior.resources().hostId().equals(resources.hostId())) {
+                    throw new BuildException(BuildErrorCode.BUILD_ENVIRONMENT_REPORT_INVALID);
+                }
+                return new Observation(prior.withResources(resources),
+                    Instant.now(),
+                    previous == null ? null : previous.docker());
+            });
+            last.set(measured);
+        }
+        activities.compute(key, (ignored, previous) ->
+            new Activity(previous == null ? 0 : previous.schema(),
+                previous == null ? BuildCapacity.LEGACY : previous.capacity(),
                 System.currentTimeMillis(),
                 "正在执行",
-                id,
-                last.snapshotter(),
-                last.controlledNetwork(),
-                last.hostArchitecture(),
-                last.targetPlatform(),
-                last.check(),
-                last.checkedAt()));
+                id));
     }
 
     /** 返回当前进程见过的节点，过期记录由页面单独标明。 */
     public List<Worker> workers() {
-        return workers
-            .values()
+        return activities
+            .entrySet()
             .stream()
-            .sorted(java.util.Comparator.comparing(Worker::name))
+            .map(entry -> worker(entry.getKey(), entry.getValue()))
+            .sorted(Comparator.comparing(Worker::name))
             .toList();
+    }
+
+    private Worker worker(String name, Activity activity) {
+        Observation observed = checks.get(name);
+        BuildCapacity capacity = activity.capacity();
+        return new Worker(name,
+            activity.schema(),
+            capacity.executionVersion(),
+            capacity.buildLimit(),
+            capacity.clientLimit(),
+            capacity.builderLimit(),
+            activity.lastSeen(),
+            activity.activity(),
+            activity.taskId(),
+            capacity.snapshotter(),
+            capacity.controlledNetwork(),
+            capacity.hostArchitecture(),
+            capacity.targetPlatform(),
+            observed == null ? null : observed.check(),
+            observed == null ? null : observed.checkedAt().toEpochMilli(),
+            decisions.get(name));
     }
 
     private final AtomicReference<Observation> last = new AtomicReference<>();
@@ -114,40 +215,30 @@ public class BuildEnvironmentMonitor {
         if (check == null || !check.valid()) {
             throw new BuildException(BuildErrorCode.BUILD_ENVIRONMENT_REPORT_INVALID);
         }
-        Observation value = checks.compute(name, (key, previous) -> {
-            Instant now = Instant.now();
-            DockerUsage usage = check.docker();
-            DockerObservation docker = null;
-            if (usage != null && usage.status() == DockerStatus.DEFERRED) {
-                docker =
-                    previous != null && previous.docker() != null
-                        ? previous.docker()
-                        : new DockerObservation(usage, null);
-            } else if (usage != null) {
-                docker = new DockerObservation(usage, now.toEpochMilli());
-            }
-            return new Observation(check, now, docker);
-        });
+        Observation value = checks.compute(monitorName(name),
+            (key, previous) -> {
+                Instant now = Instant.now();
+                DockerUsage usage = check.docker();
+                DockerObservation docker = null;
+                if (usage != null && usage.status() == DockerStatus.DEFERRED) {
+                    docker =
+                        previous != null && previous.docker() != null
+                            ? previous.docker()
+                            : new DockerObservation(usage, null);
+                } else if (usage != null) {
+                    docker = new DockerObservation(usage, now.toEpochMilli());
+                }
+                return new Observation(check, now, docker);
+            });
         last.set(value);
-        Worker previous = workers.get(name);
-        if (previous == null || check.state() != BuildEnvironmentDto.State.READY) {
-            observe(name,
-                previous == null ? 0 : previous.schema(),
-                previous == null
-                    ? BuildCapacity.LEGACY
-                    : new BuildCapacity(previous.executionVersion(),
-                          previous.buildSeconds(),
-                          previous.clientGiB(),
-                          previous.builderGiB(),
-                          previous.snapshotter(),
-                          previous.controlledNetwork(),
-                          previous.hostArchitecture(),
-                          previous.targetPlatform()),
+        activities.compute(monitorName(name), (key, previous) ->
+            new Activity(previous == null ? 0 : previous.schema(),
+                previous == null ? BuildCapacity.LEGACY : previous.capacity(),
+                value.checkedAt().toEpochMilli(),
                 check.state() == BuildEnvironmentDto.State.READY
                     ? "预检通过"
                     : "预检阻塞",
-                null);
-        }
+                null));
     }
 
     /**
@@ -174,7 +265,7 @@ public class BuildEnvironmentMonitor {
      * @return 采集结果，关闭或旧版节点为 null，等待下次采集时无时间戳
      */
     public DockerObservation docker(String name) {
-        Observation observation = checks.get(name);
+        Observation observation = checks.get(monitorName(name));
         return observation == null ? null : observation.docker();
     }
 

@@ -18,6 +18,7 @@ import com.morningtider.spk.build.dto.BuildScriptValuesDto.ValueType;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.service.BuildScriptSyntaxService;
 import com.morningtider.spk.build.support.BuildPackageInfo;
+import com.morningtider.spk.platform.mapper.ResourceFetchMapper;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowApproval;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowCalendar;
@@ -92,6 +93,9 @@ class WorkflowDefinitions {
     private UpstreamWorkflowMapper workflows;
 
     @Resource
+    private ResourceFetchMapper resourceFetchMapper;
+
+    @Resource
     private UpstreamWorkflowHttp http;
 
     @Resource
@@ -158,7 +162,10 @@ class WorkflowDefinitions {
         return new UpstreamWorkflowDto(false,
             null,
             defaultSteps(project, releasePattern(project)),
-            interval);
+            interval,
+            null,
+            null,
+            true);
     }
 
     UpstreamWorkflowDto completionTemplate(String projectId) {
@@ -505,6 +512,7 @@ class WorkflowDefinitions {
             }
             return;
         }
+        resourceFetchMapper.pruneNodes(projectId);
         schedules.setInterval(projectId, 0);
     }
 
@@ -518,9 +526,8 @@ class WorkflowDefinitions {
                 !draft.revision().equals(existing.getRevision()))) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
         }
-        List<Step> steps = prepareDraft(flowSnapshots.project(projectId),
-            draft,
-            existing);
+        UpstreamProjectDto project = flowSnapshots.project(projectId);
+        List<Step> steps = prepareDraft(project, draft, existing);
         if (draft.scheduled() && steps.stream().anyMatch(this::localApplication)) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_LOCAL_APPLICATION_INPUT);
         }
@@ -552,7 +559,7 @@ class WorkflowDefinitions {
                     steps,
                     interval,
                     saveCalendar(projectId, draft.calendar(), enabling),
-                    saveEntries(projectId, draft.entries(), steps),
+                    saveEntries(project, draft.entries(), steps),
                     saveTagPolicy(projectId, draft.tagOnly()));
             }
         }
@@ -563,16 +570,21 @@ class WorkflowDefinitions {
         workflow.setStepsJson(flowSnapshots.write(steps));
         if (existing == null) {
             workflows.insert(workflow);
+            if (draft.tagOnly() == null &&
+                !UpstreamCandidateDto.WORKSPACE.equals(project.source())) {
+                workflows.trackTags(projectId);
+            }
             workflows.recordCreator(projectId, actor);
         } else {
             workflows.updateById(workflow);
+            resourceFetchMapper.pruneNodes(projectId);
         }
         return new UpstreamWorkflowDto(workflow.isScheduled(),
             workflow.getRevision(),
             steps,
             interval,
             saveCalendar(projectId, draft.calendar(), enabling),
-            saveEntries(projectId, draft.entries(), steps),
+            saveEntries(project, draft.entries(), steps),
             saveTagPolicy(projectId, draft.tagOnly()));
     }
 
@@ -583,9 +595,10 @@ class WorkflowDefinitions {
         return tagOnly;
     }
 
-    private List<UpstreamWorkflowEntryDto> saveEntries(String projectId,
+    private List<UpstreamWorkflowEntryDto> saveEntries(UpstreamProjectDto project,
         List<UpstreamWorkflowEntryDto> drafts,
         List<Step> steps) {
+        String projectId = project.id();
         List<UpstreamWorkflowEntryDo> previous = entries.list(projectId);
         Set<String> rootIds = new HashSet<>();
         for (Step step : steps) {
@@ -626,23 +639,30 @@ class WorkflowDefinitions {
                 draft.mode() == Mode.CRON
                     ? UpstreamWorkflowCalendar.compile(draft.calendar())
                     : null;
+            UpstreamWorkflowEntryDo old = stored.get(draft.id());
+            UpstreamWorkflowEntryDto oldRule =
+                old == null ? null : entryView(old);
+            boolean onChange =
+                draft.newVersionOnly() != null
+                    ? draft.newVersionOnly()
+                    : oldRule != null && oldRule.mode() == draft.mode()
+                      ? Boolean.TRUE.equals(oldRule.newVersionOnly())
+                      : draft.mode() == Mode.CRON &&
+                        !UpstreamCandidateDto.WORKSPACE.equals(project.source());
             UpstreamWorkflowEntryDto rule = new UpstreamWorkflowEntryDto(draft.id(),
                 draft.name().strip(),
                 draft.mode(),
                 draft.enabled(),
                 draft.roots().stream().distinct().sorted().toList(),
-                draft.newVersionOnly(),
+                onChange,
                 calendar,
                 null,
                 null);
-            UpstreamWorkflowEntryDo old = stored.get(rule.id());
             UpstreamWorkflowEntryDo row = new UpstreamWorkflowEntryDo();
             row.setProjectId(projectId);
             row.setId(rule.id());
             row.setRuleJson(flowSnapshots.write(rule));
             if (calendar != null && rule.enabled()) {
-                UpstreamWorkflowEntryDto oldRule =
-                    old == null ? null : entryView(old);
                 row.setNextAt(oldRule != null &&
                         oldRule.nextAt() != null &&
                         Objects.equals(oldRule.calendar(), calendar)

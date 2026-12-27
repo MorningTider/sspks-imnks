@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.platform.mapper.ResourceFetchMapper">
+    <sql id="workerSteps">
+        SELECT json_extract(step.value, '$.id')
+        FROM upstream_workflows w, json_each(w.steps_json) step
+        WHERE w.project_id = #{projectId}
+          AND json_extract(step.value, '$.kind') IN ('BUILD_SPK','BUILD_APPLICATION','PACKAGE_SPK','SCRIPT')
+        UNION ALL
+        SELECT json_extract(parent.value, '$.id') || '/' || json_extract(child.value, '$.id')
+        FROM upstream_workflows w, json_each(w.steps_json) parent,
+             json_each(parent.value,'$.call.steps') child
+        WHERE w.project_id = #{projectId}
+          AND json_extract(parent.value, '$.call.projectId') IS NULL
+          AND json_extract(parent.value, '$.kind') IN ('FOR_EACH','REPEAT')
+          AND json_extract(child.value, '$.kind') IN ('BUILD_SPK','BUILD_APPLICATION','PACKAGE_SPK','SCRIPT')
+    </sql>
+    <select id="exists" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM upstream_projects WHERE id = #{projectId}
+            <if test="nodeId != null">AND #{nodeId} IN (<include refid="workerSteps"/>)</if>)
+    </select>
+    <select id="taskNode" resultType="string">
+        <!-- 内联循环使用父节点/子节点作为稳定标识。外部调用只继承执行项目的设置。 -->
+        SELECT CASE WHEN json_extract(r.candidate_json, '$.parentRunId') IS NULL THEN slot.key
+            ELSE (SELECT parent.key || '/' || slot.key FROM upstream_workflow_runtime outer_rt,
+                    json_each(outer_rt.nodes_json) parent, json_each(parent.value, '$.children') child
+                  WHERE outer_rt.run_id = json_extract(r.candidate_json, '$.parentRunId')
+                    AND child.value = r.id LIMIT 1)
+            END
+        FROM upstream_workflow_runs r JOIN upstream_workflow_runtime rt ON rt.run_id = r.id
+        CROSS JOIN json_each(rt.nodes_json) slot
+        WHERE r.project_id = #{projectId}
+          AND EXISTS (SELECT 1 FROM platform_resource_fetch_settings
+                      WHERE project_id = #{projectId} AND node_id != '')
+          AND json_extract(slot.value, '$.buildId') = #{taskId}
+        ORDER BY r.created_at DESC, r.id, slot.id LIMIT 1
+    </select>
+    <select id="settings" resultType="string">
+        SELECT settings_json FROM platform_resource_fetch_settings
+        WHERE project_id IS #{projectId} AND node_id = coalesce(#{nodeId}, '')
+    </select>
+    <insert id="replace">
+        INSERT INTO platform_resource_fetch_settings(project_id, node_id, settings_json)
+        VALUES(#{projectId}, coalesce(#{nodeId}, ''), #{settingsJson})
+        ON CONFLICT DO UPDATE SET settings_json = excluded.settings_json
+    </insert>
+    <delete id="clear">
+        DELETE FROM platform_resource_fetch_settings
+        WHERE project_id = #{projectId} AND node_id = coalesce(#{nodeId}, '')
+    </delete>
+    <select id="descendants" resultType="com.morningtider.spk.platform.entity.ResourceFetchLayerDo">
+        SELECT project_id, node_id, settings_json FROM platform_resource_fetch_settings
+        WHERE project_id IS NOT NULL
+        <if test="projectId != null">AND project_id = #{projectId} AND node_id != ''</if>
+        ORDER BY project_id, node_id
+    </select>
+    <delete id="pruneNodes">
+        DELETE FROM platform_resource_fetch_settings
+        WHERE project_id = #{projectId} AND node_id != ''
+          AND node_id NOT IN (<include refid="workerSteps"/>)
+    </delete>
+</mapper>

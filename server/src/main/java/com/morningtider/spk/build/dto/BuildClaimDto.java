@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.dto;
 
 import com.morningtider.spk.platform.dto.GitFetchSettings;
+import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import com.morningtider.spk.platform.dto.RuntimePolicy.ExecutionBudget;
 import java.util.List;
 
@@ -22,6 +23,7 @@ public record BuildClaimDto(BuildTaskDto task,
     String applicationArchive,
     List<BuildReleaseAssetDto> releaseAssets,
     GitFetchSettings gitFetchSettings,
+    ResourceFetchSettings resourceFetchSettings,
     ExecutionBudget executionBudget) {
     public static final String SOURCE_ARCHIVE_INPUT = "sourceArchive";
     public static final String APPLICATION_BUILD = "@application-build";

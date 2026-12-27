@@ -24,7 +24,10 @@ const webhookPath = computed(
 function changeMode(event: Event) {
     entry.value.mode = (event.target as HTMLSelectElement)
         .value as WorkflowEntry["mode"];
-    if (entry.value.mode === "CRON") entry.value.calendar ??= defaultCalendar();
+    if (entry.value.mode === "CRON") {
+        entry.value.calendar ??= defaultCalendar();
+        entry.value.newVersionOnly ??= !props.workspace;
+    }
     entry.value.nextAt = null;
 }
 function changeCalendar(calendar?: WorkflowEntry["calendar"]) {
@@ -90,6 +93,11 @@ function changeCalendar(calendar?: WorkflowEntry["calendar"]) {
                     <option :value="true">按上游变化触发</option>
                     <option :value="false">每次到点都运行</option>
                 </select>
+                <small>{{
+                    entry.newVersionOnly
+                        ? "先检查版本或分支提交，按流水线检测策略决定是否启动。手动运行可重新构建。"
+                        : "即使上游没有变化也会按时运行，可能重复下载和构建。"
+                }}</small>
             </label>
             <dl
                 v-if="entry.lastCheckedAt || (entry.enabled && entry.nextAt)"

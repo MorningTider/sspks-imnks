@@ -1,5 +1,12 @@
 <script setup lang="ts">
 import { request } from "../api/request";
+import WorkerFleet from "./WorkerFleet.vue";
+import {
+    availableMemory,
+    capacity,
+    states,
+    isStale,
+} from "../utils/workerResources";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import {
@@ -7,7 +14,6 @@ import {
     type WorkerStatus,
     getBuildEnvironment,
     type BuildEnvironment,
-    type BuildEnvironmentState,
 } from "../api/buildEnvironment";
 
 interface Warning {
@@ -34,12 +40,15 @@ function warningText(item: Warning) {
     return messages[item.kind] ?? item.kind;
 }
 
-const props = withDefaults(defineProps<{ active?: boolean }>(), {
-    active: true,
-});
+const props = withDefaults(
+    defineProps<{ active?: boolean; management?: boolean }>(),
+    {
+        active: true,
+    },
+);
 const workers = ref<WorkerStatus[]>([]);
 function stale(worker: WorkerStatus) {
-    return worker.name !== "local" && now.value - worker.lastSeen > 90000;
+    return isStale(worker, now.value);
 }
 const online = computed(() => workers.value.filter((worker) => !stale(worker)));
 const working = computed(
@@ -53,23 +62,12 @@ watch(
 );
 const now = ref(Date.now());
 const environment = ref<BuildEnvironment>();
-const failed = ref(false);
-let pending = false;
+const errors = ref<string[]>([]);
+const workerFailed = ref(false);
+const pending = ref(false);
+const loaded = ref(false);
 let timer: number | undefined;
 
-const states: Record<BuildEnvironmentState, string> = {
-    READY: "预检通过",
-    DISK_LOW: "工作目录剩余磁盘空间不足",
-    MEMORY_LOW: "构建节点可用内存不足",
-    MEMORY_UNAVAILABLE: "无法读取构建节点可用内存",
-    DOCKER_UNAVAILABLE: "Docker 不可用",
-    BUILD_TOOLS_UNAVAILABLE: "构建工具缺失或不可执行",
-    DEPENDENCY_CACHE_UNAVAILABLE: "构建依赖缓存目录不可用",
-    WORKSPACE_UNAVAILABLE: "构建工作目录或锁不可用",
-    INVALID_CONFIGURATION: "资源预检配置无效",
-    ROOT_ACCOUNT: "构建工具须由非 root 服务账号运行",
-    NO_RESPONSE: "未收到构建工具预检结果",
-};
 const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
 
 function formatSpace(bytes: number) {
@@ -77,24 +75,33 @@ function formatSpace(bytes: number) {
 }
 
 async function refresh() {
-    if (pending || !props.active) return;
-    pending = true;
+    if (pending.value || !props.active) return;
+    pending.value = true;
     try {
-        environment.value = (await getBuildEnvironment()) ?? undefined;
-        workers.value = (await listWorkers()) ?? [];
+        const [env, nodes, notices] = await Promise.allSettled([
+            getBuildEnvironment(),
+            listWorkers(),
+            request<Warning[]>("/api/admin/platform/settings/warnings"),
+        ]);
+        const failures: string[] = [];
+        environment.value =
+            env.status === "fulfilled" ? (env.value ?? undefined) : undefined;
+        if (!environment.value) failures.push("环境预检");
+        workers.value = nodes.status === "fulfilled" ? (nodes.value ?? []) : [];
+        workerFailed.value = nodes.status === "rejected" || !nodes.value;
+        if (workerFailed.value) failures.push("Worker 节点");
         warnings.value =
-            (await request<Warning[]>(
-                "/api/admin/platform/settings/warnings",
-            )) ?? [];
+            notices.status === "fulfilled" ? (notices.value ?? []) : [];
+        if (notices.status === "rejected") failures.push("运行告警");
+        errors.value = failures;
         now.value = Date.now();
-        failed.value = false;
-    } catch {
-        failed.value = true;
     } finally {
-        pending = false;
+        loaded.value = true;
+        pending.value = false;
     }
 }
 
+defineExpose({ refresh });
 onMounted(() => {
     void refresh();
     timer = window.setInterval(refresh, 15000);
@@ -103,8 +110,37 @@ onUnmounted(() => window.clearInterval(timer));
 </script>
 
 <template>
-    <p v-if="failed" class="muted">暂时无法读取构建环境预检。</p>
-    <p v-else-if="environment" class="environment-status">
+    <div v-if="management" class="fleet-heading">
+        <h2>Worker 节点</h2>
+        <span class="muted" v-if="loaded && !workerFailed"
+            >最近刷新 <PlatformDateTime :value="now"
+        /></span>
+        <button
+            type="button"
+            class="secondary"
+            :disabled="pending"
+            @click="refresh"
+        >
+            {{ pending ? "正在刷新…" : "刷新节点" }}
+        </button>
+        <slot />
+    </div>
+    <p v-if="!loaded" role="status">正在读取 Worker 与环境预检…</p>
+    <p v-if="errors.length" role="alert" class="late">
+        暂时无法读取{{ errors.join("、") }}。<button
+            v-if="!management"
+            class="secondary"
+            type="button"
+            :disabled="pending"
+            @click="refresh"
+        >
+            重新读取
+        </button>
+    </p>
+    <p
+        v-if="environment && (!management || !workers.length)"
+        class="environment-status"
+    >
         <span>
             {{
                 environment.executor === "JAVA_LOCAL"
@@ -131,19 +167,25 @@ onUnmounted(() => window.clearInterval(timer));
                 "
                 class="muted"
             >
-                内存可用
+                预检内存可用
                 {{ formatSpace(environment.availableMemoryBytes) }}，要求
                 {{ formatSpace(environment.minimumAvailableMemoryBytes) }}
             </span>
             <span v-if="environment.checkedAt" class="muted">
-                {{ environment.stale ? "上次预检" : "最近预检" }}
+                {{ environment.stale ? "上次上报" : "最近上报" }}
                 <PlatformDateTime :value="environment.checkedAt" />
             </span>
         </template>
         <span v-else class="muted">平台启动后尚未收到预检报告</span>
     </p>
+    <WorkerFleet
+        v-if="management && workers.length"
+        :workers="workers"
+        :now="now"
+        :executor="environment?.executor"
+    />
     <section
-        v-if="workers.length && !failed"
+        v-else-if="workers.length"
         class="workers"
         aria-label="Worker 资源"
     >
@@ -168,7 +210,7 @@ onUnmounted(() => window.clearInterval(timer));
             <div class="environment-status">
                 <span
                     >宿主 {{ worker.hostArchitecture ?? "未上报" }} · 目标
-                    {{ worker.targetPlatform ?? "linux/amd64" }}</span
+                    {{ worker.targetPlatform ?? "未上报" }}</span
                 >
                 <span v-if="stale(worker)">上次上报</span>
                 <span v-if="worker.check?.state"
@@ -177,14 +219,15 @@ onUnmounted(() => window.clearInterval(timer));
                         · 可用磁盘
                         {{ formatSpace(worker.check.freeBytes) }}</template
                     >
-                    <template v-if="worker.check.availableMemoryBytes != null">
-                        · 可用内存
+                    <template v-if="availableMemory(worker) != null">
+                        ·
                         {{
-                            formatSpace(worker.check.availableMemoryBytes)
-                        }}</template
-                    >
+                            worker.check.resources ? "可用内存" : "预检可用内存"
+                        }}
+                        {{ capacity(availableMemory(worker)) }}
+                    </template>
                     <template v-if="worker.checkedAt">
-                        · 预检时间 <PlatformDateTime :value="worker.checkedAt"
+                        · 最近上报 <PlatformDateTime :value="worker.checkedAt"
                     /></template>
                 </span>
                 <details>
@@ -211,8 +254,16 @@ onUnmounted(() => window.clearInterval(timer));
             </div>
         </div>
     </section>
+    <p
+        v-else-if="
+            loaded && !workerFailed && environment?.executor !== 'JAVA_LOCAL'
+        "
+        class="muted"
+    >
+        暂无 Worker 上报。请检查实例是否已启动并注册。
+    </p>
     <ul
-        v-if="warnings.length && !failed"
+        v-if="warnings.length"
         class="notices"
         aria-label="运行告警"
         aria-live="polite"
@@ -224,6 +275,21 @@ onUnmounted(() => window.clearInterval(timer));
 </template>
 
 <style scoped>
+.fleet-heading {
+    display: flex;
+    align-items: center;
+    gap: 10px 14px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    margin-bottom: 14px;
+}
+.fleet-heading h2 {
+    margin: 0 auto 0 0;
+}
+.fleet-heading span {
+    overflow-wrap: anywhere;
+}
+
 .workers {
     display: grid;
     gap: 8px;

@@ -25,7 +25,12 @@ public record AutomationSettings(@Min(1) @Max(10080) int queueMinutes,
     @Min(0) long revision,
     @Valid RuntimePolicy runtime,
     @Valid ServicePolicy services,
-    @Min(1) @Max(16) Integer maxConcurrentBuilds) {
+    @Min(1) @Max(16) Integer maxConcurrentBuilds,
+    Boolean resourceScheduling,
+    @Min(1) @Max(16) Integer maxBuildsPerHost,
+    @Min(50) @Max(100) Integer cpuPressurePercent,
+    @Min(256) @Max(65536) Integer memoryHeadroomMiB,
+    @Min(128) @Max(65536) Integer dockerHeadroomMiB) {
     /** 兼容升级前尚未配置运行参数的策略。 */
     public AutomationSettings {
         if (maxConcurrentBuilds == null) maxConcurrentBuilds = 1;
@@ -33,8 +38,40 @@ public record AutomationSettings(@Min(1) @Max(10080) int queueMinutes,
         if (runtime == null) runtime = RuntimePolicy.defaults();
     }
 
-    /** 修订号由数据库分配。 */
-    public AutomationSettings atRevision(long value) {
+    /** 旧版本未声明资源调度，保持原有并发控制。 */
+    public Boolean resourceScheduling() {
+        return Boolean.TRUE.equals(resourceScheduling);
+    }
+
+    /** 单台宿主机同时执行的构建数。 */
+    public Integer maxBuildsPerHost() {
+        return Objects.requireNonNullElse(maxBuildsPerHost, 2);
+    }
+
+    /** 暂停接收新构建的 CPU 使用率阈值。 */
+    public Integer cpuPressurePercent() {
+        return Objects.requireNonNullElse(cpuPressurePercent, 85);
+    }
+
+    /** 宿主应留给其他进程的内存。 */
+    public Integer memoryHeadroomMiB() {
+        return Objects.requireNonNullElse(memoryHeadroomMiB, 2048);
+    }
+
+    /** Docker 引擎应预留的内存。 */
+    public Integer dockerHeadroomMiB() {
+        return Objects.requireNonNullElse(dockerHeadroomMiB, 1024);
+    }
+
+    /**
+     * 旧客户端保存时不覆盖未携带的调度设置。读取历史时用内置值补齐。
+     *
+     * @param value 新修订号
+     * @param previous 省略字段所沿用的配置
+     * @return 补齐后的不可变快照
+     */
+    public AutomationSettings atRevision(long value,
+        AutomationSettings previous) {
         return new AutomationSettings(queueMinutes,
             scheduleRetries,
             retryMinutes,
@@ -45,7 +82,22 @@ public record AutomationSettings(@Min(1) @Max(10080) int queueMinutes,
             value,
             runtime,
             services,
-            maxConcurrentBuilds);
+            maxConcurrentBuilds,
+            Objects.requireNonNullElse(resourceScheduling,
+                previous.resourceScheduling()),
+            Objects.requireNonNullElse(maxBuildsPerHost,
+                previous.maxBuildsPerHost()),
+            Objects.requireNonNullElse(cpuPressurePercent,
+                previous.cpuPressurePercent()),
+            Objects.requireNonNullElse(memoryHeadroomMiB,
+                previous.memoryHeadroomMiB()),
+            Objects.requireNonNullElse(dockerHeadroomMiB,
+                previous.dockerHeadroomMiB()));
+    }
+
+    /** 修订号由数据库分配。 */
+    public AutomationSettings atRevision(long value) {
+        return atRevision(value, this);
     }
 
     /** 默认单机队列允许等待多个长构建。 */
@@ -60,7 +112,12 @@ public record AutomationSettings(@Min(1) @Max(10080) int queueMinutes,
             0,
             RuntimePolicy.defaults(),
             ServicePolicy.defaults(),
-            1);
+            1,
+            false,
+            2,
+            85,
+            2048,
+            1024);
     }
 
     /** 环境名称在选择器中唯一。 */

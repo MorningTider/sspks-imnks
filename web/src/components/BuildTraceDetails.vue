@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { phaseOutput } from "../utils/buildLog";
 import { computed, ref } from "vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import RecipeReplay from "./RecipeReplay.vue";
@@ -220,9 +221,10 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
                                     <td>
                                         <button
                                             v-if="
-                                                attempt.log?.phaseOutputs?.[
-                                                    phase.stage
-                                                ]
+                                                phaseOutput(
+                                                    attempt.log?.phaseOutputs,
+                                                    phase.stage,
+                                                )
                                             "
                                             class="secondary phase-log-button"
                                             type="button"
@@ -253,9 +255,10 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
                                     <td colspan="4">
                                         <TraceCode
                                             :text="
-                                                attempt.log?.phaseOutputs?.[
-                                                    phase.stage
-                                                ] ?? ''
+                                                phaseOutput(
+                                                    attempt.log?.phaseOutputs,
+                                                    phase.stage,
+                                                ) ?? ''
                                             "
                                             label="阶段日志"
                                         />

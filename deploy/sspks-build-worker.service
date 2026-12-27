@@ -17,4 +17,5 @@ NoNewPrivileges=true
 ProtectSystem=strict
 StateDirectory=sspks-build-worker
 StateDirectoryMode=0700
+Environment=SPK_WORKER_RESOURCE_ROOT=/var/lib/sspks-build-worker/resources
 Environment=TMPDIR=/var/lib/sspks-build-worker

@@ -82,6 +82,9 @@ from sspks_transport import (
     request,
     send_heartbeats,
 )
+from sspks_pool import init_pool, run_pool
+from sspks_monitor import LiveResources, preflight
+from sspks_resources import Adapters, POLICY, SOURCE, claimed_inputs, retry_transient
 from sspks_sources import (
     fetch_pinned_source,
     source_failure,
@@ -96,6 +99,11 @@ from sspks_images import (
     prepare_image,
 )
 
+
+SOURCES = Adapters({
+    "git": lambda *args, **kwargs: fetch_pinned_source(*args, **kwargs),
+    "source-archive": lambda *args: restore_source_archive(*args),
+})
 
 SCRIPT_TOOLS_SCHEMA = 19
 BUILDKIT_TOOLS_SCHEMA = 20
@@ -197,7 +205,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             else:
                 log_stage("prepare-icon")
                 if not package_icon.startswith("base64:"):
-                    fetch_pinned_source(task, workspace, environment, lock_fd, access)
+                    SOURCES.acquire("git", task, workspace, environment, lock_fd, access)
                 write_package_icons(package_icon, workspace, commit, environment, metadata)
         log_stage("assemble-spk")
         artifact = workspace / "package.spk"
@@ -216,10 +224,10 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             raise ValueError("BuildKit requires the exact Git checkout, not a source archive")
         if access is not None:
             raise ValueError("A prepared public archive cannot replace an authenticated checkout")
-        restore_source_archive(task, source_archive, workspace, environment, lock_fd)
+        SOURCES.acquire("source-archive", task, source_archive, workspace, environment, lock_fd)
     else:
         require_git_checkout = pipeline is not None and pipeline.get("schemaVersion") in BUILDKIT_SCHEMAS
-        fetch_pinned_source(task, workspace, environment, lock_fd, access, require_git_checkout=require_git_checkout)
+        SOURCES.acquire("git", task, workspace, environment, lock_fd, access, require_git_checkout=require_git_checkout)
     environment["SPK_WORKER_CONTAINER_SCOPE"] = workspace.parent.name.removeprefix("sspks-worker-")
     environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / "image-evidence")
     deadline = min(time.monotonic() + build_timeout, attempt_deadline)
@@ -368,13 +376,17 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
 
 
 def report_http_preflight(password, check):
-    fields = [f"{key}={value}" for key, value in check.items() if key != "docker" and value is not None]
+    fields = [f"{key}={value}" for key, value in check.items() if key not in ("docker", "resources") and value is not None]
+    if check.get("resources"):
+        fields.append("resources=" + json.dumps(check["resources"], separators=(",", ":")))
     for key, value in check.get("docker", {}).items():
         if value is not None:
             fields.append(f"docker{key[0].upper() + key[1:]}={value}")
     try:
         request(password, "/preflight", fields, timeout=3)
     except WorkerApiError as error:
+        if check.get("resources") and error.status in (400, 415, 422):
+            return report_http_preflight(password, {key: value for key, value in check.items() if key != "resources"})
         if error.status not in (403, 404):
             print(f"Build preflight report rejected (HTTP {error.status})", flush=True)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -418,7 +430,30 @@ def main():
     if not re.fullmatch(r"[a-f0-9]{64}", password):
         raise ValueError("Invalid worker credential")
     in_worker_workspace(lambda workspace, lock: run_task(password, workspace, lock),
-                        lambda check: report_http_preflight(password, check))
+                        lambda check: report_http_preflight(password, preflight(check)))
+
+
+def prewarm_image(image, workspace, policy):
+    """An independent image lease shares one time budget across registry attempts."""
+    if not policy:
+        return prepare_image(image, workspace)
+    deadline = time.monotonic() + 240
+    token = POLICY.set(policy)
+    outcome = {"failure": "PULL_TIMEOUT"}
+
+    def pull():
+        nonlocal outcome
+        outcome = prepare_image(image, workspace, timeout=max(1, int(deadline - time.monotonic())))
+        if outcome.get("failure") in ("PULL_TIMEOUT", "REGISTRY_UNAVAILABLE"):
+            raise TimeoutError(outcome["failure"])
+        return outcome
+
+    try:
+        return retry_transient(pull, deadline, lambda text: print(text, flush=True), TimeoutError)
+    except TimeoutError:
+        return outcome
+    finally:
+        POLICY.reset(token)
 
 
 def run_image_preparation(password, workspace):
@@ -436,7 +471,7 @@ def run_image_preparation(password, workspace):
     task, lease = image["id"], image["leaseId"]
     if not IDENTIFIER.fullmatch(task) or not IDENTIFIER.fullmatch(lease):
         raise ValueError("Invalid image preparation identifier")
-    outcome = prepare_image(image["image"], workspace)
+    outcome = prewarm_image(image["image"], workspace, image.get("resourceFetchSettings"))
     fields = [f"leaseId={lease}", *(f"{key}={value}" for key, value in outcome.items())]
     request(password, f"{route}/{task}/finish", fields)
     print(f"Image preparation {task}: {outcome.get('failure', 'SUCCEEDED')}", flush=True)
@@ -482,10 +517,13 @@ def run_task(password, workspace, lock_fd):
     try:
         if claim.get("heartbeat"):
             request(password, f"/{task['id']}/heartbeat", [f"leaseId={lease}", "phase=claimed"], timeout=8)
+            monitor = LiveResources(workspace)
             heartbeat = threading.Thread(
-                target=send_heartbeats, args=(password, task["id"], lease, shutdown, cancelled, progress), daemon=True,
+                target=send_heartbeats, args=(password, task["id"], lease, shutdown, cancelled, progress, monitor),
+                daemon=True,
             )
             heartbeat.start()
+            threading.Thread(target=monitor.collect, args=(shutdown,), daemon=True).start()
 
         def report_phase(phase):
             progress[0] = phase
@@ -526,6 +564,8 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
     """Archive this execution for either the local executor or HTTP worker."""
     with gzip.open(workspace / ARCHIVE_LOG_NAME, "wb", compresslevel=3) as stream:
         token = BUILD_TRANSCRIPT.set(BuildTranscript(stream))
+        policy_token = POLICY.set(task.get("resourceFetchSettings") or {})
+        source_token = SOURCE.set(task)
         try:
             return build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
                                  report_phase, native_package_required, script, script_files, read_script_input,
@@ -534,6 +574,8 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
             record_build_output(b"\n[Build execution stopped after its lease was revoked.]\n")
             raise
         finally:
+            SOURCE.reset(source_token)
+            POLICY.reset(policy_token)
             BUILD_TRANSCRIPT.reset(token)
 
 
@@ -584,7 +626,10 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
         if stage == "fetch-source" and task.get("executionBudget") and not source_archive:
             stage = source_failure(error)
             if stage != "fetch-source":
-                phases.append(f"{stage}:{elapsed_millis()}")
+                # The diagnosis belongs to the transfer itself, not to a new, one-ms phase.
+                phases[-1] = f"{stage}:{phases[-1].partition(':')[2]}"
+                with suppress(OSError):
+                    (workspace / "fetch-source.log").replace(workspace / f"{stage}.log")
         diagnostic = f"Build {task['id']} stage={stage} failed ({type(error).__name__})"
         if stage in ("assemble-spk", "validate-spk") and type(error) is UpgradeError:
             diagnostic += f" - {error}"
@@ -608,6 +653,16 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
 
 def run_local(exchange, workspace, lock_fd):
     """Accept an in-process Java task over stdin and return files to that caller."""
+    shutdown = threading.Event()
+    sampler = LiveResources(workspace)
+    threading.Thread(target=sampler.collect, args=(shutdown, exchange), daemon=True).start()
+    try:
+        return exchange_task(exchange, workspace, lock_fd)
+    finally:
+        shutdown.set()
+
+
+def exchange_task(exchange, workspace, lock_fd):
     (exchange / "script-tasks").touch()
     (exchange / "script-file-transfers").touch()
     (exchange / "script-value-transfers").touch()
@@ -623,7 +678,7 @@ def run_local(exchange, workspace, lock_fd):
         return
     spec = json.loads(raw)
     if "prepareImage" in spec:
-        outcome = prepare_image(spec["prepareImage"], workspace)
+        outcome = prewarm_image(spec["prepareImage"], workspace, spec.get("resourceFetchSettings"))
         (exchange / "image-result.json").write_text(json.dumps(outcome), encoding="utf-8")
         return
 
@@ -635,7 +690,7 @@ def run_local(exchange, workspace, lock_fd):
 
     try:
         artifact, result = execute_attempt(
-            workspace, {**spec["task"], "releaseAssets": spec.get("releaseAssets"), "gitFetchSettings": spec.get("gitFetchSettings"), "executionBudget": spec.get("executionBudget")}, spec.get("pipeline"), spec.get("packageVersion"),
+            workspace, claimed_inputs(spec["task"], spec), spec.get("pipeline"), spec.get("packageVersion"),
             lambda: spec.get("access"), lock_fd, spec.get("packageIcon"), report_phase,
             native_package_required=spec.get("nativePackageRequired", False), script=spec.get("script"),
             script_files=spec.get("scriptFiles"),
@@ -670,7 +725,7 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
     route = f"/{task['id']}/finish"
     fields = [f"leaseId={lease}"]
     artifact, result = execute_attempt(
-        workspace, {**task, "releaseAssets": claim.get("releaseAssets"), "gitFetchSettings": claim.get("gitFetchSettings"), "executionBudget": claim.get("executionBudget")}, claim.get("pipeline"), claim.get("packageVersion"),
+        workspace, claimed_inputs(task, claim), claim.get("pipeline"), claim.get("packageVersion"),
         lambda: request(password, f"/{task['id']}/git-access", fields), lock_fd, claim.get("packageIcon"),
         report_phase, native_package_required=claim.get("nativePackageRequired", False), script=claim.get("script"),
         script_files=claim.get("scriptFiles"),
@@ -729,13 +784,26 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--local", type=Path, metavar="EXCHANGE")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--local", type=Path, metavar="EXCHANGE")
+    mode.add_argument("--init-pool", type=Path, metavar="DIRECTORY", help="Create new per-instance credentials")
+    mode.add_argument("--pool", type=Path, metavar="DIRECTORY", help="Run registered Workers concurrently")
+    parser.add_argument("--count", type=int, help="Number of new Worker identities (default 2)")
+    parser.add_argument("--prefix", help="Host-specific pool name prefix (default worker)")
+    parser.add_argument("--once", action="store_true", help="Poll once per pool member")
     args = parser.parse_args()
-    if args.local is None:
-        main()
-    else:
+    if (args.count is not None or args.prefix is not None) and not args.init_pool:
+        parser.error("--count and --prefix require --init-pool")
+    if args.init_pool:
+        init_pool(args.init_pool, 2 if args.count is None else args.count,
+                  "worker" if args.prefix is None else args.prefix)
+    elif args.local:
         cancelled = threading.Event()
         BUILD_CANCELLED.set(cancelled)
         signal.signal(signal.SIGTERM, lambda *_: cancelled.set())
         in_worker_workspace(lambda workspace, lock: run_local(args.local, workspace, lock),
-                            lambda check: report_local_preflight(args.local, check))
+                            lambda check: report_local_preflight(args.local, preflight(check)))
+    elif args.pool or os.environ.get("SPK_WORKER_POOL"):
+        sys.exit(run_pool(args.pool or Path(os.environ["SPK_WORKER_POOL"]), args.once))
+    else:
+        main()

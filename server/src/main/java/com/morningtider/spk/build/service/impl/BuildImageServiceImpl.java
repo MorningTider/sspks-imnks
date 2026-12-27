@@ -1,6 +1,8 @@
 package com.morningtider.spk.build.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.morningtider.spk.build.component.BuildAdmission;
+import com.morningtider.spk.build.component.BuildAdmission.Decision;
 import com.morningtider.spk.build.component.BuildImageArchiveStore;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.entity.BuildImageDo;
@@ -9,6 +11,8 @@ import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildImageMapper;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.support.WorkerLease;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
+import com.morningtider.spk.platform.service.ResourceFetchService;
 import jakarta.annotation.Resource;
 import java.io.InputStream;
 import java.time.Duration;
@@ -57,7 +61,16 @@ public class BuildImageServiceImpl implements BuildImageService {
         "LOAD_FAILED");
 
     @Resource
+    private PlatformSettingsService platformSettings;
+
+    @Resource
+    private BuildAdmission admission;
+
+    @Resource
     private TransactionTemplate transaction;
+
+    @Resource
+    private ResourceFetchService resourceFetchService;
 
     @Resource
     private BuildImageMapper mapper;
@@ -138,12 +151,17 @@ public class BuildImageServiceImpl implements BuildImageService {
     public BuildImageDto.Claim claim(boolean offlineImages,
         String worker,
         String targetPlatform) {
+        admission.lockQueue();
         long now = Instant.now().toEpochMilli();
         mapper.expire(now);
         BuildImageDo queued = mapper.next(offlineImages, targetPlatform);
         if (queued == null) {
             return null;
         }
+        Decision decision = admission.image(worker,
+            platformSettings.automation(),
+            now);
+        if (decision == null) return null;
         String lease = WorkerLease.issue(worker);
         if (mapper.claim(queued.getId(),
                 lease,
@@ -161,9 +179,12 @@ public class BuildImageServiceImpl implements BuildImageService {
                 now);
             return null;
         }
+        admission.reserve(decision, lease, queued.getId());
+        // 独立预热任务不属于某个项目，与领取租约一起读取全局策略。
         return new BuildImageDto.Claim(queued.getId(),
             queued.getImage(),
-            lease);
+            lease,
+            resourceFetchService.read(null, null).effective());
     }
 
     @Override

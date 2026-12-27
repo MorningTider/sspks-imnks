@@ -1,3 +1,44 @@
+import type { BuildAttemptPhase } from "../api/buildTasks";
+
+function sourceFailure(stage: string) {
+    return stage === "source-transient" || stage === "source-auth";
+}
+
+// Older workers appended an error category as a separate stage after the failed transfer.
+export function combineSourceFailures(phases: BuildAttemptPhase[]) {
+    const result: BuildAttemptPhase[] = [];
+    for (const phase of phases) {
+        const previous = result.at(-1);
+        if (
+            phase.state === "FAILED" &&
+            sourceFailure(phase.stage) &&
+            previous?.stage === "fetch-source" &&
+            previous.attemptId === phase.attemptId
+        ) {
+            result[result.length - 1] = {
+                ...phase,
+                position: previous.position,
+                durationMillis:
+                    previous.durationMillis == null
+                        ? phase.durationMillis
+                        : previous.durationMillis + (phase.durationMillis ?? 0),
+            };
+        } else result.push(phase);
+    }
+    return result;
+}
+
+export function phaseOutput(
+    outputs: Record<string, string> | undefined,
+    stage: string,
+) {
+    if (sourceFailure(stage) && outputs?.["fetch-source"])
+        return [outputs["fetch-source"], outputs[stage]]
+            .filter(Boolean)
+            .join("\n");
+    return outputs?.[stage] ?? "";
+}
+
 // Worker 会打印 timeout 600s 等参数，只有实际异常才应引导定位。
 export const failurePattern =
     /\b(?:fatal|err|errors?|failed|failures?|exception|traceback|timed out|[a-z_]+(?:error|exception))\b(?!\.[a-z0-9_])|(?:\btimeout\b|超时)(?![ \t:=]*\d)|\bexit(?: code| status)?[ :=]+[1-9]\d*\b|\b(?:enoent|eacces|econnrefused|etimedout|command not found|permission denied|no such file or directory)\b|失败|异常|错误/i;
@@ -47,14 +88,18 @@ export function markMatches(line: string, query: string) {
 
 export function stageRange(lines: string[], phase: string) {
     let start = -1;
+    let transferStart = -1;
     for (let i = 0; i < lines.length; i++) {
         const match = /^--- ([a-z0-9-]+)(?: \(\d+ ms\))? ---\s*$/.exec(
             lines[i],
         );
         if (!match) continue;
         if (start >= 0) return [start, i];
-        if (match[1] === phase) start = i;
+        if (match[1] === phase) start = transferStart >= 0 ? transferStart : i;
+        transferStart =
+            sourceFailure(phase) && match[1] === "fetch-source" ? i : -1;
     }
+    if (start < 0 && transferStart >= 0) start = transferStart;
     return [start >= 0 ? start : lines.length, lines.length];
 }
 

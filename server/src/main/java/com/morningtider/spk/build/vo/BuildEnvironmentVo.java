@@ -13,7 +13,8 @@ public record BuildEnvironmentVo(String executor,
     Long freeBytes,
     Long minimumFreeBytes,
     Long availableMemoryBytes,
-    Long minimumAvailableMemoryBytes) {
+    Long minimumAvailableMemoryBytes,
+    BuildEnvironmentDto.Resources resources) {
     /**
      * 映射预检结果或尚无报告的情况。
      *
@@ -29,6 +30,7 @@ public record BuildEnvironmentVo(String executor,
             check == null ? null : check.freeBytes(),
             check == null ? null : check.minimumFreeBytes(),
             check == null ? null : check.availableMemoryBytes(),
-            check == null ? null : check.minimumAvailableMemoryBytes());
+            check == null ? null : check.minimumAvailableMemoryBytes(),
+            check == null ? null : check.resources());
     }
 }

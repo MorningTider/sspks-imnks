@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
@@ -174,7 +175,7 @@ class WorkflowBuilds {
                 : List.of();
         UpstreamCheckDto buildInput = commands
             .stream()
-            .anyMatch(command -> command.contains("SPK_RELEASE_ASSETS"))
+            .anyMatch(BuildReleaseAssetDto::needsSnapshot)
             ? releaseInput(run, checked)
             : checked;
         Step versionStep = commands

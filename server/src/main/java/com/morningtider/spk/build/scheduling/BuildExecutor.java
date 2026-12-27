@@ -2,6 +2,7 @@ package com.morningtider.spk.build.scheduling;
 
 import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.Resources;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import java.io.IOException;
@@ -71,6 +72,15 @@ public interface BuildExecutor {
         }
 
         /**
+         * 取出本次租约尚未消费的资源采样。
+         *
+         * @return 未采样或旧工具返回 null
+         */
+        default Resources currentResources() {
+            return null;
+        }
+
+        /**
          * 执行已领取的构建任务。
          *
          * @param claim 任务及审批修订
@@ -84,11 +94,11 @@ public interface BuildExecutor {
         /**
          * 执行一次固定镜像缓存任务。
          *
-         * @param image 镜像及摘要
+         * @param image 本次预热任务以及领取时的全局资源策略
          * @return 校验得到的镜像标识或失败原因
          * @throws InterruptedException 等待执行时被中断
          */
-        public BuildImageDto.Outcome prepareImage(String image) throws InterruptedException;
+        public BuildImageDto.Outcome prepareImage(BuildImageDto.Claim image) throws InterruptedException;
 
         /**
          * 从租约续期线程请求停止构建。

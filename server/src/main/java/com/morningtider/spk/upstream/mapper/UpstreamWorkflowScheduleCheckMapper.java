@@ -26,6 +26,26 @@ public interface UpstreamWorkflowScheduleCheckMapper {
         @Param("ref") String ref,
         @Param("run") String run);
 
+    /**
+     * 仅在确有调度首跑记录时扣除首跑。旧版直接入队的运行没有相应的检查记录。
+     *
+     * @param runId 运行标识
+     * @param scheduled 是否定时首跑
+     * @param createdAt 运行创建时间
+     * @return 已消耗的调度补试次数
+     */
+    int recoveries(@Param("runId") String runId,
+        @Param("scheduled") boolean scheduled,
+        @Param("createdAt") long createdAt);
+
+    /**
+     * 检查同一入口是否已有更新的调度，避免迟到的旧结果再次入队。
+     *
+     * @param id 检查标识
+     * @return 已有更新调度时返回真
+     */
+    boolean superseded(@Param("id") String id);
+
     /** 读取项目范围内的失败记录，过期检查也可补查。 */
     RetrySource retrySource(@Param("project") String project,
         @Param("id") String id,

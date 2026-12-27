@@ -5,6 +5,7 @@ import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.Resources;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
@@ -14,10 +15,12 @@ import com.morningtider.spk.build.dto.BuildScriptFilesDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Content;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
+import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.service.BuildScriptFileService;
 import com.morningtider.spk.build.support.BuildUpgradeEnvironment;
 import com.morningtider.spk.build.support.LocalBuildFile;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
+import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import com.morningtider.spk.platform.dto.RuntimePolicy.ExecutionBudget;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import jakarta.annotation.PostConstruct;
@@ -27,6 +30,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -57,10 +61,13 @@ public class PythonBuildExecutor implements BuildExecutor {
         "SPK_GIT_HTTPS_PROXY",
         "SPK_GIT_CA_FILE",
         "SPK_WORKER_TARGET_PLATFORM",
+        "SPK_WORKER_HOST_ID",
         "SPK_TOOLCHAIN_PUBLIC_ENABLED",
         "SPK_TOOLCHAIN_HTTPS_PROXY",
         "SPK_BUILD_IMAGE_REGISTRIES",
         "SPK_WORKER_DEPENDENCY_ROOT",
+        "SPK_WORKER_RESOURCE_ROOT",
+        "SPK_WORKER_DOWNLOAD_HOSTS",
         "SPK_BUILD_DEPENDENCY_ARCHIVES",
         "SPK_UPGRADE_DATA_ROOT",
         "SPK_BUILD_IMAGE_ARCHIVES",
@@ -236,6 +243,28 @@ public class PythonBuildExecutor implements BuildExecutor {
         return null;
     }
 
+    /**
+     * 将刚发布的采样原子移走，避免心跳反复使用旧读数。观测失败不打断续租。
+     */
+    static Resources readResources(Path exchange) {
+        Path report = exchange.resolve("resources.json");
+        Path consumed = exchange.resolve(".resources-read");
+        if (!Files.isRegularFile(report, LinkOption.NOFOLLOW_LINKS)) return null;
+        try {
+            Files.move(report,
+                consumed,
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING);
+            if (Files.isRegularFile(consumed, LinkOption.NOFOLLOW_LINKS) &&
+                Files.size(consumed) <= 2048) {
+                return Resources.parse(Files.readString(consumed));
+            }
+        } catch (IOException | BuildException ignored) {
+            return null;
+        }
+        return null;
+    }
+
     private record PythonBuildSession(Process helper,
         Path exchange,
         int schemaVersion,
@@ -272,6 +301,7 @@ public class PythonBuildExecutor implements BuildExecutor {
                             claim.applicationArchive(),
                             claim.releaseAssets(),
                             claim.gitFetchSettings(),
+                            claim.resourceFetchSettings(),
                             claim.executionBudget()));
                 }
                 if (!helper.waitFor(claim.executionBudget().buildSeconds() + 300L,
@@ -348,6 +378,11 @@ public class PythonBuildExecutor implements BuildExecutor {
         }
 
         @Override
+        public Resources currentResources() {
+            return readResources(exchange);
+        }
+
+        @Override
         public String currentPhase() {
             Path report = exchange.resolve("progress");
             try {
@@ -362,10 +397,12 @@ public class PythonBuildExecutor implements BuildExecutor {
         }
 
         @Override
-        public BuildImageDto.Outcome prepareImage(String image) throws InterruptedException {
+        public BuildImageDto.Outcome prepareImage(BuildImageDto.Claim image) throws InterruptedException {
             try {
                 try (OutputStream input = helper.getOutputStream()) {
-                    objectMapper.writeValue(input, new ImageInput(image));
+                    objectMapper.writeValue(input,
+                        new ImageInput(image.image(),
+                            image.resourceFetchSettings()));
                 }
                 if (helper.waitFor(5, TimeUnit.MINUTES) &&
                     helper.exitValue() == 0) {
@@ -429,7 +466,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         }
     }
 
-    private record ImageInput(String prepareImage) {}
+    private record ImageInput(String prepareImage,
+        ResourceFetchSettings resourceFetchSettings) {}
 
     private record LocalBuildInput(BuildTaskDto task,
         BuildPipelineDto pipeline,
@@ -445,6 +483,7 @@ public class PythonBuildExecutor implements BuildExecutor {
         String applicationArchive,
         List<BuildReleaseAssetDto> releaseAssets,
         GitFetchSettings gitFetchSettings,
+        ResourceFetchSettings resourceFetchSettings,
         ExecutionBudget executionBudget) {}
 
     private record ToolReport(String recipeSha256,

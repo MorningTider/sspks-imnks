@@ -81,7 +81,7 @@ bash deploy/stage-macos.sh /path/to/new-directory
 
 将完整目录传到目标 Mac 的同一文件系统，默认安装可用原安装账号双击解压目录内的 `Upgrade.command`。它会核对文件并调用同一升级脚本。需要先单独预检时，在交付目录内执行 `CHECK_ONLY=1 bash upgrade-macos.sh .`。确认预检通过后执行 `bash upgrade-macos.sh .`。脚本使用现有的 LaunchDaemon、虚拟环境及配置，仅对服务启停使用 sudo。默认安装位置为 `~/Library/Application Support/SSPKS Platform`，默认回环端口 18090。非默认实例使用 `SSPKS_HOME` 和 `SSPKS_PORT`。
 
-切换前和停服期间复查活动任务。脚本移动旧版 runtime 与 web 并保留路径，启动后核对健康状态、首页和主脚本。检查失败会尝试恢复同批旧程序。数据库、配置、制品留在原目录。成功后在系统设置核对 Worker 心跳和能力，在运行监控核对队列与告警。恢复到较早程序前，核对旧版本是否识别当前发布保护和数据库结构。
+切换前和停服期间复查活动任务。脚本移动旧版 runtime 与 web 并保留路径，启动后核对健康状态、首页和主脚本。检查失败会尝试恢复同批旧程序。数据库、配置、制品留在原目录。成功后在「构建配置 → Worker 与队列」核对 Worker 心跳和能力，在运行监控核对队列与告警。恢复到较早程序前，核对旧版本是否识别当前发布保护和数据库结构。
 
 ### MacBook 的可选只读套件源
 

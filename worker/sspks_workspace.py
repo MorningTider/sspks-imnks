@@ -18,6 +18,7 @@ from sspks_core import (
     CONTAINER_SCOPE_LABEL,
     INSTALL_DIR,
 )
+from sspks_monitor import memory, system_name
 
 
 class PreflightFailure(RuntimeError):
@@ -117,15 +118,14 @@ def check_workspace_capacity(state):
 
 
 def available_memory_bytes():
-    content = Path("/proc/meminfo").read_text(encoding="ascii")
-    available = re.search(r"(?m)^MemAvailable:[ \t]+([0-9]+)[ \t]+kB$", content)
+    _, available = memory(system_name())
     if available is None:
-        raise ValueError("MemAvailable is missing")
-    return int(available.group(1)) * 1024
+        raise ValueError("Host memory availability is unknown")
+    return available
 
 
 def check_memory_capacity():
-    """Apply the optional Linux host memory reserve before claiming work."""
+    """Apply the optional host memory reserve before claiming work."""
     configured = os.environ.get("SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES", "0")
     if not re.fullmatch(r"[0-9]{1,19}", configured) or int(configured) > 2**63 - 1:
         raise PreflightFailure("INVALID_CONFIGURATION", "SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES must be a nonnegative byte count")

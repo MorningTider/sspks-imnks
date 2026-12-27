@@ -5,6 +5,7 @@ import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
+import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import com.morningtider.spk.platform.dto.RuntimePolicy.ExecutionBudget;
 import java.util.List;
 
@@ -27,4 +28,5 @@ public record BuildClaimVo(BuildTaskVo task,
     String applicationArchive,
     List<BuildReleaseAssetDto> releaseAssets,
     GitFetchSettings gitFetchSettings,
+    ResourceFetchSettings resourceFetchSettings,
     ExecutionBudget executionBudget) {}

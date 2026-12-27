@@ -125,6 +125,10 @@ async function retry(item: WorkflowScheduleCheck) {
 </script>
 
 <template>
+    <p class="muted">
+        <template v-if="!projectId">时间均为北京时间（UTC+8）。</template>
+        版本检查失败时未启动构建。「跳过」表示本次未新建运行。关联运行显示最近刷新时的状态，原运行可能在检查后完成或失败。
+    </p>
     <form class="admin-list-filters" @submit.prevent="search">
         <label class="list-keyword"
             >搜索调度记录
@@ -173,8 +177,8 @@ async function retry(item: WorkflowScheduleCheck) {
                     </th>
                     <th scope="col">计划时间</th>
                     <th scope="col">检查时间</th>
-                    <th scope="col">检查结果</th>
-                    <th scope="col">关联运行</th>
+                    <th scope="col">检查结果（当时）</th>
+                    <th scope="col">关联运行（当前）</th>
                     <th scope="col">操作</th>
                 </tr>
             </thead>
@@ -191,25 +195,22 @@ async function retry(item: WorkflowScheduleCheck) {
                     <td class="schedule-date" data-label="检查时间">
                         <PlatformDateTime :value="item.checkedAt" />
                     </td>
-                    <td class="check-result" data-label="检查结果">
-                        <strong v-if="item.retryAt" class="pending"
-                            >等待第 {{ item.retryAttempt }} 次补查 ·
-                            <PlatformDateTime :value="item.retryAt"
-                        /></strong>
-                        <strong
-                            v-else-if="item.retryOutcome"
-                            :data-result="item.retryOutcome"
-                            >{{ retryLabels[item.retryOutcome] }}</strong
-                        >
-                        <strong v-else :data-result="item.outcome">{{
+                    <td class="check-result" data-label="当时检查">
+                        <strong :data-result="item.outcome">{{
                             outcomes[item.outcome]
                         }}</strong>
-                        <small v-if="item.detail"
-                            >{{ item.retryOutcome ? "原记录 · " : ""
-                            }}{{ item.detail }}</small
+                        <small v-if="item.detail">{{ item.detail }}</small>
+                        <small v-if="item.retryAt" class="pending"
+                            >等待第 {{ item.retryAttempt }} 次补查 ·
+                            <PlatformDateTime :value="item.retryAt"
+                        /></small>
+                        <small
+                            v-else-if="item.retryOutcome"
+                            :data-result="item.retryOutcome"
+                            >{{ retryLabels[item.retryOutcome] }}</small
                         >
                     </td>
-                    <td data-label="关联运行">
+                    <td data-label="当前状态">
                         <template v-if="item.runId && item.runState">
                             <WorkflowRunBadge
                                 :run="{ state: item.runState }"
@@ -217,7 +218,7 @@ async function retry(item: WorkflowScheduleCheck) {
                             />
                             <small :title="item.runId"
                                 >{{
-                                    item.outcome === "SKIPPED" ? "沿用 " : ""
+                                    item.outcome === "SKIPPED" ? "原运行 " : ""
                                 }}#{{ item.runId.slice(0, 8) }}</small
                             >
                         </template>

@@ -30,6 +30,7 @@ from sspks_dependencies import dependency_log
 from sspks_images import BoundedTarReader
 from sspks_maven import MavenResolver, xml
 from sspks_workspace import minimum_workspace_bytes
+from sspks_resources import Adapters, POLICY
 
 
 class DependencyFetchUnavailable(DependencyArchiveError):
@@ -178,7 +179,7 @@ def https_client(origin, deadline):
     return client
 
 
-def fetch(origin, resource, deadline, limit, write):
+def registry_download(origin, resource, deadline, limit, write):
     """No credentials, project proxy configuration or redirects."""
     public_path(origin, resource)
     clients = CONNECTIONS.get()
@@ -236,12 +237,22 @@ def fetch(origin, resource, deadline, limit, write):
             client.close()
 
 
+REGISTRIES = Adapters({"registry-https": registry_download})
+
+
+def fetch(origin, resource, deadline, limit, write):
+    return REGISTRIES.acquire("registry-https", origin, resource, deadline, limit, write)
+
+
 class Stage:
     """One attempt owns the Worker lock. Cache entries are reverified before each mount."""
 
     def __init__(self, directory, cache, deadline, namespace="tools"):
         self.directory = directory
-        self.cache = cache
+        # Keep transient files outside the mount even when the operator disables reuse.
+        policy = POLICY.get()
+        self.cache = cache if policy.get("cacheEnabled", True) else directory.parent / "transient-dependencies"
+        self.cache_limit = min(MAX_CACHE, policy.get("cacheMaxMiB", MAX_CACHE // MiB) * MiB)
         self.deadline = deadline
         self.namespace = namespace
         self.platform = "linux/amd64"
@@ -269,7 +280,7 @@ class Stage:
                   "Unsafe Worker dependency cache entry.")
             files.append((info.st_mtime, entry, info.st_size))
         for index, (_, entry, length) in enumerate(sorted(files, reverse=True)):
-            if size + length > MAX_CACHE or index >= MAX_ENTRIES:
+            if size + length > self.cache_limit or index >= MAX_ENTRIES:
                 entry.unlink()
             else:
                 size += length
@@ -1093,28 +1104,40 @@ LOCKS = {
 }
 
 
-def plan(stage, tool, filename, text, platform):
-    if tool in ("npm", "pnpm", "yarn", "dotnet", "cargo", "go"):
-        parser = {"npm": npm_lock, "pnpm": pnpm_lock, "yarn": yarn_lock, "dotnet": nuget_lock,
-                  "cargo": cargo_lock, "go": go_lock}[tool]
-        parser(stage, text)
-    elif filename == "pyproject.toml":
+def python_dependencies(stage, filename, text, platform):
+    if filename == "pyproject.toml":
         PythonResolver(stage).resolve(text, locked=False)
-    elif tool in ("python", "pip"):
-        check(platform in ("linux/amd64", "linux/arm64"), "Unsupported wheel target platform.")
-        python_lock(stage, filename, text, "x86_64" if platform == "linux/amd64" else "aarch64")
-    elif filename == "pom.xml":
+        return
+    check(platform in ("linux/amd64", "linux/arm64"), "Unsupported wheel target platform.")
+    python_lock(stage, filename, text, "x86_64" if platform == "linux/amd64" else "aarch64")
+
+
+def jvm_dependencies(stage, filename, text, platform):
+    if filename == "pom.xml":
         MavenResolver(stage.maven_file).project(text, stage.versions.get("maven"))
     elif filename in ("build.gradle", "build.gradle.kts"):
         dependency_free_gradle(text)
     elif filename == "gradle.lockfile":
         MavenResolver(stage.maven_file).gradle(text)
-    elif tool in ("maven", "gradle"):
+    else:
         jvm_lock(stage, filename, text)
-    elif tool == "composer":
-        composer_inputs(stage, filename, text)
-    elif tool == "cmake":
-        cmake_inputs(stage, text)
+
+
+def simple_lock(parse):
+    return lambda stage, filename, text, platform: parse(stage, text)
+
+
+MANAGERS = Adapters({
+    "npm": simple_lock(npm_lock), "pnpm": simple_lock(pnpm_lock), "yarn": simple_lock(yarn_lock),
+    "dotnet": simple_lock(nuget_lock), "cargo": simple_lock(cargo_lock), "go": simple_lock(go_lock),
+    "python": python_dependencies, "pip": python_dependencies, "maven": jvm_dependencies,
+    "gradle": jvm_dependencies, "cmake": simple_lock(cmake_inputs),
+    "composer": lambda stage, filename, text, platform: composer_inputs(stage, filename, text),
+})
+
+
+def plan(stage, tool, filename, text, platform):
+    MANAGERS.acquire(tool, stage, filename, text, platform)
 
 
 def stage_auto_dependencies(workspace, index, step, commit, environment, deadline, log_path):

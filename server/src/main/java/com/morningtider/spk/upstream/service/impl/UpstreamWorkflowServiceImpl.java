@@ -133,6 +133,7 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
     }
 
     @Override
+    @Transactional
     public boolean enqueueScheduled(String projectId, UpstreamCheckDto check) {
         return flowScheduler.enqueueScheduled(projectId, check);
     }

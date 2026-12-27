@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { indexBuildLog, nextLogError } from "../src/utils/buildLog.ts";
+import {
+    indexBuildLog,
+    nextLogError,
+    combineSourceFailures,
+    phaseOutput,
+    stageRange,
+} from "../src/utils/buildLog.ts";
 
 test("跳过超时配置，先定位 Git 的非零退出行", () => {
     const { errors } = indexBuildLog(
@@ -63,4 +69,55 @@ test("跨页定位异常并循环，不漏掉首行", () => {
     assert.equal(nextLogError(errors, 0, -1), 202);
     assert.equal(nextLogError(errors, 0, 1), 201);
     assert.equal(nextLogError(errors, 202, 1), 0);
+});
+
+test("旧 Worker 将拉取失败拆成两段，按同次尝试合并耗时、日志和错误位置", () => {
+    const fetch = {
+        attemptId: "a",
+        position: 2,
+        stage: "fetch-source",
+        state: "SUCCEEDED",
+        durationMillis: 595000,
+    };
+    for (const stage of ["source-auth", "source-transient"]) {
+        const failure = {
+            attemptId: "a",
+            position: 3,
+            stage,
+            state: "FAILED",
+            durationMillis: 1,
+        };
+        const combined = combineSourceFailures([fetch, failure]);
+        assert.deepEqual(combined, [
+            { ...failure, position: 2, durationMillis: 595001 },
+        ]);
+        assert.deepEqual(combineSourceFailures([failure]), [failure]);
+        assert.equal(
+            combineSourceFailures([fetch, { ...failure, attemptId: "b" }])
+                .length,
+            2,
+        );
+        const lines = [
+            "--- claimed ---",
+            "--- fetch-source ---",
+            "fatal: disconnect",
+            "--- " + stage + " ---",
+            "stage=" + stage + " failed",
+            "--- cleanup ---",
+        ];
+        assert.deepEqual(stageRange(lines, stage), [1, 5]);
+        assert.deepEqual(stageRange(lines.slice(0, 3), stage), [1, 3]);
+        const indexed = indexBuildLog(lines.join("\n"), "", false, stage);
+        assert.deepEqual(
+            indexed.errors.map((index) => indexed.matches[index]),
+            [2, 4],
+        );
+        assert.equal(
+            phaseOutput(
+                { "fetch-source": "fatal: disconnect", [stage]: "failed" },
+                stage,
+            ),
+            "fatal: disconnect\nfailed",
+        );
+    }
 });

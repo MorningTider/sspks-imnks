@@ -31,7 +31,8 @@ const props = defineProps<{ initialProjectId?: string }>();
 const emit = defineEmits<{
     imported: [];
     openProjectSection: [
-        section: "schedules" | "workflow" | "workflow-library",
+        section:
+            "schedules" | "workflow" | "workflow-library" | "resource-fetch",
         projectId: string,
     ];
 }>();
@@ -294,6 +295,7 @@ const projectMenu = ref<{
 }>();
 const projectActions = computed(() => [
     { id: "edit", title: "编辑项目" },
+    { id: "resource-fetch", title: "源码与依赖获取" },
     {
         id: "delete",
         title: "删除项目",
@@ -327,6 +329,7 @@ function selectProjectAction(id: string) {
     closeProjectMenu(true);
     if (!project) return;
     if (id === "edit") return openProject(project);
+    if (id === "resource-fetch") return openProjectSection(id, project.id);
     if (id === "delete" || id === "purge")
         return removeProject(project, id === "purge");
 }
@@ -889,7 +892,7 @@ async function loadCredentials() {
 }
 
 function openProjectSection(
-    section: "schedules" | "workflow" | "workflow-library",
+    section: "schedules" | "workflow" | "workflow-library" | "resource-fetch",
     projectId: string,
 ) {
     emit("openProjectSection", section, projectId);

@@ -697,7 +697,7 @@ class BuildImagePreparationTest(unittest.TestCase):
 class ShellRuntimeTest(unittest.TestCase):
     """Run the shipped shell entry point with isolated CLI doubles and no Docker or Git access."""
 
-    def invoke(self, root, mode, builder=False):
+    def invoke(self, root, mode, builder=False, resources=None):
         digest = "sha256:" + "a" * 64
         alternate = "sha256:" + "b" * 64
         log = root / "events"
@@ -742,12 +742,29 @@ esac
                    SPK_WORKER_STAGE_EXECUTOR="buildkit-shell" if builder else "shell",
                    SPK_BUILDKIT_IMAGE=digest, SPK_CONTAINER_PIDS="81",
                    SPK_WORKER_EMPTY_SOURCE="0" if builder else "1")
+        if resources:
+            env["SPK_WORKER_RESOURCES"] = str(resources)
         ran = subprocess.run(["bash", str(Path(__file__).with_name("build-spk.sh")), str(root),
                               ("c" if builder else "0") * 40, digest, str(root / "out"), "",
                               "custom", ".", "", str(root)], text=True, capture_output=True, env=env, timeout=10)
         self.assertFalse((root / "out").exists())
         self.assertFalse(list(root.glob("sspks-job.*")))
         return ran, log.read_text()
+
+    def test_pinned_input_mount_is_readonly_and_cannot_point_outside_the_attempt(self):
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as other:
+            root = Path(folder).resolve()
+            allowed = root / "stage-1-resources"
+            allowed.mkdir()
+            result, events = self.invoke(root, "ok", resources=allowed)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"src={allowed},dst=/sspks-resources,readonly", events)
+            self.assertIn("SPK_RESOURCES=/sspks-resources", events)
+            outside = Path(other) / "stage-1-resources"
+            outside.mkdir()
+            result, _ = self.invoke(root, "ok", resources=outside)
+            self.assertIn("Invalid resource input path", result.stderr)
+            self.assertNotEqual(result.returncode, 0)
 
     def test_resolves_host_paths_without_external_utilities(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -904,7 +921,8 @@ class BuildPreflightTest(unittest.TestCase):
                     sspks_workspace, "check_build_environment"), patch.object(sspks_workspace, "remove_interrupted_work"), patch.object(
                     sspks_workspace.shutil, "disk_usage", return_value=SimpleNamespace(free=4096)), patch.dict(os.environ, {
                         "SPK_WORKER_MIN_FREE_BYTES": "2048", "SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES": "2048",
-                    }), patch.object(Path, "read_text", side_effect=[
+                    }), patch.object(sspks_workspace, "system_name", return_value="linux"), patch.object(
+                        Path, "read_text", side_effect=[
                         "MemFree: 100 kB\nMemAvailable: 1 kB\n", "MemAvailable: 2 kB\n", FileNotFoundError(),
                     ]):
                 with self.assertRaises(sspks_workspace.PreflightFailure):

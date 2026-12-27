@@ -7,6 +7,7 @@ import com.morningtider.spk.upstream.dto.UpstreamFailureDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper.ScheduleRow;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 /**
  * 保存、读取和修改上游项目配置。
@@ -75,7 +76,18 @@ public interface UpstreamProjectService {
      * @param id 项目标识
      * @return 当前候选及固定提交
      */
-    UpstreamCheckDto check(String id);
+    default UpstreamCheckDto check(String id) {
+        return check(id, () -> true);
+    }
+
+    /**
+     * 在写入观察记录前确认查询仍然有效，避免旧结果覆盖新版本。
+     *
+     * @param id 项目标识
+     * @param current 在观察事务内检查调度是否仍有效
+     * @return 当前候选或标记为已被更新检查取代的结果
+     */
+    UpstreamCheckDto check(String id, BooleanSupplier current);
 
     /**
      * 读取当前配置最近一次成功检测。

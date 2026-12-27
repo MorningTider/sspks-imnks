@@ -51,11 +51,47 @@ public interface UpstreamWorkflowRunMapper
             , @Param("tagRevision") long tagRevision
             , @Param("floor") long floor);
 
-    /** 查询同一入口同一仓库中已成功或正在执行的标签，排除已取消和失败的记录。 */
-    String existingTagRun(@Param("projectId") String projectId,
+    /**
+     * 查找由事件标识创建的、完全相同输入的手动运行。
+     *
+     * @param projectId 项目标识
+     * @param revision 当前流程修订
+     * @param entryId 触发入口
+     * @param repository 固定仓库
+     * @param candidate 规范化的版本、提交及附件
+     * @return 匹配的运行标识
+     */
+    String matchingManualRun(@Param("projectId") String projectId,
+        @Param("revision") String revision,
         @Param("entryId") String entryId,
         @Param("repository") String repository,
-        @Param("ref") String ref);
+        @Param("candidate") String candidate);
+
+    /**
+     * 判断同仓库同入口是否已有更新的有效运行或同输入的后续操作，防止自动恢复旧版本。
+     *
+     * @param run 原运行
+     * @return 有效的新运行是否存在
+     */
+    boolean hasNewerRun(@Param("run") UpstreamWorkflowRunDo run);
+
+    /**
+     * 查询同一入口同一仓库中已成功或正在执行的版本。
+     *
+     * @param projectId 项目标识
+     * @param entryId 入口标识
+     * @param repository 仓库地址
+     * @param ref 上游引用
+     * @param commit 固定提交，仅跟踪标签时为空
+     * @param source 版本来源
+     * @return 已有运行标识，无匹配时为空
+     */
+    public String existingVersionRun(@Param("projectId") String projectId,
+        @Param("entryId") String entryId,
+        @Param("repository") String repository,
+        @Param("ref") String ref,
+        @Param("commit") String commit,
+        @Param("source") String source);
 
     /** 查询流水线的最近顶层运行。 */
     List<UpstreamWorkflowRunDo> recent(@Param("projectId") String projectId);

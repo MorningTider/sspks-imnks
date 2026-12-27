@@ -130,9 +130,11 @@ public class AgentBridge {
             output,
             new CompletableFuture<>());
         try {
-            if (!session.queue.offer(frame) ||
-                sessions.get(id) != session ||
-                !frame.done.get(session.remaining(), TimeUnit.NANOSECONDS)) throw new IOException();
+            // 最后一帧可能被立即消费并关闭会话。入队和关闭互斥，确认结果以该帧的完成信号为准。
+            synchronized (session) {
+                if (sessions.get(id) != session || !session.queue.offer(frame)) throw new IOException();
+            }
+            if (!frame.done.get(session.remaining(), TimeUnit.NANOSECONDS)) throw new IOException();
             session.sequence.set(step.sequence() + 1);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -285,7 +287,7 @@ public class AgentBridge {
         }
 
         @Override
-        public void close() {
+        public synchronized void close() {
             sessions.remove(id, this);
             if (current != null) current.done.complete(false);
             Frame pending = queue.poll();

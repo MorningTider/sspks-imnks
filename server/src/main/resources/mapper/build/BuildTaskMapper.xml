@@ -94,7 +94,7 @@
         WHERE (state IN ('RUNNING','CANCELLING') AND lease_until &lt;= #{now})
            OR (state='QUEUED' AND julianday(queued_at) &lt;= julianday(#{cutoff}/1000.0,'unixepoch'))
     </update>
-    <select id="selectClaimable" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
+    <sql id="claimable">
         SELECT t.*, v.application_version, <include refid="replay"/> AS replay, <include refid="taskPlatform"/> AS target_platform FROM spk_build_tasks t
         LEFT JOIN spk_build_application_versions v ON v.task_id = t.id
         LEFT JOIN spk_build_pipeline_revisions r ON r.id = t.pipeline_revision_id
@@ -146,7 +146,12 @@
               AND t.https_git_required = 0
           </if>
         ORDER BY t.queued_at, t.id
-        LIMIT 1
+    </sql>
+    <select id="selectClaimable" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
+        <include refid="claimable"/> LIMIT 1
+    </select>
+    <select id="selectCandidates" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
+        <include refid="claimable"/> LIMIT #{limit} OFFSET #{offset}
     </select>
     <select id="script" resultType="com.morningtider.spk.build.dto.BuildScriptDto">
         SELECT image, work_directory, command FROM spk_build_scripts WHERE task_id=#{id}
@@ -254,10 +259,7 @@
     </insert>
     <insert id="saveAttemptPolicy">
         INSERT INTO spk_attempt_policy(attempt_id, worker_name, policy_revision, build_seconds, hard_until, git_policy)
-        VALUES (#{attempt}, #{worker}, #{revision}, #{seconds}, #{hardUntil},
-            json_object('timeoutSeconds',#{git.timeoutSeconds},'lowSpeedSeconds',#{git.lowSpeedSeconds},
-              'maxAttempts',#{git.maxAttempts},'archiveFallback',#{git.archiveFallback},
-              'archiveTimeoutSeconds',#{git.archiveTimeoutSeconds}))
+        VALUES (#{attempt}, #{worker}, #{revision}, #{seconds}, #{hardUntil}, #{git})
     </insert>
     <select id="claimTiming" resultType="com.morningtider.spk.build.dto.BuildClaimTimingDto">
         SELECT c.claimed_at, c.queue_millis, p.worker_name, p.policy_revision, p.build_seconds, p.hard_until, p.git_policy

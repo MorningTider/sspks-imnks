@@ -33,13 +33,45 @@
                         AND substr(version, length(#{base}) + 2) NOT GLOB '*[^0-9]*'), 1))
         ON CONFLICT(<include refid="reservationKey"/>) DO NOTHING
     </insert>
-    <select id="existingTagRun" resultType="string">
+    <select id="matchingManualRun" resultType="string">
+        SELECT r.id FROM upstream_workflow_runs r
+        WHERE r.project_id = #{projectId} AND r.revision = #{revision}
+          AND json_extract(r.candidate_json, '$.parentRunId') IS NULL
+          AND json_extract(r.candidate_json, '$.entry.trigger') = 'MANUAL'
+          AND json_extract(r.candidate_json, '$.entry.id') IS #{entryId}
+          AND json_extract(r.candidate_json, '$.repository') IS #{repository}
+          AND json_extract(r.candidate_json, '$.candidate') = json(#{candidate})
+        ORDER BY CASE WHEN r.state IN ('QUEUED','RUNNING','WAITING','SUCCEEDED') THEN 0 ELSE 1 END,
+                 r.created_at DESC, r.rowid DESC LIMIT 1
+    </select>
+    <select id="hasNewerRun" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM upstream_workflow_runs r
+            WHERE r.project_id = #{run.projectId}
+              AND (r.created_at, r.rowid) &gt; (SELECT created_at,rowid FROM upstream_workflow_runs WHERE id=#{run.id})
+              AND json_extract(r.candidate_json, '$.parentRunId') IS NULL
+              AND json_extract(r.candidate_json, '$.entry.id') IS json_extract(#{run.candidateJson}, '$.entry.id')
+              AND json_extract(r.candidate_json, '$.repository') IS json_extract(#{run.candidateJson}, '$.repository')
+              AND (json_extract(r.candidate_json, '$.candidate') = json_extract(#{run.candidateJson}, '$.candidate')
+                   OR (r.state IN ('QUEUED','RUNNING','WAITING','SUCCEEDED')
+                       AND NOT EXISTS (SELECT 1 FROM upstream_workflow_cancellations c WHERE c.run_id = r.id)))
+        )
+    </select>
+    <select id="existingVersionRun" resultType="string">
         SELECT r.id FROM upstream_workflow_runs r
         WHERE r.project_id = #{projectId} AND r.state IN ('QUEUED','RUNNING','WAITING','SUCCEEDED')
           AND json_extract(r.candidate_json, '$.parentRunId') IS NULL
           AND json_extract(r.candidate_json, '$.entry.id') IS #{entryId}
           AND json_extract(r.candidate_json, '$.repository') IS #{repository}
-          AND json_extract(r.candidate_json, '$.candidate.source') IN ('TAG','LATEST_TAG','RELEASE')
+          <choose>
+              <when test="commit == null">
+                  AND json_extract(r.candidate_json, '$.candidate.source') IN ('TAG','LATEST_TAG','RELEASE')
+              </when>
+              <otherwise>
+                  AND json_extract(r.candidate_json, '$.candidate.source') = #{source}
+                  AND json_extract(r.candidate_json, '$.candidate.commitSha') = #{commit}
+              </otherwise>
+          </choose>
           AND json_extract(r.candidate_json, '$.candidate.ref') = #{ref}
           AND NOT EXISTS (SELECT 1 FROM upstream_workflow_cancellations c WHERE c.run_id = r.id)
         ORDER BY r.created_at DESC LIMIT 1

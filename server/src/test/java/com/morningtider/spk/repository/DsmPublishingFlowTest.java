@@ -73,6 +73,7 @@ import com.morningtider.spk.platform.dto.OperationalWarning;
 import com.morningtider.spk.platform.mapper.PlatformEventMapper;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
+import com.morningtider.spk.platform.service.ResourceFetchService;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
 import com.morningtider.spk.source.service.ExternalCatalogService;
 import com.morningtider.spk.source.service.ExternalImportService;
@@ -393,6 +394,134 @@ class DsmPublishingFlowTest {
         mvc.perform(get(inbox).session(session))
             .andExpect(jsonPath("$.data.state").value("READY"))
             .andExpect(jsonPath("$.data.availableMemoryBytes").isEmpty());
+    }
+
+    @Test
+    @Transactional
+    void workerResourceReportsRequireAnOwnedLeaseAndExposeOnlyValidatedMeasurements() throws Exception {
+        String worker = "/api/worker/builds";
+        String path = "/api/admin/builds/workers";
+        String task = "sample-resource-fixture";
+        String east = "a".repeat(64);
+        String west = "b".repeat(64);
+        String host = "c".repeat(64);
+        MockHttpSession admin = login();
+        ObjectNode resources = objectMapper
+            .createObjectNode()
+            .put("hostId", host)
+            .put("os", "macos")
+            .put("memoryBytes", 17179869184L)
+            .put("availableBytes", 12345678900L)
+            .put("cpuCores", 8)
+            .put("cpuPercent", 32)
+            .put("dockerCpuPercent", 10);
+        mvc.perform(post(worker + "/preflight")
+                .with(httpBasic("worker-east", east))
+                .param("state", "READY")
+                .param("resources", resources.toString())).andExpect(status().isOk());
+        mvc.perform(post(worker + "/preflight")
+                .with(httpBasic("worker-east", east))
+                .param("state", "READY")
+                .param("resources",
+                    resources.deepCopy().put("cpuPercent", 105).toString()))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0040040"));
+        mvc.perform(get(path).with(httpBasic("worker-east", east))).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/admin/builds/environment").session(admin)).andExpect(jsonPath("$.data.resources.cpuPercent").value(32));
+        insertQueuedLocalTask(task);
+        MvcResult claim = mvc
+            .perform(post(worker + "/claim")
+                    .with(httpBasic("worker-east", east))
+                    .param("heartbeat", "true")
+                    .param("executionVersion", "1")
+                    .param("buildLimit", "900")
+                    .param("builderLimit", "8")
+                    .param("clientLimit", "2"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.id").value(task))
+            .andReturn();
+        String lease = JsonPath.read(claim.getResponse().getContentAsString(),
+            "$.data.leaseId");
+        String heartbeat = worker + "/" + task + "/heartbeat";
+        resources
+            .put("taskCpuMillis", 1800)
+            .put("taskMemoryBytes", 123456L)
+            .put("cpuPercent", 53);
+        mvc.perform(post(heartbeat)
+                .with(httpBasic("worker-west", west))
+                .param("leaseId", lease)
+                .param("resources", resources.toString())).andExpect(status().isConflict());
+        mvc.perform(get("/api/admin/builds/environment").session(admin)).andExpect(jsonPath("$.data.resources.cpuPercent").value(32));
+        mvc.perform(post(heartbeat)
+                .with(httpBasic("worker-east", east))
+                .param("leaseId", lease)
+                .param("resources", resources.toString())).andExpect(status().isOk());
+        mvc.perform(get(path).session(admin))
+            .andExpect(jsonPath("$.data[?(@.name=='worker-east')].check.resources.taskCpuMillis").value(contains(1800)))
+            .andExpect(jsonPath("$.data[?(@.name=='worker-east')].builderGiB").value(contains(8)));
+        assertEquals(1800,
+            jdbcTemplate.queryForObject("SELECT peak_cpu FROM spk_build_reservations WHERE attempt_id=?",
+                Integer.class,
+                lease));
+        mvc.perform(post(worker + "/preflight")
+                .with(httpBasic("worker-east", east))
+                .param("state", "READY")).andExpect(status().isOk());
+    }
+
+    @Test
+    @Transactional
+    void resourceSchedulingSettingsValidateAndSurviveLegacyEditsAndHistory() throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String path = "/api/admin/platform/settings/automation";
+        ObjectNode legacy = objectMapper.valueToTree(workerPolicies.automation());
+        legacy.remove(List.of("resourceScheduling",
+                "maxBuildsPerHost",
+                "cpuPressurePercent",
+                "memoryHeadroomMiB",
+                "dockerHeadroomMiB"));
+        AutomationSettings defaults = objectMapper.treeToValue(legacy,
+            AutomationSettings.class);
+        assertFalse(defaults.resourceScheduling());
+        assertEquals(2, defaults.maxBuildsPerHost());
+        assertEquals(85, defaults.cpuPressurePercent());
+        assertEquals(2048, defaults.memoryHeadroomMiB());
+        assertEquals(1024, defaults.dockerHeadroomMiB());
+        ObjectNode next = legacy
+            .deepCopy()
+            .put("resourceScheduling", true)
+            .put("maxBuildsPerHost", 3)
+            .put("cpuPressurePercent", 71)
+            .put("memoryHeadroomMiB", 3072)
+            .put("dockerHeadroomMiB", 512);
+        for (String key : List.of("maxBuildsPerHost",
+            "cpuPressurePercent",
+            "memoryHeadroomMiB",
+            "dockerHeadroomMiB")) {
+            for (int invalid : List.of(0, 65537)) {
+                mvc.perform(policyUpdate(path,
+                        session,
+                        token,
+                        next.deepCopy().put(key, invalid).toString())).andExpect(status().isBadRequest());
+            }
+        }
+        mvc.perform(policyUpdate(path, session, token, next.toString())).andExpect(status().isOk());
+        long savedRevision = defaults.revision() + 1;
+        mvc.perform(policyUpdate(path,
+                session,
+                token,
+                legacy.put("revision", savedRevision).toString())).andExpect(status().isOk());
+        for (String route : List.of(path,
+            path + "/" + savedRevision,
+            path + "/" + (savedRevision + 1))) {
+            mvc.perform(get(route).session(session))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.resourceScheduling").value(true))
+                .andExpect(jsonPath("$.data.maxBuildsPerHost").value(3))
+                .andExpect(jsonPath("$.data.cpuPressurePercent").value(71))
+                .andExpect(jsonPath("$.data.memoryHeadroomMiB").value(3072))
+                .andExpect(jsonPath("$.data.dockerHeadroomMiB").value(512));
+        }
     }
 
     @Test
@@ -1268,6 +1397,10 @@ class DsmPublishingFlowTest {
                 observed.path("executionBudget"));
             assertEquals(winner.path("gitFetchSettings"),
                 observed.path("gitFetchSettings"));
+            assertEquals(180,
+                winner.path("resourceFetchSettings").path("batchSize").asInt());
+            assertEquals(winner.path("resourceFetchSettings"),
+                observed.path("resourceFetchSettings"));
         } finally {
             executor.stop();
             workerPolicies.saveAutomation(previous.atRevision(previous.revision() + 1),
@@ -1454,6 +1587,11 @@ class DsmPublishingFlowTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.image").value(image))
                 .andReturn();
+            assertEquals(objectMapper.valueToTree(resourceFetchService.read(null, null).effective()),
+                objectMapper
+                    .readTree(claim.getResponse().getContentAsByteArray())
+                    .path("data")
+                    .path("resourceFetchSettings"));
             String lease = JsonPath.read(claim.getResponse().getContentAsString(),
                 "$.data.leaseId");
             mvc.perform(post(worker + "/claim").with(httpBasic("spk-worker", password)))
@@ -1505,6 +1643,7 @@ class DsmPublishingFlowTest {
             exchange="$2"
             printf '2' > "$exchange/ready"
             spec=$(cat)
+            printf '%%s' "$spec" > "$(dirname "$0")/image-input"
             case "$spec" in *'"prepareImage":"registry.example.test/test/local@sha256:'*) ;; *) exit 1 ;; esac
             printf '%%s' '{"actualImageId":"sha256:%s"}' > "$exchange/image-result.json"
             """.formatted("d".repeat(64)));
@@ -1512,6 +1651,10 @@ class DsmPublishingFlowTest {
         try {
             buildImages.enqueue(image);
             ReflectionTestUtils.invokeMethod(executor, "runOnce");
+            JsonNode input = objectMapper.readTree(Files.readString(tools.resolve("image-input")));
+            assertEquals(objectMapper.valueToTree(resourceFetchService.read(null, null).effective()),
+                input.path("resourceFetchSettings"));
+            assertFalse(input.has("leaseId"));
             assertEquals("SUCCEEDED",
                 jdbcTemplate.queryForObject("SELECT state FROM spk_build_image_preparations WHERE image = ?",
                     String.class,
@@ -2801,6 +2944,210 @@ class DsmPublishingFlowTest {
                     .content(original.toString())).andExpect(status().isOk());
         }
         mvc.perform(get(path + "/" + (revision + 1)).session(session)).andExpect(jsonPath("$.data.runtime.batchSeconds").value(220));
+    }
+
+    private MockHttpServletRequestBuilder policyUpdate(String route,
+        MockHttpSession session,
+        Cookie csrf,
+        String fields) {
+        return put(route)
+            .session(session)
+            .cookie(csrf)
+            .header("X-XSRF-TOKEN", csrf.getValue())
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(fields);
+    }
+
+    @Resource
+    private ResourceFetchService resourceFetchService;
+
+    @Test
+    @Transactional
+    void resourceFetchUsesStableInlinePathsAndIsolatesOtherSteps() throws Exception {
+        String route =
+            "/api/admin/platform/settings/resource-fetch?projectId=loop-fixture&nodeId=";
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        jdbcTemplate.update("""
+            INSERT INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch)
+            VALUES('loop-fixture','loop','','WORKSPACE','','')
+            """);
+        jdbcTemplate.update("""
+            INSERT INTO upstream_workflows(project_id,scheduled,revision,steps_json)
+            VALUES('loop-fixture',0,'demo','[
+              {"id":"script","kind":"SCRIPT"},
+              {"id":"loop","kind":"FOR_EACH","call":{"steps":[{"id":"script","kind":"SCRIPT"}]}},
+              {"id":"external","kind":"CALL","call":{"projectId":"other","steps":[{"id":"script","kind":"SCRIPT"}]}}
+            ]')
+            """);
+        jdbcTemplate.update("""
+            INSERT INTO upstream_workflow_runs(id,project_id,revision,steps_json,candidate_json,state,next_step,created_at,available_at)
+            VALUES('loop-root','loop-fixture','demo','[]','{}','WAITING',0,1,1),
+                  ('loop-child','loop-fixture','demo','[]','{"parentRunId":"loop-root"}','WAITING',0,2,2),
+                  ('remote-child','loop-fixture','demo','[]','{"parentRunId":"loop-root"}','WAITING',0,3,3)
+            """);
+        jdbcTemplate.update("""
+            INSERT INTO upstream_workflow_runtime(run_id,nodes_json)
+            VALUES('loop-root','{"script":{"buildId":"top"},"loop":{"children":["earlier","loop-child"]},"external":{"children":["remote-child"]}}'),
+                  ('loop-child','{"script":{"buildId":"iteration"}}'),
+                  ('remote-child','{"script":{"buildId":"called"}}')
+            """);
+        mvc.perform(policyUpdate(route + "script", session, token, "{\"batchSize\":10}")).andExpect(status().isOk());
+        mvc.perform(policyUpdate(route + "loop/script",
+                session,
+                token,
+                "{\"batchSize\":20}")).andExpect(status().isOk());
+        assertEquals(10,
+            resourceFetchService.forTask("loop-fixture", "top").batchSize());
+        assertEquals(20,
+            resourceFetchService
+                .forTask("loop-fixture", "iteration")
+                .batchSize());
+        assertEquals(180,
+            resourceFetchService.forTask("loop-fixture", "called").batchSize());
+        assertEquals(180,
+            resourceFetchService.forTask("loop-fixture", "other").batchSize());
+        mvc.perform(get(route + "external/script").session(session)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    @Transactional
+    void resourceFetchLayersFollowTheClaimedNodeAndKeepAnAttemptSnapshot() throws Exception {
+        String global = "/api/admin/platform/settings/resource-fetch";
+        String legacy = "/api/admin/platform/settings/git-fetch";
+        String project = global + "?projectId=local-fixture";
+        String node = project + "&nodeId=compile";
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        jdbcTemplate.update("""
+            INSERT INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch)
+            VALUES('local-fixture','local','','WORKSPACE','','')
+            """);
+        jdbcTemplate.update("""
+            INSERT INTO upstream_workflows(project_id,scheduled,revision,steps_json)
+            VALUES('local-fixture',0,'demo','[{"id":"compile","kind":"BUILD_APPLICATION"},{"id":"gate","kind":"APPROVAL"}]')
+            """);
+        jdbcTemplate.update("""
+            INSERT INTO upstream_workflow_runs(id,project_id,revision,steps_json,candidate_json,state,next_step,created_at,available_at)
+            VALUES('policy-run','local-fixture','demo','[]','{}','WAITING',0,1,1)
+            """);
+        jdbcTemplate.update("""
+            INSERT INTO upstream_workflow_runtime(run_id,nodes_json)
+            VALUES('policy-run','{"compile":{"buildId":"policy-task"}}')
+            """);
+        insertQueuedLocalTask("policy-task");
+        mvc.perform(get(global)).andExpect(status().isUnauthorized());
+        mvc.perform(get(node).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.effective.cacheMaxMiB").value(4096))
+            .andExpect(jsonPath("$.data.sources.cacheMaxMiB").value("default"));
+        mvc.perform(policyUpdate(global,
+                session,
+                token,
+                """
+                {"timeoutSeconds":400,"cacheMaxMiB":1024,"batchSize":67,"concurrency":6}
+                """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.inherited.timeoutSeconds").value(600));
+        mvc.perform(get(legacy).session(session))
+            .andExpect(jsonPath("$.data.timeoutSeconds").value(400))
+            .andExpect(jsonPath("$.data.cacheMaxMiB").doesNotExist());
+        mvc.perform(policyUpdate(legacy,
+                session,
+                token,
+                """
+                {"timeoutSeconds":420,"lowSpeedSeconds":25,"maxAttempts":4,"archiveFallback":true,"archiveTimeoutSeconds":420}
+                """)).andExpect(status().isOk());
+        mvc.perform(policyUpdate(project,
+                session,
+                token,
+                """
+                {"concurrency":3,"batchSize":18,"lowSpeedSeconds":120}
+                """)).andExpect(status().isOk());
+        mvc.perform(policyUpdate(node,
+                session,
+                token,
+                """
+                {"batchSize":2,"maxAttempts":2,"cacheEnabled":false,"strategies":["git-batch-fetch","git-fetch"]}
+                """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.sources.batchSize").value("node"))
+            .andExpect(jsonPath("$.data.inheritedSources.batchSize").value("project"))
+            .andExpect(jsonPath("$.data.inherited.batchSize").value(18));
+        mvc.perform(get(node).session(session))
+            .andExpect(jsonPath("$.data.overrides.concurrency").doesNotExist())
+            .andExpect(jsonPath("$.data.effective.timeoutSeconds").value(420))
+            .andExpect(jsonPath("$.data.sources.timeoutSeconds").value("global"))
+            .andExpect(jsonPath("$.data.effective.batchSize").value(2))
+            .andExpect(jsonPath("$.data.sources.concurrency").value("project"));
+        mvc.perform(post("/api/worker/builds/claim")
+                .with(httpBasic("spk-worker", "0123456789abcdef".repeat(4)))
+                .param("executionVersion", "1")
+                .param("buildLimit", "900")
+                .param("builderLimit", "4")
+                .param("clientLimit", "2"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.id").value("policy-task"))
+            .andExpect(jsonPath("$.data.gitFetchSettings.maxAttempts").value(2))
+            .andExpect(jsonPath("$.data.gitFetchSettings.archiveFallback").value(false))
+            .andExpect(jsonPath("$.data.resourceFetchSettings.maxAttempts").value(2))
+            .andExpect(jsonPath("$.data.resourceFetchSettings.cacheEnabled").value(false))
+            .andExpect(jsonPath("$.data.resourceFetchSettings.cacheMaxMiB").value(1024))
+            .andExpect(jsonPath("$.data.resourceFetchSettings.concurrency").value(3))
+            .andExpect(jsonPath("$.data.resourceFetchSettings.strategies[0]").value("git-batch-fetch"));
+        mvc.perform(policyUpdate(node, session, token, "{}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.effective.batchSize").value(18))
+            .andExpect(jsonPath("$.data.sources.batchSize").value("project"));
+        assertEquals(2,
+            jdbcTemplate.queryForObject("""
+                SELECT json_extract(git_policy,'$.batchSize')
+                FROM spk_attempt_policy JOIN spk_build_attempt_claims USING(attempt_id)
+                WHERE task_id = 'policy-task'
+                """,
+                Integer.class));
+        mvc.perform(get(project + "&nodeId=gate").session(session)).andExpect(status().isNotFound());
+        mvc.perform(get(global + "?nodeId=compile").session(session)).andExpect(status().isBadRequest());
+        mvc.perform(policyUpdate(global,
+                session,
+                token,
+                """
+                {"timeoutSeconds":100}
+                """)).andExpect(status().isConflict());
+        mvc.perform(policyUpdate(legacy,
+                session,
+                token,
+                """
+                {"timeoutSeconds":100,"lowSpeedSeconds":25,"maxAttempts":4,"archiveFallback":true,"archiveTimeoutSeconds":420}
+                """)).andExpect(status().isConflict());
+        mvc.perform(get(legacy).session(session)).andExpect(jsonPath("$.data.timeoutSeconds").value(420));
+    }
+
+    @Test
+    @Transactional
+    void resourceFetchRejectsBadValuesAndRetainsExistingGitConfiguration() throws Exception {
+        String route = "/api/admin/platform/settings/resource-fetch";
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        jdbcTemplate.update("DELETE FROM platform_resource_fetch_settings");
+        jdbcTemplate.update("UPDATE platform_git_fetch_settings SET timeout_seconds=350, max_attempts=1");
+        new ResourceDatabasePopulator(new ClassPathResource("db/schema.sql")).execute(jdbcTemplate.getDataSource());
+        mvc.perform(get(route).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.effective.timeoutSeconds").value(350))
+            .andExpect(jsonPath("$.data.effective.maxAttempts").value(1));
+        for (String fields : List.of("{\"concurrency\":17}",
+            "{\"batchSize\":1.5}",
+            "{\"concurrency\":\"3\"}",
+            "{\"archiveTimeoutSeconds\":900}",
+            "{\"cacheMaxMiB\":127}",
+            "{\"unknownKey\":true}",
+            "{\"strategies\":[\"source-archive\",\"git-fetch\"]}",
+            "{\"strategies\":[\"local-cache\"]}",
+            "{\"strategies\":[\"git-fetch\",\"git-fetch\"]}",
+            "{\"backoff\":\"unsupported\"}")) {
+            mvc.perform(policyUpdate(route, session, token, fields)).andExpect(status().isBadRequest());
+        }
     }
 
     @Test
@@ -10419,6 +10766,54 @@ class DsmPublishingFlowTest {
 
     @Test
     @Transactional
+    void changeOnlyCronAvoidsRedownloadingUnchangedBranchAcrossRevisions() throws Exception {
+        String repo = "https://github.com/example/branch";
+        String project = upstreamProjectService
+            .save(null,
+                objectMapper.readValue("""
+                    {"name":"Branch policy","repository":"%s","source":"BRANCH","refName":"main"}
+                    """.formatted(repo),
+                    UpstreamProjectDto.class))
+            .id();
+        String graph = """
+        {"scheduled":true,
+         "entries":[{"id":"daily","mode":"CRON","name":"每日检测","roots":["step"],"enabled":true,
+                     "calendar":{"frequency":"DAILY","hour":9,"minute":0,"zone":"Asia/Shanghai"}}],
+         "steps":[{"id":"step","kind":"SCRIPT","after":[],
+           "script":{"image":"sha256:%s","workDirectory":".","command":"true"}}]}
+        """.formatted("a".repeat(64));
+        UpstreamWorkflowDto current = workflowService.save(project,
+            objectMapper.readValue(graph, UpstreamWorkflowDto.class),
+            "admin");
+        assertTrue(current.entries().getFirst().newVersionOnly());
+        UpstreamCheckDto first = new UpstreamCheckDto(new UpstreamCandidateDto("BRANCH", "main", "c".repeat(40)),
+            "UNCHANGED",
+            "2026-01-01T00:00:00Z",
+            repo,
+            null);
+        assertTrue(workflowService.enqueueScheduled(project, first));
+        assertTrue(workflowService.enqueueScheduled(project, first));
+        assertEquals(1, workflowService.recent(project).size());
+        jdbcTemplate.update("UPDATE upstream_workflow_runs SET state='SUCCEEDED' WHERE project_id=?",
+            project);
+        UpstreamWorkflowDto edited = workflowService.save(project,
+            objectMapper.readValue(graph.replace("true\"", "echo ok\""),
+                UpstreamWorkflowDto.class),
+            "admin");
+        assertFalse(current.revision().equals(edited.revision()));
+        assertTrue(workflowService.enqueueScheduled(project, first));
+        assertEquals(1, workflowService.recent(project).size());
+        UpstreamCheckDto next = new UpstreamCheckDto(new UpstreamCandidateDto("BRANCH", "main", "d".repeat(40)),
+            "COMMIT_CHANGED",
+            "2026-01-02T00:00:00Z",
+            repo,
+            null);
+        assertTrue(workflowService.enqueueScheduled(project, next));
+        assertEquals(2, workflowService.recent(project).size());
+    }
+
+    @Test
+    @Transactional
     void retaggedReleaseHonorsPolicyAndShowsBothCommits() throws Exception {
         String project = upstreamProjectService
             .save(null,
@@ -10438,6 +10833,9 @@ class DsmPublishingFlowTest {
             UpstreamWorkflowDto.class);
         UpstreamWorkflowDto tags = objectMapper.readValue(graph.formatted(true, image),
             UpstreamWorkflowDto.class);
+        UpstreamWorkflowDto defaultPolicy = objectMapper.readValue(graph.formatted("null", image),
+            UpstreamWorkflowDto.class);
+        assertTrue(workflowService.save(project, defaultPolicy, "admin").tagOnly());
         String revision = workflowService
             .save(project, normal, "admin")
             .revision();

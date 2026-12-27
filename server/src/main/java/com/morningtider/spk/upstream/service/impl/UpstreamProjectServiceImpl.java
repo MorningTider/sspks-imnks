@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -398,7 +399,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
      * 按持久化的版本来源检查候选提交。
      */
     @Override
-    public UpstreamCheckDto check(String id) {
+    public UpstreamCheckDto check(String id, BooleanSupplier current) {
         UpstreamProjectDo project = findProject(id);
         if (UpstreamCandidateDto.WORKSPACE.equals(project.getSource())) {
             return new UpstreamCheckDto(UpstreamCandidateDto.workspace(),
@@ -411,13 +412,19 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         try {
             UpstreamProjectDto settings = toDto(project, credential);
             UpstreamCandidateDto candidate = preview(settings);
-            return transactions.execute(status ->
-                observe(project,
+            return transactions.execute(status -> {
+                if (!current.getAsBoolean()) {
+                    return new UpstreamCheckDto(candidate,
+                        "SUPERSEDED",
+                        Instant.now().toString());
+                }
+                return observe(project,
                     candidate,
                     credential,
                     settings.githubCredentialId(),
                     Boolean.TRUE.equals(settings.includePrereleases()),
-                    settings.releaseAssetSuffix()));
+                    settings.releaseAssetSuffix());
+            });
         } catch (ServiceException exception) {
             recordFailure(id, exception);
             throw exception;

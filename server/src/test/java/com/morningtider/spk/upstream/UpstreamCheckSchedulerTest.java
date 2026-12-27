@@ -16,6 +16,7 @@ import com.morningtider.spk.upstream.service.UpstreamScheduleService;
 import com.morningtider.spk.upstream.service.impl.UpstreamWorkflowServiceImpl;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -89,7 +90,7 @@ class UpstreamCheckSchedulerTest {
             }
 
             @Override
-            public UpstreamCheckDto check(String id) {
+            public UpstreamCheckDto check(String id, BooleanSupplier current) {
                 checked.add(id);
                 return switch (id) {
                     case "offline" -> throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);

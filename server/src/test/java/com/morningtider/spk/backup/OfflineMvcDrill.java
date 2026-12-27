@@ -23,6 +23,7 @@ import com.morningtider.spk.common.component.FileDownloadResponse;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
 import com.morningtider.spk.platform.service.impl.PlatformSettingsServiceImpl;
+import com.morningtider.spk.platform.service.impl.ResourceFetchServiceImpl;
 import com.morningtider.spk.repository.component.DsmArtifactIndex;
 import com.morningtider.spk.repository.component.DsmDownloadRouting;
 import com.morningtider.spk.repository.controller.DsmRepositoryController;
@@ -317,6 +318,7 @@ public final class OfflineMvcDrill {
         SpkSigningServiceImpl.class,
         SpkSourceServiceImpl.class,
         PlatformSettingsServiceImpl.class,
+        ResourceFetchServiceImpl.class,
         DsmArtifactIndex.class,
         FileDownloadResponse.class,
         MultipartProperties.class,

@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.vo;
 
 import com.morningtider.spk.build.dto.BuildImageDto;
+import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import java.util.List;
 import java.util.Set;
 
@@ -46,5 +47,8 @@ public record BuildImageVo(String id,
     /**
      * 执行端领取所用的镜像引用和租约。
      */
-    public record Claim(String id, String image, String leaseId) {}
+    public record Claim(String id,
+        String image,
+        String leaseId,
+        ResourceFetchSettings resourceFetchSettings) {}
 }

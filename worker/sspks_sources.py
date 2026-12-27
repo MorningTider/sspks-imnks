@@ -38,6 +38,7 @@ from sspks_dependencies import (
     dependency_log,
     stage_dependency_directory,
 )
+from sspks_git_acquire import DEFAULT_STRATEGIES, acquire_git
 from sspks_workspace import (
     minimum_workspace_bytes,
 )
@@ -54,7 +55,9 @@ def classify_git_error(output):
     if re.search(rb"certificate (?:verify|verification|problem)|repository [^\n]*not found|"
                  rb"returned error: 404\b|not our ref", output, re.I):
         return b"fetch-source"
-    if GIT_TRANSIENT_ERROR.search(output):
+    if GIT_TRANSIENT_ERROR.search(output) or re.search(
+            rb"could not resolve (?:host|proxy)|early EOF|unexpected disconnect|"
+            rb"returned error: (?:408|429|500)\b|curl (?:6|7|92)\b", output, re.I):
         return b"source-transient"
     return b"fetch-source"
 
@@ -274,7 +277,7 @@ def fetch_pinned_source(task, workspace, environment, lock_fd, access, *, requir
                 )
                 environment["GIT_CONFIG_GLOBAL"] = str(git_config)
 
-    subprocess.run(["git", "init", "--quiet", str(workspace)], env=environment, check=True)
+    subprocess.run(["git", "init", "--quiet", "--template=", str(workspace)], env=environment, check=True)
     fetch_environment = environment.copy()
     proxy = os.environ.get("SPK_GIT_HTTPS_PROXY") if protocol == "https" else None
     if proxy:
@@ -304,30 +307,33 @@ def fetch_pinned_source(task, workspace, environment, lock_fd, access, *, requir
     low_speed = policy.get("lowSpeedSeconds", GIT_LOW_SPEED_SECONDS)
     attempts = policy.get("maxAttempts", SOURCE_FETCH_ATTEMPTS)
     archive_timeout = policy.get("archiveTimeoutSeconds", SOURCE_ARCHIVE_TIMEOUT)
-    fallback = policy.get("archiveFallback", True) and not require_git_checkout
-    if protocol == "https":
-        fetch_command[1:1] = ["-c", "http.lowSpeedLimit=1", "-c", f"http.lowSpeedTime={low_speed}"]
-    if access is None and not proxy and protocol == "https":
-        dependency_log(workspace / "fetch-source.log",
-                       f"Git HTTPS: timeout {timeout}s, low-speed window {low_speed}s, "
-                       f"up to {attempts} attempts, official archive fallback {fallback}.")
-        fetch_environment["LC_ALL"] = "C"
-        try:
-            fetch_public_git(fetch_command, fetch_environment, lock_fd, workspace / "fetch-source.log", timeout, attempts)
-        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
-            github = GITHUB_REPOSITORY.fullmatch(repository)
-            if (not fallback or not github or ca_file or not hasattr(tarfile, "data_filter")
-                    or (isinstance(error, subprocess.CalledProcessError)
-                        and source_failure(error) != "source-transient")):
-                raise
-            owner, repo = github.groups()
-            dependency_log(workspace / "fetch-source.log", "Trying the official GitHub source archive.")
-            prepare_github_source(owner, repo.removesuffix(".git"), commit, workspace, environment, lock_fd, archive_timeout)
-    elif access is None and not proxy:
-        run_build_command(fetch_command, fetch_environment, lock_fd, workspace / "fetch-source.log",
-                          timeout=LOCAL_SOURCE_TIMEOUT)
-    else:
-        fetch_environment["LC_ALL"] = "C"
-        log_path = workspace / "fetch-source.log"
-        dependency_log(log_path, f"Git HTTPS: private transport, timeout {timeout}s, up to {attempts} attempts.")
-        fetch_public_git(fetch_command, fetch_environment, lock_fd, log_path, timeout, attempts, private=True)
+    log_path = workspace / "fetch-source.log"
+    if protocol == "file":
+        run_build_command(fetch_command, fetch_environment, lock_fd, log_path, timeout=LOCAL_SOURCE_TIMEOUT)
+        return
+
+    github = GITHUB_REPOSITORY.fullmatch(repository)
+    private = access is not None or bool(proxy)
+    fallback = bool(policy.get("archiveFallback", True) and not require_git_checkout
+                    and github and not private and not ca_file and hasattr(tarfile, "data_filter")
+                    and "source-archive" in policy.get("strategies", DEFAULT_STRATEGIES))
+    fetch_environment["LC_ALL"] = "C"
+    fetch_command[1:1] = ["-c", "http.lowSpeedLimit=1", "-c", f"http.lowSpeedTime={low_speed}"]
+    try:
+        if any(key in policy for key in ("strategies", "cacheEnabled", "batchEnabled")):
+            dependency_log(log_path, f"Git HTTPS: timeout {timeout}s, low-speed window {low_speed}s, "
+                           f"official archive fallback {fallback}.")
+            acquire_git(task, workspace, environment, fetch_environment, lock_fd, access, classify_git_error)
+        elif private:
+            dependency_log(log_path, f"Git HTTPS: private transport, timeout {timeout}s, up to {attempts} attempts.")
+            fetch_public_git(fetch_command, fetch_environment, lock_fd, log_path, timeout, attempts, private=True)
+        else:
+            dependency_log(log_path, f"Git HTTPS: timeout {timeout}s, low-speed window {low_speed}s, "
+                           f"up to {attempts} attempts, official archive fallback {fallback}.")
+            fetch_public_git(fetch_command, fetch_environment, lock_fd, log_path, timeout, attempts)
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+        if not fallback or source_failure(error) != "source-transient":
+            raise
+        owner, repo = github.groups()
+        dependency_log(log_path, "Trying the official GitHub source archive.")
+        prepare_github_source(owner, repo.removesuffix(".git"), commit, workspace, environment, lock_fd, archive_timeout)

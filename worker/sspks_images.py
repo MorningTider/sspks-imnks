@@ -16,6 +16,7 @@ import time
 import zlib
 from pathlib import Path, PurePosixPath
 
+from sspks_resources import Adapters
 from sspks_core import (
     worker_target_platform,
     PINNED_IMAGE,
@@ -203,10 +204,8 @@ def import_offline_image(image, workspace):
         return {"failure": "WORKER_ERROR"}
 
 
-def prepare_image(image, workspace=None, *, timeout=240):
-    """Prepare a scoped registry digest or approved offline image."""
-    if re.fullmatch(r"sha256:[a-f0-9]{64}", image):
-        return import_offline_image(image, workspace)
+def _registry_image(image, workspace, *, timeout):
+    """Verify a registry image by digest and target platform."""
     if not PINNED_IMAGE.fullmatch(image):
         return {"failure": "VERIFY_FAILED"}
     try:
@@ -234,3 +233,14 @@ def prepare_image(image, workspace=None, *, timeout=240):
         return {"failure": "PULL_TIMEOUT"}
     except (OSError, UnicodeError):
         return {"failure": "WORKER_ERROR"}
+
+
+IMAGES = Adapters({
+    "oci": _registry_image,
+    "offline": lambda image, workspace, **_: import_offline_image(image, workspace),
+})
+
+
+def prepare_image(image, workspace=None, *, timeout=240):
+    kind = "offline" if re.fullmatch(r"sha256:[a-f0-9]{64}", image) else "oci"
+    return IMAGES.acquire(kind, image, workspace, timeout=timeout)

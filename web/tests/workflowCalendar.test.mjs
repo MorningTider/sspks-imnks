@@ -17,6 +17,9 @@ const { default: Picker } = await vite.ssrLoadModule(
 const { default: Preview } = await vite.ssrLoadModule(
     "/src/components/WorkflowSchedulePreview.vue",
 );
+const { default: History } = await vite.ssrLoadModule(
+    "/src/components/WorkflowScheduleHistory.vue",
+);
 const { default: Entry } = await vite.ssrLoadModule(
     "/src/components/WorkflowEntryFields.vue",
 );
@@ -322,4 +325,63 @@ test("平台状态读取失败时显示服务端提示，不把请求失败误�
     const html = await renderPreview({ calendar: null });
     assert.match(html, /调度状态暂时不可用/);
     assert.doesNotMatch(html, /已停用|<time /);
+});
+
+function renderHistory(items, props = {}) {
+    const panel = {
+        ...History,
+        setup(props, context) {
+            const state = History.setup(props, context);
+            state.data.value = {
+                items,
+                total: items.length,
+                page: 1,
+                pageSize: 20,
+            };
+            return state;
+        },
+    };
+    return renderToString(h(panel, props));
+}
+
+test("检查跳过后原运行仍可失败，检查结果和原运行状态独立显示", async () => {
+    const check = {
+        id: "check",
+        projectId: "demo",
+        checkedAt: nextAt,
+        outcome: "SKIPPED",
+        detail: "该标签已有运行中或成功的记录，跳过本次构建。",
+        runId: "12345678-abc",
+    };
+    for (const runState of ["RUNNING", "FAILED"]) {
+        const html = await renderHistory([{ ...check, runState }]);
+        assert.match(html, /检查结果（当时）.*关联运行（当前）/s);
+        assert.match(html, /本次未新建运行.*最近刷新时的状态/s);
+        assert.match(
+            html,
+            /data-result="SKIPPED"[^>]*>跳过.*该标签已有运行中/s,
+        );
+        assert.ok(html.includes('data-state="' + runState + '"'));
+        assert.match(html, /原运行 #12345678.*查看原运行/s);
+        assert.doesNotMatch(html, /data-result="FAILED"/);
+    }
+});
+
+test("补查结果不覆盖原检查失败原因，也不将补查入队误标为原记录的运行", async () => {
+    const failed = {
+        outcome: "FAILED",
+        detail: "上游连接超时",
+        checkedAt: nextAt,
+    };
+    const html = await renderHistory(
+        [
+            { ...failed, id: "a", retryOutcome: "STARTED" },
+            { ...failed, id: "b", retryAttempt: 2, retryAt: nextAt + 60000 },
+        ],
+        { projectId: "demo" },
+    );
+    assert.equal(html.match(/data-result="FAILED"/g)?.length, 2);
+    assert.match(html, /检查或入队失败.*上游连接超时.*补查已入队/s);
+    assert.match(html, /等待第 2 次补查/);
+    assert.doesNotMatch(html, /run-badge|流程跟踪|查看原运行/);
 });
